@@ -115,7 +115,35 @@
 //!   it under its locks, ahead of the removal, and leaves it and the records
 //!   as they are. So it is with the socket's staging name, `requests.new`:
 //!   what an earlier start left of its bind there goes, and any other entry
-//!   under that name refuses the start, unchanged. A start
+//!   under that name refuses the start, unchanged. Ahead of these checks,
+//!   of the removal and of its sweep of the records' staging names, which
+//!   removes a whole or empty file at `ready.tmp` or `end.tmp`, a start
+//!   reads the state directory's end record under its locks, as `check`
+//!   and `stop` read it. A whole end record whose release held is the
+//!   durable word of an unresolved stop. A start that parked behind its
+//!   attempt at that record prints no `END` line, and the one notice it
+//!   attempts names no run and no stage, so the record is the one word
+//!   such a start leaves that names the run and the stage. A start that
+//!   reads such a record is refused with one line that names the record's
+//!   run and the stage, and the `end` record, the `ready` record and
+//!   their staged files stand as they are. So no start removes an end
+//!   record that its read takes as whole and that names a held release,
+//!   and such a record stands until a person removes it. The locks the
+//!   refused start took ahead of the read can have made the lock file or
+//!   set its mode, and their acquisition swept the bind's staging names,
+//!   as for every start. A start whose read of the end record fails for
+//!   another cause than the entry's absence, as it does over a symbolic
+//!   link under that name, cannot tell whether that record names a held
+//!   release. It is refused as well, under its locks and ahead of the
+//!   sweep and the removal, with one line that holds the read's error,
+//!   and both records and their staged files stand: a start begins there
+//!   once the record reads or is gone.
+//!   No other reading refuses: an end record that
+//!   reads as none, no end record, a whole one whose release ran to its
+//!   end and a `ready` record with no end record go on to the sweep and
+//!   the removal. The read is of the published record alone, so a start
+//!   still sweeps a whole staged end record, whatever its `held` reads.
+//!   A start
 //!   waits up to `LOCK_WAIT` for the state directory's lock, which a
 //!   `check` beside it holds for one read, and is refused where another
 //!   holder keeps the lock for all of that time; a mappings' directory
@@ -214,9 +242,10 @@
 //!   a contained start writes none of that log. A start that ends at or
 //!   behind its environment's native initialization with no stop of its
 //!   port proven, a served start's stop and a refused start alike, has
-//!   its function's bus mastering shown off on its polling thread:
+//!   its function shown stopped on its polling thread: its bus mastering
 //!   cleared and read back where the start is shown to control the
-//!   function, and read, with nothing written, where it is not. Where
+//!   function, and read, with nothing written, where it is not, and
+//!   behind either no request of the function's own pending. Where
 //!   that is not shown the start makes its attempt at its end record, as
 //!   a start that returns writes it, and
 //!   then parks its starter for good in place of ending, whether or not
@@ -275,7 +304,8 @@
 //! the start's supervisor parks the asking thread, the polling thread,
 //! with the process's memory held, and the starter waits on it for good;
 //! a start that ended with no stop of its port proven and whose network
-//! function's bus mastering was not shown off parks its starter
+//! function was not shown stopped, its bus mastering off and no request
+//! of its own pending, parks its starter
 //! the same way, behind its attempt at its end record, whether or not
 //! that attempt published the record.
 //! The cases run the same steps over scripted stages, built on the polling
@@ -436,11 +466,9 @@ const BOOTSTRAP_RETRY_US: u64 = 5_000;
 const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2;
 /// The session policy of the program's client, in microseconds: the
 /// backoff ceiling at four of the client's opening times, its bootstrap
-/// resends and one more each [`BOOTSTRAP_RETRY_US`] apart, and the silence
-/// floor at [`UPLOAD_RETRY_US`], the larger retry interval of its fetch and
-/// its upload.
+/// resends and one more each [`BOOTSTRAP_RETRY_US`] apart.
 const BACKOFF_CEILING_US: u64 = 4 * (BOOTSTRAP_ATTEMPTS as u64 + 1) * BOOTSTRAP_RETRY_US;
-const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US;
+pub(crate) const SILENCE_FLOOR_US: u64 = 150_000;
 
 /// The words a start takes.
 pub(crate) const START_WORDS: [&str; 21] = [
@@ -1111,7 +1139,8 @@ impl Record {
     /// # Errors
     ///
     /// `read` returns [`Unread::Absent`] for a missing entry.
-    /// `read` returns [`Unread::Unmade`] with the reason for a non-regular file, an owner or mode violation, a size above [`RECORD_BYTES`], a read failure, invalid UTF-8, or a [`pairs`](Self::pairs) error.
+    /// `read` returns [`Unread::Failed`] with the read's error where the read fails for another cause than the entry's absence.
+    /// `read` returns [`Unread::Unmade`] with the reason for a non-regular file, an owner or mode violation, a size above [`RECORD_BYTES`], a size that changed under the read, invalid UTF-8, or a [`pairs`](Self::pairs) error.
     /// On an owner or mode violation, `read` reports the evaluated owner and mode and returns before reading file contents.
     fn read(
         state: &HeldDirectory,
@@ -1138,10 +1167,13 @@ impl Record {
         ruled: Option<(bool, u64, String)>,
     ) -> Unread {
         let unmade = |why: String| Unread::Unmade(format!("the {name} record {why}"));
+        let failed = |cause: &dyn std::fmt::Display| {
+            Unread::Failed(format!("the {name} record could not be read: {cause}"))
+        };
         match (error.kind(), ruled) {
             (std::io::ErrorKind::NotFound, None) => Unread::Absent,
             (std::io::ErrorKind::InvalidData, None) => match Misplaced::of(error) {
-                Some(cause) => unmade(format!("could not be read: {cause}")),
+                Some(cause) => failed(cause),
                 None => unmade("is no regular file".to_owned()),
             },
             (std::io::ErrorKind::InvalidData, Some((false, _, held_by))) => unmade(format!(
@@ -1155,7 +1187,7 @@ impl Record {
             (std::io::ErrorKind::InvalidData, Some((true, len, _))) => unmade(format!(
                 "held {len} bytes when it was opened, and the read took another count"
             )),
-            _ => unmade(format!("could not be read: {error}")),
+            _ => failed(error),
         }
     }
 
@@ -1190,11 +1222,13 @@ impl Record {
     }
 }
 
-/// `Unread` distinguishes a missing state-directory entry from a record that `read` rejects.
+/// `Unread` distinguishes a missing state-directory entry, an entry whose read failed and a record that `read` rejects.
 #[derive(Debug)]
 pub(crate) enum Unread {
     /// The named entry is missing from the state directory.
     Absent,
+    /// The read of the named entry failed for another cause than the entry's absence, so what the entry holds is unknown. The string states the read's error.
+    Failed(String),
     /// The string states why `read` rejects the entry.
     Unmade(String),
 }
@@ -1983,8 +2017,9 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 ///
 /// A start that the runtime reads as leaving its network function in
 /// reach does not return, whether it stopped or was refused: no stop of a
-/// port is proven, and the function's bus mastering was not shown off
-/// where the start ended, so the device may
+/// port is proven, and the function was not shown stopped where the start
+/// ended, its bus mastering off and no request of its own pending, so the
+/// device may
 /// still reach memory the process hands back at its exit. The attempt at
 /// the end record comes first, with `failed` and `held` as a start that
 /// returns has them, and the calling thread then parks for good whether or not
@@ -1995,9 +2030,10 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// `at_ready`.
 /// Where the bring-up's call returns, every other start returns: one
 /// that did not enter its environment's native initialization, one whose
-/// port's stop is proven, and one whose function's bus mastering was
-/// shown off, by a clear that read back or by a read where the start
-/// wrote nothing. A supervisor asked to contain, by the port or by the
+/// port's stop is proven, and one whose function was shown stopped: its
+/// bus mastering off, by a clear that read back or by a read where the
+/// start wrote nothing, and no request of its own pending behind that. A
+/// supervisor asked to contain, by the port or by the
 /// teardown watchdog at its deadline, keeps that call from returning;
 /// such a start reaches neither this rule nor its end record. Where a
 /// start that returns held its release it
@@ -2422,7 +2458,12 @@ fn stoppable() -> std::io::Result<()> {
 ///
 /// Why the start cannot run, as a line for the error stream: among them
 /// the line of mappings that are no client's inventory, which record a
-/// storage controller, as an owner's do, or no network interface. The
+/// storage controller, as an owner's do, or no network interface, and the
+/// line of a state directory whose whole end record names a held release
+/// and the line of one whose end record's read failed for another cause
+/// than the entry's absence, each of
+/// which stands under the locks and ahead of the sweep and the removal and
+/// leaves both records and their staged files as they are. The
 /// locks the refused start took are given back as this returns, ahead of
 /// that line.
 pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
@@ -2484,6 +2525,23 @@ pub(crate) fn admitted_on(
     };
     let pin = pinned(&lock, &entry).map_err(|refused| format!("--mappings: {refused}"))?;
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
+    // RECORDS: a whole end record whose release held is the durable word of an unresolved stop. A start that parked behind its attempt at that record printed no `END` line, and the one notice it attempted names no run and no stage, so the record is the one word it left that names the run and the stage. The sweep and the removal below would take it with its staged file, so a start that reads one is refused here, under its locks, with both records and their staged files as they stand. A start whose read of the end record failed for another cause than the entry's absence cannot tell whether such a word stands there, so it is refused the same way and removes nothing. An end record that reads as none goes on to the removal.
+    match End::read(state, trusted) {
+        Ok(end) if end.held != "none" => {
+            let (held, rest) = clipped(&end.held, SHOWN);
+            return Err(format!(
+                "the state directory: its end record names run={}, whose release held at {}{rest}: that stop is unresolved, and a start begins here only once that record is gone",
+                end.run,
+                held.escape_debug()
+            ));
+        }
+        Err(Unread::Failed(why)) => {
+            return Err(format!(
+                "the state directory: {why}: this start removes nothing, and a start begins here only once that record reads or is gone"
+            ));
+        }
+        Ok(_) | Err(Unread::Absent | Unread::Unmade(_)) => {}
+    }
     let kept = crate::bind::sweep(state, &RECORDS);
     if !kept.is_empty() {
         let kept = crate::bind::KeptStaging::joined(&kept, &words.state, crate::bind::KEPT_ACT);
@@ -2676,7 +2734,7 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
             end.record(&[]).line("END").escape_debug()
         ))),
         Err(Unread::Absent) => failed("the state directory holds no whole end record: none stands"),
-        Err(Unread::Unmade(why)) => failed(bounded(format!(
+        Err(Unread::Failed(why) | Unread::Unmade(why)) => failed(bounded(format!(
             "the state directory holds no whole end record: {why}"
         ))),
     }
@@ -2710,7 +2768,7 @@ pub(crate) fn check(
 ) -> (String, Option<String>) {
     let end = state.map(|(state, trusted)| {
         End::read(state, trusted).map_err(|unread| match unread {
-            Unread::Unmade(why) => why,
+            Unread::Failed(why) | Unread::Unmade(why) => why,
             Unread::Absent => unended(state, trusted),
         })
     });
@@ -2790,7 +2848,9 @@ fn judged(end: &End) -> String {
 fn unended(state: &HeldDirectory, trusted: Trusted) -> String {
     match Record::read(state, READY, trusted) {
         Err(Unread::Absent) => "no end record and no ready record stand".to_owned(),
-        Err(Unread::Unmade(why)) => format!("no end record stands, and {why}"),
+        Err(Unread::Failed(why) | Unread::Unmade(why)) => {
+            format!("no end record stands, and {why}")
+        }
         Ok((pairs, last)) => match served(&pairs, &last) {
             Some(run) => format!("no end record stands, and the ready record names run={run}"),
             None => "no end record stands, and the ready record is none a `serve` published whole"

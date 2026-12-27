@@ -3093,6 +3093,23 @@ fn a_retired_slot_waiting_for_its_block_is_visited_once_until_the_prefix_moves()
     invalidate(3);
     let walked = service();
     assert_eq!((walked.visited, walked.serviced), (1, 0), "{walked:?}");
+    // On the slot's final visit, `service` counts it as the third slot in `awaiting_journal` because only the
+    // durable prefix still blocks reuse.
+    let mut calls = vec![(walked.visited, walked.awaiting_journal)];
+    for _ in 0..8 {
+        let _ = storage.certify(&mut WorkBudget::new(1 << 10)).unwrap();
+        let pass = service();
+        calls.push((pass.visited, pass.awaiting_journal));
+    }
+    let last = calls
+        .iter()
+        .rposition(|&(visited, _)| visited == 1)
+        .unwrap();
+    assert_eq!(calls[last], (1, 3), "{calls:?}");
+    assert!(
+        calls[last + 1..].iter().all(|&call| call == (0, 3)),
+        "{calls:?}"
+    );
     serve(&storage);
     let idle = service();
     assert_eq!((idle.visited, idle.awaiting_journal), (0, 3));

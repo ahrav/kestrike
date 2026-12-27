@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::files::{Files, Links, proc_path};
+use super::files::{Files, Links, proc_path, within};
 
 /// The exclusive `flock` of a directory, held until the value drops.
 #[derive(Debug)]
@@ -32,6 +32,10 @@ impl Lock {
 
     pub fn file_system(&self, files: &impl Files) -> io::Result<u32> {
         files.file_system(&self.held)
+    }
+
+    pub fn within(&self) -> PathBuf {
+        within(&self.held)
     }
 }
 
