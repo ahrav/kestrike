@@ -139,6 +139,12 @@ pub(crate) const FOUR_SLOTS: OwnerConfig = OwnerConfig {
     ..OWNER
 };
 
+/// The standard owner as the hardware cases ran and were measured under it: [`OWNER`] under a session slot cap of four, above its share of two records a peer.
+pub(crate) const MEASURED_OWNER: OwnerConfig = OwnerConfig {
+    caps: CAPS,
+    ..OWNER
+};
+
 pub(super) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
@@ -4470,6 +4476,56 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
         refused,
         "a lookup work of 260 over {table} fill records with no PUT"
     );
+}
+
+/// Three hardware harnesses read [`MEASURED_OWNER`]: the gated exercises' client takes its caps, and the owners of the ignored cases `host_pair_tests::the_owner_serves_the_volume` and `ena_hardware_tests::the_owner_serves` start under it. The case states each of its values by a literal, so that a change of [`OWNER`] or of [`CAPS`] reaches none of the three without failing here: a session slot cap of four in a window of four, four request slots of which a peer's share is two, and each other value the standard owner has.
+#[test]
+fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
+    let measured = OwnerConfig {
+        endpoint: 0x00E1_0001,
+        caps: Caps {
+            slots: 4,
+            window: 4,
+        },
+        serve: ServeConfig {
+            retry_us: 2_000,
+            attempts: 50,
+            linger_us: 50_000,
+            rate_per_sec: 10_000_000,
+            burst: 64,
+            slots: 4,
+            replies: 8,
+            max_wait_us: 30_000_000,
+        },
+        batch: 8,
+        lookup_retries: 3,
+        lookup_work: 1024,
+        request_slots: 4,
+        peer_requests: 2,
+        get_reserve: 1,
+        peer_get_reserve: 1,
+        maintain_work: 1 << 12,
+        caller_maintains: false,
+        put: PutConfig {
+            puts: 2,
+            peer_puts: 1,
+            run_waiters: 2,
+            get_backlog: u32::MAX,
+            commands: 8,
+            command_bytes: 1 << 20,
+            window: 4,
+            copy_bytes: 1 << 16,
+            publish_tries: 4,
+            publish_work: 1 << 12,
+        },
+        follow: FollowConfig {
+            followers: 4,
+            fill_followers: 2,
+            peer_followers: 2,
+            wake: 4,
+        },
+    };
+    assert_eq!(MEASURED_OWNER, measured);
 }
 
 /// An owner whose fill table holds no record joins nothing, so its start holds the lookup work to no join. Over an index of depth one whose one shard keeps no fill record, an owner with joins on and no PUT starts at the least proved miss, 11 + 15 * 2 = 41 steps, and under that work answers a GET of an absent key `Missing` with no join counted as out of work.

@@ -23,7 +23,7 @@ use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, Verified, conten
 use super::endings::{Ended, Ending, Phase};
 use crate::failover::route::HighWater;
 use crate::net::link::{LinkEnd, Net};
-use crate::net::owner_tests::{OWNER, PRINCIPALS, configured_client, packet_arena};
+use crate::net::owner_tests::{MEASURED_OWNER, OWNER, PRINCIPALS, configured_client, packet_arena};
 use crate::net::ownership::Shard;
 use crate::net::{
     Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, Invalidated, Outcome as Fetched,
@@ -50,7 +50,7 @@ fn config() -> ClientConfig {
     ClientConfig {
         endpoint: OWNER.endpoint,
         principal: PRINCIPALS[0],
-        caps: OWNER.caps,
+        caps: MEASURED_OWNER.caps,
         fetch: FetchConfig {
             retry_us: 3_000,
             attempts: 30,
