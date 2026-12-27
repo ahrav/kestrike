@@ -2670,6 +2670,78 @@ fn a_create_only_write_links_its_staged_file_at_mode_0600_and_sets_a_mode_change
     );
 }
 
+fn unnamed_in(dir: &std::path::Path) -> Vec<(u32, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let mut within = dir.as_os_str().as_bytes().to_vec();
+    within.extend_from_slice(b"/#");
+    let mut found = Vec::new();
+    for descriptor in fs::read_dir("/proc/self/fd").unwrap() {
+        let descriptor = descriptor.unwrap().path();
+        let Ok(target) = fs::read_link(&descriptor) else {
+            continue;
+        };
+        if target.as_os_str().as_bytes().starts_with(&within) {
+            let file = fs::metadata(&descriptor).unwrap();
+            found.push((file.mode() & 0o7777, file.len()));
+        }
+    }
+    found
+}
+
+#[test]
+fn a_private_write_holds_its_unnamed_staged_file_at_mode_0600_at_its_first_byte() {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_private_write_holds_its_unnamed_staged_file_at_mode_0600_at_its_first_byte",
+        std::time::Duration::from_secs(60),
+        || {
+            use super::held_directory::HeldDirectory;
+            use super::record_step::{RecordStep, scripted_run};
+            const WRITTEN: &[u8] = b"the written record";
+            let mut seen = Vec::new();
+            for form in ["create_bytes", "create_bytes_in", "write_private"] {
+                let dir = scratch(&format!("first-byte-{form}"));
+                let earlier = narrowing_mask(&dir);
+                let held = HeldDirectory::open(&dir).unwrap();
+                let record = dir.join("record");
+                let at_write = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let (looked, within) = (std::rc::Rc::clone(&at_write), dir.clone());
+                let observe = move |step: RecordStep| {
+                    if step == RecordStep::Write {
+                        looked.borrow_mut().push(unnamed_in(&within));
+                    }
+                };
+                let (written, _) = scripted_run(&[], observe, || match form {
+                    "create_bytes" => Mappings::create_bytes(&record, WRITTEN),
+                    "create_bytes_in" => {
+                        Mappings::create_bytes_in(&held, "record".as_ref(), WRITTEN)
+                    }
+                    _ => Mappings::write_private(&record, WRITTEN).map(drop),
+                });
+                // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees the
+                // changed mask.
+                unsafe { libc::umask(earlier) };
+                written.unwrap_or_else(|refused| panic!("{form}: {refused}"));
+                let first = at_write.borrow().first().cloned();
+                seen.push((form, first, fs::read(&record).unwrap() == WRITTEN));
+                drop(held);
+                fs::remove_dir_all(dir).unwrap();
+            }
+            let unwritten = Some(vec![(0o600, 0)]);
+            assert_eq!(
+                seen,
+                [
+                    ("create_bytes", unwritten.clone(), true),
+                    ("create_bytes_in", unwritten.clone(), true),
+                    ("write_private", unwritten, true),
+                ],
+                "(the form, the mode and the length of each unnamed file of the directory at the write's \
+                 first byte, the record holds the written bytes)"
+            );
+        },
+    );
+}
+
 /// The private forms of the record write set the staging file's mode on its unnamed descriptor and read it back
 /// there, ahead of the write and the link. Under a mask that takes the owner's write bit from the mode the
 /// create asks for, which each round establishes on its own directory (`narrowing_mask`), a change of mode
