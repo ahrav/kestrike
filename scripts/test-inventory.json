@@ -4713,6 +4713,7 @@
             "net::driver_tests::sessions::a_get_its_session_ends_inside_a_turns_offers_opens_in_that_turn",
             "net::driver_tests::sessions::a_put_its_session_ends_inside_a_turns_offers_sets_the_silence_deadline_in_that_turn",
             "net::driver_tests::sessions::a_request_admitted_at_the_generations_last_value_shows_the_policy_nothing",
+            "net::driver_tests::sessions::a_row_names_the_other_version_of_an_owner_datagram_until_a_poll_accepts_one",
             "net::driver_tests::sessions::a_session_a_spent_send_sequence_ended_opens_at_the_next_admissions_refusal",
             "net::driver_tests::sessions::a_short_wait_under_a_long_healthy_put_opens_nothing",
             "net::driver_tests::sessions::an_abandoned_opening_leaves_the_standing_session_and_no_late_reply_reopens_it",

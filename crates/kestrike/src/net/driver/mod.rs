@@ -363,7 +363,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             let began = clients[at].state();
             let report = clients[at].poll(now_us);
             failed = report.failed.or(failed);
-            router.heard(at, report.accepted);
+            router.heard(at, report.accepted, report.other_version);
             // The peer was heard where the poll accepted a datagram: one the client dropped, whoever sent it, is no word of the owner's.
             if report.accepted > 0 {
                 opened |= router.signal(clients, at, Signal::Heard, now_us);
