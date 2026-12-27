@@ -4819,40 +4819,61 @@ fn counting_intake() -> (Box<dyn FnMut(Retiring) -> bool>, Rc<Cell<u32>>) {
 /// and no other row fires. Behind a bump whose reply is unknown the entry's store class reads `unknown`, and
 /// `unknown-recovery-write` fires beside it. The request is the park's to publish and no intake's to take: the
 /// caller's intake, which counts its calls and refuses, is never called, and the end holds no unreceived request.
+///
+/// Behind a bump of unknown reply that committed, the record stands at `E = 1` while the request names the
+/// `(g, owner, E)` the acquisition read at `E = 0`. The park's first role read returns the restart role and ends
+/// the park ahead of its first period: the park offered its status once, as it began, the agent turned in no
+/// call of `park`, no report sealed the entry and no row fired.
 #[test]
 fn a_fresh_request_parks_on_an_entry_a_report_seals() {
     let parked_row = ("retirement-parked-fresh".to_owned(), "ticket", 1);
     let unknown_row = ("unknown-recovery-write".to_owned(), "page", 1);
+    let unknown = (RecoveryCheck::Bump, Some(StoreClass::Unknown));
+    // Each row: the arm the acquisition's bump meets where its reply is unknown, the entry's check and store
+    // class, the record's `E` behind the incarnation beside the `E` the request names, the rows that fire, and
+    // the park's end beside the agent's turns inside the park.
     let rows = [
         (
             "a refused connect",
-            false,
-            (RecoveryCheck::HostId, None, 1),
+            None,
+            (RecoveryCheck::HostId, None),
+            (1, 1),
             vec![parked_row.clone()],
+            (Exit::Stopped, 8),
         ),
         (
             "a bump of unknown reply",
-            true,
-            (RecoveryCheck::Bump, Some(StoreClass::Unknown), 0),
+            Some(Arm::Unavailable),
+            unknown,
+            (0, 0),
             vec![unknown_row, parked_row],
+            (Exit::Stopped, 8),
+        ),
+        (
+            "a bump of unknown reply that committed",
+            Some(Arm::Timeout { commit: true }),
+            unknown,
+            (1, 0),
+            Vec::new(),
+            (Exit::Rerun(Rerun::RoleChanged), 0),
         ),
     ];
-    for (name, unknown, (check, store, attempts), fires) in rows {
+    for (name, bump, (check, store), (attempts, named), fires, (left, took)) in rows {
         let world = World::fresh();
-        if unknown {
+        if let Some(bump) = bump {
             // The role read takes two store requests, the sequence's step 1 two more and its enrollment one:
             // the sixth is the bump.
             for _ in 1..6 {
                 world.store.schedule(Arm::Pass);
             }
-            world.store.schedule(Arm::Unavailable);
+            world.store.schedule(bump);
         }
         let link: &'static Link = Box::leak(Box::default());
         let holder = *inputs().holder();
         let (mut turn, turns) = unheld_park::watched(holder.host, &world.store, link);
         let (intake, calls) = counting_intake();
         let drive = Drive {
-            refused: (!unknown).then_some(SpdkAttachError::Connect),
+            refused: bump.is_none().then_some(SpdkAttachError::Connect),
             intake,
             park: &mut turn,
             park_calls: 4,
@@ -4862,9 +4883,14 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
         let ending = ran.ending.expect("a fresh role runs its sequence");
         let record = shard_now(&world.store);
         assert_eq!(record.attempts, attempts, "{name}: premise: the bump");
-        let target = Target::of(&record);
+        // The request names the `(g, owner, E)` the acquisition knows of: the record's behind a bump it was told
+        // committed, and the one it read behind a bump of unknown reply, whether or not that bump committed.
+        let target = Target {
+            attempts: named,
+            ..Target::of(&record)
+        };
         assert_eq!(ending.exit, Exit::Retire(target), "{name}");
-        assert_eq!(ending.left, Some(Exit::Stopped), "{name}");
+        assert_eq!(ending.left, Some(left), "{name}");
         assert!(ending.unpublished.is_none(), "{name}: the cell took it");
         assert_eq!(
             (calls.get(), ending.unreceived.as_deref()),
@@ -4874,7 +4900,7 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
         let entry = fresh_request_entry(check, store);
         let parked = requested(target, entry);
         let turns_read = turns.borrow();
-        assert_eq!(turns_read.len(), 8, "{name}");
+        assert_eq!(turns_read.len(), took, "{name}");
         const { assert!(8 * STATUS_US > STALE_US + STATUS_US) };
         for (at, turn) in turns_read.iter().enumerate() {
             assert_eq!(turn.took, [parked], "{name}: turn {at}");
@@ -4884,6 +4910,11 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
             assert_eq!(entries, &[entry], "{name}: report {at}");
         }
         assert_eq!(unheld_park::firings(&turns), fires, "{name}");
+        // A park that passed no period offered its status once, as it began, and the cell still holds it.
+        if took == 0 {
+            let offered = link.status.take();
+            assert_eq!(offered, Some(parked), "{name}: the one offer");
+        }
     }
 }
 
