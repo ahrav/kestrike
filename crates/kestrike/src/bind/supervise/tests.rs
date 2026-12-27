@@ -2637,7 +2637,7 @@ fn the_frames_a_child_left_behind_a_blocked_line_are_taken_whole_at_its_end() {
 
 /// The backoff starts over behind each incarnation that served (CORE-DECIDES): the shell steps the core with
 /// each status of the running child, so an incarnation that published `Serving` ends with the core's count
-/// of ends without `Serving` at zero, and the next start stands the policy's first backoff behind it. Twelve
+/// of ends at zero, and the next start stands the policy's first backoff behind it. Twelve
 /// children in a row each write a `Starting` status and a `Serving` status that names a tenure, which is the
 /// status the core reads as a served tenure's (`Status::served`), and exit, under a policy whose backoff
 /// of 10 ms doubles to a cap of 40 s, and the thirteenth start is reached. A shell that read the frames and
@@ -2716,13 +2716,13 @@ fn the_backoff_starts_over_behind_each_incarnation_that_served() {
     );
 }
 
-/// The backoff doubles behind each incarnation that did not serve (CORE-DECIDES): a status that is no
-/// `Serving` one steps the core and counts for no tenure. Four children in a row each write a `Starting`
-/// status and exit, under the cases' policy, whose backoff of 10 ms doubles to 80 ms, and the record's times
-/// hold each next start to its backoff from below: 10, 20, 40 and 80 ms behind the four ends. A shell that
-/// gave the core `Serving` for every status would start each child 10 ms behind the end before it, so the
-/// third start would stand less than 20 ms behind the second end and the fifth less than 80 ms behind the
-/// fourth.
+/// The backoff doubles behind each end the core counts (CORE-DECIDES): a status that is no `Serving` one
+/// steps the core and counts for no tenure. Four children in a row each write a `Starting` status and exit
+/// at once, unplanned and under no label the core leaves uncounted, under the cases' policy, whose backoff
+/// of 10 ms doubles to 80 ms, and the record's times hold each next start to its backoff from below: 10,
+/// 20, 40 and 80 ms behind the four ends. A shell that gave the core `Serving` for every status would start
+/// each child 10 ms behind the end before it, so the third start would stand less than 20 ms behind the
+/// second end and the fifth less than 80 ms behind the fourth.
 #[test]
 fn the_backoff_doubles_behind_each_incarnation_that_published_no_serving_status() {
     exact_child::run(

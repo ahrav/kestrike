@@ -9,9 +9,9 @@
 //!   loop steps and does not change. The shell decides when to read its clock and its child, and nothing of
 //!   the policy. It gives the core a status event for each status of the running child it takes from that
 //!   child's status pipe, ahead of the child's end, so the core reads an incarnation that published
-//!   `Serving` as having served. The backoff is therefore the policy's first value behind a supervision's
-//!   first end and behind each incarnation that served, and doubles behind each further end of an
-//!   incarnation that did not, up to the cap, however long an incarnation ran.
+//!   `Serving` as having served. Which ends start the backoff over and which double it is the core's rule
+//!   (`Core::end` of `host::supervise`): its count of ends starts over behind an incarnation that served,
+//!   behind a planned end and behind a run longer than the restart grace.
 //!   The shell marks the end as planned when the caller's table classifies the child's exit code
 //!   as [`Exited::planned`], and the core then restarts behind its first backoff.
 //! - ONE-END-A-START: each start the core asks for is answered with one end, built by the keeper's
@@ -101,8 +101,9 @@ pub const START_US: u64 = 10_000_000;
 /// three times of one restart, the run behind the last status, the backoff's cap and the start, sum to the
 /// restart grace: 42 s, 8 s and 10 s. The compiler evaluates it, so terms the core refuses fail the build.
 /// The shell gives the core each status of the running child (CORE-DECIDES), so under this policy the
-/// backoff is 1 s behind an incarnation that served and doubles to 8 s over consecutive ends of
-/// incarnations that did not and that did not end as planned.
+/// backoff is 1 s behind an incarnation that served, as it is behind a planned end and behind a run longer
+/// than the restart grace, and doubles to 8 s over the consecutive ends the core counts (`Core::end` of
+/// `host::supervise`).
 pub const POLICY: Policy = {
     let terms = Terms {
         backoff_us: BACKOFF_US,
