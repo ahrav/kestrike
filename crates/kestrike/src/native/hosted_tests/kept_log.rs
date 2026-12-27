@@ -229,6 +229,19 @@ fn each_line_of_the_kept_log_is_flushed_ahead_of_the_next() {
     );
 }
 
+/// A kept log whose last line has no line feed goes out with one. The slot's fill ends the log with a line feed, so each line the write hands the stream is a whole line of the log itself, the last one included.
+///
+/// The case rejects a slot that keeps the log as it was given, behind a write that hands the stream parts of the log and copies none: the last line then goes out with no line feed, and the park's notice follows it on the same line of the journal.
+#[test]
+fn a_kept_log_with_no_last_line_feed_goes_out_in_whole_lines() {
+    let kept = KeptLog::default();
+    kept.keep(PROBE.trim_end().to_owned());
+    let taken = Taken::default();
+    let supervisor = Logged::over(kept, Box::new(Sunk(Arc::clone(&taken))));
+    supervisor.write_log();
+    assert_eq!(lines_of(&taken), probe(false), "whole lines");
+}
+
 /// A stream that keeps each line it is written, takes each line in half the write's bound, and tells where its writer lets it go.
 struct Slow {
     taken: Taken,

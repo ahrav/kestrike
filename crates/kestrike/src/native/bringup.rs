@@ -849,8 +849,15 @@ impl Custody {
 pub(crate) struct KeptLog(Arc<Mutex<Option<String>>>);
 
 impl KeptLog {
-    /// Puts `log` in the slot, in place of what stood there.
-    pub(crate) fn keep(&self, log: String) {
+    /// Puts `log` in the slot, in place of what stood there. A nonempty
+    /// log that does not end with a line feed is given one here, where
+    /// the environment's stage fills the slot ahead of the port's attach:
+    /// each line of a kept log ends with its line feed, so a writer of the
+    /// log's lines writes them from the log itself and copies none.
+    pub(crate) fn keep(&self, mut log: String) {
+        if !log.is_empty() && !log.ends_with('\n') {
+            log.push('\n');
+        }
         *self.slot() = Some(log);
     }
 

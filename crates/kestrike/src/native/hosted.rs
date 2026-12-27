@@ -1727,11 +1727,11 @@ impl Logged {
             return;
         };
         let _ = within(SAID, move || {
-            for line in log.lines() {
+            // Each line is a part of the kept log with its line feed, which the slot's fill gave the last line: no line is copied here.
+            for line in log.split_inclusive('\n') {
                 if Instant::now() > until {
                     break;
                 }
-                let line = format!("{line}\n");
                 if (err.write_all(line.as_bytes()).and_then(|()| err.flush())).is_err() {
                     break;
                 }
