@@ -3730,7 +3730,9 @@ fn beneath(root: &File, at: &Path) -> io::Result<File> {
 /// the file's mount ID. The call asks for the inode beside it, which a
 /// [`Place`] read from the record needs. In a unit-test build the record
 /// loses the mask bits a case withholds on its own thread, as a held
-/// directory's does, and stands for a kernel that does not report them.
+/// directory's does, and stands for a kernel that does not report them. A
+/// case that spares records there, by the count `SPARED`, gets that many
+/// whole first, so the bits are lost from a later read of one call alone.
 fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
     let mut found = MaybeUninit::<libc::statx>::zeroed();
     // SAFETY: `path` is NUL-terminated and `found` is writable for one
@@ -3753,7 +3755,10 @@ fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
     #[cfg(test)]
     let found = {
         let mut found = found;
-        found.stx_mask &= !super::held_directory::UNREPORTED.get();
+        match SPARED.get() {
+            0 => found.stx_mask &= !super::held_directory::UNREPORTED.get(),
+            spared => SPARED.set(spared - 1),
+        }
         found
     };
     (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found)
@@ -4001,6 +4006,13 @@ type Judged = Box<dyn FnMut(&Path)>;
 #[cfg(test)]
 thread_local! {
     pub(super) static JUDGED: RefCell<Option<Judged>> = const { RefCell::new(None) };
+    /// The number of `statx` records [`mount_id`] still hands to the calling
+    /// thread whole, ahead of the mask bits a case
+    /// [withholds](super::held_directory::UNREPORTED). Each record it hands
+    /// on whole takes one from the count, so a case that sets it withholds
+    /// a field from a later read of one call alone, and reads zero behind
+    /// the call where the reads ahead of that one were made.
+    pub(super) static SPARED: Cell<u32> = const { Cell::new(0) };
 }
 
 /// `Mount` borrows fields from one `mountinfo` record, preserving any
