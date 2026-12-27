@@ -795,6 +795,7 @@ mod survey {
             cap: 64,
             cap_below: None,
             inflight: Some(0),
+            holders: Some(Vec::new()),
             holds: Holds::default(),
             verdicts: Some(VerdictCounts::default()),
             complete: Completeness {
@@ -820,6 +821,7 @@ mod survey {
             shard: Shard::new(1).unwrap(),
             state,
             blocker,
+            limit: None,
             target: None,
             closed: None,
             exposure_us: Some(1),
@@ -891,6 +893,7 @@ mod survey {
             held,
             released: false,
             fence: None,
+            judged: None,
         }
     }
 }
@@ -1217,6 +1220,13 @@ fn the_status_builder_gives_the_status_rows() {
             refusals(None, Refused::Schema)
         ),
         controls::report_schema()
+    );
+    assert_eq!(
+        twin(
+            refusals(Some(ReportError::Flag), Refused::Flag),
+            refusals(None, Refused::Flag)
+        ),
+        controls::report_label()
     );
     let stale = |serving| {
         let mut entry = super::controls::owner();

@@ -20,6 +20,7 @@ use crate::host::fencer_tests::{host as driver_of, stop as stop_table};
 use crate::host::incarnation::{Early, Parking};
 use crate::host::recover_tests::{class_of, two_reads};
 use crate::host::standby_tests::{d_record, record_d};
+use crate::host::time_namespace::Source;
 use crate::host::wait_tests::keyed;
 use crate::storage::HolderRefusal;
 use crate::storage::gate_fixture::{GEOMETRY_UNWINDS, LIMITS_UNWIND_BEHIND, bounds_of};
@@ -199,7 +200,11 @@ fn paced(
     };
     let lookup = |peer| Some(instance_of(peer));
     let begun = begin(
-        (&HostGate::qualified(), &StandbyGate::qualified()),
+        (
+            &HostGate::qualified(),
+            &StandbyGate::qualified(),
+            &Source::INITIAL,
+        ),
         &announce,
         (&inputs, &lookup, Execution::new([0; EXECUTION]), admitted),
         Sources {
@@ -212,6 +217,7 @@ fn paced(
             connect,
             arena: &arena,
             clock: &steps,
+            single: None,
         },
         Box::new(ZeroClock),
         (&mut status, || 0),
@@ -1297,7 +1303,8 @@ fn a_supervised_unnamed_host_waits_under_one_start_and_publishes_starting_once()
         start_us: 40 * S,
         tries: PUBLISH_TRIES,
     };
-    let core = RefCell::new(Core::new(Policy::new(terms, None).unwrap(), None));
+    let core =
+        RefCell::new(Core::new(Policy::new(terms, None).unwrap(), None, &Source::INITIAL).unwrap());
     let mut keeper = Unpublished::new();
     let (world, link) = (World::warm(false), Link::default());
     rewrite(&world.store, |record| ShardRecord {
@@ -1377,6 +1384,7 @@ fn a_standby_s_bring_up_is_handed_no_exit_label_and_a_restart_s_and_a_fresh_one_
     let target = Target::of(&shard_now(&World::fenced().store));
     let held = Some(Label::Held);
     assert_eq!(handed_label(Role::Standby { target }, held), None);
+    assert_eq!(handed_label(Role::Unnamed, held), None);
     assert_eq!(handed_label(Role::Restart, held), held);
     assert_eq!(handed_label(Role::Fresh, held), held);
     assert_eq!(handed_label(Role::Restart, None), None);

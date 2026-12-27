@@ -32,6 +32,7 @@ use crate::failover::retire::Target;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::host::incarnation::Begun;
 use crate::host::link::Run;
+use crate::host::time_namespace::Source;
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
 use crate::storage::SpdkAttachError;
@@ -47,7 +48,7 @@ use crate::storage::{EngineBudget, ServingClock};
 
 use super::super::super::link::{Faults, network};
 use super::super::super::owner::Keys;
-use super::super::super::owner_tests::{Mux, OWNER, PRINCIPALS, entries};
+use super::super::super::owner_tests::{Mux, PRINCIPALS, composed_owner, entries};
 use super::super::{Grounds, Pools, ROUND_US, Serving};
 use super::supervised::{HAND_OVER_TRIES, Supervised, Wire};
 use super::topology::Member;
@@ -328,6 +329,7 @@ where
         },
         arena: &grounds.buffers,
         clock: &grounds.fencer,
+        single: None,
     };
     let sources = host::Sources {
         client: &mut *client,
@@ -387,7 +389,7 @@ where
     };
     let (begun, kept) = keeping(cell, || {
         host::incarnation::begin(
-            (&gate, &standby),
+            (&gate, &standby, &Source::INITIAL),
             &announce,
             (&inputs, &fleet_instance, execution, vet),
             sources,
@@ -639,6 +641,7 @@ where
             connect,
             arena: &grounds.buffers,
             clock: &grounds.fencer,
+            single: None,
         };
         let waiting = host::incarnation::Waiting {
             stop: &stop,
@@ -652,7 +655,7 @@ where
         let _planted = host::incarnation::Early::set(early);
         keeping(cell, || {
             host::incarnation::standby(
-                (&gate, &standby),
+                (&gate, &standby, &Source::INITIAL),
                 (&link, run),
                 (&inputs, &fleet_instance),
                 (client, local),
@@ -825,7 +828,7 @@ impl Fleet<'_> {
         };
         let entries = entries();
         let endpoint = host::Endpoint {
-            config: OWNER,
+            config: composed_owner(),
             keys: Keys {
                 principals: &PRINCIPALS[..1],
                 entries: &entries[..1],
@@ -1014,6 +1017,7 @@ impl Fleet<'_> {
                     let opens = risen && !rising && !marked && !opened;
                     if !opens || self.opened(live, at) {
                         self.brought_up(at, tenure, super::BringUp::Fenced);
+                        self.cells[at].look(tenure);
                     }
                 }
                 self.rises.remove(index);

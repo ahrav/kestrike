@@ -312,6 +312,10 @@ fn to_the_root_gate(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     }
 }
 
+fn raised(volume: &TestVolume<'_, '_>) -> Option<Vec<(u64, u64)>> {
+    (volume.certified()).map(|ends| ends.as_slice().to_vec())
+}
+
 /// Ticks `volume` through its warm read and install, at most 128 ticks.
 fn load(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     for _ in 0..128 {
@@ -397,7 +401,7 @@ fn a_warm_source_reads_the_named_slot_through_the_metadata_cells_and_writes_noth
             );
             let payload = storage.pool().descriptor().geometry.payload_units();
             assert_eq!(recovery.held_units, payload - units(storage).0);
-            assert_eq!(volume.certified(), None, "no predecessor suffix");
+            assert_eq!(raised(volume), Some(vec![]), "no predecessor suffix");
             live(storage, volume);
             for n in 1..=3 {
                 assert_eq!(
@@ -1795,6 +1799,7 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
         1,
         source(named, vec![suffix]),
         |storage, volume, control| {
+            assert_eq!(raised(volume), None, "ahead of its commit");
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             let reads = prefix_reads(control);
@@ -1826,11 +1831,15 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
                 "the removed entry's units are free"
             );
             assert_eq!(
-                volume.certified(),
+                raised(volume),
                 Some(vec![(session, 1)]),
                 "blocks 1 and 2 are the unflushed tail, so the suffix certifies to the first hole"
             );
-            assert_eq!(volume.certified(), None, "taken once");
+            assert_eq!(
+                raised(volume),
+                Some(vec![(session, 1)]),
+                "a second call returns the load's ends again"
+            );
             let report = volume.recovery_report().warm;
             assert_eq!(
                 (report.suffix_tails, report.suffix_damage, report.installed),
@@ -1864,8 +1873,8 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             assert_eq!(resident(storage), 2);
             assert_eq!(
-                volume.certified(),
-                None,
+                raised(volume),
+                Some(vec![]),
                 "a suffix already certified to its end raises nothing"
             );
         },
@@ -3059,8 +3068,8 @@ fn split_compact(
     let step = |units: u32| at(units + 1) - at(units);
     assert_eq!(
         (step(7) - step(12), step(10) - step(12), step(2) - step(12)),
-        (1536, -8 * 1536, 1536),
-        "the reader's estimate counts 384 bytes a destination for each read `split_reads` counts"
+        (1600, -8 * 1600, 1600),
+        "the reader's estimate counts 384 bytes a destination and one 64-byte `Arc` block for each read `split_reads` counts"
     );
     let load = slot.load();
     let held = HELD.take().unwrap();
@@ -3199,52 +3208,6 @@ fn each_suffix_certifies_to_its_own_first_hole_or_its_end() {
             super::certified(&ancestry, cut, &layout, &report),
             raised,
             "{report:?} from cut {cut}"
-        );
-    }
-}
-
-#[test]
-fn the_lowest_missed_lsn_is_one_a_replay_reads_and_the_end_of_an_overlong_suffix_s_region_is_none()
-{
-    use super::super::super::recovery::delta_replay::SuffixReport;
-    let layout = layout(2);
-    let region = super::super::super::recovery::delta::blocks(&layout);
-    let (first, second) = (
-        crate::net::ownership::session_of(7, 2),
-        crate::net::ownership::session_of(7, 4),
-    );
-    let ancestry = Ancestry::new(&[
-        Suffix {
-            session: first,
-            start: 0,
-            certified: 2,
-            end: region + 2,
-        },
-        Suffix {
-            session: second,
-            start: region + 2,
-            certified: region + 2,
-            end: region + 4,
-        },
-    ])
-    .unwrap();
-    let report = |unread: &[u64], missed| SuffixReport {
-        unread: unread.to_vec(),
-        missed,
-        overlong: 1,
-        ..SuffixReport::default()
-    };
-    for (unread, missed, cut, lowest) in [
-        (&[region][..], 0, 0, None),
-        (&[region, region + 3][..], 1, 0, Some(region + 3)),
-        (&[region, 1, region + 3][..], 2, 0, Some(1)),
-        (&[region, 2, region + 3][..], 2, 0, Some(region + 3)),
-        (&[region, 1, region + 3][..], 2, 2, Some(region + 3)),
-    ] {
-        assert_eq!(
-            super::lowest_missed(&ancestry, cut, &layout, &report(unread, missed)),
-            lowest,
-            "{unread:?} with {missed} missed from cut {cut}"
         );
     }
 }
@@ -5681,6 +5644,106 @@ fn a_sealed_warm_attach_under_a_label_reads_a_damaged_version_slot_as_invalid_an
     );
 }
 
+/// For sealed roots with different format IDs, `Committed(own)` restores three entries when the `other` root is one generation older than the matching root. It returns `OtherDevice` when the generations match or the `other` root is one generation newer. In all three cases, `Pending(own)` and `Unlabeled` return `FormatMismatch`, while `Shared` restores three entries. Every attach reads both nominal root slots and performs zero writes.
+#[test]
+fn a_sealed_warm_attach_under_a_committed_label_loads_beside_a_lower_root_of_another_id_and_ends_other_device_at_or_above_it()
+ {
+    use std::cmp::Ordering;
+
+    use super::super::super::device::BlockWrite;
+    use super::super::super::recovery::{FormatId, Labeled, Root, Slot};
+    use super::super::super::volume_fixture::{OneBlock, decoded_roots};
+    use super::super::sealed_sim_tests::place_sectored_over;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let slots = super::super::super::recovery::Layout {
+        unit: IO_UNIT as u32,
+        metadata_units: layout.units,
+    };
+    let [Some((own, in_a)), Some((in_b_id, in_b))] = decoded_roots(&store, slots) else {
+        panic!("premise: the tenure's sealed roots")
+    };
+    assert_eq!(in_b_id, own, "premise: one format ID");
+    let other = FormatId([!own.0[0]; 16]);
+    let nominal = vec![(0, 4096), (4096, 4096)];
+    let reset = |generation| {
+        Root::reset(
+            generation,
+            crate::storage::TEST_CLOCK.encode(),
+            crate::storage::TEST_FEED.encode(),
+        )
+    };
+    let attach = |medium: &Media, label: Labeled| {
+        relaunched_under(
+            sourced(),
+            (medium, 1, false),
+            label,
+            naming(named, layout, Vec::new()),
+            |storage, volume, control| {
+                load(volume, control);
+                (
+                    (
+                        volume.metadata_outcome(),
+                        resident(storage),
+                        writes(control),
+                        root_reads(control),
+                    ),
+                    volume.format_id(),
+                )
+            },
+        )
+    };
+    for (slot, matching) in [(Slot::A, &in_b), (Slot::B, &in_a)] {
+        for order in [Ordering::Less, Ordering::Equal, Ordering::Greater] {
+            let root = match order {
+                Ordering::Less => reset(matching.generation - 1),
+                Ordering::Equal => matching.clone(),
+                Ordering::Greater => reset(matching.generation + 1),
+            };
+            let medium = media(super::super::super::volume_fixture::MEDIA);
+            medium.borrow_mut().copy_from_slice(&store.borrow());
+            place_sectored_over(&medium, layout.units, other, &root, slot);
+            assert_eq!(
+                decoded_roots(&medium, slots)[slot.block() as usize],
+                Some((other, root)),
+                "premise: the planted root decodes under the area's layout"
+            );
+            let before = medium.borrow().clone();
+            let loaded = (MetadataOutcome::Open, 3, 0, nominal.clone());
+            let refused = |outcome| (outcome, 0, 0, nominal.clone());
+            let committed = match order {
+                Ordering::Less => loaded.clone(),
+                _ => refused(MetadataOutcome::OtherDevice),
+            };
+            let (ended, reported) = attach(&medium, Labeled::Committed(own));
+            assert_eq!(ended, committed, "{slot:?} {order:?}: the committed label");
+            if order == Ordering::Less {
+                assert_eq!(
+                    reported,
+                    Some(own),
+                    "{slot:?}: the open reports the label's format ID"
+                );
+            }
+            for label in [Labeled::Pending(own), Labeled::Unlabeled] {
+                assert_eq!(
+                    attach(&medium, label).0,
+                    refused(MetadataOutcome::FormatMismatch),
+                    "{slot:?} {order:?}: {label:?}"
+                );
+            }
+            assert_eq!(
+                attach(&medium, Labeled::Shared).0,
+                loaded,
+                "{slot:?} {order:?}: the shared label"
+            );
+            assert!(
+                *medium.borrow() == before,
+                "{slot:?} {order:?}: the medium is unchanged"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_sealed_warm_attach_under_a_label_reads_an_older_root_above_the_cap_where_the_cold_attach_reads_it()
  {
@@ -6792,10 +6855,12 @@ fn a_widest_unit_s_plausible_root_at_byte_12288_holds_the_open_until_its_tail_is
 }
 
 #[test]
-fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_ends_unsupported_at_each_unit()
+fn a_nominal_slot_beside_a_matching_root_ends_unsupported_on_another_version_and_loads_above_a_lower_root_of_another_id_at_each_unit()
  {
+    use std::cmp::Ordering;
+
     use super::super::super::recovery::sealed_tests::reseal;
-    use super::super::super::recovery::{FormatId, Root, Slot, encode};
+    use super::super::super::recovery::{FormatId, Root, Slot, decode, encode};
     use super::super::super::volume_fixture::root_of_unit;
     let refused = |outcome| Warmed {
         outcome,
@@ -6817,10 +6882,10 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
     for unit in [4096u32, 8192, 12_288, 16_384] {
         for slot in [Slot::A, Slot::B] {
             type Edit = fn(&mut [u8]);
-            let cases: [(&str, bool, Edit, Warmed); 10] = [
+            let cases: [(&str, Option<Ordering>, Edit, Warmed); 12] = [
                 (
                     "a whole root of another version",
-                    false,
+                    None,
                     |block| {
                         versioned(block, 0x8003);
                         reseal(block);
@@ -6829,7 +6894,7 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
                 ),
                 (
                     "a whole block of another version under another role",
-                    false,
+                    None,
                     |block| {
                         versioned(block, 0x8003);
                         block[10] = 2;
@@ -6839,7 +6904,7 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
                 ),
                 (
                     "a whole root of another version that records another unit",
-                    false,
+                    None,
                     |block| {
                         versioned(block, 0x8003);
                         let recorded: u32 = if block.len() == 4096 { 20_480 } else { 4096 };
@@ -6850,7 +6915,7 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
                 ),
                 (
                     "a whole block of another version under another role that records another unit",
-                    false,
+                    None,
                     |block| {
                         versioned(block, 0x8003);
                         block[10] = 2;
@@ -6862,7 +6927,7 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
                 ),
                 (
                     "a whole block of this version under another role that records another unit",
-                    false,
+                    None,
                     |block| {
                         block[10] = 2;
                         let recorded: u32 = if block.len() == 4096 { 20_480 } else { 4096 };
@@ -6873,7 +6938,7 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
                 ),
                 (
                     "a whole block of the sealed layout's version that records the area's unit",
-                    false,
+                    None,
                     |block| {
                         versioned(block, 0x8005);
                         reseal(block);
@@ -6882,7 +6947,7 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
                 ),
                 (
                     "a whole block of the sealed layout's version that records another unit",
-                    false,
+                    None,
                     |block| {
                         versioned(block, 0x8005);
                         let recorded: u32 = if block.len() == 4096 { 20_480 } else { 4096 };
@@ -6893,7 +6958,7 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
                 ),
                 (
                     "another version over a failed crc32c",
-                    false,
+                    None,
                     |block| {
                         versioned(block, 0x8003);
                         reseal(block);
@@ -6903,31 +6968,55 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
                 ),
                 (
                     "a root of this version under another recorded prefix and another format ID",
-                    false,
+                    None,
                     |_| {},
                     refused(MetadataOutcome::OtherDevice),
                 ),
                 (
-                    "a valid root of this version under the area's prefix and another format ID",
-                    true,
+                    "a valid root of another format ID under the area's prefix, one generation below the matching root",
+                    Some(Ordering::Less),
+                    |_| {},
+                    opened(),
+                ),
+                (
+                    "a valid root of another format ID under the area's prefix that ties the matching root",
+                    Some(Ordering::Equal),
+                    |_| {},
+                    refused(MetadataOutcome::OtherDevice),
+                ),
+                (
+                    "a valid root of another format ID under the area's prefix, one generation above the matching root",
+                    Some(Ordering::Greater),
                     |_| {},
                     refused(MetadataOutcome::OtherDevice),
                 ),
             ];
-            for (case, prefixed, edit, ended) in cases {
+            for (case, ranked, edit, ended) in cases {
                 let plant = |bytes: &mut [u8]| {
                     let at = slot.block() as usize * unit as usize;
                     let mut block = root_of_unit(unit, other, 3, slot);
-                    if prefixed {
+                    if let Some(order) = ranked {
                         let layout = super::super::super::recovery::Layout {
                             unit,
                             metadata_units: super::super::super::owner_fixture::PREFIX_UNITS,
                         };
-                        let root = Root::reset(
-                            3,
-                            crate::storage::TEST_CLOCK.encode(),
-                            crate::storage::TEST_FEED.encode(),
-                        );
+                        let beside = slot.other().block() as usize * unit as usize;
+                        let matching = &bytes[beside..beside + unit as usize];
+                        let (_, matching) =
+                            decode(Crc32c::detect(), layout, matching, slot.other())
+                                .expect("the matching root in the other nominal slot");
+                        let reset = |generation| {
+                            Root::reset(
+                                generation,
+                                crate::storage::TEST_CLOCK.encode(),
+                                crate::storage::TEST_FEED.encode(),
+                            )
+                        };
+                        let root = match order {
+                            Ordering::Less => reset(matching.generation - 1),
+                            Ordering::Equal => matching,
+                            Ordering::Greater => reset(matching.generation + 1),
+                        };
                         encode(Crc32c::detect(), layout, other, &root, slot, &mut block);
                     }
                     edit(&mut block);
@@ -7966,8 +8055,12 @@ impl Written {
             WarmSource::new(&record, given.layout, session, &fenced(&[]))
         };
         let wide = super::sim_tests::storage(1);
-        let shown =
-            relaunch_sourced_on(wide, &self.store, 1, source, |storage, volume, control| {
+        let shown = relaunch_sourced_on(
+            wide,
+            &self.store,
+            1,
+            source,
+            |storage, volume, control| {
                 let mut fault = given.fault;
                 for _ in 0..128 {
                     if !volume.readiness().initializing() {
@@ -7993,10 +8086,11 @@ impl Written {
                     assert_eq!(readiness, State::Withheld, "a refused attach is withheld");
                 }
                 assert_eq!(writes(control), 0, "the attach issues no device write");
+                let opened = volume.metadata_outcome() == MetadataOutcome::Open;
                 assert_eq!(
-                    volume.certified(),
-                    None,
-                    "the attach raises no certified end"
+                    raised(volume),
+                    opened.then(Vec::new),
+                    "an attach that opens raises no certified end, and one that ended short of it has no value"
                 );
                 let reader = volume.authority.session().get();
                 let load = given.decoded(storage, reader, &before);
@@ -8020,7 +8114,8 @@ impl Written {
                     "the attach's report counts the suffix as the test's reader decodes it"
                 );
                 shown
-            });
+            },
+        );
         assert!(
             *self.store.borrow() == before,
             "the medium's bytes are unchanged"

@@ -47,6 +47,7 @@ use super::link::{Incarnation, Status, StatusCell};
 use super::supervise::{Core, Event, Output, Policy, State, Terms, Unpublished};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
+use crate::host::time_namespace::Source;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/starting.qnt");
@@ -338,7 +339,7 @@ impl World {
     fn new(driver: Driver) -> Self {
         Self {
             driver,
-            core: Core::new(policy(), None),
+            core: Core::new(policy(), None, &Source::INITIAL).unwrap(),
             keeper: Unpublished::new(),
             cell: StatusCell::default(),
             agent: agent(),

@@ -20,6 +20,7 @@ use crate::host::agent::tests::{boot_of, keys, planted, reader_key, reporting, s
 use crate::host::agent::{Agent, HostSample, Inputs, RESTART_GRACE_US, Synced};
 use crate::host::link::tests::run;
 use crate::host::link::{Inbound, Status};
+use crate::host::time_namespace::Source;
 
 use super::actuate::{Cell, take_over};
 use super::moves::{BOUND, Row, enrolls, row, zone};
@@ -145,7 +146,14 @@ impl Walk {
             let identity = (*own, boot_of(*own), 500);
             let writer = reporting(*own, 3 * S);
             let gate = HostGate::qualified();
-            Agent::new(&gate, identity, bounds(), keys(*own, &peers), writer).unwrap()
+            Agent::new(
+                (&gate, &Source::INITIAL),
+                identity,
+                bounds(),
+                keys(*own, &peers),
+                writer,
+            )
+            .unwrap()
         };
         let now = cell.now_us;
         let mut pids = vec![0; HOSTS as usize];

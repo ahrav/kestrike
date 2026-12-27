@@ -383,9 +383,35 @@ fn unbacked(report: &super::Report, row: &super::ShardReport) -> Option<&'static
     (!(accounted && listed)).then_some(UNACCOUNTED)
 }
 
+pub(crate) fn fenced_at_each_look(
+    evidence: &super::Evidence,
+    versions: &[ShardRecord],
+    (shard, tenure): (Shard, Tenure),
+) -> bool {
+    use crate::failover::records::EventKind;
+    use crate::failover::retire::Target;
+    let names = |version: &&ShardRecord| super::owners::tenure_at(Target::of(version)) == tenure;
+    let ended_at = |look: u64| {
+        versions.iter().filter(names).any(|version| {
+            let mut volumes = evidence.volume_histories.iter();
+            let held = volumes.find(|(volume, _)| *volume == version.active);
+            let held = held.and_then(|(_, records)| records.iter().find(|(at, _)| *at == look));
+            let entry = held.and_then(|(_, record)| record.latest_entry(version.owner));
+            entry.is_some_and(|(_, entry)| entry.kind == EventKind::Ended)
+        })
+    };
+    let own = |look: &&(Shard, Tenure, u64)| (look.0, look.1) == (shard, tenure);
+    let mut looks = evidence
+        .looks
+        .iter()
+        .filter(own)
+        .map(|look| look.2)
+        .peekable();
+    looks.peek().is_some() && looks.all(ended_at)
+}
+
 pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
     use super::BringUp;
-    use crate::failover::records::EventKind;
     let evidence = &report.evidence;
     let (shard, tenure, host, ended) = evidence.activations[at];
     let mut rows = report.shards.iter();
@@ -405,20 +431,11 @@ pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
         super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
     });
     let succeeded = named.is_some_and(|named| versions[named..].iter().any(|v| v.owner != host));
-    let detached = || {
-        let volume = named.map(|named| versions[named].active);
-        let histories = evidence.volume_histories.iter();
-        let mut of_volume = histories.filter(|(of, _)| Some(*of) == volume);
-        of_volume.any(|(_, versions)| {
-            let mut entries = (versions.iter()).filter_map(|(_, record)| record.latest_entry(host));
-            entries.any(|(_, entry)| entry.kind == EventKind::Ended)
-        })
-    };
     match ended {
         BringUp::Rising | BringUp::Opened => last || faulted || succeeded,
         BringUp::Crashed => evidence.losses.hosts.contains(&(shard.get(), host)),
         BringUp::Deposed => succeeded,
-        BringUp::Fenced => detached(),
+        BringUp::Fenced => fenced_at_each_look(evidence, versions, (shard, tenure)),
         BringUp::Refused => !row.blockers.is_empty(),
         BringUp::Served => true,
     }

@@ -17,7 +17,7 @@ use crate::failover::records::{
 use crate::failover::sim::{host, layout};
 use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
 use crate::storage::store::{Client, Key};
-use crate::storage::store_tests::{OWNER, SPARE, client};
+use crate::storage::store_tests::{OWNER, SPARE, client, shard};
 
 type Steps = Reconciler<AsReconciler<Shared>, MemLog>;
 
@@ -56,7 +56,7 @@ fn attached_record() -> VolumeRecord {
         fence: 0,
         pairs: Vec::new(),
         events: vec![attach_event(OWNER, ERA)],
-        shard: None,
+        shard: Some(shard()),
     }
 }
 
@@ -75,7 +75,7 @@ fn held(store: &Shared) -> (usize, VolumeRecord) {
 fn provisioned() -> (Shared, Steps) {
     let store = Shared::new();
     let mut steps = reconciler(&store);
-    steps.provision(volume(), layout()).unwrap();
+    steps.provision(shard(), volume(), layout()).unwrap();
     (store, steps)
 }
 

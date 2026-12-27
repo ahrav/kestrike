@@ -283,6 +283,16 @@
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn assess",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/supervise.rs",
+     "symbol": "pub struct Core",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/supervise/shell.rs",
+     "symbol": "pub fn supervise",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -1209,6 +1219,16 @@
     {
      "path": "crates/kestrike/src/soak/acceptance.rs",
      "symbol": "pub fn exit_status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/soak/output.rs",
+     "symbol": "pub(super) fn delivered",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/soak/bound.rs",
+     "symbol": "pub(super) fn started_within",
      "sha256": null
     }
    ],
@@ -2203,6 +2223,7 @@
     "exit-restarting",
     "exit-stuck",
     "handoff-due",
+    "report-label",
     "report-schema",
     "wave-halted"
    ],

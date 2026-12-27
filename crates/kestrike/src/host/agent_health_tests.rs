@@ -7,6 +7,7 @@ use crate::host::link::{Incarnation, Status, StatusCell};
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Output, PUBLISH_TRIES, Policy, Terms, Unpublished,
 };
+use crate::host::time_namespace::Source;
 
 const S: u64 = 1_000_000;
 const GRACE: u64 = 60 * S;
@@ -281,7 +282,10 @@ fn under_the_supervisor_s_backoff_the_bit_turns_at_the_first_start_more_than_one
  {
     let policy = working_policy();
     for (run_us, turning, inside_us) in [(0, 11, 55 * S), (8 * S, 6, 47 * S)] {
-        let (mut core, mut keeper) = (Core::new(policy, None), Unpublished::new());
+        let (mut core, mut keeper) = (
+            Core::new(policy, None, &Source::INITIAL).unwrap(),
+            Unpublished::new(),
+        );
         let mut agent = agent();
         turn(&mut agent, 0, Some(&named()), &[]);
         let (mut starts, mut now, mut turned) = (Vec::new(), S, None);
@@ -335,7 +339,10 @@ fn working_policy() -> Policy {
 
 #[test]
 fn an_agent_s_restart_begins_the_clock_anew_80_s_behind_its_first_sync_at_starts_of_8_s() {
-    let (mut core, mut keeper) = (Core::new(working_policy(), None), Unpublished::new());
+    let (mut core, mut keeper) = (
+        Core::new(working_policy(), None, &Source::INITIAL).unwrap(),
+        Unpublished::new(),
+    );
     let (mut old, mut new) = (agent(), agent());
     turn(&mut old, 0, Some(&named()), &[]);
     let (mut starts, mut now) = (Vec::new(), S);
@@ -538,7 +545,10 @@ fn a_row_left_by_a_final_stop_a_supervisor_that_is_down_or_a_launch_that_fails_r
             other => panic!("a tick with no child running starts one: {other:?}"),
         };
 
-        let (mut core, mut keeper) = (Core::new(working_policy(), None), Unpublished::new());
+        let (mut core, mut keeper) = (
+            Core::new(working_policy(), None, &Source::INITIAL).unwrap(),
+            Unpublished::new(),
+        );
         let mut stopped = agent();
         turn(&mut stopped, 0, Some(&named()), &[]);
         let incarnation = started(&mut core, S);
@@ -555,7 +565,10 @@ fn a_row_left_by_a_final_stop_a_supervisor_that_is_down_or_a_launch_that_fails_r
 
         let mut down = agent();
         turn(&mut down, 0, Some(&named()), &[]);
-        let incarnation = started(&mut Core::new(working_policy(), None), S);
+        let incarnation = started(
+            &mut Core::new(working_policy(), None, &Source::INITIAL).unwrap(),
+            S,
+        );
         turn(&mut down, 10 * S, None, &[left(incarnation)]);
         assert!(down.healthy(10 * S + GRACE), "{phase:?}: no supervisor");
         assert!(
@@ -563,7 +576,10 @@ fn a_row_left_by_a_final_stop_a_supervisor_that_is_down_or_a_launch_that_fails_r
             "{phase:?}: no supervisor"
         );
 
-        let (mut core, mut keeper) = (Core::new(working_policy(), None), Unpublished::new());
+        let (mut core, mut keeper) = (
+            Core::new(working_policy(), None, &Source::INITIAL).unwrap(),
+            Unpublished::new(),
+        );
         let mut unlaunched = agent();
         turn(&mut unlaunched, 0, Some(&named()), &[]);
         let mut incarnation = started(&mut core, S);
@@ -939,7 +955,10 @@ fn a_living_park_behind_a_turned_clock_reads_unhealthy_for_the_last_0_7_s_of_a_3
 #[test]
 fn a_serving_status_replaced_in_the_cell_ahead_of_the_agent_s_take_leaves_the_clock_turned() {
     for take_serving in [false, true] {
-        let (mut core, mut keeper) = (Core::new(working_policy(), None), Unpublished::new());
+        let (mut core, mut keeper) = (
+            Core::new(working_policy(), None, &Source::INITIAL).unwrap(),
+            Unpublished::new(),
+        );
         let cell = StatusCell::default();
         let mut agent = agent();
         turn(&mut agent, 0, Some(&named()), &[]);

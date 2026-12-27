@@ -155,10 +155,21 @@ impl ArenaFailure {
                 phase: InitPhase::Map,
                 code: code @ OsCode(libc::ENOMEM),
                 ..
-            } => (
-                format!("the Map of {asked} failed: {}", words(code)),
-                Some(format!("reserve {free}, and run again")),
-            ),
+            } => {
+                let limit = match config.hugepage() {
+                    HugepageSize::TwoMiB => "hugetlb.2MB.rsvd.max",
+                    HugepageSize::OneGiB => "hugetlb.1GB.rsvd.max",
+                };
+                (
+                    format!(
+                        "the Map of {asked} failed: {}, as it does where the pages run short there or this process's hugetlb control group is at its reservation limit ({limit})",
+                        words(code)
+                    ),
+                    Some(format!(
+                        "reserve {free}, or raise that limit, and run again"
+                    )),
+                )
+            }
             InitError::Os {
                 phase: InitPhase::Populate,
                 code: code @ OsCode(libc::EFAULT),

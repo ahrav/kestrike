@@ -989,14 +989,20 @@ impl Tick<'_> {
     /// the survey read it as the shard's silent standby (SILENT-STANDBY), it stands at the unhealthy count while the
     /// record names another standby or none, its held report states a refused check of its host-local record for
     /// the shard (`plan::refuses`), or this call ended its attach of the shard's active volume.
-    fn lost(&self, record: &ShardRecord, host: Host) -> bool {
+    fn lost(&self, record: &ShardRecord, volume: &VolumeRecord, host: Host) -> bool {
         let shard = record.shard;
         let held = records(self.view, shard);
         let yields = held.is_some_and(|held| drained(self.view, held, host));
         let named = record.standby == Some(host);
         let surveyed = held.is_some_and(|held| held.record.standby == Some(host));
         let silent = named && surveyed && self.silent.contains(&shard);
-        let timed = !named && self.failed.contains(&(shard, host));
+        let paired = volume.enrolled(host).is_some();
+        let stands = held.is_none_or(|held| {
+            let surveyed = &held.active;
+            surveyed.live(host) == volume.live(host)
+                && surveyed.enrolled(host) == volume.enrolled(host)
+        });
+        let timed = !(named && paired) && stands && self.failed.contains(&(shard, host));
         let unhealthy = !named && unhealthy(self.view, host);
         let refuses = held.is_some() && refuses(report(self.view, host), record);
         let failed = yields || silent || timed || unhealthy || refuses;
@@ -1046,7 +1052,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink + LoopClock),
     ) -> Result<Vec<Outcome>, Discard> {
         let now_us = clock.elapsed_us().ok_or(Discard::Unread)?;
-        let (surveyed_us, started_us) = self.admits(survey, now_us)?;
+        let admitted = self.admits(survey, now_us);
+        if admitted == Err(Discard::Overrun) {
+            self.survey.slots.overran();
+        }
+        let (surveyed_us, started_us) = admitted?;
         self.actuated = survey.status().tick;
         self.page_zero.clear();
         let surveyed = (self.actuated, surveyed_us);
@@ -2045,7 +2055,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let population = Population { cap };
                 let bounds = self.bounds.bounds();
                 let known = |held| active_in(&tick.ordered, held);
-                let lost = |record: &ShardRecord, host| tick.lost(record, host);
+                let lost = |record: &ShardRecord, volume: &VolumeRecord, host| {
+                    tick.lost(record, volume, host)
+                };
                 budget.writes -= 1;
                 let reserved = (self.reconciler).reserve(
                     gate,
@@ -2106,7 +2118,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 target,
             } => {
                 let held = Entry { target, host };
-                let lost = |record: &ShardRecord, host| tick.lost(record, host);
+                let lost = |record: &ShardRecord, volume: &VolumeRecord, host| {
+                    tick.lost(record, volume, host)
+                };
                 budget.writes -= 1;
                 let released = match self.reconciler.release(gate, zone, shard, held, lost) {
                     Ok(false) => Verdict::Advance,

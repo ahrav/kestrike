@@ -3,6 +3,7 @@ use super::agent::tests::{boot_of, keys, record, reporting, slices};
 use super::agent::{Agent, HostSample, Inputs, RESTART_GRACE_US, Synced};
 use super::link::tests::run;
 use super::link::{Inbound, Status};
+use super::time_namespace::Source;
 use crate::failover::arbiter::{ArbiterBounds, Clock, Partition};
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::host::{Revalidated, WatchBounds};
@@ -121,7 +122,7 @@ impl Zone {
             let identity = (*own, boot_of(*own), 500);
             let writer = reporting(*own, 3 * SECOND);
             Agent::new(
-                &HostGate::qualified(),
+                (&HostGate::qualified(), &Source::INITIAL),
                 identity,
                 b,
                 keys(*own, &peers),

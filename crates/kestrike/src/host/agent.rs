@@ -117,6 +117,7 @@ use std::collections::BTreeMap;
 use super::duties::STATUS_US;
 use super::gate::HostGate;
 use super::link::{Inbound, Incarnation, Status};
+use super::time_namespace;
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
 use crate::failover::attachments::InstanceId;
 use crate::failover::detect::Liveness;
@@ -128,9 +129,9 @@ use crate::failover::detect::host::{
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
-    BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HeldShape, HostState, MAX_ENTRIES,
-    Members, Phase, RecordedRole, RecoveryOutcome, SealError, VolumeEntry, Writer, held_tenure,
-    producer_missing,
+    BuildIdentity, ClockTrust, Detector, Ended, Gauge, Headroom, Health, HeldShape, HostState,
+    MAX_ENTRIES, Members, Phase, RecordedRole, RecoveryOutcome, SealError, VolumeEntry, Writer,
+    held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{HostProjection, Projection};
@@ -263,6 +264,9 @@ pub struct Outputs {
     pub probes_refused: Vec<ProbeError>,
     /// Why the writer sealed no report at a turn that reached its due time.
     pub seal_refused: Option<SealError>,
+    /// The number of status entries the turn's seal left out of the report: each one [`Agent::own_entry`] or
+    /// `VolumeEntry::encode` refused.
+    pub entries_refused: u64,
     /// The earliest later time the agent has work at, when one exists.
     pub deadline: Option<u64>,
 }
@@ -433,6 +437,23 @@ pub struct Agent {
 /// One synced record as [`Agent::stands`] reads it.
 type Listed = (Shard, ShardGeneration, u32, Option<VolumeId>);
 
+/// Reasons [`Agent::new`] refuses construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unbuilt {
+    /// [`time_namespace::check`] rejected the agent process's time namespace.
+    TimeNamespace(time_namespace::Refused),
+    Watch(WatchRefusal),
+}
+
+impl std::fmt::Display for Unbuilt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TimeNamespace(refused) => write!(f, "{refused}"),
+            Self::Watch(refused) => write!(f, "WatchRefusal::{refused:?}"),
+        }
+    }
+}
+
 impl Agent {
     /// `new` builds the detector with the self-suspicion threshold [`SELF_SUSPECT`] in place of `watch`'s. `boot` is a
     /// nonce drawn fresh at each agent start, and `booted_at_us` the host's wall clock at that start in microseconds
@@ -441,21 +462,23 @@ impl Agent {
     ///
     /// # Errors
     ///
+    /// [`Agent::new`] checks `time` before validating the watch.
     /// `new` returns [`WatchRefusal::Duplicate`] for a key list that names a host twice, then the refusal of
     /// [`Watch::new`].
     pub fn new(
-        _gate: &HostGate,
+        (_gate, time): (&HostGate, &time_namespace::Source<'_>),
         (own, boot, booted_at_us): (Host, [u8; 16], u64),
         watch: WatchBounds,
         mut keys: Keys,
         (writer, build, instance): (Writer, BuildIdentity, Option<InstanceId>),
-    ) -> Result<Self, WatchRefusal> {
+    ) -> Result<Self, Unbuilt> {
+        time_namespace::check(time).map_err(Unbuilt::TimeNamespace)?;
         keys.peers.sort_unstable_by_key(|(host, _)| *host);
         keys.probers.sort_unstable_by_key(|(host, _)| *host);
         let peers_twice = keys.peers.windows(2).any(|pair| pair[0].0 == pair[1].0);
         let probers_twice = keys.probers.windows(2).any(|pair| pair[0].0 == pair[1].0);
         if peers_twice || probers_twice {
-            return Err(WatchRefusal::Duplicate);
+            return Err(Unbuilt::Watch(WatchRefusal::Duplicate));
         }
         let bounds = WatchBounds {
             self_suspect: SELF_SUSPECT,
@@ -466,7 +489,7 @@ impl Agent {
             boot,
             booted_at_us,
             h: bounds.detect.h,
-            watch: Watch::new(own, boot, bounds)?,
+            watch: Watch::new(own, boot, bounds).map_err(Unbuilt::Watch)?,
             keys: Prepared {
                 own: keys.own,
                 peers: keys.peers,
@@ -741,7 +764,7 @@ impl Agent {
         };
         // A volume gives a report one candidate, since the report's codec refuses a second entry of one volume, and
         // a latched volume's candidate is its latch. The first `MAX_ENTRIES` candidates that seal are the report's.
-        let entries: Vec<VolumeEntry> = {
+        let (entries, refused): (Vec<VolumeEntry>, u64) = {
             // What a candidate seals: its status's own entry with the status's phase and exit label, where that
             // entry encodes.
             let seals = |status: &Status| {
@@ -809,12 +832,18 @@ impl Agent {
                     .filter(|status| self.began_short(status))
                     .filter(unlatched)
             };
-            (pass(true).chain(begun()).chain(pass(false)))
+            let entries = (pass(true).chain(begun()).chain(pass(false)))
                 .chain(placeless(true, false).chain(placeless(false, false)))
                 .filter_map(seals)
                 .take(MAX_ENTRIES)
-                .collect()
+                .collect();
+            // The count runs over every fresh row and every standing latch, whatever place the passes give it.
+            let read = (self.fresh(now).filter(|row| !Self::final_held(row)))
+                .chain(self.latched.iter().filter(standing));
+            let left_out = read.filter(|status| status.entry.is_some() && seals(status).is_none());
+            (entries, left_out.count() as u64)
         };
+        out.entries_refused = refused;
         // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
         // produce no owned role's entry. Neither does the final entry of an incarnation that ended ahead of serving
         // (EARLY-END in `recover`), whose process has ended too: an entry with no tenure whose phase is none of
@@ -848,6 +877,10 @@ impl Agent {
                 })
             }))
         });
+        let clock = match self.watch.trusts(now, inputs.clock) {
+            true => ClockTrust::Trusted,
+            false => ClockTrust::Untrusted,
+        };
         let host = HostState {
             build: self.build,
             headroom: inputs.host.headroom,
@@ -856,10 +889,14 @@ impl Agent {
             } else {
                 Health::Unhealthy
             }),
-            detector: Detector::of(&self.watch.census()),
+            detector: Detector {
+                clock: Some(clock),
+                ..Detector::of(&self.watch.census())
+            },
             producer_missing: produced.unwrap_or(Members::Unavailable),
             recovery_io: inputs.host.recovery_io,
             instance: self.instance,
+            entries_refused: Some(refused),
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => out.report = Some(report),

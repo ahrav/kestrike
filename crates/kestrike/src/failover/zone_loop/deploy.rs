@@ -49,7 +49,9 @@
 //!   in this order: a retirement request, a volume state, the `SelfSuspect` or `QuorumUnreachable` of
 //!   QUORUM-PREMISE on a `Protected` shard, `StandbyUnknown`, `MoveBound`, `OwnerNotReady`, the device hold of
 //!   another attached
-//!   host (DEVICE-HOLD-GUARD), and an enrollment blocker. The gate reads a transfer by its target's
+//!   host (DEVICE-HOLD-GUARD), and an enrollment blocker. While the owner's attach is live, a survey that finds no
+//!   slot for an owed mark reports `AttachClosed` with `closed` `EntryCap` on the `Protected` row. `AttachClosed`
+//!   takes precedence over the owner's hold and the standby's `SelfSuspect`. The gate reads a transfer by its target's
 //!   report and a restart by a fresh report of its host, so the view's blocker is its one reading of a held restart
 //!   of a transfer's outgoing owner. The phase therefore gives a shard on which the gate can watch an action this
 //!   tick ([`Gate::watchable`]) and whose records show the owner's hold (`plan::owner_hold`: a
@@ -172,6 +174,8 @@ pub enum OpenRefusal {
     /// The open phase's gate holds a latched halt, and [`Gate::fits`] rejects the new bounds for the state retained
     /// across a reopen.
     Unfit(Reason),
+    /// A queued `Handoff`, `Start` or `Rollback` blocks reopening while the open phase's gate is unhalted.
+    Queued,
 }
 
 /// The caller's reading of the preceding gate (PREDECESSOR).
@@ -316,7 +320,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// runs from the admission whenever the first copy leaves. [`OpenRefusal::Life`] when `bounds.authorization_us()`
     /// is at most the loop's tick. [`OpenRefusal::Unfit`] when the open phase's gate
     /// holds a latched halt and the state that the reopen keeps ([`Gate::succeeding`]) does not fit `bounds`
-    /// ([`Gate::fits`]). A refused open leaves the phase as it stood: a
+    /// ([`Gate::fits`]). [`OpenRefusal::Queued`] when the open phase's gate is unhalted and a `Handoff`, a `Start`
+    /// or a `Rollback` waits in the queue. A refused open leaves the phase as it stood: a
     /// refused reopen keeps the open phase and its gate, and a refused first open leaves the phase closed.
     pub fn open_deploy(
         &mut self,
@@ -347,6 +352,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         if let Some(Err(reason)) = (self.deploy.as_ref()).map(|deploy| deploy.gate.fits(&bounds)) {
             return Err(OpenRefusal::Unfit(reason));
+        }
+        let decides = |command: &Command| {
+            matches!(
+                command,
+                Command::Handoff { .. } | Command::Start { .. } | Command::Rollback { .. }
+            )
+        };
+        let queued = (self.deploy.as_ref()).is_some_and(|deploy| {
+            deploy.gate.halt().is_none() && deploy.commands.iter().any(decides)
+        });
+        if queued {
+            return Err(OpenRefusal::Queued);
         }
         let first = self.deploy.is_none();
         let (mut gate, commands) = match self.deploy.take() {
@@ -625,6 +642,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         _ => row.blocker,
                     },
                     enrolled,
+                    capped: row.state == ShardState::Protected && row.closed.is_some(),
                 })
             })
             .collect();

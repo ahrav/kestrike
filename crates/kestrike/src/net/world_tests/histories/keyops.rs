@@ -1409,27 +1409,29 @@ pub(super) fn close_storage(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// marks the check, an admitted operation is the violation its rule names,
 /// and any other refusal leaves the premise unformed.
 fn closed_admits_nothing(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    match publication(world, now, live_deadline(now), FillPublishError::Closed) {
-        Answer::Refused => {}
-        Answer::Published => {
+    let published = match publication(world, now, live_deadline(now), FillPublishError::Closed) {
+        Answer::Refused => false,
+        Answer::Published => true,
+        Answer::Other => return unformed(world, CLOSED_REFUSED),
+    };
+    let fill = world
+        .storage()
+        .begin_fill(&key(2), CacheVersion(0), 2, &mut budget())
+        .map(|attempt| attempt.abort());
+    let closed = world.history.marks.contains(&STORAGE_CLOSED);
+    match fill {
+        Ok(()) if !published || closed => {
+            return fail(world, Obligation::History, ADMITTED_CLOSED);
+        }
+        _ if published => {
             return fail(
                 world,
                 Obligation::History,
                 "a publication after the cache closed",
             );
         }
-        Answer::Other => return unformed(world, CLOSED_REFUSED),
-    }
-    match world
-        .storage()
-        .begin_fill(&key(2), CacheVersion(0), 2, &mut budget())
-    {
         Err(BeginError::Closed) => {}
-        Ok(attempt) => {
-            attempt.abort();
-            return fail(world, Obligation::History, ADMITTED_CLOSED);
-        }
-        Err(_) => return unformed(world, CLOSED_REFUSED),
+        _ => return unformed(world, CLOSED_REFUSED),
     }
     judge_closed_lookup(world, CLOSED_REFUSED)
 }

@@ -801,6 +801,9 @@
     ],
     "aarch64-entropy-svc": [
       "isa: entropy-svc ran 8 times; aarch64 svc=true"
+    ],
+    "aarch64-writer-order": [
+      "isa: writer-order read UnorderedWriter; aarch64 ordered=false"
     ]
   },
   "targets": {

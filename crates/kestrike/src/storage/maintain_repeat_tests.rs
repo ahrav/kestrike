@@ -321,6 +321,9 @@ fn two_calls_with_no_return_between_them_leave_one_unit_of_the_retired_allowance
         low_units: 10,
         min_free_slots: 1,
         retired_units: allowance,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     }));
     for n in 1..=12 {
         publish(&storage, key(n), u64::MAX, &[n; 100]);
@@ -381,6 +384,9 @@ fn a_retired_charge_past_the_allowance_refuses_the_victim_and_keeps_the_gate() {
         low_units: 2,
         min_free_slots: 1,
         retired_units: largest,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     }));
     let invalidated = largest as u8 + 1;
     for n in 1..=invalidated + 2 {
@@ -496,6 +502,9 @@ fn a_call_at_4096_steps_takes_its_most_victims_within_the_budget_bound_and_alloc
         low_units: 590,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let body_cap = super::publish_tests::storage_config(slots).body_cap;
     let mut storage = storage_arena(units, Some(marks), body_cap, 1, 0, slots);
@@ -639,6 +648,9 @@ fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fill
             low_units: 590,
             min_free_slots: 1,
             retired_units: u64::MAX,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         },
     );
     let buffers = arena_with(4, 9);
@@ -1033,6 +1045,9 @@ fn a_cold_member_behind_a_read_one_is_the_victim_and_each_member_the_pass_leaves
         low_units: 4,
         min_free_slots: 1,
         retired_units: 3,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let two_units = crate::storage::IO_UNIT + 1;
     let storage = &storage_arena(16, Some(marks), two_units, 1, 0, 40);
@@ -1091,6 +1106,9 @@ fn two_unit_members(resident: u32) -> TwoUnit {
         low_units: 6,
         min_free_slots: 1,
         retired_units: 4,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let two_units = crate::storage::IO_UNIT + 1;
     let objects = resident as usize + 1;
@@ -1314,6 +1332,9 @@ fn a_round_continues_only_from_the_member_its_pass_stopped_at() {
         low_units: 4,
         min_free_slots: 1,
         retired_units: 3,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let two_units = crate::storage::IO_UNIT + 1;
     let storage = &storage_arena(16, Some(marks), two_units, 1, 0, 40);
@@ -1518,6 +1539,9 @@ fn small_ahead_of_wide() -> (Leaked, Vec<u8>) {
         low_units: 12,
         min_free_slots: 1,
         retired_units: 5,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let two_units = crate::storage::IO_UNIT + 1;
     let fills = [2usize];
@@ -1708,6 +1732,9 @@ fn a_refusal_the_call_s_own_victims_cause_ends_the_stage_so_uniform_gets_hit_at_
         low_units: unwatched.placeable_ceiling(),
         min_free_slots: 1,
         retired_units: 2 * unwatched.largest_geometry().total_units() + 1,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let low_units = (stream_config(Some(ceiling)).validate().unwrap())
         .structural_floor(1)

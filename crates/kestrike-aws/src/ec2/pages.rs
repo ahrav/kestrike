@@ -26,7 +26,7 @@ use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::ZoneBounds;
 
-use crate::client::{Client, Fault};
+use crate::client::{Client, Fault, once_more};
 use crate::clock::Clock;
 use crate::ec2::query::{self, next_token};
 use crate::ec2::xml::Element;
@@ -260,7 +260,8 @@ impl ZoneListing {
             if let Some(token) = followed.last() {
                 params.push(("NextToken", token));
             }
-            let reply = query::send(client, action, &params, deadline).map_err(Refusal::Call)?;
+            let send = || query::send(client, action, &params, deadline);
+            let reply = once_more(send, |fault| Some(*fault)).map_err(Refusal::Call)?;
             let page =
                 query::document(&reply, action).ok_or_else(|| Refusal::of_reply(action, &reply))?;
             let set = page.items(describe.set).ok_or(Refusal::Reply { action })?;
