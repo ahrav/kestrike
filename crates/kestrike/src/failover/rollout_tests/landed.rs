@@ -144,7 +144,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 25] = [
+const BREAKS: [Break; 26] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -212,9 +212,17 @@ const BREAKS: [Break; 25] = [
     },
     Break {
         family: "Status",
-        change: "status-gate-hold-alarm",
+        change: "status-move-bound-counts",
         migration: Migration::Telemetry {
             step: (8, 9),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-gate-hold-alarm",
+        migration: Migration::Telemetry {
+            step: (9, 10),
             reader: STATUS_ROAD,
         },
     },

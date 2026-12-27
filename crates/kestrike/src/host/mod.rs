@@ -173,6 +173,8 @@ mod agent_composed_tests;
 #[cfg(test)]
 mod agent_hosts_tests;
 #[cfg(test)]
+mod agent_restart_tests;
+#[cfg(test)]
 pub(crate) mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;

@@ -270,6 +270,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/storage/portable/expiry.rs",
      "symbol": "pub fn portable",
      "sha256": null
@@ -282,6 +287,16 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
      "symbol": "fn shard_records",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/slot.rs",
+     "symbol": "pub(super) fn slots",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn assess",
      "sha256": null
     },
     {
@@ -1180,6 +1195,11 @@
      "path": "crates/kestrike/src/failover/standbys.rs",
      "symbol": "pub fn need",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -2037,6 +2057,11 @@
      "path": "crates/kestrike/src/failover/records.rs",
      "symbol": "pub(crate) fn preemptable",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(super) fn unheld_status",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2678,12 +2703,28 @@
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub(crate) fn bound",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/slot.rs",
+     "symbol": "pub(super) fn slots",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/slot.rs",
+     "symbol": "fn served",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn choose",
+     "sha256": null
     }
    ],
    "alarms": [
     "enrolling-past-stuck-bound",
     "fresh-held-operator",
     "fresh-held-zone-host",
+    "moved-unserved",
     "need-fresh",
     "no-standby-past-target",
     "standby-silent"

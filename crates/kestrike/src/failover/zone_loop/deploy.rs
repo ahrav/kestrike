@@ -52,7 +52,8 @@
 //!   the latch's write.
 //! - OWNER-HOLD: the survey names one blocker a shard, and `Zone::assess` answers these ahead of the owner's hold,
 //!   in this order: a retirement request, a volume state, the `SelfSuspect` or `QuorumUnreachable` of
-//!   QUORUM-PREMISE on a `Protected` shard, `StandbyUnknown`, `OwnerNotReady`, the device hold of another attached
+//!   QUORUM-PREMISE on a `Protected` shard, `StandbyUnknown`, `MoveBound`, `OwnerNotReady`, the device hold of
+//!   another attached
 //!   host (DEVICE-HOLD-GUARD), and an enrollment blocker. While the owner's attach is live, a survey that finds no
 //!   slot for an owed mark reports `AttachClosed` with `closed` `EntryCap` on the `Protected` row. `AttachClosed`
 //!   takes precedence over the owner's hold and the standby's `SelfSuspect`. The gate reads a transfer by its target's

@@ -2196,6 +2196,7 @@ const UNJUDGED: [&str; 52] = [
     "volumes-unread",
     "warm-up-unended",
     "enrolling-past-stuck-bound",
+    "moved-unserved",
     "retirement-parked-fresh",
     "fresh-refused",
     "owner-ended-fault",

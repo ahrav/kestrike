@@ -116,6 +116,8 @@ pub(crate) mod gate_fixture;
 #[cfg(test)]
 mod generation_tests;
 #[cfg(test)]
+mod generation_wait_tests;
+#[cfg(test)]
 mod grant_exhausted_tests;
 #[cfg(test)]
 mod grant_tests;

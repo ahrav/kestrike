@@ -414,6 +414,19 @@ fn a_restart_completes_and_serves_after_a_failed_activation_write_whose_process_
 }
 
 #[test]
+#[should_panic(expected = "a capture overflowed, so the census misses commands")]
+fn a_census_whose_capture_overflowed_in_one_round_is_refused_behind_later_whole_rounds() {
+    let volume = first_start(Written::Failed);
+    second_start(&volume, Faulting::Nothing, |staged, _| {
+        let stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
+        let control = stage.rounds.control.clone();
+        control.set_capture_bound(0);
+        let whole = || control.set_capture_bound(usize::MAX);
+        serve_one_fill(stage, Some(&whole));
+    });
+}
+
+#[test]
 fn a_restart_s_first_write_meets_a_fault_of_every_write() {
     let volume = first_start(Written::Failed);
     let (short, census) = second_start(&volume, Faulting::EveryWrite, |staged, census| {
