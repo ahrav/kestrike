@@ -145,7 +145,8 @@ pub enum BootMarkRefusal {
     /// The named step on the mark's entry or on its directory failed.
     Step(&'static str, io::Error),
     /// An entry stands at the name given, a process's name that a removal set it aside to, and is refused
-    /// by the refusal beside the name, as a mark of its bytes at the mark's name is.
+    /// by the refusal beside the name, as a mark of its bytes at the mark's name is. It holds `Unread`,
+    /// `Current`, `Malformed`, `Unbooted` or `Step`, and no other refusal.
     Aside(OsString, Box<BootMarkRefusal>),
 }
 
