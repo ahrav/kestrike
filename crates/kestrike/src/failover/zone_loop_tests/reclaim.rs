@@ -4379,6 +4379,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         overdue: &none,
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &[],
         withheld: &withheld,
