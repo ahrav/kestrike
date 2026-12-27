@@ -123,10 +123,16 @@ pub(super) fn destined(view: &ZoneView, records: &ShardRecords) -> Option<Host> 
     disk.map(|disk| disk.host)
 }
 
+pub(super) fn unsurveyed(view: &ZoneView, reach: Reach) -> bool {
+    reach == Reach::Attached && (view.volumes.is_err() || view.late_volumes)
+}
+
 pub(crate) fn errs(view: &ZoneView, disk: &DiskEntry) -> bool {
     let rows = view.volumes.iter().flatten();
     let mut errors = rows.filter(|row| row.condition.state == ListedVolumeState::Error);
-    disk.reach == Reach::Attached && errors.any(|row| row.volume == disk.volume)
+    disk.reach == Reach::Attached
+        && !unsurveyed(view, disk.reach)
+        && errors.any(|row| row.volume == disk.volume)
 }
 
 fn listed<'a>(
@@ -196,6 +202,9 @@ pub(crate) fn crossing(
     if misstated(&stated(&view.hosts), disk.host, instance) || moving.holds(disk.host) {
         return Crossing::Wait(Blocker::OwnerNotReady);
     }
+    if unsurveyed(view, record.reach) {
+        return Crossing::Wait(Blocker::ControlPlaneUnavailable);
+    }
     let shown = || view.listing(volume).unwrap_or_default();
     let alone = || matches!(shown(), [listed] if listed == instance.as_str());
     match event {
@@ -204,7 +213,7 @@ pub(crate) fn crossing(
             Some(era) if era < MIN_ERA => Crossing::Unfit(NoDisk::Era(disk.host)),
             Some(era) => Crossing::Attach((disk.host, era), instance),
         },
-        Some(_) if record.reach == Reach::Attached && view.volumes.is_ok() && !alone() => {
+        Some(_) if record.reach == Reach::Attached && !alone() => {
             Crossing::Unfit(NoDisk::Elsewhere(volume))
         }
         Some(_) => Crossing::Supersede(disk.host),
@@ -364,6 +373,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     Blocker::StoreUnavailable => Reason::NoDisk(NoDisk::Unread(volume)),
                     Blocker::NoEligibleHost => Reason::NoDisk(NoDisk::Unlisted(volume)),
                     Blocker::LossUnconfirmed => Reason::Unconfirmed,
+                    Blocker::ControlPlaneUnavailable => Reason::Unlisted,
                     _ => Reason::Attacher,
                 };
                 return (Verdict::Wait(reason), None);

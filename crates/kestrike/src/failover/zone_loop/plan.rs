@@ -377,7 +377,7 @@ use crate::failover::zone_loop::status::{
     ZoneStatus,
 };
 use crate::failover::zone_loop::succession::{
-    Crossing, Drive, Picks, crossing, destined, drive, errs, row,
+    Crossing, Drive, Picks, crossing, destined, drive, errs, row, unsurveyed,
 };
 use crate::failover::zone_loop::unserved::Clocks;
 use crate::net::ownership::Shard;
@@ -3271,7 +3271,7 @@ impl<'a> Zone<'a> {
                 Phase::Open => return None,
                 Phase::Issued => match self.picks.get(&shard)? {
                     Ok(disk) => self.recorded(disk),
-                    Err(NoDisk::Unread(_)) => true,
+                    Err(NoDisk::Unread(_) | NoDisk::Unsurveyed) => true,
                     Err(_) => return None,
                 },
                 Phase::Created(volume) => {
@@ -3416,6 +3416,9 @@ impl<'a> Zone<'a> {
         };
         let listed = self.view.directory.disks();
         let disk = pick(listed, read, (record, receipt), disks, takes)?;
+        if unsurveyed(self.view, record.reach) && !self.recorded(&disk) {
+            return Err(NoDisk::Unsurveyed);
+        }
         disks.insert(disk.volume);
         if !self.recorded(&disk) {
             *hosts.entry(disk.host).or_default() += 1;

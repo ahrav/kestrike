@@ -1571,10 +1571,6 @@ fn an_attached_disk_that_a_whole_listing_shows_off_its_bound_instance_takes_no_s
             false => world.detach(first.volume, instance(6)),
         }
     });
-    let (mut cell, [_, first, _]) = created(Reach::Attached);
-    cell.fixture.world.faults.volumes = true;
-    ticks(&mut cell, 1);
-    moved_to(&cell, 1, &first, FIRST + 1);
 }
 
 #[test]
@@ -1605,29 +1601,38 @@ fn an_attached_disk_that_lists_error_takes_no_write_and_a_free_one_is_passed_ove
 #[test]
 fn a_disk_picked_with_no_unit_leaves_its_host_s_last_slot_to_the_shard_that_holds_the_unit() {
     use crate::failover::report::Gauge;
-    let reach = Reach::Instance;
-    let mut cell = cell_of(&[reach, Reach::Shared]);
-    let own = own_disk(1, reach);
-    offer(&mut cell, &[own]);
-    ticks(&mut cell, 4);
-    end_owner(&mut cell, 1);
-    cell.fixture.world.volume(volume(2), error());
-    cell.run_until(12, |cell| {
-        receipt(cell, 2).is_some_and(|receipt| receipt.phase.volume().is_some())
-    });
-    let made = receipt(&cell, 2).unwrap().phase.volume().unwrap();
-    assert!(record_of(&cell, made).unwrap().events.is_empty(), "premise");
-    for number in (1..=HOSTS).filter(|&number| number != 4) {
-        cell.drain(host(number));
+    for scarce in ["attachments", "roles"] {
+        let reach = Reach::Instance;
+        let mut cell = cell_of(&[reach, Reach::Shared]);
+        let own = own_disk(1, reach);
+        offer(&mut cell, &[own]);
+        ticks(&mut cell, 4);
+        end_owner(&mut cell, 1);
+        cell.fixture.world.volume(volume(2), error());
+        cell.run_until(12, |cell| {
+            receipt(cell, 2).is_some_and(|receipt| receipt.phase.volume().is_some())
+        });
+        let made = receipt(&cell, 2).unwrap().phase.volume().unwrap();
+        assert!(record_of(&cell, made).unwrap().events.is_empty(), "premise");
+        for number in (1..=HOSTS).filter(|&number| number != 4) {
+            cell.drain(host(number));
+        }
+        let listing = cell.fixture.listing.as_mut().unwrap();
+        match scarce {
+            "attachments" => cell.fixture.headroom.attachments = Gauge::known(1, 2),
+            _ => listing.host_roles_max = 1,
+        }
+        let free = disk(4, "vol-0b1", NEEDED, reach);
+        offer(&mut cell, &[own, free]);
+        cell.run_until(400, |cell| cell.shard(2).generation.get() > FIRST);
+        assert_eq!(cell.shard(2).owner, host(4), "{scarce}");
+        let listing = cell.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        listing.host_roles_max = 10;
+        ticks(&mut cell, 8);
+        moved_to(&cell, 1, &free, FIRST + 1);
+        cell.clean();
     }
-    cell.fixture.headroom.attachments = Gauge::known(1, 2);
-    let free = disk(4, "vol-0b1", NEEDED, reach);
-    offer(&mut cell, &[own, free]);
-    cell.run_until(400, |cell| cell.shard(2).generation.get() > FIRST);
-    assert_eq!(cell.shard(2).owner, host(4));
-    ticks(&mut cell, 8);
-    moved_to(&cell, 1, &free, FIRST + 1);
-    cell.clean();
 }
 
 #[test]
@@ -1955,5 +1960,226 @@ fn a_disk_with_no_record_that_another_shard_s_record_names_is_passed_over() {
             ..record
         });
         assert_eq!(picked(&mut cell), Some(Ok(disks[2])), "{reach:?}");
+    }
+}
+
+type Listing = fn(&mut Cell, bool);
+
+const UNREAD: [(&str, Listing); 2] = [
+    ("failed", |cell, on| cell.fixture.world.faults.volumes = on),
+    ("late", |cell, on| cell.fixture.world.faults.late.1 = on),
+];
+
+fn faults_of(first: VolumeId) -> [(&'static str, NoDisk, Listing); 3] {
+    assert_eq!(first, named("vol-0b1"));
+    [
+        ("error", NoDisk::Failed(first), |cell, on| {
+            let condition = if on { error() } else { in_use() };
+            cell.fixture.world.volume(named("vol-0b1"), condition);
+        }),
+        ("detached", NoDisk::Elsewhere(first), |cell, on| {
+            let (world, volume) = (&mut cell.fixture.world, named("vol-0b1"));
+            match on {
+                true => world.detach(volume, instance(4)),
+                false => world.attach(volume, instance(4)),
+            }
+        }),
+        ("a third instance", NoDisk::Elsewhere(first), |cell, on| {
+            let (world, volume) = (&mut cell.fixture.world, named("vol-0b1"));
+            match on {
+                true => world.attach(volume, instance(6)),
+                false => world.detach(volume, instance(6)),
+            }
+        }),
+    ]
+}
+
+#[test]
+fn one_unread_listing_in_the_middle_of_a_wait_writes_nothing_and_the_wait_goes_on_behind_it() {
+    let unlisted = [(Verdict::Wait(Reason::Unlisted), None)];
+    for (listing, unread) in UNREAD {
+        for (what, waits, fault) in faults_of(named("vol-0b1")) {
+            let what = format!("{what}, a {listing} listing");
+            let (mut cell, [own, first, _]) = created(Reach::Attached);
+            fault(&mut cell, true);
+            let step = [(Verdict::Wait(Reason::NoDisk(waits)), None)];
+            let blocked = |blocker| (replacing(Phase::Created(first.volume)).0, blocker);
+            let (survey, outcomes) = ticks(&mut cell, 3).pop().unwrap();
+            assert_eq!(row(&survey, 1), blocked(waits.blocker()), "{what}");
+            assert_eq!(steps_of(&outcomes, 1), step, "{what}");
+            let (made, written) = (record_of(&cell, first.volume), single_commits(&cell, 1));
+            unread(&mut cell, true);
+            let (survey, outcomes) = cell.tick();
+            let unread_row = blocked(Some(Blocker::ControlPlaneUnavailable));
+            assert_eq!(row(&survey, 1), unread_row, "{what}");
+            assert_eq!(steps_of(&outcomes, 1), unlisted, "{what}");
+            unread(&mut cell, false);
+            let (survey, outcomes) = cell.tick();
+            assert_eq!(
+                row(&survey, 1),
+                blocked(waits.blocker()),
+                "{what}, behind it"
+            );
+            assert_eq!(steps_of(&outcomes, 1), step, "{what}, behind it");
+            assert_eq!(record_of(&cell, first.volume), made, "{what}");
+            assert_eq!(single_commits(&cell, 1), written, "{what}");
+            fault(&mut cell, false);
+            ticks(&mut cell, 4);
+            moved_to(&cell, 1, &first, FIRST + 1);
+            assert!(retired(&cell, own.volume), "{what}");
+            cell.clean();
+        }
+    }
+}
+
+#[test]
+fn a_free_disk_is_passed_over_on_a_tick_with_no_whole_listing() {
+    for (listing, unread) in UNREAD {
+        let (mut cell, [own, free]) = attached_loss();
+        offer(&mut cell, &[own, free]);
+        cell.fixture.world.volume(free.volume, error());
+        unread(&mut cell, true);
+        let (survey, outcomes) = cell.tick();
+        let open = replacing(Phase::Open).0;
+        let blocked = (open, Some(Blocker::ControlPlaneUnavailable));
+        assert_eq!(row(&survey, 1), blocked, "{listing}");
+        let waits = [(Verdict::Wait(Reason::NoDisk(NoDisk::Unsurveyed)), None)];
+        assert_eq!(steps_of(&outcomes, 1), waits, "{listing}");
+        unread(&mut cell, false);
+        let (survey, _) = ticks(&mut cell, 3).pop().unwrap();
+        let blocked = (open, Some(Blocker::NoEligibleHost));
+        assert_eq!(row(&survey, 1), blocked, "{listing}: it lists error");
+        assert_eq!(record_of(&cell, free.volume), None, "{listing}");
+        cell.fixture.world.volume(free.volume, in_use());
+        ticks(&mut cell, 6);
+        moved_to(&cell, 1, &free, FIRST + 1);
+        cell.clean();
+    }
+}
+
+#[test]
+fn the_move_of_an_attached_shard_takes_one_tick_longer_behind_one_unread_listing() {
+    let left = |cell: &mut Cell| {
+        let mut count = 0;
+        while cell.shard(1).generation.get() == FIRST {
+            cell.tick();
+            count += 1;
+            assert!(count < 20, "the shard moves");
+        }
+        count
+    };
+    let made: [fn(Reach) -> (Cell, [DiskEntry; 3]); 2] = [marked_disk, created];
+    for (at, make) in made.into_iter().enumerate() {
+        for (listing, unread) in UNREAD {
+            for (reach, longer) in [(Reach::Attached, 1), (Reach::Instance, 0)] {
+                let whole = left(&mut make(reach).0);
+                let (mut cell, [_, first, _]) = make(reach);
+                unread(&mut cell, true);
+                cell.tick();
+                unread(&mut cell, false);
+                let held = usize::from(cell.shard(1).generation.get() == FIRST);
+                let count = 1 + held * left(&mut cell);
+                assert_eq!(count, whole + longer, "{reach:?}, {listing}, stage {at}");
+                moved_to(&cell, 1, &first, FIRST + 1);
+                cell.clean();
+            }
+        }
+    }
+}
+
+#[test]
+fn one_unread_listing_hands_the_unit_of_an_attached_shard_to_no_other_shard() {
+    let (one, two) = (Reach::Attached, Reach::Instance);
+    for (listing, unread) in UNREAD {
+        for issued in [false, true] {
+            let what = format!("a {listing} listing, issued {issued}");
+            let mut cell = cell_with(&[one, two], 2);
+            let listed = [
+                own_disk(1, one),
+                own_disk(2, two),
+                disk(4, "vol-0b1", NEEDED, one),
+                disk(5, "vol-0b2", NEEDED, two),
+                disk(6, "vol-0b3", NEEDED, one),
+            ];
+            let [_, _, first, second, third] = listed;
+            offer(&mut cell, &listed);
+            ticks(&mut cell, 4);
+            end_owner(&mut cell, 1);
+            cell.run_until(12, |cell| in_flight(cell, 1));
+            cell.drain(host(4));
+            end_owner(&mut cell, 2);
+            cell.run_until(12, |cell| in_flight(cell, 2));
+            assert!(in_flight(&cell, 1), "{what}: premise");
+            cell.list(
+                host(4),
+                crate::failover::zone_loop::directory::DirectoryState::Active,
+            );
+            let mut config = config_of(8);
+            config.loss_ticks = 3;
+            cell.bounds = config.validate().unwrap();
+            cell.restart();
+            for _ in 0..3 {
+                cell.survey();
+                cell.now_us += 10 * S;
+            }
+            if issued {
+                rewrite::<VolumeRecord>(cell.store(), Key::Volume(first.volume), |held| {
+                    VolumeRecord {
+                        state: VolumeState::Retired,
+                        ..held
+                    }
+                });
+                rewrite::<Receipt>(cell.store(), Key::Replacement(id(1)), |receipt| Receipt {
+                    attempt: 2,
+                    phase: Phase::Issued,
+                    ..receipt
+                });
+            }
+            let made = record_of(&cell, second.volume);
+            unread(&mut cell, true);
+            let (_, outcomes) = cell.tick();
+            let waits = [(Verdict::Wait(Reason::NoDisk(NoDisk::Unit)), None)];
+            assert_eq!(steps_of(&outcomes, 2), waits, "{what}");
+            assert_eq!(record_of(&cell, second.volume), made, "{what}");
+            unread(&mut cell, false);
+            ticks(&mut cell, 16);
+            let to = if issued { third } else { first };
+            moved_to(&cell, 1, &to, FIRST + 1);
+            moved_to(&cell, 2, &second, FIRST + 1);
+            cell.clean();
+        }
+    }
+}
+
+#[test]
+fn a_loss_at_the_last_generation_reads_exhausted_and_no_tick_writes() {
+    for reach in SINGLE {
+        let mut cell = cell_of(&[reach]);
+        let last = crate::net::ownership::ShardGeneration::new(u32::MAX.into()).unwrap();
+        rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+            generation: last,
+            ..record
+        });
+        let free = disk(4, "vol-0b1", NEEDED, reach);
+        offer(&mut cell, &[own_disk(1, reach), free]);
+        ticks(&mut cell, 4);
+        let written = single_commits(&cell, 1);
+        end_owner(&mut cell, 1);
+        let (survey, outcomes) = ticks(&mut cell, 12).pop().unwrap();
+        let exhausted = (
+            ShardState::ReplacementExhausted,
+            Some(Blocker::ReplacementExhausted),
+        );
+        assert_eq!(row(&survey, 1), exhausted, "{reach:?}");
+        assert_eq!(steps_of(&outcomes, 1), [], "{reach:?}");
+        assert_eq!(single_commits(&cell, 1), written, "{reach:?}");
+        assert_eq!(receipt(&cell, 1), None, "{reach:?}");
+        assert_eq!(record_of(&cell, free.volume), None, "{reach:?}");
+        let survey = cell.survey();
+        let evidence = cell.zone.evidence(&survey, id(1)).expect("the loss");
+        let gate = StandbyGate::qualified();
+        let claimed = reconciler(cell.store()).claim(&gate, id(1), &evidence);
+        assert_eq!(claimed.err(), Some(ReconcileError::Exhausted), "{reach:?}");
+        assert_eq!(single_commits(&cell, 1), written, "{reach:?}");
     }
 }

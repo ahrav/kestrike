@@ -46,6 +46,7 @@ pub enum NoDisk {
     Era(Host),
     Elsewhere(VolumeId),
     Failed(VolumeId),
+    Unsurveyed,
     /// Other replacements hold every unit of `replacements_inflight_max`.
     Unit,
 }
@@ -70,6 +71,7 @@ impl NoDisk {
             | Self::Elsewhere(_)
             | Self::Failed(_) => Some(Blocker::NoEligibleHost),
             Self::Rebound(_) => Some(Blocker::OwnerNotReady),
+            Self::Unsurveyed => Some(Blocker::ControlPlaneUnavailable),
             Self::Unit => None,
         }
     }
