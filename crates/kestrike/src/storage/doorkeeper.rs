@@ -106,8 +106,8 @@ impl Doorkeeper {
 
     /// Whether `fingerprint` stands in the window, recording it in the current generation when it
     /// does not. The record that would be the current generation's `period + 1`th rotates first:
-    /// the current generation becomes the previous one, and the other generation's stamp advances,
-    /// which empties its every word, before it takes the record.
+    /// the current generation becomes the previous one, and the other generation's stamp advances
+    /// before it takes the record, which empties each word it wrote under its last three stamps.
     pub fn offer(&mut self, fingerprint: u64) -> Offer {
         // The index takes a fingerprint's low bits for its bucket and the sixteen above them for
         // its tag; the word comes from the high half, so keys of one bucket spread over words.
