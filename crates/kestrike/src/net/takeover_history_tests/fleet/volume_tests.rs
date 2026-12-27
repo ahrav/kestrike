@@ -1171,7 +1171,7 @@ const UNWRITTEN: u64 = 0xF1EE_7B10_5EED_0004;
 const LED_HORIZON: u64 = 700;
 
 fn a_led_replacement_is_held_back() {
-    a_led_replacement_walked(false, (2, 3, 2, None));
+    a_led_replacement_walked(false, (2, 3, 3, None));
 }
 
 /// Every owner of the held-back replacement refuses to format it. The tuple specifies the expected number of refused
@@ -1263,9 +1263,9 @@ fn a_replacement_volume_led_by_the_root_magic_is_held_back_unformatted_and_serve
         "premise: the led root's first sector holds {zeros} zero bytes, 3 of its unit, 7 of its prefix and 24 of its payload words among them"
     );
     a_led_replacement_is_held_back();
-    a_led_replacement_walked(true, (3, 4, 3, Some(Blocker::MoveBound)));
+    a_led_replacement_walked(true, (3, 4, 4, Some(Blocker::MoveBound)));
     MOVES_UNCOUNTED.set(true);
-    a_led_replacement_walked(true, (6, 6, 6, Some(Blocker::AttachClosed)));
+    a_led_replacement_walked(true, (6, 6, 7, Some(Blocker::AttachClosed)));
     MOVES_UNCOUNTED.set(false);
     let failed = crate::storage::unwritten_armed(a_led_replacement_is_held_back);
     assert!(

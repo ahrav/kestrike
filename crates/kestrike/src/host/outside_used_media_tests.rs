@@ -110,7 +110,7 @@ fn history(clear: impl FnOnce(&Plan, &Volume)) -> Served {
     history_of((40, 0), &second, clear, false)
 }
 
-/// `history_of` returns what the second record serves after restart for keys `1..=first + warm`. The first record publishes keys `1..=first` at version 0 during cold tenure. If `warm > 0`, it publishes the next `warm` keys at version 0 after restart. Between power cuts, `clear` modifies the shared media and the second record publishes `second` at [`LATER`]. If `refused` is true, the second record's first start ends in `Held` and preserves the metadata prefix; its restart performs the writes.
+/// `history_of` returns what the second record serves after restart for keys `1..=first + warm`. The first record publishes keys `1..=first` at version 0 during cold tenure. If `warm > 0`, it publishes the next `warm` keys at version 0 after restart. Between power cuts, `clear` modifies the shared media and the second record publishes `second` at [`LATER`]. If `refused` is true, the second record's first start ends at its look and preserves the metadata prefix; its restart performs the writes.
 fn history_of(
     (first, warm): (u8, u8),
     second: &[u8],
@@ -151,7 +151,10 @@ fn history_of(
             AssertUnwindSafe(|| tenure(&plan, bytes, (Role::Fresh, &again), (1, true), idle));
         let held = catch_unwind(start).expect_err("the first start over standing roots serves");
         let held = held.downcast_ref::<String>().cloned().unwrap_or_default();
-        assert!(held.starts_with("the bring-up ended Held"), "{held}");
+        assert!(
+            held.starts_with("the sequence ended Rerun(Unactivated)"),
+            "{held}"
+        );
         assert!(
             again.media.borrow()[..prefix] == before[..],
             "the held start wrote the prefix"
@@ -252,7 +255,6 @@ fn a_second_record_over_media_whose_first_megabyte_was_zeroed_serves_its_own_obj
     assert_eq!(served, own);
 }
 
-/// On untouched media, the second record's first start ends in `Held` and preserves the metadata prefix. Its restart publishes ten keys, and replay serves only those keys. The first record has one tenure, so its delta blocks carry the session its roots record.
 #[test]
 fn a_second_record_over_untouched_media_of_a_one_tenure_record_is_held_once_and_then_serves_its_own_objects_alone()
  {
@@ -261,7 +263,6 @@ fn a_second_record_over_untouched_media_of_a_one_tenure_record_is_held_once_and_
     assert_eq!(served, OWN_ALONE);
 }
 
-/// After `Held`, the second record's restart reuses the first record's warm-tenure session. Clearing the delta region before RESET prevents replay from treating a first-record block with a matching shard, session, and LSN as the second record's own.
 #[test]
 fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_its_own_objects_alone()
  {
@@ -269,3 +270,6 @@ fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_
     let served = history_of((10, 10), &second, |_, _| {}, true);
     assert_eq!(served, OWN_ALONE);
 }
+
+#[path = "outside_first_format_guard_tests.rs"]
+mod first_format_guard;

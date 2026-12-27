@@ -331,6 +331,15 @@ impl fresh::Device for Plug<'_> {
         Ok(self.listed())
     }
 
+    fn look(
+        &mut self,
+        _: &Fenced,
+        _: u64,
+        _: &crate::storage::Session,
+    ) -> Result<Option<crate::storage::Unwritten>, Failed> {
+        Ok(None)
+    }
+
     fn write(&mut self, _: &Fenced, _: u64, bytes: &[u8; RECORD_LEN]) -> Result<(), Failed> {
         self.command("activation write")?;
         if let Some(failed) = self.faults.write {

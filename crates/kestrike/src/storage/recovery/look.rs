@@ -6,8 +6,13 @@
 //!
 //! Every place lies below offset [`SPAN`], the end of ZFS label L0.
 
-use super::Slot;
-use super::block::{BLOCK_BOUND, PATTERN_BLOCK, Pattern, SECTOR_BOUND};
+use super::super::device::{AttachFacts, BlockWrite, PersistenceProfile};
+use super::super::record::Crc32c;
+use super::block::{BLOCK_BOUND, PATTERN_BLOCK, Pattern, SECTOR_BOUND, patterned};
+use super::layout::UNIT_BYTES;
+use super::persisted::Area;
+use super::root::{self, Decision, Labeled, Probe, Probed, StoreLabel};
+use super::{MetadataOutcome, Session, Slot};
 
 pub(crate) const SPAN: u64 = 262_144;
 
@@ -26,7 +31,7 @@ pub(crate) enum Looked {
 
 /// `HeldBack` identifies the check that blocked the first format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeldBack {
+pub enum HeldBack {
     Pattern {
         slot: Slot,
         block: u32,
@@ -72,6 +77,97 @@ impl std::fmt::Display for HeldBack {
 fn places() -> impl Iterator<Item = u64> {
     let uberblocks = (ZFS_UBERBLOCKS..SPAN).step_by(UBERBLOCK as usize);
     [ZFS_LIST, BTRFS.0].into_iter().chain(uberblocks)
+}
+
+pub(crate) fn armed(label: Labeled, store: StoreLabel, write: BlockWrite) -> bool {
+    label != Labeled::Shared || store != StoreLabel::Unstated || write != BlockWrite::Sealed
+}
+
+/// A root-slot pattern takes precedence over a signature. `looked` remains `None` until a read covers the
+/// signature places.
+pub(crate) fn held(
+    patterned: Option<(Slot, u32, Pattern)>,
+    looked: Option<Looked>,
+) -> Option<HeldBack> {
+    match (patterned, looked) {
+        (Some((slot, block, pattern)), _) => Some(HeldBack::Pattern {
+            slot,
+            block,
+            pattern,
+        }),
+        (None, Some(Looked::Clear)) => None,
+        (None, Some(Looked::Signature)) => Some(HeldBack::Signature),
+        (None, Some(Looked::Unread) | None) => Some(HeldBack::Unread),
+    }
+}
+
+/// `Unwritten` identifies what ends a fresh acquisition before its activation write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unwritten {
+    /// The guard blocks the cold bootstrap's first format.
+    Guard(HeldBack),
+    /// The cold bootstrap refuses based on probes of both root slots.
+    Roots(MetadataOutcome),
+}
+
+pub(crate) fn first<E>(
+    crc: Crc32c,
+    (facts, units): (Option<&AttachFacts>, u64),
+    session: &Session,
+    mut read: impl FnMut(u64) -> Result<Vec<u8>, E>,
+) -> Result<Option<Unwritten>, E> {
+    let area = facts.and_then(|facts| {
+        let profile = PersistenceProfile::derive(facts).ok()?;
+        Area::new(profile, units, facts.block_write).ok()
+    });
+    let Some(area) = area else {
+        return Ok(None);
+    };
+    let (write, layout) = (area.block_write(), area.layout());
+    let per = u64::from(layout.unit) / UNIT_BYTES;
+    let mut slot = |slot: Slot| -> Result<Vec<u8>, E> {
+        let first = slot.block() * per;
+        let mut bytes = Vec::with_capacity(layout.unit as usize);
+        for unit in first..first + per {
+            bytes.extend_from_slice(&read(unit)?);
+        }
+        Ok(bytes)
+    };
+    let slots = [(Slot::A, slot(Slot::A)?), (Slot::B, slot(Slot::B)?)];
+    let probed = |(slot, bytes): &(Slot, Vec<u8>)| -> Probed {
+        match root::probe(crc, &area, bytes, *slot, false) {
+            Probe::Decoded(decoded) => Some(decoded),
+            Probe::Read(_) => None,
+        }
+    };
+    let (a, b) = (probed(&slots[0]), probed(&slots[1]));
+    let decided = root::decide_under(&a, &b, session, Labeled::Shared);
+    match root::decide_kept(decided, (&a, &b), session, StoreLabel::Unstated) {
+        Decision::Reset { .. } => return Ok(None),
+        Decision::Refused(outcome) => return Ok(Some(Unwritten::Roots(outcome))),
+        Decision::Unformatted => {}
+    }
+    if !armed(Labeled::Shared, StoreLabel::Unstated, write) {
+        return Ok(None);
+    }
+    let found = slots.iter().find_map(|(slot, bytes)| {
+        patterned(bytes, write, false).map(|(block, pattern)| (*slot, block, pattern))
+    });
+    if found.is_some() {
+        return Ok(held(found, None).map(Unwritten::Guard));
+    }
+    let mut after = None;
+    let looked = loop {
+        let Some(block) = next(UNIT_BYTES as u32, after) else {
+            break Looked::Clear;
+        };
+        match read(block) {
+            Ok(bytes) if matched(block, &bytes) => break Looked::Signature,
+            Ok(_) => after = Some(block),
+            Err(_) => break Looked::Unread,
+        }
+    };
+    Ok(held(None, Some(looked)).map(Unwritten::Guard))
 }
 
 pub(crate) fn next(unit: u32, after: Option<u64>) -> Option<u64> {

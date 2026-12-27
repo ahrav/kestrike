@@ -162,7 +162,9 @@ fn fresh_records_activate_without_assignment_admission() {
         assert_eq!(local.local().unwrap(), tests::local_record());
         assert_eq!(
             log.borrow().as_slice(),
-            ["host", "register", "acquire", "report", "write", "read"]
+            [
+                "host", "register", "acquire", "report", "look", "write", "read"
+            ]
         );
     }
 }
@@ -1346,7 +1348,7 @@ fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the
         );
         assert_eq!(
             log.borrow().as_slice(),
-            ["host", "register", "acquire", "report", "write"]
+            ["host", "register", "acquire", "report", "look", "write"]
         );
         assert!(!authority.exists());
         let before = log.borrow().clone();
@@ -5814,7 +5816,9 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
                 fence.to_vec()
             ]
             .concat(),
-            vec!["host", "register", "acquire", "report", "write", "read"]
+            vec![
+                "host", "register", "acquire", "report", "look", "write", "read"
+            ]
         ),
         "the fresh start's store requests and device commands"
     );
