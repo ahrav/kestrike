@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 18 |
 | Status | DRAFT |
-| Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
+| Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; all resume when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
 | Entry conditions | A zone event in which new attaches or replacements would add risk, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; `{store_read_role}` for step 2's record reads; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`). |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; `{store_read_role}` for step 2's record reads; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
@@ -39,14 +39,31 @@ and so withholds no standby re-reservation to free an entry for it (FRESH-FIRST,
 `failover/zone_loop/plan.rs`). Under the hold a fresh need still gets its reservation when that candidate
 already holds a live attach entry of the active volume, which `Zone::choose` ranks ahead of a host that needs a
 new one, and its designation once that entry's pair is enrolled. `fresh-held-operator` reads `zones.needs.fresh`
-while the hold is set: the count holds every shard the tick read whose need is fresh, whether or not the hold is
+while the hold is set: the count holds every shard the tick read whose need is fresh, less one with an unheld receipt of a later generation that awaits its flip, or stands at a later attempt than its first, beside a named standby whose latest entry of the active volume reads ended (`attempt_serves` in `failover/zone_loop/plan.rs`), whether or not the hold is
 what stops that shard (step 2). On a failed or refused directory read the loop keeps the last admitted directory's
 hold.
+
+The deploy gate reads the hold of the directory its tick admitted. While it is set the gate admits no restart,
+handoff or host move and sends no copy of a request it admitted, and `gate` in `status.json` reads `Held` with
+`OperatorHold`, the label `operator-hold` of [RB-wave](RB-wave.md) step 4, unless a halt, the rebuild wait or an
+earlier hold (warm-up, store, listings) stands in front. The hold changes no decision of a `Rollback`: one
+that the gate installs under the hold restarts nothing until a tick reads the hold clear, so a rollback's restarts
+wait for the clear, which follows step 1's rules: a hold whose reason is unresolved, or on which another run relies,
+stays set. A hold set
+while the gate holds an unreleased action withholds each copy that the gate has yet to send, and past the gate's
+progress bound from that action's admission the gate halts, with no way out by a procedure while the action's
+owner runs ([RB-wave](RB-wave.md) step 4): a hold is best set while the gate holds no unreleased action. A clear
+ends no latched halt and lets an installed wave or rollback go on with no further command. The hold
+takes back
+no copy that left before it: a shard that such a handoff leaves with an owner and no standby waits for its
+standby as step 2 reads the rows that the hold stops, and an enrollment that the hold stops in phase `Recorded`
+stays `Enrolling` in that phase until the hold clears.
 
 ### Step 1: Set or clear the flag
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
-- **Precondition:** `{approver}` agrees.
+- **Precondition:** `{approver}` agrees, with `gate` in the zone's document read ahead of a set and ahead of a
+  clear, for what each does to the gate (What the code does).
 - **Target proof:** the directory file's `zone` is `{zone_name}`'s number, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** under the directory lock that the edit holds, and ahead of the write, read `zone_hold` in the
@@ -150,18 +167,22 @@ hold.
   names, who decides nothing new by this text.
   Then, where the run changes the flag, set `zone_hold` to `true` (or `false`) as
   [editing the directory file](README.md#editing-the-directory-file) states: its commands run the reconciler's
-  `check` on the new file ahead of the rename, and the run goes on to the rename only where `check` exits 0 and
-  its line names the `version` raised by one and `zone_hold` alone.
+  `check` on the new file ahead of its `install`, and the run goes on to `install` only where `check` exits 0
+  and its first line names `{directory_file}` as the file last admitted, with the `version` raised by one and
+  `zone_hold` alone behind it.
 - **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a run
   that wrote nothing, the document reads the `directory_version` the run found and `holds.operator` as the run
   read the flag.
 - **Timeout:** one tick.
-- **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; leave
+- **Deviation:** a document that counts reads `refused` or `unread` under `directory_read.outcome`: the loop
+  refused the file, or could not read it, and the two take different acts; leave
   the unit running, since a restart admits the file on disk with no comparison, and
   follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it.
-  Check the restore with `--prior` and the kept copy, as that rule's repair states: its line reads from the kept
-  version to the restore's, with `zone_hold false -> true` beside it where the restore keeps the hold set over a
-  kept copy that reads `false`, and it holds only under the `InvocationID` read at the edit.
+  That rule acts on `directory_read` alone and waits three tick periods where this step's timeout is shorter.
+  Check the restore with `--prior` and the kept copy, as that rule's repair states: its line names the kept copy as
+  the file last admitted and reads from the kept version to the restore's, with `zone_hold false -> true` beside it
+  where the restore keeps the hold set over a kept copy that reads `false`, and it holds only under the
+  `InvocationID` read at the edit.
 - **Retry or reconcile:** no retry of the write; repeat this step when step 2's Action calls for it.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a restore that returns the flag to its value
@@ -282,7 +303,9 @@ hold.
   clears and a new attach starts.
 - **Timeout:** `{zone_hold_review}` between reviews of the hold.
 - **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them: weigh clearing
-  the hold. A row the hold does not stop gains nothing from a cleared hold.
+  the hold. A row the hold does not stop gains nothing from a cleared hold. Planned work can wait as well: `gate`
+  reads `Held` with `OperatorHold` with or without a wave, a rollback or a handoff behind it, so learn from the
+  wave's owner whether one waits ([RB-wave](RB-wave.md) step 4) and weigh the clear.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** step 1 with `false`.
   That is a clear and no undo of this review, which writes no flag and has nothing to return: take it only as

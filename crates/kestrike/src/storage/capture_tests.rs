@@ -17,7 +17,8 @@ fn finish(s: &super::owner::Storage<super::test_platform::TestPlatform>) {
 }
 
 /// A capture start that reads the epoch before a wholesale replacement and the readiness word after it refuses
-/// `Unavailable`, so no pass starts under a stale epoch; the next start, with no replacement between its reads, runs.
+/// `Unavailable`, so no pass starts under a stale epoch; the refusal follows a try of the capture mutex that landed
+/// and raises nothing in the pool's count of lost tries. The next start, with no replacement between its reads, runs.
 #[test]
 fn a_start_straddling_a_replacement_refuses_unavailable() {
     let s = storage(16, &index_config(&[16], (1, 1), 2));
@@ -25,18 +26,27 @@ fn a_start_straddling_a_replacement_refuses_unavailable() {
     let straddled = s.start_capture(16, true, 16);
     super::capture::REPLACE_AFTER_EPOCH.with(|at| at.set(false));
     assert_eq!(straddled.err(), Some(CaptureError::Unavailable));
+    assert_eq!(
+        s.capture_lost(),
+        0,
+        "the start's try of the capture mutex landed: its refusal is no lost try"
+    );
     s.start_capture(16, true, 16).unwrap();
     finish(&s);
 }
 
 /// When `CaptureBusy` fires, `capture_membership_lock` returns
 /// `GateError::Contended` and leaves the mutex free: `capture_lock` then
-/// takes it, and `capture_membership_lock` takes it after `disarm`.
+/// takes it, and `capture_membership_lock` takes it after `disarm`. The
+/// point is counted: a taker reads a fired point as a lost try, so each
+/// fired point raises the pool's count of lost tries by one, as the try
+/// that finds the mutex held does.
 #[test]
 fn a_fired_capture_busy_point_leaves_the_mutex_free() {
     use crate::sim::chaos::{acting, arm, sites};
     use std::{cell::RefCell, rc::Rc};
     let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let lost = || s.pool_report().expect("a live pool").capture_lost;
     let chooser = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(
         7,
         &sites(1),
@@ -51,6 +61,11 @@ fn a_fired_capture_busy_point_leaves_the_mutex_free() {
     assert_eq!(armed.disarm(), None);
     assert_eq!(chooser.borrow().decisions(), 1);
     drop(acting(|| s.pool().capture_membership_lock()).expect("a free mutex"));
+    assert_eq!(
+        lost(),
+        1,
+        "the fired point over a free mutex is one lost try"
+    );
 
     let held = s.pool().capture_lock().expect("a free mutex");
     let armed = arm(&chooser, (1, incarnation), [0, 1, 0]);
@@ -70,6 +85,11 @@ fn a_fired_capture_busy_point_leaves_the_mutex_free() {
     );
     assert_eq!(chooser.borrow().decisions(), 2);
     drop(held);
+    assert_eq!(
+        lost(),
+        3,
+        "the fired point over a held mutex and the try that found it held are one lost try each"
+    );
 }
 
 /// Batches of five slots emit the entries a one-slot-per-call pass emits, in slot order, and no batch visits more than five slots.

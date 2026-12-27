@@ -105,9 +105,8 @@
 //! call's victim overshoots the watermark as the read that drove it counts
 //! it, so the placeable units that settle after returns land can exceed the
 //! watermark by more. A step at a watermark does not run. An eviction step
-//! whose remaining members are all held stops without a victim. Expired
-//! residents are removed whatever the watermarks, so expiry can add to in
-//! flight beyond that bound. Maintenance never claims a reservation:
+//! whose remaining members are all held stops without a victim.
+//! Maintenance never claims a reservation:
 //! reservation outcomes are unchanged.
 //!
 //! The stage loop runs each stage at most once; Expiry selects at most one
@@ -152,7 +151,7 @@ use super::allocation::{AllocationId, RetireOutcome};
 use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
 use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::closing::{CloseError, ClosingReport};
-use super::evict::{Commit, EvictError, SELECT_MIN};
+use super::evict::{AllowanceRound, Commit, EvictError, SELECT_MIN};
 use super::fill;
 use super::finalize::Phase;
 use super::gate::{GateError, RootGate};
@@ -228,6 +227,7 @@ pub(super) struct MaintainCursor {
     /// short resets it. Headroom keeps `more_work` set while the run is
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
+    pub(super) allowance: AllowanceRound,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
     pub(super) expired: AtomicU64,
@@ -244,6 +244,7 @@ impl MaintainCursor {
             clean_cover: AtomicUsize::new(0),
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
+            allowance: AllowanceRound::none(),
             evicted: AtomicU64::new(0),
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
@@ -334,6 +335,9 @@ pub struct DomainReport {
     pub retired_units: u64,
     /// The retired allowance `T`.
     pub retired_limit: u64,
+    pub apart_units: u64,
+    pub apart_limit: u64,
+    pub read_limit: u64,
     /// The longest run of free units.
     pub longest_run: u64,
 }
@@ -405,8 +409,9 @@ pub struct MaintainReport {
     /// Pending eviction marks found stale when applied.
     pub stale_marks: usize,
     /// Inner gate attempts that found the gate busy or poisoned, fill or
-    /// shard tables found malformed (their gate poisoned), and commits
-    /// refused `Contended`.
+    /// shard tables found malformed (their gate poisoned), commits
+    /// refused `Contended`, and reads of the suffix queue by the Headroom
+    /// stage that found the capture mutex held or poisoned.
     pub contended: usize,
     /// Evictions and expiries the tenure's suffix refused to record: the log is full, stalled, past its bound, not yet
     /// open or closed. The stage counts them as done with no more work, so a later call after the owner's rest
@@ -445,6 +450,7 @@ pub struct MaintainReport {
     /// at its placeable watermark by evictions in flight, or no candidate
     /// among held or detached members.
     pub blocked_by_readers_or_io: bool,
+    pub beyond_allowance: bool,
     /// The budget stopped execution before a stage or a repeated Headroom
     /// step.
     /// `budget_exhausted` equals `stopped_by.is_some()`.
@@ -1092,6 +1098,7 @@ impl<P: Platform> Storage<P> {
                 removed,
             );
             let refused = &self.maintain.refused_commits;
+            report.contended += usize::from(evicted.hand_gate.is_some());
             if !short {
                 refused.store(0, Ordering::Relaxed);
                 report.headroom.done = true;
@@ -1102,6 +1109,7 @@ impl<P: Platform> Storage<P> {
                 // Reclaim's stage carries that work.
                 refused.store(0, Ordering::Relaxed);
                 report.headroom.done = true;
+                report.beyond_allowance = true;
                 report.blocked_by_readers_or_io |= evicted.blocked_by_readers_or_io;
                 return;
             }
@@ -1112,6 +1120,10 @@ impl<P: Platform> Storage<P> {
                 return;
             }
             if matches!(evicted.commit, Some(Commit::Poisoned | Commit::Corrupt)) {
+                if evicted.hand_gate == Some(GateError::Contended) {
+                    report.more_work = true;
+                    return;
+                }
                 // The hand has passed the refused member. Before SIEVE chooses an
                 // evictable member of a healthy shard, it refuses each member of a
                 // poisoned shard at most once per pass and clears a visited member
@@ -1141,7 +1153,8 @@ impl<P: Platform> Storage<P> {
             match self.queue_admits_repeat() {
                 Ok(true) => {}
                 Ok(false) => return,
-                Err(_) => {
+                Err(GateError::Poisoned) => report.contended += 1,
+                Err(GateError::Contended) => {
                     report.contended += 1;
                     report.headroom.done = false;
                     return;
@@ -1159,12 +1172,13 @@ impl<P: Platform> Storage<P> {
         }
     }
 
+    /// Whether the Headroom stage may repeat: the suffix reports no queue, or fewer pending blocks than half of its
+    /// queue's bound, rounded down. The read is one try of the capture mutex on the owner thread, so a try that
+    /// finds the mutex held raises the pool's count of lost tries by one beside the stage's own `contended`. A
+    /// poisoned mutex returns `GateError::Poisoned` and leaves the pool's count unchanged; the stage counts it with
+    /// `contended` and admits the repeat.
     fn queue_admits_repeat(&self) -> Result<bool, GateError> {
-        let queue = match self.pool.capture_lock() {
-            Ok(capture) => capture.suffix.backlog(|| None),
-            Err(GateError::Poisoned) => None,
-            Err(GateError::Contended) => return Err(GateError::Contended),
-        };
+        let queue = self.pool.capture_lock_counted()?.suffix.backlog(|| None);
         Ok(queue
             .is_none_or(|queue| queue.blocks < queue.limit / SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE))
     }
@@ -1199,6 +1213,9 @@ impl<P: Platform> Storage<P> {
             pending_mark: self.pool.pending_mark().is_pending(),
             retired_units: domain.retired_units,
             retired_limit: marks.retired_units,
+            apart_units: domain.apart_units,
+            apart_limit: marks.apart_units,
+            read_limit: marks.read_units,
             longest_run: tables.longest_free_run(),
         }
     }

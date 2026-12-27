@@ -93,6 +93,35 @@ impl Scratch {
     pub(crate) fn under(parent: &Path, label: &str) -> Self {
         Self::made(parent, label).unwrap_or_else(|error| panic!("{error}"))
     }
+
+    /// `tried` creates the scratch directory under the canonical `parent` only after its lineage
+    /// passes the ownership and permission checks.
+    ///
+    /// # Errors
+    ///
+    /// `tried` returns an error if `parent` does not resolve, if [`exposed`] returns a member of
+    /// the resolved parent's lineage, or if the directory cannot be made.
+    ///
+    /// # Panics
+    ///
+    /// After `parent` resolves, `tried` panics if the real and effective user IDs differ. `tried`
+    /// also propagates panics from [`exposed`] and [`Self::unchecked`].
+    pub(crate) fn tried(parent: &Path, label: &str) -> io::Result<Self> {
+        let resolved = parent.canonicalize().map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", parent.display()))
+        })?;
+        let uid = real_uid();
+        if let Some(member) = exposed(&resolved, uid, root_id()) {
+            let said = format!(
+                "{} lies in {}, which another account owns or which group or others can write \
+                 without the sticky bit",
+                resolved.display(),
+                member.display()
+            );
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, said));
+        }
+        Self::unchecked(&resolved, label, uid)
+    }
 }
 
 /// `held_beneath` counts this process's descriptors whose target lies at or under `root`, skipping a

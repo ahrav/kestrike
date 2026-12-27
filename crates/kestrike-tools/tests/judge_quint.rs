@@ -17,8 +17,9 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const WITHIN: Duration = Duration::from_secs(300);
-const WORDS: [&str; 13] = [
+const WORDS: [&str; 14] = [
     "trees",
+    "installed",
     "identity",
     "judge",
     "pins",
@@ -115,7 +116,7 @@ fn last_line(text: &str) -> &str {
 }
 
 #[test]
-fn help_names_the_thirteen_words_with_nothing_on_standard_error() {
+fn help_names_the_fourteen_words_with_nothing_on_standard_error() {
     let ended = ran(&["-h"], &[]);
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
     let listed = format!("{{{}}}", WORDS.join(","));
@@ -123,7 +124,7 @@ fn help_names_the_thirteen_words_with_nothing_on_standard_error() {
 }
 
 #[test]
-fn a_word_outside_the_thirteen_and_a_word_without_its_arguments_exit_2() {
+fn a_word_outside_the_fourteen_and_a_word_without_its_arguments_exit_2() {
     let rows = [
         (
             vec!["frobnicate"],
@@ -145,6 +146,18 @@ fn a_word_outside_the_thirteen_and_a_word_without_its_arguments_exit_2() {
         (
             vec!["trees", "--node", "", "--modules", "m"],
             "judge-quint: error: trees needs its arguments; see the usage",
+        ),
+        (
+            vec![
+                "installed",
+                "--node",
+                "n",
+                "--apalache",
+                "a",
+                "--modules",
+                "m",
+            ],
+            "judge-quint: error: installed needs its arguments; see the usage",
         ),
         (
             vec!["judge"],
@@ -843,7 +856,14 @@ fn the_lane_and_the_workflows_join_start_the_tool_for_each_of_the_judges_words()
     assert_eq!(
         starts,
         [
-            "trees", "judge", "artifact", "shard", "identity", "sources", "sources"
+            "trees",
+            "installed",
+            "judge",
+            "artifact",
+            "shard",
+            "identity",
+            "sources",
+            "sources"
         ]
     );
     let workflow = fs::read_to_string(tree().join(".github/workflows/agent-checks.yml"))

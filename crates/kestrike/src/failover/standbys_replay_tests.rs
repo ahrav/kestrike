@@ -955,7 +955,7 @@ impl Replay<'_> {
                         target,
                         &report,
                         known,
-                        lost,
+                        |_, _, host| lost(host),
                     );
                     if let Ok(slot) = &reserved {
                         *out.lock().unwrap() = Some(*slot);
@@ -992,7 +992,13 @@ impl Replay<'_> {
                     }
                 };
                 Op::start(move |proxy| {
-                    match Reconciler::new(open(proxy)).release(&gate(), zone, shard, held, lost) {
+                    match Reconciler::new(open(proxy)).release(
+                        &gate(),
+                        zone,
+                        shard,
+                        held,
+                        |_, _, host| lost(host),
+                    ) {
                         Ok(true) => "listed".into(),
                         Ok(false) => "unlisted".into(),
                         released => outcome(released),
@@ -1020,6 +1026,7 @@ impl Replay<'_> {
                         instance: instance_of_host(host(h)),
                         unbound: &[],
                         listing: None,
+                        stated: &[],
                     };
                     let store = Probing {
                         store: proxy,
@@ -1485,8 +1492,12 @@ impl Replay<'_> {
                 .map_err(|error| format!("confirm_ends {error:?}"))?;
         }
         let tenure = self.shard_record(s)?;
+        let held: VolumeRecord = self.current(Key::Volume(volume))?.ok_or("volume record")?;
+        let others = held.events.iter().map(|event| event.host);
+        let others = others.filter(|&other| other != host(h) && !held.fenced(other));
+        let open: BTreeSet<Host> = others.collect();
         let witness = reconciler
-            .detachable(&tenure, volume, host(h), &[])
+            .detachable(Zone(ZONES[0]), &tenure, volume, host(h), &[], &[])
             .map_err(|error| format!("detachable {error:?}"))?;
         let listings = [
             Listing {
@@ -1510,6 +1521,7 @@ impl Replay<'_> {
                         settle: 1,
                     },
                     &[],
+                    &[],
                     || Err(crate::failover::attachments::Unlisted),
                 )
                 .map_err(|error| format!("release_attach {error:?}"))?;
@@ -1519,7 +1531,11 @@ impl Replay<'_> {
         let confirmed = Key::Shard(shard_of(s));
         let confirms = [("read", confirmed), ("write", confirmed)];
         let mut requests = Vec::from(if moved { &confirms[..] } else { &[] });
-        requests.extend([("read", key), ("read", key), ("write", key)]);
+        requests.extend([("read", key), ("read", key)]);
+        if open.len() < 2 {
+            requests.push(("read", confirmed));
+        }
+        requests.push(("write", key));
         if cleanup != requests {
             return Err(format!("the end's cleanup requests {cleanup:?}"));
         }
@@ -2119,6 +2135,7 @@ fn each_standby_request_falls_on_its_model_step_and_page_zero_reads_pass_through
             (10, "write", shard),
             (10, "read", volume),
             (10, "read", volume),
+            (10, "read", shard),
             (10, "write", volume),
         ]
     );

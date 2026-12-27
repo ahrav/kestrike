@@ -566,13 +566,13 @@ full text into the receipt's detail:
   text in `caught_rules`;
 - in mode `control`, by caught runs of the named defect under the text.
 
-A control the sweep ran unnamed never gives broken. A history that declares its
-violation, such as `k9-placement-across-close` of the scenario `ks-escape-2075`, breaks
-its invariant by the second path while its defect stands, and its control run names the
-history's control, such as `k9-placement-judged-open`. The control run of
+A control the sweep ran unnamed never gives broken. A history of the scenario that
+declares the row's violation breaks its invariant by the second path while its defect
+stands. The control run of
 `ks-no-fill-admitted-after-close` is a run of `ks-closed-owner-admits-no-fill` under the
 control history `k5-open-fill-judged-closed`, which declares the row's violation. Both live paths stand behind
-`trusted`, which refuses a totals flag. Once such a history expects a pass, a completed
+`trusted`, which refuses a totals flag. Once such a history expects a pass, as
+`k9-placement-across-close` of the scenario `ks-escape-2075` does, a completed
 sweep in which it has at least 64 runs with no pass and no catch lists it under
 `no_pass`, and both judges then return invalid. The flag alone shows no cause: the
 history's `suspect_keys` and the findings of `campaign confirm` show it.

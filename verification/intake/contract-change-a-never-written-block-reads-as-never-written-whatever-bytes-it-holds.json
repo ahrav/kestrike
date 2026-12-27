@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-never-written-block-reads-as-never-written-whatever-bytes-it-holds",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record a-never-written-block-reads-as-never-written-whatever-bytes-it-holds has its second sentence reworded, and every other sentence stands word for word. The readers and the cases are unchanged. Old: 'A block the volume never wrote reads as a never-written block whatever bytes it holds, since each reader admits a block only behind its magic, its crc32c and its identity fields'. New: 'A block the volume never wrote reads as a never-written block over the seeded bytes that the cases place, since each reader admits a block only behind every check it makes, its magic, its version, its crc32c and its identity fields among them; bytes that pass every check are admitted as a written block, and a root slot that opens with the root magic under another version or another recorded layout is refused, and no case places either'. The record's reference is corrected beside it: it said that a root slot of another version or another recorded layout reads Unsupported or ForeignLayout. It now names the outcome of each at a cold attach: ForeignFormat for a whole root of another version where neither slot holds a valid root of this version, Unsupported for another version in every other pair, and FormatMismatch for another recorded layout.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-never-written-block-reads-as-never-written-whatever-bytes-it-holds",
+    "reason": "The sentence promised the outcome of a never-written block for any bytes. The record's own limits say that bytes which pass every check of their reader are admitted as a written block, and storage::recovery::root::validate refuses a slot that opens with the root magic under another version or another recorded layout. So the promise was wider than the readers keep and than the cases show. The new sentence states both exceptions where the promise stands, and the row UNWRITTEN-BYTES of docs/storage-assumptions.md counts the odds of random bytes at each check."
+  }
+}
