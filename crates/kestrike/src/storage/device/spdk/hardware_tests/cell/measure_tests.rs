@@ -2432,7 +2432,16 @@ fn an_unsynced_record_ends_with_exit_1_and_no_line() {
     assert_eq!(synced, format!("{}\n", end.record));
 
     state::remove(scratch.path(), "cell-record").unwrap();
-    std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
+    // A directory at the record's name is no entry of the seal's look: the refused seal leaves it where it
+    // stands and takes nothing aside.
+    let named = scratch.path().join("cell-record");
+    std::fs::create_dir(&named).unwrap();
+    let identity = |path: &std::path::Path| {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.is_dir(), meta.dev(), meta.ino())
+    };
+    let stood = identity(&named);
     let unsynced = sealed(&inputs, end, true);
     assert_eq!((unsynced.exit, unsynced.measures.len()), (1, 0));
     assert_eq!(
@@ -2440,6 +2449,18 @@ fn an_unsynced_record_ends_with_exit_1_and_no_line() {
         (&1.into(), &0.into())
     );
     assert!(unsynced.record["unsynced"].is_string());
+    assert_eq!(
+        identity(&named),
+        stood,
+        "the directory stands at the record's name"
+    );
+    assert!(
+        stood.0
+            && !scratch
+                .path()
+                .join(state::aside_name("cell-record"))
+                .exists()
+    );
 }
 
 #[test]
@@ -2773,8 +2794,8 @@ fn the_record_line_stays_within_4096_bytes_where_every_note_is_escaped() {
             let text = end.record[key].as_str().unwrap();
             assert_eq!(text, one.repeat(256 / width), "{key} {one:?}");
         }
-        let failing = |_: &[u8]| Err(std::io::Error::other("the directory's sync"));
-        let amended = sealed_by(end, failing, || {});
+        let failing = |_: &[u8]| (None, Err(std::io::Error::other("the directory's sync")));
+        let amended = sealed_by(end, None, failing, |_| false, |_| {});
         assert!(amended.record["unsynced"].is_string());
         let line = format!("RECORD {}", amended.record);
         assert!(line.len() <= 4096, "{one:?} {}", line.len());
@@ -4097,8 +4118,8 @@ fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_stat
     );
     assert_eq!(held, (5, 3), "{members:?}");
     assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
-    let failing = |_: &[u8]| Err(std::io::Error::other("the directory's sync"));
-    let amended = sealed_by(end, failing, || {});
+    let failing = |_: &[u8]| (None, Err(std::io::Error::other("the directory's sync")));
+    let amended = sealed_by(end, None, failing, |_| false, |_| {});
     assert!(amended.record["unsynced"].is_string());
     let line = format!("RECORD {}", amended.record);
     assert!(line.len() <= 4096, "{}", line.len());

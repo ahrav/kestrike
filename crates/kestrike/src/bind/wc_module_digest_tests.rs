@@ -415,6 +415,7 @@ fn a_fifo_at_the_kernel_configuration_or_at_the_manifest_is_refused_with_no_wait
     let expected = WcError::ManifestFile {
         step: ManifestStep::Open,
         kind: std::io::ErrorKind::InvalidData,
+        os_error: None,
     };
     assert_eq!(outcome, Err(expected));
 }

@@ -272,11 +272,29 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// the host's recovery drops them as LENT-DROPS of [`host`](crate::host) states, and [`Fencer::release`]
     /// contains nothing.
     pub fn single_reach(
+        gate: &HostGate,
+        mapped: &NvmeBinding,
+        lent: (C, Admit<'a>),
+        arena: &'a BufferArena<P>,
+    ) -> Result<Self, SingleReachCheck> {
+        let fencer = match Self::try_single_reach(gate, mapped, lent, arena) {
+            Ok(fencer) => fencer,
+            Err((check, connect, admit)) => {
+                let _ = contain(move || drop(connect));
+                let _ = contain(move || drop(admit));
+                return Err(check);
+            }
+        };
+        Ok(fencer)
+    }
+
+    /// As [`Fencer::single_reach`], except that a refusal returns `connect` and `admit` for the caller to drop.
+    pub(super) fn try_single_reach(
         _gate: &HostGate,
         mapped: &NvmeBinding,
         (connect, admit): (C, Admit<'a>),
         arena: &'a BufferArena<P>,
-    ) -> Result<Self, SingleReachCheck> {
+    ) -> Result<Self, (SingleReachCheck, C, Admit<'a>)> {
         let refused = match mechanism(mapped.kind, mapped.pci, Supply::Ownership) {
             Some(Mechanism::SingleReach) if serves_kind(mapped.kind, mapped.pci) => None,
             Some(Mechanism::SingleReach) => Some(SingleReachCheck::Unsupplied),
@@ -286,11 +304,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             _ => Some(SingleReachCheck::Statement(Statement::Neither)),
         };
         if let Some(check) = refused {
-            // The check is saved ahead of the two drops, each in a boundary of its own: a drop that unwinds
-            // reaches neither the other closure nor the check.
-            let _ = contain(move || drop(connect));
-            let _ = contain(move || drop(admit));
-            return Err(check);
+            return Err((check, connect, admit));
         }
         let reach = identity_reach(mapped.kind, mapped.pci);
         Ok(Self {
@@ -345,10 +359,8 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         }
     }
 
-    /// Hands out the admission closure of a single-reach fencer, whether or not a sequence called it, and `None`
-    /// for a reserving fencer. The closure is the caller's value, as the connect closure is: the host's recovery
-    /// takes it as the fencer's sequence ended, ahead of [`Fencer::release`], and drops it inside an unwind
-    /// boundary of its own.
+    /// The host's recovery takes the admission closure before [`Fencer::release`] and drops it in its own unwind
+    /// boundary because dropping a caller-supplied closure may unwind.
     pub(super) fn admission(&mut self) -> Option<Admit<'a>> {
         self.admit.take()
     }
@@ -762,17 +774,23 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
     /// returned an attach error refuses the admission with that error's start ([`refused`]), behind the reach
     /// check and the admission's own refusals: a sequence that admits ahead of its bump, as the fresh one does,
     /// then commits no bump over a connect that already failed.
-    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
+    fn admit(&mut self, own: Pair, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
         let entry = match &mut self.admit {
             Some(admit) => {
                 let entry = admit(reach).map_err(Start::Attach)?;
-                if !C::TAKES_ADMITTED || self.built.as_ref() != Some(entry.entry()) {
+                let mapped = self.built.as_ref() == Some(entry.entry());
+                if !C::TAKES_ADMITTED || !mapped || entry.pair() != own {
                     return Err(Start::Attach(SpdkAttachError::Authority(
                         AdmissionError::Binding,
                     )));
                 }
                 Some(entry)
+            }
+            None if self.built.is_some() => {
+                return Err(Start::Attach(SpdkAttachError::Authority(
+                    AdmissionError::Binding,
+                )));
             }
             None => None,
         };

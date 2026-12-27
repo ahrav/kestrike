@@ -63,6 +63,8 @@ mod second_failure_tests;
 #[cfg(test)]
 mod stepped;
 pub(crate) mod store;
+#[cfg(test)]
+mod unserving_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 
@@ -73,7 +75,8 @@ pub use acceptance::{
 pub(crate) use bound::complain_within;
 pub(crate) use bound::current_cpu;
 pub use bound::{
-    BoundConfig, SMOKE_BOUND, complain, names_mappings, soak_bound, soak_status, startup_notice,
+    BoundConfig, SMOKE_BOUND, complain, names_mappings, owner_clock_reading, soak_bound,
+    soak_status, startup_notice,
 };
 pub use failure::{FillCause, ReceiptError};
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};
@@ -85,7 +88,9 @@ pub use receipt::Receipt;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
 #[cfg(test)]
-pub(crate) use store::{gated_client, recorded_tenure_authority, tenancy, tenure_authority};
+pub(crate) use store::{
+    gated_client, planted, recorded_tenure_authority, tenancy, tenure_authority,
+};
 
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
@@ -331,8 +336,8 @@ pub enum SoakFailure {
         contended: usize,
         clock_unavailable: bool,
     },
-    /// A SIGTERM ended the run before its duration; the run proves nothing
-    /// past that point.
+    /// A SIGTERM, SIGINT or SIGHUP ended the run before its duration. The run's results cover the interval up
+    /// to the interruption.
     Interrupted,
     /// `error` classifies the failure to write the receipt line. `withdrawn` holds the cause of an authority
     /// withdrawal, when present.
@@ -450,7 +455,7 @@ pub struct Witnesses {
     pub near_capacity: bool,
     /// A fill and its exact read after a pressure's leases released.
     pub healed: bool,
-    /// The serving authority reached `Serving` at some poll.
+    /// A poll ahead of the close observed the serving authority in `Serving`.
     pub served: bool,
 }
 
@@ -512,6 +517,8 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     failure: Option<SoakFailure>,
     replaced: Option<SoakFailure>,
     named: bool,
+    /// `close` waits for the registrant write to finish before writing its own lines to standard error.
+    naming: Option<bound::Complaint>,
     cancelled: u64,
     stalled: u64,
     missing: u64,
@@ -611,6 +618,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             failure: None,
             replaced: None,
             named: false,
+            naming: None,
             cancelled: 0,
             stalled: 0,
             missing: 0,
@@ -728,7 +736,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// Records that a SIGTERM ended the run, so the run fails as
+    /// `interrupt` records that a close request ended the run, so the run fails as
     /// [`SoakFailure::Interrupted`] and its receipt says so.
     pub fn interrupt(&mut self) {
         self.fail(SoakFailure::Interrupted);
@@ -1215,7 +1223,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 && let Some(lines) = registrant_lines(outcome, self.volume.foreign_registrants())
             {
                 self.named = true;
-                bound::complain(lines);
+                self.naming = bound::Complaint::begun(lines);
             }
         }
     }
@@ -1844,6 +1852,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             report.metadata_failed,
         );
         self.record(&line, None, false);
+        if let Some(naming) = self.naming.take() {
+            naming.ended();
+        }
         if let Some(replaced) = &self.replaced {
             bound::complain(bound::replaced_line(replaced));
         }

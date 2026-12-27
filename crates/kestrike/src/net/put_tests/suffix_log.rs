@@ -458,12 +458,14 @@ fn a_reserved_end_below_the_capacity_ends_contended_and_one_at_the_capacity_obje
 /// not required, and its placement waits for a later turn's work. A capture pass's hold then requires the log,
 /// which never opened: the placement ends `Contended` in the turn of its shard hold, with no READY, nothing
 /// promised and no payload written, and service returns the extents it placed, so the pool's ledger reads as it
-/// did before the PREPARE. Once the hold ends, a fresh PREPARE of the object reaches READY.
+/// did before the PREPARE. Once the hold ends, a fresh PREPARE of the object reaches READY. The owner runs with joins
+/// off, under which start admits a reservation work of one placement's steps.
 #[test]
 fn a_placement_of_several_extents_is_refused_ahead_of_its_shard_hold() {
     let (storage, steps, _) = three_extent_storage();
     let config = OwnerConfig {
         lookup_work: steps,
+        follow: super::super::parked::FollowConfig::OFF,
         ..OWNER
     };
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
@@ -617,6 +619,7 @@ fn a_prepare_the_claim_would_refuse_reads_the_log_s_cause_ahead_of_the_claim() {
     });
     let idle = OwnerConfig {
         maintain_work: 0,
+        caller_maintains: true,
         ..OWNER
     };
     scene_over(storage, idle, &PRINCIPALS, |mut scene| {
@@ -697,12 +700,14 @@ fn a_put_on_a_withdrawn_volume_ends_closed_under_a_required_and_unopened_log() {
 
 /// A storage that closed admission behind a PREPARE of several extents is not asked for its log either. The
 /// placement's shard hold comes under a required and unopened log and ends `Closed`, the storage's own cause, and
-/// neither cause of the log counts.
+/// neither cause of the log counts. The owner runs with joins off, as the placement refused ahead of its shard hold
+/// does.
 #[test]
 fn a_placement_on_a_closed_storage_ends_closed_under_a_required_and_unopened_log() {
     let (storage, steps, _) = three_extent_storage();
     let config = OwnerConfig {
         lookup_work: steps,
+        follow: super::super::parked::FollowConfig::OFF,
         ..OWNER
     };
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
