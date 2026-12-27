@@ -2787,6 +2787,46 @@ fn an_owner_of_sizes_spread_to_the_cap_refuses_at_most_one_in_fifty_of_its_large
     );
 }
 
+/// The stream of one key in a thousand at the cap, counted behind ten tenures.
+fn one_key_in_a_thousand_at_the_cap(requests: u64) -> Churned {
+    churned(&Mix {
+        payload: 8192,
+        keys: 16384,
+        requests,
+        seed: 14,
+        settle: 10,
+        body: |index| if index % 1000 == 0 { LARGEST } else { 1024 },
+    })
+}
+
+fn holds_nine_tenths_of_its_units(counts: &Churned) {
+    let (sum, samples, least) = counts.used;
+    assert!(
+        samples >= 2_000,
+        "premise: {samples} publications behind the fill"
+    );
+    assert!(
+        least >= 900 && sum / samples >= 900,
+        "the owner holds {least} in 1,000 of its units at the least and {} in the mean over {samples} \
+         publications, {} hits in {} reads",
+        sum / samples,
+        counts.hits,
+        counts.reads
+    );
+}
+
+#[test]
+fn an_owner_with_one_key_in_a_thousand_at_the_cap_holds_nine_tenths_of_its_units_over_120_000_reads()
+ {
+    holds_nine_tenths_of_its_units(&one_key_in_a_thousand_at_the_cap(120_000));
+}
+
+#[test]
+fn an_owner_with_one_key_in_a_thousand_at_the_cap_holds_nine_tenths_of_its_units_over_1_200_000_reads()
+ {
+    holds_nine_tenths_of_its_units(&one_key_in_a_thousand_at_the_cap(1_200_000));
+}
+
 fn fills_a_tenure(pause: u32, tenures: usize) -> Vec<u32> {
     let config = Config {
         endpoint: OWNER.endpoint,
