@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 71 |
+| Revision | 72 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -79,15 +79,21 @@ The shard's replacement receipt carries the change (JUDGED-TENURE in `failover/l
    raised under fresh evidence alone.
 2. `create_replacement` issues the attempt, creates the record of a listed disk with the shard's name and the
    displaced volume's layout, and records the disk in the receipt. It refuses `Conflict` for a stored record that
-   names another shard or none, or that holds another layout.
+   names another shard or none, or that holds another layout, and the next call picks another disk. While another
+   volume is impaired or lost it answers `Held` over an unreleased receipt and stores no hold, so the step goes on once
+   that count reads 0. It records the disk ahead of the check of its listing: a caller that finds the receipt
+   `Created` runs this step ahead of step 3.
 3. `record_attach_bound` writes the disk's first attach event with the host, its era and its instance.
 4. `Reconciler::supersede` reads the shard record, the receipt and the volume record, writes the volume record back
    and commits `(g + 1, V', host, E = 0)` at the version of its shard read. That write clears the label, the binding
    and the saved-state names and keeps the coverage pages.
 
-Steps 2 to 4 take no evidence. They run only while the shard record reads as the mark does, so any loop finishes a
-claim, and a claim whose tenure has moved waits for fresh evidence. A created disk whose host is lost, or that left
-the listing, is retired by `retire_created`, and `abandon` opens the next attempt under the same mark.
+Steps 2 to 4 take no evidence. Each compares the shard record that it reads with the mark and refuses `Stale` where
+the two differ, so any loop finishes a claim, and a claim whose tenure has moved waits for fresh evidence. A create
+or an attach past its comparison can still finish; the shard write of step 4 names the version of the read that it
+compared. A created disk whose host is lost, or that left
+the listing, is retired by `retire_created`, and `abandon` opens the next attempt under the same mark. Beside another
+impaired or lost volume it opens that attempt held, and the operator's release lets its create go on.
 
 A displaced volume whose record names the shard retires through `Reconciler::retire`, which writes the shard record
 back at the version it read and then retires the volume. It refuses `Conflict` while the shard's receipt for the next
