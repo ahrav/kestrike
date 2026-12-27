@@ -1187,7 +1187,9 @@ impl Host {
 
     /// The [`settled_table`] of `table` under `proc/thread-self/net`, read where no
     /// mount [covers](Self::kernel) the table or the census that settles
-    /// it.
+    /// it. The cover check is a snapshot of the mount table taken ahead of
+    /// the opens of the table and of the census, so a mount placed between
+    /// that check and an open is not judged.
     ///
     /// # Errors
     ///
