@@ -753,7 +753,8 @@ fn a_failed_wait_names_the_threads_that_entered_its_live_memberships_oldest_firs
                 .expect("the wait gave no verdict within its limit")
                 .text
         };
-        let expiry = "memberships live after 50ms: a fixture or a lock-holding test stays live";
+        let expiry =
+            "memberships live after 50ms: a fixture or a test that holds a membership stays live";
         let latch =
             "memberships live and an earlier wait of this process expired: this call did not wait";
         let shut = entered_by(Some("holds-the-guard-shut"));

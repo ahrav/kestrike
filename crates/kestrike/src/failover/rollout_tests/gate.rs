@@ -420,11 +420,11 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
             2,
             3,
             4,
-            records::STANDBY_VERSION,
+            records::SINGLE_REACH_VERSION,
             records::WIDE_SINGLE_REACH_VERSION
         ),
-        "the shard record's versions: a create writes up to the standby version and a successor write up to \
-         the wide single-reach version"
+        "the shard record's versions: a create writes up to the single-reach version and a successor write up \
+         to the wide single-reach version"
     );
     let ceilings = [records::SHARD_CREATE_MAX, records::SHARD_SUCCESSOR_MAX];
     assert!(
@@ -1633,12 +1633,11 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_a_build_the_target_s_shard_w
     }
 }
 
-/// `planted` writes the format 4 record directly because `SHARD_CREATE_MAX` limits `create_shard` to format 3.
 /// `FormatSet::current` includes format 4 in the `ShardRecord` write range because `bump_bound` preserves it.
 #[test]
 fn an_owner_s_bump_of_a_stored_format_4_shard_writes_format_4_inside_the_declared_write_range() {
     use crate::failover::attachments::InstanceId;
-    use crate::failover::records::{Execution, Reach, Record, SHARD_CREATE_MAX, TenureBinding};
+    use crate::failover::records::{Execution, Reach, Record, TenureBinding};
     use crate::storage::store::Key;
     use crate::storage::store_tests::{client, planted, record};
     let declared = FormatSet::current().versions(Family::ShardRecord).writes;
@@ -1651,7 +1650,10 @@ fn an_owner_s_bump_of_a_stored_format_4_shard_writes_format_4_inside_the_declare
             attempts: 2,
             ..record()
         };
-        assert!(!stored.creatable(), "{reach:?}");
+        assert!(
+            !stored.creatable(),
+            "{reach:?}: a create writes no such record at generation 3, so the case plants it"
+        );
         let store = planted(&stored);
         let key = Key::Shard(stored.shard);
         let bytes = |store: &crate::storage::store::sim::Shared| {
@@ -1676,7 +1678,6 @@ fn an_owner_s_bump_of_a_stored_format_4_shard_writes_format_4_inside_the_declare
             (declared.0..=declared.1).contains(&format),
             "{reach:?}: the bump wrote format {format} outside the declared writes {declared:?}"
         );
-        assert!(u32::from(SHARD_CREATE_MAX) < format, "{reach:?}");
     }
 }
 
