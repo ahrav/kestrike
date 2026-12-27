@@ -101,6 +101,8 @@ pub(crate) use bucket::{
     occupied, occupied_pairs,
 };
 #[cfg(test)]
+pub(crate) use geometry::tests::tail_above;
+#[cfg(test)]
 pub(crate) use hash::{DERIVATIONS, Seam};
 #[cfg(test)]
 pub(crate) use lanes::{Lanes, SCALAR_PASSES, VECTOR_PASSES};

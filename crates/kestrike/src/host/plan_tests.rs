@@ -1240,11 +1240,11 @@ type Upload = Option<(RequestId, bool, bool)>;
 /// One round of a PUT of `object`, one fragment or less, under `key` at `version`: the BEGIN, the PREPARE and
 /// the fragment go out in a round each. Returns the upload's outcome in the round the client holds it, behind
 /// which `upload` is empty, and whether this round's PREPARE went out.
-fn put<'m>(
+fn put_for<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
     upload: &mut Upload,
     (key, version): ([u8; 32], u64),
-    object: &[u8],
+    (object, ttl_ms): (&[u8], u32),
     now: u64,
 ) -> (Option<UploadOutcome>, bool) {
     match *upload {
@@ -1259,7 +1259,7 @@ fn put<'m>(
                 *upload = None;
                 return (Some(outcome), false);
             } else if !prepared {
-                let prepared = client.prepare(id, 0, object.len() as u32, 60_000);
+                let prepared = client.prepare(id, 0, object.len() as u32, ttl_ms);
                 assert!(matches!(prepared, Ok(()) | Err(PrepareRefused::Phase)));
                 *upload = Some((id, prepared.is_ok(), false));
                 return (None, prepared.is_ok());
@@ -1270,6 +1270,16 @@ fn put<'m>(
         }
     }
     (None, false)
+}
+
+fn put<'m>(
+    client: &mut Client<'m, LinkEnd<'m>>,
+    upload: &mut Upload,
+    named: ([u8; 32], u64),
+    object: &[u8],
+    now: u64,
+) -> (Option<UploadOutcome>, bool) {
+    put_for(client, upload, named, (object, 60_000), now)
 }
 
 /// The outcomes of `count` PUTs of `body` bytes each, one fragment or less, of distinct keys, one behind
@@ -1984,5 +1994,186 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
     for ends in &ends {
         assert!(ends.len() > 100, "{}", ends.len());
         assert_eq!(*ends, vec![Fetched::Complete; ends.len()]);
+    }
+}
+
+fn of_keys(keys: u64) -> (Config, Plan) {
+    let config = Config {
+        keys_max: keys,
+        object_bytes: 16 << 10,
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    (config, plan)
+}
+
+#[test]
+fn a_full_shard_of_each_sizing_passes_a_chain_in_under_one_placement_in_a_million() {
+    use crate::index::tail_above;
+    let rows = [
+        (1_024_u64, 2_048_usize, 512_usize, 1_usize),
+        (7_168, 14_336, 2_048, 1),
+        (7_169, 14_338, 4_096, 2),
+        (14_336, 28_672, 4_096, 2),
+        (229_376, 458_752, 65_536, 2),
+        (917_504, 1_835_008, 262_144, 2),
+    ];
+    for (keys, slots, base, depth) in rows {
+        let (_, plan) = of_keys(keys);
+        let shard = plan.index.shards()[0];
+        let shape = (shard.visible, shard.base, plan.index.depth());
+        assert_eq!(shape, (slots, base, depth), "{keys} keys");
+        let pairs = 14 * (1 + depth as u64);
+        let passes = base as f64 * tail_above(slots as u64, base as u64, pairs);
+        assert!(passes <= 1e-6, "{keys} keys: {passes:e}");
+        let inventory = plan.index.inventory();
+        let scratch = (inventory.scratch_identities, inventory.mapping_bytes);
+        assert_eq!(
+            scratch,
+            (pairs as usize, shard.extent + 4096),
+            "{keys} keys"
+        );
+    }
+}
+
+fn chained(plan: &Plan, pair: (u64, u64), count: usize) -> Vec<[u8; 32]> {
+    let hasher = KeyHasher::with_key_pair(pair.0, pair.1);
+    let bucket = |key: &[u8; 32]| {
+        let route = hasher.route_unpaid(key, &plan.index, crate::index::Prefetch::NONE);
+        route.expect("an enabled shard").bucket()
+    };
+    let numbered = (0_u64..).map(|n| {
+        let mut key = [0_u8; 32];
+        key[..8].copy_from_slice(&n.to_le_bytes());
+        key
+    });
+    let first = bucket(&[0; 32]);
+    let chained = numbered.filter(|key| bucket(key) == first);
+    chained.take(count).collect()
+}
+
+#[derive(Default)]
+struct Requests {
+    puts: Vec<([u8; 32], u64, Vec<u8>)>,
+    gets: Vec<[u8; 32]>,
+    upload: Upload,
+    fetch: Option<(RequestId, Vec<u8>)>,
+    published: Vec<UploadOutcome>,
+    fetched: Vec<(Fetched, Vec<u8>)>,
+}
+
+impl Requests {
+    fn turn(&mut self, round: &mut Round<'_, '_>) -> bool {
+        let client = &mut round.clients[0];
+        if let Some((key, version, object)) = self.puts.get(self.published.len()) {
+            let (upload, named) = (&mut self.upload, (*key, *version));
+            let (outcome, _) = put_for(client, upload, named, (object, 3_600_000), round.now);
+            self.published.extend(outcome);
+            return false;
+        }
+        if let Some(key) = self.gets.get(self.fetched.len()) {
+            self.fetched
+                .extend(get(client, &mut self.fetch, *key, round.now));
+            return false;
+        }
+        true
+    }
+}
+
+#[test]
+fn a_chain_of_chosen_keys_takes_puts_past_28_pairs_and_refuses_them_at_42() {
+    let (config, plan) = of_keys(7_169);
+    let keys = chained(&plan, HASH_PAIRS[0], 43);
+    let object = |n: usize, version: u64| [vec![n as u8; 2048], vec![version as u8; 2048]].concat();
+    let put = |n: usize, version: u64| (keys[n], version, object(n, version));
+    let mut requests = Requests {
+        puts: (0..28)
+            .map(|n| put(n, 0))
+            .chain([put(0, 1)])
+            .chain((28..42).map(|n| put(n, 0)))
+            .chain([put(42, 0), put(1, 1)])
+            .collect(),
+        gets: keys.clone(),
+        ..Requests::default()
+    };
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if requests.turn(round) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, false), script);
+    assert_eq!(exit, Exit::Stopped);
+    let refused = UploadOutcome::Failed(Status::ObjectPressure);
+    let mut published = vec![UploadOutcome::Published; 43];
+    published.extend([refused; 2]);
+    assert_eq!(requests.published, published);
+    let mut fetched: Vec<_> = (0..42)
+        .map(|n| (Fetched::Complete, object(n, u64::from(n == 0))))
+        .collect();
+    fetched.push((Fetched::Missing, Vec::new()));
+    assert_eq!(requests.fetched, fetched);
+}
+
+#[test]
+fn a_restart_restores_a_chain_of_29_chosen_keys_from_its_checkpoint_and_its_suffix() {
+    let (config, plan) = of_keys(7_169);
+    let keys = chained(&plan, HASH_PAIRS[1], 29);
+    let object = |n: usize| vec![n as u8 + 1; 4096];
+    let puts = |range: std::ops::Range<usize>| Requests {
+        puts: range.map(|n| (keys[n], 0, object(n))).collect(),
+        ..Requests::default()
+    };
+    for early in [29_usize, 15, 0] {
+        let volume = Volume::fresh(&plan, config.volume_bytes);
+        let (mut first, mut second) = (puts(0..early), puts(early..29));
+        let (mut rounds, mut open, mut waited) = (0_u64, false, 0_u32);
+        let mut cut = None::<Volume>;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            if cut.is_some() || !first.turn(round) {
+                return;
+            }
+            rounds += 1;
+            if !open {
+                let record = volume.shard();
+                let named = record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty();
+                open = named || rounds == 2 * CEILING_ROUNDS + 1_000;
+                return;
+            }
+            if !second.turn(round) {
+                return;
+            }
+            waited += 1;
+            if journal_at_rest(round) || waited == 1_000 {
+                round.control.cut(7);
+                cut = Some(volume.copied());
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let fresh = (Role::Fresh, &volume);
+        tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+        let published = [first.published, second.published].concat();
+        assert_eq!(published, vec![UploadOutcome::Published; 29], "{early}");
+        let cut = cut.expect("the power was cut behind the PUTs");
+
+        let mut reads = Requests {
+            gets: keys.clone(),
+            ..Requests::default()
+        };
+        let mut installed = None;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            installed = Some(round.installed);
+            if reads.turn(round) {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let restart = (Role::Restart, &cut);
+        let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+        assert_eq!((exit, warm), (Exit::Stopped, true), "{early}");
+        assert_eq!(installed, Some(29), "{early}");
+        let fetched: Vec<_> = (0..29).map(|n| (Fetched::Complete, object(n))).collect();
+        assert_eq!(reads.fetched, fetched, "{early}");
     }
 }

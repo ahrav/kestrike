@@ -293,6 +293,8 @@ const REQUESTS: u32 = 8;
 const FILLS: usize = 4;
 /// Shards of the index.
 const SHARDS: usize = 1;
+/// The most visible entries the shards admit in all at a depth of one overflow link.
+const ONE_LINK: usize = 14_336;
 /// Buffers of the packet receive pool, which bound the port's receive ring, and the buffers of it that the
 /// view keeps from data use.
 const RECEIVE: (u32, u32) = (1024, 600);
@@ -601,6 +603,21 @@ fn watermarked(
     Ok(validated)
 }
 
+/// `limit` counts visible entries per shard. The return value counts overflow links per chain.
+///
+/// The sizing model assumes `B = next_power_of_two(ceil(N / 7))` base buckets for `N` visible entries per shard,
+/// `14 * (1 + D)` pairs per chain of depth `D`, and `N` keys placed independently and uniformly, so that one base
+/// bucket receives `Bin(N, 1 / B)` keys. Under that model `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds the
+/// probability that some chain of a full shard receives more keys than it has pairs: `8.8e-7` at depth 1 for
+/// `N = 14336`, `1.8e-6` at depth 1 for `N = 28672`, and `1.1e-14` at depth 2 for `N = 1835008`.
+fn links(limit: usize) -> usize {
+    if limit.saturating_mul(SHARDS) > ONE_LINK {
+        2
+    } else {
+        1
+    }
+}
+
 /// The index's validated configuration over `storage`: [`SHARDS`] shards that admit as many visible entries
 /// each as `storage` holds object slots, with [`FILLS`] fill records. A tenure bounds the history a later load
 /// replays by its slots, so an index of fewer entries would refuse a load that its own layout admits; with the
@@ -618,7 +635,7 @@ fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
             numerator: 1,
             denominator: 1,
         },
-        depth: 1,
+        depth: links(room),
         batch_max: 4,
         fills: &fills,
     };

@@ -570,7 +570,7 @@ impl ValidatedIndex {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::storage::StorageConfig;
 
@@ -1090,7 +1090,7 @@ mod tests {
     }
 
     /// `tail_above` returns `P(X > k)` for `X ~ Binomial(m, 1 / n)`.
-    fn tail_above(m: u64, n: u64, k: u64) -> f64 {
+    pub(crate) fn tail_above(m: u64, n: u64, k: u64) -> f64 {
         if k >= m {
             return 0.0;
         }
