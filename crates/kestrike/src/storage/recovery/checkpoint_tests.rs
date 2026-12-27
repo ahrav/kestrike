@@ -186,7 +186,6 @@ pub(crate) fn settle(decode: &mut SlotDecode, job: Option<Work>) {
     }
 }
 
-/// A decode of capture 5 over four destinations whose units each land as a one-unit window, recording the units fed.
 pub(crate) struct Fed {
     pub(crate) decode: SlotDecode,
     fed: Vec<bool>,
@@ -1036,6 +1035,96 @@ fn a_slot_of_paired_keys_is_refused_within_its_estimate() {
     assert!(peak <= estimate, "peak {peak} within {estimate}");
     let refusal = super::LoadRefusal::Key;
     assert_eq!(load, super::GuardedLoad::Cold { entries, refusal });
+}
+
+/// The entries fill `data_units` data units. A two-extent entry spans each boundary between two data units, and
+/// every other entry has one extent.
+fn crossed_at_every_unit(data_units: usize) -> Vec<CaptureEntry> {
+    let rows = crate::failover::records::UNIT_ENTRIES as usize;
+    let total = rows * data_units;
+    let (mut entries, mut row) = (Vec::new(), 0);
+    while row < total {
+        let count = if row % rows == rows - 1 && row + 1 < total {
+            2
+        } else {
+            1
+        };
+        let mut entry = entry(entries.len(), 2, row as u64);
+        entry.extents = (row..row + count)
+            .map(|at| ExtentLocator::new(at as u64, 1).unwrap().bits())
+            .collect();
+        entries.push(entry);
+        row += count;
+    }
+    entries
+}
+
+/// For a full slot with one destination, [`SlotDecode::bytes`] bounds peak heap use when the decoder reads one unit
+/// per read and a two-extent entry spans each boundary between reads. Each spanning entry reaches the destination
+/// as a separate chunk beside the window's chunk.
+#[test]
+fn a_full_slot_with_an_entry_across_every_read_boundary_peaks_within_its_estimate() {
+    let unit_rows = crate::failover::records::UNIT_ENTRIES as usize;
+    for (data_units, withheld) in [1025, 4097, 16385]
+        .into_iter()
+        .flat_map(|data_units| [(data_units, false), (data_units, true)])
+    {
+        let case = format!("{data_units} data units, withheld {withheld}");
+        let mut entries = crossed_at_every_unit(data_units);
+        if withheld {
+            let mut row = 0;
+            for entry in &mut entries {
+                if entry.extents.len() == 2 || row % unit_rows == 1 {
+                    entry.session = 2;
+                }
+                row += entry.extents.len();
+            }
+        }
+        let rows = unit_rows * data_units;
+        let limits = super::LoadLimits {
+            payload_end: rows as u64 + 1,
+            slot_count: entries.len() + 1,
+            n_max: entries.len() + 1,
+            ..limits()
+        };
+        let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+        assert_eq!(
+            units.len(),
+            data_units + 1,
+            "{case}: every data unit is full"
+        );
+        let named = units.len() as u32;
+        let estimate = SlotDecode::bytes((named, named), &limits, 1, (1, UNIT_LEN)).unwrap();
+        let live = crate::instrument::live_bytes();
+        crate::instrument::reset_peak();
+        let mut fed = Fed::under(units.len(), limits, 1);
+        let replay = withheld.then(|| fed.decode.work().unwrap());
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        if let Some(replay) = replay {
+            assert!(matches!(replay, Work::Replay(_)), "{case}");
+            fed.decode.landed(run(replay));
+            settle(&mut fed.decode, None);
+        }
+        let slot = fed.finish();
+        let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+        assert_eq!(
+            slot.shards[0].len(),
+            2 * data_units - 1,
+            "{case}: each boundary's entry stands in a chunk of its own"
+        );
+        entries.retain(|entry| entry.session == SESSION);
+        assert_eq!(
+            whole(slot),
+            super::GuardedLoad::Warm(canonical(entries)),
+            "{case}"
+        );
+        assert!(
+            peak <= estimate,
+            "{case}: {peak} heap bytes at the peak beside {estimate} charged"
+        );
+    }
 }
 
 /// The bytes every routing of the rows of a full slot of `units` units keeps the guards of `destinations`
@@ -2215,17 +2304,17 @@ fn the_first_damage_is_the_lowest_failed_unit_in_any_arrival_order() {
 }
 
 /// The verdict's precedence: the stale-write refusal of a slot whose intact unit 0 names another unit count outranks a
-/// refusal of the checkpoint's own entries, which outranks a refusal of the final set, whose Entries outranks its Units.
+/// refusal of the checkpoint's own entries, which outranks the final set's `Entries`.
 /// A suffix insert past the slot
 /// count is a damage hole of its suffix, so the load keeps the checkpoint's entries and does not install.
 #[test]
 fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
-    use super::LoadRefusal::{Entries, Overlap, StaleWrite, Units};
+    use super::LoadRefusal::{Entries, Overlap, StaleWrite};
     let crc = Crc32c::detect();
     let ours = encode(crc, checkpoint(5), &entries(60), u32::MAX).unwrap();
     let longer = encode(crc, checkpoint(5), &entries(100), u32::MAX).unwrap();
     // Entry 1's first extent overlaps entry 0's and its second stays its own, so the checkpoint's entries still cover
-    // 120 units and the final set's 122 pass the capacity: Overlap leads the final set's Units.
+    // 120 of the 121 available units. Only `Overlap` rejects the checkpoint's entries.
     let mut overlapping = entries(60);
     overlapping[1].extents[0] = overlapping[0].extents[0];
     let overlapped = encode(crc, checkpoint(5), &overlapping, u32::MAX).unwrap();
@@ -2261,7 +2350,7 @@ fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
     assert_eq!(
         load_under(full, &ours, false, 500).verdict,
         Err(Entries),
-        "Entries before Units"
+        "the final set's Entries"
     );
     assert_eq!(
         load(&overlapped, true, 500).verdict,
@@ -2269,9 +2358,9 @@ fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
         "an inconsistent slot is stale whatever the guard decides"
     );
     assert_eq!(
-        load(&overlapped, false, 500).verdict,
+        load_under(full, &overlapped, false, 500).verdict,
         Err(Overlap),
-        "the checkpoint's refusal leads the final set's"
+        "the checkpoint's refusal leads the final set's Entries"
     );
     assert_eq!(
         load(&ours, true, 500).verdict,
@@ -2280,8 +2369,8 @@ fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
     );
     assert_eq!(
         load(&ours, false, 500).verdict,
-        Err(Units),
-        "the suffix's units pass the capacity"
+        Ok(()),
+        "the decode holds the final set to the entry cap alone"
     );
     let past = load(&ours, false, 1 << 11);
     assert_eq!(past.verdict, Ok(()), "the misfit insert is a hole");
@@ -2520,9 +2609,9 @@ fn crossing_at(unit: usize) -> CaptureEntry {
 }
 
 /// A torn unit cuts an entry whose later rows decode on the next unit; the suffix removes that entry and reuses its
-/// unit for a new entry. The final set, the intact whole entries and the new one, fits a capacity that holds exactly
-/// the decoded rows, so the load is warm: the cut entry's decoded rows count in the slot's own rules and not in the
-/// final set's units.
+/// unit for a new entry. The capacity holds exactly the decoded rows, so the load is warm: the cut entry's decoded
+/// rows count toward the slot's unit total. The intact entries and the new entry form the final set and fit the same
+/// capacity.
 #[test]
 fn a_cut_entry_whose_unit_the_suffix_reuses_leaves_the_final_set_within_the_capacity() {
     let crc = Crc32c::detect();
@@ -3004,6 +3093,9 @@ fn a_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
     adds_no_row(window(&units), "both units in one window");
 }
 
+/// Setting the reserved byte of unit 1's last row to 1 fails unit 1's content check. When units 1 and 2 land in
+/// one window, the load keeps only unit 2's entries warm. With both units intact the guard refuses the load
+/// because each entry of unit 2 names the slot and the extents of an entry of unit 1.
 #[test]
 fn a_unit_with_a_malformed_row_ahead_of_a_full_unit_in_one_window_adds_no_row() {
     let mut entries = two_full_units();

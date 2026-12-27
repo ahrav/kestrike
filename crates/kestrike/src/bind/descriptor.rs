@@ -1,6 +1,6 @@
 //! The three calls a holder of a process descriptor makes through it: a signal, a wait and a poll. The binder's
-//! tool runner (`tool`) is the holder: it polls, waits for and signals its child through these functions, and
-//! its signal by process ID stays its own.
+//! tool runner (`tool`) and the supervisor's shell (`supervise`) are the holders: each polls, waits for and
+//! signals its child through these functions, and the runner's signal by process ID stays its own.
 //!
 //! Each call reads its result through `kept_threads::descriptor::wrapped`: a result that is neither the
 //! call's success nor -1 beside an error number of the kernel's is refused as `InvalidData` with no OS code.

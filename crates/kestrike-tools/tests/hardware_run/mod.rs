@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 
 mod fixture;
+mod run_files;
 mod ways_out;
 
 use std::fs;
@@ -83,16 +84,19 @@ fn evidenced(state: &mut State) {
 /// with every declared witness printed: a missing fault witness or one member short of the
 /// retained set leaves that witness missing, and the process-kill package is unrun without the
 /// abrupt-death evidence. The judge refuses a credited receipt once the profile is pending again
-/// or the row is unsupported.
+/// or the row is unsupported. Every run takes the observer directory of the default place, where
+/// the judge reads each credited case's exit event.
 #[test]
 fn the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row() {
     let mut state = State::new();
     evidenced(&mut state);
+    let observer = state.observer();
+    let observed = ["--observer", observer.as_str()];
     let [residual, persisted] = package_lines();
     let whole = |fault: &'static str| [fault, RETAINED, residual.as_str(), persisted.as_str()];
     for package in packages() {
         state.plan(&package.case, &whole(package.fault));
-        let ran = state.lane(package.profile, &[]);
+        let ran = state.lane(package.profile, &observed);
         assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
         let failure = format!("Inconclusive: {PENDING}");
         assert_eq!(member(&ran.section(), "first_failure"), text(&failure));
@@ -103,7 +107,7 @@ fn the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_suppor
     }
     for package in packages() {
         state.plan(&package.case, &whole(package.fault));
-        let ran = state.lane(package.profile, &[]);
+        let ran = state.lane(package.profile, &observed);
         assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
         let receipt = ran.receipt_path();
         let (code, line) = state.judge(package.profile, &[&receipt]);
@@ -125,7 +129,7 @@ fn the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_suppor
             (&one_short[..], "observe: retained S 23/23 "),
         ] {
             state.plan(&package.case, observe);
-            let ran = state.lane(package.profile, &[]);
+            let ran = state.lane(package.profile, &observed);
             assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
             let case = first_case(&ran.section());
             assert_eq!(
@@ -137,7 +141,7 @@ fn the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_suppor
     state.environment.retain(|(name, _)| name != EVIDENCE);
     let [_, killed] = packages();
     state.plan(&killed.case, &whole(killed.fault));
-    let ran = state.lane(killed.profile, &[]);
+    let ran = state.lane(killed.profile, &observed);
     assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
     let Value::String(failure) = member(&ran.section(), "first_failure") else {
         panic!("the run records its first failure: {}", ran.out);
@@ -611,5 +615,67 @@ fn a_mappings_file_rewritten_within_the_limit_while_its_case_runs_records_both_d
         member(&case, "mappings_after"),
         text(&hexdigest(after.as_bytes())),
         "the digest behind the case is the second bytes'"
+    );
+}
+
+/// `ends_with_no_mappings_file` runs the reset role with its observer's log at the default place
+/// and a stand-in that runs the shell text `then` while its case runs, each `{root}` of it read
+/// as the state's path; `then` leaves no regular file at the mappings path. The lane fails
+/// nothing for it: the role ends credited by the lane's own word, with no first failure, and the
+/// case records the digest of the file it started over, computed here from the case's own copy,
+/// its exit and a null digest behind its run. The judge credits no such receipt: its line names
+/// the first defect of the receipt's own values, the digest at the case's end, and the judge then
+/// reads no file of the run. The observer's log stands at its default place so that a lane which
+/// records the first digest again where its second read finds no file meets no other refusal and
+/// earns the judge's credit.
+fn ends_with_no_mappings_file(then: &str) {
+    let (mut state, reset, root) = reset_role();
+    let before = fs::read(state.at("mappings")).expect("the mappings file reads");
+    fs::write(state.at("plan.then"), then.replace("{root}", &root))
+        .expect("the stand-in's step is planned");
+    let observer = state.observer();
+    let ran = state.lane(reset.profile, &["--observer", &observer]);
+    let credited = format!("{}/owner: credited on platform row {ROW}\n", reset.profile);
+    assert_eq!(
+        (ran.code, ran.out.as_str()),
+        (0, credited.as_str()),
+        "{}",
+        ran.err
+    );
+    let section = ran.section();
+    assert_eq!(member(&section, "first_failure"), Value::Null);
+    let case = first_case(&section);
+    let Value::Object(mappings) = member(&case, "mappings") else {
+        panic!("the case records the mappings file it started over: {case:?}");
+    };
+    assert_eq!(member(&mappings, "sha256"), text(&hexdigest(&before)));
+    assert_eq!(member(&case, "exit"), integer(0));
+    assert_eq!(case.get("mappings_after"), Some(&Value::Null));
+    assert!(
+        !state.at("mappings").is_file(),
+        "no regular file stands at the mappings path"
+    );
+    let refused = format!(
+        "{}: not credited: role owner uncredited by its evidence: {} names a mappings file that \
+         has another digest at the case's end than before it, or none\n",
+        reset.profile, reset.case
+    );
+    let receipt = ran.receipt_path();
+    assert_eq!(state.judge(reset.profile, &[&receipt]), (1, refused));
+}
+
+/// The stand-in unlinks the mappings file while its case runs, so the lane's read behind the case
+/// finds no file at the path.
+#[test]
+fn a_mappings_file_removed_while_its_case_runs_ends_with_a_null_digest_the_judge_does_not_credit() {
+    ends_with_no_mappings_file("/usr/bin/unlink '{root}/mappings'\n");
+}
+
+/// The stand-in unlinks the mappings file while its case runs and makes a directory at its path,
+/// so the lane's read behind the case finds an entry there that is no regular file.
+#[test]
+fn a_directory_in_the_mappings_file_s_place_ends_with_a_null_digest_the_judge_does_not_credit() {
+    ends_with_no_mappings_file(
+        "/usr/bin/unlink '{root}/mappings' && /usr/bin/mkdir '{root}/mappings'\n",
     );
 }

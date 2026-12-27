@@ -1,6 +1,7 @@
 //! Tests can script individual filesystem calls in mappings record and
-//! single-reach hold operations, and in the removals and directory syncs of
-//! a lab cycle's reset of the soak store.
+//! single-reach hold operations, in the removals and directory syncs of
+//! a lab cycle's reset of the soak store, and in a lay and a removal of the
+//! mark of the boot.
 //!
 //! A scripted outcome governs one occurrence of its step on the calling
 //! thread: an errno fails the step before the call takes effect, an
@@ -46,9 +47,9 @@ use std::io::{self, Write};
 /// entry and syncs the directory. If a removal step fails after the first
 /// probe, the removal probes the hold's name again and writes the hold back:
 /// through a record write when the name is absent, and through the exclusive
-/// create when the probe fails. After the exclusive create, the hold's
-/// operation writes and syncs the hold file, then opens and syncs its
-/// directory.
+/// create when the probe fails or when that record write fails. After the
+/// exclusive create, the hold's operation writes and syncs the hold file,
+/// then opens and syncs its directory.
 ///
 /// A lab cycle's reset of the soak store (`soak::store::emptied`) takes its
 /// steps in this order: it reads the shard record's name and then the
@@ -63,6 +64,22 @@ use std::io::{self, Write};
 /// that were retained for the record through the same removal; syncs the
 /// store directory, unlinks its last entry, and syncs the store directory at
 /// its end.
+///
+/// A lay of the mark of the boot (`OwnerLock::lay_boot_mark`) opens an
+/// unnamed file in the state directory (`Create`), writes it, syncs it,
+/// links it at the mark's name, opens and syncs the directory, and reads
+/// the mark's name behind that sync as [`RecordStep::Probe`]. A removal
+/// of the mark reads the mark's name as [`RecordStep::Probe`], renames the
+/// entry to a name of its process as [`RecordStep::Rename`], reads that name,
+/// and removes the entry there through
+/// [`Mappings::remove_in`](super::Mappings::remove_in). Where the mark's name
+/// links another file than the removal's at its first read, the removal ends
+/// there. An entry is renamed back by a second [`RecordStep::Rename`], which
+/// replaces no entry, where the entry at the process's name is not the
+/// removal's file or the read of that name failed. An admission's removal
+/// reads its file a second time behind that read, which is no record step,
+/// and renames the entry back as well where the mark is stale no longer.
+/// Behind a return that succeeds the directory is opened and synced.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {

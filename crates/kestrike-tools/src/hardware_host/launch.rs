@@ -17,7 +17,7 @@ use std::process::{Child, Stdio};
 use std::thread::{self, JoinHandle};
 
 use crate::environ::{self, Environ};
-use crate::fis_controller::{MAPPINGS_BYTES, fill};
+use crate::fis_controller::{MAPPINGS_BYTES, fields, fill};
 use crate::fixtures::close;
 use crate::json::{Object, Value};
 use crate::paths;
@@ -227,9 +227,12 @@ fn stopped(child: &mut Child, kill: impl FnOnce(&mut Child) -> io::Result<()>) -
 
 /// The facts of the mappings file at `path` from one read of its bytes: `path`, the `sha256` of the
 /// bytes, the `format` after the first line that starts with `format=`, the sorted `functions` of
-/// the lines keyed `nvme.bdf` or `eni.bdf`, and the first `volume` keyed `nvme.volume` and `address`
-/// keyed `eni.ipv4`, each null when no line names it. The bytes decode with each undecodable sequence
-/// replaced and split at Python's line boundaries, and a line's key is the text before its first `=`.
+/// the fields keyed `nvme.bdf` or `eni.bdf`, and the first `volume` keyed `nvme.volume` and `address`
+/// keyed `eni.ipv4`, each null when no field names it. The bytes decode with each undecodable sequence
+/// replaced. The fault controller's `fields` splits them into keys and values at the binder's
+/// boundaries: a line ends at LF or CRLF alone, a line's key is the text before its first `=`, and
+/// a line with no `=` is a key with an empty value. The `format` is read over the same lines by its
+/// prefix, so a line `format` with no `=` gives none.
 /// The recorded `path` is the caller's spelling, each byte outside UTF-8 held as the surrogate U+DC00
 /// plus the byte, the text Python reads under a UTF-8 filesystem encoding.
 ///
@@ -345,33 +348,25 @@ fn source_bytes<S: Read>(
 }
 
 /// The facts of a mappings file whose bytes are `data`, recorded under `path`, as [`mappings_facts`]
-/// states them.
-fn facts(path: &OsStr, data: &[u8]) -> Object {
-    let lines = Text::from(String::from_utf8_lossy(data).into_owned()).splitlines();
-    let lines: Vec<&str> = lines
-        .iter()
-        .map(|line| line.to_str().expect("a lossy decoding holds no surrogate"))
-        .collect();
-    let version = lines
-        .iter()
+/// states them. The scan for the format stops at its line, and one walk of the fields keeps the
+/// functions, the first volume and the first address as it meets them: beside `data` and its
+/// decoded text, what the call holds grows with the functions and with no other line.
+pub(crate) fn facts(path: &OsStr, data: &[u8]) -> Object {
+    let text = String::from_utf8_lossy(data);
+    let version = text
+        .lines()
         .find_map(|line| line.strip_prefix("format="))
         .map(Text::from);
-    let pairs: Vec<(&str, &str)> = lines
-        .iter()
-        .map(|line| line.split_once('=').unwrap_or((line, "")))
-        .collect();
-    let mut functions: Vec<Text> = pairs
-        .iter()
-        .filter(|(key, _)| ["nvme.bdf", "eni.bdf"].contains(key))
-        .map(|(_, value)| Text::from(*value))
-        .collect();
+    let (mut functions, mut volume, mut address) = (Vec::new(), None, None);
+    for (key, value) in fields(&text) {
+        match key {
+            "nvme.bdf" | "eni.bdf" => functions.push(Text::from(value)),
+            "nvme.volume" if volume.is_none() => volume = Some(Text::from(value)),
+            "eni.ipv4" if address.is_none() => address = Some(Text::from(value)),
+            _ => {}
+        }
+    }
     functions.sort();
-    let first = |name: &str| {
-        pairs
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| Text::from(*value))
-    };
     let or_null = |value: Option<Text>| value.map_or(Value::Null, Value::String);
     let mut facts = Object::new();
     facts.insert("path", Value::String(Text::from_os(path)));
@@ -381,8 +376,8 @@ fn facts(path: &OsStr, data: &[u8]) -> Object {
         "functions",
         Value::Array(functions.into_iter().map(Value::String).collect()),
     );
-    facts.insert("volume", or_null(first("nvme.volume")));
-    facts.insert("address", or_null(first("eni.ipv4")));
+    facts.insert("volume", or_null(volume));
+    facts.insert("address", or_null(address));
     facts
 }
 

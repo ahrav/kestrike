@@ -29,15 +29,17 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use super::changes::{Changes, Pass};
-use super::held_directory::Place;
+use super::held_directory::{Place, opened_path, reopened_regular};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
-use super::mappings::canonical_bdf;
+use super::mappings::{canonical_bdf, canonical_number};
 use super::tool::{Word, raw};
-use super::walk::{Directory, Node, RECORDS, Unanswered, traces_every_process};
+use super::walk::{Directory, Node, RECORDS, Unanswered, slept, traces_every_process};
 use crate::failover::records::Reach;
 
 /// The EBS controller's PCI vendor and device.
@@ -178,6 +180,24 @@ const BACKSTORE_PASSES: u32 = 8;
 /// uevent counter moved across. A host that sends uevents faster than the
 /// passes complete is refused.
 const UEVENT_PASSES: u32 = 8;
+
+/// `UNUSED_TRIES` limits the total attempts per unused-device check.
+pub(super) const UNUSED_TRIES: u32 = 4;
+
+/// The check pauses for `LISTING_PAUSE` before a retry that follows
+/// [`Try::Listing`].
+pub(super) const LISTING_PAUSE: Duration = Duration::from_secs(10);
+
+pub(super) enum Try {
+    /// The exclusive claim and the path of the node it was opened at.
+    Granted(File, Box<Path>),
+    /// No reading found a use, and the two loop readings read different
+    /// uevent counts.
+    Moved,
+    /// A process reading returned [`Unanswered::Listing`] and no reading
+    /// found a use. [`Try::Listing`] carries the first such reading's label.
+    Listing(&'static str),
+}
 
 /// Passes over the USB gadget LUNs one reading makes before it refuses: one,
 /// and one more for each pass a gadget changed under. A host whose gadgets
@@ -401,6 +421,27 @@ pub(super) const fn ring_label(cause: Unanswered) -> &'static str {
     }
 }
 
+/// For [`Unanswered::Listing`], `listed` returns an empty list and stores
+/// the label in `unsettled` unless `unsettled` holds one.
+///
+/// # Errors
+///
+/// `listed` maps each other cause to `IdentityError::Unverifiable` with
+/// that cause's label.
+pub(super) fn listed<T>(
+    read: Result<Vec<T>, Unanswered>,
+    label: fn(Unanswered) -> &'static str,
+    unsettled: &Cell<Option<&'static str>>,
+) -> Result<Vec<T>, IdentityError> {
+    match read {
+        Err(Unanswered::Listing) => {
+            unsettled.set(unsettled.get().or(Some(label(Unanswered::Listing))));
+            Ok(Vec::new())
+        }
+        read => read.map_err(|cause| IdentityError::Unverifiable(label(cause))),
+    }
+}
+
 impl Host {
     /// The resolver selects the unique controller matching the stated serial
     /// or, if omitted, the volume ID's `vol` form, checks the controller's
@@ -443,6 +484,12 @@ impl Host {
     /// `SerialMissing`, `Attribute("namespace")`, `Namespaces`, then
     /// `Attribute` for the namespace's geometry. An entry a mount
     /// covers (`Host::shown`) is unreadable.
+    ///
+    /// The resolver counts the controller's entries whose names are
+    /// `nvme<c>n` followed by ASCII digits. For zero or multiple entries it
+    /// returns `Namespaces` with the count. For a single entry whose name
+    /// `character_names` rejects, such as `nvme1n01` or `nvme01n1`, it
+    /// returns `Attribute("namespace")`.
     pub fn resolve(&self, device: &DeviceRequest<'_>) -> Result<Controller, IdentityError> {
         let volume_serial = serial_of(device.volume).ok_or(IdentityError::VolumeId)?;
         // A stated serial identifies the controller, so resolution validates
@@ -552,6 +599,9 @@ impl Host {
             .collect();
         let [namespace] = <[String; 1]>::try_from(namespaces)
             .map_err(|found| IdentityError::Namespaces(found.len()))?;
+        if character_names(&namespace).is_none() {
+            return Err(IdentityError::Attribute("namespace"));
+        }
         let attr = |relative: &'static str| -> Result<u64, IdentityError> {
             shown(&controller.join(&namespace).join(relative))
                 .and_then(|text| text.parse().ok())
@@ -577,6 +627,61 @@ impl Host {
 
     pub(super) fn names_opened(path: &Path, opened: &libc::stat) -> bool {
         fs::metadata(path).is_ok_and(|now| (now.dev(), now.ino()) == (opened.st_dev, opened.st_ino))
+    }
+
+    /// `true` certifies that the kernel's listing of PCI functions,
+    /// `bus/pci/devices` under `sys`, holds no entry named `bdf`: the
+    /// function has left the host. `false` covers both a listed `bdf` and
+    /// an inconclusive scan: a failed, covered or partial read of the
+    /// listing leaves `bdf`'s status uncertain.
+    ///
+    /// A listing removed after its open reads as an empty one, so the
+    /// answer is `true` only where, at the scan's end, the listing's path
+    /// and `bus/pci/devices` relative to the held sysfs root both still
+    /// name the opened directory by device and inode.
+    pub(super) fn function_left(&self, bdf: &str) -> bool {
+        if !canonical_bdf(bdf) {
+            return false;
+        }
+        let devices = self.sys.join("bus/pci/devices");
+        let Ok(text) = self.mount_table() else {
+            return false;
+        };
+        let Ok(mounts) = Mounts::of(&text, self) else {
+            return false;
+        };
+        let opened = self.shown(&mounts, &devices).and_then(|listing| {
+            CString::new(listing.as_os_str().as_bytes())
+                .map_err(io::Error::from)
+                .and_then(|path| Directory::open(libc::AT_FDCWD, &path))
+        });
+        let Ok(listing) = opened else {
+            return false;
+        };
+        let Ok(at_open) = listing.status() else {
+            return false;
+        };
+        let mut listed = false;
+        let mut records = vec![0; RECORDS];
+        let read = listing.rest(&mut records, |name| {
+            listed |= name.to_bytes() == bdf.as_bytes();
+        });
+        if read.is_err() || listed {
+            return false;
+        }
+        let Ok(name) = CString::new(bdf) else {
+            return false;
+        };
+        let absent = (listing.entry_stat_of(&name))
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        if !absent || !Self::names_opened(&devices, &at_open) {
+            return false;
+        }
+        let Some(Ok(held)) = self.held_sysfs(&mounts, &devices) else {
+            return false;
+        };
+        held.stat_of(c"bus/pci/devices")
+            .is_ok_and(|now| (now.st_dev, now.st_ino) == (at_open.st_dev, at_open.st_ino))
     }
 
     /// The one controller of `listed`, the controller listing's entries in
@@ -654,6 +759,17 @@ impl Host {
     /// The returned descriptor is a block device whose device number is the
     /// one `sys/class/block/<namespace>/dev` names, whatever file the node
     /// path names after the check resolved it.
+    ///
+    /// The check makes at most [`UNUSED_TRIES`] tries and retries only
+    /// after [`unused_try`](Self::unused_try) returns [`Try::Moved`] or
+    /// [`Try::Listing`]. Each try starts at the mount table, takes fresh
+    /// readings, and creates fresh watches. A grant requires, in one try,
+    /// matching uevent counts from both loop readings and an answer from
+    /// each process reading. When the last try returns [`Try::Moved`] or
+    /// [`Try::Listing`], the check returns `Unverifiable` with that try's
+    /// label. Before a retry that follows [`Try::Listing`], `check_unused`
+    /// sleeps [`LISTING_PAUSE`] through `walk::slept` and continues when
+    /// the host refuses the sleep.
     ///
     /// # Errors
     ///
@@ -762,8 +878,9 @@ impl Host {
     /// path ends with ` (deleted)` or
     /// resolves to no node or to one that cannot back a loop device, or the
     /// host's uevent counter is unreadable, moves across every pass over
-    /// the loop devices or differs between the two readings of them and no
-    /// device is in use, or a mount covers (`Host::shown`) the
+    /// the loop devices or differs between the two readings of them in each
+    /// of [`UNUSED_TRIES`] tries that found no device in use, or a mount
+    /// covers (`Host::shown`) the
     /// backing file entry of a loop device that reports an absent backing
     /// file (`"loops"`), or when a file
     /// backstore's path or an enabled NVMe target namespace's device path
@@ -788,7 +905,10 @@ impl Host {
     /// With the panic of a thread that read the ring tables, the listed
     /// processes' start ticks or the kernel's symbol table for the check.
     pub fn check_unused(&self, namespace: &str) -> Result<File, IdentityError> {
-        self.check_unused_through(namespace, true)
+        let pause = |span| {
+            let _slept = slept(span);
+        };
+        self.check_unused_through(namespace, true, &RefCell::default(), &pause)
             .map(|(claim, _)| claim)
     }
 
@@ -803,6 +923,10 @@ impl Host {
     /// caller that opens the node again names it without building the path
     /// a second time.
     ///
+    /// The check pushes the cause of each retry to `asked` and calls
+    /// `pause` with [`LISTING_PAUSE`] before a retry that follows
+    /// [`Try::Listing`].
+    ///
     /// # Errors
     ///
     /// As [`check_unused`](Self::check_unused).
@@ -814,7 +938,50 @@ impl Host {
         &self,
         namespace: &str,
         closing: bool,
+        asked: &RefCell<Vec<&'static str>>,
+        pause: &dyn Fn(Duration),
     ) -> Result<(File, Box<Path>), IdentityError> {
+        let mut tries = 1;
+        loop {
+            let (cause, listing) = match self.unused_try(namespace, closing)? {
+                Try::Granted(claim, node) => return Ok((claim, node)),
+                Try::Moved => ("loops", false),
+                Try::Listing(label) => (label, true),
+            };
+            if tries == UNUSED_TRIES {
+                return Err(IdentityError::Unverifiable(cause));
+            }
+            tries += 1;
+            asked.borrow_mut().push(cause);
+            if listing {
+                pause(LISTING_PAUSE);
+            }
+            #[cfg(test)]
+            super::replay_control::act_ahead_of("unusedAgain");
+        }
+    }
+
+    /// `unused_try` checks for namespace use in one pass, from the mount
+    /// table to the claim.
+    ///
+    /// It returns [`Try::Moved`] when no reading found a use and the two
+    /// loop readings read different uevent counts. If a reading detects
+    /// use, `unused_try` returns `InUse` regardless of the counter values.
+    ///
+    /// A process reading that returns [`Unanswered::Listing`] contributes
+    /// an empty list. The try completes the remaining readings and returns
+    /// [`Try::Listing`] if its use judgment finds no use and that reading
+    /// matched no name and no node of the namespace. A match returns
+    /// `InUse`. [`Try::Listing`] takes precedence over [`Try::Moved`].
+    ///
+    /// # Errors
+    ///
+    /// As [`check_unused`](Self::check_unused).
+    ///
+    /// # Panics
+    ///
+    /// As [`check_unused`](Self::check_unused).
+    pub(super) fn unused_try(&self, namespace: &str, closing: bool) -> Result<Try, IdentityError> {
         let block = self.sys.join("block").join(namespace);
         let unreadable = |_| IdentityError::Unverifiable("mounts");
         let text = self.mount_table().map_err(unreadable)?;
@@ -863,7 +1030,7 @@ impl Host {
             uncovered()?;
             image.begin();
         }
-        let checked = (|| -> Result<(File, Box<Path>), IdentityError> {
+        let checked = (|| -> Result<Try, IdentityError> {
             // A gadget LUN, an RNBD export, a heartbeat region, a Xen backend
             // and an NVMe target namespace or passthrough each hold the device
             // inside the kernel with no descriptor and no exclusive claim. A use
@@ -970,25 +1137,36 @@ impl Host {
             // the second, one a ring held until a descriptor was installed on it
             // is in the first.
             let characters_named = character_names(namespace);
+            let unsettled = Cell::new(None);
+            // A reading that ends on a listing returns none of its matches,
+            // so each match is kept here as well.
+            let matched = AtomicBool::new(false);
+            let kept = |found: bool| {
+                if found {
+                    matched.store(true, Ordering::Relaxed);
+                }
+                found
+            };
             let rings = || {
-                self.registered_through(
+                let read = self.registered_through(
                     |name| {
-                        devices.iter().any(|device| device == name)
-                            || (characters_named.as_ref()).is_some_and(|(controller, generic)| {
-                                controller == name || generic == name
-                            })
+                        kept(
+                            devices.iter().any(|device| device == name)
+                                || (characters_named.as_ref()).is_some_and(
+                                    |(controller, generic)| controller == name || generic == name,
+                                ),
+                        )
                     },
                     closing,
-                )
-                .map_err(|cause| IdentityError::Unverifiable(ring_label(cause)))
+                );
+                listed(read, ring_label, &unsettled)
             };
             let mut registered = rings()?;
-            let open = self
-                .opened_through(
-                    |node| nodes.contains(&node) || characters.contains(&node),
-                    closing,
-                )
-                .map_err(|cause| IdentityError::Unverifiable(walk_label(cause)))?;
+            let open = self.opened_through(
+                |node| kept(nodes.contains(&node) || characters.contains(&node)),
+                closing,
+            );
+            let open = listed(open, walk_label, &unsettled)?;
             registered.extend(rings()?);
             image.settle()?;
             if !self.layout_module_idle(&mounts)? {
@@ -1009,6 +1187,8 @@ impl Host {
             // reading, so the uevent counter spans them all: a module that
             // registered a configfs listing and was unloaded again between
             // a use's two readings sent its uevents inside the span.
+            #[cfg(test)]
+            super::replay_control::act_ahead_of("secondLoops");
             let (later, resettled) = self.loop_backing_files(&mounts)?;
             backing.extend(later);
             let held_after = holders()?;
@@ -1063,9 +1243,6 @@ impl Host {
             if luns.iter().any(|node| !nodes.contains(node)) {
                 return Err(IdentityError::Unverifiable("gadgets"));
             }
-            if resettled != settled {
-                return Err(IdentityError::Unverifiable("loops"));
-            }
             if passed_through {
                 return Err(IdentityError::InUse(namespace.to_owned()));
             }
@@ -1077,6 +1254,21 @@ impl Host {
             });
             if ringed || characters.iter().any(|node| open.contains(node)) {
                 return Err(IdentityError::InUse(namespace.to_owned()));
+            }
+            if let Some(label) = unsettled.get() {
+                // The next try can miss this use: a ring that its process
+                // closes and keeps registered or mapped has no entry under
+                // `proc`.
+                if matched.load(Ordering::Relaxed) {
+                    return Err(IdentityError::InUse(namespace.to_owned()));
+                }
+                return Ok(Try::Listing(label));
+            }
+            // A uevent between the two loop readings can report a loop
+            // device configured after the first and detached before the
+            // second.
+            if resettled != settled {
+                return Ok(Try::Moved);
             }
             // A change a first reading's watch reports was made after that
             // reading and before the second one of the same use returned,
@@ -1137,7 +1329,7 @@ impl Host {
             if !claimed {
                 return Err(IdentityError::Substituted(namespace.to_owned()));
             }
-            Ok((claim, node.into_boxed_path()))
+            Ok(Try::Granted(claim, node.into_boxed_path()))
         })();
         // A step between the two layout readings that refused did so after
         // the first reading, so the first reading's refusal comes first.
@@ -1926,11 +2118,7 @@ impl Host {
         let refused = || IdentityError::Unverifiable("configfs");
         let chosen = self.configfs_chosen(mounts, None)?;
         let (root, _) = self.placed(mounts, &self.sys).ok_or_else(refused)?;
-        let root = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-            .open(root)
-            .map_err(|_| refused())?;
+        let root = opened_path(root, libc::O_PATH | libc::O_DIRECTORY, 0).map_err(|_| refused())?;
         (chosen.into_iter())
             .map(|(at, id)| self.pinned(&root, at, id))
             .collect()
@@ -2024,11 +2212,7 @@ impl Host {
     fn held_sysfs(&self, mounts: &Mounts<'_>, listing: &Path) -> Option<io::Result<Directory>> {
         let id = self.whole(mounts, &self.sys, "sysfs")?;
         let (root, named) = self.placed(mounts, &self.sys)?;
-        let root = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-            .open(root)
-            .ok()?;
+        let root = opened_path(root, libc::O_PATH | libc::O_DIRECTORY, 0).ok()?;
         let held = beneath(&root, &named).ok()?;
         let text = match self.mount_table() {
             Ok(text) => text,
@@ -2398,6 +2582,38 @@ impl Host {
     /// table read now; `None` when a mount covers it or it cannot be read.
     pub(super) fn kernel_text(&self, entry: &Path) -> Option<String> {
         Self::read(self.kernel(entry).ok()?)
+    }
+
+    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> Option<String> {
+        let (resolved, pin) = super::binder::pinned(entry)?;
+        let table = self.mount_table().ok()?;
+        let mounts = Mounts::of(&table, self).ok()?;
+        self.shown(&mounts, entry).ok()?;
+        if !self.stands(&mounts, entry, &resolved, &pin) {
+            return None;
+        }
+        #[cfg(test)]
+        JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
+        let file = reopened_regular(entry.as_os_str(), &pin, false).ok()?;
+        Some(Self::bounded(file, limit)?.trim().to_owned())
+    }
+
+    fn stands(&self, mounts: &Mounts<'_>, entry: &Path, resolved: &Path, pin: &File) -> bool {
+        #[cfg(test)]
+        if self.file_nodes || self.root != Path::new("/") {
+            return true;
+        }
+        let (base, own) = match entry.starts_with(&self.proc) {
+            true => (&self.proc, "proc"),
+            false => (&self.sys, "sysfs"),
+        };
+        let Some((root, _)) = self.placed(mounts, base) else {
+            return false;
+        };
+        let (Ok(place), Ok(below)) = (Place::of(pin), resolved.strip_prefix(root)) else {
+            return false;
+        };
+        mounts.lists(place.mount, own, below)
     }
 
     /// The `config` and `reset` attributes of the PCI function at `bdf`, in
@@ -2830,6 +3046,7 @@ impl Host {
     /// # Errors
     ///
     /// `Unverifiable("devices")` when `namespace` is not `nvme<c>n<n>`, the
+    /// controller lists no readable entry of that name, the
     /// generic device's sysfs entry cannot be read, or is absent where a
     /// mount of `mounts` [may hide](Self::shown) it, or the `dev`
     /// attribute of the controller, or of a registered generic device, is
@@ -2842,6 +3059,12 @@ impl Host {
         const UNVERIFIABLE: IdentityError = IdentityError::Unverifiable("devices");
         let (controller, generic) = character_names(namespace).ok_or(UNVERIFIABLE)?;
         let controller = self.sys.join("class/nvme").join(controller);
+        // A generic device stands beside its namespace, so its absence under
+        // the controller is evidence only when the controller lists the
+        // namespace.
+        self.judged(mounts, "devices", &controller.join(namespace))
+            .and_then(fs::symlink_metadata)
+            .map_err(|_| UNVERIFIABLE)?;
         let registered = controller.join(generic);
         let mut entries = vec![controller];
         match self
@@ -3335,13 +3558,16 @@ fn built_in_layout_driver(table: &Path) -> Option<bool> {
 }
 
 /// The controller `nvme<c>` and the generic device `ng<c>n<n>` of the
-/// namespace `nvme<c>n<n>`, or `None` for another name. The kernel names all
-/// three from the same two numbers.
+/// namespace `nvme<c>n<n>`, or `None` for another name. For a namespace
+/// that sysfs lists under its controller, the kernel uses the controller
+/// number in all three names and the namespace number in both namespace
+/// device names. Both numbers must use canonical decimal spelling and fit
+/// in an `i32`.
 fn character_names(namespace: &str) -> Option<(String, String)> {
     let numbers = namespace.strip_prefix("nvme")?;
     let (controller, id) = numbers.split_once('n')?;
-    let decimal = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    (decimal(controller) && decimal(id))
+    let spelled = |digits: &str| canonical_number::<i32>(digits.as_bytes()).is_some();
+    (spelled(controller) && spelled(id))
         .then(|| (format!("nvme{controller}"), format!("ng{numbers}")))
 }
 
@@ -3560,6 +3786,14 @@ fn walk_names(
         record(at);
     }
     Some(true)
+}
+
+#[cfg(test)]
+type Judged = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static JUDGED: RefCell<Option<Judged>> = const { RefCell::new(None) };
 }
 
 /// `Mount` borrows fields from one `mountinfo` record, preserving any
@@ -3861,6 +4095,17 @@ impl<'a> Mounts<'a> {
         (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
     }
 
+    pub(super) fn lists(&self, id: u64, own: &str, entry: &Path) -> bool {
+        let above = |mount: &Mount<'_>| {
+            let point = mount.point();
+            entry.starts_with(point.strip_prefix("/").unwrap_or(&point))
+        };
+        let table = self.table.iter().enumerate();
+        table
+            .filter(|(_, mount)| mount.id == id && mount.kind == own && above(mount))
+            .any(|(index, _)| self.reachable(index))
+    }
+
     /// Whether the one mount an entry's lookup reaches below a base is the
     /// bind of the base's `sys` directory on itself, the layout
     /// [`Host::procfs_covered`] admits. [`Host::covered_at`], its one
@@ -3989,3 +4234,7 @@ pub(super) fn unescaped(path: &str) -> Option<Cow<'_, Path>> {
     }
     Some(Cow::Owned(PathBuf::from(OsString::from_vec(bytes))))
 }
+
+#[cfg(test)]
+#[path = "function_left_tests.rs"]
+mod function_left_tests;
