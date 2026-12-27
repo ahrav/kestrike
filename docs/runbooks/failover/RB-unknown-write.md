@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -52,7 +52,11 @@ with check `bump`, next `hold`, store class `unknown`, and holds. Nothing in the
 restart again: the rerun is the supervisor's, and no supervisor ships on this tree
 ([RB-activation](RB-activation.md)). The host agent latches the held incarnation's final status
 (HELD-RESTART-LATCH in `host/agent.rs`), through the next incarnation's `Starting` status for at most the restart grace: each host report seals one diagnostic entry for it, with `entries.phase`
-held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages once for a fault that stands across reruns shorter than that grace, and while the
+held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages once for a fault that stands across reruns shorter than that grace
+where the agent takes each rerun's final status. The grace counts from the first `Starting` status labelled held
+that the agent takes behind the latched status, and a rerun whose final status the agent does not take leaves
+that count running through the rerun behind it, so the entry can end and the row page again though each rerun
+ended inside the grace. A sync that supports the latch no longer ends the entry as well (step 4). While the
 owner reads live the reconciler shows the blocker `RestartHeld` on the shard's row (HELD-RESTART in
 `failover/zone_loop/plan.rs`), except on a row that carries a blocker the plan names ahead of the owner's hold.
 `StandbySilent` is one, on the row of a shard whose named standby the loop reads silent. For a standby with no
@@ -281,7 +285,9 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   or returns a takeover not linked to the held attempt, use the fallback below unless the evidence proves one
   of the preceding routes. Keep an unlinked entry apart and the supplied row as read. The lookup does not
   establish that the published blocker cleared. A later row could differ for several reasons:
-  the agent's latch cleared (an agent restart, or the end of the next incarnation),
+  the agent's latch cleared (an agent restart, a sync that supports the latch no longer, a status of the next
+  incarnation other than a `Starting` status labelled held, or the restart grace behind that incarnation's
+  `Starting` status),
   the record names another owner, the owner no longer reads live,
   or a blocker the plan prints first hides this one. Record the current owner from the shard record.
   Name the writer only from evidence of that held attempt: the held restart's entry or the alarm's series.

@@ -1319,11 +1319,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if waited && contradicts() {
             return (Verdict::Wait(Reason::Settling), None);
         }
+        let awaited = |standby: Host| standby_awaited(held, standby, survey);
+        if (fenced || fence_waits(held, record.owner, host)) && record.standby.is_some_and(awaited)
+        {
+            return (Verdict::Wait(Reason::Unlisted), None);
+        }
         if fenced {
-            let standby = record.standby;
-            if standby.is_some_and(|standby| standby_awaited(held, standby, survey)) {
-                return (Verdict::Wait(Reason::Unlisted), None);
-            }
             return self.mark(
                 gate,
                 tick,

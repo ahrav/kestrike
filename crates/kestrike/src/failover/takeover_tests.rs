@@ -280,10 +280,9 @@ pub(crate) fn fence_among(
                     &[],
                 )
                 .unwrap();
+            let newest = || Ok(standby_rows(store, shard));
             steps
-                .release_attach(&gate, &record, &ended, &listings, timing, &[], &[], || {
-                    Ok(Vec::new())
-                })
+                .release_attach(&gate, &record, &ended, &listings, timing, &[], &[], newest)
                 .unwrap();
         }
     }

@@ -7,11 +7,15 @@ use super::{PROFILES, cases, properties};
 use crate::json::{self, Object, Value};
 use crate::text::Text;
 
+/// The exit of the runner where a write to its standard output or its standard error failed.
+/// The TLC judge reads this exit of a lane's run as a tool failure and as no case's outcome.
+pub(crate) const STREAM_FAILED: u8 = 120;
+
 pub(super) fn emitted(stream: &mut dyn Write, bytes: &[u8], code: u8) -> u8 {
     stream
         .write_all(bytes)
         .and_then(|()| stream.flush())
-        .map_or(120, |()| code)
+        .map_or(STREAM_FAILED, |()| code)
 }
 
 pub(crate) fn run(top: &Path, args: &[OsString]) -> Option<u8> {

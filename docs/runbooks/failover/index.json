@@ -2392,10 +2392,41 @@
      "path": "crates/kestrike/src/failover/loss.rs",
      "symbol": "pub fn decide",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/authority.rs",
+     "symbol": "fn authority_report_on",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/serving.rs",
+     "symbol": "pub enum Denial",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub const STALE_US",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/bounds.rs",
+     "symbol": "pub struct Bounds",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/checkpoint.rs",
+     "symbol": "pub(super) fn stage_delta",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "pub fn ended",
+     "sha256": null
     }
    ],
    "alarms": [
     "block-disputed",
+    "owner-report-stale",
     "read-defect",
     "unit-disputed",
     "volume-lost"
@@ -2614,6 +2645,11 @@
      "path": "crates/kestrike/src/host/plan.rs",
      "symbol": "const CAPTURE_CEILING_NS",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/checkpoint.rs",
+     "symbol": "pub(super) fn stage_delta",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2629,7 +2665,8 @@
     "replacement-exhausted",
     "replacement-issued",
     "retention-damage",
-    "suffix-backlog-full"
+    "suffix-backlog-full",
+    "suffix-flush-lag"
    ],
    "status": "DRAFT",
    "verified_sha256": null,

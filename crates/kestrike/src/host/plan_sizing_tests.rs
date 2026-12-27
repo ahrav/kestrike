@@ -3,7 +3,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::NonZeroU16;
 use std::path::Path;
 
-use super::super::{BUDGET, GUARD_LIMIT, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
+use super::super::{BUDGET, GUARD_LIMIT, INTERVALS, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
 use super::{Sizing, configured, rest};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::records::Layout;
@@ -11,9 +11,13 @@ use crate::failover::zone_loop::config::{
     ATTACH_STARTS_PER_WINDOW, ATTACH_WINDOW_US, HOST_ROLES_MAX, REPLACEMENTS_INFLIGHT_MAX,
     STANDBY_TARGET_US, STANDBYS_PER_HOST_MAX,
 };
+use crate::failover::zone_loop::tests::config as zone_tests;
 use crate::host::config::{CLIENTS_MAX, Client, Config, RESERVATION_COMMANDS};
 use crate::host::lane::Plane;
+use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{ENTRY_LEN, FENCE_SPAN_US, fence_fits, page_len};
+use crate::storage::store::dynamo::text;
+use crate::storage::store::{ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{CpuSet, EXTENT_PAYLOAD, IO_UNIT, ReservationLimits, StorageCharges};
 
@@ -165,12 +169,19 @@ struct Page {
     held: BTreeSet<u64>,
 }
 
+fn document(relative: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn flat(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 impl Page {
     fn read() -> Self {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/sizing.md");
-        let raw = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let raw = document("../../docs/sizing.md");
+        let flat = flat(&raw);
         Self {
             raw,
             flat,
@@ -214,6 +225,28 @@ impl Page {
         );
         (objects, volumes)
     }
+}
+
+#[test]
+fn step_eight_of_the_activation_runbook_states_the_least_page_for_each_entry_a_key_takes() {
+    let step = flat(&document("../../docs/runbooks/failover/RB-activation.md"));
+    let least = 426_u64;
+    let bytes = |entries: u64| grouped(page_len(entries as usize) as u64);
+    assert_eq!(INTERVALS, 4, "the sentence names one to four entries a key");
+    let sentence = format!(
+        "give each page {least} entries or more for each entry that a key takes: a `C_page` of {} bytes or \
+         more at one entry a key, {} entries ({} bytes) at two, {} ({}) at three and {} ({}) at four, where \
+         the ceiling below admits at most {} pages.",
+        bytes(least),
+        grouped(2 * least),
+        bytes(2 * least),
+        grouped(3 * least),
+        bytes(3 * least),
+        grouped(4 * least),
+        bytes(4 * least),
+        grouped(coverage_ceiling() / (INTERVALS as u64 * least))
+    );
+    assert!(step.contains(&sentence), "step 8 states: {sentence}");
 }
 
 #[test]
@@ -437,6 +470,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
         FENCE_SPAN_US / 1_000_000
     ));
     let (ceiling, pages) = (coverage_ceiling(), pages as u64);
+    let beside = "pkvervalwid".len() + 11 + 16;
+    let first = Key::Page(Shard::new(1).unwrap(), 0);
+    let table = ITEM_LIMIT - beside - text(&first).len();
+    let full = ((table - page_len(0)) / ENTRY_LEN) as u64;
+    page.states(&format!(
+        "commits a page of at most {} bytes less {beside} and the length of its key `page#<shard>#<page>`, \
+         {} bytes at the most, so a page holds at most {} entries",
+        grouped(ITEM_LIMIT as u64),
+        grouped(table as u64),
+        grouped(full)
+    ));
+    page.states(&format!(
+        "`B` pages take at most `B x {}` entries, and the next bound is the lower one only from {} pages on",
+        grouped(full),
+        ceiling / full + 1
+    ));
+    assert!((ceiling / full) * full <= ceiling && (ceiling / full + 1) * full > ceiling);
     page.states(&format!(
         "refuses pages that take more than {} entries",
         grouped(ceiling)
@@ -449,6 +499,48 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ceiling / pages)
     ));
     assert!(pages * (ceiling / pages + 1) > ceiling);
+    let room = (1..=pages).map(|count| count * full.min(ceiling / count));
+    let room = room.max().expect("a page count");
+    page.states(&format!(
+        "Under the production class a page takes at most {}, the most that the store's item holds, so the \
+         largest room that the three bounds leave is {} entries.",
+        grouped(full),
+        grouped(room)
+    ));
+    page.states(&format!(
+        "A key takes one entry, and up to {INTERVALS} where its intervals lie apart (`INTERVALS`"
+    ));
+    page.states(&format!(
+        "In about one count in 1,000 of evenly spread keys of one entry each, the first page is full ahead of \
+         0.95 of the room on {} pages of {} entries, ahead of 0.88 on {} pages of {} and ahead of 0.56 on {} \
+         pages of 85.",
+        ceiling / full,
+        grouped(full),
+        grouped(pages),
+        grouped(ceiling / pages),
+        grouped(pages)
+    ));
+    page.states(
+        "three quarters of the room, on pages of 426 entries or more for each entry that a key takes.",
+    );
+    page.states(
+        "At `D` new entries a second on one shard, one for each invalidation of a new key and one for each \
+         interval that lies apart from the key's others, three quarters of a room of `R` entries are used in \
+         `3 x R / (4 x D)` seconds.",
+    );
+    let (held, changes, owners) = (3 * room / 4, 5_000_u64, 28_u64);
+    let lasts = |one_in: u64| held * one_in * owners / changes;
+    let (tenths, days) = ((lasts(2) + 180) / 360, (lasts(100) + 43_200) / 86_400);
+    page.states(&format!(
+        "a service of {} changes a second over {owners} owners, half of them deletes of distinct keys, sends \
+         each owner {} such deletes a second, and three quarters of the largest room, {} entries, are used in \
+         about {}.{} hours; at one delete in a hundred of the same changes they are used in about {days} days",
+        grouped(changes),
+        changes / 2 / owners,
+        grouped(held),
+        tenths / 10,
+        tenths % 10
+    ));
     page.states(&format!(
         "at most 208 bytes an entry by the sizes of those types, {} bytes at the ceiling",
         grouped(208 * ceiling)
@@ -459,6 +551,26 @@ fn the_sizing_page_states_the_plan_s_figures() {
          standby for {} s",
         ATTACH_WINDOW_US / 1_000_000,
         STANDBY_TARGET_US / 1_000_000
+    ));
+    let zone = zone_tests::bounds();
+    let seconds = |us: u64| us / 1_000_000;
+    let timers = zone.config();
+    let (period, tick) = (seconds(timers.report_period_us), seconds(timers.tick_us));
+    let settle = seconds(timers.detach_settle_us);
+    let marks = 2 * settle + 2 * tick;
+    page.states(&format!(
+        "The loop marks the owner's entry two settle times and two ticks behind the detach, {marks} s at a \
+         `detach_settle_us` of {settle} s and a `tick_us` of {tick} s"
+    ));
+    page.states(&format!(
+        "So at those values and a report period of {period} s the mark stands {} to {} s behind the \
+         detector's reading.",
+        tick + marks,
+        period + 2 * tick + marks
+    ));
+    page.states(&format!(
+        "The page `shard-unserved` counts a shard that nobody serves to {} s at that configuration",
+        grouped(seconds(zone.unserved_us()))
     ));
     page.states(&format!(
         "{REPLACEMENTS_INFLIGHT_MAX} replacement at a time in the zone"
@@ -534,10 +646,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(example.rest),
         grouped(example.rest.div_ceil(delta)),
         grouped(example.rest.div_ceil(delta - margin))
-    ));
-    page.states(&format!(
-        "and the two records share a block, so {} PUTs fill a tenure's blocks",
-        grouped(delta)
     ));
     let four = 4 * sized(1024 * GIB, most_keys(1024 * GIB, 20_000), 20_000).rest;
     page.states(&format!(
