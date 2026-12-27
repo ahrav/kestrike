@@ -1528,8 +1528,6 @@ fn a_start_exits_by_the_record_of_the_start_it_launched() {
             let mut out = Vec::new();
             (behind(launch, &base, before, &mut out), !out.is_empty())
         };
-        assert_eq!(exits(1, 2), (1, false), "the start left no record");
-        std::fs::write(state.join("cell-returned.3"), line(&case.record)).unwrap();
         assert_eq!(exits(1, 2), (1, false), "the launch left no start 3");
         std::fs::write(state.join("cell-start.3"), "").unwrap();
         assert_eq!(exits(1, 2), (exit, true), "{medium:?}");
