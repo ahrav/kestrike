@@ -20,9 +20,9 @@ use super::receipt::receipt_bound;
 use super::sums::Sums;
 
 /// The files a run leaves in the state directory, each with the run's name and cycle behind it: the job text, fio's output and the receipt that binds the two to the run.
-pub(super) const JOB: &str = "cell-raw-job";
-pub(super) const OUTPUT: &str = "cell-raw-output";
-pub(super) const RECEIPT: &str = "cell-raw-receipt";
+const JOB: &str = "cell-raw-job";
+const OUTPUT: &str = "cell-raw-output";
+const RECEIPT: &str = "cell-raw-receipt";
 
 /// The name the tools runner stages the output of `fio-run` under.
 const RUN: &str = "cell-raw";
@@ -118,7 +118,7 @@ impl Raw<'_> {
         }
     }
 
-    /// The two tool runs and the checks around them. Behind an exit 0 of `fio-run`, in this order: the state path still names the locked directory and the tools their sealed image; the node and fio's file are the ones admitted; and the receipt is of this run's bytes, device and names. `fio-run` takes its three names by the state path, since it refuses a path through a descriptor's link, and everything else goes through the lock's descriptor: the operator keeps the state path unchanged until every fio of the run has exited.
+    /// The two tool runs and the checks around them. Behind an exit 0 of `fio-run`, in this order: the state path still names the locked directory and the tools their sealed image; the node and fio's file are the ones admitted; and the receipt is of this run's bytes, device and names. `fio-run` takes its three names by the state path, since it refuses a path through a descriptor's link, and everything else goes through the lock's descriptor: the operator keeps the state path unchanged until the command has returned and every fio of the run has exited.
     pub(super) fn collected(
         &self,
         clock: &mut dyn FnMut() -> Option<u64>,

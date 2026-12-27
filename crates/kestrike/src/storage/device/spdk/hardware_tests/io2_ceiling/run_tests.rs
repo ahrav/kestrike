@@ -36,9 +36,8 @@ fn both_tools_are_handed_the_words_of_their_commands_in_order() {
     let [run, judge] = &words[..] else {
         panic!("two tools: {words:?}");
     };
-    let (fio, run_words) = (run[7].clone(), 14);
+    let fio = run[7].clone();
     assert!(fio.ends_with("/fio"), "fio's program: {fio}");
-    assert_eq!(run.len(), run_words);
     assert_eq!(
         run[..],
         [

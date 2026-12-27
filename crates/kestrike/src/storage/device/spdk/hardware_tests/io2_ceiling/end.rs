@@ -6,8 +6,7 @@
 use serde_json::{Value, json};
 
 use super::super::cell::measure::{
-    MARK_PAUSE, Stopped as Custody, custody_begun, custody_ended, inside, mark_written,
-    marked as mark_refused,
+    Stopped as Custody, custody_begun, custody_ended, inside, mark_written, marked as mark_refused,
 };
 use super::super::cell::owner::FORM;
 use super::super::cell::record::{Ended, LOAD_SOURCE};
@@ -32,11 +31,10 @@ pub(super) struct Stated<'s> {
 }
 
 /// What becomes of the mark behind the two tool runs: `Ok(None)` where it left, `Ok(Some(_))` with what `RECORD` states of one that stays, and `Err` where its removal at a proven end did not complete, so the entry may or may not stand.
-pub(super) type Lift<'l> =
-    &'l dyn Fn(&Result<Collected, Stopped>) -> Result<Option<String>, String>;
+type Lift<'l> = &'l dyn Fn(&Result<Collected, Stopped>) -> Result<Option<String>, String>;
 
 /// Whether the end of the run's writer is proven by what the two tool runs left.
-pub(super) fn proven(collected: &Result<Collected, Stopped>) -> bool {
+fn proven(collected: &Result<Collected, Stopped>) -> bool {
     match collected {
         Ok(_) => true,
         Err(stopped) => stopped.writer == Writer::Ended,
@@ -72,7 +70,7 @@ impl Raw<'_> {
     ///
     /// # Errors
     ///
-    /// A refusal ahead of the first tool, by the variable it names: a mark of this boot or one that cannot be read, and an entry at one of the four names that `fio-run` makes. `fio-run` refuses such a name with an exit that is not told from a fio left running, so the names are looked up ahead of the mark.
+    /// A refusal ahead of the first tool, by the variable it names: a mark of this boot or one that cannot be read, an entry at one of the four names that `fio-run` makes, and a mark that could not be installed, which the refusal says stays where it could not be removed either. `fio-run` refuses such a name with an exit that is not told from a fio left running, so the names are looked up ahead of the mark.
     pub(super) fn run(
         &self,
         stated: &Stated<'_>,

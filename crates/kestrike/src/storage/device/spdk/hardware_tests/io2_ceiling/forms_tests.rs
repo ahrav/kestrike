@@ -7,8 +7,12 @@ const START: &str = include_str!("cell_form.start.rs");
 const DRIVER: &str = include_str!("../io2/characterize.rs");
 const MEASURE: &str = include_str!("../io2/measure.rs");
 
-/// The calls that the kind's files make by another path than this module's, each with its form here.
-const CALLS: [(&str, &str); 5] = [
+/// The calls that the kind's files make by another path than this module's, each with its form here, and the rows that the kind's conversion makes from finished ones, which a table names itself.
+const CALLS: [(&str, &str); 6] = [
+    (
+        "let twins = renamed(&lines, kind, (&CAPTURED[..], SUFFIX)); lines.extend(twins); Ok((lines, rates))",
+        "Ok((lines, rates))",
+    ),
     ("Reader::refused", "cell_form::refused"),
     (
         "Reader::misplaced(state, Some(error.kind()))",
@@ -19,8 +23,13 @@ const CALLS: [(&str, &str); 5] = [
     ("super::measure::held_apart", "held_apart"),
 ];
 
-/// What the caller's table adds to the functions that hand it on, each with the kind's text in its place.
-const TABLED: [(&str, &str); 3] = [
+/// What the caller's table adds to the functions that take it or hand it on, each with the kind's text in its place.
+const TABLED: [(&str, &str); 5] = [
+    ("table: Table, raw", "raw"),
+    (
+        "for &(measure, counterpart) in table",
+        "for (measure, counterpart) in RAW",
+    ),
     ("table: Table, var", "var"),
     (
         "table, inputs: &admission.inputs",
@@ -99,12 +108,13 @@ fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Each function, constant and macro of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure, but for the listed calls and the caller's table: the copy refuses what that driver refuses, in its order and its words. As controls, a parameter of another type, a function of another name and a changed comparison are each found.
+/// Each function, constant and macro of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure, but for the listed calls, the caller's table and the operator's note: the copy refuses what that driver refuses, in its order and its words. As controls, a parameter of another type, a function of another name and a changed comparison are each found.
 #[test]
 fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     let (admission, held) = (include_str!("admission.rs"), include_str!("held.rs"));
     for (file, own, sealed) in [
         ("admission.rs", admission, &[DRIVER][..]),
+        ("conversion.rs", include_str!("conversion.rs"), &[DRIVER]),
         ("driver.rs", include_str!("driver.rs"), &[DRIVER]),
         ("end.rs", include_str!("end.rs"), &[DRIVER]),
         ("fio.rs", include_str!("fio.rs"), &[DRIVER]),
@@ -121,18 +131,8 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     ] {
         assert_eq!(departures(own, sealed), Vec::<String>::new(), "{file}");
     }
-    // The note names no case and no ids of its own. The conversion reads the caller's table and makes no line from another, so it holds the signature alone, but for that table.
+    // The note names no case and no ids of its own.
     assert_eq!(departures(include_str!("notes.rs"), &[DRIVER]), ["NOTE"]);
-    let conversion = include_str!("conversion.rs");
-    assert_eq!(departures(conversion, &[DRIVER]), ["under_targets"]);
-    let signature = |source: &str| {
-        let mut found = items(source).into_iter();
-        let (_, text) = found.find(|(name, _)| name == "under_targets").unwrap();
-        text.split(" {").next().unwrap().to_owned()
-    };
-    let tabled = tokens("table: Table, raw");
-    let untabled = signature(conversion).replace(&tabled, "raw");
-    assert_eq!(untabled, signature(DRIVER));
     for (own, sealed, from, to, name) in [
         (
             held,

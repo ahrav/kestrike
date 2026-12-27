@@ -1,11 +1,13 @@
 //! What a characterization says to its operator: the note behind the cell's usage text, and what `RECORD` states of a writer or a mark that stays.
 
-/// What a refused run prints behind the cell's usage text: how the entry departs from that text, and what the operator keeps while a run lives.
+/// What a refused run prints behind the cell's usage text: how the entry departs from that text, and what the operator keeps while a run or a fio it left can write.
 pub(super) const NOTE: &str = "\
 The shared usage text names the cell's own case. This entry characterizes the raw volume of the kind io2 under the
 ids of another measure: it measures no cache and binds no device. Run the ignored case that was started here in
-place of the case that text names, with that text's variables, under the class characterization and no other, so
-with no KESTRIKE_CELL_TARGETS, and with
+place of the case that text names, with that text's variables under the class characterization and no other, so
+with no KESTRIKE_CELL_TARGETS, and with no KESTRIKE_CELL_STEP, which is refused. KESTRIKE_CELL_ADMITTED_SERIAL is
+held to its form and compared with no serial: read the serial of the node at KESTRIKE_CELL_DEVICE ahead of the run,
+since the run writes the volume that stands there. Beside them:
   KESTRIKE_CELL_FIO          fio's program, an absolute path that holds no '=' and leads through no mount of
                              type proc, to a regular file with an execute bit of at most 268435456 bytes, outside
                              the names a run keeps in the state directory; measure-judge fio reads the output of
@@ -22,18 +24,26 @@ W, P and Q are sealed copies of the workload file, of O and of R. J, O and R are
 cell-raw-receipt in the state directory, each with a dot, the run's name, a dot and the cycle behind it. They stay
 there, and a second run of one run and cycle is refused until they and a .part file beside R are moved away.
 From ahead of the run until this command has returned, fio-run and every fio it started have exited and no process
-holds the node, the operator keeps the state path, the node's name and fio's file unchanged, and keeps every other
-host and every command of another state directory, the cell's fill and check among them, off the volume.
-Ahead of fio-run the entry cell-unstopped is written in the state directory. Under it every command that is given
-this directory and binds the volume is refused in this boot. It leaves where fio-run exited 0 or no tool started.
-At every other end it stays, and RECORD states under unstopped what lifts it; a kill of the tools at the limit ends
-no fio, so such an end is no proof that the writes stopped.
+holds the node, the operator keeps the state path, the node's name and fio's file unchanged, and keeps off the volume
+every other host, every command of another state directory, and the cell's fill and check, which read no mark.
+Ahead of fio-run the entry cell-unstopped is written in the state directory with this boot's id. Under it every
+command that is given this directory and binds the volume is refused in this boot. The run removes it where it read
+the exit of fio-run as 0, and at a cut that it knows started no tool: one ahead of the tools' runner, or the
+runner's refusal of a late start. At every other end the entry stays, an error of the runner ahead of its start of
+fio-run among them. It stays as well where this command is killed, which prints no RECORD, and where its install
+failed and could not be undone, which the refusal says.
+An entry that stands says that a fio can still write the volume: a kill of the tools at the limit ends no fio. A
+reboot of the host lifts the entry. Remove it by hand only where RECORD offers that under unstopped, and as it
+states there. The cell's pass that empties a state directory removes it too: run no such pass while a fio of the run
+can live. unstopped also states a mark that could not be written again, behind which this command keeps its lock and
+writes the mark until it stands, so leave it running, and a removal that did not complete.
 The run prints one MEASURE line for each id of its measure, with members.warm_install_run, and RECORD. A time stands
 as measure-judge fio printed it. A rate is in body bytes a second: fio's bytes a second times the classes' bodies
 over their whole blocks of 4096 bytes, at the workload's weights, rounded down; RECORD states both forms under
 raw.rates. The classes of one whole-block length hold a whole percent of the weights, and rates.miss_share is above 0.
-Exit 0 with the lines and RECORD; exit 1 with RECORD and no line, or where standard output refuses a write; exit 2
-with this text for a refusal ahead of the first tool.";
+Exit 0 with the lines and RECORD. Exit 1 with RECORD and no line for a run that a tool, a check or the limit ended,
+one that started no tool among them, and exit 1 where standard output refuses a write, behind the lines that it
+took. Exit 2 with this text for a refusal ahead of the mark or at its install.";
 
 /// `RECORD`'s `limit` of a run that passed its limit.
 pub(super) const LIMIT_NOTE: &str = "the command passed its limit and ended in process with exit 1";

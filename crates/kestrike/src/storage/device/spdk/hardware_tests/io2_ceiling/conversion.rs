@@ -1,6 +1,6 @@
 //! The raw volume's figures under a caller's ids.
 //!
-//! - ONE-READING: the rows of a table that name one raw figure carry one reading of it, so no two of them differ.
+//! - ONE-READING: every row of a table is made from the lines of one run of the judge, so two rows that name one raw figure carry the same.
 
 use serde_json::{Value, json};
 
@@ -25,7 +25,7 @@ fn rate_figures(rest: &str) -> Option<[u64; 3]> {
     Some([whole(value)?, whole(low)?, whole(high)?])
 }
 
-/// The line of each row of `table` from `raw`, the judge's lines of `kind`, with what `RECORD` states of the rates. A time stands as the judge printed it. A rate is brought from fio's whole-block bytes to body bytes a second by `sums`, each figure rounded down, and the second value holds both forms. A raw line that no row names is dropped.
+/// The line of each row of `table` from `raw`, the judge's lines of `kind`, with what `RECORD` states of the rates that the table names. A time stands as the judge printed it. A rate is brought from fio's whole-block bytes to body bytes a second by `sums`, each figure rounded down, and the second value holds both forms. A raw line that no row names is dropped.
 ///
 /// # Errors
 ///
@@ -37,37 +37,30 @@ pub(super) fn under_targets(
     sums: Sums,
     install_run: usize,
 ) -> Result<(Vec<String>, Value), String> {
-    let (bodies, blocks) = sums.both();
-    let mut rates = json!({"bodies": bodies, "blocks": blocks});
-    let mut read: Vec<(&str, String)> = Vec::new();
+    let members = |counterpart: &str| {
+        let head = format!("MEASURE {{\"target\": \"{kind}.{counterpart}\", ");
+        let rest = raw.iter().find_map(|line| line.strip_prefix(&head));
+        rest.ok_or_else(|| format!("measure-judge printed no line of {counterpart}"))
+    };
+    let mut rates = json!({"bodies": sums.bodies, "blocks": sums.blocks});
     let mut lines = Vec::new();
     for &(measure, counterpart) in table {
-        let at = match read.iter().position(|(name, _)| *name == counterpart) {
-            Some(at) => at,
-            None => {
-                let head = format!("MEASURE {{\"target\": \"{kind}.{counterpart}\", ");
-                let rest = raw.iter().find_map(|line| line.strip_prefix(&head));
-                let rest =
-                    rest.ok_or_else(|| format!("measure-judge printed no line of {counterpart}"))?;
-                let stated = match RATES.contains(&counterpart) {
-                    false => rest.to_owned(),
-                    true => {
-                        let fio = rate_figures(rest).ok_or_else(|| {
-                            format!("measure-judge printed {counterpart} in another form")
-                        })?;
-                        let [value, low, high] = fio.map(|rate| sums.in_body_bytes(rate));
-                        rates[counterpart] = json!({
-                            "fio": {"value": fio[0], "low": fio[1], "high": fio[2]},
-                            "printed": {"value": value, "low": low, "high": high},
-                        });
-                        format!("\"value\": {value}, \"low\": {low}, \"high\": {high}}}")
-                    }
-                };
-                read.push((counterpart, stated));
-                read.len() - 1
+        let rest = members(counterpart)?;
+        let stated = match RATES.contains(&counterpart) {
+            false => rest.to_owned(),
+            true => {
+                let fio = rate_figures(rest).ok_or_else(|| {
+                    format!("measure-judge printed {counterpart} in another form")
+                })?;
+                let [value, low, high] = fio.map(|rate| sums.in_body_bytes(rate));
+                rates[counterpart] = json!({
+                    "fio": {"value": fio[0], "low": fio[1], "high": fio[2]},
+                    "printed": {"value": value, "low": low, "high": high},
+                });
+                format!("\"value\": {value}, \"low\": {low}, \"high\": {high}}}")
             }
         };
-        let plain = format!("MEASURE {{\"target\": \"{kind}.{measure}\", {}", read[at].1);
+        let plain = format!("MEASURE {{\"target\": \"{kind}.{measure}\", {stated}");
         lines.push(membered(&plain, install_run));
     }
     Ok((lines, rates))

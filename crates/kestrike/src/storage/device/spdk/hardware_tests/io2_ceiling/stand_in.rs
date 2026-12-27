@@ -1,6 +1,5 @@
 //! A stand-in for the two tools, over the output of fio and the judge's lines that the tools' own cases record. A run of the driver over it ends and prints with no device and no fio. A sibling module's case hands it that module's table.
 
-use std::fmt::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -16,7 +15,7 @@ use super::end::Stated;
 use super::raw::Raw;
 use super::sums::Sums;
 
-/// An output of fio 3.32 and the seven lines that `measure-judge fio` prints for it, of the kind `made`.
+/// An output of fio 3.32 and the seven lines that `measure-judge fio` prints for it, of the kind `made`. The stand-in prints another 90th percentile of the reads, which the recording holds equal to the 99th.
 const OUTPUT: &str = include_str!("../../../../../../../kestrike-tools/tests/measure/fio.json");
 const LINES: &str =
     include_str!("../../../../../../../kestrike-tools/tests/measure/raw-measures.txt");
@@ -31,9 +30,9 @@ const NODE: u64 = 66_305;
 #[derive(Clone, Copy)]
 pub(in super::super) struct StandIn {
     /// The exits of `fio-run` and of `fio`. A `fio-run` of another exit than 0 writes no file.
-    pub(in super::super) exits: (i32, i32),
+    pub(super) exits: (i32, i32),
     /// The type of the device that the receipt states.
-    pub(in super::super) device: &'static str,
+    pub(super) device: &'static str,
 }
 
 /// What a run over the stand-in left.
@@ -44,9 +43,9 @@ pub(in super::super) struct Ran {
     /// The words of each tool that started, in order, with the run's state directory written as `@STATE@`.
     pub(in super::super) words: Vec<Vec<String>>,
     /// Whether the end of the writer is proven.
-    pub(in super::super) proven: bool,
+    pub(super) proven: bool,
     /// The names that stand in the state directory behind the run.
-    pub(in super::super) left: Vec<String>,
+    pub(super) left: Vec<String>,
 }
 
 impl StandIn {
@@ -59,6 +58,7 @@ impl StandIn {
     /// The stand-in's text, a shell script that takes the tools' words. `fio-run` writes the job text, the recorded output and a receipt of what it was handed. `fio` ends with exit 9 where its output is not the recorded one or its receipt is not the one `fio-run` wrote, and prints the recorded lines otherwise.
     fn script(self, dir: &Path) -> String {
         let dir = dir.to_str().expect("a path in UTF-8");
+        let dir = dir.replace('\'', r"'\''");
         let ((run, judge), device) = (self.exits, self.device);
         format!(
             r#"digest() {{ sha256sum < "$1" | cut -d' ' -f1; }}
@@ -76,7 +76,8 @@ END
   cp "${{14}}" '{dir}/receipt'
   ;;
 fio)
-  cmp -s "$6" '{dir}/output' && cmp -s "$8" '{dir}/receipt' || exit 9
+  [ "$(digest "$6")" = "$(digest '{dir}/output')" ] || exit 9
+  [ "$(digest "$8")" = "$(digest '{dir}/receipt')" ] || exit 9
   cat '{dir}/lines'
   exit {judge}
   ;;
@@ -92,7 +93,8 @@ esac
         let inputs = Inputs::read(&|name| variables.get(name).cloned()).expect("the inputs");
         std::fs::create_dir(&inputs.state).unwrap();
         std::fs::set_permissions(&inputs.state, PermissionsExt::from_mode(0o700)).unwrap();
-        for (name, text) in [("output", OUTPUT), ("lines", LINES), ("fio", "")] {
+        let lines = LINES.replacen("2.146", "2.000", 3);
+        for (name, text) in [("output", OUTPUT), ("lines", &lines), ("fio", "")] {
             std::fs::write(dir.path().join(name), text).unwrap();
         }
         let fio = dir.path().join("fio");
@@ -100,7 +102,7 @@ esac
         std::fs::write(&inputs.top, self.script(dir.path())).unwrap();
         // The tools are held to an owner of root or the caller, which a host's own shell need not have.
         std::fs::copy("/bin/sh", &inputs.tools).unwrap();
-        let tools = Tools::pinned(&inputs.tools).map_err(|_| "unpinned".to_owned());
+        let tools = Ok(Tools::pinned(&inputs.tools).expect("the stand-in's shell"));
         let lock = OwnerLock::acquire(&inputs.state).expect("the owner lock");
         let raw = Raw {
             table,

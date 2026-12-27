@@ -41,7 +41,9 @@ pub(super) fn printed(ended: &Ended, out: &mut impl Write) -> i32 {
     }
 }
 
-/// Runs the class `characterization` over the variables `var`, prints a line for each row of `table` and then `RECORD`, and gives the exit: 0 with the lines, 1 with `RECORD` and no line, 2 for a refusal ahead of the first tool. The case that calls it ends its process with that exit, since libtest's own failure exits 101.
+/// Runs the class `characterization` over the variables `var` and prints a line for each row of `table` and then `RECORD`. It gives the exit: 0 with every line; 1 with `RECORD` and no line for a run that a tool, a check or the limit ended, whether or not a tool started, and 1 where standard output refuses a write, behind the lines it took; 2 for a refusal ahead of the run's mark or at its install.
+///
+/// It sets the process's dispositions of `SIGXFSZ` and `SIGCHLD`, and at an unproven end it does not return until the mark stands. So a caller is an ignored case of its own, which calls `said::entered` first, runs this inside `queued` and ends its process with the exit, since libtest's own failure exits 101.
 pub(in super::super) fn characterized(table: Table, var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
     let admission = match admission(var) {
         Ok(admission) => admission,
