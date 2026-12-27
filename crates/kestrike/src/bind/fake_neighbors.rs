@@ -64,12 +64,9 @@ impl Entry {
         self
     }
 
-    /// Adds a state word; the word `NONE` adds none, as the tool prints
-    /// no member for the kernel's state zero.
+    /// Adds a state word.
     pub(super) fn state(mut self, state: &'static str) -> Self {
-        if state != "NONE" {
-            self.states.push(state);
-        }
+        self.states.push(state);
         self
     }
 

@@ -1570,15 +1570,19 @@ pub(super) fn hold_readers(fifos: &[&Path], finished: impl Fn() -> bool) {
 }
 
 /// One line of a fixture's neighbor table: the entry's JSON object as
-/// `ip -4 -json -N neigh show dev <netdev>` prints it, and a newline. `ip`
-/// prints no `state` member for kernel state zero, `NONE`.
+/// `ip -4 -json -N neigh show dev <netdev>` prints it, and a newline. The
+/// state `NONE` is the kernel's state zero, for which `ip` prints no
+/// `state` member.
 #[cfg(test)]
 pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &'static str) -> String {
-    let entry = fake_neighbors::Entry::at(address).state(state);
-    match mac {
-        Some(mac) => entry.lladdr(mac).line(),
-        None => entry.line(),
+    let mut entry = fake_neighbors::Entry::at(address);
+    if let Some(mac) = mac {
+        entry = entry.lladdr(mac);
     }
+    if state != "NONE" {
+        entry = entry.state(state);
+    }
+    entry.line()
 }
 
 /// The fixture ENI's address line as `ip -4 -o addr show dev ens6` prints it.

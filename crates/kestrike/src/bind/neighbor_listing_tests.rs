@@ -148,7 +148,7 @@ fn a_member_the_read_does_not_take_leaves_the_entry_its_mac_and_state() {
 
 /// An entry's state is the one word of its `state` member, and the kernel's
 /// state zero where the entry holds no such member. A member with no word,
-/// with two, with the word `NONE`, which the tool prints for no state, or
+/// with two, with the word `NONE`, which the tool never prints, or
 /// with a word the read does not know refuses the hop as `Neighbor`, and
 /// so does the member `proxy`, whatever it holds and in either listing.
 #[test]
@@ -192,9 +192,11 @@ fn a_state_is_one_known_word_or_no_member_and_a_proxy_member_refuses() {
 
 /// An entry outside its row of the form refuses the whole read with
 /// `neighbors`, ahead of every hop's judgment and with nothing solicited:
-/// in either listing, and for an address no peer routes through as for the
-/// hop's own. The first listing is the control: the same read with every
-/// entry inside its row resolves the hop.
+/// in either listing, for an address no peer routes through as for the
+/// hop's own, and behind an entry that refuses the hop by itself, in the
+/// same listing or in the one read ahead of it. The first listing is the
+/// control: the same read with every entry inside its row resolves the
+/// hop.
 #[test]
 fn an_entry_outside_its_row_refuses_the_read() {
     let own = format!("{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"]}}");
@@ -237,6 +239,10 @@ fn an_entry_outside_its_row_refuses_the_read() {
             own.replace("[\"REACHABLE\"]", "\"REACHABLE\""),
         ),
         (
+            "a state that is null",
+            own.replace("[\"REACHABLE\"]", "null"),
+        ),
+        (
             "a state that holds a number",
             own.replace("[\"REACHABLE\"]", "[2]"),
         ),
@@ -266,13 +272,21 @@ fn an_entry_outside_its_row_refuses_the_read() {
             own.replace('}', ",\"dev\":\"ens6 \"}"),
         ),
     ];
+    // An entry that refuses the hop by itself as `Neighbor`: one in a state the read resolves
+    // nothing from, and a proxy entry.
+    let noarp = own.replace("REACHABLE", "NOARP");
+    let proxy = "{\"dst\":\"10.0.1.9\",\"proxy\":null}";
     for (what, entry) in &outside {
-        // The entry stands as the hop's own, as another address's beside the hop's, and in the
-        // proxy listing.
+        // The same entry under an address no peer routes through, where it holds an address.
+        let moved = entry.replace("10.0.1.9", "10.0.1.40");
+        // The entry stands as the hop's own, as another address's behind an entry that refuses
+        // the hop, in the proxy listing, and behind a proxy entry of the hop in the listing read
+        // ahead of its own.
         let places = [
             ("[]\n".to_owned(), format!("[{entry}]\n")),
-            ("[]\n".to_owned(), format!("[{entry},{own}]\n")),
+            ("[]\n".to_owned(), format!("[{noarp},{moved}]\n")),
             (format!("[{entry}]\n"), format!("[{own}]\n")),
+            (format!("[{proxy}]\n"), format!("[{moved}]\n")),
         ];
         for (proxies, entries) in places {
             let (fixture, kernel, eni) = listed(&proxies, &entries);
@@ -282,13 +296,24 @@ fn an_entry_outside_its_row_refuses_the_read() {
                 "{what}: {proxies:?} {entries:?}"
             );
             assert!(kernel.solicits.borrow().is_empty(), "{what}");
-            assert_eq!(kernel.runs.borrow()[kernel.runs.borrow().len() - 2..], READ);
+            let runs = kernel.runs.borrow();
+            assert_eq!(runs[runs.len() - 2..], READ, "{what}");
         }
     }
+    // The controls of the two entries that refuse the hop: with every entry inside its row each
+    // refuses its hop by name.
+    let (by_state, _) = resolved(&format!("[{noarp},{other}]\n"));
+    assert_eq!(by_state, Err(EniError::Neighbor(HOP)));
+    let (fixture, kernel, eni) = listed(&format!("[{proxy}]\n"), &format!("[{other}]\n"));
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &[HOP]),
+        Err(EniError::Neighbor(HOP))
+    );
 }
 
 /// An output outside the closed form refuses the read with `neighbors` and
-/// nothing solicited: another count of arrays than the two commands, text
+/// nothing solicited: no output, another count of arrays than the two
+/// commands, text
 /// between or behind them, a member name twice, a raw control byte, a
 /// container past the form's bound of six, and the words the tool prints
 /// without `-json`.
@@ -296,6 +321,7 @@ fn an_entry_outside_its_row_refuses_the_read() {
 fn an_output_outside_the_form_refuses_the_read() {
     let own = format!("{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"]}}");
     let outside = [
+        ("no output", String::new(), String::new()),
         ("one array", String::new(), format!("[{own}]\n")),
         ("three arrays", "[]\n[]\n".to_owned(), format!("[{own}]\n")),
         (

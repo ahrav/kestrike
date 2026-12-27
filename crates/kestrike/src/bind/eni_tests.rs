@@ -2057,6 +2057,7 @@ fn untrusted_neighbor_entries_refuse_without_removal() {
         whole.clone().state("NOARP"),
         whole.clone().flag("proxy").state("REACHABLE"),
         own("0a:00:00:00:01").state("REACHABLE"),
+        own("0a:00:00:00:01").state("STALE"),
         whole.clone().state("GONE"),
         whole.clone().state("STALE").state("REACHABLE"),
         Entry::at("10.0.1.9").state("REACHABLE"),

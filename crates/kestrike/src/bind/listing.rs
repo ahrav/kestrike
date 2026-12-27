@@ -573,7 +573,7 @@ pub(crate) fn sole_name<'v>(links: &[Link<'v>], own: &Link<'v>) -> Option<&'v st
 
 /// One entry of a neighbor listing by device: the members the binder
 /// decides from.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct Neighbor<'v> {
     /// The entry's address, the member `dst`.
     pub(crate) address: Ipv4Addr,

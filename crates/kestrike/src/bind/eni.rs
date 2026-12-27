@@ -1840,22 +1840,20 @@ fn read_neighbors(
             Some(text) => Some(parse_mac(text).ok_or_else(refused)?),
             None => None,
         };
-        // An entry with no `state` member is in the kernel's state zero, `NONE`. An entry whose
-        // member holds no word is in a state the tool names none for.
-        let state = match entry.states.as_deref() {
-            None => None,
-            Some([state]) => Some(*state),
-            Some(_) => return Err(refused()),
-        };
         if entry.proxy {
             return Err(refused());
         }
         hop.stale = false;
-        match state {
-            Some("REACHABLE" | "PERMANENT") => {
+        // An entry with no `state` member is in the kernel's state zero, `NONE`. One whose member
+        // holds no word is in a state the tool names none for, and refuses with every other count
+        // of words than one.
+        match entry.states.as_deref() {
+            Some(["REACHABLE" | "PERMANENT"]) => {
                 hop.mac = Some(mac.filter(|&mac| unicast(mac)).ok_or_else(refused)?);
             }
-            None | Some("STALE" | "DELAY" | "PROBE" | "FAILED" | "INCOMPLETE") => hop.stale = true,
+            None | Some(["STALE" | "DELAY" | "PROBE" | "FAILED" | "INCOMPLETE"]) => {
+                hop.stale = true;
+            }
             Some(_) => return Err(refused()),
         }
     }
