@@ -230,9 +230,10 @@ impl Address {
 }
 
 /// The fixture's ENI as a capture's listing shows it: `ens6` at the
-/// interface index 3, with no alternative name and no alias.
+/// interface index 6, the index the fixture's kernel holds for it, with
+/// no alternative name and no alias.
 pub(super) fn ens6() -> Link {
-    Link::ether(3, "ens6", ENI_MAC)
+    Link::ether(6, "ens6", ENI_MAC)
 }
 
 /// The one address of the fixture's ENI: 10.0.1.5/24 at metric 1003 with
@@ -254,7 +255,7 @@ pub(super) fn address_listing(name: &str) -> String {
 /// `addresses`: one array and a newline, the device's link object as `-N`
 /// prints it with the member `addr_info` behind its other members.
 pub(super) fn addressed(link: &Link, addresses: &[Address]) -> String {
-    format!("[{}]\n", object(link, Some(addresses)))
+    format!("[{}]\n", object(link, true, Some(addresses)))
 }
 
 /// Scripts `kernel` to show `link` with `addresses` in a capture's address
@@ -288,12 +289,23 @@ pub(super) fn quoted(text: &str) -> String {
 /// What `ip -json -details link show` prints for `links`: one array and a
 /// newline, each device an object whose members stand in the tool's order.
 pub(super) fn json(links: &[Link]) -> String {
-    let devices: Vec<String> = links.iter().map(|link| object(link, None)).collect();
+    let devices: Vec<String> = (links.iter())
+        .map(|link| object(link, false, None))
+        .collect();
     format!("[{}]\n", devices.join(","))
 }
 
-fn object(link: &Link, addresses: Option<&[Address]>) -> String {
-    let numeric = addresses.is_some();
+/// What `ip -json -details -N link show` prints for `links`, as [`json`]
+/// does without `-N`: a device's group and its link type print as their
+/// numbers.
+pub(super) fn json_numeric(links: &[Link]) -> String {
+    let devices: Vec<String> = (links.iter())
+        .map(|link| object(link, true, None))
+        .collect();
+    format!("[{}]\n", devices.join(","))
+}
+
+fn object(link: &Link, numeric: bool, addresses: Option<&[Address]>) -> String {
     let mut device = format!("{{\"ifindex\":{}", link.index);
     if let Some(lower) = &link.lower {
         let _ = write!(device, ",\"link\":{}", quoted(lower));
@@ -304,7 +316,7 @@ fn object(link: &Link, addresses: Option<&[Address]>) -> String {
          \"mtu\":9001,\"qdisc\":\"mq\",\"operstate\":\"UP\"",
         quoted(&link.name),
     );
-    if !numeric {
+    if addresses.is_none() {
         device.push_str(",\"linkmode\":\"DEFAULT\"");
     }
     let group = match (numeric, link.group.as_str()) {

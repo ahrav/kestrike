@@ -350,6 +350,8 @@ mod fake_links;
 #[cfg(test)]
 mod fake_neighbors;
 #[cfg(test)]
+mod fake_routes;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
@@ -468,6 +470,8 @@ mod rings_closing_tests;
 mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
+#[cfg(test)]
+mod route_listing_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
 #[cfg(test)]

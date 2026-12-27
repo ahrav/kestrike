@@ -40,6 +40,8 @@ use super::fake_links;
 #[cfg(test)]
 use super::fake_neighbors;
 #[cfg(test)]
+use super::fake_routes;
+#[cfg(test)]
 use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{CHUNK, Fed, Host};
@@ -1702,6 +1704,15 @@ pub(super) struct FakeKernel {
     /// change [`during_run`](Self::during_run) makes then falls behind the
     /// feed of every program started beside it.
     pub(super) at_finish: Cell<bool>,
+    /// The IPv6 routes and the IPv6 rules of the host, which the kernel
+    /// prints as the JSON of [`fake_routes::READ6`] for a capture's IPv6
+    /// program until a case scripts that command line in `outputs`: at
+    /// first the local-table entry of the loopback's address and the two
+    /// rules a host holds until one is added. The link listing of that
+    /// program shows the fixture's devices and, behind them, one link for
+    /// each other device a route here names.
+    pub(super) routes6: RefCell<Vec<fake_routes::Route>>,
+    pub(super) rules6: RefCell<Vec<fake_routes::Rule>>,
     /// Each run that was started holding an open file
     /// ([`Kernel::run_holding`]): its input, and the inode of that file.
     pub(super) holding: RefCell<Vec<(String, u64)>>,
@@ -1763,6 +1774,23 @@ impl FakeKernel {
                 fake_links::Link::ether(index, &name, &mac)
             })
             .collect()
+    }
+
+    /// The links a capture's IPv6 program lists: the fixture's devices
+    /// and, behind them, one link for each other device an IPv6 route of
+    /// the fixture names, in the routes' order, at the interface indexes
+    /// from 1001 on.
+    fn links6(&self) -> Vec<fake_links::Link> {
+        let mut links = self.links();
+        for route in self.routes6.borrow().iter() {
+            for name in route.devices() {
+                if links.iter().all(|link| link.name != name) {
+                    let index = 1001 + u32::try_from(links.len()).unwrap();
+                    links.push(fake_links::Link::ether(index, name, "0a:00:00:00:10:01"));
+                }
+            }
+        }
+        links
     }
 
     pub(super) fn new(host: &Host) -> Self {
@@ -1836,6 +1864,8 @@ impl FakeKernel {
             after_write: RefCell::new(None),
             during_run: RefCell::new(None),
             at_finish: Cell::new(false),
+            routes6: RefCell::new(vec![fake_routes::Route::local("::1", "lo")]),
+            rules6: RefCell::new(fake_routes::host_rules()),
             holding: RefCell::new(Vec::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
@@ -2193,7 +2223,14 @@ impl Kernel for FakeKernel {
                 None if line == fake_links::LINKS => {
                     stdout.push_str(&fake_links::json(&self.links()));
                 }
-                None => {}
+                // The three listings of a capture's IPv6 program that no case scripted show the
+                // fixture's own links, IPv6 routes and IPv6 rules.
+                None => match fake_routes::READ6.iter().position(|read| *read == line) {
+                    Some(0) => stdout.push_str(&fake_links::json_numeric(&self.links6())),
+                    Some(1) => stdout.push_str(&fake_routes::json(&self.routes6.borrow())),
+                    Some(_) => stdout.push_str(&fake_routes::rules_json(&self.rules6.borrow())),
+                    None => {}
+                },
             }
             if let Some(phase) = stopped {
                 self.restore_network(&line);
