@@ -61,6 +61,8 @@ pub(super) struct Peer {
     other_version: Option<OtherVersion>,
     /// Whether this turn's poll took an activating READY.
     pub(super) activated: bool,
+    /// Whether this turn's poll withheld the endpoint's session: the shard route stopped admitting the session's tenure.
+    pub(super) withheld: bool,
     asking: Asking,
 }
 
@@ -104,6 +106,7 @@ impl Router {
                 routed: false,
                 other_version: None,
                 activated: false,
+                withheld: false,
                 asking,
             })
             .collect();
