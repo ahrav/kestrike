@@ -10213,7 +10213,7 @@
       "id": "eni-preflight-destructive-effect-refusal",
       "property": "eni-preflight-destructive-effect-refusal",
       "transition": "a combined or ENI bind whose ENI state is refused at the first capture or appears between the two captures",
-      "invariant": "each refusal at the first capture returns before any driver write, neighbor change or record; each refusal introduced between the captures returns after the controller moved, rollback restores the controller and removes the record, and the ENI gets no driver write; every existing refusal still refuses; reordered addresses and routes, lifetime countdowns, linkdown and the carrier flag stay accepted",
+      "invariant": "each refusal at the first capture returns before any driver write, neighbor change or record; each refusal introduced between the captures returns after the controller moved, rollback restores the controller and removes the record, and the ENI gets no driver write; every existing refusal still refuses; addresses listed in another order between the captures, with every address kept, refuse with Changed; reordered routes, lifetime countdowns, linkdown and the carrier flag stay accepted",
       "job": "workspace",
       "tests": [
         "bind::network_tests::each_unrepresented_attribute_refuses_at_the_first_capture_before_any_write",

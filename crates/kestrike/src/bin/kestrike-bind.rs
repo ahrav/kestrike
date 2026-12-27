@@ -935,6 +935,10 @@ fn unverifiable(what: &str) -> Option<String> {
              lies inside 127.0.0.0/8"
         }
         "peer" => "an IPv4 address of the interface names a peer",
+        "broadcast" => {
+            "the link is up and an IPv4 address of the interface is the broadcast address of \
+             another of its addresses, that address's brd or the last address of its prefix"
+        }
         "deprecated" => "an IPv4 address of the interface is deprecated",
         "ipv6" => "the interface holds an IPv6 address other than one link-local address",
         "text" => {
@@ -977,7 +981,7 @@ fn unverifiable(what: &str) -> Option<String> {
         _ => return None,
     };
     let listing = match what {
-        "label" | "scope" | "peer" | "deprecated" => "ip -4 addr show dev <device>",
+        "label" | "scope" | "peer" | "deprecated" | "broadcast" => "ip -4 addr show dev <device>",
         "ipv6" => "ip -6 addr show dev <device>",
         "master" => "ip link show dev <device>",
         "upper" => "ls /sys/class/net/<device>",
@@ -4697,11 +4701,30 @@ mod tests {
             !lines[2].contains("Mappings(Boot)"),
             "the remedy sends a record of an earlier boot to the release and to no escalation: {lines:#?}"
         );
-        let rule = lines[2].find("no hosted client ran on this boot of the host");
-        assert!(
-            rule.is_some() && rule < lines[2].find("kestrike-bind --release"),
-            "the rule that bars a release and a bind stands ahead of the first release: {lines:#?}"
-        );
+        let at = |words: &str| {
+            let found = lines[2].find(words);
+            found.unwrap_or_else(|| panic!("the remedy lacks {words:?}: {lines:#?}"))
+        };
+        let rule = at("no hosted client ran on this boot of the host");
+        for act in [
+            "kestrike-bind --release",
+            "run that same release",
+            "run this bind again",
+        ] {
+            assert!(
+                rule < at(act),
+                "the rule that bars a release and a bind stands ahead of {act:?}: {lines:#?}"
+            );
+        }
+        for ahead in [
+            "compare the record with the devices this bind meant",
+            "keep every other bind, release and client start off the directory",
+        ] {
+            assert!(
+                at(ahead) < at("kestrike-bind --release"),
+                "{ahead:?} stands ahead of the release command: {lines:#?}"
+            );
+        }
         assert_eq!(
             lines[2].matches("kestrike-bind --release").count(),
             1,
@@ -5879,7 +5902,7 @@ mod tests {
         let (eni, release) = (eni_request(), release_request(&[]));
         let escalate = "kestrike-bind: remedy: escalate with this output to the owner of the \
                         host's bindings";
-        let stated: [(&str, &str); 12] = [
+        let stated: [(&str, &str); 13] = [
             ("master", "a port of a bond, a bridge or a VRF"),
             ("upper", "stacked on the interface"),
             (
@@ -5888,6 +5911,10 @@ mod tests {
             ),
             ("scope", "lists no scope or another scope than global"),
             ("peer", "names a peer"),
+            (
+                "broadcast",
+                "is the broadcast address of another of its addresses",
+            ),
             ("deprecated", "is deprecated"),
             ("ipv6", "an IPv6 address other than one link-local address"),
             ("text", "opens with no index"),
@@ -5931,7 +5958,7 @@ mod tests {
             assert_slip(&lines, &first, &[&condition], &[]);
             assert_eq!(lines[2], escalate, "{word}");
             let listing = match word {
-                "label" | "scope" | "peer" | "deprecated" => {
+                "label" | "scope" | "peer" | "deprecated" | "broadcast" => {
                     "; ip -4 addr show dev <device> shows it"
                 }
                 "ipv6" => "; ip -6 addr show dev <device> shows it",
