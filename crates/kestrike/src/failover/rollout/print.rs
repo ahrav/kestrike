@@ -21,9 +21,10 @@
 //! bound takes.
 //!
 //! ENTRY-LINES: [`entries`] takes a form line, a digest line and a family row through the parsers of
-//! [`crate::version`], the ones `Declared::read` takes a set's lines through, so a line that one refuses the
-//! other refuses. A row's name is one or more ASCII letters and digits, and a name in another case is another
-//! family. The last line's line feed may be absent.
+//! [`crate::version`], the ones `Declared::read` takes a set's lines through, so the two agree on the form of
+//! each line; `Declared::read` also refuses a name that is no family of this build. A row's name is one or
+//! more ASCII letters and digits, and a name in another case is another family. The last line's line feed
+//! may be absent.
 //!
 //! The digest of a set is the SHA-256 of the file the kernel started, which it names as the process's
 //! executable at the link `/proc/self/exe`. That file is the program's own where the program is started by
