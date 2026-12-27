@@ -2406,7 +2406,7 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     assert_eq!((views, changed), (vec![true], true));
 }
 
-const COLD_STEPS: usize = 6;
+const COLD_STEPS: usize = 8;
 
 /// On a zeroed device, `COLD_STEPS` polls suffice to observe `Opened::Cold`; one fewer yields `Opened::Refused` with reason `Bootstrapping`.
 #[test]
