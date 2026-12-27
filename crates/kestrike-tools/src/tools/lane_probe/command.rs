@@ -176,7 +176,8 @@ fn probe(args: &[OsString]) -> Result<String, Stop> {
 }
 
 /// `run` ends as [`finish`] ends the probe of `args`: 0 for a command that ended as given, 1 with
-/// one line that names each fault, and 2 with the usage.
+/// one line that names each fault, 2 with the usage, and 2 with a line of [`finish`]'s own, ahead
+/// of the probe, where SIGXFSZ cannot be caught.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     finish(NAME, || probe(args))
 }

@@ -4214,8 +4214,11 @@ command's standard error, and a failed write of its copy. The line stands behind
 last byte the copy took is another byte than a line feed, the tool writes one line feed ahead of its
 line, so a fault stands on no line of the command's; a run that passes writes no byte of the tool's.
 A command that does not start, or whose exit the tool cannot read, exits 1 with one line that gives the
-system's reason. The tool exits 120
-where its line cannot be written, and 2 with the usage for words it cannot read, ahead of any start.
+system's reason. The tool exits 120 where its line cannot be written, and 2 with the usage for words it
+cannot read, ahead of any start. Ahead of its read of its words the tool's ending sets the catching of
+SIGXFSZ, so that a write past a file size limit fails as a write; where that setting fails, the tool
+starts no command and exits 2 behind one line that names the cause and is not the usage, or 120 where
+that line cannot be written.
 
 The tool starts `COMMAND` with its own environment, unchanged, through the standard library's own start,
 so a `COMMAND` named without a `/` is searched along the tool's `PATH`; `MAKERS` of
