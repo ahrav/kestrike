@@ -1714,6 +1714,109 @@ fn a_read_the_device_keeps_beside_eight_ready_ones_at_the_read_back_s_deadline_e
     );
 }
 
+/// A workload read whose completion stands ready at the device as its patience passes is credited. Nine reads of
+/// one key are held at the device and released as the clock reaches their deadlines, so nine completions stand
+/// ready at the poll that reads the clock there, one more than the 8 terminals a poll of the volume applies. That
+/// poll of the soak ends with no read left and no failure. A poll that sweeps its deadlines behind one poll of
+/// the volume marks the ninth read Stalled.
+#[test]
+fn nine_workload_reads_whose_completions_stand_ready_as_their_patience_passes_are_each_credited() {
+    let mut storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    {
+        let config = SoakConfig {
+            patience: PATIENT.patience,
+            ..SMALL_BODIES
+        };
+        let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+        publish(&mut soak, 0);
+        let tokens = held_reads(&mut soak, &control, 0, 9);
+        soak.poll();
+        assert_eq!(
+            (soak.reads.len(), soak.failure()),
+            (9, None),
+            "premise: the device holds every read"
+        );
+        let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("nine reads");
+        for token in tokens {
+            control.release(token);
+        }
+        soak.clock = Some(Stepped::by(due, SOAK_STEP));
+        soak.poll();
+        assert_eq!(
+            (soak.reads.len(), soak.failure()),
+            (0, None),
+            "each of the nine completions that stood ready as the deadlines came is credited"
+        );
+        let ended = soak.close();
+        assert_eq!(ended.failure, None);
+        assert!(matches!(ended.closed, Closed::Drained(_)));
+    }
+    assert_eq!(drain(&mut storage), Ok(()));
+}
+
+/// The close compares every workload read whose completion stands ready at the device ahead of its cancels. Nine
+/// workload reads of one key are held at the device through the read-back and released as it ends, so nine
+/// completions stand ready at the close's polls behind it. The soak expects another generation of the last of
+/// them, so its bytes fail the compare, and the close ends with that key's `Bytes` failure. A close that polls
+/// once ahead of its cancels applies 8 terminals, cancels the ninth read with its bytes unread, and ends with no
+/// failure.
+#[test]
+fn the_close_compares_a_workload_read_past_the_eighth_completion_that_stands_ready_ahead_of_its_cancels()
+ {
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    assert!(
+        soak.witnesses.served,
+        "premise: the volume served, so the close reads its key back"
+    );
+    let tokens = held_reads(&mut soak, &control, 0, 9);
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), soak.failure()),
+        (9, None),
+        "premise: the device holds every read"
+    );
+    let last = soak.reads.last_mut().expect("nine reads");
+    last.generation += 1;
+    let misread = SoakFailure::Bytes {
+        key: 0,
+        generation: last.generation,
+    };
+    let passes = Rc::new(Cell::new(0_u32));
+    let (heads, device) = (Rc::clone(&passes), control.clone());
+    super::AT_EXPIRY.set(Some(Box::new(move |head| {
+        let reads = |command: &crate::storage::device::sim::HeldCommand| {
+            command.operation == Operation::Read && !command.posted
+        };
+        // The second pass's head stands behind the read-back's one read, which no hold kept at the device.
+        if head && heads.get() < 2 && device.held().iter().filter(|held| reads(held)).count() == 9 {
+            heads.set(heads.get() + 1);
+            if heads.get() == 2 {
+                // Posted in the order of their submits, the last read's completion is the ninth a pick takes.
+                for token in &tokens {
+                    device.release(*token);
+                    device.post(*token);
+                }
+            }
+        }
+    })));
+    let ended = soak.close();
+    super::AT_EXPIRY.take();
+    assert_eq!(
+        passes.get(),
+        2,
+        "premise: the device released the nine reads at the head of the read-back's last pass"
+    );
+    assert_eq!(ended.failure, Some(misread));
+}
+
 #[test]
 fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
     let validated = storage_config(&SMOKE, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
