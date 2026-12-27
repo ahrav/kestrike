@@ -1054,7 +1054,13 @@ file names on each reconciler host for the unit `kestrike-reconciler` of
 that host, which is the lock and the record of the unit's holds as
 [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
 states them), tools (`{report_viewer}`) and
-the waits, wave values and controller commands each runbook names. A read step
+the waits, wave values and controller commands each runbook names.
+[RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
+and
+[RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
+list the processes that have a lock's file open with `lsof`, a program that
+no command of this tree installs: the operator brings it to each reconciler
+host. A read step
 runs under a read-only role. A runbook that needs a value the operator file
 does not hold stops at that step. For each role slot of RB-activation's step
 13, the operator file that

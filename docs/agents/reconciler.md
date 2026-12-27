@@ -3315,7 +3315,11 @@ it: a restore that meets this takeover's hold writes its own hold into that
 file, and the enable below reads it. Then take the former host's unit lock
 and read its holds, as
 [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
-takes the lock, cuts a torn tail and reads them. A takeover that cut bytes
+takes the lock, cuts a torn tail and reads them. Where that lock is not
+taken,
+[the same step](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
+states the listing that finds its holder, and how a run ends a lost shell
+of its own that still holds it. A takeover that cut bytes
 it did not write goes no further until `{escalation_store}`, the contact
 that step sends their copy to, has answered on them. Take nothing over
 while a hold of another run stands for the unit. A restore's hold keeps
