@@ -34,9 +34,11 @@
 //!   report entry of what the incarnation observed, as `recover` states them: a setup fault, which [`bring_up`]
 //!   hands over where its setup returns (`setup_fault_status`), and a hold short of `Live`
 //!   over a root of an unsupported version, which `ended_short` hands over (`unsupported_status`). A hand-over
-//!   that failed on every try comes back in [`Unbrought::unpublished`]. Every other end of a bring-up publishes
-//!   nothing. A request to retire is among them: `ended_short` builds its parked status from the owner in
-//!   custody and returns it in [`Unbrought::requested`], for the park to publish (REQUEST-PARK in `recover`).
+//!   that failed on every try comes back in [`Unbrought::unpublished`]. `ended_short` also hands over the
+//!   EARLY-END status that `held_back_status` builds when the volume guard holds back the first format before
+//!   `Live`. Only the listed bring-up outcomes attempt to publish a final status. A request to retire is none of
+//!   them: `ended_short` builds its parked status from the owner in custody and returns it in
+//!   [`Unbrought::requested`], for the park to publish (REQUEST-PARK in `recover`).
 //! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
 //!   verdict ([`fallback::verdict`](super::fallback::verdict)) from the owner in its custody and returns it in
 //!   [`Unbrought::verdict`]. [`fall_back`](super::fallback::fall_back) moves a retained final status to
@@ -76,8 +78,8 @@ use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
 use super::link::{Run, Status, StatusCell};
 use super::recover::{
-    Role, Tenure, hand_over, held_load_status, setup_fault_status, short_request_status, survey,
-    unsupported_status,
+    Role, Tenure, hand_over, held_back_status, held_load_status, setup_fault_status,
+    short_request_status, survey, unsupported_status,
 };
 use super::renewal::Renewal;
 use super::time_namespace;
@@ -512,7 +514,13 @@ where
             return None;
         };
         let risen = (owner.authority_state(), owner.volume_metadata_outcome());
-        unsupported_status(key, &unbrought.exit, risen, held.recovery, at)
+        let held_back =
+            risen.1 == MetadataOutcome::Unformatted && owner.volume_first_format_check().is_some();
+        unsupported_status(key, &unbrought.exit, risen, held.recovery, at).or_else(|| {
+            held_back
+                .then(|| held_back_status(key, &unbrought.exit, risen.0, held.recovery, at))
+                .flatten()
+        })
     });
     // A request to retire states what the owner in custody reads of its tenure and of its authority, through
     // readings that take no clock sample, before the caller's settling releases that owner. Its entry names the
@@ -607,6 +615,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
     let mut records = records;
+    owner.volume_guard_first_format();
     let enrolled =
         (records.as_deref()).is_some_and(|records| enrollment(records, owner.tenure()).is_some());
     let labeled = owner.volume_label() != Labeled::Shared;
@@ -723,6 +732,9 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         Ok(()) => Formatted::Accepted,
         Err(_) => Formatted::Refused,
     };
+    if owner.volume_first_format_held().is_some() {
+        return Formatted::Refused;
+    }
     if owner.volume_label() == Labeled::Shared {
         return formatted(owner.format());
     }

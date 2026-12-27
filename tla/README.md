@@ -1273,9 +1273,9 @@ The model abstracts these things, and each bounds what a pass shows:
   behind it are two steps, and no reread orders a provider call against a
   later hold. `DetachUnheld` reads the receipt at the barrier's receipt
   write-back, the authorization of the batch's first request, and at the
-  reread ahead of each later one (`Reread`). A hold that latches between the
-  write-back and the first request does not stop that request;
-  `LfNoHeldRequest` reaches it in 8 states. A hold that latches
+  reread ahead of each later one (`Reread`). A receipt written held between
+  the write-back and the first request does not stop that request;
+  `LfNoHeldRequest` reaches it in 8 states. A receipt written held
   between a later request's reread and that request does not stop it;
   `LfNoHeldLaterRequest` reaches it in 15 states. The code rereads both
   records at the barrier's end (`Reconciler::bar_marked`) and ahead of the
@@ -1700,9 +1700,9 @@ hold refuses behind the committed shard write-back that ends its listing's
 window (`Detach`), the five windows of the split steps (a commit that lands
 behind a listing whose barrier has yet to run, `LfNoLandBehindListing`,
 `Land`; one behind a return whose post-pass has yet to run,
-`LfNoLandBehindReturn`, `Land`; a detach request behind a hold that latched
-behind its barrier, `LfNoHeldRequest`, `Send`; a later request of a batch
-behind a hold that latched behind its reread, `LfNoHeldLaterRequest`,
+`LfNoLandBehindReturn`, `Land`; a batch's first detach request over a receipt
+written held behind its barrier, `LfNoHeldRequest`, `Send`; a later request
+over a receipt written held behind its reread, `LfNoHeldLaterRequest`,
 `Send`; a commit between a hold's two writes, `LfNoLandInsideHold`, `Land`),
 a `Wait` behind a restart that raises `Fence` (`LfNoRestartedAlarm`, `Wait`,
 under the liveness pair's settings), and a flip that commits on the attempt
@@ -1743,7 +1743,7 @@ refusal, ends the listing's window with nothing written, and a commit that
 lands behind it violates `FlipUnreachable`. `DetachUnheld` reads the receipt
 at the barrier's receipt write-back and at each later request's reread, so
 `barrier-skips-receipt` violates it at `Detach` and
-`later-request-without-reread` at `Reread`, a hold having latched behind the
+`later-request-without-reread` at `Reread`, the receipt written held behind the
 batch's first request. `refusal-without-second-write` passes where every
 step ends within its tick: no other loop can settle and park a flip between
 a step's witness and its barrier there, so the control runs under the

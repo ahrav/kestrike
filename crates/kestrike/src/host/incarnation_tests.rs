@@ -96,6 +96,8 @@ mod envelope;
 #[path = "incarnation_early_end_tests.rs"]
 mod early_end;
 
+#[path = "incarnation_target_tests.rs"]
+mod target;
 #[path = "incarnation_unheld_park_tests.rs"]
 mod unheld_park;
 
@@ -103,7 +105,7 @@ mod unheld_park;
 mod drop_record;
 
 #[path = "incarnation_single_reach_tests.rs"]
-mod single_reach;
+pub(crate) mod single_reach;
 
 #[path = "incarnation_held_sequence_tests.rs"]
 mod held_sequence;
@@ -421,6 +423,7 @@ struct Drive<'d> {
     clock: Box<dyn ServingClock>,
     /// The exit label of the volume's last end that the run is started with ([`Announce::ended`]).
     ended: Option<Label>,
+    unsettled: bool,
     /// The clock a standby role's wait reads its nominations against ([`Composition::witness_us`]).
     witness_us: Box<dyn FnMut() -> u64>,
     /// The detector window a standby role's wait is told ([`Composition::window_us`]): two status periods in a
@@ -512,6 +515,7 @@ impl Drive<'_> {
             intake: Box::new(|_| false),
             clock: Box::new(ZeroClock),
             ended: None,
+            unsettled: false,
             witness_us: Box::new(|| 0),
             window_us: 2 * STATUS_US,
             persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
@@ -782,6 +786,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         intake,
         clock,
         ended,
+        unsettled,
         mut witness_us,
         window_us,
         mut persist,
@@ -891,6 +896,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             link,
             run: announced,
             ended,
+            unsettled,
             tries: NonZeroU32::new(tries).expect("a try"),
             taken_us,
         },
@@ -1827,6 +1833,7 @@ fn begun_under(
         link,
         run: run(2),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::new(tries).expect("a try"),
         taken_us: 0,
     };
@@ -1995,6 +2002,7 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: NonZeroU32::MIN,
             taken_us: u64::MAX,
         };
@@ -2591,6 +2599,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
         link: &link,
         run: run(2),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -6464,6 +6473,7 @@ fn started_under<R: HoldSource + HoldRecords>(
         link: &link,
         run: run(2),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -6624,6 +6634,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: NonZeroU32::MIN,
             taken_us: match ahead {
                 Ahead::Wait => STATUS_US,
@@ -6849,6 +6860,7 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: NonZeroU32::MIN,
             taken_us: 0,
         };
@@ -7025,6 +7037,7 @@ enum Uncalled {
     Retired,
     /// The incarnation waits with `Role::Unnamed`.
     Waits,
+    Alone,
     /// A restart role over a record of another reach, whose refusal parks.
     Reach,
     /// Serving periods that pass the window of the inputs' bounds, refused ahead of [`begin`].
@@ -7037,9 +7050,10 @@ enum Uncalled {
 }
 
 impl Uncalled {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Retired,
         Self::Waits,
+        Self::Alone,
         Self::Reach,
         Self::Periods,
         Self::NamedRestart,
@@ -7051,6 +7065,10 @@ impl Uncalled {
         match self {
             Self::Retired | Self::NamedRestart | Self::NamedFresh => Cause::Exit(Exit::Retired),
             Self::Waits => Cause::Exit(Exit::Stopped),
+            Self::Alone => {
+                let check = SingleReachCheck::Reach(Reach::Attached);
+                Cause::Exit(Exit::Fault(format!("{}: {check:?}", super::UNSERVED)))
+            }
             Self::Reach => {
                 let check = SingleReachCheck::Reach(Reach::Attached);
                 Cause::Open(OpenReason::SingleReach(check))
@@ -7062,9 +7080,12 @@ impl Uncalled {
     fn unparked(self) -> &'static [&'static str] {
         match self {
             Self::Waits => &["park", "park", "told"],
-            Self::Retired | Self::Reach | Self::Periods | Self::NamedRestart | Self::NamedFresh => {
-                &["told"]
-            }
+            Self::Retired
+            | Self::Alone
+            | Self::Reach
+            | Self::Periods
+            | Self::NamedRestart
+            | Self::NamedFresh => &["told"],
         }
     }
 }
@@ -7087,15 +7108,21 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
     let world = match path {
         Uncalled::Retired => World::retired(),
         Uncalled::NamedFresh => World::fresh(),
-        Uncalled::Waits | Uncalled::Reach | Uncalled::Periods | Uncalled::NamedRestart => {
-            World::warm(false)
-        }
+        Uncalled::Waits
+        | Uncalled::Alone
+        | Uncalled::Reach
+        | Uncalled::Periods
+        | Uncalled::NamedRestart => World::warm(false),
+    };
+    let unnamed = |record| ShardRecord {
+        owner: c_host(),
+        standby: None,
+        ..record
     };
     match path {
-        Uncalled::Waits => rewrite(&world.store, |record| ShardRecord {
-            owner: c_host(),
-            standby: None,
-            ..record
+        Uncalled::Waits => rewrite(&world.store, unnamed),
+        Uncalled::Alone => rewrite(&world.store, |record| {
+            single(unnamed(record), Reach::Attached)
         }),
         Uncalled::Reach => rewrite(&world.store, |record| single(record, Reach::Attached)),
         Uncalled::NamedRestart | Uncalled::NamedFresh => {
@@ -7128,6 +7155,7 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
         },
         Uncalled::Retired
         | Uncalled::Waits
+        | Uncalled::Alone
         | Uncalled::Reach
         | Uncalled::NamedRestart
         | Uncalled::NamedFresh => drive,
@@ -7208,7 +7236,7 @@ fn a_vetting_step_that_drops_in_quiet_leaves_each_path_as_it_was_and_a_sequence_
         assert_eq!(ending.open, Opening::Refused(cause.clone()), "{path:?}");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
         assert!(ending.client.is_some(), "{path:?}: the client returns");
-        let parks = !matches!(path, Uncalled::Waits | Uncalled::Periods);
+        let parks = !matches!(path, Uncalled::Waits | Uncalled::Alone | Uncalled::Periods);
         let exit = match cause {
             Cause::Exit(exit) => exit,
             _ => Exit::Refused(Refusal::SingleReach(

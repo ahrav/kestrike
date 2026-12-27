@@ -638,6 +638,7 @@ fn receipt_of(ahead: u64, layout: Layout, phase: Phase) -> Receipt {
         layout,
         attempt: 1,
         phase,
+        cause: crate::failover::loss::Cause::Loss,
         held: false,
         released: false,
         fence: None,

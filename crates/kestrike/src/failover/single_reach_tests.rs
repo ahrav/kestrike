@@ -257,11 +257,11 @@ impl LocalRecords for Locals {
         attempt: u32,
         key: crate::failover::identity::Key,
     ) -> Result<LocalRecord, AdmissionError> {
+        self.key = Some(key);
         if attempt > 0 {
             return Err(AdmissionError::AttemptConsumed);
         }
         self.persists += 1;
-        self.key = Some(key);
         self.record.get_or_insert_with(fresh_fixture::local_record);
         if self.fail_persist {
             return Err(AdmissionError::DurableWrite);
@@ -2144,6 +2144,54 @@ fn a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_
     );
 }
 
+#[test]
+fn the_start_admission_refuses_the_checkpoints_and_the_driver_limits_that_the_restart_refuses() {
+    use crate::net::ownership::session_of;
+    use crate::storage::StartRefusal;
+    let base = single(restart_fixture::shard_record(3), instance());
+    assert_eq!(
+        base.attempts, 3,
+        "the epochs a session of the record holds are 2, 4 and 6"
+    );
+    let generation = base.generation.get() as u32;
+    let named = |session, capture| ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            session,
+            capture,
+            ..named_checkpoint()
+        }),
+        cut: 5,
+        ..base
+    };
+    for (session, capture) in [
+        (session_of(generation + 1, 2), 3),
+        (session_of(generation, 3), 3),
+        (session_of(generation, 0), 3),
+        (session_of(generation, 8), 3),
+        (session_of(generation, 2), 0),
+    ] {
+        let record = named(session, capture);
+        let check = refused_before_device(record, restart_fixture::volume_record());
+        assert_eq!(check, SingleReachCheck::Named, "{session:#x} {capture}");
+        let admitted = admits(&record, None);
+        assert_eq!(admitted, Err(StartRefusal::Named), "{session:#x} {capture}");
+    }
+    for session in [session_of(generation, 2), session_of(generation, 6)] {
+        assert_eq!(admits(&named(session, 3), None), Ok(()), "{session:#x}");
+    }
+    assert_eq!(
+        admits(&base, None),
+        Ok(()),
+        "a record that names no checkpoint"
+    );
+    let reserved = StartRefusal::Reserved { driver: limits() };
+    assert_eq!(reserved.stage(), "ready");
+    assert_eq!(StartRefusal::Named.stage(), "shard-record");
+    for record in [base, named(session_of(generation, 2), 3)] {
+        assert_eq!(admits(&record, Some(limits())), Err(reserved));
+    }
+}
+
 /// The session `(g, 2)` is one a record at `E = 3` can have captured under, so the unit count alone decides each row.
 #[test]
 fn a_restart_over_a_named_checkpoint_of_zero_units_refuses_before_its_connect() {
@@ -2422,30 +2470,37 @@ fn single_reach_check_persist_on_a_failed_local_write() {
 /// `EnrollRefused(Altered)` behind the local record and its hold, with no device call and no write to the store.
 /// [`Script`] logs no admission, so the case reads one through the double's hook: the refusal precedes the attach's
 /// admission as it precedes every device command.
-/// The pinned pair carries the own key under another host ID, so the enrollment key the sequence hands `persist`
-/// is the own key. [`Locals`] checks no key and keeps the one it was handed, so the case reads it there, and a
-/// writer that checks the key passes as the double does.
+/// The pinned pair carries another host ID under the attach key's incarnation at another epoch, a key the attach's
+/// number does not derive, and the enrollment key the sequence hands `persist` is that key. The double holds a
+/// local record under it and the own host ID, the record a writer that checks the key returns, so the two pairs
+/// differ by host ID alone. [`Locals`] checks no key and keeps the one it was handed, so the case reads it there.
 #[test]
 fn single_reach_check_enroll_refused_for_an_altered_pair() {
     let record = single(fresh_fixture::shard_record(0), instance());
     let host = fresh_fixture::holder().host;
-    let own = fresh_fixture::own();
+    let pinned = crate::storage::gate_fixture::foreign();
     let volume = VolumeRecord {
         pairs: vec![crate::failover::records::RecordedPair {
             host,
-            pair: Pair {
-                exhid: crate::storage::gate_fixture::foreign().exhid,
-                ..own
-            },
+            pair: pinned,
             attach: 0,
         }],
         ..fresh_fixture::volume_record()
     };
     assert_eq!(
         volume.enrollment_key(host),
-        Some(own.key),
-        "premise: the enrollment key is the own key"
+        Some(pinned.key),
+        "premise: the enrollment key is the pinned pair's"
     );
+    let derived = volume.attach_key(host);
+    assert_eq!(
+        derived.map(|key| (key.incarnation(), key.epoch() == pinned.key.epoch())),
+        Some((pinned.key.incarnation(), false)),
+        "premise: the attach's number derives the pinned key's incarnation at another epoch"
+    );
+    let fixture = fresh_fixture::local_record();
+    let exhid = fixture.pair().exhid.bytes();
+    let kept = LocalRecord::fresh(fixture.binding().clone(), pinned.key, || Some(exhid)).unwrap();
     let store = created(record, |shared| {
         fresh_fixture::store(shared, volume.clone())
     });
@@ -2453,7 +2508,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
     let admitted = std::rc::Rc::new(Cell::new(false));
     let seen = std::rc::Rc::clone(&admitted);
     let mut script = fresh_script().on("admit", move || seen.set(true));
-    let mut local = Locals::default();
+    let mut local = Locals::holding(kept, false);
     let run = activated(&store, &mut local, &mut script);
     assert_eq!(
         run.map(drop),
@@ -2468,7 +2523,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
         "the refusal precedes the attach's admission"
     );
     script
-        .admit(own, instance())
+        .admit(fresh_fixture::own(), instance())
         .expect("the double's admission passes");
     assert!(
         admitted.get(),
@@ -2477,8 +2532,8 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
     assert_eq!(shard_now(&store), record);
     assert_eq!(
         (local.persists, local.key, local.stands(), local.markers),
-        (1, Some(own.key), true, 0),
-        "the refusal follows the local record under the own key and its hold, and writes no marker"
+        (1, Some(pinned.key), true, 0),
+        "the refusal follows the local record under the enrollment key and its hold, and writes no marker"
     );
     let stored = client(&store)
         .read::<VolumeRecord>(Key::Volume(volume.volume))

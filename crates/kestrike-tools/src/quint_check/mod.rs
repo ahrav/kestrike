@@ -58,7 +58,7 @@ pub mod standbys;
 mod starting;
 #[cfg(target_os = "linux")]
 mod stepped;
-mod suffix;
+pub(crate) mod suffix;
 pub mod tenure;
 mod traces;
 pub(crate) mod visit;

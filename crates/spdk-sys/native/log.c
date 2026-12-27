@@ -17,7 +17,8 @@
  * Queued lines keep their order among themselves. Other output can reach standard error ahead of an
  * earlier queued line: SPDK's lines, and the held lines that a caller writes after a hold. A queued
  * line goes to the file that descriptor 2 names when the writer thread writes it, so a caller must see
- * its earlier lines arrive before it repoints descriptor 2.
+ * its earlier lines arrive before it repoints descriptor 2. A failed write loses the rest of its line, and the
+ * writer thread goes on with the next line.
  *
  * The destructor drained runs on exit and on a return from main, after the atexit handlers. It flushes
  * DPDK's stream, then waits until the queue is written or DRAIN_SECONDS pass. If no writer thread runs

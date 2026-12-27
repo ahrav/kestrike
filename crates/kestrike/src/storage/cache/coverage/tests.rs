@@ -6,8 +6,8 @@ use std::num::{NonZeroU16, NonZeroU32};
 
 use super::super::super::seeded::SplitMix64;
 use super::{
-    Coverage, Draft, ENTRY_LEN, Entry, Fencing, GROUP_BYTES, Held, Interval, KeyHash, Limits,
-    Marks, Progress, REMOVAL_SHARE, SHRINKS, Withdraw, decode_entries, encode_entries,
+    Coverage, Draft, ENTRIES_READ, ENTRY_LEN, Entry, Fencing, GROUP_BYTES, Held, Interval, KeyHash,
+    Limits, Marks, Progress, REMOVAL_SHARE, SHRINKS, Withdraw, decode_entries, encode_entries,
     loaded_within, merge, merge_each, merged, page_len, page_of,
 };
 use crate::failover::records::{CoveragePage, Record, ShardRecord, SuccessorRule};
@@ -812,6 +812,41 @@ fn a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_t
     }
 }
 
+#[test]
+fn a_batch_of_pages_refuses_the_one_that_unblocks_a_version_and_commits_the_pages_beside_it() {
+    let mut rng = SplitMix64::new(0xC30);
+    let keys = [0, 1, 2].map(|at| key(&mut rng, at));
+    let page = |fence, at: usize, low| CoveragePage {
+        fence,
+        saturated: false,
+        entries: encode_entries(&[(keys[at], interval(low, 6))]),
+    };
+    let shard = ShardRecord {
+        pages: NonZeroU16::new(3).unwrap(),
+        ..record()
+    };
+    let store = Shared::new();
+    let mut host = client(&store);
+    host.create_shard(shard).unwrap();
+    let held = [0, 1, 2].map(|at| {
+        let empty = host.read::<CoveragePage>(Key::Page(shard.shard, at as u16));
+        host.replace(&empty.unwrap(), page(2, at, 2)).unwrap()
+    });
+    let next = [page(3, 0, 1), page(3, 1, 3), page(3, 2, 2)];
+    let asked = store.0.borrow().asked();
+    let written = host.replace_all(held.iter().zip(next.clone()));
+    let written: Vec<_> = (written.into_iter())
+        .map(|result| result.map(Read::into_value))
+        .collect();
+    let refused = Err(StoreError::Successor(SuccessorRule::Blocked));
+    let [first, _, last] = next.clone();
+    assert_eq!(written, [Ok(first), refused, Ok(last)]);
+    assert_eq!(store.0.borrow().asked() - asked, 2, "two pages were sent");
+    let stands = [0, 1, 2].map(|at| self::page(&store, at));
+    let [first, _, last] = next;
+    assert_eq!(stands, [first, held[1].value().clone(), last]);
+}
+
 /// `merge_each` gives the page and the changes of one merge per entry that reads the whole page, in order, whether
 /// or not a key that nothing holds is stated fresh. The batches mix keys the page holds, keys an earlier entry of
 /// the batch holds, keys nothing holds, and keys that share their first eight bytes with another key, on pages near
@@ -885,6 +920,42 @@ fn a_batch_merges_as_its_entries_one_by_one() {
         unread > 2000 && read > 2000 && saturations > 200,
         "{unread} merges onto a page without the key, {read} with it, {saturations} saturations"
     );
+}
+
+#[test]
+fn a_write_that_carries_one_key_twice_passes_over_its_page_once() {
+    let mut rng = SplitMix64::new(0x0695_0008);
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: 1 << 20,
+    };
+    let keys: Vec<[u8; 32]> = (0..8000).map(|_| key(&mut rng, 0)).collect();
+    let stored: Vec<Entry> = keys.iter().map(|key| (*key, interval(1, 1))).collect();
+    let page = CoveragePage {
+        entries: encode_entries(&stored),
+        ..CoveragePage::default()
+    };
+    let pair = [(keys[0], interval(1, 2)), (keys[0], interval(1, 3))];
+    let others = keys[1..63].iter().map(|key| (*key, interval(1, 2)));
+    let batch: Vec<Entry> = pair.into_iter().chain(others).collect();
+    assert_eq!(batch.len(), 64);
+    let mut folded = page.clone();
+    for &entry in &batch {
+        folded = merged(&folded, entry, limits).expect("the page's entries decode");
+    }
+    let before = ENTRIES_READ.get();
+    let next = merge_each(&page, &batch, &[false; 64], limits, None, |_, _| {});
+    let visited = ENTRIES_READ.get() - before;
+    assert!(
+        visited <= 8000 + 64 * 64,
+        "{visited} entries visited: one pass over the page's 8,000 entries finds the write's keys, and each \
+         merge reads at most the 64 entries of the write"
+    );
+    assert!(
+        matches!(next, super::Next::Edited { .. }),
+        "the draft leaves the page's entries in place"
+    );
+    assert_eq!(next.over(&page), folded);
 }
 
 /// `Marks::insert` reports a mark new exactly once, through growth, for marks that repeat and for marks whose

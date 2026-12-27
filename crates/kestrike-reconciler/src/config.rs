@@ -47,6 +47,8 @@ pub struct Service {
     pub(crate) status_key: StatusKey,
     /// The validated zone configuration; its `directory` is the fleet directory file's path.
     pub(crate) bounds: ZoneBounds,
+    /// The count of shards the fleet directory listed when the service loaded it.
+    pub(crate) shards: u64,
     pub(crate) inputs: [Input; 3],
 }
 
@@ -147,6 +149,7 @@ impl Service {
             population_cap: _,
             writes_per_tick: _,
             calls_per_tick: _,
+            unfenced_exit: _,
         } = self.bounds.config();
         let listed = |times: &[(&str, u64)]| {
             let each = times
@@ -175,9 +178,15 @@ impl Service {
             ("silent", self.bounds.silent_us()),
             ("fence", self.bounds.fence_us()),
         ]);
+        // The start window admits its starts at once and again each time it has passed, so the starts it
+        // admits inside the target are its count times the windows that begin inside the target.
+        let windows_inside = standby_target_us.div_ceil(*attach_window_us);
+        let admitted = u64::from(*attach_starts_per_window).saturating_mul(windows_inside);
+        let serves = format!("{} of {}", admitted.min(self.shards), self.shards);
         format!(
             "times in force, in microseconds and in seconds: {fields}; windows: {windows}; limits: \
-             enroll_inflight_max={enroll_inflight_max}, attach_starts_per_window={attach_starts_per_window}; \
+             enroll_inflight_max={enroll_inflight_max}, attach_starts_per_window={attach_starts_per_window}, \
+             serves={serves} shards inside standby_target_us; \
              owner, in the owners' \
              unit: window={}, report_deadline={}, report_period={}, clock_error={}",
             owner.window, owner.report_deadline, owner.report_period, owner.clock_error
@@ -261,7 +270,12 @@ impl fmt::Display for ConfigError {
             Self::File(error) => write!(f, "configuration file: {error}"),
             Self::Syntax(error) => write!(f, "configuration file: {error}"),
             Self::Format(format) => {
-                write!(f, "configuration file: format {format}, expected {FORMAT}")
+                write!(f, "configuration file: format {format}, expected {FORMAT}")?;
+                // Format 1 includes the `replacement` field.
+                match format {
+                    1 => f.write_str(", which states no `replacement`"),
+                    _ => Ok(()),
+                }
             }
             Self::Value(field) => write!(f, "configuration field {field:?}: invalid value"),
             Self::Directory(path, error) => named(f, "directory file", path, error),
@@ -368,6 +382,7 @@ macro_rules! config_file {
                     report_period_us: _,
                     $($field,)+
                     host_hold,
+                    unfenced_exit: _,
                 } = config;
                 $(if let Some(value) = self.$field {
                     *$field = value;
@@ -591,6 +606,7 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
             key_passed,
         ),
     ];
+    let shards = directory.shards().len() as u64;
     let service = Service {
         state: parsed.state,
         dynamodb,
@@ -600,6 +616,7 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         writer,
         status_key,
         bounds,
+        shards,
         inputs,
     };
     crate::aws::listings(&service).ok_or(ConfigError::Value("name"))?;
