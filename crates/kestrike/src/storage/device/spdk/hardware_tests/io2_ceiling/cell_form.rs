@@ -19,8 +19,3 @@ pub(super) fn misplaced(state: &Path, unread: std::io::ErrorKind) -> String {
 pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
     measure::fitted(bytes, size)
 }
-
-/// The serial at the sysfs attribute `path` below the root `sys`, less one final line feed and the spaces that then end it.
-pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
-    measure::shown_identity(sys, path)
-}

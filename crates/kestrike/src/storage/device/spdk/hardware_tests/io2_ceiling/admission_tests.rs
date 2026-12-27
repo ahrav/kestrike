@@ -13,7 +13,7 @@ use super::super::io2::tenure_tests::{Dir, names};
 use super::admission::admission;
 use super::fio::{fio_named, fio_placed};
 use super::held::guarded_lock_beside;
-use super::node::{node_of, node_opened, volume_admitted};
+use super::node::{node_of, node_opened, serial_shown, volume_admitted};
 use crate::storage::CpuSet;
 
 /// A workload that the cell's input check admits, of one weighted class of one block.
@@ -163,6 +163,25 @@ fn a_node_that_is_not_the_probed_volume_is_refused_by_the_device_s_variable() {
     assert_eq!(opened, refused, "a regular file at the name");
     let null = node_opened(Path::new("/dev/null"));
     assert_eq!(null, Some((libc::makedev(1, 3), false)));
+}
+
+/// The read of an attribute keeps the root it was given open while it opens the attribute, so the root's mount keeps its ID until the two are compared. The path of the case leads through the descriptor that the read opens the root by, and resolves only while that descriptor is open. The case runs in a child of its own, where no other thread takes the descriptor's number.
+#[test]
+fn an_attribute_is_opened_with_its_root_held_open() {
+    use std::os::fd::AsRawFd;
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::io2_ceiling::admission_tests::",
+        "an_attribute_is_opened_with_its_root_held_open",
+    );
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let root = Dir::new();
+        std::fs::write(root.path().join("serial"), "vol0123456789abcdef \n").unwrap();
+        // An open takes the lowest free number, so the read's first open takes the one freed here.
+        let next = std::fs::File::open(root.path()).unwrap().as_raw_fd();
+        let through = format!("/proc/self/fd/{next}/serial");
+        let shown = serial_shown(root.path(), Path::new(&through));
+        assert_eq!(shown.as_deref(), Some("vol0123456789abcdef"));
+    });
 }
 
 /// A refusal of a path states its variable, the path and the rule it breaks: fio's for a path that `/usr/bin/env` reads as an assignment, and the state's for a state directory that does not resolve, with what the read gave.

@@ -7,6 +7,7 @@ const COMPILED: &str = include_str!("cell_form.rs");
 const START: &str = include_str!("cell_form.start.rs");
 const DRIVER: &str = include_str!("../io2/characterize.rs");
 const MEASURE: &str = include_str!("../io2/measure.rs");
+const KIND_START: &str = include_str!("../io2/cell_form.start.rs");
 
 /// The calls that the kind's files make by another path than this module's, each with its form here.
 const CALLS: [(&str, &str); 5] = [
@@ -16,8 +17,21 @@ const CALLS: [(&str, &str); 5] = [
         "cell_form::misplaced(state, error.kind())",
     ),
     ("fitted(bytes, size)", "cell_form::fitted(bytes, size)"),
-    ("super::cell_form::serial_shown", "cell_form::serial_shown"),
+    ("super::cell_form::serial_shown", "serial_shown"),
     ("super::measure::held_apart", "held_apart"),
+];
+
+/// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
+const CURED: [(&str, &str); 2] = [
+    // The number's attribute is read as the serial's is, over zeroed records and with the root held open.
+    (
+        r#"shown_attribute(sys, &sys.join("block").join(namespace).join("dev"))"#,
+        r#"serial_shown(sys, &sys.join("block").join(namespace).join("dev"))"#,
+    ),
+    (
+        "named.as_deref() == Some(number.as_str())",
+        "named.as_deref().map(str::trim) == Some(number.as_str())",
+    ),
 ];
 
 /// `text` with one spacing of its tokens and no comment.
@@ -61,11 +75,11 @@ fn items(source: &str) -> Vec<(String, String)> {
     found
 }
 
-/// The names of `own`'s functions and constants that no one item of `sealed` equals by name and tokens, but for [`CALLS`].
+/// The names of `own`'s functions and constants that no one item of `sealed` equals by name and tokens, but for [`CALLS`] and [`CURED`].
 fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
     let mut sealed: Vec<_> = sealed.iter().flat_map(|source| items(source)).collect();
     for (_, text) in &mut sealed {
-        for (from, to) in CALLS {
+        for (from, to) in CALLS.iter().chain(&CURED) {
             *text = text.replace(&tokens(from), &tokens(to));
         }
     }
@@ -81,15 +95,16 @@ fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Each function and constant of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls: the copy refuses what that driver refuses, in its order and its words. The files are those that the module's root declares beside `cell_form` and the cases. The one name that the copy imports where the measure states it, the lock's, has the measure's value. As controls, a parameter of another type, a function of another name and a changed comparison are each found.
+/// Each function and constant of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls and the listed cures: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form. The files are those that the module's root declares beside `cell_form` and the cases. The one name that the copy imports where the measure states it, the lock's, has the measure's value. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
 #[test]
 fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     let (admission, held) = (include_str!("admission.rs"), include_str!("held.rs"));
+    let node = include_str!("node.rs");
     let files = [
         ("admission.rs", admission, &[DRIVER][..]),
         ("fio.rs", include_str!("fio.rs"), &[DRIVER]),
         ("held.rs", held, &[DRIVER, MEASURE]),
-        ("node.rs", include_str!("node.rs"), &[DRIVER]),
+        ("node.rs", node, &[DRIVER, KIND_START]),
         (
             "reserved.rs",
             include_str!("reserved.rs"),
@@ -133,39 +148,31 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
             ">= timed_s",
             "limit_admitted",
         ),
+        (
+            node,
+            &[DRIVER, KIND_START],
+            "::zeroed()",
+            "::uninit()",
+            "serial_shown",
+        ),
     ] {
         let changed = own.replacen(from, to, 1);
         assert_eq!(departures(&changed, sealed), [name], "{to}");
     }
 }
 
-/// The two forms hold the same functions with the same signatures, and the serial's read has the signature of the kind `io2`'s. No build of this tree compiles the start form, so its read of the serial is held, body and all, to the one of the kind `io2`'s start form. The start form names none of the four cell items that the start commit's cell lacks. As controls, a start form with a function commented out or doubled differs from the compiled one, and a read over an unwritten record differs from the kind's.
+/// The two forms hold the same functions with the same signatures. The start form names none of the three cell items that the start commit's cell lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
     let forms = [COMPILED, START];
     let [compiled, start] = forms.map(|form| form_functions(form).unwrap());
     assert_eq!(compiled, start);
     let names: Vec<&str> = start.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["refused", "misplaced", "fitted", "serial_shown"]);
-    let kinds = form_functions(include_str!("../io2/cell_form.rs")).unwrap();
-    assert!(kinds.contains(&start[3]), "{:?}", start[3]);
-    for lacked in [
-        "Reader::refused",
-        "Reader::misplaced",
-        "measure::fitted",
-        "shown_identity",
-    ] {
+    assert_eq!(names, ["refused", "misplaced", "fitted"]);
+    for lacked in ["Reader::refused", "Reader::misplaced", "measure::fitted"] {
         assert!(!START.contains(lacked), "the start form names {lacked}");
     }
     for changed in [block_commented(START, "fitted"), doubled(START, "fitted")] {
         assert_ne!(form_functions(&changed).unwrap(), compiled, "a control");
     }
-    let read = |form: &str| {
-        let mut held = items(form).into_iter();
-        (held.find(|(name, _)| name == "serial_shown")).expect("the serial's read")
-    };
-    let kind = read(include_str!("../io2/cell_form.start.rs"));
-    assert_eq!(read(START), kind);
-    let unwritten = START.replacen("::zeroed()", "::uninit()", 1);
-    assert_ne!(read(&unwritten), kind, "a control");
 }
