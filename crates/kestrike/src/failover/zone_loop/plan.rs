@@ -377,7 +377,7 @@ use crate::failover::zone_loop::status::{
     ZoneStatus,
 };
 use crate::failover::zone_loop::succession::{
-    Crossing, Drive, Picks, crossing, destined, drive, errs, row, unsurveyed,
+    Crossing, Drive, Picks, crossing, destined, drive, row, unfit,
 };
 use crate::failover::zone_loop::unserved::Clocks;
 use crate::net::ownership::Shard;
@@ -3403,10 +3403,14 @@ impl<'a> Zone<'a> {
         read: &DiskRecords,
         (hosts, disks): (&mut BTreeMap<Host, usize>, &mut BTreeSet<VolumeId>),
     ) -> Result<DiskEntry, NoDisk> {
+        let waits = |disk: &DiskEntry| {
+            let view = self.hosts.get(&disk.host)?;
+            unfit(self.view, disk, view.entry.instance)
+        };
         let takes = |disk: &DiskEntry| {
             let host = disk.host;
             let extra = hosts.get(&host).copied().unwrap_or_default();
-            !errs(self.view, disk)
+            waits(disk).is_none_or(|none| none == NoDisk::Unsurveyed)
                 && self.hosts.get(&host).is_some_and(|view| {
                     let headroom = view.report.as_ref().map(|report| report.host.headroom);
                     self.takes_owners(view)
@@ -3416,8 +3420,8 @@ impl<'a> Zone<'a> {
         };
         let listed = self.view.directory.disks();
         let disk = pick(listed, read, (record, receipt), disks, takes)?;
-        if unsurveyed(self.view, record.reach) && !self.recorded(&disk) {
-            return Err(NoDisk::Unsurveyed);
+        if let Some(none) = waits(&disk).filter(|_| !self.recorded(&disk)) {
+            return Err(none);
         }
         disks.insert(disk.volume);
         if !self.recorded(&disk) {

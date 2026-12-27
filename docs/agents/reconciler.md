@@ -2064,6 +2064,18 @@ by [the edit rules](../runbooks/failover/README.md#editing-the-directory-file),
 and the running loop admits it, and then the earlier build starts
 ([RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does)).
 
+A replacement takes an `attached` disk only where the tick's volume listing is
+whole, came in time and shows the disk on its host's instance alone, in no
+`error` (`unfit` in `crates/kestrike/src/failover/zone_loop/succession.rs`).
+So attach the volume to its host's instance ahead of the edit that lists it. A
+listed disk that the provider does not show attached yet is passed over for
+the next one, and it takes no volume record. With no other disk that fits, the
+shard's row reads `Replacing` at `Open` with the blocker `NoEligibleHost`, and
+the step's verdict still names a largest disk that is large enough. The
+replacement goes on by itself once a listing shows the attachment, with no
+further edit. No listing shows a disk of reach `instance`, so none is asked
+for it.
+
 The checks read the file and no device. A disk's volume ID is a word that a
 person gave at its bind, and the list holds no serial number, so a disk
 listed under the wrong host passes every check of the file. What refuses it

@@ -1551,26 +1551,72 @@ fn a_draining_host_takes_no_attach_event_and_no_shard_until_it_is_active_again()
     }
 }
 
+type Made = fn(Reach) -> (Cell, [DiskEntry; 3]);
+
+const STAGES: [(&str, Made); 2] = [
+    ("ahead of the event", marked_disk),
+    ("ahead of the shard write", created),
+];
+
 #[test]
-fn an_attached_disk_that_a_whole_listing_shows_off_its_bound_instance_takes_no_shard() {
-    let waits = |first: DiskEntry| NoDisk::Elsewhere(first.volume);
-    let detached = created(Reach::Attached);
-    let first = detached.1[1];
-    waits_then_moves(detached, ("detached", waits(first)), |cell, on| {
-        let world = &mut cell.fixture.world;
-        match on {
-            true => world.detach(first.volume, instance(4)),
-            false => world.attach(first.volume, instance(4)),
+fn an_attached_disk_that_a_whole_listing_shows_off_its_bound_instance_takes_no_event_and_no_shard()
+{
+    for (stage, made) in STAGES {
+        for (what, waits, fault) in faults_of(named("vol-0b1")) {
+            let what = format!("{what}, {stage}");
+            waits_then_moves(made(Reach::Attached), (&what, waits), fault);
         }
-    });
-    let shared = created(Reach::Attached);
-    waits_then_moves(shared, ("attached twice", waits(first)), |cell, on| {
-        let world = &mut cell.fixture.world;
-        match on {
-            true => world.attach(first.volume, instance(6)),
-            false => world.detach(first.volume, instance(6)),
+    }
+}
+
+#[test]
+fn a_free_attached_disk_is_picked_once_the_listing_shows_it_on_its_host_s_instance_alone() {
+    let reach = Reach::Attached;
+    let disks = [
+        own_disk(1, reach),
+        disk(4, "vol-0b1", NEEDED, reach),
+        disk(5, "vol-0b2", NEEDED, reach),
+        disk(6, "vol-0b3", NEEDED, reach),
+    ];
+    let [own, first, second, third] = disks;
+    for (what, _, fault) in faults_of(first.volume) {
+        let mut cell = cell_of(&[reach, Reach::Shared]);
+        offer(&mut cell, &disks);
+        fault(&mut cell, true);
+        ticks(&mut cell, 4);
+        end_owner(&mut cell, 1);
+        ticks(&mut cell, 12);
+        moved_to(&cell, 1, &second, FIRST + 1);
+        for free in [first, third] {
+            assert_eq!(record_of(&cell, free.volume), None, "{what}");
         }
-    });
+        assert!(retired(&cell, own.volume), "{what}");
+        cell.clean();
+
+        let mut cell = cell_of(&[reach, Reach::Shared]);
+        offer(&mut cell, &[own, first]);
+        fault(&mut cell, true);
+        ticks(&mut cell, 4);
+        end_owner(&mut cell, 1);
+        let (survey, outcomes) = ticks(&mut cell, 12).pop().unwrap();
+        let blocked = (replacing(Phase::Open).0, Some(Blocker::NoEligibleHost));
+        assert_eq!(row(&survey, 1), blocked, "{what}, no other disk");
+        let none = NoDisk::Unfit {
+            needed: NEEDED,
+            largest: Some(NEEDED),
+        };
+        let waits = [(Verdict::Wait(Reason::NoDisk(none)), None)];
+        assert_eq!(steps_of(&outcomes, 1), waits, "{what}, no other disk");
+        assert_eq!(
+            record_of(&cell, first.volume),
+            None,
+            "{what}, no other disk"
+        );
+        fault(&mut cell, false);
+        ticks(&mut cell, 5);
+        moved_to(&cell, 1, &first, FIRST + 1);
+        cell.clean();
+    }
 }
 
 #[test]
@@ -2068,8 +2114,7 @@ fn the_move_of_an_attached_shard_takes_one_tick_longer_behind_one_unread_listing
         }
         count
     };
-    let made: [fn(Reach) -> (Cell, [DiskEntry; 3]); 2] = [marked_disk, created];
-    for (at, make) in made.into_iter().enumerate() {
+    for (stage, make) in STAGES {
         for (listing, unread) in UNREAD {
             for (reach, longer) in [(Reach::Attached, 1), (Reach::Instance, 0)] {
                 let whole = left(&mut make(reach).0);
@@ -2079,7 +2124,7 @@ fn the_move_of_an_attached_shard_takes_one_tick_longer_behind_one_unread_listing
                 unread(&mut cell, false);
                 let held = usize::from(cell.shard(1).generation.get() == FIRST);
                 let count = 1 + held * left(&mut cell);
-                assert_eq!(count, whole + longer, "{reach:?}, {listing}, stage {at}");
+                assert_eq!(count, whole + longer, "{reach:?}, {listing}, {stage}");
                 moved_to(&cell, 1, &first, FIRST + 1);
                 cell.clean();
             }
