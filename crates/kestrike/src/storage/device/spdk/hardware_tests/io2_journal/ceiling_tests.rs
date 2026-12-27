@@ -1,4 +1,4 @@
-//! The journal tenure's ceilings over the stand-in for the raw driver's tools, and the start form of the module's root.
+//! The journal tenure's ceilings over the stand-in for the raw driver's tools, the ignored case beside the kind `io2`'s, and the start form of the module's root.
 
 use super::super::io2_ceiling::stand_in::{StandIn, tagged_lines};
 use super::ceiling::CEILINGS;
@@ -21,25 +21,46 @@ fn the_five_ceilings_print_under_the_journal_s_ids() {
     assert_eq!(ran.words.len(), 2, "one run of each tool gives the five");
 }
 
-/// The start form of the root names the ceilings' two files and nothing else, each by the `mod` line of the compiled root. Over the start commit's tree it takes the root's place, where the module's other files do not build.
+/// The ignored case runs what the kind `io2`'s own does, statement for statement, with the journal's table handed to the driver, and it is a test that is ignored. No run of it is made here.
+#[test]
+fn the_ignored_case_is_the_kind_s_with_the_journal_s_table() {
+    use syn::spanned::Spanned;
+    let case = |source: &str| -> (Vec<String>, String) {
+        let file = syn::parse_file(source).expect("the source parses");
+        let found = file.items.iter().find_map(|item| match item {
+            syn::Item::Fn(item) if item.sig.ident == "characterize" => Some(item),
+            _ => None,
+        });
+        let found = found.expect("the case");
+        let attributes = found.attrs.iter().filter_map(|of| of.path().get_ident());
+        let body = &source[found.block.span().byte_range()];
+        let body: String = body.split_whitespace().collect();
+        (attributes.map(ToString::to_string).collect(), body)
+    };
+    let (kind, body) = case(include_str!("../io2/characterize.rs"));
+    let handed = body.replacen("characterized(", "characterized(CEILINGS,", 1);
+    let handed = handed.replacen("queued(||", "queued(||{", 1);
+    let handed = handed.replacen("var_os(name))", "var_os(name))}", 1);
+    assert_eq!(case(include_str!("ceiling.rs")), (kind.clone(), handed));
+    assert_eq!(kind, ["doc", "test", "ignore"]);
+}
+
+/// The start form of the root holds the `mod` lines of the ceilings' two files and nothing else but comments, and each stands in the compiled root, which gives no module another path. Over the start commit's tree it takes the root's place, where the module's other files do not build.
 #[test]
 fn the_start_form_of_the_root_names_the_ceilings_files_as_the_compiled_root_does() {
-    let mods = |root: &str| -> Vec<String> {
-        let file = syn::parse_file(root).expect("the root parses");
-        let named = |item: &syn::Item| match item {
-            syn::Item::Mod(item) if item.content.is_none() => {
-                let open = matches!(item.vis, syn::Visibility::Restricted(_));
-                format!("{}{}", if open { "pub(super) " } else { "" }, item.ident)
-            }
-            _ => panic!("an item of a root that is no `mod` line"),
-        };
-        file.items.iter().map(named).collect()
+    let code = |root: &'static str| -> Vec<&'static str> {
+        let lines = root.lines().map(str::trim);
+        lines
+            .filter(|line| !line.is_empty() && !line.starts_with("//"))
+            .collect()
     };
-    let start = mods(include_str!("mod.start.rs"));
-    assert_eq!(start, ["ceiling", "ceiling_tests"]);
-    let compiled = mods(include_str!("mod.rs"));
+    let start = code(include_str!("mod.start.rs"));
+    assert_eq!(start, ["mod ceiling;", "mod ceiling_tests;"]);
+    let compiled = code(include_str!("mod.rs"));
     assert!(
         start.iter().all(|line| compiled.contains(line)),
         "{compiled:?}"
     );
+    let attribute = compiled.iter().find(|line| line.starts_with('#'));
+    assert_eq!(attribute, None, "an attribute can give a file another path");
 }
