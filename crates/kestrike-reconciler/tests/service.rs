@@ -1173,9 +1173,25 @@ mod marks {
         binary(&["marks".as_ref(), file.as_os_str()])
     }
 
+    fn written(scratch: &Scratch, name: &str, bytes: &[u8]) -> PathBuf {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let path = scratch.path().join(name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        file.write_all(bytes).unwrap();
+        path
+    }
+
     fn listed(scratch: &Scratch, name: &str, bytes: &[u8]) -> (Option<i32>, String, String, bool) {
-        let file = scratch.path().join(name);
-        fs::write(&file, bytes).unwrap();
+        let file = written(scratch, name, bytes);
         let output = marks(&file);
         let opening = format!("kestrike-reconciler: file {}: ", file.display());
         let said = stderr(&output);
@@ -1264,8 +1280,7 @@ mod marks {
     #[test]
     fn marks_exits_1_and_names_the_marks_where_standard_output_refuses_them() {
         let scratch = Scratch::new("marks-full");
-        let file = scratch.path().join("watermark");
-        fs::write(&file, MARKED).unwrap();
+        let file = written(&scratch, "watermark", MARKED);
         let full = fs::OpenOptions::new()
             .write(true)
             .open("/dev/full")
