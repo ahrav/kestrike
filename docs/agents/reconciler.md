@@ -3410,7 +3410,9 @@ without `Code` `Success`, its three key fields and an `Expiration` still
 ahead of the host's wall clock; `ConnectionRefused` or `NetworkUnreachable` where nothing listens
 at the address in the service's network namespace; `FileTooLarge` for an
 answer above 64 KiB; and `WouldBlock` (`operation would block`) where no
-refresh thread of the client can take the read. A state of the instance in this list stands until someone changes
+refresh thread of the client can take the read: the unit's task limit let
+none start, or each of the client's two refresh threads was still in a
+read. A state of the instance in this list stands until someone changes
 the instance, and each restart ends the same way until then. One reading
 of `InvalidData` is no state of the instance: the read holds a document's
 `Expiration` to the host's wall clock, so a host whose clock runs ahead of
@@ -3858,7 +3860,11 @@ adds one keeps it above what a run takes:
   reread of the directory file opens two more for the read, a status
   publish opens an eleventh, one staged file at a time, each credential
   refresh in flight one more, and a name
-  lookup in flight opens descriptors of its own. A whole replace of
+  lookup in flight holds one socket for each name server of the resolver
+  file that it has asked, until it returns; the C library reads three
+  name servers at the most from that file. A client runs up to four
+  lookups at a time, so by that count the lookups of the three clients
+  hold up to 36. A whole replace of
   `watermark`, which a raise makes where it brings two or more new marks or
   finds no free slot, opens its staging file and its directory on top of
   those. A start takes more than a tick: until the state directory's check
@@ -3886,9 +3892,26 @@ adds one keeps it above what a run takes:
   named on standard error and the run exits 3. The unit leaves both exits
   to an operator. A reread of the directory file that meets the limit
   ends no run: the tick names the file with
-  `Too many open files (os error 24)` on standard error and its status
-  line reads `shards=0`, and so does each later tick under that limit. The
-  start is the largest of these needs. The child process of the crate's
+  `Too many open files (os error 24)` on standard error, and so does each
+  later tick under that limit. Its status line reads `shards=0` where the
+  run has admitted no directory, and each shard of the directory it last
+  admitted reads `Unobserved` where it has. The start is the largest of
+  these needs while each lookup answers. Name servers that stop answering
+  raise a run past it, since each lookup then holds its sockets until the
+  C library gives up. The shipped binary with its three clients, run on
+  one aarch64 host against local stand-ins and a resolver file of three
+  name servers that answered nothing, held 37 descriptors at the highest
+  of its samples. Under each limit tried from 23 to 36 a status publish
+  met the limit and the run ended at exit 4, 46 to 114 s into the silence.
+  Under each limit tried from 37 to 128, and under none, it went on and
+  named its failed reads; where a name server answered again, tried under
+  no limit and under 40, it read whole again from the third tick. With
+  two name servers in the resolver file it held 26. So a site keeps
+  `LimitNOFILE=` at 128 or above, a round figure above the count: the ten
+  between ticks, the reread's two, the publish's one, two refreshes for
+  each client and the 36 sockets of twelve lookups make 55, and each
+  lookup opens the resolver's files for a moment beside them. The child
+  process of the crate's
   service cases (`runs::child` in
   `crates/kestrike-reconciler/tests/service.rs`), which runs the loop over
   fakes that hold no connection and reads three inputs whose paths each
@@ -3899,10 +3922,14 @@ adds one keeps it above what a run takes:
   and 23 the state directory's open exited 4, under 24 to 28 the
   comparison behind the lock exited 2 on the configuration file, and under
   29 the child ran whole. At these counts a limit that a start passes holds
-  each tick's reread and publish, so the exits of a publish and of a reread
+  each tick's reread and publish while the run's lookups answer, so the
+  exits of a publish and of a reread
   stand for a run that gains descriptors behind its start, as by refreshes
-  and lookups in flight, or whose limit is lowered while it runs. No run of
-  the three clients under a limit stands behind these figures. A
+  and lookups in flight, or whose limit is lowered while it runs. The
+  shipped binary with its three clients, against local stand-ins on one
+  aarch64 host, ended by the bands above under each limit tried below 23
+  and started under 23, and under 21 with its three files in one
+  directory. A
   whole replace that meets the limit fails its
   raise: the store client withdraws under `Log` and the run exits 3 behind
   a line `the watermark did not record: <error>` whose error ends with
@@ -4073,7 +4100,9 @@ What a failure of the name service or of the path reads as:
     builds ([Configuration file](#configuration-file)): read the region
     in the host the line names. `WouldBlock`: the lookup did not start, since the unit's task
     limit let no lookup thread start or lookups that had not returned
-    held the client's four lookup threads.
+    held the client's four lookup threads. `TooManyOpenFiles`: an open of
+    the lookup met the process's descriptor limit
+    ([Deployment](#deployment)).
   - `connect`: the TCP connect to a resolved address. `TimedOut`,
     `ConnectionRefused` and `NetworkUnreachable` name the connect's own
     end.

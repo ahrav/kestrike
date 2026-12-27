@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 50 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -440,7 +440,9 @@
     ([the reconciler guide](../../agents/reconciler.md#credential-read)). Escalate to `{escalation_owner}` with
     the line and, where its kind reads `invalid data`, with the time `date -u` prints on `{reconciler_host}`
     beside a reference clock's: a host clock that runs ahead of the credentials' `Expiration` reads a sound
-    answer so.
+    answer so. A line that ends `operation would block` is the exception: no refresh thread of the listing's
+    client could take the read, by the unit's task limit or by two reads still in flight, and the line names
+    no answer of the metadata service; escalate it to `{escalation_owner}` with the line.
   - `answered HTTP 403 with the code UnauthorizedOperation`: a denial for the role the listing signed as; the
     principal lost an action. Escalate to `{escalation_owner}` with the line and the principal.
   - `with the code RequestLimitExceeded`: a throttle of that role's calls. `AuthFailure` or `RequestExpired`:
@@ -458,7 +460,11 @@
     `(step: lookup) after <time>: operation would block` is the exception: the unit's task limit or its
     lookup helpers, held by lookups that have not returned, refused the lookup
     ([the reconciler guide](../../agents/reconciler.md#name-service-and-network-path)), so escalate it to
-    `{escalation_owner}` alone, with the line. Clean readings beside a line that reads
+    `{escalation_owner}` alone, with the line. A line that reads
+    `(step: lookup) after <time>: too many open files` shows a lookup that met the unit's descriptor limit:
+    beside the two readings and their escalation, read the limit by the command of step 3's branch for exit 4
+    with `Too many open files (os error 24)`, and give `{escalation_owner}` the line and the reply. Clean
+    readings beside a line that reads
     `(step: lookup) after <time>: uncategorized error` can be the configuration's: the run asks for the
     endpoint that the `region` it loaded builds, the readings ask for `{region}`'s, and a loaded `region`
     that names no region gives that line at once. Say so to `{escalation_owner}`. Change no resolver
@@ -1441,6 +1447,20 @@
     names an entry of `{state_dir}` and refuses no input. It has no repair in this step, and no name of
     `{state_dir}` is read, moved or removed here: keep the unit stopped and escalate to `{escalation_owner}`
     with the line.
+  - 4 with `Too many open files (os error 24)`, behind the path alone, behind the name of a status file, as
+    `status.json:`, or at the end of another cause: an open of the run met the unit's descriptor limit, at the
+    start's opens in `{state_dir}` or at a tick's publish, and the line shows no damage of the directory. Read
+    the limit by the `Log` branch's command,
+    `systemctl show -p LimitNOFILESoft -p LimitNOFILE kestrike-reconciler`, and the lines of the ended run
+    ahead of the exit. Failed reads that name `(step: lookup)` there show lookups in flight against name
+    servers that did not answer: each holds a socket for each name server it asked until it returns, and
+    twelve can be in flight ([the reconciler guide](../../agents/reconciler.md#deployment) counts them and
+    gives the limit a site keeps). Repair nothing in `{state_dir}` and change no unit file and no limit under
+    this step. Escalate to `{escalation_owner}` with the line, the reply and those lines, and to
+    `{escalation_network}` where they name the lookup. Start only once
+    `time getent ahosts dynamodb.{region}.amazonaws.com` answers on `{reconciler_host}`. A start that ends
+    with the same words met the limit at its own opens, and no further start follows. A start that runs can
+    end the same way at the name service's next silence while the limit stands.
   - 4 with any other cause: read the cause in the journal's line `state directory <path>: ...`, which names
     the directory the run opened, the `state` of `{config}`. A cause that opens with
     ``the file `watermark`: `` and then holds an error of the operating system, as
