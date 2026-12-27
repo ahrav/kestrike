@@ -6,9 +6,9 @@
 //! The fleet publishes the listings once a round, after the hosts' and the reconcilers' turns and before the
 //! tenures step, and when it builds a tenure's duties, so a listing call reads the zone as the round's earlier actors
 //! left it. The fault script reaches the plane through its holder host: a listing call inside an outage window of
-//! that host fails with [`Unlisted`], as the duties' store requests fail there (`fleet::HostOut`). A paused host's
-//! tenure takes no turn and its clock stands still, so a pause neither makes a listing late nor counts toward the
-//! duties' hold of it. A volume that no zone double lists, and a zone double whose listing fails, list nothing: the
+//! that host fails with [`Unlisted`], as the duties' store requests fail there (`fleet::HostOut`). A host pause
+//! suspends the turns of its tenures, and the rounds of the pause count toward a listing's deadline and toward the
+//! age of a held listing. A volume that no zone double lists, and a zone double whose listing fails, list nothing: the
 //! call fails with [`Unlisted`].
 
 use std::collections::{BTreeMap, BTreeSet};

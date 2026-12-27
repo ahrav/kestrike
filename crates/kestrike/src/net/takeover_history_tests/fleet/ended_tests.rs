@@ -224,7 +224,9 @@ fn judge(row: &Row, taken: &[Taken<'_>], parked: &[(u32, u64)], alarms: &[&str])
     let (case, report) = (&row.case, &row.report);
     assert_eq!(takeovers(report), taken, "{:?}", case.trace);
     assert_eq!(unheld_parks(row), parked, "{:?}", case.trace);
-    assert_eq!(report.evidence.volumes.flip_requests, 0, "{:?}", case.trace);
+    let volumes = report.evidence.volumes;
+    let asked = (volumes.flip_requests, volumes.void_requests);
+    assert_eq!(asked, (0, 0), "{:?}", case.trace);
     assert!(report.hosts.parked_published.is_empty());
     let fired = fired(report);
     assert_eq!(fired, rows_of(alarms), "{:?}", case.trace);

@@ -649,12 +649,14 @@ pub(super) fn a_paused_or_isolated_owner_withdraws_each_deposed_tenure_on(root: 
         let report = passing(&config);
         assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
         let log = &report.hosts;
-        let shards: Vec<u32> = log.withdrawals.iter().map(|(shard, _)| *shard).collect();
+        let mut shards: Vec<u32> = log.withdrawals.iter().map(|(shard, _)| *shard).collect();
+        shards.sort_unstable();
         assert_eq!(shards, [1, 2, 3], "{:?}", config.scenario);
         assert_eq!(log.unwithdrawn, 0);
         // Each withdrawn tenure ends as `serve` ends a deposed process: torn down, its owner's parts returned.
         let torn = report.duties.torn.iter();
-        let torn: Vec<(u32, bool)> = torn.map(|&(shard, _, shut)| (shard, shut)).collect();
+        let mut torn: Vec<(u32, bool)> = torn.map(|&(shard, _, shut)| (shard, shut)).collect();
+        torn.sort_unstable();
         assert_eq!(
             torn,
             [(1, true), (2, true), (3, true)],
@@ -18983,8 +18985,8 @@ fn window_step(tenure: Windowed, fails: bool) -> bool {
 
 /// A window of device errors fails a command only in a round in which the command's tenure steps unfenced
 /// (`Fleet::device_errors`). The duty cell's boot tenure holds a read at its device when the window's step comes.
-/// With its host running the window fails that read and the GET is not served. With its host paused the device runs
-/// no round: the window fails nothing, counts nothing, and the GET is served with its bytes once the host runs
+/// With its host running the window fails that read and the GET is not served. With its host paused the window
+/// fails nothing, counts nothing, and the GET is served with its bytes once the host runs
 /// again, so the read carried no fault past the window. A tenure whose registration a preempt removed is fenced:
 /// the window fails and counts nothing, and its device then completes the read with Reservation Conflict, which a
 /// read that carried the window's fault would refuse. A deposed tenure whose device scripts no conflict steps

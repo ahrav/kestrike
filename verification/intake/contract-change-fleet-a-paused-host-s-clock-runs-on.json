@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-a-paused-host-s-clock-runs-on",
+  "kind": "contract-change",
+  "changed": "The LIMITS of two records change. In fleet-attach-closed-reclaims-the-third-attach-to-gone they said that a paused host's tenure takes no turn and its clock stands still, so that a pause neither makes a listing late nor counts toward the duties' hold of it; they now say that the tenure takes no turn while its clock and its device run on, so that the rounds of a pause count toward both. In fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure they said that the pause and isolation cases show a withdrawal on the owner's Report of a recorded holder and reach no record read of a later tenure; they now say that a paused owner's deposed tenures withdraw at the resume on that Report or on a record read of a later tenure, and an isolated owner's on the Report as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure",
+    "reason": "The product's serving clock is suspend-aware, so it counts the time a process is stopped. Fleet::turn now advances the clock, the link and the device of each tenure of a paused host by one round in each round of the pause, where the tenure's clock stood still before. On roots 1 and 2 of the owner pause and on root 1 of the paused zone one deposed tenure withdraws on the record read of its successor and the others on their Report. No rule text, oracle text or model changes, and no line of the product does. net::takeover_history_tests::fleet::stopped_tests::a_deposed_owner_whose_host_runs_on_answers_no_request_of_an_object_its_successor_changed reads the age of the owner's last Report behind the pause and fails where the clock stands still."
+  }
+}

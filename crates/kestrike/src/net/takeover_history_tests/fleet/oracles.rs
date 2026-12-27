@@ -157,6 +157,7 @@ pub(crate) struct Volumes {
     pub(crate) volume_writes: usize,
     pub(crate) receipts: usize,
     pub(crate) flip_requests: usize,
+    pub(crate) void_requests: usize,
 }
 
 /// The shards whose volume the injector marked lost, and the shards whose holder's host it lost.
