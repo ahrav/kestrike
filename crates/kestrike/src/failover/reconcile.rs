@@ -2624,6 +2624,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// instance or holds a row that [`InstanceId::new`] refuses, since an unreadable row may name the instance.
     /// While the takeover fence waits for the host, the reconciler leaves the volume record unchanged if the listing
     /// taken after the record read shows a marked host's instance or an instance that no attach or ended entry binds.
+    /// [`ReconcileError::Stale`] with no write while the takeover fence waits for the host and that listing omits the
+    /// instance that the live entry of the shard record's named standby binds ([`standby_awaited`]).
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
     /// [`ReconcileError::ForeignVolume`] with no write, and with no success for an entry that reads gone, when the
@@ -2680,14 +2682,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let open: BTreeSet<Host> = hosts
             .filter(|&other| other != witness.host && !held.fenced(other))
             .collect();
-        let owner = if open.len() < 2 {
+        let (owner, standby) = if open.len() < 2 {
             let current = self.client.read::<ShardRecord>(Key::Shard(record.shard))?;
             reclaims(current.value(), witness.volume)?;
-            current.value().owner
+            (current.value().owner, current.value().standby)
         } else {
-            record.owner
+            (record.owner, record.standby)
         };
-        if foreign(held, record.shard) || fence_waits(held, owner, witness.host) {
+        let waits = fence_waits(held, owner, witness.host);
+        if foreign(held, record.shard) || waits {
             let later = if first.at > second.at { first } else { second };
             if !clear(held, peers, later.instances, instance) {
                 return Err(ReconcileError::Conflict);
@@ -2697,7 +2700,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             if listings.iter().any(doubted) {
                 return Err(ReconcileError::RowMismatch);
             }
-            listed_last(held, peers, stated, instance, newest)?;
+            let newest = listed_last(held, peers, stated, instance, newest)?;
+            let awaited = |standby: Host| standby_awaited(held, standby, &newest);
+            if waits && standby.is_some_and(awaited) {
+                return Err(ReconcileError::Stale);
+            }
         }
         self.client.replace(&read, next)?;
         Ok(())

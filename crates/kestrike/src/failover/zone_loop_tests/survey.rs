@@ -285,6 +285,7 @@ impl Scene {
                 entry: *entry,
                 verdict: self.verdicts[&entry.host.get()],
                 answered: true,
+                read: true,
                 report: self.reports.get(&entry.host.get()).cloned().map(Arc::new),
                 advanced_us: (self.advanced.get(&entry.host.get()).copied())
                     .unwrap_or(Some(u64::MAX)),

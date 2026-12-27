@@ -284,6 +284,44 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
 }
 
 #[test]
+fn the_gone_mark_of_a_second_host_with_no_pair_waits_for_a_listing_that_shows_the_standby() {
+    let mut case = Case::new(true, true);
+    let (host, standby) = (case.host, case.standby);
+    plant_volume(&case.cell, 1, |held| {
+        held.pairs.retain(|pair| pair.host != host)
+    });
+    let (fence_us, tick_us) = (case.bounds.fence_us(), case.bounds.config().tick_us);
+    case.hold(Wait::StandbyUnlisted, true);
+    let past = case.cell.now_us + fence_us + 4 * tick_us;
+    let seen = run(&mut case.cell, Some(standby), TICKS, |cell| {
+        cell.now_us > past
+    });
+    let gone = |cell: &Cell| cell.volume(1).fenced(host);
+    assert!(
+        !gone(&case.cell),
+        "the entry reads gone under a listing that omits the standby: {:?}",
+        seen.last()
+    );
+    let release = Step::ReleaseAttach {
+        shard: shard(1),
+        host,
+    };
+    let unlisted = Verdict::Wait(Reason::Unlisted);
+    let waits = |of: &Outcome| of.step == release && of.verdict == unlisted;
+    assert!(first_at(&seen, waits).is_some(), "{:?}", seen.first());
+    let alarm = first_at(&seen, alarmed(host, Reason::Fence));
+    assert!(alarm.is_some(), "no alarm at the bound: {:?}", seen.last());
+    case.hold(Wait::StandbyUnlisted, false);
+    let seen = run(&mut case.cell, Some(standby), TICKS, gone);
+    assert!(
+        gone(&case.cell),
+        "no gone mark behind the standby's row: {:?}",
+        seen.last()
+    );
+    case.cell.clean();
+}
+
+#[test]
 fn the_fleet_s_judge_derives_each_overdue_line_that_the_loop_adds_for_each_displaced_host() {
     let live = LIVE.map(|wait| (false, wait));
     let ended = ENDED.map(|wait| (true, wait));
