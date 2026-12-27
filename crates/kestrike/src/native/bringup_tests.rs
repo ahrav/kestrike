@@ -2601,26 +2601,37 @@ fn refused_by_its_value(
     assert_eq!(reserves, reserved + 1, "the reservation is not asked");
 }
 
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_reserve_one_below_the_receive_count_one_descriptor_and_a_batch_of_one_pass_the_value_check() {
+/// The values at the bounds of `check_values` over an arena of 32 receive buffers: a reserve of 31, one
+/// descriptor and a batch of one.
+fn at_the_bounds() -> DataplaneConfig<'static> {
     let arena = BufferConfig {
         pools: &RECEIVE_32,
         ..config().arena
     };
-    let inside = DataplaneConfig {
+    DataplaneConfig {
         arena,
         receive: 32,
         reserve: 31,
         descriptors: 1,
         batch: 1,
         ..config()
-    };
-    assert_eq!(inside.check_values(), Ok(()));
-    let (ended, log) = start_under(&mut Process::new(), &inside);
+    }
+}
+
+#[test]
+fn a_reserve_one_below_the_receive_count_one_descriptor_and_a_batch_of_one_pass_the_value_check() {
+    assert_eq!(at_the_bounds().check_values(), Ok(()));
+}
+
+/// The view, the payload pool and the burst take the values that `check_values` passes at its bounds: the
+/// start runs every stage.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_values_at_the_value_check_s_bounds_start_through_every_stage() {
+    let (ended, log) = start_under(&mut Process::new(), &at_the_bounds());
     ended.body.expect("the values at the check's bounds start");
     assert_eq!(ups(&log), UP, "every stage ran");
     released(ended.release);
