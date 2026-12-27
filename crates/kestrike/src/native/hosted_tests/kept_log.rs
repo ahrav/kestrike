@@ -1,4 +1,4 @@
-//! The environment's kept native log on the error stream: a served start whose port's stop stays unproven writes it ahead of its park, the write returns inside its bound over a stream no reader takes and over one that refuses it, each line is flushed ahead of the next, the bound cuts the log, the log goes out once, a start that ends with a log returns its status over a stream no reader takes, the program's bench gives its supervisor the slot its stages keep the log in, a client asked to contain ignores the terminal's signals from ahead of the write and allocates nothing from the request to its park, and a supervisor never asked to contain ends the helper of its log. A case runs in a process of its own where its start under its guard holds SIGTERM, where a thread parks for good, where it sets a signal's action and where a helper stays inside a write no reader takes: each ends with that process.
+//! The environment's kept native log on the error stream: a served start whose port's stop stays unproven writes it ahead of its park, the write returns inside its bound over a stream no reader takes and over one that refuses it, each line is flushed ahead of the next, the bound cuts the log, the log goes out once, a start that ends with a log returns its status over a stream no reader takes, the program's bench gives its supervisor the slot its stages keep the log in, a client asked to contain ignores the terminal's signals from ahead of the write and allocates nothing from the request to its park, and a supervisor never asked to contain ends the helper of its log, which writes each line with the write signals blocked on itself. A case runs in a process of its own where its start under its guard holds SIGTERM, where a thread parks for good, where it sets a signal's action and where a helper stays inside a write no reader takes: each ends with that process.
 
 use std::collections::VecDeque;
 #[cfg(debug_assertions)]
@@ -17,9 +17,9 @@ use super::super::dataplane_tests::{BOOT, mappings};
 use super::super::hosted::{Locked, Logged, Streams, native_bench};
 use super::super::watchdog::Supervisor;
 use super::{
-    DEADLINE, Kept, ROUTED, RUN, Taken, UNRETURNED, UNSTOPPED, credential, fails_over, free, full,
-    handler_of, lines_of, manager, reaches, reader, record, scratch, scripted, stalled, start_of,
-    stop_the_unit, value,
+    DEADLINE, Kept, Masked, Masks, ROUTED, RUN, Taken, UNRETURNED, UNSTOPPED, credential,
+    fails_over, free, full, handler_of, lines_of, manager, reaches, reader, record, scratch,
+    scripted, stalled, start_of, stop_the_unit, value, write_signals_masked,
 };
 #[cfg(debug_assertions)]
 use super::pipe;
@@ -564,6 +564,26 @@ fn a_client_asked_to_contain_allocates_nothing_from_the_request_to_its_park() {
         // The asking thread is parked for the life of this process.
         std::mem::forget(asked);
     });
+}
+
+/// The helper of the log writes each line with SIGXFSZ, SIGPIPE and SIGTTOU blocked on itself, though the thread that made its supervisor, and with it the helper, has all three open: the stream reads, inside each write, the mask of the thread that makes it.
+///
+/// The case rejects a helper that keeps the mask it was started with, which is its maker's: a line of the log written to a pipe whose reader closed would then be answered with a signal whose default action ends the process that the park is there to keep.
+#[test]
+fn the_helper_of_the_kept_log_writes_each_line_with_the_write_signals_blocked() {
+    let open = write_signals_masked();
+    assert_eq!(open, [false; 3], "the premise: the maker's mask");
+    let kept = KeptLog::default();
+    kept.keep(PROBE.to_owned());
+    let taken = Masks::default();
+    let supervisor = Logged::over(kept, Box::new(Masked(Arc::clone(&taken))));
+    supervisor.write_log();
+    let taken = taken.lock().unwrap();
+    let written = |(bytes, masked): &(Vec<u8>, [bool; 3])| (bytes.clone(), *masked);
+    let written: Vec<(Vec<u8>, [bool; 3])> = taken.iter().map(written).collect();
+    let blocked = |line: &str| (line.as_bytes().to_vec(), [true; 3]);
+    let blocked: Vec<(Vec<u8>, [bool; 3])> = PROBE.split_inclusive('\n').map(blocked).collect();
+    assert_eq!(written, blocked, "each line and its writer's mask");
 }
 
 /// A supervisor that was never asked to contain ends the helper of its log where it is dropped, as at the end of a start that finished with no containment, and joins it: the helper holds its stream while the supervisor lives and has let it go where the drop returns, with no line written and the log left in its slot for the start's own take.
