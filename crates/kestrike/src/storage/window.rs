@@ -85,6 +85,8 @@ pub(super) struct Window {
     rotor: u64,
     rest: u64,
     origin: (u32, u32),
+    spared: bool,
+    yielding: bool,
 }
 
 impl Window {
@@ -108,12 +110,15 @@ impl Window {
             rotor: 0,
             rest: 0,
             origin: (0, 0),
+            spared: false,
+            yielding: false,
         }
     }
 
     pub(super) fn end(&mut self) {
         self.phase = Phase::Idle;
         self.tried = 0;
+        (self.spared, self.yielding) = (false, false);
     }
 
     pub(super) fn refuse(&mut self, slots: usize) {
@@ -135,6 +140,7 @@ impl Window {
     fn rest(&mut self, slots: usize) {
         self.phase = Phase::Rest;
         self.tried = 0;
+        (self.spared, self.yielding) = (false, false);
         self.rest = REST_PASSES.saturating_mul(slots as u64);
     }
 
@@ -156,9 +162,14 @@ impl Window {
         self.origin = (low, low + run as u32);
     }
 
-    fn pass_over(&mut self, slots: usize) {
+    fn pass_over(&mut self, tables: &mut Tables<'_>, slots: usize) {
         self.tried += 1;
         if self.tried >= ROUND {
+            if self.spared && !self.yielding {
+                (self.spared, self.yielding) = (false, true);
+                self.open(tables, slots, self.units);
+                return;
+            }
             self.rest(slots);
             return;
         }
@@ -214,41 +225,39 @@ impl Window {
 }
 
 impl Window {
-    fn newest(&self, tables: &Tables<'_>, kept: u32) -> u128 {
-        let holders = &self.holders[..self.count];
-        let domain = &*tables.domain;
-        let (mut member, mut newest) = (domain.head, 0u128);
-        for _ in 0..kept.min(domain.members.saturating_sub(1)) {
-            if let Ok(index) = holders.binary_search_by_key(&member, |holder| holder.slot) {
-                newest |= 1 << index;
-            }
-            member = tables.policy_next[member as usize];
-        }
-        newest
-    }
-
     fn decide(
         &mut self,
         tables: &mut Tables<'_>,
         live: &Pool,
-        (kept, barred): (u32, &dyn Fn(u64) -> bool),
+        (met, barred): (u64, &dyn Fn(u64) -> bool),
     ) {
-        let records = live.records();
+        let (records, steps) = (live.records(), live.steps());
         let free = tables.extents().free_in(self.start, self.len);
-        let newest = self.newest(tables, kept);
         let (mut evictable, mut in_flight, mut read) = (0u128, 0u128, 0u128);
+        let (mut newest, mut spared) = (0u128, false);
         for (index, holder) in self.holders[..self.count].iter().enumerate() {
-            let record = &records[holder.slot as usize];
+            let slot = holder.slot as usize;
+            let record = &records[slot];
             let current = record.ident.load(Ordering::Relaxed);
             match standing(current, holder.incarnation) {
-                Standing::Evictable if !barred(record.fingerprint()) => evictable |= 1 << index,
+                Standing::Evictable if barred(record.fingerprint()) => {}
+                Standing::Evictable if steps[slot].load(Ordering::Relaxed) > met => {
+                    if self.yielding {
+                        evictable |= 1 << index;
+                        newest |= 1 << index;
+                    } else {
+                        spared = true;
+                    }
+                }
+                Standing::Evictable => evictable |= 1 << index,
                 Standing::InFlight => in_flight |= 1 << index,
-                Standing::Evictable | Standing::Held | Standing::Gone => {}
+                Standing::Held | Standing::Gone => {}
             }
             if current & VISITED != 0 {
                 read |= 1 << index;
             }
         }
+        self.spared |= spared;
         let wide = self.units as usize;
         let mut best: Option<((u32, u32, u32, usize), u128)> = None;
         for position in 0..=self.len as usize - wide {
@@ -279,7 +288,7 @@ impl Window {
             }
         }
         let Some((_, holders)) = best else {
-            self.pass_over(records.len());
+            self.pass_over(tables, records.len());
             return;
         };
         (self.chosen, self.victims, self.tried) = (holders, holders & evictable, 0);
@@ -355,7 +364,7 @@ impl Window {
         live: &Pool,
         units: u32,
         steps: usize,
-        held: (u32, &dyn Fn(u64) -> bool),
+        held: (u64, &dyn Fn(u64) -> bool),
     ) -> (Stepped, usize, Option<(Victim, u32)>) {
         let slots = live.records().len();
         if self.units != units {

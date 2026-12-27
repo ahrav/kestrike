@@ -1,5 +1,7 @@
 //! Among candidate windows, the kept run favors the fewest residents and breaks ties by favoring the fewest read residents.
 
+use std::sync::atomic::Ordering;
+
 use super::IO_UNIT;
 use super::attempt_tests::invalidate;
 use super::evict::{Admit, Commit};
@@ -25,7 +27,7 @@ const KEPT: u64 = 4;
 fn volume() -> Storage<TestPlatform> {
     storage_capped(
         UNITS,
-        Some(watermarks(5, 4)),
+        Some(watermarks(5, 1)),
         KEPT as usize * IO_UNIT - 2048,
     )
 }
@@ -176,7 +178,7 @@ fn a_round_of_four_spans_with_no_position_rests_for_twelve_passes_of_steps() {
             live,
             KEPT as u32,
             10,
-            (1, &|_| false),
+            (u64::MAX, &|_| false),
         );
         access.release();
         assert!(named.is_none(), "{named:?}");
@@ -299,7 +301,7 @@ fn a_window_spares_the_object_published_into_the_kept_run_since_the_run_last_sto
 }
 
 #[test]
-fn a_span_with_a_new_object_in_every_position_gives_up_the_position_of_the_fewest() {
+fn a_span_with_a_new_object_in_every_position_passes_the_round_on_and_spares_both() {
     let storage = filled(&[11, 12, 21, 26]);
     refuse_four(&storage);
     free(&storage, &[9, 10, 14, 15]);
@@ -319,14 +321,137 @@ fn a_span_with_a_new_object_in_every_position_gives_up_the_position_of_the_fewes
     assert_eq!(runs(&storage), (5, 2, 0), "units 10 and 11, 20, 25 and 31");
     assert_eq!(
         evicted_by(&storage, 60),
-        1,
-        "the windows at units 8, 9 and 10 each hold one new object, and the one at 8 no other resident"
+        4,
+        "the windows at units 8, 9 and 10 each hold a new object, so the round's second span, units 0 to 3, goes"
     );
-    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 14, 15, 21, 26]);
-    assert_eq!(missing(&storage, 40..=41), [40]);
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [1, 2, 3, 4, 9, 10, 11, 12, 14, 15, 21, 26]
+    );
+    assert_eq!(
+        missing(&storage, 40..=41),
+        [0u8; 0],
+        "both new objects stay"
+    );
+    assert_eq!(runs(&storage), (9, 4, 0), "units 0 to 3 are one run");
+}
+
+#[test]
+fn a_lease_behind_the_new_object_passes_the_round_on_and_spares_the_object() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    assert_eq!(evicted_by(&storage, 60), 2, "the window at unit 8");
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(13), RETRIES).unwrap();
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(held_units(&storage, id), (8, 2));
+    assert_eq!(
+        evicted_by(&storage, 60),
+        4,
+        "the windows at units 8 and 9 hold the new object and the one at 10 the leased unit 12, so the round's \
+         second span, units 0 to 3, goes"
+    );
+    drop(lease);
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [1, 2, 3, 4, 9, 10, 11, 12, 21, 26]
+    );
+    assert_eq!(
+        missing(&storage, 40..=40),
+        [0u8; 0],
+        "the new object is found"
+    );
+    assert_eq!(runs(&storage), (9, 4, 0), "units 0 to 3 are one run");
+}
+
+#[test]
+fn a_new_object_is_given_up_behind_a_whole_round_that_found_no_position() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    assert_eq!(evicted_by(&storage, 60), 2, "the window at unit 8");
+    let met = storage.maintain.met_step.load(Ordering::Relaxed);
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = (1..=31u8)
+        .filter(|n| ![9, 10, 11, 12, 21, 26].contains(n))
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .collect();
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(held_units(&storage, id), (8, 2));
+    let live = storage.live_pool().unwrap();
+    let step = || {
+        let mut access = live.lock().unwrap();
+        let stepped = storage.maintain.window().step(
+            &mut access.tables(),
+            live,
+            KEPT as u32,
+            10,
+            (met, &|_| false),
+        );
+        access.release();
+        stepped
+    };
+    let whole = (ROUND as usize + 1) * SLOTS / 10;
+    assert_eq!(whole, 20);
+    for n in 1..whole {
+        assert!(
+            matches!(step(), (Stepped::Passing, 10, None)),
+            "step {n}: the round's four spans hold the new object or a leased unit in every position"
+        );
+    }
+    let (stepped, scanned, named) = step();
+    assert_eq!((stepped, scanned), (Stepped::Named, 10));
+    assert_eq!(
+        named.map(|(victim, units)| (victim.id, units)),
+        Some((id, 2)),
+        "behind the round the span around the free run gives up the window at unit 8, which holds the new \
+         object alone"
+    );
+    assert_eq!(evicted_by(&storage, 60), 1);
+    drop(leases);
+    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26]);
+    assert_eq!(missing(&storage, 40..=40), [40]);
     assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11 are one run");
 }
 
+#[test]
+fn an_object_stays_new_behind_sixty_five_later_binds_until_the_run_stands() {
+    let storage = filled(&[11, 12, 16, 18, 21, 26]);
+    refuse_four(&storage);
+    assert_eq!(evicted_by(&storage, 60), 2, "the window at unit 8");
+    assert_eq!(
+        runs(&storage),
+        (9, 4, 0),
+        "units 8 to 11, 15, 17, 20, 25 and 31"
+    );
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(held_units(&storage, id), (8, 2));
+    for n in 100..163u8 {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+        free(&storage, &[n]);
+    }
+    for n in [50, 51] {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
+    assert_eq!(
+        runs(&storage),
+        (5, 2, 0),
+        "63 binds left again and two stay in runs of one unit; units 10 and 11 stand"
+    );
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "the windows at units 8 and 9 hold the object, which is new by its step whatever was bound behind it"
+    );
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [9, 10, 11, 12, 13, 14, 16, 18, 21, 26]
+    );
+    assert_eq!(missing(&storage, 40..=40), [0u8; 0], "the object is found");
+    assert_eq!(missing(&storage, 50..=51), [0u8; 0]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 10 to 13 are one run");
+}
+
+#[test]
 #[test]
 fn a_window_s_victim_that_the_journal_refuses_leaves_the_call_with_no_more_work() {
     let storage = filled(&[11, 12, 21, 26]);
@@ -463,7 +588,7 @@ fn a_slot_reused_behind_the_pass_closes_the_positions_over_its_unit() {
             live,
             KEPT as u32,
             10,
-            (1, &|_| false),
+            (u64::MAX, &|_| false),
         );
         access.release();
         stepped

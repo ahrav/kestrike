@@ -339,13 +339,12 @@ impl<P: Platform> Storage<P> {
                 report.budget_exhausted = true;
                 return None;
             };
-            let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
-            let newest = tables.domain.bound_since.clamp(1, limit.max(1));
             if let Some(units) = place {
                 let barred = |fingerprint: u64| self.shard_poisoned(fingerprint);
+                let met = self.maintain.met_step.load(Ordering::Relaxed);
                 let mut window = self.maintain.window();
                 let (stepped, scanned, named) =
-                    window.step(tables, live, units, PASS, (newest, &barred));
+                    window.step(tables, live, units, PASS, (met, &barred));
                 (report.scanned, report.window) = (scanned, Some(stepped));
                 let (victim, units) = named?;
                 report.units = units as usize;
@@ -354,6 +353,8 @@ impl<P: Platform> Storage<P> {
             }
             let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
             let round = &self.maintain.allowance;
+            let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
+            let newest = tables.domain.bound_since.clamp(1, limit.max(1));
             let chosen = select_within_allowance(
                 tables,
                 live,
