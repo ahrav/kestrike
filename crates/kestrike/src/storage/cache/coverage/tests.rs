@@ -1195,6 +1195,40 @@ fn successor_bytes_is_at_least_the_heap_of_a_coverage_built_afresh_from_the_same
     assert_eq!(grown.successor_bytes(0, false), refenced.heap_bytes());
 }
 
+#[test]
+fn successor_bytes_is_the_heap_of_a_table_reserved_once_for_every_page_and_holds_one_reserved_a_page()
+ {
+    let mut rng = SplitMix64::new(0x1695_0044);
+    let pages = NonZeroU16::new(3).unwrap();
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: 1 << 16,
+    };
+    for counts in [[9, 0, 20], [1, 1, 1], [0, 57, 7], [13, 14, 0]] {
+        let values: Vec<CoveragePage> = (0..)
+            .zip(counts)
+            .map(|(page, count)| {
+                (0..count).fold(CoveragePage::default(), |value, _| {
+                    let entry = (key_among(&mut rng, pages, page), interval(0, 0));
+                    merged(&value, entry, limits).unwrap()
+                })
+            })
+            .collect();
+        let total: usize = counts.iter().sum();
+        let stored: usize = values.iter().map(|v| v.entries.len() / ENTRY_LEN).sum();
+        assert_eq!(stored, total, "premise: {counts:?} distinct keys");
+        let mut once = Coverage::new(pages, limits);
+        once.reserve_for(&values);
+        for (page, value) in (0..).zip(&values) {
+            once.absorb_accepted(page, value);
+        }
+        let paged = Coverage::of_pages(pages, &values);
+        let price = paged.successor_bytes(total, false);
+        assert_eq!(once.heap_bytes(), price, "{counts:?}: one reserve");
+        assert!(paged.heap_bytes() <= price, "{counts:?}: a reserve a page");
+    }
+}
+
 fn reserved(entries: usize) -> usize {
     let limits = Limits {
         intervals: 4,

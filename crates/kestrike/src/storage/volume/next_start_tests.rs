@@ -914,6 +914,37 @@ fn a_slot_count_one_above_the_bound_layout_s_entry_cap_is_refused_and_the_cap_it
 }
 
 #[test]
+fn a_slot_count_that_the_serving_storage_already_holds_above_the_entry_cap_is_admitted() {
+    let written = written();
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let fixture = Composition::fixture(POOLS, BUDGET);
+    let slots = fixture.storage.volume.slot_count;
+    let below = Layout {
+        entries: slots as u32 - 1,
+        ..layout()
+    };
+    let authority = authority(&written, below, None).expect("the record names a checkpoint");
+    let (media, clock) = (&written.media, ScriptedClock::trusted());
+    let (volume, _control) = attach_under_clock(&storage, &arena, media, authority, clock)
+        .expect("the fixture's composition attaches one slot above the entry cap");
+    let source = Some(sourced(&written, &below));
+    assert_eq!(volume.admit_start(&fixture.start(), source), Ok(()));
+
+    let more = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        sized(c, slots as u64 + 2, slots + 1);
+        c.shards = vec![slots + 1 - (slots + 1) / 2, (slots + 1) / 2];
+    });
+    assert_eq!(
+        volume.admit_start(&more.start(), source),
+        Ok(()),
+        "the serving slot count passes the cap, so one more slot newly passes nothing"
+    );
+}
+
+#[test]
 fn a_lower_shard_limit_or_another_enabled_shard_count_is_refused_under_an_unchanged_plan() {
     let written = written();
     let shards = |shards: &[usize], fills: &[usize]| {
@@ -926,6 +957,24 @@ fn a_lower_shard_limit_or_another_enabled_shard_count_is_refused_under_an_unchan
     let limit = short(PlanMember::ShardLimit(1), 32, 31);
     assert_eq!(shards(&[32, 31], &FILLS), limit, "a lower total");
     assert_eq!(shards(&[33, 31], &FILLS), limit, "an equal total");
+
+    let one = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        (c.shards, c.fills) = (vec![64], vec![4]);
+    });
+    let (storage, arena) = (
+        one.storage_built(),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (volume, _control) = serving(&storage, &arena, &written);
+    let (layout, two) = (layout(), Composition::fixture(POOLS, BUDGET));
+    assert_eq!(started(&two, &written), Ok(()));
+    let source = Some(sourced(&written, &layout));
+    assert_eq!(
+        volume.admit_start(&two.start(), source),
+        short(PlanMember::Shards, 1, 2),
+        "one shard more than the serving index enables, each below the serving slot count"
+    );
+    assert_eq!(volume.admit_start(&one.start(), source), Ok(()));
 }
 
 #[test]
