@@ -22,7 +22,11 @@
 //! - `CeilingNeedsChange`: a current checkpoint defers a start that the policy's triggers alone make due. The
 //!   checkpoint is current while the duties' read names a checkpoint of this tenure and the open suffix log holds
 //!   its head at that read's cut with an empty open block ([`SuffixLog::empty_from`]). The deferred start restarts
-//!   the policy's ceiling ([`CapturePolicy::unchanged`]) and leaves the pass idle.
+//!   the policy's ceiling ([`CapturePolicy::unchanged`]) and the owner's age of that checkpoint
+//!   ([`Owner::checkpoint_current`]), and leaves the pass idle. So between deferrals the age a report carries counts
+//!   up to one ceiling over a tenure with nothing to publish. While the duty reaches no deferral, because it is not
+//!   ready for a start (its last view did not read the tenure's record, as in a store outage), the age of an
+//!   unchanged tenure counts on.
 //! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
 //!   changed membership waits until a record view submitted after the start's first read of the log completes. A
 //!   view that reads a later tenure ends this tenure before the start stages a unit. A start with a publication
@@ -53,7 +57,7 @@ use super::super::exit::{Exit, Rerun};
 use super::super::lane::{Job, Publish};
 use super::{Duties, Open, Set, Unsettled, closed_to_writes};
 use crate::failover::planned::Published;
-use crate::failover::records::{ShardRecord, UNIT_ENTRIES};
+use crate::failover::records::{NamedCheckpoint, ShardRecord, UNIT_ENTRIES};
 use crate::failover::report::{Captures, Gauge, Pressure};
 use crate::net::{Datagrams, INVALIDATIONS, Owner};
 use crate::storage::checkpoint::{
@@ -101,6 +105,13 @@ pub(super) struct Capture {
     pub(super) refused: u64,
     pub(super) abandoned: u64,
     pub(super) side_list: bool,
+    /// The turns on which the journal cell refused a pass's unit command `Busy`, at its write or at its read-back,
+    /// over every pass of the tenure, from zero when the tenure's duties take their capture policy. At either site
+    /// the pass holds no command of its own in the cell, so the cell refuses it for the suffix: a block write staged
+    /// or outstanding, its result not yet taken, or a sealed block that waits. The count is of refused attempts and
+    /// measures no time: a turn that attempts no stage, because a suffix step holds the set, the policy paces the
+    /// write or the capture mutex is busy, counts none. [`Duties::captures`] does not report it.
+    pub(super) busy: u64,
     #[cfg(test)]
     pub(super) published: u64,
     /// The last Publish's refusal.
@@ -351,6 +362,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             refused: 0,
             abandoned: 0,
             side_list: false,
+            busy: 0,
             #[cfg(test)]
             published: 0,
             #[cfg(test)]
@@ -470,7 +482,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// Starts a pass when the policy is due, the tenure open reached `Opened`, the last view read this tenure's
     /// shard record, and the set is on the owner thread. A start that `CeilingNeedsChange` defers restarts the
-    /// policy's ceiling and leaves the pass idle; a busy capture mutex at the read of the log keeps the start owed.
+    /// policy's ceiling and the owner's age of the current checkpoint, and leaves the pass idle; a busy capture mutex
+    /// at the read of the log keeps the start owed.
     /// A refused start waits one view period. `StartBehindView` holds a start that the time ceiling alone makes due
     /// over a changed membership, while `publish_due` is clear and the set holds a free slot, until a view submitted
     /// after the start's first read of the log completes. Each turn between that read and the completion returns
@@ -506,8 +519,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let exiting = self.roll_active() || self.restart_accepted();
             return self.unreplaced(owner, planned || exiting);
         }
-        // A planned exit under way and an accepted restart each hold the elective starts.
-        if (self.roll_active() || self.restart_accepted()) && !planned {
+        if !planned
+            && (self.roll_active() || self.restart_accepted() || self.roll_starting(owner, now))
+        {
             return Ok(Pass::Idle);
         }
         let (planned_restart, fill_stopped) = (planned, planned);
@@ -539,14 +553,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             let free = matches!(&self.possible, Set::Here(set) if set.free_slot().is_some());
             match self.checkpoint_current(owner) {
-                Ok(true) => {
+                Ok(Some(named)) => {
                     self.counts().policy.unchanged(nanos(now));
+                    owner.checkpoint_current(named, now);
                     return Ok(Pass::Idle);
                 }
                 Err(CaptureError::Unavailable) => return Ok(Pass::Idle),
-                Ok(false) if free && !self.viewed_behind_look() => return Ok(Pass::Idle),
+                Ok(None) if free && !self.viewed_behind_look() => return Ok(Pass::Idle),
                 // The start path handles `Poisoned` and `Closed`.
-                Ok(false) | Err(_) => {}
+                Ok(None) | Err(_) => {}
             }
         }
         let Set::Here(possible) = &self.possible else {
@@ -613,6 +628,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
+    pub(super) fn own_cut<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<u64> {
+        let session = owner.tenure().get();
+        (self.read.as_ref().map(Read::value))
+            .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session))
+            .map(|record| record.cut)
+    }
+
     fn unreplaced<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -624,8 +649,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// `checkpoint_current` returns `Ok(true)` when the duties' read names a checkpoint of the owner's tenure and
-    /// the open suffix log satisfies [`SuffixLog::empty_from`] at the read's cut (`CeilingNeedsChange`).
+    /// `checkpoint_current` returns the checkpoint the duties' read names when it is a checkpoint of the owner's
+    /// tenure and the open suffix log satisfies [`SuffixLog::empty_from`] at the read's cut (`CeilingNeedsChange`),
+    /// and `Ok(None)` otherwise.
     ///
     /// # Errors
     ///
@@ -636,16 +662,18 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn checkpoint_current<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
-    ) -> Result<bool, CaptureError> {
+    ) -> Result<Option<NamedCheckpoint>, CaptureError> {
         let session = owner.tenure().get();
-        let own = (self.read.as_ref().map(Read::value))
-            .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session));
+        let own = (self.read.as_ref().map(Read::value)).and_then(|record| {
+            let named = (record.checkpoint).filter(|named| named.session == session)?;
+            Some((named, record.cut))
+        });
         match own {
-            Some(record) => {
-                let cut = record.cut;
-                (owner.storage()).with_suffix_counted(|log| log.empty_from(cut))
+            Some((named, cut)) => {
+                let empty = (owner.storage()).with_suffix_counted(|log| log.empty_from(cut))?;
+                Ok(empty.then_some(named))
             }
-            None => Ok(false),
+            None => Ok(None),
         }
     }
 
@@ -821,9 +849,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// Stages or adopts one unit command: a write the policy paces, then its read-back. A busy journal cell, an
     /// unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a
-    /// later turn. A failed command and a unit that read back unequal are staged again, at most [`UNIT_RETRIES`]
-    /// times a unit; past that, and on any other refusal, the pass ends abandoned. Units go in order, so every unit
-    /// below the one read back is verified and the read-back checks that unit's flag alone.
+    /// later turn, and a turn on which the cell refused it `Busy` counts in the tenure's `busy`. A failed command and
+    /// a unit that read back unequal are staged again, at most [`UNIT_RETRIES`] times a unit; past that, and on any
+    /// other refusal, the pass ends abandoned. Units go in order, so every unit below the one read back is verified
+    /// and the read-back checks that unit's flag alone.
     pub(super) fn unit<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -848,8 +877,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 retry
             })
         };
-        let kept = |refused: UnitRefused| match refused {
-            UnitRefused::Busy | UnitRefused::Buffer | UnitRefused::Unadmitted => Some(unit),
+        let mut busy = false;
+        let mut kept = |refused: UnitRefused| match refused {
+            UnitRefused::Busy => {
+                busy = true;
+                Some(unit)
+            }
+            UnitRefused::Buffer | UnitRefused::Unadmitted => Some(unit),
             UnitRefused::Unreserved
             | UnitRefused::Range
             | UnitRefused::Encoding
@@ -914,6 +948,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
             },
         };
+        if busy {
+            self.counts().busy += 1;
+        }
         match next {
             Some(unit) => Pass::Writing {
                 counter,
@@ -1038,6 +1075,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         match published {
             Ok(read) => {
                 self.publication_settled();
+                self.step_behind_publish();
                 self.read = Some(read);
                 self.unsettled = None;
                 self.wrote = vec![submitted];

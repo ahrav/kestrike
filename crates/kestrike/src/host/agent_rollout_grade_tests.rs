@@ -211,7 +211,7 @@ fn duties_of<'w>(
         run: run(incarnation),
         status_us: H,
         recovery: Some(recovery),
-        ended: None,
+        ended: (serving != a_host()).then_some(crate::failover::report::Ended::RoleChanged),
     })
 }
 
@@ -736,9 +736,8 @@ fn chunk_16384() -> Storage<TestPlatform> {
     storage_changed(|config| config.volume.record.chunk_len = 16384)
 }
 
-/// Eight slots over index shards of four keys, which the saved set of ten objects does not fit.
 fn narrow() -> Storage<TestPlatform> {
-    storage_of(8, [4, 4])
+    storage_of(8, [8, 8])
 }
 
 /// The release that restarts A from the first build to the second.

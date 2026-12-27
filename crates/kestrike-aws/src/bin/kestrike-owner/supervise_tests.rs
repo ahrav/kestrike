@@ -89,6 +89,7 @@ fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
         config: PathBuf::from("/etc/owner.conf"),
         incarnation: Incarnation::new(7).expect("an incarnation"),
         ended: Some(Label::Held),
+        unsettled: true,
     };
     let line = [
         "run",
@@ -98,6 +99,8 @@ fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
         "7",
         "--ended",
         "held",
+        "--takeover",
+        "unsettled",
     ];
     assert_eq!(held.written(), words(&line));
     for (_, ended) in LABELS {
@@ -363,13 +366,16 @@ fn tabled() {
     let refused = "kestrike-owner: supervise: the child ended with status 2, a refusal";
     let (ended, said, written) = held_then_refused;
     assert!(ended == 2 && said.starts_with(refused), "{ended}: {said}");
-    let words = format!("{run} {first} --ended none\n{run} {second} --ended held\n");
+    let unsettled = "--takeover unsettled";
+    let words = format!(
+        "{run} {first} --ended none {unsettled}\n{run} {second} --ended held {unsettled}\n"
+    );
     assert_eq!(written, words);
     let ending =
         "kestrike-owner: supervise: the child ended with status 9, the end of its store cycle";
     let (ended, said, written) = cycle;
     assert!(ended == 9 && said.starts_with(ending), "{ended}: {said}");
-    assert_eq!(written, format!("{run} {third} --ended none\n"));
+    assert_eq!(written, format!("{run} {third} --ended none {unsettled}\n"));
     removed([files, state]);
 }
 

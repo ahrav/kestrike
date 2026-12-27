@@ -9,6 +9,7 @@ use crate::failover::loss::{Phase, Receipt};
 use crate::failover::records::VolumeId;
 use crate::failover::report::Gauge;
 use crate::failover::zone_loop::MOVES_UNCOUNTED;
+use crate::failover::zone_loop::evidence::FORMAT_HOLD_UNKEPT;
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::status::Blocker;
 
@@ -905,6 +906,92 @@ fn a_stall_the_control_plane_reports_healthy_holds_the_shard_with_its_owner_on(r
     );
 }
 
+fn rerunning(config: &Config) -> Report {
+    let script = config.scenario.episodes(false);
+    let arm = Some(hosts::HELD_RERUN_ROUNDS);
+    let played = super::host_tests::played_rerunning(config, script, arm);
+    played.expect("a run inside the limits")
+}
+
+fn owners(report: &Report, shard: u32) -> Vec<u64> {
+    let named = history(report, shard).iter();
+    let mut owners: Vec<u64> = named.map(|record| record.owner.get()).collect();
+    owners.dedup();
+    owners
+}
+
+fn fired(report: &Report) -> BTreeSet<String> {
+    let (inputs, unread) = super::alarms::inputs(&report.alarm_log);
+    assert_eq!(unread, 0, "the readers accept every sealed record");
+    let catalog = crate::failover::report::alarm_tests::catalog();
+    super::alarms::rows(&super::alarms::fired(&catalog, &inputs))
+}
+
+fn holders(report: &Report, shard: u32) -> Vec<u64> {
+    let mut hosts: Vec<u64> = Vec::new();
+    for &(_, host, of) in &report.hosts.held {
+        if of == shard && !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
+/// The 8-round rerun arm restarts H3's held process during the stall.
+#[test]
+fn under_the_rerun_arm_a_stalled_shard_moves_once_and_its_held_successor_keeps_it_under_the_page() {
+    let report = rerunning(&Config::stall(1));
+    assert!(!report.planted);
+    assert_eq!(owners(&report, S3), [H3, H0]);
+    assert_eq!((moves(&report, S3), report.takeovers), (1, 1));
+    assert_eq!(holders(&report, S3), [H3, H0]);
+    others_keep_serving(&report, &[S3]);
+    let healed = report.hosts.fired[0].expect("the stall fired") + hosts::STALL_ROUNDS;
+    let early: Vec<_> = (report.recon.designations.iter())
+        .filter(|designation| designation.shard == S3 && designation.round < healed)
+        .collect();
+    assert_eq!(early, Vec::<&super::reconcile::Designation>::new());
+    let fired = fired(&report);
+    assert!(fired.contains("moved-unserved"), "{fired:?}");
+}
+
+#[test]
+fn control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_stalled_shard_twice()
+{
+    let config = Config::stall(1).hostile(Plant::EnrollBack, FAULTED as u32);
+    let report = rerunning(&config);
+    assert!(report.planted);
+    let owners = owners(&report, S3);
+    assert_eq!((owners.len(), &owners[..2]), (3, &[H3, H0][..]));
+    let healed = report.hosts.fired[0].expect("the stall fired") + hosts::STALL_ROUNDS;
+    let early = (report.recon.designations.iter())
+        .filter(|designation| designation.shard == S3 && designation.round < healed);
+    assert_eq!(early.count(), 1);
+    let rule = "a shard on a stalled volume changed hands more than once";
+    let twice = format!("shard {S3} moved 2 times");
+    assert_eq!(hosts::expected(&report), Verdict::Fail(rule, twice));
+}
+
+#[test]
+fn under_the_rerun_arm_a_stall_on_a_host_that_owns_other_shards_moves_the_stalled_shard_alone_once()
+{
+    const S0: u32 = hosts::SHARED as u32 + 1;
+    let report = rerunning(&Config::shared_stall(1));
+    assert!(!report.planted);
+    assert_eq!(report.volumes.stalled, [S0]);
+    assert_eq!(report.hosts.exempt, BTreeSet::from([S0]));
+    assert_eq!(owners(&report, S0), [H0, H3]);
+    assert_eq!((moves(&report, S0), report.takeovers), (1, 1));
+    assert_eq!(holders(&report, S0), [H0, H3]);
+    assert_eq!(
+        (owners(&report, S0 + 1), owners(&report, S0 + 2)),
+        (vec![H0], vec![H0])
+    );
+    others_keep_serving(&report, &[S0]);
+    let fired = fired(&report);
+    assert!(fired.contains("moved-unserved"), "{fired:?}");
+}
+
 #[test]
 fn a_stall_on_a_host_that_owns_other_shards_keeps_each_shard_with_its_owner() {
     a_stall_on_a_host_that_owns_other_shards_keeps_each_shard_with_its_owner_on(1);
@@ -993,7 +1080,7 @@ fn a_stall_on_a_host_that_owns_other_shards_keeps_each_shard_with_its_owner_on(r
 #[test]
 fn control_an_extra_read_beside_a_stall_on_a_host_that_owns_other_shards_fails_the_untouched_rule()
 {
-    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
     let config = Config::shared_stall(1).hostile(Plant::ExtraRead, BESIDE as u32);
     let report = run(&config).expect("a run inside the limits");
     assert!(report.planted);
@@ -1004,6 +1091,62 @@ fn control_an_extra_read_beside_a_stall_on_a_host_that_owns_other_shards_fails_t
         "{}",
         report.summary()
     );
+}
+
+/// The `untouched` rule exempts a shard only during its own volume's fault.
+#[test]
+fn a_get_a_shard_left_unserved_ahead_of_its_own_stall_fails_the_untouched_rule() {
+    use super::volumes::Device;
+    const LATER: usize = 0;
+    let stalls = |refuses: bool| {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.faults = super::faults::Faults::new(Vec::new(), fleet.topology.members.len());
+        fleet.alarms.scripted = true;
+        let _inline = Inline::set();
+        let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+            for _ in 0..hosts::TAIL_ROUNDS {
+                fleet.turn(live);
+            }
+            fleet.fail_volume(live, slots, FAULTED, Device::Stalled)?;
+            if refuses {
+                fleet.settle(LATER, (Purpose::Neighbour, None), Got::default());
+            }
+            let refused = fleet.round;
+            fleet.unstall(FAULTED);
+            fleet.run_hosts(live, slots)?;
+            assert!(live[FAULTED].is_some(), "a tenure serves s3 again");
+            assert!(
+                fleet.round > refused,
+                "the second episode follows the first"
+            );
+            let after = fleet.round + 1;
+            assert!(
+                fleet.faulted_during(S3, (refused, refused))
+                    && !fleet.faulted_during(S3, (after, after)),
+                "s3's fault holds the round of its stall and ends with s3 served again"
+            );
+            fleet.fail_volume(live, slots, LATER, Device::Stalled)?;
+            assert!(
+                !fleet.log.exempt.contains(&(LATER as u32 + 1)),
+                "s0 is exempt by its volume's fault alone"
+            );
+            Ok(())
+        });
+        let report = ran.expect("a run inside the limits");
+        assert_eq!(report.volumes.stalled, [S3, LATER as u32 + 1]);
+        let gets = &report.evidence.neighbour_gets;
+        let beside = |&(shard, served): &(crate::net::ownership::Shard, bool)| {
+            served && ![S3, LATER as u32 + 1].contains(&shard.get())
+        };
+        assert!(gets.iter().any(beside), "another shard serves: {gets:?}");
+        report.verdicts.untouched
+    };
+    assert_eq!(stalls(false), Verdict::Pass);
+    let at = format!("shard {}", LATER + 1);
+    assert_eq!(stalls(true), Verdict::Fail(oracles::REFUSED, at));
 }
 
 fn receipt(report: &Report, shard: u32) -> Receipt {
@@ -1085,29 +1228,41 @@ const UNWRITTEN: u64 = 0xF1EE_7B10_5EED_0004;
 const LED_HORIZON: u64 = 700;
 
 fn a_led_replacement_is_held_back() {
-    a_led_replacement_walked((3, 4, 3, Blocker::MoveBound));
+    let hold = Some(Blocker::DeviceFailureHold);
+    a_led_replacement_walked(false, (1, 2, 2, hold, false));
 }
 
 /// Every owner of the held-back replacement refuses to format it. The tuple specifies the expected number of refused
-/// starts, number of distinct owners in the shard's record history, attempt count in the last record, and final
-/// blocker.
-fn a_led_replacement_walked((held, hosts, attempts, blocker): (usize, usize, u32, Blocker)) {
+/// starts, number of distinct owners in the shard's record history, attempt count in the last record, final blocker,
+/// and whether the run stalls at the host scenario's settle with a reclaim due and the standby role vacant. A run
+/// that settles ends with a standby named in the last record. When `unmarked` is true, each host agent ignores its
+/// takeover marks.
+fn a_led_replacement_walked(
+    unmarked: bool,
+    (held, hosts, attempts, blocker, stalls): (usize, usize, u32, Option<Blocker>, bool),
+) {
     let config = Config::lost_alone(1);
     let _seeded = super::volumes::Seeded::hold(UNWRITTEN);
     let _guards = guards(&config);
     let mut draws = Draws::record(config.root);
     let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
     let mut stalled = None;
-    let played = fleet.play_script_with(draws, |fleet, live, slots| {
-        fleet.horizon = LED_HORIZON;
-        match fleet.run_hosts(live, slots) {
-            Err(Stopped::Stalled(stall)) => {
-                stalled = Some((stall.waited, fleet.unwinding()));
-                Ok(())
+    let play = || {
+        fleet.play_script_with(draws, |fleet, live, slots| {
+            fleet.horizon = LED_HORIZON;
+            match fleet.run_hosts(live, slots) {
+                Err(Stopped::Stalled(stall)) => {
+                    stalled = Some((stall.waited, fleet.unwinding()));
+                    Ok(())
+                }
+                other => other,
             }
-            other => other,
-        }
-    });
+        })
+    };
+    let played = match unmarked {
+        true => crate::host::agent::tests::planted("unmarked", play),
+        false => play(),
+    };
     let report = played.expect("the run over a led replacement ends or stalls at its settle");
     let volumes = &report.volumes;
     assert_eq!((&volumes.lost, volumes.made), (&vec![S3], 1));
@@ -1129,7 +1284,7 @@ fn a_led_replacement_walked((held, hosts, attempts, blocker): (usize, usize, u32
             held_back,
             volumes.cold.as_slice(),
             served.as_slice(),
-            (owners.len(), last.attempts),
+            (owners.len(), last.attempts, last.standby.is_some()),
             fired.contains("first-format-held"),
             carried(&report, S3),
             stalled,
@@ -1138,12 +1293,12 @@ fn a_led_replacement_walked((held, hosts, attempts, blocker): (usize, usize, u32
             held,
             &[][..],
             &[3][..],
-            (hosts, attempts),
+            (hosts, attempts, !stalls),
             true,
-            Some(blocker),
-            Some(("the host scenario's settle", true)),
+            blocker,
+            stalls.then_some(("the host scenario's settle", true)),
         ),
-        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here); the bound on moves ends the loop's walk behind its second move, a loop that counts no move takes the volume to each of six hosts, whichever of them it takes last, and a rule that stops the walk at the first held-back start turns the blockers, the owners and attempts of the shard's records, the carried blocker and the stall"
+        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here); the zone loop keeps the held-back entry's volume for the shard, so the shard stays with the flip's owner, whose acquisition ended at its look, at E = 2 under DeviceFailureHold; with that memory off the named standby takes the shard over and the takeover's mark keeps the successor's host healthy, so the walk ends at the first successor; agents that ignore the mark take the volume to the bound on moves behind the second takeover, and with the loop's count of moves off as well to each of six hosts, whichever of them it takes last"
     );
 }
 
@@ -1166,9 +1321,13 @@ fn a_replacement_volume_led_by_the_root_magic_is_held_back_unformatted_and_serve
         "premise: the led root's first sector holds {zeros} zero bytes, 3 of its unit, 7 of its prefix and 24 of its payload words among them"
     );
     a_led_replacement_is_held_back();
+    FORMAT_HOLD_UNKEPT.set(true);
+    a_led_replacement_walked(false, (2, 3, 3, None, false));
+    a_led_replacement_walked(true, (3, 4, 4, Some(Blocker::MoveBound), true));
     MOVES_UNCOUNTED.set(true);
-    a_led_replacement_walked((6, 6, 6, Blocker::AttachClosed));
+    a_led_replacement_walked(true, (6, 6, 7, Some(Blocker::AttachClosed), true));
     MOVES_UNCOUNTED.set(false);
+    FORMAT_HOLD_UNKEPT.set(false);
     let failed = crate::storage::unwritten_armed(a_led_replacement_is_held_back);
     assert!(
         failed.contains(
@@ -1862,6 +2021,41 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
     assert_eq!(unheld, missing(hosts::DEVICE_HOLD));
     let cold = altered(&stalled, |r| r.shards[FAULTED].recoveries.truncate(1));
     assert_eq!(cold, missing(hosts::WARM_AFTER_STALL));
+    // `WARM_AFTER_STALL` requires a recovery on a tenure first recorded during the stall.
+    let borrowed = altered(&stalled, |r| {
+        let recoveries = &mut r.shards[FAULTED].recoveries;
+        let whole = recoveries.last().unwrap().sweep;
+        (recoveries[0].after_crash, recoveries[0].sweep) = (true, whole);
+        recoveries.last_mut().unwrap().after_crash = false;
+    });
+    assert_eq!(borrowed, missing(hosts::WARM_AFTER_STALL));
+    // Each stall of a shard requires its own warm recovery.
+    let again = altered(&stalled, |r| {
+        r.volumes.stalled.push(S3);
+        r.volumes.stall_versions.push(stall);
+    });
+    assert_eq!(again, missing(hosts::WARM_AFTER_STALL));
+    // `NO_TAKEOVER` requires the owner to remain constant within each stall window.
+    let beside = altered(&stalled, |r| {
+        let versions = &mut r.evidence.histories[BESIDE].1;
+        let seeded = versions[0];
+        let taken = ShardRecord {
+            owner: seeded.standby.expect("a named standby"),
+            standby: None,
+            ..seeded
+        };
+        versions.splice(1..1, [taken]);
+        for record in &mut versions[2..] {
+            (record.owner, record.standby) = (taken.owner, None);
+        }
+        r.volumes.stalled.push(S4);
+        r.volumes.stall_versions.push((S4, 1, None));
+        let moves: Vec<Option<usize>> = (r.volumes.stall_versions.iter())
+            .map(|&window| hosts::moved_in_stall(r, window))
+            .collect();
+        assert_eq!(moves, [Some(0), Some(1)]);
+    });
+    assert_eq!(beside, missing(hosts::NO_TAKEOVER));
     // Two changes of hands, to the standby the record names and back, fail the at-most-once rule while the stall's
     // window is open: on a log whose stall did not close.
     let back = altered(&stalled, |r| {
@@ -2726,27 +2920,50 @@ fn flips(report: &Report, shard: u32) -> usize {
 #[test]
 fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_witness() {
     assert_eq!(hosts::RETIREMENT, "witness retirement-requested missing");
-    let config = Config::earlier_format(1, true).hostile(Plant::DamagedRoot, FAULTED as u32);
-    let report = run_shared(&config).expect("a run that ends");
-    let summary = report.summary();
-    assert!(report.planted, "{summary}");
-    // The count of flip requests leaves out a shard whose volume the operator retired, and none was.
-    assert!(report.volumes.lost.is_empty(), "{summary}");
-    assert_eq!(report.evidence.volumes.flip_requests, 0, "{summary}");
-    assert!(report.volumes.served_retirements.is_empty());
-    assert_eq!(flips(&report, FAULTED as u32 + 1), 0);
-    assert_eq!(
-        hosts::expected(&report),
-        Verdict::Unrun(hosts::RETIREMENT),
-        "{summary}"
-    );
-    let blockers = &report.shards[FAULTED].blockers;
-    assert!(blockers.is_empty(), "{blockers:?}");
-    assert_eq!(
-        report.credit(),
-        Verdict::Unrun(hosts::RETIREMENT),
-        "{summary}"
-    );
+    let cold_start = "host loss replaced a retained cut with a cold start";
+    for warm in [true, false] {
+        let config = Config::earlier_format(1, warm).hostile(Plant::DamagedRoot, FAULTED as u32);
+        let report = run_shared(&config).expect("a run that ends");
+        let summary = report.summary();
+        assert!(report.planted, "warm {warm}: {summary}");
+        // The count of flip requests leaves out a shard whose volume the operator retired, and none was.
+        assert!(report.volumes.lost.is_empty(), "warm {warm}: {summary}");
+        assert_eq!(
+            report.evidence.volumes.flip_requests, 0,
+            "warm {warm}: {summary}"
+        );
+        assert!(report.volumes.served_retirements.is_empty(), "warm {warm}");
+        assert_eq!(flips(&report, S3), 0, "warm {warm}");
+        assert_eq!(
+            hosts::expected(&report),
+            Verdict::Unrun(hosts::RETIREMENT),
+            "warm {warm}: {summary}"
+        );
+        let blockers = &report.shards[FAULTED].blockers;
+        let at = format!("shard {S3}");
+        match warm {
+            true => {
+                assert!(blockers.is_empty(), "{blockers:?}");
+                assert_eq!(
+                    report.credit(),
+                    Verdict::Unrun(hosts::RETIREMENT),
+                    "{summary}"
+                );
+            }
+            false => {
+                assert!(
+                    !blockers.is_empty()
+                        && (blockers.iter())
+                            .all(|b| b == "Unsupported { slot: A, version: 32771 }"),
+                    "{blockers:?}"
+                );
+                assert_eq!(owners(&report, S3), [H3, H0], "{summary}");
+                let unsettled = Verdict::Fail(oracles::UNSETTLED, at.clone());
+                assert_eq!(report.verdicts.settles, unsettled, "{summary}");
+                assert_eq!(report.credit(), Verdict::Fail(cold_start, at), "{summary}");
+            }
+        }
+    }
 }
 
 /// `DamagedRoot` at a cell whose seed holds no earlier format rewrites no seed: the run is the legal run of the
@@ -2759,6 +2976,7 @@ fn a_damaged_root_plant_at_a_cell_that_holds_no_earlier_format_plants_nothing() 
     assert_eq!(hosts::expected(&report), Verdict::Pass);
 }
 
+/// Each volume has its own per-member attempt counts.
 #[test]
 fn a_hold_on_a_replacement_volume_counts_from_its_fresh_activation() {
     use crate::failover::report::RecoveryRefusal;
@@ -2771,13 +2989,17 @@ fn a_hold_on_a_replacement_volume_counts_from_its_fresh_activation() {
     let _agent = super::AgentPlant::set(&config);
     let _inline = Inline::set();
     let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        let future = (fleet.topology.members.iter())
+            .position(|of| of.host.get() == H1)
+            .expect("H1's member");
+        assert_eq!(
+            fleet.cells[FAULTED].attempt(future),
+            1,
+            "H1's one attempt on the volume s3 loses"
+        );
         fleet.run_hosts(live, slots)?;
         let member = fleet.cells[FAULTED].holder;
-        assert_eq!(
-            fleet.topology.members[member].host.get(),
-            H1,
-            "the loop's Replace names H1"
-        );
+        assert_eq!(member, future, "the loop's Replace names H1");
         let held_on_the_lost_volume =
             (fleet.log.held.iter()).any(|&(_, host, shard)| (host, shard) == (H3, S3));
         assert!(held_on_the_lost_volume, "{:?}", fleet.log.held);

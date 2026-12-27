@@ -9,7 +9,7 @@ use super::super::cell::measure::Stopped;
 use super::super::cell::owner::{CellRig, Opened, Refused};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::commands::Road;
-use super::owner::Inside;
+use super::owner::{Admitting, Attacher, Inside, Stored};
 use super::owner_tests::{Run, shape, tenured_by};
 use super::returned::{
     Asked, At, BLOCK, Barred, Clock, Deposed, FORMER, HOLDER, Outcome, Peer, Probe, REFUSAL,
@@ -269,6 +269,16 @@ impl<'a> Inside<'a, Sim<'a>> for Stood {
         let disk = rig.driver()?;
         self.control = rig.control().cloned();
         Ok(disk)
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut Sim<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+        _: &Stored,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
 
     fn binds(&self, _: &Sim<'a>, _: &FreshRecords<'_>) -> Result<(), String> {
@@ -1193,7 +1203,10 @@ fn a_byte_inside_the_cell_s_bytes_or_off_a_block_an_instant_and_no_successor_s_r
     }
     let set = [("BYTES", bytes.to_string())];
     let unset = words(&set);
-    assert_eq!(placed(&unset).unwrap_err(), "KESTRIKE_CELL_RETURNED_AT");
+    assert_eq!(
+        placed(&unset).unwrap_err(),
+        "KESTRIKE_CELL_RETURNED_AT is not set"
+    );
     let unnamed = [
         ("RUN", RUN.to_owned()),
         ("CYCLE", CYCLE.to_string()),
@@ -1203,7 +1216,7 @@ fn a_byte_inside_the_cell_s_bytes_or_off_a_block_an_instant_and_no_successor_s_r
     let unnamed = words(&unnamed);
     assert_eq!(
         placed(&unnamed).unwrap_err(),
-        "KESTRIKE_CELL_PEER_SUCCESSOR"
+        "KESTRIKE_CELL_PEER_SUCCESSOR is not set"
     );
 }
 
@@ -2080,6 +2093,7 @@ fn an_owner_with_no_earlier_open_exits_2_and_one_that_ends_ahead_of_its_driver_s
         return;
     }
     crate::exact_child::run(OWNER_AHEAD, std::time::Duration::from_secs(120), || {
+        custody::refuse_hugepages();
         let mut cycle = custody::Cycle::new();
         let caller = (super::super::cell::commands::own_euid(), (0, &host));
         let log = custody::Log::default();

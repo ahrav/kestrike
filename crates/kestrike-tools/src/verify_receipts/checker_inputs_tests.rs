@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::num::NonZeroU32;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::checker::{
@@ -158,6 +159,34 @@ fn a_declaration_without_tests_binds_the_recipe_the_sorted_patches_and_the_judge
         ])
     );
     assert_eq!(checkout.started(), "[judge-genmc][declared-sources]");
+}
+
+#[test]
+fn a_patch_or_a_tla_directory_that_refuses_its_listing_is_a_fault() {
+    if crate::ownership::real_uid() == 0 {
+        println!("the modes of the directories do not bind this process");
+        return;
+    }
+    let checkout = Checkout::new("inputs-refused", "[]");
+    checkout.file("verification/genmc/expected.json", r#"{"package": "p"}"#);
+    checkout.file("verification/genmc/patches/0001-first.patch", "");
+    checkout.file("tla/Board.tla", "");
+    for (job, refused) in [("genmc", "verification/genmc/patches"), ("tlc", "tla")] {
+        let directory = checkout.top().join(refused);
+        let mode = |mode| {
+            fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).expect("the mode");
+        };
+        assert!(checkout.inputs(job).is_ok(), "{job}");
+        mode(0o311);
+        let ended = checkout.inputs(job);
+        mode(0o700);
+        let fault = ended.expect_err(job);
+        let shown = directory.display().to_string();
+        assert!(
+            fault.contains("Permission denied") && fault.contains(&shown),
+            "{job}: {fault}"
+        );
+    }
 }
 
 #[test]

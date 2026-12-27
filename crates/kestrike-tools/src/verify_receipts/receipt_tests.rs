@@ -1307,6 +1307,62 @@ fn declared_lanes_are_the_selector_s_lists_and_fault_on_a_malformed_qualified_en
     }
 }
 
+const NO_PYTHON: &str =
+    "     Running unittests src/lib.rs (target/debug/deps/no_python-0123456789abcdef)";
+
+#[test]
+fn a_judgment_under_the_ordinary_cfg_reads_each_outcome_record_once_and_binds_its_digest() {
+    let run = format!(
+        "{NO_PYTHON}\n\nrunning 2 tests\ntest a ... ok\ntest b ... outok\n\ntest result: ok. \
+         2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+    );
+    let list = format!("{NO_PYTHON}\na: test\nb: test\n\n2 tests, 0 benchmarks\n");
+    let ignored = format!("{NO_PYTHON}\n\n0 tests, 0 benchmarks\n");
+    let record = "no_python-0123456789abcdef.31.outcomes";
+    let files = [
+        ("run.txt", run.as_str()),
+        ("list.txt", list.as_str()),
+        ("ignored.txt", ignored.as_str()),
+        (record, "ok a\nok b\n"),
+    ];
+    let words =
+        |words: &[&str]| -> Vec<Text> { words.iter().map(|word| Text::from(*word)).collect() };
+    let ordinary = words(&["--cfg=ordinary", "--crate=no-python", "--today=2026-01-01"]);
+    let loom = words(&["--cfg=loom", "--module=credit_model", "--today=2026-01-01"]);
+    let judged = |files: Files<'_>, cfg: &[Text]| {
+        let planted = Planted::new(files);
+        let evidence = planted.evidence();
+        let mut held = Held::new(&evidence);
+        let run = held.selected("run.txt").unwrap();
+        let judged = super::judged_selection(&checkout(), cfg, &mut held, run.as_ref(), Some("0"));
+        let judged = judged.unwrap();
+        assert_eq!(judged.unbound, Vec::<Text>::new());
+        let report = Value::Object(judged.report.expect("the judge wrote a report"));
+        let bound = held.digests.get(record).map(json::line);
+        (report, judged.summaries.map(Value::Object), bound)
+    };
+    let (report, summaries, bound) = judged(&files, &ordinary);
+    assert_eq!(line(&report, &["reason"]), "null");
+    assert_eq!(line(&report, &["code"]), "0");
+    assert_eq!(
+        line(&report, &["targets", "no_python", "unread_lines"]),
+        "1"
+    );
+    let passed = names(&summaries.expect("the run parsed"), &["no_python", "ok"]);
+    assert_eq!(passed, ["a", "b"]);
+    let digest = python::hexdigest(b"ok a\nok b\n");
+    assert_eq!(bound, Some(format!("{digest:?}")));
+
+    let (report, _, bound) = judged(&files[..3], &ordinary);
+    let counted = r#""no_python reports 1 executed outcomes for a summary of 2""#;
+    assert_eq!(line(&report, &["reason"]), counted);
+    assert_eq!(bound, None);
+
+    let (report, _, bound) = judged(&files, &loom);
+    assert_eq!(line(&report, &["credited"]), "false");
+    assert_eq!(bound, None);
+}
+
 /// A judged document whose parse finds no room is a crash of the read, which names the
 /// reservation, and no judge that wrote another document. `written` is the one reader of what
 /// the selection judge wrote. The document holds a summary whose `ok` names are 16,384 texts.

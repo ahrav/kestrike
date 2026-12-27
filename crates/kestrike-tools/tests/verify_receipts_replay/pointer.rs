@@ -1859,6 +1859,41 @@ const CASES: &[Case] = &[
         base: &[CREDIT], head: &[&[Set(F, BOUNDS, r#""three binders""#), Set(FILED, "bounds", r#""three binders""#)]],
         refused: &[("ledger-held", P, "its bounds are not its target's bounds text"),
             ("ledger-change", P, "its bounds differs from the base's")], ..BASE_F },
+    Case { name: "a held property comes to hold a text under a standing held status",
+        falsifier: "PT4: a text, which says what a held property's check is about, is written into the property while the status stands",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/text", r#""a text""#)]],
+        refused: &[("ledger-held", P, "its text at the commit"),
+            ("ledger-change", P, "its text differs from the base's")], ..BASE_F },
+    Case { name: "a held property comes to hold a form under a standing held status",
+        falsifier: "PT4: a form of its statement is written into a held property while the status stands",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/form", r#""always""#)]],
+        refused: &[("ledger-held", P, "its form at the commit"),
+            ("ledger-change", P, "its form differs from the base's")], ..BASE_F },
+    Case { name: "the kind of a held property's intent changes under a standing held status",
+        falsifier: "PT4: the kind of source that a held property's statement rests on is rewritten while the status stands",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/intent/kind", r#""doc""#)]],
+        refused: &[("ledger-held", P, "its intent.kind at the commit"),
+            ("ledger-change", P, "its intent.kind differs from the base's")], ..BASE_F },
+    Case { name: "a held property comes to hold a statement under a standing held status",
+        falsifier: "PT4: a statement is written into a held property while the status stands",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/statement", r#""a written statement""#)]],
+        refused: &[("ledger-held", P, "its statement at the commit"),
+            ("ledger-change", P, "its statement differs from the base's")], ..BASE_F },
+    Case { name: "a new check at a commit that lacks the head's change of the property's statement",
+        falsifier: "PT2: a check at another commit, which the comparison with the merge base releases, passes while the property's statement differs at that commit",
+        base: &[CREDIT], tip: &[&[Write("notes.md", "a note\n")]],
+        head: &[&[Set(F, "properties/0/statement", r#""a written statement""#), Set(F, NOTED, CHECK_TIP), Write(FILED, RECORD_TIP)]],
+        refused: &[("ledger-held", P, "its statement at the commit")], ..BASE_F },
+    Case { name: "a held property comes to hold a text against a reset",
+        falsifier: "PT4: the reset that passes is refused for the text the property comes to hold",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/text", r#""a text""#)], RESET], ..BASE_F },
+    Case { name: "a held property comes to hold a text against a fresh credit at a commit that holds it",
+        falsifier: "PT4: the fresh credit that passes is refused for the text the property comes to hold",
+        base: &[CREDIT], tip: &[&[Set(F, "properties/0/text", r#""a text""#)], RESET],
+        head: &[CREDIT, &[Set(F, NOTED, CHECK_TIP), Set(FILED, "check", CHECK_TIP)]], ..BASE_F },
+    Case { name: "a held property comes to write its statement as null, where the base and the check's commit hold no such member",
+        falsifier: "a member that one side lacks and the other writes as null is a changed item, and a ledger that writes the null out loses its credit",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/statement", "null")]], ..BASE_F },
     Case { name: "a credited row's witness changes",
         falsifier: "PT4: a credited row's witness is rewritten while its status stands",
         base: &[ROW_CREDITED], head: &[&[Set(E, "rows/1/witness", r#""another witness""#)]],
@@ -2406,6 +2441,11 @@ const CASES: &[Case] = &[
         head: &[&[Write(E, r#"{"rows": []}"#), Set(E, "rows/0", ROW_HELD),
             Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E],
         refused: &[("ledger-change", ROW, "the base's list does not name this ledger, so the row enters with it, and it enters as credited, not open$")], ..GOOD },
+    Case { name: "a ledger and its line of the list enter in one change, over a base with no file at the path, with open rows",
+        falsifier: "a ledger that enters the list with the change that writes its file is refused, whatever its rows read",
+        base: &[&[Remove(E)]],
+        head: &[&[Write(E, r#"{"rows": []}"#), Set(E, "rows/0", ROW_FREE),
+            Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E], ..GOOD },
     Case { name: "a list that names another ledger at the base comes to name a ledger whose file the base holds with a credited row",
         falsifier: "PT4: a base's list that names another ledger stands for the ledger that enters, and its credit stands as one the base holds",
         base: &[ROW_CREDITED, &[Write(LIST, "verification/b/ledger.json\n")]],
@@ -2476,6 +2516,11 @@ const CASES: &[Case] = &[
         falsifier: "a second frozen_paths key behind a tag is no key to the guard on a second key, and the rule compares the list one reader gives where the other reads another",
         head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n!!str frozen_paths:\n  - verification/e/others/\n")]],
         refused: &[("ledger-project", E, "is no plain key with its colon directly behind it")], ..ON_E },
+    Case { name: "a file changes whose name an item of the frozen paths writes as a word that a YAML reader takes for a Boolean",
+        falsifier: "PT4: a reader that leaves out an item it takes for no plain text drops the file of that name from the frozen paths, and the file changes beside a credited row",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - true\n"), Write("true", "a frozen file\n")]],
+        head: &[&[Append("true", "changed\n")]],
+        refused: &[("ledger-change", E, "\"true\", under the base's frozen_paths, differs from the base, and these rows read credited: e-unit-one-holds")], ..BASE_E },
     Case { name: "a credited row's judge names a project file whose list reads empty in a flow form, with no base",
         falsifier: "a head judged alone passes a credited row whose judge names a project file with no list the rule reads, on which the command row gives no verdict",
         head: &[&[Write(NAMED, "frozen_paths: []\n"), Set(E, JUDGE, J_NAMED)], ROW_CREDITED],
@@ -3023,13 +3068,13 @@ fn a_checkout_inside_another_repository_is_judged_by_no_commit_of_it() {
     );
 }
 
-/// The same holds for the comparison's base. The enclosing repository holds the fixture at its
-/// own top as well, so the contract comparison, whose reader resolves the base as it always
-/// did, finds its catalog there. No Git child of the rule reads that commit: its first read of
-/// the base, the list of ledgers, ends the run with a crash, where a read through the enclosing
-/// repository would find no list and pass.
-#[test]
-fn a_base_of_an_enclosing_repository_is_read_by_no_child_of_the_rule() {
+/// `a_base_of_an_enclosing_repository_names_no_commit` runs `admit` with `words` behind it in a
+/// checkout that holds no repository of its own and stands inside another one, whose one commit
+/// holds the fixture at its own top as well, so a read through the enclosing repository finds a
+/// catalog at that commit. A word `{root}` stands for the commit's id. It fails unless the run
+/// ends at exit 2 with the crash by which the contract comparison says that the base names no
+/// commit of the checkout.
+fn a_base_of_an_enclosing_repository_names_no_commit(words: &[&str]) {
     let (scratch, _removed) = CommandLine.scratch();
     let top = scratch.join("checkout");
     fs::create_dir(&top).expect("the checkout's directory is made");
@@ -3050,29 +3095,54 @@ fn a_base_of_an_enclosing_repository_is_read_by_no_child_of_the_rule() {
     run(&["add", "-A"]);
     run(&["commit", "-q", "-m", "the enclosing repository's commit"]);
     let root = run(&["rev-parse", "HEAD"]).trim().to_owned();
-    let args = ["admit", "--base", root.as_str()].map(OsString::from);
+    let args: Vec<OsString> = std::iter::once("admit")
+        .chain(words.iter().copied())
+        .map(|word| OsString::from(word.replace("{root}", &root)))
+        .collect();
     let (code, stdout, _) =
         CommandLine.run(&top, &args, &[("PATH".into(), "/usr/bin:/bin".into())]);
     let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
     let report = json::parse(&stdout).unwrap_or(Value::Null);
     let crash = json::line(member(&report, "crash"));
-    let unread = format!("unreadable {LIST} at {root}");
+    let unnamed = format!("--base '{root}' names no commit of this checkout");
     assert!(
-        code == 2 && crash.contains(&unread),
-        "exit {code}, report {stdout}"
+        code == 2 && crash.contains(&unnamed),
+        "{words:?}: exit {code}, crash {crash}"
     );
 }
 
+/// The same holds for the comparison's base, in a run that reads the list of ledgers. The
+/// contract comparison stands ahead of the rule and resolves the base in the checkout's own
+/// repository alone, as the rule's reads do: Git's search ends at the checkout's top, so the
+/// base names no commit of the checkout and the run ends with that crash. A comparison that
+/// resolved the base through the enclosing repository would hold the checkout's catalog to
+/// that repository's commit.
+#[test]
+fn a_base_of_an_enclosing_repository_names_no_commit_to_a_run_that_reads_the_list() {
+    a_base_of_an_enclosing_repository_names_no_commit(&["--base", "{root}"]);
+}
+
+/// A run that names the base and its ledgers ends the same way, at the contract comparison's
+/// first question of the base. A comparison that resolved the base through the enclosing
+/// repository would compare the checkout's catalog with that repository's, ahead of the rule's
+/// first read of a named ledger at the base.
+#[test]
+fn a_base_of_an_enclosing_repository_names_no_commit_to_a_run_that_names_its_ledgers() {
+    let words = ["--base", "{root}", "--ledger", E, "--ledger", F];
+    a_base_of_an_enclosing_repository_names_no_commit(&words);
+}
+
 /// A checkout below a directory whose name holds a colon cannot end Git's search at its top by
-/// the variable that ends it, which separates its entries by colons. The rule then asks Git
+/// the variable that ends it, which separates its entries by colons. The contract comparison and
+/// the rule then ask Git
 /// which repository it finds from the top. A checkout with a repository of its own is judged as
 /// any other: a held status at its root commit passes, and so does a run with a base and no
 /// ledger. A checkout there with no repository of its own, inside another one, is judged by no
 /// commit of that other repository: a held status ends the run with a crash that names the
 /// directory, and with no pass and no refusal. The same holds where the repository above names
 /// the checkout as its work tree by `core.worktree`: Git then prints the checkout's own path as
-/// that repository's top level, and the checkout holds no `.git` entry that names it, so the
-/// rule reads neither a check's commit nor a base of it.
+/// that repository's top level, and the checkout holds no `.git` entry that names it, so
+/// neither the comparison nor the rule reads a check's commit or a base of it.
 #[test]
 fn a_checkout_below_a_directory_with_a_colon_is_judged_in_its_own_repository_alone() {
     let (scratch, _removed) = CommandLine.scratch();
