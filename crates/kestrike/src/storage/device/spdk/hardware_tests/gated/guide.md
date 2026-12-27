@@ -1719,8 +1719,8 @@ readiness step that failed.
 A connect that leaves a controller attached parks its thread inside the cache's connect and does not
 return. The owner then writes no open record. The start waits `KESTRIKE_CELL_LIMIT_S`, seconds of
 `CLOCK_MONOTONIC` that it counts from its launch of the owner's unit, ends as a failed start and stops the
-unit. With no IOMMU the device stays held until the host's next boot; with one, the start releases it
-behind the unit's end.
+unit. With no IOMMU the device stays bound under the stop mark of its boot, as behind a `kill` on such a
+host; with one, the start releases it behind the unit's end.
 
 **The shape's check.** The rig keeps the fixture gate, which the test build alone compiles, and runs the
 cache's public check itself: behind either connect it calls `AttachShape::admit_granted` over the tenure's
