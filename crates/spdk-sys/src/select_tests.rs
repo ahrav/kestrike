@@ -2040,6 +2040,23 @@ fn the_warm_up_starts_the_launcher_in_a_case_s_environment_with_the_inherited_pa
 
 const HOST_PROGRAMS: [&str; 4] = ["meson", "ninja", "autoreconf", "nasm"];
 
+/// `host_libraries_absent` writes the stand-in `pkg-config` of a stub directory. It exits 1 where
+/// the words are `--exists` and one of the four libraries `build` asks for ahead of its clone, as
+/// on a host that holds none of them, and hands every other start to the first `pkg-config` on
+/// `PATH` outside its own directory.
+fn host_libraries_absent(stub: &Path) {
+    executable(
+        stub,
+        "pkg-config",
+        "case \"$*\" in\n  \
+         '--exists libarchive'|'--exists libbsd'|'--exists jansson'|'--exists libpcap') exit 1 ;;\n\
+         esac\nhere=$(dirname \"$0\") rest=\nIFS=: read -r -a entries <<<\"$PATH\"\n\
+         for entry in \"${entries[@]}\"; do\n  \
+         [ \"$entry\" = \"$here\" ] || rest+=${rest:+:}$entry\ndone\n\
+         PATH=$rest exec pkg-config \"$@\"\n",
+    );
+}
+
 fn pinned(name: &str) -> String {
     let text = std::fs::read_to_string(script()).unwrap();
     text.lines()
@@ -2059,6 +2076,7 @@ fn build_stubs(stub: &Path, configure: &str, make: &str) {
     for program in HOST_PROGRAMS {
         executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
     }
+    host_libraries_absent(stub);
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     executable(
         stub,
@@ -2642,6 +2660,7 @@ fn recording_git(stub: &Path) -> PathBuf {
     for program in HOST_PROGRAMS {
         executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
     }
+    host_libraries_absent(stub);
     executable(
         stub,
         "git",
