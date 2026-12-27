@@ -570,6 +570,14 @@ fn the_prefetchable_bar_must_be_mapped_write_combining() {
         fixture.host.pci(ENI_BDF).join("driver"),
     )
     .unwrap();
+    // The debug file system's directory stands and holds no PAT table, so the rule shows the
+    // table's path and the read of it fails.
+    let unwritten = fixture.root.join(pat);
+    fs::create_dir_all(unwritten.parent().unwrap()).unwrap();
+    assert!(
+        fixture.host.kernel(&unwritten).is_ok() && !unwritten.exists(),
+        "premise: the rule shows the path of a PAT table that does not stand"
+    );
     assert_eq!(
         check(PatTable),
         Err(WcError::Unverifiable),
