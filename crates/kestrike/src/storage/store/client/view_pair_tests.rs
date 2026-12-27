@@ -42,6 +42,8 @@ struct World {
     singles: u64,
     pairs: u64,
     short: bool,
+    /// When `single_out` is true, `Drawn::read` returns `Err(Unavailable)` for the shard record.
+    single_out: bool,
 }
 
 struct Drawn {
@@ -99,6 +101,9 @@ impl Drawn {
 impl Store for Drawn {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.world.borrow_mut().singles += u64::from(matches!(key, Key::Shard(_)));
+        if self.world.borrow().single_out && matches!(key, Key::Shard(_)) {
+            return Err(Unavailable);
+        }
         let ahead = self.drawn_commits();
         self.commit(ahead);
         self.one(key)
@@ -154,6 +159,7 @@ fn host(seed: Option<u64>) -> (Client<Drawn, MemLog>, Rc<RefCell<World>>) {
         singles: 0,
         pairs: 0,
         short: false,
+        single_out: false,
     }));
     let store = Drawn {
         inner,
@@ -263,4 +269,31 @@ fn a_pair_answered_with_one_result_returns_both_reads_unavailable() {
     assert_eq!(shard_read.err(), Some(StoreError::Unavailable));
     assert_eq!(world.borrow().singles, 0);
     assert!(!host.withdrawn());
+}
+
+#[test]
+fn a_pair_behind_a_moved_volume_record_whose_second_shard_read_fails_returns_its_shard_read_beside_an_unavailable_volume_read()
+ {
+    let (mut host, world) = host(None);
+    host.read_volume(record().active).unwrap();
+    {
+        let mut world = world.borrow_mut();
+        world.answer.commits[0] = Commits::Volume;
+        world.single_out = true;
+    }
+    let (volume_read, shard_read) = host.read_view(record().active, shard(), SENT_AT);
+    assert_eq!(volume_read.err(), Some(StoreError::Unavailable));
+    let shard_read = shard_read.expect("the pair's shard read");
+    assert_eq!(
+        (shard_read.version().get(), shard_read.sent_at),
+        (1, Some(SENT_AT))
+    );
+    assert_eq!(world.borrow().singles, 1, "the shard record was read again");
+    assert!(!host.withdrawn());
+    {
+        let mut world = world.borrow_mut();
+        world.answer = QUIET;
+        world.single_out = false;
+    }
+    assert_eq!(view(&mut host), Some((2, 1)), "the next view");
 }
