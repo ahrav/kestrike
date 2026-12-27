@@ -7263,7 +7263,8 @@ fn an_entry_behind_a_link_that_a_mount_shows_is_refused_as_unreadable() {
 /// base. A whole sysfs that its parent link stacks at the base, over the sysfs that holds the tmpfs, hides the
 /// tmpfs, and the entry reads. The tmpfs listed ahead of a sysfs with no parent link between the two leaves the
 /// mount on top at the base to the order of the list, and the entry counts as covered. An entry that does not
-/// pass the directory reads under each table.
+/// pass the directory reads under each table. Where an entry reads, the case reads its text: an answer that the
+/// entry is absent is no refusal either.
 #[test]
 fn a_parent_step_keeps_the_cover_of_the_directory_it_leaves() {
     let fixture = Fixture::new(4096);
@@ -7284,6 +7285,17 @@ fn a_parent_step_keeps_the_cover_of_the_directory_it_leaves() {
         fixture.table(&table);
         assert_eq!(refused(&fixture, entry), expected, "{table:?}");
         assert!(!refused(&fixture, "example/result"));
+        let read = |listing: &str| fixture.host.kernel_text(&fixture.host.sys.join(listing));
+        assert_eq!(
+            read(entry).as_deref(),
+            (!expected).then_some("2"),
+            "the text behind the parent steps, {table:?}"
+        );
+        assert_eq!(
+            read("example/result").as_deref(),
+            Some("2"),
+            "the text of the entry that passes no directory, {table:?}"
+        );
     }
 }
 
@@ -8851,10 +8863,14 @@ fn a_mount_at_the_base_that_only_the_order_of_the_records_places_on_top_answers_
 /// A whole `sysfs` at the `sys` base certifies a missing name only where parent links place it on top there. Two
 /// whole `sysfs` records at the base with no parent link between them leave the mount that path lookup reaches
 /// unknown, whichever the table lists last, and so does such a record beside two that a parent link stacks:
-/// `Host::whole` names no mount there. `Host::shown` counts a controller listing that is missing below them as
-/// covered, so the resolution answers that the controllers cannot be verified, and the board's asset tag counts
-/// as covered. Where the second record names the first as its parent, `Host::whole` names the second, the miss is
-/// the kernel's own and the tag reads.
+/// `Host::whole` names no mount there. `Host::shown` counts a controller listing that is missing below them
+/// as covered, so the resolution answers that the controllers cannot be verified, and the board's asset tag
+/// counts as covered. Where the second record names the first as its parent, `Host::whole` names the second,
+/// the miss is the kernel's own and the tag reads. The links are held to ancestry, and a listed parent alone
+/// does not pass: with a second root record that names itself as its parent, and each of two whole `sysfs` at
+/// the base attached to another of the two roots, each names a listed parent, neither stands above the other,
+/// and `Host::whole` names no mount. No kernel prints that table; the row holds the test of the links apart
+/// from the question whether a record names a parent at all.
 #[test]
 fn two_whole_sysfs_mounts_at_the_base_with_no_parent_link_between_them_certify_no_miss() {
     let fixture = Fixture::new(4096);
@@ -8886,6 +8902,15 @@ fn two_whole_sysfs_mounts_at_the_base_with_no_parent_link_between_them_certify_n
             unverifiable.clone(),
             None,
             "the one named as its own parent listed first",
+        ),
+        (
+            format!(
+                "30 30 0:50 / / rw - tmpfs tmpfs rw\n{attached}31 30 0:25 / /sys rw - sysfs sysfs rw\n"
+            ),
+            None,
+            unverifiable.clone(),
+            None,
+            "two that each name another root record as their parent",
         ),
         (
             format!("{unlinked}{attached}{STACKED_SYS}"),
@@ -9433,18 +9458,26 @@ fn a_base_outside_a_fixture_is_held_to_the_mount_id_statx_reports_for_it() {
     }
 }
 
-/// A mount below the base's canonical name that holds a name looked up while the base resolves covers
-/// every entry below the base. The rule walks the lookups of the base's own resolution beside the entry's: here
-/// a `tmpfs` stands over a directory of the whole `proc` mount, and the base is a link whose text leads through
-/// that directory back to the mount's root, so the kernel looks a name up inside the `tmpfs` on the way to each
-/// entry below the base. It does so where the `tmpfs` holds a link on that way and where the text descends into it
-/// and steps back out with no link there. The base as spelled stands on the whole `proc` mount, and the boot ID
-/// still counts as covered: under the admitted bind, whose layout allows no second mount below the base, and
-/// under the whole `proc` alone. The same links with no record for the `tmpfs` read under both. A base spelled
-/// by a name that is not absolute is walked from the working directory: the same link read through it is
-/// refused with the record and reads without it. A link on the way that stands beside the base, in a directory
-/// of the root file system, is no place below the base and refuses nothing, also where a mount below the base
-/// stands at the link's own name: a place of the base's walk under no name of the base joins no judgment.
+/// A mount below the base's canonical name that holds a name looked up while the base resolves is a candidate
+/// for every entry below the base, and the `tmpfs` of these rows covers the boot ID. The rule walks the lookups
+/// of the base's own resolution beside the entry's: here a `tmpfs` stands over a directory of the whole `proc`
+/// mount, and the base is a link whose text leads through that directory back to the mount's root, so the kernel
+/// looks a name up inside the `tmpfs` on the way to each entry below the base. It does so where the `tmpfs`
+/// holds a link on that way and where the text descends into it and steps back out with no link there. The base
+/// as spelled stands on the whole `proc` mount, and the boot ID still counts as covered: under the admitted
+/// bind, whose layout allows no second mount that the lookup reaches below the base, whichever of the two the
+/// table lists last, and under the whole `proc` alone. The same links with no record for the `tmpfs` read under
+/// both. A base spelled by a name that is not absolute is walked from the working directory: the same link read
+/// through it is refused with the record and reads without it. A link on the way that stands beside the base,
+/// in a directory of the root file system, is no place below the base and refuses nothing, also where a mount
+/// below the base stands at the link's own name: a place of the base's walk under no name of the base joins no
+/// judgment. A link below the base on that way that is a task's place link refuses every entry, as such a link
+/// on an entry's own way does: a base that is a link to `cwd` in a process's directory of the whole `proc`,
+/// itself a link back to the mount's root, is refused with no mount below the base, and the same text under a
+/// name that is no task's link reads. Each judgment walks the base's names anew: on one table read once, the
+/// base through the link beside it reads, and the base then pointed through the `tmpfs` at the same directory
+/// is refused. Those two rows hold two judgments in a row and nothing of the time between a verdict and the
+/// caller's open.
 #[test]
 fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entry_below_it() {
     super::fixture::in_own_working_directory(|| {
@@ -9480,6 +9513,11 @@ fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entr
                     format!("{whole}{bind}{on_the_way}"),
                     None,
                     "the admitted bind and the mount on the base's way",
+                ),
+                (
+                    format!("{whole}{on_the_way}{bind}"),
+                    None,
+                    "the mount on the base's way and the admitted bind listed behind it",
                 ),
                 (
                     format!("{whole}{on_the_way}"),
@@ -9543,15 +9581,57 @@ fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entr
                 "a base that is a link to a link beside it, under {rows:?}"
             );
         }
+        let task = held.join("4242");
+        fs::create_dir(&task).unwrap();
+        for (name, read) in [("cwd", None), ("kept", Some(BOOT))] {
+            symlink("..", task.join(name)).unwrap();
+            fs::remove_file(&host.proc).unwrap();
+            symlink(task.join(name), &host.proc).unwrap();
+            table(whole);
+            let judged = host.kernel(&boot).map(drop).map_err(|error| error.kind());
+            assert_eq!(
+                judged.err(),
+                read.is_none().then_some(io::ErrorKind::Other),
+                "the judgment of a base that is a link to the link {name} in a process's directory below it"
+            );
+            assert_eq!(
+                host.kernel_text(&boot).as_deref(),
+                read,
+                "a base that is a link to the link {name} in a process's directory below it, under the whole \
+                 proc alone"
+            );
+        }
+        fs::remove_file(&host.proc).unwrap();
+        symlink(fixture.root.join("via"), &host.proc).unwrap();
+        table(&format!("{whole}{on_the_way}"));
+        let text = host.mount_table().unwrap();
+        let mounts = super::identity::Mounts::of(&text, host).unwrap();
+        assert!(
+            host.shown(&mounts, &boot).is_ok(),
+            "premise: the base through the link beside it reads under the table"
+        );
+        fs::remove_file(&host.proc).unwrap();
+        symlink(held.join("fs/base"), &host.proc).unwrap();
+        let judged = host.shown(&mounts, &boot).map(drop);
+        assert_eq!(
+            judged.map_err(|error| error.kind()),
+            Err(io::ErrorKind::Other),
+            "the same table, read once, with the base now through the mount on its way"
+        );
     });
 }
 
 /// The names of a base are walked for the second judgment as for the first. Under a table that names the base's
 /// mount at another spelling than the base's canonical name, a `tmpfs` at that spelling that holds a link on the
 /// way to the base covers the boot ID, and the same links read with no record for it. The link stands under the
-/// base's canonical name in one layout and under the table's spelling in the other: the fixture folds no case, so
-/// the two spellings are two directories, and the second judgment counts a place of the base's walk under
-/// either.
+/// base's canonical name in one layout and under the table's spelling in the other: the fixture folds no case,
+/// so the two spellings are two directories, and the second judgment counts a place of the base's walk under
+/// either. The first judgment counts such a place under the canonical name alone: a `tmpfs` over the directory
+/// `fs` below the canonical name covers the boot ID where the link stands in that directory, and where the link
+/// stands in the directory `fs` below the table's spelling that `tmpfs` is on no lookup and the boot ID reads.
+/// A task's place link on the base's way refuses in the second judgment as in the first: with the base a link
+/// to `cwd` in a process's directory under the table's spelling, the boot ID counts as covered with no mount
+/// on the way, and the same text under a name that is no task's link reads.
 #[test]
 fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_mount_at() {
     for (spelling, place) in [
@@ -9563,6 +9643,7 @@ fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_moun
         let held = fixture.root.join("host/PROC");
         let link = fixture.root.join(spelling).join("fs/base");
         fs::create_dir_all(link.parent().unwrap()).unwrap();
+        fs::create_dir_all(held.join("fs")).unwrap();
         symlink(&held, &link).unwrap();
         fs::remove_file(&host.proc).unwrap();
         symlink(&link, &host.proc).unwrap();
@@ -9573,6 +9654,11 @@ fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_moun
                 "24 22 0:40 / /host/proc/fs rw - tmpfs tmpfs rw\n",
                 None,
                 "a mount that holds a link of the base",
+            ),
+            (
+                "24 20 0:40 / /host/PROC/fs rw - tmpfs tmpfs rw\n",
+                (spelling == "host/proc").then_some(BOOT),
+                "a mount over the directory fs below the canonical name",
             ),
             ("", Some(BOOT), "no mount on the base's way"),
         ] {
@@ -9590,6 +9676,38 @@ fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_moun
             );
         }
     }
+    let fixture = respelled();
+    let host = &fixture.host;
+    let held = fixture.root.join("host/PROC");
+    let task = fixture.root.join("host/proc/4242");
+    fs::create_dir_all(&task).unwrap();
+    fs::write(held.join(super::identity::PLANTED_BASE), "22\n").unwrap();
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    fixture.table(&format!("{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}"));
+    let text = host.mount_table().unwrap();
+    let checked = super::identity::Mounts::of(&text, host).is_ok();
+    assert!(
+        checked,
+        "premise: the table's check passes with no mount on the base's way"
+    );
+    for (name, read) in [("cwd", None), ("kept", Some(BOOT))] {
+        symlink(&held, task.join(name)).unwrap();
+        fs::remove_file(&host.proc).unwrap();
+        symlink(task.join(name), &host.proc).unwrap();
+        let judged = host.kernel(&boot).map(drop).map_err(|error| error.kind());
+        assert_eq!(
+            judged.err(),
+            read.is_none().then_some(io::ErrorKind::Other),
+            "the judgment of a base that is a link to the link {name} in a process's directory under the table's \
+             spelling"
+        );
+        assert_eq!(
+            host.kernel_text(&boot).as_deref(),
+            read,
+            "the boot ID below a base that is a link to the link {name} in a process's directory under the \
+             table's spelling"
+        );
+    }
 }
 
 /// The walk of a base's own names hands on each place below the root, with what it saw there, and nothing where
@@ -9599,11 +9717,15 @@ fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_moun
 /// whose spelling names an absent directory gives nothing. A base that is not absolute is walked from the working
 /// directory: spelled from a directory beside the base it gives the base's place, and nothing once that
 /// directory is gone or where the kernel reports no mount ID or no inode, by which the walk holds the
-/// directory's printed name to the directory the thread holds. The walk follows 40 links, as the kernel does on
+/// directory's printed name to the directory the thread holds. It gives nothing as well where the kernel reports
+/// both of the held directory and withholds one from the record of the printed name alone: the rows spare the
+/// walk's first `statx` record and read that it was taken. The walk follows 40 links, as the kernel does on
 /// the fixture's own links, where a chain of 40 resolves and a chain of 41 fails as a loop: it gives the 40
 /// links and the base's place behind them, and nothing behind 41. The rule counts an entry as covered where this
-/// walk gives nothing; no fixture reaches that arm through the rule, since the base's canonical name fails
-/// first on the same inputs.
+/// walk gives nothing. No case over a fixture reaches that arm through the rule, which ends earlier on the same
+/// inputs: a base behind an absent name, behind 41 links or below a working directory that is gone leaves the
+/// entry or the base's canonical name unresolved, and where the kernel reports no mount ID or no inode the read
+/// of the base's own place gives nothing first.
 #[test]
 fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_end() {
     super::fixture::in_own_working_directory(|| {
@@ -9611,27 +9733,14 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
         let fixture = Fixture::new(4096);
         let root = fs::canonicalize(&fixture.root).unwrap();
         let real = root.join("proc");
-        let kept = |base: &Path| {
-            let places = super::identity::base_lookups(&root, base)?;
-            let seen = |seen: &Seen| match seen {
-                Seen::Name => "a name",
-                Seen::Link => "a link",
-                Seen::Outside => "a step outside",
-            };
-            Some(
-                places
-                    .iter()
-                    .map(|(what, place)| (seen(what), place.clone()))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let own = Some(vec![("a name", PathBuf::from("proc"))]);
+        let kept = |base: &Path| super::identity::base_lookups(&root, base);
+        let own = Some(vec![(Seen::Name, PathBuf::from("proc"))]);
         assert_eq!(kept(&real), own, "a plain base");
         assert_eq!(
             kept(&root.join("sys/../proc")),
             Some(vec![
-                ("a name", PathBuf::from("sys")),
-                ("a name", PathBuf::from("proc")),
+                (Seen::Name, PathBuf::from("sys")),
+                (Seen::Name, PathBuf::from("proc")),
             ]),
             "a base spelled through a directory beside it"
         );
@@ -9644,8 +9753,8 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
         assert_eq!(
             kept(&real.join("alias")),
             Some(vec![
-                ("a link", PathBuf::from("proc/alias")),
-                ("a name", PathBuf::from("proc")),
+                (Seen::Link, PathBuf::from("proc/alias")),
+                (Seen::Name, PathBuf::from("proc")),
             ]),
             "a base that is a link below its canonical name"
         );
@@ -9665,6 +9774,20 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
                 unreported, None,
                 "a base that is not absolute, where the kernel reports no {what} to hold the working \
                  directory's printed name to the held directory"
+            );
+            super::identity::SPARED.set(1);
+            super::held_directory::UNREPORTED.set(withheld);
+            let unreported = kept(Path::new("../proc"));
+            super::held_directory::UNREPORTED.set(0);
+            assert_eq!(
+                super::identity::SPARED.replace(0),
+                0,
+                "premise: the walk read the held directory's record, the one spared, and went on"
+            );
+            assert_eq!(
+                unreported, None,
+                "a base that is not absolute, where the kernel reports the {what} of the held directory and \
+                 not of the working directory's printed name"
             );
         }
         fs::remove_dir(&beside).unwrap();
@@ -9688,9 +9811,9 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
             Some(Some(libc::ELOOP)),
             "premise: the kernel refuses a chain of 41 links as a loop"
         );
-        let behind_40: Vec<(&str, PathBuf)> = (1..=40)
-            .map(|number| ("a link", PathBuf::from(format!("link{number}"))))
-            .chain([("a name", PathBuf::from("proc"))])
+        let behind_40: Vec<(Seen, PathBuf)> = (1..=40)
+            .map(|number| (Seen::Link, PathBuf::from(format!("link{number}"))))
+            .chain([(Seen::Name, PathBuf::from("proc"))])
             .collect();
         assert_eq!(kept(&link(1)), Some(behind_40), "a base behind 40 links");
         assert_eq!(kept(&link(0)), None, "a base behind 41 links");
