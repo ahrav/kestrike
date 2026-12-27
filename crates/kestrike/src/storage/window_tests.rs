@@ -4,7 +4,7 @@ use super::IO_UNIT;
 use super::attempt_tests::invalidate;
 use super::extent::HeldPhase;
 use super::lookup_tests::{key, lookup, publish};
-use super::maintain_tests::{evicted_by, generous, resident, storage_capped, watermarks};
+use super::maintain_tests::{evicted_by, generous, maintain, resident, storage_capped, watermarks};
 use super::owner::Storage;
 use super::owner_fixture::held_units;
 use super::publish_tests::RETRIES;
@@ -254,4 +254,145 @@ fn a_unit_that_no_slot_holds_keeps_the_window_clear_of_it() {
         0,
     );
     access.release();
+}
+
+#[test]
+fn a_window_spares_the_object_published_into_the_kept_run_since_the_run_last_stood() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "of the windows at units 8, 9 and 10, each two unread residents, the lowest"
+    );
+    assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11, 20, 25 and 31");
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(
+        held_units(&storage, id),
+        (8, 2),
+        "the one run of two units or more is the kept run, taken from its start"
+    );
+    assert_eq!(
+        runs(&storage),
+        (5, 2, 0),
+        "units 10 and 11 stand under the kept run of four, and five free units meet the low mark"
+    );
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "the window at unit 8 holds the new object alone, the one at 9 a unit of it, and the one at 10 two older residents"
+    );
+    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 13, 14, 21, 26]);
+    assert_eq!(
+        missing(&storage, 40..=40),
+        [0u8; 0],
+        "the new object is found"
+    );
+    assert_eq!(runs(&storage), (7, 4, 0), "units 10 to 13 are one run");
+}
+
+#[test]
+fn a_span_with_a_new_object_in_every_position_gives_up_the_position_of_the_fewest() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    free(&storage, &[9, 10, 14, 15]);
+    assert_eq!(
+        runs(&storage),
+        (9, 4, 0),
+        "units 8 to 11, 13 and 14, 20, 25 and 31"
+    );
+    assert_eq!(evicted_by(&storage, 60), 0, "the run stands");
+    let right = publish(&storage, key(41), u64::MAX, &resident(2));
+    let left = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(
+        (held_units(&storage, right), held_units(&storage, left)),
+        ((13, 2), (8, 2)),
+        "the first takes the run of two units and the second the start of the kept run"
+    );
+    assert_eq!(runs(&storage), (5, 2, 0), "units 10 and 11, 20, 25 and 31");
+    assert_eq!(
+        evicted_by(&storage, 60),
+        1,
+        "the windows at units 8, 9 and 10 each hold one new object, and the one at 8 no other resident"
+    );
+    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 14, 15, 21, 26]);
+    assert_eq!(missing(&storage, 40..=41), [40]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11 are one run");
+}
+
+#[test]
+fn a_window_s_victim_that_the_journal_refuses_leaves_the_call_with_no_more_work() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    storage.with_suffix(|log| log.hold(true)).unwrap();
+    for call in 0..3 {
+        let report = maintain(&storage);
+        assert_eq!(
+            (report.suffix_refused, report.evicted),
+            (1, 0),
+            "call {call}: the window's first victim is named again and its record refused: {report:?}"
+        );
+        assert!(
+            report.headroom.done && !report.more_work,
+            "call {call}: a refused record is no work a turn's next call can do: {report:?}"
+        );
+    }
+    assert_eq!(missing(&storage, 1..=31), [11, 12, 21, 26]);
+    storage.with_suffix(|log| log.hold(false)).unwrap();
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "the same window goes on once the journal takes its records"
+    );
+    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11 are one run");
+}
+
+#[test]
+fn a_new_object_stays_new_while_evictions_in_flight_stand_for_the_kept_run() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    assert_eq!(evicted_by(&storage, 60), 2, "the window at unit 8");
+    let singles = [50, 51].map(|n| publish(&storage, key(n), u64::MAX, &[n; 100]));
+    assert_eq!(
+        singles.map(|id| held_units(&storage, id)),
+        [(20, 1), (25, 1)],
+        "each takes the lowest run of one unit"
+    );
+    assert_eq!(runs(&storage), (5, 4, 0), "units 8 to 11 and 31");
+    assert_eq!(evicted_by(&storage, 60), 0, "both marks are met");
+    read(&storage, &[1, 2, 4]);
+    let mut pinned = storage.register().unwrap();
+    let protected = pinned.enter().unwrap();
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(held_units(&storage, id), (8, 2));
+    assert_eq!(runs(&storage), (3, 2, 0), "two units under the low mark");
+    assert_eq!(
+        evicted_by(&storage, 200),
+        2,
+        "the hand passes the read keys 1, 2 and 4 and takes keys 3 and 5 for the low mark"
+    );
+    assert_eq!(
+        runs(&storage),
+        (3, 2, 2),
+        "the two units in flight stand for the low mark and for the kept run"
+    );
+    drop(protected);
+    drop(pinned);
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "units 2 and 4 return apart, and the window at unit 10 holds two older residents"
+    );
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [3, 5, 9, 10, 11, 12, 13, 14, 21, 26]
+    );
+    assert_eq!(
+        missing(&storage, 40..=40),
+        [0u8; 0],
+        "the new object is found"
+    );
+    assert_eq!(missing(&storage, 50..=51), [0u8; 0]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 10 to 13 are one run");
 }

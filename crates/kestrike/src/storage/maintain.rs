@@ -1051,6 +1051,9 @@ impl<P: Platform> Storage<P> {
                     .expect("the stage minimum covered the predicate read");
                 let read = self.read_domain(tables, marks);
                 short = read.short();
+                if !short && read.longest_run >= read.kept_run {
+                    tables.queue().mark_met();
+                }
                 if read.kept_run != 0 && read.longest_run >= read.kept_run {
                     self.maintain.window().end();
                 }
@@ -1238,7 +1241,12 @@ impl<P: Platform> Storage<P> {
             Stepped::Named => evicted.commit != Some(Commit::Contended),
             Stepped::Waiting | Stepped::Allowance | Stepped::Resting => true,
         };
-        report.more_work |= matches!(stepped, Stepped::Passing | Stepped::Named);
+        let refused = evicted.commit == Some(Commit::History);
+        report.more_work |= match stepped {
+            Stepped::Passing => true,
+            Stepped::Named => !refused,
+            Stepped::Waiting | Stepped::Allowance | Stepped::Resting => false,
+        };
         report.beyond_allowance |= stepped == Stepped::Allowance;
         report.blocked_by_readers_or_io |= stepped == Stepped::Resting;
     }

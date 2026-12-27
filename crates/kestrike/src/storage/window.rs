@@ -16,6 +16,10 @@ pub(super) const ROUND: u32 = 4;
 
 pub(super) const REST_PASSES: u64 = 12;
 
+/// Only victims among the first `NEWEST` members of [`Queue::since_met`](super::policy::Queue::since_met)
+/// contribute to the first cost component.
+pub(super) const NEWEST: usize = 512;
+
 const UNNAMED: u8 = u8::MAX;
 
 const FIXED: u8 = u8::MAX - 1;
@@ -209,9 +213,21 @@ impl Window {
 }
 
 impl Window {
+    fn newest(&self, tables: &mut Tables<'_>) -> u128 {
+        let holders = &self.holders[..self.count];
+        let mut newest = 0u128;
+        for member in tables.queue().since_met().take(NEWEST) {
+            if let Ok(index) = holders.binary_search_by_key(&member, |holder| holder.slot) {
+                newest |= 1 << index;
+            }
+        }
+        newest
+    }
+
     fn decide(&mut self, tables: &mut Tables<'_>, live: &Pool) {
         let records = live.records();
         let free = tables.extents().free_in(self.start, self.len);
+        let newest = self.newest(tables);
         let (mut evictable, mut in_flight, mut read) = (0u128, 0u128, 0u128);
         for (index, holder) in self.holders[..self.count].iter().enumerate() {
             let current = records[holder.slot as usize].ident.load(Ordering::Relaxed);
@@ -225,7 +241,7 @@ impl Window {
             }
         }
         let wide = self.units as usize;
-        let mut best: Option<((u32, u32, usize), u128)> = None;
+        let mut best: Option<((u32, u32, u32, usize), u128)> = None;
         for position in 0..=self.len as usize - wide {
             let mut holders = 0u128;
             let fixed = (position..position + wide).any(|unit| {
@@ -244,6 +260,7 @@ impl Window {
             }
             let victims = holders & evictable;
             let cost = (
+                (victims & newest).count_ones(),
                 victims.count_ones(),
                 (victims & read).count_ones(),
                 position,

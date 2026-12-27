@@ -77,6 +77,11 @@
 //! `covered` names a member, every member from the tail through `covered`
 //! was already linked when `covered` was set.
 //!
+//! Met repair: unlinking the member named by `met` moves `met` to its
+//! tail-side neighbour, or to [`POLICY_NONE`] if the member was the tail.
+//! While `met` names a member, every member from the tail through `met` was
+//! linked when `met` was set.
+//!
 //! SIEVE's visited bit lives in each slot's lifetime word (see the `word`
 //! module), beside the incarnation it describes: the registered retain sets
 //! it in the exchange that takes its right, the hand clears it under the
@@ -173,6 +178,9 @@ pub(crate) struct Domain {
     pub hand: u32,
     /// `covered` names a linked member or equals [`POLICY_NONE`].
     pub covered: u32,
+    /// `met` names the head recorded by [`Queue::mark_met`] or its nearest
+    /// surviving tail-side neighbour, or equals [`POLICY_NONE`].
+    pub met: u32,
     /// Linked members.
     pub members: u32,
     /// Slots with [`DETACHED`] set: retired members whose extent has not
@@ -201,6 +209,7 @@ impl Domain {
         tail: POLICY_NONE,
         hand: POLICY_NONE,
         covered: POLICY_NONE,
+        met: POLICY_NONE,
         members: 0,
         detached: 0,
         in_flight: 0,
@@ -401,6 +410,9 @@ impl<'a, S: PolicySlot> Queue<'a, S> {
         if self.domain.covered == slot as u32 {
             self.domain.covered = next;
         }
+        if self.domain.met == slot as u32 {
+            self.domain.met = next;
+        }
         if prev == POLICY_NONE {
             self.domain.head = next;
         } else {
@@ -543,6 +555,31 @@ impl<S: PolicySlot> Queue<'_, S> {
         self.domain.hand = hand;
     }
 
+    /// `mark_met` starts a new [`since_met`](Self::since_met) interval; its
+    /// initial walk is empty.
+    #[inline(always)]
+    pub(crate) fn mark_met(&mut self) {
+        self.domain.met = self.domain.head;
+    }
+
+    /// The members on the head side of `met`, newest first. The walk is
+    /// empty while `met` equals [`POLICY_NONE`].
+    pub(crate) fn since_met(&self) -> impl Iterator<Item = u32> + '_ {
+        let met = self.domain.met;
+        let mut at = match met {
+            POLICY_NONE => POLICY_NONE,
+            _ => self.domain.head,
+        };
+        std::iter::from_fn(move || {
+            if at == met || at == POLICY_NONE {
+                return None;
+            }
+            let member = at;
+            at = self.next[member as usize];
+            Some(member)
+        })
+    }
+
     /// The oldest member, or [`POLICY_NONE`].
     #[inline(always)]
     pub(crate) fn tail(&self) -> u32 {
@@ -571,12 +608,14 @@ pub(crate) fn check_domain(nodes: &[Node], domain: &Domain, in_domain: impl Fn(u
     let mut at = domain.head;
     let mut hand_found = domain.hand == POLICY_NONE;
     let mut covered_found = domain.covered == POLICY_NONE;
+    let mut met_found = domain.met == POLICY_NONE;
     while at != POLICY_NONE {
         let node = nodes[at as usize];
         assert_eq!(node.prev, prev, "back link of {at}");
         assert_eq!(node.state, LINKED, "member {at} state");
         hand_found |= domain.hand == at;
         covered_found |= domain.covered == at;
+        met_found |= domain.met == at;
         seen += 1;
         assert!(seen <= domain.members, "list longer than its count");
         prev = at;
@@ -586,6 +625,7 @@ pub(crate) fn check_domain(nodes: &[Node], domain: &Domain, in_domain: impl Fn(u
     assert_eq!(seen, domain.members, "count");
     assert!(hand_found, "hand {} names no member", domain.hand);
     assert!(covered_found, "covered {} names no member", domain.covered);
+    assert!(met_found, "met {} names no member", domain.met);
     let detached = nodes
         .iter()
         .enumerate()
