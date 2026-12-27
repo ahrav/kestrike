@@ -1326,6 +1326,61 @@ fn many() -> Vec<u8> {
     golden().repeat(512)
 }
 
+/// Installs, for the calling process and the program it becomes, a seccomp filter that fails with `errno` each
+/// call numbered `call` whose argument word at offset `word` of the filter's data stands in `test`, a jump's
+/// comparison, to `value`, and admits every other call. The filter's data holds the call's number at offset 0
+/// and its arguments from offset 16, eight bytes each, the low word first. The function allocates nothing and
+/// calls `prctl` alone, so a child may call it between `fork` and `exec`.
+fn failing(
+    call: libc::c_long,
+    word: u32,
+    test: u32,
+    value: u32,
+    errno: libc::c_int,
+) -> std::io::Result<()> {
+    let insn = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf,
+        k,
+    };
+    let mut filter = [
+        insn(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+        insn(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            0,
+            3,
+            call as u32,
+        ),
+        insn(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, word),
+        insn(libc::BPF_JMP | test | libc::BPF_K, 0, 1, value),
+        insn(
+            libc::BPF_RET | libc::BPF_K,
+            0,
+            0,
+            libc::SECCOMP_RET_ERRNO | errno as u32,
+        ),
+        insn(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    // SAFETY: `program` points at `filter`, which outlives both calls of `prctl`.
+    let filtered = unsafe {
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+            && libc::prctl(
+                libc::PR_SET_SECCOMP,
+                libc::SECCOMP_MODE_FILTER,
+                &raw const program,
+            ) == 0
+    };
+    match filtered {
+        true => Ok(()),
+        false => Err(std::io::Error::last_os_error()),
+    }
+}
+
 #[test]
 fn a_write_refused_at_a_record_s_line_ends_the_scan_there_ahead_of_the_records_behind_it() {
     let dir = scratch("refused-line");
@@ -2703,7 +2758,7 @@ mod clock_probe {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
-    use super::{SCAN_USAGE, inspect, scratch, status};
+    use super::{SCAN_USAGE, failing, inspect, scratch, status};
 
     const MARKER: u64 = 0xD15C;
 
@@ -3591,54 +3646,18 @@ mod clock_probe {
     /// `owned`, a file of the caller's own, with `O_NOATIME` fails so. The function allocates nothing and calls
     /// `prctl`, `open` and `close` alone, so a child may call it between `fork` and `exec`.
     fn without_noatime(owned: &std::ffi::CStr) -> std::io::Result<()> {
-        let insn = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
-            code: code as u16,
-            jt,
-            jf,
-            k,
-        };
-        // The filter's data holds the call's number at offset 0 and its arguments from offset 16, eight bytes
-        // each: the flags of `openat` are its third argument, whose low word stands at offset 32.
-        let mut filter = [
-            insn(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
-            insn(
-                libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-                0,
-                3,
-                libc::SYS_openat as u32,
-            ),
-            insn(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 32),
-            insn(
-                libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K,
-                0,
-                1,
-                libc::O_NOATIME as u32,
-            ),
-            insn(
-                libc::BPF_RET | libc::BPF_K,
-                0,
-                0,
-                libc::SECCOMP_RET_ERRNO | libc::EPERM as u32,
-            ),
-            insn(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
-        ];
-        let program = libc::sock_fprog {
-            len: filter.len() as u16,
-            filter: filter.as_mut_ptr(),
-        };
+        // The flags of `openat` are its third argument, whose low word stands at offset 32 of the filter's data.
+        failing(
+            libc::SYS_openat,
+            32,
+            libc::BPF_JSET,
+            libc::O_NOATIME as u32,
+            libc::EPERM,
+        )?;
         let unheld = || std::io::Error::from_raw_os_error(libc::ENOTSUP);
-        // SAFETY: `program` points at `filter`, which outlives both calls of `prctl`; `owned` is a NUL-terminated
-        // string; and a descriptor the open returns is closed at once and owned by nothing else.
+        // SAFETY: `owned` is a NUL-terminated string, and a descriptor the open returns is closed at once and
+        // owned by nothing else.
         unsafe {
-            let filtered = libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
-                && libc::prctl(
-                    libc::PR_SET_SECCOMP,
-                    libc::SECCOMP_MODE_FILTER,
-                    &raw const program,
-                ) == 0;
-            if !filtered {
-                return Err(std::io::Error::last_os_error());
-            }
             let fd = libc::open(
                 owned.as_ptr(),
                 libc::O_RDONLY | libc::O_NOATIME | libc::O_CLOEXEC,
