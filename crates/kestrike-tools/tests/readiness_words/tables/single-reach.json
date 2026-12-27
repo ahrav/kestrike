@@ -29,6 +29,7 @@
   {"case": "the_committed_runbooks_give_one_act_for_each_state_of_the_instance_behind_a_lost_disk",
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
    "region": [{"flat": true}],
+   "in": ["where a report of the host holds a parked entry of the shard, [RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) |"],
    "order": ["| Class `Silent`, or class `Fresh` with attempts above 0, and the shard record's `reach:` line reads `instance` or `attached` |", "| Any class, where the row `owner-lost-unfenced` stands for the zone too |"]},
 
   {"case": "the_committed_runbooks_name_the_disk_to_bind_where_no_listed_disk_fits",
