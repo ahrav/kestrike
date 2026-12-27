@@ -261,6 +261,15 @@ impl Host {
     /// a release candidate, reads as one that prints the `UserFiles` count
     /// outside the ring's lock, as [`counts_under_lock`] states.
     ///
+    /// The pass rests on `matches` accepting no name above [`CARRY`] less
+    /// the 13 bytes of the suffix a kernel appends to an unlinked file's
+    /// path, 4,083 bytes. A reader holds at most [`CARRY`] bytes of a
+    /// slot's last path component and hands `matches` no name for a longer
+    /// one, which a FUSE mount can hold. A file registered under such a
+    /// name is passed over, as a file under any name that `matches` does
+    /// not accept is, so a device's node under one is not reported. The
+    /// bind's check asks for the names of devices, which are short.
+    ///
     /// The readers call `matches` concurrently, for each slot whose name
     /// they have not kept, and copy a name only when `matches` accepts it.
     /// Each reader keeps an accepted name once, so the pass holds at most
@@ -767,7 +776,11 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     ///
     /// A name that names the volume is never read as absent: the call
     /// answers [`Table::Whole`] or [`Table::Short`] only for a record read
-    /// to its end.
+    /// to its end. The one slot it hands `matches` no name for, a slot
+    /// whose last path component passes [`CARRY`] bytes, holds no name
+    /// that `matches` accepts, on the premise that `matches` accepts no
+    /// name above [`CARRY`] less the 13 bytes of [`DELETED`], as
+    /// [`Host::registered_through`] states.
     ///
     /// # Errors
     ///
@@ -866,9 +879,10 @@ const COUNTED: usize = 32;
 /// escape, and behind the last one the 13 bytes of [`DELETED`]: 1,033
 /// bytes at most. A FUSE mount can hold a longer name, so a component can
 /// pass the carry there. The scan reads past a component that passes it
-/// ahead of the slot's last `/` and keeps no byte of it, and a last
-/// component above the carry reads as [`Table::Unread`]: a name is handed
-/// over whole or not at all.
+/// and keeps no byte of it, ahead of the slot's last `/` and behind it: a
+/// name is handed over whole or not at all, and for a last component
+/// above the carry the scan hands over none, on the premise
+/// [`Host::registered_through`] states.
 pub(super) const CARRY: usize = 4096;
 /// The most bytes one reader holds on the heap for a ring's record, beside
 /// the names it keeps: the piece of [`CHUNK`] bytes it reads the record
@@ -921,7 +935,8 @@ fn text(name: &[u8]) -> Cow<'_, str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Table {
     /// The record lists the table whole, and the scan handed over the name
-    /// of every slot-shaped line behind the count.
+    /// of every slot-shaped line behind the count whose last component is
+    /// at most [`CARRY`] bytes, and no name for a longer one.
     Whole,
     /// The record has no `UserFiles` count or may list the table short:
     /// the count is above zero, no slot-shaped line follows it, and the
@@ -929,8 +944,7 @@ pub(super) enum Table {
     /// list the table whole.
     Short,
     /// The record cannot be read as a table: its count does not parse or
-    /// passes [`COUNTED`] bytes, the last path component of a slot's text
-    /// passes [`CARRY`] bytes, a slot's text is `/` or `/\040(deleted)` and
+    /// passes [`COUNTED`] bytes, a slot's text is `/` or `/\040(deleted)` and
     /// no more, which shows no last component, or the record ends inside a
     /// line behind the count, where a slot's name may be cut. No later
     /// read is owed.
@@ -988,9 +1002,9 @@ enum At {
 /// bytes of a slot's text behind its last `/`, all of them where it holds
 /// none. A path component that passes [`CARRY`] bytes is read past with
 /// none of its bytes kept: behind its `/` the scan takes up the next
-/// component, and a line that ends in it reads the record as
-/// [`Table::Unread`], since the scan hands over a slot's last component
-/// whole or not at all.
+/// component, and for a line that ends in it the scan hands over no name
+/// and reads on, since it hands over a slot's last component whole or not
+/// at all. Such a line is a slot-shaped line as any other.
 ///
 /// A slot whose text is `/` and no more, or `/` and the [`DELETED`] suffix
 /// and no more, shows no last component, and its file can be any, a
@@ -1117,10 +1131,13 @@ impl<'c> Scan<'c> {
                         At::Long
                     }
                 },
-                // A line that ends in such a component ends in a name the
-                // scan holds no byte of, and a part of a name answers no
-                // match.
-                At::Long if ends => return ControlFlow::Break(()),
+                // A line that ends in such a component is a slot whose name
+                // the scan holds no byte of, and a part of a name answers
+                // no match: the scan hands over no name for it.
+                At::Long if ends => {
+                    self.listed = true;
+                    At::Start
+                }
                 At::Long if byte == b'/' => At::Name,
                 At::Long => At::Long,
                 At::Slot | At::Colon | At::Skip if ends => At::Start,
