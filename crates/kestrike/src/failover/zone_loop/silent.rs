@@ -83,12 +83,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         observation: &Observation,
         now_us: u64,
-    ) -> (BTreeSet<Shard>, BTreeSet<Shard>) {
-        let (mut silent, mut stalled) = (BTreeSet::new(), BTreeSet::new());
+    ) -> (BTreeSet<Shard>, BTreeSet<Shard>, BTreeSet<Shard>) {
+        let (mut silent, mut stalled, mut awaited) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let bound_us = self.bounds.standby_silent_us();
         self.reports.expire_waits(bound_us);
         let Ok(view) = &observation.zone else {
-            return (silent, stalled);
+            return (silent, stalled, awaited);
         };
         #[cfg(test)]
         let owner_unread = OWNER_UNREAD.get();
@@ -198,6 +199,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             let waits =
                 taking && since_us.is_some_and(|at_us| now_us.saturating_sub(at_us) <= takeover_us);
+            if waits {
+                awaited.insert(held.shard);
+            }
             let yields = (counts && !waits) || refuses(stated, &records.record);
             if yields && live(holder) && live(standby) {
                 silent.insert(held.shard);
@@ -258,7 +262,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             })
         };
         self.reports.retain_waits(named);
-        (silent, stalled)
+        (silent, stalled, awaited)
     }
 
     pub(super) fn forget_runs(&mut self, host: Host) {

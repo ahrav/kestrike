@@ -3410,6 +3410,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
         fenced: BTreeSet::new(),
         marks: BTreeSet::new(),
         silent: &waiting,
+        taking: &waiting,
         failed: &timed,
     };
     let mut clean = tick(BTreeMap::new());

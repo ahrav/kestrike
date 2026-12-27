@@ -1045,6 +1045,7 @@ pub(super) struct Tick<'a> {
     pub(super) marks: Marks,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
     pub(super) silent: &'a BTreeSet<Shard>,
+    pub(super) taking: &'a BTreeSet<Shard>,
     pub(super) failed: &'a BTreeSet<(Shard, Host)>,
 }
 
@@ -1081,7 +1082,8 @@ impl Tick<'_> {
             .iter()
             .find(|held| held.entry.host == record.owner);
         let live = owner.is_some_and(|held| held.verdict == HostEvidence::Live);
-        let unlisted = live && ids.is_some_and(|ids| !shows(ids));
+        let waits = self.taking.contains(&shard);
+        let unlisted = live && !waits && ids.is_some_and(|ids| !shows(ids));
         let slot = !(named && paired) || unlisted;
         let timed = slot && stands && self.failed.contains(&(shard, host));
         let unhealthy = !named && unhealthy(self.view, host);
@@ -1165,6 +1167,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fenced: BTreeSet::new(),
             marks,
             silent: survey.silent(),
+            taking: survey.taking(),
             failed: survey.failed(),
         };
         let config = self.bounds.config();

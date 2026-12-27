@@ -592,6 +592,8 @@ pub struct Context<'a> {
     pub overdue: &'a BTreeSet<(VolumeId, u32)>,
     /// `ZoneLoop::silent` supplies the survey's silent shards.
     pub silent: &'a BTreeSet<Shard>,
+    /// NOMINATION-WAIT: the shards for which `ZoneLoop::silent` returned a waiting takeover.
+    pub taking: &'a BTreeSet<Shard>,
     pub orphaned: &'a BTreeSet<Shard>,
     pub slots: &'a Slots,
     /// The census slots that held an in-flight unit behind the loop's last survey that read a census: the slots
@@ -1160,6 +1162,7 @@ pub(super) struct Zone<'a> {
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     silent: &'a BTreeSet<Shard>,
+    taking: &'a BTreeSet<Shard>,
     orphaned: &'a BTreeSet<Shard>,
     slots: &'a Slots,
     units: &'a [(Shard, Host, Target)],
@@ -1245,6 +1248,7 @@ impl<'a> Zone<'a> {
             stuck: context.stuck,
             overdue: context.overdue,
             silent: context.silent,
+            taking: context.taking,
             orphaned: context.orphaned,
             slots: context.slots,
             units: context.units,
@@ -1629,6 +1633,9 @@ impl<'a> Zone<'a> {
 
     fn timed_out(&self, records: &ShardRecords, host: Host) -> bool {
         let record = &records.record;
+        if !self.slots.failed(record.shard, host) {
+            return false;
+        }
         let named = record.standby == Some(host) && records.active.enrolled(host).is_some();
         // LISTED-STANDBY: beside a live owner, the slot's clock fails an enrolled named standby that a whole
         // listing omits. Behind a lost owner, and while its report holds the entry of a takeover that waits
@@ -1637,9 +1644,8 @@ impl<'a> Zone<'a> {
         let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
         let fencing =
             |report: &Arc<HostReport>| report.entries.iter().any(|entry| nominates(entry, record));
-        let unlisted =
-            live && !report.is_some_and(fencing) && self.listed(records, host) == Some(false);
-        (!named || unlisted) && self.slots.failed(record.shard, host)
+        let waits = report.is_some_and(fencing) || self.taking.contains(&record.shard);
+        !named || (live && !waits && self.listed(records, host) == Some(false))
     }
 
     fn unhealthy(&self, host: Host) -> bool {
@@ -4728,6 +4734,7 @@ pub struct Survey {
     moves: Moves,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY).
     silent: BTreeSet<Shard>,
+    taking: BTreeSet<Shard>,
     failed: BTreeSet<(Shard, Host)>,
     issued: Arc<()>,
 }
@@ -4758,6 +4765,10 @@ impl Survey {
 
     pub(super) fn failed(&self) -> &BTreeSet<(Shard, Host)> {
         &self.failed
+    }
+
+    pub(super) fn taking(&self) -> &BTreeSet<Shard> {
+        &self.taking
     }
 
     /// The survey's parts for a case to change before it actuates. The survey keeps its identity and its reading
@@ -4867,7 +4878,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.recall(&observation, (started_us, now_us));
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
-        let (silent, orphaned) = self.silent(&observation, now_us);
+        let (silent, orphaned, taking) = self.silent(&observation, now_us);
         let failed = self.slots(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let moving = self.moving();
@@ -4932,6 +4943,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             stuck: &stuck,
             overdue: &overdue,
             silent: &silent,
+            taking: &taking,
             orphaned: &orphaned,
             slots: &memory.slots,
             units: &memory.units,
@@ -5057,6 +5069,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             status,
             moves: moving,
             silent,
+            taking,
             failed,
             issued,
         }
