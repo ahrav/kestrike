@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 83 |
+| Revision | 84 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1350,7 +1350,9 @@ one page together: step F1 reads every shard of the zone.
     instance. The mark waits for two listings `detach_settle_us` apart, or for a free entry of a record that holds its
     most entries, or, where the record has fewer free entries than hosts that owe a mark, for the detach of another
     displaced host whose instance a gone entry binds. It also waits while the listing shows the instance of a host
-    that holds a standing mark, which the last source below names.
+    that holds a standing mark, which the last source below names. The mark, and the gone entry of a host with no
+    recorded pair, wait as well for a listing that shows the instance of the named standby's live entry; the gone
+    entry waits for it only while that standby's host does not read lost.
   - A displaced host's fence with no listing: the same entry, and the volume's listing stays unread.
   - A write of the fence that keeps failing: the end, the write-back ahead of the detach, the mark or the gone entry
     loses its version condition or ends with an unknown reply on each tick. No field names the write. Read this
@@ -1449,9 +1451,14 @@ one page together: step F1 reads every shard of the zone.
     one, as an end held back asks above, the mark follows two settle periods and two ticks behind the detach; read the
     record again then. A record below `MAX_EVENTS` entries has that room only with as many free or removable entries
     as marks owed.
-    A record short of it: as for a full record under an end held back, above. A record with that room and still no
-    mark behind that time, while the listing shows no host with a standing mark: as for a write that keeps failing,
-    below.
+    A record short of it: as for a full record under an end held back, above. A record with that room whose listing
+    omits the instance of the named standby's live entry: as for the standby's instance missing under an end held
+    back, above. Where that standby's host reads lost, the gone entry of a host with no recorded pair is written all
+    the same, and a mark waits for the standby the loop names next; where it reads neither live nor lost, the host
+    with that ended entry takes no new attach, so escalate to `{escalation_owner}` with the standby's last report and
+    its instance's row. A record with that room and still no
+    mark behind that time, while the listing shows the standby's instance and no host with a standing mark: as for a
+    write that keeps failing, below.
   - A write of the fence that keeps failing: read the volume record with its version again before any other act, since
     a write with an unknown reply can still have committed, and a clean listing shows no mark. Then compare
     `part.store.outcomes.unknown` and `part.store.outcomes.refused` in two `status.json` documents of one run. Those

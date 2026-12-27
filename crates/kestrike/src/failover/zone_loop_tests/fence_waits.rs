@@ -9,7 +9,7 @@ use crate::net::takeover_history_tests::fleet::degraded::{Deadlines, sent};
 use crate::net::takeover_history_tests::fleet::reconcile::Stepped;
 use crate::storage::store::Key;
 
-use super::actuate::{Cell, plant_volume, shard};
+use super::actuate::{Cell, plant_volume, shard, take_over};
 use super::directory::instance;
 use super::observe::volume;
 use super::takeover_fence::{
@@ -319,6 +319,41 @@ fn the_gone_mark_of_a_second_host_with_no_pair_waits_for_a_listing_that_shows_th
         seen.last()
     );
     case.cell.clean();
+}
+
+#[test]
+fn a_lost_standby_s_missing_row_holds_back_no_gone_mark_and_the_one_candidate_takes_the_shard() {
+    let mut case = Case::new(true, true);
+    let (third, lost) = (case.host, case.standby);
+    let cell = &mut case.cell;
+    plant_volume(cell, 1, |held| held.pairs.retain(|pair| pair.host != third));
+    let row = instance(lost.get()).as_str().to_owned();
+    attachments(cell).retain(|listed| *listed != row);
+    cell.lose(lost.get());
+    let roles = [cell.shard(1).owner, lost, third];
+    let hosts = (1..=6).filter_map(Host::new);
+    for other in hosts.filter(|host| !roles.contains(host)) {
+        cell.drain(other);
+    }
+    let held = cell.volume(1);
+    let bound = held.live(lost).and_then(|seq| held.event(seq)?.instance);
+    assert_eq!(bound, Some(instance(lost.get())), "the standby's entry");
+    assert!(held.ended(third) && !held.records_pair_of(third));
+    let named = |cell: &Cell| cell.shard(1).standby == Some(third);
+    let seen = run(cell, None, TICKS, named);
+    assert!(
+        named(cell),
+        "the one candidate is not named: {:?}",
+        seen.last()
+    );
+    let kinds = cell.volume(1);
+    let mut kinds = kinds.events.iter().filter(|entry| entry.host == third);
+    assert!(kinds.any(|entry| entry.kind == EventKind::Gone), "no mark");
+    let fenced = |cell: &Cell| cell.volume(1).fenced_beside(third).is_ok();
+    let seen = run(cell, Some(third), TICKS, fenced);
+    assert!(fenced(cell), "the lost standby unfenced: {:?}", seen.last());
+    assert_eq!(take_over(cell, 1), third);
+    cell.clean();
 }
 
 #[test]

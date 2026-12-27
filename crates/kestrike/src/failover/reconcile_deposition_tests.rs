@@ -1949,7 +1949,15 @@ fn a_gone_mark_the_fence_waits_for_counts_no_listed_instance_by_a_row_that_a_fre
         let listings = listings.map(|(at, instances)| Listing { at, instances });
         let newest = || Ok(rows_at(2).to_vec());
         let released = steps.release_attach(
-            &gate, &record, &ended, &listings, SETTLE, &rows, stated, newest,
+            &gate,
+            &record,
+            record.standby,
+            &ended,
+            &listings,
+            SETTLE,
+            &rows,
+            stated,
+            newest,
         );
         assert_eq!(released, expected, "{what}");
         let held = volume_now(&store);
@@ -1965,18 +1973,67 @@ fn a_gone_mark_the_fence_waits_for_follows_a_newest_listing_that_shows_the_stand
     let gate = StandbyGate::qualified();
     let shows_c = shown();
     let stale = Err(ReconcileError::Stale);
-    type Case<'a> = (&'a str, bool, &'a [String], Result<(), ReconcileError>);
-    let cases: [Case<'_>; 3] = [
+    let (named, other) = (Some(c), Some(d_host()));
+    type Roles = (Option<Host>, Option<Host>);
+    type Case<'a> = (
+        &'a str,
+        bool,
+        &'a [String],
+        Roles,
+        Result<(), ReconcileError>,
+    );
+    let cases: [Case<'_>; 7] = [
         (
             "the newest listing shows the standby",
             true,
             &shows_c,
+            (named, named),
             Ok(()),
         ),
-        ("the newest listing omits the standby", true, &[], stale),
-        ("the standby's live entry binds none", false, &[], Ok(())),
+        (
+            "the newest listing omits the standby",
+            true,
+            &[],
+            (named, named),
+            stale,
+        ),
+        (
+            "the standby's live entry binds none",
+            false,
+            &[],
+            (named, named),
+            Ok(()),
+        ),
+        (
+            "the caller awaits no standby and the newest listing omits it",
+            true,
+            &[],
+            (named, None),
+            Ok(()),
+        ),
+        (
+            "the stored record names another standby than the caller's",
+            true,
+            &[],
+            (other, other),
+            stale,
+        ),
+        (
+            "the caller awaits none of a record that names another standby than the stored one",
+            true,
+            &[],
+            (other, None),
+            stale,
+        ),
+        (
+            "the caller awaits a host that its record does not name",
+            true,
+            &[],
+            (named, other),
+            Err(ReconcileError::Conflict),
+        ),
     ];
-    for (what, bound, newest, expected) in cases {
+    for (what, bound, newest, (surveyed, awaited), expected) in cases {
         let store = world_with_b();
         rewrite_volume(&store, |volume| {
             for entry in &mut volume.events {
@@ -2003,8 +2060,21 @@ fn a_gone_mark_the_fence_waits_for_follows_a_newest_listing_that_shows_the_stand
         let before = volume_now(&store);
         let listings = [15, 20].map(|at| Listing { at, instances: &[] });
         let listed = || Ok(newest.to_vec());
-        let released =
-            steps.release_attach(&gate, &record, &ended, &listings, SETTLE, &[], &[], listed);
+        let surveyed = ShardRecord {
+            standby: surveyed,
+            ..record
+        };
+        let released = steps.release_attach(
+            &gate,
+            &surveyed,
+            awaited,
+            &ended,
+            &listings,
+            SETTLE,
+            &[],
+            &[],
+            listed,
+        );
         assert_eq!(released, expected, "{what}");
         let held = volume_now(&store);
         assert_eq!(held == before, expected.is_err(), "{what}");
@@ -3537,6 +3607,7 @@ fn a_last_write_reads_its_record_and_then_its_newest_listing_and_writes_behind_a
                 steps.release_attach(
                     &gate,
                     &record,
+                    record.standby,
                     &witness,
                     &listings,
                     SETTLE,
