@@ -13,6 +13,7 @@ use super::recover::{Role, Sources, recover, role};
 use super::recover_tests::{inputs, reached_over};
 use super::serve::loop_tests::{ROUND_START, Short, Stage, TRUSTED, staged_reading_by};
 use super::serve::tests::{content, host_over};
+use super::time_namespace::Source;
 use super::{Exit, HostGate};
 use crate::bind::authority_tests::{Setup, marker_path, owner_records, owner_setup};
 use crate::failover::evidence::Pair;
@@ -35,6 +36,9 @@ use crate::storage::warm_sim::storage;
 use crate::storage::{
     DeviceStatus, Fenced, FillPublishError, IO_UNIT, MetadataOutcome, WorkBudget,
 };
+
+#[path = "first_end_resume_tests.rs"]
+mod resume;
 
 /// The unwind payload of a process exit.
 struct Exited;
@@ -197,6 +201,7 @@ pub(crate) struct Census {
     /// Commands whose range covers the activation unit.
     pub(crate) at_activation_unit: u64,
     faulted: u64,
+    overflowed: bool,
 }
 
 /// Counts the medium commands of each serving round until [`counted`], completing the writes `faulting` names
@@ -208,7 +213,9 @@ pub(crate) fn counting(faulting: Faulting) -> Rc<RefCell<Census>> {
         observer.replace(Some(Box::new(move |_, control| {
             let unit = IO_UNIT as u64;
             let mut census = counted.borrow_mut();
-            for event in control.capture().events {
+            let capture = control.capture();
+            census.overflowed |= capture.overflow;
+            for event in capture.events {
                 let Captured::Submitted {
                     token,
                     operation,
@@ -241,9 +248,13 @@ pub(crate) fn counting(faulting: Faulting) -> Rc<RefCell<Census>> {
     census
 }
 
-/// Ends the count [`counting`] began.
-pub(crate) fn counted() {
+/// Ends the count [`counting`] began, and panics when a capture of that count overflowed.
+pub(crate) fn counted(census: &RefCell<Census>) {
     ROUND_START.with(|observer| observer.replace(None));
+    assert!(
+        !census.borrow().overflowed,
+        "a capture overflowed, so the census misses commands"
+    );
 }
 
 /// Runs the role read, the restart through `recover` and the bring-up over `volume`, then passes `body` the
@@ -267,7 +278,7 @@ fn second_start<R>(
         move |disk, arena, fencing_clock, serving| {
             let mut attempts = RecoveryStatus::NO_ATTEMPT;
             let recovery = recover(
-                &HostGate::qualified(),
+                (&HostGate::qualified(), &Source::INITIAL),
                 (Role::Restart, reached_over(&store)),
                 (&inputs(), &[]),
                 Sources {
@@ -290,7 +301,7 @@ fn second_start<R>(
         },
         |staged| body(staged, &census),
     );
-    counted();
+    counted(&census);
     result
 }
 
@@ -403,6 +414,19 @@ fn a_restart_completes_and_serves_after_a_failed_activation_write_whose_process_
 }
 
 #[test]
+#[should_panic(expected = "a capture overflowed, so the census misses commands")]
+fn a_census_whose_capture_overflowed_in_one_round_is_refused_behind_later_whole_rounds() {
+    let volume = first_start(Written::Failed);
+    second_start(&volume, Faulting::Nothing, |staged, _| {
+        let stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
+        let control = stage.rounds.control.clone();
+        control.set_capture_bound(0);
+        let whole = || control.set_capture_bound(usize::MAX);
+        serve_one_fill(stage, Some(&whole));
+    });
+}
+
+#[test]
 fn a_restart_s_first_write_meets_a_fault_of_every_write() {
     let volume = first_start(Written::Failed);
     let (short, census) = second_start(&volume, Faulting::EveryWrite, |staged, census| {
@@ -496,6 +520,10 @@ fn a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart
         );
         assert!(record.iter().any(|byte| *byte != 0));
         assert_eq!(volume.media.borrow()[at..at + RECORD_LEN], record);
+        assert!(
+            census.writes > 0,
+            "ahead of the restart: {ahead_of_the_restart}: the census counted the tenure's writes"
+        );
         assert_eq!(census.at_activation_unit, 0);
     }
 }

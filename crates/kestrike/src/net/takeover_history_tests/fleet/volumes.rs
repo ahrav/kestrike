@@ -10,8 +10,9 @@
 //! action.
 //!
 //! A replacement's shard record names no checkpoint until a tenure of the replacement publishes one. Its first
-//! tenure attaches cold and holds a capture policy whose first pass is due at its open (`Fleet::duties_of`), so it
-//! publishes one, and a restart or a takeover that reads the record after that Publish carries a warm source of it.
+//! tenure attaches cold and holds a capture policy (`Fleet::duties_of`), and a cold tenure's first publication is
+//! due at its open under any capture policy (`Duties::settle`), so it publishes one, and a restart or a takeover
+//! that reads the record after that Publish carries a warm source of it.
 //! One that reads the record before it, or over owners a case builds with no capture policy (`Fleet::plain`),
 //! builds no warm source (`WarmSource::new`), and its tenure attaches cold as the fresh
 //! activation's does: the bring-up formats a volume no tenure formatted and rewrites the roots of one that a tenure
@@ -38,8 +39,8 @@ use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
 
 use super::super::Event;
-use super::hosts::Up;
-use super::reconcile::{Aim, Ending};
+use super::hosts::{REPORT_ROUNDS, Up};
+use super::reconcile::{Aim, Ending, RESTART_ROUNDS};
 use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
 
 /// The rounds the operator's release follows the latched hold by.
@@ -108,7 +109,7 @@ impl Boundary {
 }
 
 /// On `tiny`, after the loss of s0's volume, reconciler 0 crashes in the step of `boundary`, right after that write
-/// ends as `ending`, and restarts [`RESTART_ROUNDS`](super::reconcile::RESTART_ROUNDS) rounds later. After an
+/// ends as `ending`, and restarts `down_rounds` rounds later. After an
 /// acknowledged write the step's next write, when it has one, does not commit, as when the crash precedes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ReplaceCell {
@@ -142,6 +143,11 @@ impl ReplaceCell {
     /// Such a crash precedes the displaced volume's retirement and strands that volume.
     pub(crate) fn strands(self) -> bool {
         self.boundary == Boundary::Flip && self.ending != Ending::Lost
+    }
+
+    pub(crate) fn down_rounds(self) -> u64 {
+        let served = if self.strands() { REPORT_ROUNDS } else { 0 };
+        RESTART_ROUNDS + served
     }
 }
 
@@ -336,8 +342,7 @@ pub(crate) struct VolumeLog {
     pub(crate) arm: Vec<(u32, u64, u64)>,
 }
 
-/// The local-record effects of one fresh activation: the record the host bound to the replacement volume, and
-/// whether a refusal is retained.
+/// During fresh activation, the host binds this record to the replacement volume.
 struct FreshLocal(LocalRecord);
 
 impl crate::failover::restart::LocalSource for FreshLocal {
@@ -372,7 +377,7 @@ impl LocalRecords for FreshLocal {
 impl crate::failover::single_reach::HoldSource for FreshLocal {
     fn held(&self, _: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach restart reads the hold"
+            "the fleet activates fresh over records of shared reach, and only a single-reach restart reads the hold"
         )
     }
 
@@ -381,7 +386,7 @@ impl crate::failover::single_reach::HoldSource for FreshLocal {
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach restart releases the hold"
+            "the fleet activates fresh over records of shared reach, and only a single-reach restart releases the hold"
         )
     }
 }
@@ -389,7 +394,7 @@ impl crate::failover::single_reach::HoldSource for FreshLocal {
 impl crate::failover::single_reach::HoldRecords for FreshLocal {
     fn hold(&mut self, _: &LocalRecord) -> Result<(), crate::failover::admission::AdmissionError> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach fresh sequence writes the hold"
+            "the fleet activates fresh over records of shared reach, and only a single-reach fresh sequence writes the hold"
         )
     }
 
@@ -398,7 +403,7 @@ impl crate::failover::single_reach::HoldRecords for FreshLocal {
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach fresh sequence releases the hold"
+            "the fleet activates fresh over records of shared reach, and only a single-reach fresh sequence releases the hold"
         )
     }
 }
@@ -680,7 +685,14 @@ impl Fleet<'_> {
         };
         double.volume(spare, available);
         let mut reconciler = self.recon_client(0);
-        reconciler.provision_for(shard, spare, layout).ok()?;
+        reconciler
+            .provision(
+                shard,
+                spare,
+                layout,
+                crate::failover::records::Reach::Shared,
+            )
+            .ok()?;
         let era = crate::failover::records::ERA;
         let attached = reconciler.record_attach(spare, host, era).ok()?;
         let instance = crate::failover::sim::instance_of_host(host);

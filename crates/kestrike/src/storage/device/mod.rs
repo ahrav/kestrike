@@ -78,6 +78,8 @@ mod identify_capture_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
+mod identify_saved_pages_tests;
+#[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
 pub(crate) mod loss_pairing;
@@ -115,6 +117,8 @@ mod reservation;
 #[cfg(test)]
 mod reserved_completion_tests;
 mod shape;
+#[cfg(test)]
+mod shape_tests;
 #[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
@@ -155,6 +159,7 @@ pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::hdd_on_ebs;
 pub(crate) use acceptance::mechanism;
 pub(crate) use acceptance::serves_kind;
+pub(crate) use acceptance::soaks_kind;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
     LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
@@ -164,6 +169,7 @@ pub use acceptance::{
 pub(crate) use acceptance::{Assumed, assume_label};
 pub use acceptance::{Exclusion, exclusion};
 pub(crate) use acceptance::{Named, OpenReport, Unreported};
+pub(crate) use arena::charged as arena_charged;
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -208,6 +214,7 @@ pub use reservation::{
     ReservationLimits, ReservationLimitsError, SelfPreempt, check_own_record,
     parse_extended_report, report_exhid,
 };
+pub(crate) use shape::ShapeHeld;
 pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
@@ -230,7 +237,7 @@ pub(crate) use spdk::{
 pub use spdk::{
     DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
     LimitsError, Reading, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
-    StatisticsFailure, StatisticsHandle,
+    StatisticsFailure, StatisticsHandle, StatisticsReceipt,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
 pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};
@@ -239,5 +246,7 @@ pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,
     Refusal, Rejected, Stale, TableError, TableReport, Terminal,
 };
-pub(crate) use table::{BorrowUntilDrop, slot_of};
+pub(crate) use table::{
+    BorrowUntilDrop, check_geometry, check_reserve, reservation_slot_bytes, slot_of,
+};
 pub use torn_write::TornWriteFields;

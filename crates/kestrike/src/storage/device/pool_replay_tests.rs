@@ -95,6 +95,8 @@ struct Kept<'a> {
 ///
 /// A `ret` whose buffer number does not fit a `u32` pool index fails before its call.
 ///
+/// Replay rejects a `someRet` buffer outside `0..=2` at the `ret` state. A negative incarnation passes the range check when its sum with the base fits in `u64`.
+///
 /// A trace number that `plain` cannot take as an `i64` fails the trace as `fixture number` before any state replays.
 /// If `serde_json::from_str` rejects a number token, `replay` returns the parser's error before checking the model digest or calling `plain`.
 ///
@@ -235,6 +237,9 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
                 // For `b` in `0..2`, `nic_return` targets the record the reference check reads. Indices `2..=u32::MAX` remain outside the pool.
                 let index = u32::try_from(b)
                     .map_err(|_| format!("ret at {i}: buffer {b} does not fit a pool index"))?;
+                if taken == "someRet" && !(0..=2).contains(&b) {
+                    return Err(format!("ret at {i}: the model's step draws no buffer {b}"));
+                }
                 let sent = match before {
                     Some(current) if driver == Driver::StaleNamesCurrent && res == "Mismatched" => {
                         current
@@ -496,22 +501,11 @@ fn negative_control_a_raw_return_of_a_held_reference_fails_before_the_call() {
     }
 }
 
-/// Raw-return validation checks `u32` representability before the call. In `step_c`, `u32::MAX` preserves the original replay result.
 #[test]
 fn negative_control_a_raw_return_of_an_oversized_buffer_number_fails_before_the_call() {
     let oversized = [1_i64 << 32, -(1_i64 << 32)];
     let step_c = fixture("step_c");
-    let reached = replay(step_c, 0, Driver::Faithful).unwrap();
-    let refused = |buffer: i64| {
-        Err(format!(
-            "ret at 6: buffer {buffer} does not fit a pool index"
-        ))
-    };
-    for (buffer, expected) in [
-        (oversized[0], refused(oversized[0])),
-        (oversized[1], refused(oversized[1])),
-        (i64::from(u32::MAX), Ok(reached)),
-    ] {
+    for buffer in oversized {
         let mut trace: Value = serde_json::from_str(step_c).unwrap();
         trace["states"][6][STATE]["ev"]["buf"] =
             serde_json::json!({ "#bigint": buffer.to_string() });
@@ -519,7 +513,9 @@ fn negative_control_a_raw_return_of_an_oversized_buffer_number_fails_before_the_
         for base in [0, PLANTED] {
             assert_eq!(
                 replay(&trace, base, Driver::Faithful),
-                expected,
+                Err(format!(
+                    "ret at 6: buffer {buffer} does not fit a pool index"
+                )),
                 "buffer {buffer} at base {base}"
             );
         }
@@ -535,6 +531,31 @@ fn negative_control_a_raw_return_of_an_oversized_buffer_number_fails_before_the_
             );
         }
     }
+    let largest = posting_returned(i64::from(u32::MAX));
+    assert_eq!(
+        replay(&largest, 0, Driver::Faithful),
+        Err("ret at 5: Mismatched, recorded Matched".into())
+    );
+}
+
+#[test]
+fn negative_control_a_seeded_raw_return_outside_the_models_draw_fails_at_its_state() {
+    // State 6 of step_c records a `someRet` of buffer 2 at incarnation 0 with the outcome `Mismatched`.
+    let drawn = |field: &str, value: i64| {
+        let mut trace: Value = serde_json::from_str(fixture("step_c")).unwrap();
+        trace["states"][6][STATE]["ev"][field] =
+            serde_json::json!({ "#bigint": value.to_string() });
+        replay(&trace.to_string(), 0, Driver::Faithful)
+    };
+    for buffer in [3, i64::from(u32::MAX)] {
+        assert_eq!(
+            drawn("buf", buffer),
+            Err(format!(
+                "ret at 6: the model's step draws no buffer {buffer}"
+            ))
+        );
+    }
+    assert!(drawn("buf", 2).is_ok(), "the recorded draw replays");
 }
 
 /// A trace altered in one state's recorded field fails at that state, through the comparison that reads the field; a stale model digest or a missing state fails the trace before any state replays.

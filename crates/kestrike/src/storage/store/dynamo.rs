@@ -6,7 +6,9 @@
 //!
 //! Replies map to outcomes by the classification the store qualification recorded for this class with one attempt
 //! per request: `ConditionalCheckFailedException`, `ValidationException` and `AccessDeniedException` in a 4xx reply
-//! never accompany a commit, so they are "not committed"; every other error code, throttling included, and every
+//! guarantee that the write remains uncommitted ([`Outcome::NotCommitted`]). `ThrottlingException`,
+//! `ProvisionedThroughputExceededException` and `RequestLimitExceeded` in a 4xx reply map to
+//! [`Outcome::Throttled`]. Every other error code and every
 //! timeout or transport failure of a call that may have written a request byte are unknown. The exchange makes at
 //! most one attempt per call, because a retried conditional write whose first attempt committed reports
 //! `ConditionalCheckFailedException`.
@@ -15,7 +17,7 @@
 //! request byte. [`Outcome::Unknown`] applies only when the write request may have reached the service
 //! (UNKNOWN-MAY-COMMIT in [`super::contract`]).
 
-use super::{Item, Key, Outcome, Refusal, Store, Unavailable, Version, Write};
+use super::{Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable, Version, Write};
 use crate::failover::records::Namespace;
 
 /// A call that returned no success.
@@ -43,9 +45,27 @@ pub trait Exchange {
     /// `key`.
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault>;
 
-    /// The write's conditional call: the `ver` it committed, taken from the store's reply, `ReturnValues = ALL_OLD`
-    /// with the old item's `ver + 1`, or 1 when the reply carries no old item.
+    /// `get_all` applies [`Exchange::get`] to each key and returns the results in input order. An implementation
+    /// may send the requests of one call concurrently. This default sends them in order.
+    fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
+        keys.iter().map(|key| self.get(key)).collect()
+    }
+
+    /// On success, `write` derives the committed `ver` from the reply: with `ReturnValues = ALL_OLD`, the old
+    /// item's `ver + 1`, or 1 when the reply carries no old item.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault>;
+
+    /// `write_all` applies [`Exchange::write`] to each element and returns the results in input order. An
+    /// implementation may send the requests of one call concurrently. This default sends them in order.
+    ///
+    /// For an acknowledged element, an implementation may return the `ver` the element's request stores: 1 for
+    /// [`Write::Create`] and `expect + 1` for [`Write::Exact`].
+    fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
+        writes
+            .iter()
+            .map(|(key, write)| self.write(key, write))
+            .collect()
+    }
 
     /// The store-instance identity of the table the exchange read when it was built, with the contract of
     /// `Store::namespace` for that instance. An exchange that addresses its table by name keeps this value after the
@@ -59,20 +79,62 @@ pub struct Dynamo<X>(pub X);
 
 impl<X: Exchange> Store for Dynamo<X> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.0.get(&text(key)).map_err(|_| Unavailable)
+        self.read_cause(key).map_err(|_| Unavailable)
+    }
+
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        self.0.get(&text(key)).map_err(|fault| match fault {
+            Fault::Error(_) => ReadFailure::Other,
+            Fault::Transport | Fault::Unsent => ReadFailure::Lost,
+        })
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        let named: Vec<String> = keys.iter().map(text).collect();
+        let mut results = self.0.get_all(&named);
+        if results.len() != keys.len() {
+            results.clear();
+        }
+        let mut results = results.into_iter();
+        keys.iter()
+            .map(|_| match results.next() {
+                Some(Ok(item)) => Ok(item),
+                Some(Err(_)) | None => Err(Unavailable),
+            })
+            .collect()
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        match self.0.write(&text(key), write) {
-            Ok(version) => Outcome::Committed(version),
-            Err(Fault::Error(code)) => classify(&code),
-            Err(Fault::Unsent) => Outcome::NotCommitted(Refusal::Unsent),
-            Err(Fault::Transport) => Outcome::Unknown,
+        outcome(self.0.write(&text(key), write))
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        let named: Vec<(String, &Write)> = writes
+            .iter()
+            .map(|(key, write)| (text(key), write))
+            .collect();
+        let mut results = self.0.write_all(&named);
+        if results.len() != writes.len() {
+            results.clear();
         }
+        let mut results = results.into_iter();
+        writes
+            .iter()
+            .map(|_| results.next().map_or(Outcome::Unknown, outcome))
+            .collect()
     }
 
     fn namespace(&self) -> Namespace {
         self.0.namespace()
+    }
+}
+
+fn outcome(written: Result<Version, Fault>) -> Outcome {
+    match written {
+        Ok(version) => Outcome::Committed(version),
+        Err(Fault::Error(code)) => classify(&code),
+        Err(Fault::Unsent) => Outcome::NotCommitted(Refusal::Unsent),
+        Err(Fault::Transport) => Outcome::Unknown,
     }
 }
 
@@ -82,6 +144,9 @@ pub fn classify(code: &str) -> Outcome {
         "ConditionalCheckFailedException" => Outcome::NotCommitted(Refusal::Condition),
         "ValidationException" => Outcome::NotCommitted(Refusal::Rejected),
         "AccessDeniedException" => Outcome::NotCommitted(Refusal::Denied),
+        "ThrottlingException"
+        | "ProvisionedThroughputExceededException"
+        | "RequestLimitExceeded" => Outcome::Throttled,
         _ => Outcome::Unknown,
     }
 }
