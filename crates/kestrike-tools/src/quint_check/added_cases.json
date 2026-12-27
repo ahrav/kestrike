@@ -149,6 +149,7 @@
 {"family": "coverage", "name": "coverage-mutant-repeat-on-committed-timeout", "after": "coverage-mutant-repeat-from-coverage"},
 {"family": "coverage", "name": "coverage-run-repeatBesideSuccessorsFences", "after": "coverage-run-repeatRestsOnAcknowledgedWrite"},
 {"family": "coverage", "name": "coverage-mutant-repeat-without-acknowledged-write", "after": "coverage-mutant-repeat-on-committed-timeout"},
+{"family": "suffix", "name": "suffix-replay", "after": "suffix-fallback-reach-witnessColdAgain"},
 {"family": "tenure", "name": "tenure-reach-witnessResumeFb", "after": "tenure-replay"},
 {"family": "tenure", "name": "tenure-reach-witnessResumeWrite", "after": "tenure-reach-witnessResumeFb"},
 {"family": "tenure", "name": "tenure-reach-witnessResumeRefusedFenced", "after": "tenure-reach-witnessResumeWrite"},
