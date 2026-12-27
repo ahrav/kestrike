@@ -5446,6 +5446,10 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 /// entries. A listing that lacks a route, as the kernel lists the table
 /// when another route leaves between two `read` calls, is not believed
 /// alone: the next two listings show the route, and the capture refuses. A
+/// fourth listing, of root entries alone, stands behind those three, and
+/// the case reads it itself behind the capture: a capture that took one
+/// listing more would judge that one and return the record, or leave the
+/// case the mark that stands past the last. A
 /// route the ENI gains while the IPv6 program runs refuses as well, in two
 /// rows. In the first the scripted program runs whole where the capture
 /// feeds it, so the row tells the capture's read from one ahead of that
@@ -5499,11 +5503,16 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
         "a mount over the kernel's listing"
     );
     let (fixture, kernel) = namespace();
-    let listings = table_reads(&fixture, LISTING, &[&roots, &closing, &closing]);
+    let listings = table_reads(&fixture, LISTING, &[&roots, &closing, &closing, &roots]);
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
         tables,
         "a listing that lost the ENI's route, then two that hold it"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join(LISTING)).unwrap(),
+        roots,
+        "the capture took those three listings and left the fourth, of root entries alone"
     );
     listings.all_taken();
     let (fixture, kernel) = namespace();
