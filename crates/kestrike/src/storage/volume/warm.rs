@@ -99,7 +99,8 @@
 //! - BOUNDED: the stage refuses a load whose [`warm_bytes`] the engine budget cannot hold; the conversion holds the
 //!   load's own entries and hands the consumed chunks to helper jobs that free them after the commit or a refused
 //!   conversion; each install
-//!   tick takes at most [`INSTALL_RUN`] entries per lane and each publication tick as many pairs per destination; the
+//!   tick takes at most [`INSTALL_RUN`] entries per lane, the last install tick also reads each slot's word at most
+//!   once in the search for the policy list's tail, and each publication tick takes as many pairs per destination; the
 //!   marks walk the bitmap once, and the allocator's hold resets the allocator's tables and walks its runs twice, to
 //!   check and count them and to build the free index. A withdrawal waits for the hold in progress: at most that
 //!   reset and those walks, one install tick, or the commit's ledger read and readiness event. The decode keeps at most
