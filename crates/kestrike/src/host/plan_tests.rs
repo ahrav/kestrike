@@ -1317,6 +1317,11 @@ impl Store for Slow {
         self.request().read(key)
     }
 
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        let mut store = self.request();
+        keys.iter().map(|key| store.read(key)).collect()
+    }
+
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.request().write(key, write)
     }
@@ -3050,6 +3055,22 @@ fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_te
     let (published, refused, _) = loaded(&lab().0, 1, stepping);
     assert!(
         refused * 10 <= published,
+        "{refused} refused beside {published} published"
+    );
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
+fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_six_of_two_clients_is_refused_at_the_lab_s_view_period()
+ {
+    let stepping = Stepping {
+        store_us: 10_000,
+        threaded: true,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 2, stepping);
+    assert!(
+        refused * 6 <= published,
         "{refused} refused beside {published} published"
     );
     assert!(published >= 800, "{published} published");

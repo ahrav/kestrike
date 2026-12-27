@@ -71,7 +71,7 @@ pub(crate) const NO_LOAD: &str = "no recovery load was judged against its limite
 pub(crate) const STORE_REQUEST: &str =
     "an untouched shard's records took a store request other than its own record views";
 pub(crate) const VIEW_WRITE: &str = "an untouched shard's serving duties wrote its records";
-pub(crate) const VIEW_READS: &str = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+pub(crate) const VIEW_READS: &str = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
 pub(crate) const TENURE_MOVED: &str = "an untouched shard changed its tenure";
 pub(crate) const STANDBY_READS: &str = "an untouched shard's standby made more than two record reads or a write in a view period of its wait";
 pub(crate) const NO_WAIT: &str =
@@ -649,6 +649,8 @@ pub(crate) struct Views {
     pub(crate) other: u64,
     pub(crate) writes: u64,
     pub(crate) drops: u64,
+    /// `Views::exact` uses `moved` as the maximum excess of shard-record reads over volume-record reads.
+    pub(crate) moved: u64,
     pub(crate) rounds: u64,
     pub(crate) faulted: u64,
     pub(crate) splits: u64,
@@ -673,12 +675,15 @@ impl Views {
         clean.saturating_sub(self.splits)
     }
 
-    /// Whether the reads are the interval's record views, judged on per-key totals: as many volume-record reads as
-    /// shard-record reads, from [`Views::due`] to [`Views::bound`] of each, and no read of another of the shard's
-    /// records. The totals attribute no read to a view, a tenure or a round.
+    /// Per-key totals are consistent with the interval's record views when volume-record reads range from
+    /// [`Views::due`] through [`Views::bound`], shard-record reads exceed or equal volume-record reads by 0 through
+    /// `moved`, and `other` is zero.
     pub(crate) fn exact(&self) -> bool {
         let views = self.due()..=self.bound();
-        self.other == 0 && self.volume == self.shard && views.contains(&self.shard)
+        let second = self.shard.checked_sub(self.volume);
+        self.other == 0
+            && views.contains(&self.volume)
+            && second.is_some_and(|second| second <= self.moved)
     }
 }
 

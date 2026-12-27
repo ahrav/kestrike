@@ -11459,7 +11459,10 @@ step is one act of F, of N, of the store or of the shared tick counter:
 
 - `advance`: one tick, also while F stalls and while its reads fail.
 - `fSend`: the view of F's host duties (`host::duties`) sends one read of the
-  shard record a period, sampling `sent_at`, while F's machine serves.
+  shard record a period, sampling `sent_at`, while F's machine serves. A view
+  of the code that finds its volume record at a new version reads the shard
+  record a second time under the same `sent_at` and returns that read alone
+  (`Client::read_view`); the step stands for the read a view returns.
 - `answer`: the store replies with the record as it stood at one point between
   the send and this step, or with no value. A running F steps its machine at
   the read's `sent_at` (RECORD-WINDOW of `failover::serving`): a naming reply
