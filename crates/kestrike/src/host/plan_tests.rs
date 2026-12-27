@@ -3230,13 +3230,7 @@ fn fills_a_tenure(pause: u32, tenures: usize) -> Vec<u32> {
             0 => Role::Fresh,
             _ => Role::Restart,
         };
-        tenure(
-            &plan,
-            config.volume_bytes,
-            (role, &volume),
-            (1, true),
-            script,
-        );
+        tenure_by_margin(&plan, config.volume_bytes, (role, &volume), 1, script);
         volume = cut.expect("the power was cut at the journal's bound");
         fills.push(published);
     }
