@@ -168,10 +168,12 @@ Each line below holds before step 1. A line that holds a command is a read and c
   The read prints two lines, the two halves of the pair `1d0f:8061`, the vendor first and the device behind it, each as four hexadecimal digits behind `0x`.
   It finds the controller as step 1's first block does, by the serial that a controller of the EBS model reports, `{volume_id}` without its hyphen, among the names of `/sys/class/nvme`, and it keeps no name: step 1 names the controller.
   `{volume_id}` is the planned bind's volume ID as step 1 takes it, and step 1's block holds it to its form.
+  For a bind that follows a release, as in [RB-wave](RB-wave.md) step 9, whose item 3 stops the services while the controller stands on `vfio-pci`, the read is made behind that release, where the controller stands on `nvme` again, and ahead of step 1.
   Where the read prints anything else, stop no service and run no bind.
   Two lines with another value: the controller reports another pair, so `{bind_host}` stands outside this runbook (Applies to), and step 3 would refuse a controller of the EBS model there with `identity: kind-pci`; escalate to `{escalation_owner}` with the read's output.
-  No line, with or without a `grep:` line that ends `No such file or directory`: no controller on `nvme` carries that serial, and step 1's Deviation states that case, with its two reads and its escalation.
+  No line, with or without a `grep:` line that ends `No such file or directory`: no controller on `nvme` carries that serial, and step 1's Deviation states that case, with its two reads and its escalation. First compare the ID with the planned bind's: an empty ID and one in braces print no line as well.
   More than two lines: two or more controllers carry the serial, for which the tool refuses with `identity: duplicate`; escalate to `{escalation_owner}` with the read's output.
+  Any other print: escalate to `{escalation_owner}` with it.
 - **The volume and its services.**
   The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns; where an owner's attach then refuses, through step 4; and where the attempt is abandoned, or step 4 ended it with a release that printed `released` and exited 0 and with no escalation, until step 1's Rollback hands the service back.
   Where step 4 ended in an escalation, the service stays stopped, and its hand-back is `{escalation_owner}`'s.
@@ -3463,7 +3465,7 @@ What explains each line of [the entry conditions](#the-entry-conditions), in tha
   The reads of the records can bar and they clear nothing.
   Some of these cases are ordinary, and they escalate because this runbook reads no client's end and not because the host is shown faulty: a client that ran once on the boot and ended by its own exit with nothing held; a start refused for its words or its mappings; a unit that started more than once on the boot; a client of another directory; and a held record of an earlier boot.
 - **The controller's pair.**
-  Under kind `ebs` the tool binds a controller of the EBS model on the pair `1d0f:8061` and on no other (Applies to), and it reads the pair only in the bind of step 3, behind the stop of the services: this read shows the pair while they still run.
+  Under kind `ebs` the tool binds a controller of the EBS model on the pair `1d0f:8061` and on no other (Applies to), and in this procedure it first reads the pair in the bind of step 3, behind the stop of the services: this read shows the pair while they still run.
   The read judges the pair alone: it reads no model, so a refusal with `identity: kind-model` stays step 3's, and it reads once, so step 3's refusal stays the guard at the bind.
   It shows the `/sys` of the shell it runs in, and for an ID that is another attached volume's it prints that volume's pair.
 - **The volume and its services.** The list holds the whole of this condition.
@@ -3525,16 +3527,17 @@ statements, and what does not:
   another pair than `1d0f:8061`, so no run shows whether a bind, an attach and a soak hold there, and 0 runs on
   a host of the remedy that this build prints for such a pair.
 - The read of the controller's pair ([Entry conditions](#the-entry-conditions)): the read ran 12 times, on
-  2026-12-27, on one aarch64 host (Linux 6.12), a virtualized instance, as an unprivileged user, outside a run
-  of this runbook and with no bind behind it: over each of four IDs under bash, under bash started as `sh` and
-  under dash 0.5.12. With the ID of that host's own root volume, whose controller reports the EBS model, each
-  of the three runs printed two lines, the two halves of the pair `1d0f:8061`, each as four hexadecimal digits
-  behind `0x`, and exited 0. With an ID that no controller of that host carries, with an empty ID and with
-  the placeholder as written in braces, each of the nine runs printed no line and exited 0. The read ran 0
-  times as root, 0 times ahead of a bind, 0 times on a host with no controller on `nvme` or with two
-  controllers of one serial, and 0 times on a controller of another pair: no run shows two lines of another
-  value, a `grep:` line or more than two lines, and the pairs `1d0f:0065` and `1d0f:0061` of the item above
-  are what the tool's refusal and one bare-metal instance showed, by no run of this read.
+  2026-12-27, on one aarch64 host (Linux 6.12), a virtualized instance, as an unprivileged user, in a user
+  namespace and a PID namespace of that user's session, outside a run of this runbook and with no bind behind
+  it: over each of four IDs under bash, under bash started as `sh` and under dash 0.5.12. With the ID of that
+  host's own root volume, whose controller reports the EBS model, each of the three runs printed two lines,
+  the two halves of the pair `1d0f:8061`, each as four hexadecimal digits behind `0x`, and exited 0. With an
+  ID that no controller of that host carries, with an empty ID and with the placeholder as written in braces,
+  each of the nine runs printed no line and exited 0. The read ran 0 times as root, 0 times ahead of a bind,
+  0 times on a host with no controller on `nvme` or with two controllers of one serial, and 0 times on a
+  controller of another pair: no run shows two lines of another value, a `grep:` line or more than two lines,
+  and the pairs `1d0f:0065` and `1d0f:0061` of the item above are what the tool's refusal and one bare-metal
+  instance showed, by no run of this read.
 - The volume type for a bind of kind `hdd` (Entry conditions, step 1): step 1's read ran 0 times against an `st1` or
   an `sc1` volume, so no run shows the line step 1 expects for that bind. That the owner of kind `hdd` sends no
   reservation command is the acceptance table's code, which gives that kind the mechanism of a single reach in the
