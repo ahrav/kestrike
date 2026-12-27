@@ -3580,8 +3580,6 @@ fn control_a_clear_committed_behind_a_load_refused_for_the_clock_fails_the_monit
     }
 }
 
-/// The agent receives the boot run's `Withdrawn` and the rerun's `Starting` in the same turn, in that order,
-/// followed by the rerun's `Held`.
 #[test]
 fn the_agent_receives_a_starting_status_and_a_short_bring_up_s_held_final_status_in_their_volume_s_order()
  {
@@ -3638,17 +3636,16 @@ fn the_agent_receives_a_starting_status_and_a_short_bring_up_s_held_final_status
     };
     let serves = |(_, phase): &(u64, Phase)| *phase == Phase::Serving;
     let served = of(boot);
-    let (stopped_at, stopped) = *served.last().expect("the boot run's statuses");
-    assert_eq!(stopped, Phase::Withdrawn, "{received:?}");
-    assert!(
-        served[..served.len() - 1].iter().all(serves),
-        "{received:?}"
-    );
-    // The rerun: its `Starting` status in the turn of the boot run's last status, and its held final status.
+    let (stopped_at, _) = *served.last().expect("the boot run's statuses");
+    assert!(served.iter().all(serves), "{received:?}");
     let own = of(rerun);
     let phases: Vec<Phase> = own.iter().map(|(_, phase)| *phase).collect();
     assert_eq!(phases, [Phase::Starting, Phase::Held], "{received:?}");
-    assert_eq!(own[0].0, stopped_at, "one turn holds both");
+    assert_eq!(
+        own[0].0,
+        stopped_at + 1,
+        "the rerun starts one turn behind the boot run's last status: {received:?}"
+    );
     assert!(own[0].0 < own[1].0, "{own:?}");
     // The cold incarnation: one `Starting` status, then its service.
     let rank = |phase: Phase| match phase {

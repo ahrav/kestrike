@@ -156,7 +156,14 @@ pub trait Kernel {
     /// This is the one listing primitive: [`list`](Self::list),
     /// [`list_within`](Self::list_within) and [`list_at`](Self::list_at)
     /// are built on it, so an implementation that judges a listing run, or
-    /// answers one itself, does so here and in none of the three. The
+    /// answers one itself, does so here and in none of the three. An
+    /// implementation that starts a process for a listing, or wraps one
+    /// that does, overrides or forwards this method as well: with no bound,
+    /// the provided
+    /// primitive starts the program as `start` does, which for the system
+    /// kernel is a run that is no listing run, with neither that run's
+    /// judgment nor the bound on its drop (`Running::listing` in
+    /// `tool.rs`). The
     /// provided primitive serves an implementation that captures no
     /// standard error: with no bound it starts the program as `start`
     /// does, and with one it runs the program through `run_within` once it

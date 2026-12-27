@@ -56,11 +56,15 @@ fn each_exit_kind_either_parks_or_ends_the_process() {
     }
 }
 
-/// Every kind of rerun converts to the one report label, so a status tells no kind of rerun from another.
 #[test]
 fn every_kind_of_rerun_reports_the_one_label() {
     for cause in RERUNS {
-        assert_eq!(Ended::from(&Exit::Rerun(cause)), Ended::Rerun, "{cause:?}");
+        let label = match cause {
+            Rerun::RoleChanged => Ended::RoleChanged,
+            Rerun::Takeover => Ended::Takeover,
+            _ => Ended::Rerun,
+        };
+        assert_eq!(Ended::from(&Exit::Rerun(cause)), label, "{cause:?}");
     }
 }
 

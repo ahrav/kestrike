@@ -28,7 +28,7 @@ const REFUSED_MOUNT: &str = "this host refuses a mount in a user and mount names
 type Answer = Result<Option<(u64, String)>, (io::ErrorKind, String)>;
 type Rows = fn(&Path) -> Result<Vec<String>, i32>;
 
-fn other_mount(dir: &Path, name: &str) -> Result<String, i32> {
+pub(super) fn other_mount(dir: &Path, name: &str) -> Result<String, i32> {
     let id = |path: &Path| {
         let mut pin = OpenOptions::new();
         let held = pin.read(true).custom_flags(libc::O_PATH).open(path).ok()?;
@@ -175,7 +175,7 @@ fn files_at_record_names(root: &Path) -> Result<Vec<String>, i32> {
     Ok(rows)
 }
 
-fn run_over(dir: &Path) -> Result<&'static str, String> {
+pub(super) fn run_over(dir: &Path) -> Result<&'static str, String> {
     let volume = VolumeId::new("vol-0a").unwrap();
     let held = HeldDir::open(dir).map_err(|error| error.to_string())?;
     open_in(held, owner(), &volume, Reach::Shared).map(|_| "opened")
@@ -1056,7 +1056,7 @@ fn stage_swept_through_a_second_view_of_the_directory(root: &Path) -> Result<Vec
     crate::storage::store::DECODED.set(Some(Box::new(move || {
         lands.set(mount_code(&source, &target, c"", libc::MS_BIND));
     })));
-    let kept = log.swept(swept.0.as_fd());
+    let kept = log.swept(swept.0.as_fd()).1;
     let ran = crate::storage::store::DECODED.take().is_none();
     landed.get()?;
     let covered = |dir: &Path| {
@@ -1158,7 +1158,7 @@ fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
         |dir: &Path, resolved: bool, recorded: &[(std::ffi::OsString, (u64, u64))]| -> Look {
             let held = HeldDir::open(dir).map_err(|_| NO_STORE)?;
             let names = held.names().map_err(|_| NO_STORE)?;
-            let file = |name: &String| {
+            let file = |name: &std::ffi::OsString| {
                 let entry = fs::symlink_metadata(held.at(name)).map_err(|_| NO_STORE)?;
                 Ok((entry.dev(), entry.ino()))
             };
@@ -1481,6 +1481,71 @@ fn a_file_mounted_at_the_watermark_s_staging_name_is_refused_ahead_of_every_writ
                 )],
                 "a reset refuses a file mounted at a local record's name ahead of its first removal"
             );
+        },
+    );
+}
+
+fn file_at_the_label_s_name(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let (store, other) = (root.join("store"), root.join("other"));
+    mount_code(
+        &other.join("label"),
+        &store.join("label"),
+        c"",
+        libc::MS_BIND,
+    )?;
+    let dir = HeldDir::open(&store).map_err(|_| NO_STORE)?;
+    let told = |error: io::Error| error.to_string();
+    let read = VolumeLabel::read(&dir, owner()).map_err(told);
+    let mut label = VolumeLabel {
+        dir: dir.clone(),
+        owner: owner(),
+        kept: StoreLabel::Unrecorded,
+    };
+    let wrote = label.write(StoreLabel::Nothing).map_err(told);
+    let mut names = dir.names().map_err(|_| NO_STORE)?;
+    names.sort();
+    Ok(vec![
+        other_mount(&store, "label")?,
+        format!("read: {read:?}"),
+        format!("write: {wrote:?}"),
+        format!("entries: {names:?}"),
+    ])
+}
+
+#[test]
+fn a_file_mounted_at_the_label_s_name_is_refused_ahead_of_every_change() {
+    run_body(
+        "soak::store::tests::record_mount::a_file_mounted_at_the_label_s_name_is_refused_ahead_of_every_change",
+        DEADLINE,
+        || {
+            let root = stores("label-mount");
+            let labels = ["store", "other"].map(|dir| root.join(dir).join("label"));
+            let texts = [
+                StoreLabel::Nothing,
+                StoreLabel::Committed(FormatId([0x22; 16])),
+            ];
+            for (label, kept) in labels.iter().zip(texts) {
+                Mappings::write_private(label, label_text(kept).unwrap().as_bytes()).unwrap();
+            }
+            let before = labels.each_ref().map(|label| fs::read(label).unwrap());
+            let seen = rows_of(&root, file_at_the_label_s_name);
+            let after = labels.each_ref().map(|label| fs::read(label).unwrap());
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            let ([mounted], seen) = led(&seen);
+            let refused = format!("Err({mounted:?})");
+            assert_eq!(
+                seen,
+                [
+                    format!("read: {refused}"),
+                    format!("write: {refused}"),
+                    "entries: [\"label\", \"shard-1\", \"shard-2\", \"shard-3\"]".to_owned(),
+                ]
+            );
+            assert!(before == after, "each label record keeps its bytes");
         },
     );
 }

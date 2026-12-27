@@ -81,9 +81,14 @@
 //! reap of a killed tool blocks in `waitid` until the exit, for a caller
 //! that drops a runner it did not run: a run that returns, with whatever
 //! answer, has reaped its tool or given it up inside its bounds, and
-//! leaves no tool to that drop. The capture of an ENI's
+//! leaves no tool to that drop. The drop of a listing run awaits the reap
+//! of the tool it killed for up to the cleanup bound in the place of that
+//! wait, as a run that fails does, and then leaves the tool unreaped: a
+//! listing run writes nothing on the host, and its caller may hold a lock
+//! that others wait for. The capture of an ENI's
 //! network state finishes each program it has fed and leaves no fed
-//! program to that drop. Behind a failed
+//! program to that drop; a capture that refuses ahead of its feed leaves
+//! both of its listing runs to theirs. Behind a failed
 //! read of standard output, a failed `poll` or `fcntl` of the capture and
 //! an error of the wait for the exit, the run awaits the tool it killed in `poll` on
 //! the confirmed descriptor, as a stop does. Where that wait cannot be
@@ -244,7 +249,10 @@ impl Stopped {
 /// it before
 /// [`finish`](super::host::Fed::finish) completes kills and reaps an
 /// unsettled tool its signal reaches and leaves every other tool as it
-/// stands.
+/// stands. The reap of a [listing](Self::listing) run's tool is awaited
+/// for up to the cleanup bound of [`LIMITS`], behind which the
+/// tool is left unreaped, and that of every other run until the tool's
+/// exit.
 pub(crate) struct Running {
     tool: Option<Tool>,
     /// When the run reaches its total deadline: [`LIMITS`]' total behind
@@ -255,7 +263,8 @@ pub(crate) struct Running {
     /// The most standard-output bytes the run captures.
     stdout: usize,
     /// Whether the run is a listing run, which its standard error judges
-    /// beside its exit.
+    /// beside its exit, and whose drop awaits the tool it killed for up to
+    /// the cleanup bound ([`listing`](Self::listing)).
     listing: bool,
 }
 
@@ -452,7 +461,13 @@ impl Running {
     /// compares the listing's words, and a decode that replaced such bytes
     /// would make one word of two names `ip` printed apart. A run
     /// of `ip` that writes is no listing run: a text behind its
-    /// commands does not undo them.
+    /// commands does not undo them. A listing run that is dropped
+    /// unfinished kills its tool where a signal reaches it, awaits the
+    /// reap for up to the cleanup
+    /// bound and then leaves the tool unreaped where its exit has not
+    /// come, where the drop of every other run waits until the tool's
+    /// exit: the mode is for a tool that changes nothing on the host and
+    /// holds no file of a lock.
     pub(crate) fn listing(mut self) -> Self {
         self.listing = true;
         self
@@ -495,7 +510,8 @@ impl Running {
     /// went by PID and the descriptor stays refused
     /// ([`settle_unread`](Self::settle_unread)), before it answers the
     /// error it met first. So a run that returns, with whatever answer,
-    /// leaves no tool to the drop's reap, which has no bound.
+    /// leaves no tool to the drop's reap, which has no bound for a run that
+    /// is no listing run.
     /// Once its pipes close, a run whose tool a failed wait settled, at
     /// [`new`](Self::new) or later, returns that wait's error, and the tool
     /// gets no further signal or wait; a bound passed while a background
@@ -620,12 +636,13 @@ impl Running {
 
     /// Kills the tool behind a failure of its run that leaves it
     /// unsettled, a failed capture, a failed read of its standard output
-    /// or a failed wait for its exit, and
-    /// awaits its reap for the cleanup bound, as [`stop`](Self::stop) does,
+    /// or a failed wait for its exit, and at the drop of a
+    /// [listing](Self::listing) run that left it unsettled, and
+    /// awaits its reap for up to the cleanup bound, as [`stop`](Self::stop) does,
     /// and gives up the runner's handle. A stop's refusal records whether
-    /// the tool was reaped, and the error this run answers records
-    /// nothing of the tool. Where the wait in `poll` answers an error with the
-    /// tool unsettled, the run waits on
+    /// the tool was reaped, and neither the error this run answers nor
+    /// the drop records anything of the tool. Where the wait in `poll` answers an error with the
+    /// tool unsettled, the run or the drop waits on
     /// without blocking until the exit or the bound
     /// ([`Tool::reap_killed`]): through the confirmed descriptor where
     /// `poll` on it failed, and by PID where the kill went by PID and the
@@ -652,7 +669,11 @@ fn unstopped(tool: &Tool, bound: Bound, error: &io::Error) -> io::Error {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Some(mut tool) = self.tool.take()
+        // A listing run writes nothing on the host, and its caller may hold a lock that others wait for: the
+        // tool it leaves unsettled is killed and its reap awaited for up to the cleanup bound.
+        if self.listing {
+            self.settle_unread();
+        } else if let Some(mut tool) = self.tool.take()
             && !tool.settled()
             && tool.terminate().is_ok()
         {
