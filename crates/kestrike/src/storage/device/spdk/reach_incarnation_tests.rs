@@ -12,7 +12,7 @@ use crate::failover::records::{LabelState, Reach, VolumeRecord};
 use crate::failover::report::{Phase, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome};
 use crate::failover::restart::LocalSource;
 use crate::failover::restart::tests::shard_now;
-use crate::failover::single_reach::tests::{created, single};
+use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::host::fencer::{Admitted, Kept};
 use crate::host::incarnation::tests::single_reach::{Drive, Ran, Rig, Step, started};
 use crate::host::incarnation::{Opening, Single};
@@ -67,7 +67,7 @@ impl Device {
         let entry = setup.lock.mappings().unwrap().nvme.unwrap();
         assert_eq!(entry.kind, kind, "premise: row {row}");
         let reach = identity_reach(entry.kind, entry.pci);
-        let record = single(fresh_tests::shard_record(0), reach);
+        let record = first_generation(single(fresh_tests::shard_record(0), reach));
         let store = created(record, |shared| {
             let volume = VolumeRecord {
                 layout: layout(),
@@ -170,7 +170,8 @@ fn no_reservation(arm: &str) {
     let commands = [Call::Register, Call::Report, Call::Acquire];
     let log = calls();
     assert!(log.contains(&Call::Submit), "premise: {arm}");
-    assert!(!commands.iter().any(|call| log.contains(call)), "{arm}");
+    let reserved = commands.iter().any(|call| log.contains(call));
+    assert!(!reserved, "{arm}: a reservation command was issued");
 }
 
 fn opens_cold_then_warm_twice(kind: (usize, DeviceKind), bdf: &str, keeps: bool) {
