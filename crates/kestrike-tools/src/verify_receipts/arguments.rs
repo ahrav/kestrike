@@ -97,7 +97,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     no longer stands where the run checked it. --mutant applies the row's one-line mutant in\n\
     a scratch copy, where an item of frozen_paths of the project file covers its target, and\n\
     reruns the selection's tests through reproduce-test, under the stable toolchain that\n\
-    HEAD's workflow states and the lane's dev profile. The toolchain is set as\n\
+    HEAD's workflow states and, for a rerun of the workspace lane, the lane's dev profile.\n\
+    The toolchain is set as\n\
     RUSTUP_TOOLCHAIN, which binds a cargo that rustup starts: for a caller whose cargo on the\n\
     search path is no rustup proxy, the rerun builds with that Cargo, whatever the workflow\n\
     pins, and a run of exact tests reads HEAD's targets with it. The lane's steps, the\n\
@@ -109,7 +110,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     copy, and read the caller's rustup and Cargo homes: RUSTUP_HOME and CARGO_HOME as the\n\
     caller names them, and for one that the caller does not name .rustup or .cargo below the\n\
     caller's HOME. A test that writes below its HOME so leaves the caller's home as it stood;\n\
-    a test's other writes are not bounded. A rerun builds its target over the workspace's\n\
+    a test's other writes are not bounded. A rerun of the workspace lane builds its target\n\
+    over the workspace's\n\
     packages, as the lane's cargo test --locked --workspace does, so with the features that the\n\
     workspace's members ask of each package, and runs the test executable of the test's own\n\
     package and target; a build that names no one such executable is exit 2. Ahead of the\n\

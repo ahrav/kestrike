@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use super::super::admit::{Checkout, WORKFLOW};
@@ -11,15 +11,21 @@ use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_declaration::QuintDeclaration;
 use super::super::row::{Arm, Mutant, Run, verdict};
+use super::super::row_copy::Scratch as ScratchCopy;
+use super::super::row_copy_tests::Temporary;
 use super::super::row_receipt::Outcome;
 use super::super::starts::Starts;
+use super::super::unheld::LANE_SCRIPT;
 use super::{
-    BEHIND_THE_LANE, HOSTED_STEPS, LANE_ENVIRONMENT_RECORD, Loom, RERUN_BUILD, WORKFLOW_VALUES,
-    bound, bracketed, library, overridden, reruns,
+    BEHIND_THE_LANE, Build, HOSTED_STEPS, LANE_ENVIRONMENT_RECORD, LIBRARY, Loom, RERUN_BUILD,
+    Rerun, WORKFLOW_VALUES, bound, bracketed, library, overridden, rerun, reruns,
 };
 use crate::environ::{self, Environ};
 use crate::json::{self, Text, Value};
+use crate::measurement_frame::tracked_tree::{self, commit, repository};
+use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch;
+use crate::temp_dir::make_temp_dir;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const MODULE: &str = "route_model";
@@ -471,4 +477,104 @@ fn the_cargo_configuration_is_read_ahead_of_the_lane_and_again_behind_its_steps(
     let stopped = Some("signal 15 stopped the lane's run");
     let interrupted = Ok(stopped.map(str::to_owned));
     assert_eq!(ran(&[true, false], stopped), (interrupted, 1, true));
+}
+
+/// A mutant's rerun of the Loom lane starts neither of the workspace lane's two builds of
+/// library tests. The Loom rerun's words for the reproducer name no selection over the
+/// workspace's packages, so the reproducer builds the test's own package alone, under the
+/// lane's `--cfg loom`: the two builds would compile the kernel library's and the tools
+/// library's tests under that flag ahead of the rerun, and end the row at exit 2 where either
+/// failed to build. The case drives `rerun` in a copy of a commit whose lane script states the
+/// two selections, with a stand-in Cargo first on the search path that adds the words of each
+/// call to the file `selections` of the build directory. Under the Loom arm's own build no
+/// such file stands and the run reaches the reproducer; under a build whose words name the
+/// workspace's selection, the control, the file holds the lane's two builds in the lane's
+/// order. The reproducer is the test executable itself, which takes none of the reproducer's
+/// words and gives no verdict, so each run ends in that refusal. A `rerun` that builds the
+/// selections wherever a test of the selection is a library's writes the file under the Loom
+/// arm's build as well.
+#[test]
+fn a_rerun_under_the_loom_arm_s_build_starts_neither_of_the_workspace_lane_s_two_builds() {
+    let script = "library=(--exclude replay-guest --exclude replay-step)\n\
+                  tools_library=(--exclude replay-step)\n";
+    let workflow = "env:\n  STABLE: \"1.99.0\"\n\njobs:\n  workspace:\n";
+    let source: &[u8] = b"pub fn held() -> u8 {\n    7\n}\n";
+    let repository = repository(
+        "row-loom-rerun",
+        &[
+            ("crates/replay/src/lib.rs", source),
+            (WORKFLOW, workflow.as_bytes()),
+            (LANE_SCRIPT, script.as_bytes()),
+        ],
+    );
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = Temporary(make_temp_dir("row-loom-rerun-tmp-", beside).expect("a directory"));
+    if !foreign_toolchain_paths(&scratch.0)
+        .expect("the directory's owners read")
+        .is_empty()
+    {
+        return;
+    }
+    let tools = Scratch::new("row-loom-rerun-tools");
+    let cargo = tools.0.join("cargo");
+    let stand_in = "#!/bin/sh\nmkdir -p \"$CARGO_TARGET_DIR\" || exit 9\n\
+                    printf '%s\\n' \"$*\" >> \"$CARGO_TARGET_DIR/selections\"\n";
+    fs::write(&cargo, stand_in).expect("the stand-in Cargo is written");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
+    let mut environ = tracked_tree::environ();
+    environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let mut path = tools.0.clone().into_os_string();
+    if let Some(caller) = environ::get(&environ, "PATH").cloned() {
+        path.push(":");
+        path.push(caller);
+    }
+    environ::set(&mut environ, "PATH", path);
+    let checkout = checkout(top);
+    let judge = judge(Selection::Record("route-binds"));
+    let run = Run {
+        top,
+        environ: &environ,
+        checkout: &checkout,
+        commit: &head,
+        side: Tree::new(top, &environ).at(&head),
+        judge: &judge,
+        mutant: Mutant {
+            path: "crates/replay/src/lib.rs",
+            old: "7",
+            new: "8",
+            expect: "a torn binding",
+        },
+        reported: None,
+    };
+    let tests = [Rerun {
+        package: "replay",
+        target: LIBRARY,
+        test: PASSING,
+    }];
+    let workspace = Build {
+        reproducer_words: &["--workspace"],
+        lane_variables: |_| {},
+    };
+    let built = |build: &Build| {
+        let mut selections = None;
+        let ended = ScratchCopy::within(top, &environ, &head, |copy| {
+            let ended = rerun(&run, copy, &tests, build);
+            let written = copy.beside("target").join("selections");
+            selections = Some(fs::read_to_string(written).ok());
+            ended.map(|_| ())
+        });
+        (reason(ended), selections.expect("the copy was made"))
+    };
+    let unjudged = format!("the reproducer gave no verdict on {PASSING}: ");
+    let (ended, selections) = built(&RERUN_BUILD);
+    assert!(ended.starts_with(&unjudged), "{ended}");
+    assert_eq!(selections, None, "the Loom rerun builds no selection");
+    let (ended, selections) = built(&workspace);
+    assert!(ended.starts_with(&unjudged), "{ended}");
+    let lane = "test --locked --workspace --no-run --lib --exclude replay-guest --exclude replay-step\n\
+                test --locked --workspace --no-run --lib --exclude replay-step\n";
+    assert_eq!(selections.as_deref(), Some(lane), "the control builds both");
 }

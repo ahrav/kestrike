@@ -902,27 +902,50 @@ fn a_records_object_yields_a_malformed_record_for_each_key() {
 /// by hand from the readers: a record's job is held to its checker's declaration, the Kani
 /// judge expands its declaration against the Verus lane's declaration and trust inventory, and
 /// a credited job is asked for its profiles where it is one of the three profiled jobs. So a
-/// catalog with a record of the Quint lane and one of the Kani lane, under a workflow that
-/// credits the jobs `tlc`, `rc11` and `workspace`, names five files in the checkers' order: no
-/// file for `rc11`, which has no profiles and no record, and none for a lane with no checker.
+/// catalog with a record of the Quint lane and one of the Kani lane, under a workflow whose
+/// jobs `tlc`, `rc11` and `workspace` start the credit command, names five files in the
+/// checkers' order: no file for `rc11`, which has no profiles and no record, and none for a
+/// lane with no checker. The job `tlc` starts the command under another condition than
+/// `always()`, as the admission asks a profiled job's profiles under any condition of that
+/// step: a list for the profiled jobs whose step holds `if: always()` alone leaves the TLC
+/// lane's declaration out.
 /// A list of the Quint declaration alone, one without the Kani judge's two further files and
 /// one with a declaration for every credited job each differ from it.
 #[test]
 fn the_judgment_s_checker_files_are_those_of_the_recorded_jobs_and_of_the_credited_profiled_jobs() {
     let catalog = r#"{"records": [{"id": "a", "job": "quint"}, {"id": "b", "job": "workspace"},
         {"id": "c", "job": "kani"}, {"id": "d", "job": "quint"}, "no record", {"job": 7}]}"#;
-    let credited = |job: &str| {
+    let credited = |job: &str, condition: &str| {
         format!(
-            "  {job}:\n    steps:\n      - if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job {job}\n"
+            "  {job}:\n    steps:\n      - if: {condition}\n        run: bash scripts/tool.sh verify-receipts credit --job {job}\n"
         )
     };
     let workflow = format!(
         "jobs:\n{}{}{}  genmc:\n    steps:\n      - run: true\n",
-        credited("tlc"),
-        credited("rc11"),
-        credited("workspace")
+        credited("tlc", "success()"),
+        credited("rc11", "always()"),
+        credited("workspace", "always()")
     );
     let jobs = workflow_jobs(&workflow).unwrap();
+    let started: Vec<(&str, bool, bool)> = ["tlc", "rc11", "workspace"]
+        .into_iter()
+        .map(|name| {
+            let job = &jobs
+                .iter()
+                .find(|(job, _)| job.to_str() == Some(name))
+                .unwrap()
+                .1;
+            (name, job.credit, job.starts_credit)
+        })
+        .collect();
+    assert_eq!(
+        started,
+        [
+            ("tlc", false, true),
+            ("rc11", true, true),
+            ("workspace", true, true)
+        ]
+    );
     let files = checker_files(&json::parse(catalog).unwrap(), &jobs).unwrap();
     assert_eq!(
         files,

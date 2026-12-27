@@ -1178,7 +1178,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// that place stays as it stood; a receipt named twice or at no
 /// path, at a place inside the tree, its Git directories or the evidence, or in or below a
 /// directory that another user owns or can write; an `EVIDENCE`
-/// that is set and empty; a head that names no one commit; a ledger that is no
+/// that is set and empty, that names no directory, or whose directory holds no
+/// `receipt.json`; a head that names no one commit; a ledger that is no
 /// verification ledger of the commit and the refusals of [`stated`]; a job no arm serves, or
 /// exact tests for an arm that judges records alone; a file of the row, a project file, one
 /// of the five declared inputs (the inventory, the registry, the catalog, the hosted workflow
