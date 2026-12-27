@@ -1275,6 +1275,29 @@ gate command's
 pass is no lane evidence: only a lane's receipt credits a record, as
 [the lane evidence rules](#lane-evidence-and-flaky-tests) state.
 
+### The third profile value of a writer
+
+The rule of `AGENTS.md` on the profile prefix gives a writer's own
+`cargo check`, `cargo clippy` and `cargo test` commands the workspace lane's
+two values and a third, `CARGO_PROFILE_DEV_LTO=off`. No lane gives the
+variable that value: the `barriers` lane sets it to `false`, Cargo's default. At
+`opt-level = 1` that default runs thin local LTO over a
+crate's own codegen units, and a rebuild of a whole-tree target of the kernel
+crate repeats that pass after an edit of one function body. `off` runs no LTO
+pass, so such a rebuild compiles the units the edit changed and links.
+
+- The cases spend more processor time under the third value, since the pass
+  is what optimizes across a crate's codegen units. A suite bound by its
+  simulations, as `net_unit` is, runs longer behind the shorter build; a
+  filtered run pays little.
+- The lanes keep their two values: no lane's suite was run under the third.
+- A unit built under the three values shares nothing with one built under the
+  two, since the profile is part of a unit's hash. A target directory that
+  takes both prefixes holds both builds.
+- The variable stands on those commands alone, as the rule states of the two:
+  the check of `campaign-perf/` refuses an environment with a `CARGO_PROFILE_`
+  variable beyond the lane's two.
+
 ## Scheduled and manual tier
 
 The daily 06:17 UTC schedule and manual runs add, after the workspace: the
