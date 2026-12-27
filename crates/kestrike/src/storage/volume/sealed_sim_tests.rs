@@ -63,10 +63,6 @@ const SLOTS: Slots = Slots {
 
 const SLOT_ZERO_FIRST_UNIT: u64 = ROOT_UNITS + 1;
 
-fn sealed_area() -> Area {
-    sealed_area_of(LAYOUT.metadata_units)
-}
-
 fn sealed_area_of(units: u64) -> Area {
     use super::super::device::identify_fixture::{NVME_CD01, facts as captured};
     let profile = PersistenceProfile::derive(&captured(NVME_CD01)).expect("the capture derives");

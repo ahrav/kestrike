@@ -15,11 +15,9 @@ use super::records::{
     VolumeRecord, VolumeState,
 };
 use super::retire::Target;
-use super::zone_loop::evidence::InstanceState;
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::host::duties::tests::rewrite;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::MetadataOutcome;
 use crate::storage::store::sim::{
     Arm, AsReconciler, MemLog, Point, Recorder, Request, Shared, hooked,
 };

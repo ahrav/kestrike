@@ -116,18 +116,6 @@ fn records(survey: &Survey, number: u32) -> &ShardRecords {
     view.unwrap().records.as_ref().unwrap().as_ref().unwrap()
 }
 
-fn tick_with_neighbor_unread(cell: &mut Cell) -> Survey {
-    cell.faults.borrow_mut().unread = Some(Key::Shard(id(2)));
-    let survey = cell.tick().0;
-    cell.faults.borrow_mut().unread = None;
-    let zone = survey.observation().zone.as_ref().unwrap();
-    let read: Vec<bool> = (zone.shards.iter())
-        .map(|view| view.records.is_ok())
-        .collect();
-    assert_eq!(read, [true, false], "premise: shard 2 alone is unread");
-    survey
-}
-
 pub(super) fn attached_pair(loss_ticks: u32) -> Cell {
     let mut config = config_of(8);
     config.loss_ticks = loss_ticks;
@@ -144,11 +132,6 @@ pub(super) fn attached_pair(loss_ticks: u32) -> Cell {
     }
     cell.fixture.world.volume(volume(1), error());
     cell
-}
-
-fn view_of(survey: &Survey) -> (Option<Health>, bool, u32) {
-    let judged = judgement(survey);
-    (judged.health, judged.complete, judged.streak)
 }
 
 const SETTLED: u64 = 300 * S;
