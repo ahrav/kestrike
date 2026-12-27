@@ -794,34 +794,26 @@ fn a_record_that_ends_in_the_first_bytes_of_a_slot_s_text_reads_as_unread() {
 /// mark to the path of a file whose opened name is gone, so the mark
 /// comes off a text that held a `/`, at its start or behind other bytes,
 /// and a carriage return behind such a text is a byte of its last
-/// component as it is of a bare name. A file registered through the
-/// namespace's own node is kept in each form a kernel prints it in,
-/// unlinked or not, so none reads as absent. Each text under another
-/// name, cut into two pieces at each of its bytes, hands over its last
-/// component whole, the carriage return and the mark's text in it. The
-/// case compares names as printed: no text here shows which file a ring
-/// holds. A root is told ahead of the strip: two marks behind a `/` are a
-/// path whose last component is the mark's text twice, so the slot is no
-/// root, one mark comes off as the kernel's and the other is handed over
-/// as the name.
+/// component as it is of a bare name. The case
+/// [`a_table_with_no_slot_that_is_a_root_alone_reads_as_it_did`] holds
+/// that the namespace's name is kept in each form a kernel prints its
+/// node in, unlinked or not; here the name is kept as well where the
+/// mark stands behind a text that holds its `/` behind other bytes. Each
+/// text under another name, cut into two pieces at each of its bytes,
+/// hands over its last component whole, the carriage return and the
+/// mark's text in it. The case compares names as printed: no text here
+/// shows which file a ring holds. A root is told ahead of the strip: two
+/// marks behind a `/` are a path whose last component is the mark's text
+/// twice, so the slot is no root, one mark comes off as the kernel's and
+/// the other is handed over as the name.
 #[test]
 fn a_line_feed_alone_ends_a_slot_and_the_mark_comes_off_a_path_alone() {
-    let kept = vec!["nvme1n1".to_owned()];
-    for own in [
-        "nvme1n1",
-        "/dev/nvme1n1",
-        "/nvme1n1",
-        "/dev/nvme1n1\\040(deleted)",
-        "/nvme1n1\\040(deleted)",
-        "dir/nvme1n1\\040(deleted)",
-    ] {
-        let record = ring_info_listing(Slots::Filled, &[own]);
-        assert_eq!(
-            table(&record, RELEASE),
-            (Table::Whole, kept.clone()),
-            "the namespace's own node, printed as {own:?}"
-        );
-    }
+    let behind_other_bytes = ring_info_listing(Slots::Filled, &["dir/nvme1n1\\040(deleted)"]);
+    assert_eq!(
+        table(&behind_other_bytes, RELEASE),
+        (Table::Whole, vec!["nvme1n1".to_owned()]),
+        "the mark behind a text that holds its `/` behind other bytes"
+    );
     for (other, name) in [
         ("nvme1n1\r", "nvme1n1\r"),
         ("nvme1n1\\040(deleted)", "nvme1n1\\040(deleted)"),
