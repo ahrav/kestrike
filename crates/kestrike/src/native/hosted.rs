@@ -3000,11 +3000,8 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
         Err(error) => {
             // SIGNAL: the usage goes out with SIGXFSZ blocked on this thread, whose mask the line's helper thread starts with, so a line that meets the file size limit fails as a write and the refused words end at 2. A thread whose mask the kernel did not change writes no line.
             // STATUS: the line is a best effort, as a start's last lines are. A helper thread writes it through a duplicate of the error stream, and this thread waits on it for at most `SAID`, so a stream whose reader takes no byte keeps the line and never the status.
-            if file_size_signal_blocked()
-                && let Ok(err) = std::io::stderr().as_fd().try_clone_to_owned()
-            {
-                let line = format!("{PROGRAM}: {error}\n{USAGE}\n");
-                let _ = within(SAID, move || File::from(err).write_all(line.as_bytes()));
+            if file_size_signal_blocked() {
+                complained(vec![format!("{error}\n{USAGE}")]);
             }
             return 2;
         }
