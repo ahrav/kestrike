@@ -5,7 +5,9 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::super::cell::binding::{self, BOOT, Host, INSTANCE, OwnerLock, Recorded, Resolved};
+use super::super::cell::binding::{
+    self, BOOT, Host, INSTANCE, OwnerLock, Recorded, Resolved, controller_of,
+};
 use super::super::cell::inputs::Inputs;
 use super::super::cell::measure::Reads;
 use super::super::cell::record::Binding;
@@ -376,6 +378,67 @@ fn a_volume_that_a_record_of_this_boot_names_is_refused_by_its_binding() {
         let read = probed(&inputs.base(), named.map(OsStr::new), &volume, &lock).map(drop);
         assert_eq!(read, Err(refusal.to_owned()), "{named:?}");
     }
+}
+
+/// A host whose resolver finds the controller it holds, whatever serial it is asked for. What the state directory records is read as the cell reads it.
+struct Found(Host, Resolved);
+
+impl Reads for Found {
+    fn host(&self) -> &Host {
+        &self.0
+    }
+
+    fn held(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+    ) -> Result<Option<(Recorded, bool)>, String> {
+        binding::held(lock, pair)
+    }
+
+    fn resolved(&self, _: &str) -> Result<Resolved, String> {
+        Ok(self.1.clone())
+    }
+}
+
+/// A volume that the probe finds, with no record in the state directory, is handed on with the serial that the kernel shows and the controller's size, where the caller names that serial or none and the span has one block behind it. It is refused by the device's variable where the caller names another serial, and by the bytes' variable where the volume is one byte short of that block. Each other case on the probe's path ends ahead of these two comparisons, so a probe that left one out would pass them all.
+#[test]
+fn a_volume_that_the_probe_finds_is_held_to_the_span_and_to_the_serial_the_caller_names() {
+    let _live = crate::bind::fixture::Live::enter();
+    let (root, state, apart) = (Dir::new(), Dir::new(), Dir::new());
+    // A controller is made from a record, which stands here in a directory that the probe does not read.
+    let record = crate::bind::mappings_tests::sample(None);
+    record.write(&apart.path().join("mappings")).unwrap();
+    let recorded = {
+        let lock = OwnerLock::acquire(apart.path()).unwrap();
+        let held = binding::held(&lock, (&record.instance, &record.boot));
+        held.unwrap().expect("the record").0
+    };
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    let shown = host.sys().join("block/nvme1n1/device/serial");
+    std::fs::create_dir_all(shown.parent().unwrap()).unwrap();
+    std::fs::write(&shown, "vol0123456789abcdef \n").unwrap();
+    let inputs = given(root.path());
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let read = |named: Option<&str>, size: u64| {
+        let volume = Found(host.clone(), controller_of(&recorded, (1, size)));
+        let device = probed(&inputs.base(), named.map(OsStr::new), &volume, &lock);
+        device.map(|device| (device.serial, device.size, device.step))
+    };
+    let found = (
+        "vol0123456789abcdef".to_owned(),
+        1_073_745_920,
+        Binding::Bind,
+    );
+    for named in [Some("vol0123456789abcdef"), None] {
+        assert_eq!(read(named, 1_073_745_920), Ok(found.clone()), "{named:?}");
+    }
+    let another = r#"KESTRIKE_CELL_DEVICE: the volume's serial reads "vol0123456789abcdef", and KESTRIKE_CELL_ADMITTED_SERIAL names another"#;
+    let named = Some("vol0123456789abcde0");
+    assert_eq!(read(named, 1_073_745_920), Err(another.to_owned()));
+    let short = "KESTRIKE_CELL_BYTES: 1073741824: at least 4096 bytes below the device's size, 1073745919 bytes";
+    let named = Some("vol0123456789abcdef");
+    assert_eq!(read(named, 1_073_745_919), Err(short.to_owned()));
 }
 
 /// With no mappings record, an entry at the discarded record's name refuses the probe and stands as it was. With none there the probe goes on to the serial, which the host of the case does not show. The start commit's cell knows no discarded record, so the case fails in that commit's tree.
