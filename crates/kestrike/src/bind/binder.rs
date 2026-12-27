@@ -2887,7 +2887,8 @@ impl<K: Kernel> Binder<K> {
 
     /// `restore_checked` guards the VFIO group of each recorded device on
     /// `vfio-pci` and restores every recorded device while the caller holds
-    /// the device locks. For a record that holds an ENI it first judges the
+    /// the device locks. For a record that holds an ENI, after verifying the
+    /// network namespace, it judges the
     /// host's names files ([`names::check`]) and the spelling of each
     /// recorded route's word behind `tos` ([`respells_tos`]), ahead of the device
     /// checks, the guards and the first driver write: `Eni(Names)` and

@@ -290,7 +290,10 @@ routes of an address do. Where none does, and no other refusal of what
 the listings hold answers first, a bind refuses with `tables`,
 and a release whose mappings file holds a route fails at its `network`
 step before any route command, with the mappings file kept: on a host
-that names a table `all`, and in a network namespace whose route
+that names a table `all` where the check of the names files, stated
+below, did not read the name, since that check refuses a table named
+`all` in a file it reads ahead of every listing, and in a network
+namespace whose route
 listings hold no route outside the main table. A bind's second `ip`
 program lists the IPv6 routes and looks the word up on its own, so a
 bind judges its IPv6 listings by a route of their own that, with no
@@ -312,8 +315,8 @@ alone, or as empty, and on a host without IPv6, a bind asks no route
 that lists a `table` of its IPv6 listings; its other checks of them
 stand.
 
-A bind that takes an ENI, and a release of a mappings file that holds
-one, first judge the host's names files of `ip`, ahead of their first
+A bind that takes an ENI, and a release that restores an ENI,
+first judge the host's names files of `ip`, ahead of their first
 `ip` process and of any driver write, since `ip` looks a word up among
 the names of its names files before it reads it as a number. They read
 `rt_protos`, `rt_scopes`, `rt_realms`, `rt_dsfield` and `rt_tables` in
@@ -347,7 +350,8 @@ holds behind a word `tos` a type of service that `ip` reads as a number
 in another form than `0x` and hexadecimal digits, the form in which
 `ip` lists one: a word that no line of the host's `rt_dsfield` names
 and that is hexadecimal digits, behind a sign and `0x` or `0X` or
-neither.
+neither. A release that clears the record of an earlier boot reads no
+names file, starts no `ip` process and writes no driver file.
 
 What a release reads and cannot check stays with the host and the
 deployment. Each line states what a release does where it does not
