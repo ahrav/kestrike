@@ -2719,9 +2719,10 @@ their tenures run under fixture authority with a harness-built record and
 coverage copy, and the process-kill case kills a device-holding child outside
 the lane's kill custody. They move to `runs` once their tenures recover
 authority and coverage through the restart path on the SPDK driver and that
-kill runs under the lane's kill custody;
-`Lane.test_each_r8gb_size_has_its_own_unsupported_aarch64_row_and_every_profile_a_disposition_there`
-pins the hold. A profile credits only on a row where
+kill runs under the lane's kill custody; the case
+`recovery_packages::packages::tests::the_committed_packages_validate_and_list_what_keeps_them_uncredited`
+of the tools crate's library holds the two `pending` on the row
+`x86_64-nitro-ebs` of the committed manifest. A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. A hardware
