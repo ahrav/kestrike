@@ -226,14 +226,24 @@ on it. Both values are fixed when the shard is created
 (`crates/kestrike/src/failover/records.rs`), so they are chosen once, for the
 shard's life.
 
-Two bounds hold the distinct keys that a shard invalidates over its whole
-life, and the lower one binds:
+Three bounds hold the distinct keys that a shard invalidates over its whole
+life, and the lowest one binds:
 
 - **The pages.** They hold at most `B x C_page / 48` such keys before they
   saturate, fewer where a key holds several intervals. The creation of a
   shard record refuses a `B` above 2,400, the most pages whose fence pass
   the rule holds inside 30 s (`fence_fits` in
   `crates/kestrike/src/storage/cache/coverage.rs`).
+- **The store's limit on a page.** The creation of a shard record refuses
+  a `C_page` above the largest value that its store class commits under
+  one of the shard's page keys, and names both sizes
+  (`CodecError::PageCap`; `Store::limit` in
+  `crates/kestrike/src/storage/store/contract.rs`). The production class
+  commits a page of at most 409,600 bytes less 38 and the length of its
+  key `page#<shard>#<page>`, 409,554 bytes at the most, so a page holds at
+  most 8,531 entries whatever `C_page` a creator asks for: `B` pages take at
+  most `B x 8,531` entries, and the next bound is the lower one only from
+  431 pages on.
 - **The create's ceiling.** The creation of a shard record refuses pages
   that take more than 3,670,015 entries, whatever `B` and `C_page` give
   them (`coverage_ceiling` in `crates/kestrike/src/host/plan.rs`): `B` times
