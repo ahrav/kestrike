@@ -227,8 +227,9 @@ IOMMU, and refuses with `Group` otherwise.
 For an ENI a bind and a release read the host's links and routes as
 `ip` prints them, and refuse the listings they cannot take whole. Both
 need the `ip` of iproute2 6.2.0 or newer: a bind reads `ip -V` ahead of
-its first other `ip` process and refuses an older `ip`, or a version
-line it cannot read, with `version`, and a release that restores an
+its first other `ip` process and refuses an older `ip`, a version
+line it cannot read, or a run of `ip -V` that fails or writes to its
+standard error, with `version`, and a release that restores an
 ENI reads it ahead of
 its first driver write and fails at its `network` step with the
 mappings file kept. The version is compared as three numbers, so 6.10.0
