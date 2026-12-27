@@ -9,7 +9,8 @@
 //! cases of `init` and `reset` drive the lab module's two subcommands over a temporary host: a directory with a
 //! configuration, and a state directory with mappings. The two cases behind them hold the pair that ends the
 //! lab line to its form and to the two digests the kernel crate's `native` module states, and the last case
-//! holds the word `format-set` to the set of this test build under its file's digest.
+//! holds the word `format-set` to its dispatch and to the text the kernel crate writes for a digest; it reads
+//! no digest through the word and starts no lab binary.
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -1729,6 +1730,11 @@ fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_di
 /// line and that digest's line ahead of 21 rows and reads back, through the kernel crate's reader of one set,
 /// as that digest and the set the build declares. With a word behind `format-set` the word answers nothing
 /// and prints nothing, so the binary refuses that invocation as it refuses every other.
+///
+/// The case checks the dispatch and the serialization: the word it hands over is a callback of its own, which
+/// writes the text for a digest the case computed, so no production read of the executable's digest runs
+/// here and no lab binary is started. The cases of the four programs that print through the kernel crate's
+/// word hold that read, each over its built program.
 #[test]
 fn format_set_prints_this_build_s_digest_and_declared_set_and_answers_no_word_behind_it() {
     use kestrike::failover::rollout::FormatSet;

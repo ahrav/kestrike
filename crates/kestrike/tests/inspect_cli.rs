@@ -45,6 +45,13 @@ mod local_fs;
 )]
 mod version;
 
+#[path = "support/format_set_word.rs"]
+#[allow(
+    dead_code,
+    reason = "this target gives the helper the inspector for the unread executable alone; the inspector's set has cases of its own"
+)]
+mod format_set_word;
+
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };
@@ -3888,6 +3895,19 @@ fn build_is_the_image_scan_s_unknown_argument() {
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         format!("kestrike-inspect: unknown argument build; {SCAN_USAGE}")
+    );
+}
+
+/// The inspector's own word `format-set` prints no set where it cannot read its file: a copy of the inspector
+/// that its owner may execute and not read ends 2 with nothing on standard output and the line
+/// `kestrike-inspect: format-set: reading /proc/self/exe failed: no set`. The inspector holds that end in an
+/// arm of its own, which no case of the programs that print through the other writer runs: an arm that
+/// returned another status, or printed a set, fails here.
+#[test]
+fn format_set_of_an_inspector_that_cannot_read_its_file_prints_no_set_and_ends_2() {
+    format_set_word::an_unread_executable_prints_no_set(
+        env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(),
+        "kestrike-inspect",
     );
 }
 

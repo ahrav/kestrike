@@ -5,9 +5,13 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+/// The name [`printed_set`] starts its program under: the path of the shell, a file of the host that is no
+/// program of this workspace, which [`at_the_file_size_limit`] starts as well.
+const CALLED: &str = "/bin/sh";
 
 /// The family rows of the set this build declares, written here from the set's own ranges: one row
 /// for each family in the set's order, the family by its variant's name, the read range ahead of the write
@@ -107,7 +111,10 @@ fn at_the_file_size_limit(program: &Path, blocks: u32, write: &str) -> (Output, 
 /// run to the word's contract: exit status 0, nothing on standard error, and on standard output the form
 /// line, the digest line with the SHA-256 of `program`'s own file, as [`hashed`] gives it, and the rows of
 /// the set this build declares, with nothing behind them. A program that printed another file's digest, in
-/// the same 64 digits, fails the comparison. The reader of one set takes the text back as that digest and
+/// the same 64 digits, fails the comparison. The run is started under the name [`CALLED`], the path of
+/// another program of the host, in the place of `program`'s own path: a word that read the digest of the
+/// file it was called by, and not of the file the kernel started, prints that program's digest and fails the
+/// comparison as well. The reader of one set takes the text back as that digest and
 /// that set. Four further runs, on a standard output that takes no set whole, are each held to exit status 2
 /// and the line `<name>: format-set: writing the answer: ` with the kernel's error: a descriptor opened for
 /// reading alone, where a program that printed through the process's own handle, which reports such a write
@@ -123,6 +130,7 @@ pub fn printed_set(program: &Path, name: &str) -> String {
     let run = |unwritable: Option<File>| {
         let mut command = Command::new(program);
         command
+            .arg0(CALLED)
             .env_clear()
             .current_dir(&dir)
             .arg("format-set")
@@ -249,7 +257,10 @@ pub fn read_by_format_compare(inspector: &Path, set: &str) {
 
 /// A program that cannot read its own file prints no set and ends 2 with the line
 /// `<name>: format-set: reading /proc/self/exe failed: no set`: a copy of `program`, named `name`, that its
-/// owner may execute and not read. A child writes the copy: a descriptor that this process held open for
+/// owner may execute and not read. The copy is started under the name of `program`, the original, which the
+/// case's user can read: a word that fell back to the file it was called by, where it could not read the
+/// file the kernel started, would print the original's set and end 0. A child writes the copy: a descriptor
+/// that this process held open for
 /// writing could pass to a child of another case, and the kernel starts no file that is open for writing.
 /// Where the case's user opens such a file all the same, as the superuser does, or the scratch directory
 /// starts no program, the helper judges nothing, and it fails where `KESTRIKE_REQUIRE_BODY` is set, as a
@@ -264,6 +275,7 @@ pub fn an_unread_executable_prints_no_set(program: &Path, name: &str) {
         Err("the case's user opens a file it may only execute")
     } else {
         let started = Command::new(&copy)
+            .arg0(program)
             .env_clear()
             .arg("format-set")
             .stdin(Stdio::null())
