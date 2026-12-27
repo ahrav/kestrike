@@ -58,7 +58,9 @@ alone.
 
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
-`object_bytes`. One key more is refused at the engine budget.
+`object_bytes`. One key more is refused at the engine budget. The counts
+are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which
+holds 4 puts in all.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -72,16 +74,16 @@ Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
 PUT was refused a run for, and makes it by evicting the residents of one
 window around its longest free run. On a simulated device, on a volume whose
-units bind, objects of one unit under an `object_bytes` of 253,888 held 95
+units bind, objects of one unit under an `object_bytes` of 253,888 held 90
 percent of the units or more at every publication behind the fill.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 434,247 | 173,695 | 51,082 | 13,779 |
-| 16 GiB | 1,831,802 | 1,831,802 | 802,902 | 236,143 | 63,716 |
-| 20 GiB | 1,830,628 | 1,830,628 | 1,012,640 | 297,831 | 80,362 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,396 | 263,467 |
-| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,470 |
+| 4 GiB | 1,834,944 | 434,241 | 173,689 | 51,076 | 13,773 |
+| 16 GiB | 1,831,802 | 1,831,802 | 802,896 | 236,137 | 63,710 |
+| 20 GiB | 1,830,628 | 1,830,628 | 1,012,634 | 297,825 | 80,356 |
+| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,390 | 263,461 |
+| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,464 |
 | 1 TiB | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 |
 
 - **The plan admits a `keys_max` under two million, and a lower one on a
@@ -175,6 +177,34 @@ owner's start:
 ```text
 the values of client are refused: endpoint config: PeerRequests: 3 clients at a share of 4 request slots each pass the owner's table of 8, which admits 2 clients; the table and the share are values of this plan, and no key of the configuration sets them
 ```
+
+A client's session gets 4 request slots of the owner's table, for its gets
+and its puts together. Of them 2 can be puts at one time, and the owner
+holds 4 puts in all, so two clients that each hold 2 fill that cap. The
+caps are the same on each device kind. On a device of the kind `hdd`,
+whose reads and writes share one queue, the storage holds a fill's write
+back while a get's read command stands at the device: one held write goes
+for each 8 such commands that end, and every held write goes once 1,000 ms
+have passed since the first was held. A put keeps its place and its READY
+through that wait and ends by its own deadline. The count and the time start
+again behind each write that the count lets go, and held puts go in the
+order of their BEGINs, so where reads end at about 8 a second the last of
+four held puts waits close to 4,000 ms; at fewer, every held put goes at
+1,000 ms. A put of an object with no byte meets no such wait: its one write
+goes beside a standing read. A put holds its place from its BEGIN until the
+owner releases its record behind the put's end. A BEGIN that arrives at one
+of those limits ends `Failed` with status 7: the attempt did not publish,
+and the status names a limit on live requests and nothing of the volume
+([A put that ends `Failed`](agents/hosted-client.md#a-put-that-ends-failed)).
+The plan's index holds 4 fill records, one for each put of the widest cap,
+and a BEGIN that found none free would end `Failed` with status 9: in the
+plan's cases two clients that keep 4 fills in flight meet none.
+
+A window is 16 fragments of 8,192 bytes, 131,072 bytes, for a get's
+session and for a put, where both ends advertise it: a session takes the
+lesser of its two ends' windows, so a client that advertises 4 keeps 4
+([Sizing a get](agents/hosted-client.md#sizing-a-get-the-window-and-the-boxes)).
+The owner takes 16 datagrams in a poll and sends as many.
 
 So a service whose hosts each read every key does not fit. The service
 routes each key to a process of that key's owner: which owner holds a key is

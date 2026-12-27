@@ -130,14 +130,6 @@
 //! four changes a key take it one tenure for each 256 keys. The ceiling stands where the warm attach's bounds
 //! fit the start's budget, as the text on that charge above states.
 //!
-//! A session holds four request slots and a peer's share of the owner's table of eight is four, so the share
-//! refuses no GET that a client's session lets it send once the peer's earlier requests have left the table, and
-//! two peers take the whole table; a case holds two clients with four hits in flight each. Three rules of the
-//! endpoint end a request inside a session's slots as request pressure all the same, each under a value this
-//! module gives: a request that ended keeps its share until its read has drained and its transmit buffers have
-//! returned; a peer holds one PUT at a time and the owner two; and a GET that joins a fill is held to the
-//! follower caps, two a fill, two a peer and four in all.
-//!
 //! What the terms cost, and what stands open:
 //!
 //! - Maintenance evicts an owner from the plan down to `min(keys_max, (P - floor) / c)`
@@ -492,19 +484,12 @@ fn windows(buffer_bytes: u32) -> (usize, usize) {
     (funded, funded.saturating_mul(24))
 }
 
-/// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
-/// four, the slots of its session, and PUTs hold two, with one slot of each share kept for GETs. A session's
-/// slots and a peer's share are equal, so the share refuses no GET of a session whose earlier requests have left
-/// the table; the PUT caps, the follower caps and a request that ended and still holds its read or a transmit
-/// buffer each refuse inside it, as the module's text states. Two peers take the whole table, and [`Plan::of`]
-/// hands the shares to the endpoint's constructor beside the client count. The maintenance work stands at zero
-/// here: it is the storage's to state, and [`Plan::owner`] takes it from the storage.
 fn owner(endpoint: u32) -> OwnerConfig {
     OwnerConfig {
         endpoint,
         caps: Caps {
             slots: 4,
-            window: 4,
+            window: 16,
         },
         serve: ServeConfig {
             retry_us: 2_000,
@@ -516,7 +501,7 @@ fn owner(endpoint: u32) -> OwnerConfig {
             replies: 8,
             max_wait_us: 30_000_000,
         },
-        batch: 8,
+        batch: 16,
         lookup_retries: 3,
         lookup_work: 1024,
         request_slots: REQUESTS,
@@ -526,13 +511,13 @@ fn owner(endpoint: u32) -> OwnerConfig {
         maintain_work: 0,
         caller_maintains: false,
         put: PutConfig {
-            puts: 2,
-            peer_puts: 1,
+            puts: 4,
+            peer_puts: 2,
             run_waiters: 2,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: 1 << 20,
-            window: 4,
+            window: 16,
             copy_bytes: 1 << 16,
             publish_tries: 4,
             publish_work: 1 << 12,

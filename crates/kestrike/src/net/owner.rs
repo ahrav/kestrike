@@ -3976,6 +3976,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// The pass of a turn that has work, as [`wake`](Self::wake) states, after the PUT core's `departed` fills, if any; kept out of line so the turns without work stay short.
     #[inline(never)]
     fn wake_pass(&mut self, now_us: u64, departed: Option<Departed>) {
+        let mut left = false;
         if let Some(departed) = departed {
             for fill in departed.fills.into_iter().flatten() {
                 self.parked.departed(fill);
@@ -4020,6 +4021,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
                 follower.detach();
                 self.parked.detached(id);
+                left = true;
                 continue;
             };
             let checked = match self.read_admission() {
@@ -4071,6 +4073,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     ) {
                         Ok(op) => {
                             self.parked.woke(id);
+                            left = true;
                             self.serve.restart_progress(&mut self.requests, id, now_us);
                             self.bind(id, op);
                             continue;
@@ -4098,8 +4101,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
             };
             self.parked.ended(id, status);
+            left = true;
             self.serve
                 .read_refused(&mut self.requests, id, status, now_us);
+        }
+        if left {
+            self.maintain_rest_until_us = None;
         }
     }
 

@@ -89,6 +89,12 @@ bytes and one response buffer of 16,384 bytes are 18,874,368 bytes, nine
 times 2,097,152. A case of the crate reads the `ExecStart` line of this page
 and holds its pools and their nine pages.
 
+The program's window is 16 fragments, for its session and for each get, and
+its gets may hold 16 receive buffers for each of the `--slots` at once: 32
+here, 524,288 bytes of the nine pages. They come from the receive buffers
+that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at
+the most, and a start with more is refused at its driver's stage.
+
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
 
