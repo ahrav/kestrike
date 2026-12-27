@@ -884,7 +884,7 @@ fn descriptors(pair: &str) -> Option<(i32, i32)> {
 
 const CLASSES_MAX: usize = 64;
 const POPULATION_MAX: u64 = 1 << 32;
-pub(crate) const CONCURRENCY_MAX: u32 = 1024;
+const CONCURRENCY_MAX: u32 = 1024;
 const RATE_MAX: u64 = 1_000_000;
 const DURATION_MAX_S: u64 = 86_400;
 pub(crate) const SEED_LIMIT: u64 = 1 << 24;
