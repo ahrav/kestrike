@@ -491,6 +491,8 @@ labels! {
     /// its Register, its preempt, its Report #2 command or a Report #2 it refused as unreadable
     /// ([`NotSole::Unreadable`]). Any other refusal inside the arm, a Report #2 refused on what it shows included,
     /// reads as a same-host restart.
+    /// An incarnation that refuses a single-reach record ahead of its sequence labels the attempt `Restart` or `Fresh`
+    /// by its role.
     RecoveryKind, KINDS, [Restart, Takeover, Fresh, Lineage]
 }
 
@@ -1075,7 +1077,7 @@ impl From<CodecError> for ReportError {
             CodecError::Length => Self::Length,
             CodecError::Magic => Self::Magic,
             CodecError::Flag | CodecError::Version => Self::Flag,
-            CodecError::Field | CodecError::Checksum => Self::Field,
+            CodecError::Field | CodecError::Checksum | CodecError::Coverage { .. } => Self::Field,
         }
     }
 }
@@ -1221,19 +1223,8 @@ impl Headroom {
 
 /// Bytes in use, `MemTotal - MemAvailable`, out of `MemTotal`.
 fn ram(meminfo: &str) -> Gauge {
-    let kib = |name: &str| {
-        meminfo.lines().find_map(|line| {
-            let value = line.strip_prefix(name)?.strip_prefix(':')?;
-            value
-                .trim()
-                .strip_suffix("kB")?
-                .trim()
-                .parse::<u64>()
-                .ok()?
-                .checked_mul(1024)
-        })
-    };
-    match (kib("MemTotal"), kib("MemAvailable")) {
+    let bytes = |name| crate::bind::Host::meminfo_bytes(meminfo, name);
+    match (bytes("MemTotal"), bytes("MemAvailable")) {
         (Some(total), Some(available)) if available <= total => {
             Gauge::known(total - available, total)
         }

@@ -6,6 +6,7 @@ pub(crate) mod deploy;
 mod deposed;
 mod detach_guard;
 pub(crate) mod directory;
+mod disks;
 mod evidence;
 mod fence_steps;
 mod fence_waits;

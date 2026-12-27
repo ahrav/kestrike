@@ -2152,6 +2152,11 @@ fn fields_and_fixtures() {
     );
     assert_eq!(ram("MemTotal: 4 kB\n"), Gauge::Unavailable);
     assert_eq!(
+        ram("MemTotal: 4 kB\nMemTotal: 8 kB\nMemAvailable: 0 kB\n"),
+        Gauge::Unavailable,
+        "a gauge that keeps the first or the last of two MemTotal lines reads a limit"
+    );
+    assert_eq!(
         ram("MemTotal: 4 kB\nMemAvailable: 0 kB\n"),
         known(4096, 4096)
     );
@@ -3223,11 +3228,12 @@ fn write_paths(sources: &[(String, String)]) -> Vec<(String, &'static str)> {
 /// that build a candidate's report, the host agent and link that build and carry a host's entries, the standby's
 /// wait that builds its own entry, and the deploy gate and its phase, which grade admitted actions from accepted
 /// reports.
-const READERS: [&str; 16] = [
+const READERS: [&str; 18] = [
     "failover/report.rs",
     "failover/report/status/build.rs",
     "failover/standbys.rs",
     "failover/standbys/population_kani.rs",
+    "failover/loss_kani.rs",
     "failover/reconcile.rs",
     "net/owner.rs",
     "failover/zone_loop/evidence.rs",
@@ -3237,6 +3243,7 @@ const READERS: [&str; 16] = [
     "host/link.rs",
     "host/agent.rs",
     "host/recover.rs",
+    "host/incarnation.rs",
     "failover/rollout/gate.rs",
     "failover/rollout/grade.rs",
     "failover/zone_loop/deploy.rs",

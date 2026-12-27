@@ -641,6 +641,7 @@ impl Taking {
             let ticks = crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME);
             ticks.map_or(u64::MAX, |ticks| ticks / 1_000)
         };
+        let mut plane = crate::failover::fresh::tests::plane_of(&holder);
         let waited = crate::host::incarnation::standby(
             (&gate, &standby, time),
             (
@@ -649,7 +650,7 @@ impl Taking {
                 false,
             ),
             (inputs, &|_| None),
-            (client, local),
+            (client, &mut plane, local),
             Device {
                 connect,
                 arena,

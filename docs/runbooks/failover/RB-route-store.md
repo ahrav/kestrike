@@ -242,7 +242,10 @@ shard record's `pages:`.
   `storage/cache/coverage.rs`).
   Neither row licenses a write, and this guide writes nothing. No step of this tree clears or rewrites a
   saturated page, adds a page to a shard or raises a shard's page capacity. The one remedy the code holds is a
-  shard under another name, whose creation sets its own page count and page capacity. No production binary of
+  shard under another name, whose creation sets its own page count and page capacity. Plan that successor shard
+  ahead of the first saturation, since nothing gives a page's room back, and size it by the figure that
+  [RB-activation step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards) asks for a
+  created shard. No production binary of
   this tree creates a shard, and the move of a shard's keys to another shard is `TBD - BLOCKS EXECUTION`.
 - **A damaged page.** A stored page that reads saturated beside entries is a damaged page and no saturated one.
   It never passes as a valid page: the coverage fence refuses it, by its form check or, on a re-read that shows

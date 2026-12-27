@@ -129,8 +129,9 @@ a host crosses the step by step 9 of RB-wave: the build that wrote the host's ma
 binding, the other build is installed and binds again, and the host is withheld where that step says so; the \
 deploy gate refuses a Start and a Rollback between the two builds; the step releases no record of an earlier \
 boot: one of format 4 is cleared first by the build that wrote it, by the item on AlreadyBound of \
-RB-bind-volume step 3, and the host then crosses with no record, while one of format 3 and a record that \
-names a network interface are withheld and escalated";
+RB-bind-volume step 3, stopped behind the read-back of the clear and ahead of that item's bind, and the \
+host then crosses with no record, while one of format 3 and a record that names a network interface are \
+withheld and escalated";
 
 const STATUS_ROAD: &str = "\
 ahead of each install of a reconciler executable at the path its unit starts, the operator's evaluator takes a \
@@ -833,4 +834,11 @@ fn the_mappings_break_s_road_names_the_wave_runbook_s_step_on_a_host_s_crossing(
     });
     let road = road.expect("the mappings break names a crossing");
     assert!(road.contains(crate::bind::CROSSING), "{road}");
+    let stop = "ahead of that item's bind";
+    assert!(road.contains(stop), "{road}");
+    let step = runbook.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        step.contains(stop),
+        "the wave runbook holds the road's stop behind the clear of an earlier boot's record"
+    );
 }

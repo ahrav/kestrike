@@ -45,11 +45,11 @@
 //!   an earlier supervisor's of the same boot, as [`Incarnation::next`] states.
 //! - BACKOFF-FIRST: every start but the first follows a backoff of at least [`Terms::backoff_us`], which a policy
 //!   holds above zero, counted from the reading the child's end carries, or from the tick that started the child
-//!   where that reading is earlier; the core corrects no other reading. The backoff doubles with each consecutive
-//!   incarnation that ended without publishing `Serving`, up to [`Terms::cap_us`], and no count of ends stops
+//!   where that reading is earlier; the core corrects no other reading. No count of ends stops
 //!   the restarts: the tick at a backoff's end starts the next incarnation. The clock's range does stop them: a
 //!   backoff whose end lies past `u64::MAX` never ends, and [`Incarnation::next`] assigns nothing after
-//!   `u64::MAX`.
+//!   `u64::MAX`. A planned end or the end of an incarnation that published `Serving` resets the streak to
+//!   zero.
 //! - HAND-OVER-FIRST: the unpublished final status of an ended incarnation is tried at most [`Terms::tries`]
 //!   times, and the tries end, published or abandoned, before the next start.
 //! - STOP-IS-FINAL: after a stop request the core starts nothing. It forwards the request to a running child and
@@ -57,7 +57,8 @@
 //!   when no child runs, abandoning a pending hand-over. The caller that takes the exit ends the holder of the
 //!   volume's status cell, so no status waits for a reader.
 //! - EVERY-END-RESTARTS: the end of the running child starts a backoff, whatever its exit label: a stop the
-//!   child took by itself, a held end, a fault and a death by signal alike. Only a stop request ends the core.
+//!   child took by itself, a held end, a planned end, a fault and a death by signal alike. Only a stop request
+//!   ends the core.
 //! - STALE-DROPPED: a status of an incarnation other than the running one changes nothing, and neither does an
 //!   end that names another incarnation than the child the state holds, running or stopping; an unpublished
 //!   final status of another incarnation than the ended one is not handed over, and an answer to a publish try
@@ -203,7 +204,7 @@ impl Policy {
         self.wait
     }
 
-    /// The backoff after the end that leaves `streak` consecutive incarnations ended without `Serving`: the first
+    /// The backoff after the end that leaves the streak at `streak`: the first
     /// backoff for a streak of zero or one, doubled for each further end and held at the cap. The result lies in
     /// `backoff_us..=cap_us`, so it is above zero.
     pub fn backoff_us(&self, streak: u32) -> u64 {
@@ -298,6 +299,8 @@ pub enum Event {
         /// The label of the child's exit, and `None` for a death by signal. An end that answers a start the
         /// caller could not carry out carries the label that start carried.
         label: Option<Ended>,
+        /// A planned end resets the streak even when the incarnation has yet to publish `Serving`.
+        planned: bool,
         /// The incarnation of the final status the child returned unpublished, if it returned one.
         unpublished: Option<Incarnation>,
     },
@@ -398,10 +401,35 @@ impl Unpublished {
         label: Option<Ended>,
         unpublished: Option<Box<Status>>,
     ) -> Option<Output> {
+        self.give(core, incarnation, now_us, (label, false), unpublished)
+    }
+
+    /// Gives `core` an end as [`Unpublished::end`] does and marks it planned.
+    #[must_use = "the output is the only word of what the caller is to do"]
+    pub fn planned_end(
+        &mut self,
+        core: &mut Core,
+        incarnation: Incarnation,
+        now_us: u64,
+        label: Option<Ended>,
+        unpublished: Option<Box<Status>>,
+    ) -> Option<Output> {
+        self.give(core, incarnation, now_us, (label, true), unpublished)
+    }
+
+    fn give(
+        &mut self,
+        core: &mut Core,
+        incarnation: Incarnation,
+        now_us: u64,
+        (label, planned): (Option<Ended>, bool),
+        unpublished: Option<Box<Status>>,
+    ) -> Option<Output> {
         let event = Event::End {
             incarnation,
             now_us,
             label,
+            planned,
             unpublished: unpublished.as_deref().map(|status| status.incarnation),
         };
         if core.state.child() == Some(incarnation) {
@@ -432,7 +460,8 @@ enum Arm {
     /// A status while an incarnation runs: note a `Serving` status of that incarnation.
     Note,
     /// An end while the state holds a child. The end that names that child takes the exit behind a forwarded
-    /// stop request, and otherwise the hand-over of its final status, or the backoff; an end that names
+    /// stop request, and otherwise the hand-over of its final status or the backoff. A planned end uses the
+    /// first backoff, and an end that names
     /// another incarnation changes nothing.
     End,
     /// The answer to a publish try: close the hand-over, or try again.
@@ -503,7 +532,7 @@ const _: () = {
 };
 
 /// The supervision of one volume's owner incarnations: the state, and beside it the last incarnation the core
-/// assigned, the count of consecutive incarnations that ended without publishing `Serving`, and the exit label
+/// assigned, the streak ([`Core::streak`]), and the exit label
 /// of the last end. One core serves one volume: it tells statuses and ends apart by their incarnation alone, so
 /// a status or an end of another volume's child must not reach it: one that names the incarnation of this
 /// volume's child is taken for that child's.
@@ -558,7 +587,7 @@ impl Core {
         self.last
     }
 
-    /// The count of consecutive incarnations that ended without publishing `Serving`.
+    /// The count of ends since the last planned end or end of an incarnation that published `Serving`.
     pub const fn streak(&self) -> u32 {
         self.streak
     }
@@ -586,9 +615,10 @@ impl Core {
                     incarnation,
                     now_us,
                     label,
+                    planned,
                     unpublished,
                 },
-            ) => self.end(incarnation, now_us, label, unpublished),
+            ) => self.end(incarnation, now_us, (label, planned), unpublished),
             (
                 Arm::Settle,
                 Event::Published {
@@ -663,7 +693,8 @@ impl Core {
 
     /// Ends the child the state holds, where the end names it; an end that names another incarnation is a late
     /// one (STALE-DROPPED). Behind a forwarded stop request the core exits (STOP-IS-FINAL). Otherwise it records
-    /// the exit label, resets the streak behind an incarnation that published `Serving` and counts any other,
+    /// the exit label, resets the streak on a planned end or the end of an incarnation that published
+    /// `Serving` and counts each other end,
     /// and sets the backoff's end from the end's time, or from the tick that started the incarnation where the
     /// end reads earlier (EVERY-END-RESTARTS, BACKOFF-FIRST). A final status the child returned unpublished gets
     /// its first publish try (HAND-OVER-FIRST); one that carries another incarnation is not handed over
@@ -672,7 +703,7 @@ impl Core {
         &mut self,
         incarnation: Incarnation,
         now_us: u64,
-        label: Option<Ended>,
+        (label, planned): (Option<Ended>, bool),
         unpublished: Option<Incarnation>,
     ) -> Option<Output> {
         if self.state.child() != Some(incarnation) {
@@ -688,7 +719,7 @@ impl Core {
                 return None;
             }
         };
-        self.streak = if served {
+        self.streak = if served || planned {
             0
         } else {
             self.streak.saturating_add(1)
@@ -772,6 +803,9 @@ mod grace_tests;
 #[cfg(test)]
 #[path = "supervise_keeper_tests.rs"]
 mod keeper_tests;
+#[cfg(test)]
+#[path = "supervise_planned_tests.rs"]
+mod planned_tests;
 #[cfg(test)]
 #[path = "supervise_sequence_tests.rs"]
 mod sequence_tests;

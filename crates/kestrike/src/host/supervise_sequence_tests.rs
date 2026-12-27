@@ -32,7 +32,6 @@ enum Stop {
 struct Model {
     terms: Terms,
     last: Option<Incarnation>,
-    /// The consecutive ends without `Serving`.
     failures: u32,
     ended: Option<Ended>,
     /// The running incarnation, the time of its start and whether it served.
@@ -100,6 +99,7 @@ impl Model {
                 incarnation: ended,
                 now_us,
                 label,
+                planned,
                 unpublished,
             } => {
                 // An end that names another incarnation than the child's is not that child's and leaves it.
@@ -109,7 +109,10 @@ impl Model {
                     self.stop = Stop::Done;
                     return Some(Output::Exit);
                 }
-                self.failures = if served { 0 } else { self.failures + 1 };
+                self.failures = match served || planned {
+                    true => 0,
+                    false => self.failures + 1,
+                };
                 match label {
                     Some(Ended::RoleChanged) => (self.sent, self.unknown) = (false, false),
                     Some(Ended::Takeover) => (self.sent, self.unknown) = (true, false),
@@ -238,7 +241,13 @@ impl Model {
                 let label = LABELS[rng.below(LABELS.len() as u64) as usize];
                 let of = named(rng, running).get();
                 let unpublished = (rng.below(2) == 0).then(|| named(rng, running).get());
-                end(of, *now_us, label, unpublished)
+                Event::End {
+                    incarnation: inc(of),
+                    now_us: *now_us,
+                    label,
+                    planned: rng.below(4) == 0,
+                    unpublished: unpublished.map(inc),
+                }
             }
             30..39 => published(named(rng, pending).get(), rng.below(3) == 0),
             _ => Event::Stop,
@@ -303,6 +312,8 @@ struct Reached {
     around_the_end: [u32; 3],
     /// The ends of the running child that read earlier than the tick that started it.
     backdated: u32,
+    /// The planned ends of a running child that had published no `Serving` status.
+    planned: u32,
     /// The runs whose core was built behind a last incarnation.
     behind_a_last: u32,
 }
@@ -333,6 +344,13 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
                     State::Running { incarnation: running, started_us, .. },
                     Event::End { incarnation, now_us, .. },
                 ) if running == incarnation && now_us < started_us
+            ));
+            reached.planned += u32::from(matches!(
+                (before, event),
+                (
+                    State::Running { incarnation: running, served: false, .. },
+                    Event::End { incarnation, planned: true, .. },
+                ) if running == incarnation
             ));
             if let (State::Backoff { .. }, Event::Tick { now_us }, Some(due_us)) =
                 (before, event, due_us)
@@ -376,7 +394,7 @@ fn generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every
     ];
     assert!(counts.iter().all(|count| *count >= 200), "{counts:?}");
     let [short, on, past] = reached.around_the_end;
-    let drawn = [short, on, past, reached.backdated];
+    let drawn = [short, on, past, reached.backdated, reached.planned];
     assert!(drawn.iter().all(|count| *count >= 200), "{drawn:?}");
     assert_eq!(u64::from(reached.behind_a_last), SEEDS / 2);
 }

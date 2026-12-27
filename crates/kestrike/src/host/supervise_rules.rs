@@ -134,6 +134,7 @@ impl Judge {
                 now_us,
                 label,
                 unpublished,
+                planned: _,
             } if self.running && Some(incarnation) == self.last => {
                 match label {
                     Some(Ended::RoleChanged) => (self.sent, self.unknown) = (false, false),
