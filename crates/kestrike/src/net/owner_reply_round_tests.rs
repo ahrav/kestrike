@@ -1,6 +1,6 @@
 //! The owner's send turn over two peers on two links while a send takes no frame.
 //!
-//! A turn's two control classes, its ownership reply and its bootstrap replies, share the control credits, half the owner's batch, and the class that goes first alternates turn by turn. The data round takes what they left of the batch. A control reply whose send takes no frame does not end the batch: it stays where it waited, whole, and costs its visit as a sent reply does, so a turn's sends stay within the batch whatever the transport takes. A serving window that refuses the bootstrap round at its precheck ends the turn's bootstrap replies and its data, a control reply's own denied admission ends the batch, and a data round the window denies settles no frame behind the last datagram a failed call was charged to.
+//! A turn's two control classes, its ownership reply and its bootstrap replies, share the control credits, half the owner's batch, and the class that goes first alternates turn by turn. The data round takes what they left of the batch. A control reply whose send takes no frame does not end the batch: it stays where it waited, whole, and costs its visit as a sent reply does, so a turn's sends stay within the batch whatever the transport takes. One that the transport refuses as recovery due ends the batch there, with nothing offered behind it. A serving window that refuses the bootstrap round at its precheck ends the turn's bootstrap replies and its data, a control reply's own denied admission ends the batch, and a data round the window denies settles no frame behind the last datagram a failed call was charged to.
 //!
 //! The cases run over the scene of the PUT cases, whose two clients hold active sessions over one link each. A link's count of sends of which it took no frame counts the owner's transport calls toward its peer, since the owner's transport offers the link one datagram a call and stops a batch at the first datagram a link refuses.
 
@@ -11,7 +11,7 @@ use super::loss_grant_tests::Expiring;
 use super::tests::{install_view, query_body, session_header, token};
 use super::*;
 use crate::net::link::Faults;
-use crate::net::owner_tests::{ONE_REPLY_RING, OWNER, PRINCIPALS, payload};
+use crate::net::owner_tests::{Answered, Call, ONE_REPLY_RING, OWNER, PRINCIPALS, payload};
 use crate::net::put_tests::{Scene, acknowledged_answers, keep_answers, request, scene_with};
 
 /// The control replies the owner holds for its two peers: each peer's bootstrap reply slot with the count of waiting slots, and each peer's ownership reply with the count of queued ones.
@@ -308,6 +308,137 @@ fn a_transport_that_takes_no_frame_is_offered_a_turn_s_budget_and_no_more() {
 #[test]
 fn an_ownership_reply_refused_behind_the_bootstrap_round_is_charged_to_the_batch() {
     under_a_transport_that_takes_no_frame([&[Kind::Challenge], &[Kind::Holder]]);
+}
+
+/// What one batch offered its transport and left behind it.
+#[derive(Debug, PartialEq, Eq)]
+struct Offered {
+    /// Each call of the transport's send inside the batch, logged at its entry, a refused one too.
+    calls: Vec<Call>,
+    /// The kind of each control reply that waits for each peer behind the batch, its bootstrap reply first.
+    waits: [Vec<Kind>; 2],
+    /// The sends the batch counted sent and failed.
+    counted: (u64, u64),
+    /// The peer at which the next bootstrap round starts.
+    start: u16,
+}
+
+/// One batch at a batch of six, which gives a turn three control credits, over reply rings of eight. A CHALLENGE waits for each peer, P for peer 0 and Q for peer 1, with the bootstrap round's start at P; a HOLDER bound to no tenure waits for peer 1, and four INVALIDATED stand in peer 1's ring, so the data round has frames for whatever the control visits leave of the batch. The ownership reply leads the batch with `leads` and trails the bootstrap round without. With `passes` the transport takes that many calls and from then on refuses each call as recovery due; with `blocked` peer 0's link takes no frame of a send and reports no error. The transport logs each of its send calls at the call's entry.
+fn a_batch_offered(leads: bool, passes: Option<usize>, blocked: bool) -> Offered {
+    let mut left = None;
+    let config = OwnerConfig { batch: 6, ..OWNER };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let (_covered, asked) = acknowledged_answers(&mut scene, 4);
+        hello(&mut scene, 0);
+        hello(&mut scene, 1);
+        asks(&mut scene, 1, Kind::WhoHolds);
+        receive(&mut scene);
+        let waited = slots(&scene);
+        let kinds = |held: &Slots| -> [Vec<Kind>; 2] {
+            [0, 1].map(|peer| held.of(peer).iter().map(|reply| reply.0).collect())
+        };
+        assert_eq!(
+            (
+                kinds(&waited),
+                asked.len(),
+                scene.owner.kept_invalidated().len()
+            ),
+            (
+                [vec![Kind::Challenge], vec![Kind::Challenge, Kind::Holder]],
+                4,
+                0
+            ),
+            "premise: P waits for peer 0, Q and the HOLDER for peer 1, and peer 1's ring holds its four INVALIDATED"
+        );
+        scene.owner.reply_cursor = 0;
+        // The batch gives the lead to the class that did not hold it.
+        scene.owner.ownership_leads = !leads;
+        set_refusing(&scene, 0, blocked);
+        scene.owner.transport.calls = Some(Vec::new());
+        scene.owner.transport.due_behind = passes;
+        let before = scene.owner.report;
+        scene.owner.send_batch(scene.turn * 100);
+        let (after, report) = (slots(&scene), scene.owner.report);
+        for peer in [0, 1] {
+            let whole = |reply| waited.of(peer).contains(reply);
+            assert!(
+                after.of(peer).iter().all(whole),
+                "peer {peer}: a reply that waits behind the batch waits whole, under its epoch and its sequence"
+            );
+        }
+        left = Some(Offered {
+            calls: scene.owner.transport.calls.take().unwrap_or_default(),
+            waits: kinds(&after),
+            counted: (report.sent - before.sent, report.failed - before.failed),
+            start: scene.owner.reply_cursor,
+        });
+    });
+    left.expect("the scene ran")
+}
+
+/// A control reply that the transport refuses as recovery due ends the batch there: the transport takes nothing until its recovery ran, so the batch offers it nothing more. Each row holds the batch's whole log of transport calls.
+///
+/// In the first row the HOLDER leads and its post is the one the transport takes; P is then refused as recovery due. The log ends at P: Q is not offered and the data round makes no call, though two control credits and five sends of the batch stood behind the HOLDER. P and Q wait whole in their slots, one send counts sent and none failed, and the round's start is left at P, so P stays eligible where the next round begins. In the second row the HOLDER leads and is itself refused: it waits in its queue again, and neither CHALLENGE nor a data frame is offered. In the third the bootstrap round leads and both CHALLENGEs leave; the HOLDER trails, is refused, and the data round makes no call with four sends of the batch left.
+///
+/// The rows reject an owner that reads the refusal as a send of which the transport took no frame and reported no error, charges the visit and goes on: behind the refused reply its log holds the offer of each control reply a credit is left for and the data round's call.
+#[test]
+fn a_control_reply_refused_as_recovery_due_ends_the_batch_with_nothing_offered_behind_it() {
+    let (challenge, holder) = (Some(Kind::Challenge), Some(Kind::Holder));
+    let rows = [(true, 1), (true, 0), (false, 2)]
+        .map(|(leads, passes)| a_batch_offered(leads, Some(passes), false));
+    let expected = [
+        Offered {
+            calls: vec![
+                (1, holder, 1, Answered::Took(1)),
+                (0, challenge, 1, Answered::Due),
+            ],
+            waits: [vec![Kind::Challenge], vec![Kind::Challenge]],
+            counted: (1, 0),
+            start: 0,
+        },
+        Offered {
+            calls: vec![(1, holder, 1, Answered::Due)],
+            waits: [vec![Kind::Challenge], vec![Kind::Challenge, Kind::Holder]],
+            counted: (0, 0),
+            start: 0,
+        },
+        Offered {
+            calls: vec![
+                (0, challenge, 1, Answered::Took(1)),
+                (1, challenge, 1, Answered::Took(1)),
+                (1, holder, 1, Answered::Due),
+            ],
+            waits: [Vec::new(), vec![Kind::Holder]],
+            counted: (2, 0),
+            start: 1,
+        },
+    ];
+    assert_eq!(
+        rows, expected,
+        "the HOLDER leads and is taken and P is refused as recovery due; the HOLDER leads and is refused; the HOLDER trails the bootstrap round and is refused"
+    );
+}
+
+/// The control of the case above: P's link takes no frame of P's send and reports no error, in the place of the refusal as recovery due. P waits whole in its slot and its visit is charged as a sent reply's, and the batch goes on: Q is offered and leaves, and the data round carries three INVALIDATED, the batch of six less the three control visits, P's among them. It rejects an owner that ends the batch at every send the transport did not take, and one that leaves P's visit uncharged, whose data round carries four.
+#[test]
+fn a_control_reply_whose_send_takes_no_frame_is_charged_and_the_batch_goes_on() {
+    let (challenge, holder) = (Some(Kind::Challenge), Some(Kind::Holder));
+    assert_eq!(
+        a_batch_offered(true, None, true),
+        Offered {
+            calls: vec![
+                (1, holder, 1, Answered::Took(1)),
+                (0, challenge, 1, Answered::Took(0)),
+                (1, challenge, 1, Answered::Took(1)),
+                (1, Some(Kind::Invalidated), 3, Answered::Took(3)),
+            ],
+            waits: [vec![Kind::Challenge], Vec::new()],
+            counted: (5, 0),
+            start: 1,
+        },
+        "the HOLDER leads and is taken, and P's link takes no frame of P's send"
+    );
 }
 
 /// The serving window expires between a send that took no frame and its retry. The turn of the refused send leaves the CHALLENGE to peer 0 in its slot and sends peer 1's first INVALIDATED. The window then closes and peer 0's link takes frames again, so the window alone stands before the retry: the next turn sends nothing toward either peer, the CHALLENGE waits whole in its slot, and the answers of peer 1 stay where they were, one in its ring and one with the owner.
