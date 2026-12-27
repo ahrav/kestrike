@@ -538,7 +538,10 @@ fn thp_normal_other_missing_has_ordered_advice() {
 }
 
 /// A dump advice that the kernel refuses ends the mapping call with the advice's code, and the call releases the
-/// mapping it made: the kernel's listing holds no area that overlaps the range the script saw advised. The
+/// mapping it made: the kernel's listing holds no inaccessible area that overlaps the range the script saw
+/// advised, and the mapping was inaccessible. An area there with read or write access is a later mapping of
+/// another mapper of the process, such as a sanitizer's runtime, which can map on this thread between the
+/// release and the read, and it is not counted; a later inaccessible mapping of such a mapper would be. The
 /// script answers the one advice of a mapping call with `EAGAIN`, the code `madvise` returns where the kernel
 /// cannot change an area's flags, and that of a second call with `EINVAL`, which the page-size advices forgive
 /// on a kernel without transparent huge pages and the dump advice does not: the script's answer to the
@@ -563,12 +566,20 @@ fn a_refused_dump_advice_ends_the_mapping_call_with_its_code_and_leaves_no_area(
                     ),
                 ]);
                 let mapped = LinuxPlatform.map_inaccessible(len);
-                let reached = SCRIPT.with(|slot| slot.borrow().as_ref().unwrap().reached.clone());
-                let [Call::Advice(base, ..)] = reached.as_slice() else {
-                    panic!("the dump advice alone reaches the script: {reached:?}");
-                };
+                let base =
+                    SCRIPT.with(
+                        |slot| match slot.borrow().as_ref().unwrap().reached.as_slice() {
+                            [Call::Advice(base, ..)] => *base,
+                            reached => {
+                                panic!("the dump advice alone reaches the script: {reached:?}")
+                            }
+                        },
+                    );
                 assert_eq!(mapped, Err(OsCode(refusal)), "the advice's code");
-                let left = areas_over(*base, len);
+                let left: Vec<_> = areas_over(base, len)
+                    .into_iter()
+                    .filter(|area| !area.has("rd") && !area.has("wr"))
+                    .collect();
                 assert!(
                     left.is_empty(),
                     "the refused mapping stays mapped: {left:?}"

@@ -11,6 +11,11 @@
 //! maps. The reader's own allocations do not grow with the listing: one buffer of the standard reader's size,
 //! one line, and the areas it keeps. A case that reads behind a release depends on that, since an allocator may
 //! map memory for a large block and the kernel can place such a mapping on the range just released.
+//!
+//! Neither rules out a mapping that a runtime under the case makes on the reading thread itself, as a
+//! sanitizer's does between a release and the read. A case that reads behind a release therefore counts the
+//! areas that its released mapping could be: behind the release of an inaccessible mapping, those whose
+//! `VmFlags:` line holds neither `rd` nor `wr`, the words of read and of write access.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
