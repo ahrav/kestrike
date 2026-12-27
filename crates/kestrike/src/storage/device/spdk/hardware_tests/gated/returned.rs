@@ -793,7 +793,9 @@ pub(crate) fn placed(var: Var<'_>) -> Result<Placed, String> {
         ));
     }
     let (byte, bytes) = (reader.number(AT)?, reader.bytes()?);
-    Reader::held(AT, byte >= bytes && byte.is_multiple_of(u64::from(BLOCK)))?;
+    if byte < bytes || !byte.is_multiple_of(u64::from(BLOCK)) {
+        return Err(Reader::name(AT));
+    }
     let scope = (reader.run()?, reader.number("CYCLE")?);
     let path = reader.path(SUCCESSOR)?;
     let path = path.into_os_string().into_string();

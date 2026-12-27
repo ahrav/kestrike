@@ -2281,6 +2281,7 @@ fn await_flip(store: &crate::storage::store::sim::Shared) {
         released: false,
         fence: None,
         judged: None,
+        cause: crate::failover::loss::Cause::Loss,
     };
     let write = Write::Create(crate::failover::records::Record::encode(&receipt));
     let written = Store::write(&mut store.clone(), &Key::Replacement(record.shard), &write);
