@@ -211,7 +211,9 @@ use crate::failover::records::{
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
-use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
+use crate::net::{
+    Caps, EXTENT_FRAGMENTS, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, ServeConfig,
+};
 
 use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
 use crate::storage::device::MAX_COMMAND;
@@ -495,12 +497,18 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
 /// buffer each refuse inside it, as the module's text states. Two peers take the whole table, and [`Plan::of`]
 /// hands the shares to the endpoint's constructor beside the client count. The maintenance work stands at zero
 /// here: it is the storage's to state, and [`Plan::owner`] takes it from the storage.
+///
+/// The session's window is [`EXTENT_FRAGMENTS`], the fragments of the largest payload the plan's storage
+/// holds, since the plan builds no sequence arena. A client that advertises as many is granted every fragment
+/// of a hit at its GET, so the hit's DATA waits for no receipt: over a link of any delay it ends two round
+/// trips behind its GET, as a hit of one fragment does, where a window of `W` fragments holds a hit of `n` to
+/// `ceil(n / W) + 1`. A client that advertises fewer keeps its own window, the lesser of the two.
 fn owner(endpoint: u32) -> OwnerConfig {
     OwnerConfig {
         endpoint,
         caps: Caps {
             slots: 4,
-            window: 4,
+            window: EXTENT_FRAGMENTS,
         },
         serve: ServeConfig {
             retry_us: 2_000,

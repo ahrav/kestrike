@@ -482,9 +482,33 @@ pub(crate) fn sourced_client<'m>(
     sources: Box<[super::upload::SourceSlot<'m>]>,
     nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
 ) -> Client<'m, LinkEnd<'m>> {
+    windowed_client(peer, CAPS.window, pool, releases, end, sources, nonce)
+}
+
+/// [`sourced_client`] whose session caps and fetch core hold a window of `window` fragments, with that many
+/// data boxes for each of its request slots, which `pool` must hold.
+pub(crate) fn windowed_client<'m>(
+    peer: usize,
+    window: u32,
+    pool: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    end: LinkEnd<'m>,
+    sources: Box<[super::upload::SourceSlot<'m>]>,
+    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
+) -> Client<'m, LinkEnd<'m>> {
+    let base = client_config(peer);
+    let config = ClientConfig {
+        caps: Caps { window, ..CAPS },
+        fetch: FetchConfig {
+            window,
+            boxes: CAPS.slots * window,
+            ..base.fetch
+        },
+        ..base
+    };
     configured_client(
         peer,
-        client_config(peer),
+        config,
         pool,
         releases,
         end,

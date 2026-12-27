@@ -355,7 +355,9 @@ use crate::bind::{
 use crate::host::keys::PrincipalKeys;
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
-use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
+use crate::net::{
+    CONFIRM_REPEATS, Caps, ClientConfig, EXTENT_FRAGMENTS, FetchConfig, UploadConfig,
+};
 use crate::storage::device::connect::{file_size_signal_blocked, hold};
 use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
@@ -462,10 +464,15 @@ const LOCK_TURN: Duration = Duration::from_millis(10);
 /// The record value of an arena's backing where the words give the arena no
 /// valid configuration.
 const UNBACKED: &str = "none";
-/// The window of the program's client: the fragments one request holds, in
-/// its session's caps and in its fetch core, whose boxes are the words'
-/// slots times this.
-const WINDOW: u32 = 4;
+/// The widest window of the program's client: the fragments of the largest
+/// payload an owner's extent holds, so an owner that advertises as many
+/// sends a whole hit under the grant of its GET.
+const WINDOW: u32 = EXTENT_FRAGMENTS;
+/// The least window of the program's client, which it also holds where the
+/// words' receive pool gives a slot fewer boxes; the driver's stage then
+/// refuses the start, as it refuses every pool whose buffers beyond the
+/// reserve are fewer than the client's boxes.
+const LEAST_WINDOW: u32 = 4;
 /// The retry time of the program's client for its uploads, with the
 /// resends of an upload's frame, and its retry time for the handshake,
 /// each time in microseconds.
@@ -661,12 +668,25 @@ impl Start {
         }
     }
 
+    /// The window of the program's client: the fragments one request holds,
+    /// in its session's caps and in its fetch core, whose boxes are the
+    /// words' slots times this. It is the boxes that the receive pool's
+    /// buffers beyond the reserve give each slot, held between
+    /// [`LEAST_WINDOW`] and [`WINDOW`], so words whose pool held a start's
+    /// boxes at the least window hold them at this one.
+    fn window(&self) -> u32 {
+        let data = self.config().receive.saturating_sub(self.reserve);
+        let each = data.checked_div(self.slots).unwrap_or(0);
+        each.clamp(LEAST_WINDOW, WINDOW)
+    }
+
     /// The hosted client's configuration of these words under `credential`,
     /// the key file's key and its epoch: the words' principal for the
     /// runtime and for its one client, the words' endpoint and slots for
     /// that client, one slot that holds that client's endpoint under the
     /// words' shard number, and the program's own values for what the words
-    /// do not give. Those are a window of [`WINDOW`] fragments with as many fetch
+    /// do not give. Those are the window of [`window`](Self::window), in
+    /// fragments, with as many fetch
     /// boxes for each slot, the engine's two defaults by name for the fetch
     /// ladder, the program's retry times, a batch of the dataplane's, held
     /// under the words' reserve, above which the engine's client refuses a
@@ -678,18 +698,19 @@ impl Start {
     /// of the start's one budget.
     pub(crate) fn hosted(&self, credential: &Credential) -> Config {
         let batch = u32::try_from(self.batch).unwrap_or(u32::MAX);
+        let window = self.window();
         let client = ClientConfig {
             endpoint: self.endpoint,
             principal: self.principal,
             caps: Caps {
                 slots: self.slots,
-                window: WINDOW,
+                window,
             },
             fetch: FetchConfig {
                 retry_us: FetchConfig::DEFAULT_RETRY_US,
                 attempts: FetchConfig::DEFAULT_ATTEMPTS,
-                window: WINDOW,
-                boxes: self.slots.saturating_mul(WINDOW),
+                window,
+                boxes: self.slots.saturating_mul(window),
             },
             upload: UploadConfig {
                 retry_us: UPLOAD_RETRY_US,

@@ -2738,6 +2738,40 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
     assert_eq!(empty.backing(), None);
 }
 
+/// The program's client advertises, and holds for each slot of its words, the
+/// boxes that the receive pool's buffers beyond the reserve give each slot,
+/// 31 at the most and four at the least. Two slots over 1,024 receive
+/// buffers with 600 in reserve, the words of the unit in
+/// `docs/client-host.md`, leave 424 boxes, 212 a slot: the window is 31,
+/// the fragments of the 253,952 bytes an extent holds, and the boxes are
+/// 62. The cases' words name one slot over eight buffers with two in
+/// reserve, which is six boxes and a window of six. Three slots share
+/// those six two each, and six of the eight in reserve leave one slot two:
+/// both keep the least window, whose boxes those pools do not hold.
+#[test]
+fn the_program_s_window_is_a_slot_s_share_of_the_receive_pool_s_boxes_between_four_and_31() {
+    let state = Path::new("/var/lib/kestrike/client/state");
+    let held = |start: &Start| {
+        let config = start.hosted(&credential());
+        let client = &config.clients[0];
+        (client.caps.window, client.fetch.window, client.fetch.boxes)
+    };
+    let pools = [
+        "read-response:1x16384",
+        "packet-receive:1024x16384",
+        "packet-header:508x4096",
+    ];
+    let unit = [("--slots", "2"), ("--reserve", "600")];
+    let unit = start_over("serve", state, ROUTED, &pools, &unit).1;
+    assert_eq!(held(&unit), (31, 31, 62), "the unit's words");
+    let cases = start_of("serve", state, ROUTED).1;
+    assert_eq!(held(&cases), (6, 6, 6), "the cases' words");
+    let shared = start_with("serve", state, ROUTED, &[("--slots", "3")]).1;
+    assert_eq!(held(&shared), (4, 4, 12), "three slots over six boxes");
+    let short = start_with("serve", state, ROUTED, &[("--reserve", "6")]).1;
+    assert_eq!(held(&short), (4, 4, 4), "one slot over two boxes");
+}
+
 /// The start's own status holds the arena's stage to the pages the words
 /// back the arena with, as an equality: a `serve` and a `start-fail` whose
 /// arena's stage took no page of the words' size, one page more or one

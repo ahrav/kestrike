@@ -562,8 +562,8 @@ pub use frame_differential::{Verdict, judge};
 #[cfg(test)]
 pub(crate) use geometry::read_backed;
 pub use geometry::{
-    BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
-    GeometryRefusal,
+    BUFFERS_PER_READ, EXTENT_FRAGMENTS, FRAGMENT_LEN, FragmentGeometry, GeometryError,
+    GeometryInputs, GeometryRefusal,
 };
 pub use memory::{
     EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig, sources,

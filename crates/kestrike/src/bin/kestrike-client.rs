@@ -150,8 +150,11 @@
 //! requests, or `--slots` of them where that is more, of 48 bytes of
 //! metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
-//! `--reserve` and under 64; and its fetch boxes are four for each slot,
-//! which the receive pool's buffers beyond the reserve must hold.
+//! `--reserve` and under 64; and its fetch boxes for each slot, its
+//! window, are what the receive pool's buffers beyond the reserve give
+//! each slot, 31 at the most, the fragments of the largest payload an
+//! owner's extent holds, and four at the least, which those buffers must
+//! hold.
 //!
 //! ```text
 //! --pool <kind>:<count>x<bytes>   once for each pool of the arena: packet-receive,

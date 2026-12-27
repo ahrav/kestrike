@@ -47,10 +47,11 @@ use crate::host::{Exit, HostGate, Rerun};
 use crate::index::KeyHasher;
 use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
 use crate::net::link::{Faults, LinkEnd, network};
-use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client};
+use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, windowed_client};
+use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::net::{
-    Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
-    Status, UploadOutcome,
+    Client, EXTENT_FRAGMENTS, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused,
+    Releases, RequestId, Status, UploadOutcome,
 };
 use crate::storage::checkpoint::SlotReader;
 use crate::storage::device::identify_fixture::{NVME_CD01, facts_sized};
@@ -1237,11 +1238,36 @@ const LAB: Stepping = Stepping {
     load_after: 0,
 };
 
+/// What a tenure's clients hold and what joins each to the owner: the window a client advertises, with as many
+/// data boxes for each of its request slots, and the rounds the link holds a datagram in each direction.
+#[derive(Clone, Copy)]
+struct Linked {
+    window: u32,
+    delay: u64,
+}
+
+/// The fixture's client over a link that holds no datagram.
+const FIXTURE: Linked = Linked {
+    window: OWNER.caps.window,
+    delay: 0,
+};
+
 fn tenure_under(
     plan: &Plan,
     bytes: u64,
-    (role, volume): (Role, &Volume),
+    held: (Role, &Volume),
     (peers, serving): (usize, Option<Stepping>),
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+) -> (Exit, bool) {
+    tenure_over(plan, bytes, held, (peers, FIXTURE, serving), script)
+}
+
+/// [`tenure_under`] with clients and links of `linked`.
+fn tenure_over(
+    plan: &Plan,
+    bytes: u64,
+    (role, volume): (Role, &Volume),
+    (peers, linked, serving): (usize, Linked, Option<Stepping>),
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> (Exit, bool) {
     let (storage, arena) = initialized(plan, role);
@@ -1296,7 +1322,8 @@ fn tenure_under(
         time,
         renewal: None,
     };
-    let exit = served(plan, (&storage, volume), acquired, (peers, serving), script);
+    let composed = (peers, linked, serving);
+    let exit = served(plan, (&storage, volume), acquired, composed, script);
     (exit, warm)
 }
 
@@ -1344,7 +1371,7 @@ fn served<D: Disk>(
     plan: &Plan,
     (storage, volume): (&Storage<TestPlatform>, &Volume),
     acquired: Acquired<'_, '_, '_, D>,
-    (peers, serving): (usize, Option<Stepping>),
+    (peers, linked, serving): (usize, Linked, Option<Stepping>),
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
     let Acquired {
@@ -1358,7 +1385,9 @@ fn served<D: Disk>(
     let wire = Wire::holding(136);
     let receive = wire.pool();
     let entries = entries();
-    let client_wires: Vec<Wire> = (0..peers).map(|_| Wire::new()).collect();
+    // Eight packets stand outside data use, and a client holds a window of data boxes for each request slot.
+    let packets = 32.max(8 + OWNER.caps.slots * linked.window);
+    let client_wires: Vec<Wire> = (0..peers).map(|_| Wire::holding(packets)).collect();
     let client_pools: Vec<_> = client_wires.iter().map(Wire::pool).collect();
     let releases = |_| Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let releases: Vec<Releases> = (0..peers).map(releases).collect();
@@ -1366,13 +1395,19 @@ fn served<D: Disk>(
     let (mut owner_ends, mut nets, mut clients) = (Vec::new(), Vec::new(), Vec::new());
     for peer in 0..peers {
         let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+        if linked.delay > 0 {
+            let held = Rule::new(Selector::Any, Effect::Delay(linked.delay));
+            let rules = Chain::new(vec![held], &[], &MANIFEST).expect("one rule and no tap");
+            net.borrow_mut().set_rules(rules);
+        }
         let sources = crate::net::sources(&sourcing[peer], 4, &mut EngineBudget::new(1 << 20));
         let nonce = move |nonce: &mut [u8; 16]| {
             nonce[0] = 2 + peer as u8;
             Ok(())
         };
-        clients.push(sourced_client(
+        clients.push(windowed_client(
             peer,
+            linked.window,
             &client_pools[peer],
             &releases[peer],
             client_end,
@@ -1672,7 +1707,13 @@ fn single_reach_tenure(
         time,
         renewal: Some(&mut renewal),
     };
-    served(plan, (&storage, volume), acquired, (2, None), script)
+    served(
+        plan,
+        (&storage, volume),
+        acquired,
+        (2, FIXTURE, None),
+        script,
+    )
 }
 
 #[test]
@@ -1743,6 +1784,82 @@ fn an_owner_from_the_plan_publishes_past_its_fill_records_and_its_key_count_in_o
     assert_eq!(outcomes[..5], [UploadOutcome::Published; 5]);
     // Six keys: the seventh is published whether or not maintenance has evicted for the free-slot floor.
     assert_eq!(outcomes[5..], [UploadOutcome::Published; 2]);
+}
+
+/// The rounds from a GET's call to the round that reads its outcome, for an object of the largest body the
+/// plan's storage holds and for one of a single fragment. A fresh tenure publishes both and reads the largest,
+/// then the other, each alone, from one client whose window is [`EXTENT_FRAGMENTS`], over a link that holds
+/// each datagram `delay` rounds.
+fn hit_rounds(delay: u64) -> (u64, u64) {
+    let config = Config {
+        volume_bytes: 1 << 24,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let objects = [vec![0x5A_u8; 253_888], vec![0xA5_u8; 4_096]];
+    let (mut upload, mut published) = (None, 0);
+    let (mut fetch, mut began) = (None, None);
+    let mut rounds = Vec::new();
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let client = &mut round.clients[0];
+        if published < objects.len() {
+            let key = object_key(published as u8 + 1);
+            let (outcome, _) = put(
+                client,
+                &mut upload,
+                (key, 0),
+                &objects[published],
+                round.now,
+            );
+            if let Some(outcome) = outcome {
+                assert_eq!(outcome, UploadOutcome::Published);
+                published += 1;
+            }
+            return;
+        }
+        let Some(object) = objects.get(rounds.len()) else {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        };
+        let key = object_key(rounds.len() as u8 + 1);
+        let from = *began.get_or_insert(round.now);
+        if let Some((outcome, bytes)) = get(client, &mut fetch, key, round.now) {
+            assert_eq!((outcome, bytes == *object), (Fetched::Complete, true));
+            rounds.push((round.now - from) / ROUND_US);
+            began = None;
+        }
+    };
+    let linked = Linked {
+        window: EXTENT_FRAGMENTS,
+        delay,
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure_over(&plan, config.volume_bytes, fresh, (1, linked, None), script);
+    assert_eq!(exit, Exit::Stopped);
+    (rounds[0], rounds[1])
+}
+
+/// A hit of the largest object waits for no receipt between two of its fragments. The plan's window holds the
+/// object's 31 fragments, so a client that advertises as many is granted all of them at its GET, and the hit's
+/// DATA costs the rounds the owner's polls take to send it and no round trip of the link: the hit ends as many
+/// rounds behind a hit of one fragment over a link that holds each datagram five rounds as over one that holds
+/// it two. Under a session window below the fragments, each further window waits for the receipt of the one
+/// before it, a round trip the delay lengthens, so the two differences part: a window of four gives 35 rounds
+/// at a delay of two and 77 at a delay of five.
+#[test]
+fn a_hit_of_the_largest_object_waits_for_no_receipt_under_the_plans_window() {
+    let (near, far) = (hit_rounds(2), hit_rounds(5));
+    assert!(
+        far.1 > near.1,
+        "premise, the longer delay lengthens a hit of one fragment: {near:?} and {far:?}"
+    );
+    assert_eq!(
+        near.0 - near.1,
+        far.0 - far.1,
+        "the rounds of the largest hit's DATA follow the link's delay: {near:?} and {far:?}"
+    );
 }
 
 /// A PUT is admitted beside one retired object of the largest charge. The second of two PUTs of the largest
