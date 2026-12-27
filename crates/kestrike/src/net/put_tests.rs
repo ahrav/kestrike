@@ -12578,11 +12578,13 @@ fn a_covered_local_fill_takes_no_payload() {
     });
 }
 
-fn fenced_at_detached(scene: &mut Scene<'_, '_>) -> crate::storage::page_coverage::Coverage {
+fn fenced_at_detached(
+    scene: &mut Scene<'_, '_>,
+) -> std::sync::Arc<crate::storage::page_coverage::Coverage> {
     assert_eq!(scene.owner.readiness(), crate::storage::Readiness::Detached);
     let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
     let (fencing, _) = fenced_coverage(&store, scene.owner.tenure());
-    let coverage = fencing.coverage().expect("every page is fenced").clone();
+    let coverage = std::sync::Arc::clone(fencing.shared().expect("every page is fenced"));
     scene.owner.install_coverage(fencing).unwrap();
     coverage
 }

@@ -73,9 +73,7 @@
 //! replay's are the storage's own estimate, and the warm attach's bound an entry beside them is that case's
 //! figure, a reading of an estimate the storage states to no caller. The sum is no bound of a start's whole
 //! charge: the start's budget also carries the arena's backing, the attach's arrays and command table, the
-//! endpoint's table and the warm attach's terms beside the 136 bytes an entry. The term the plan does not bound
-//! is the copy of the shard's coverage, which follows from the shard's pages: the plan holds no page count, so
-//! nothing holds that copy to the room the other charges leave.
+//! endpoint's table and the warm attach's terms beside the 136 bytes an entry.
 //!
 //! The plan builds no sequence arena, so the storage holds objects of one extent: the duties refuse a capture
 //! policy over a storage that carries one, and a tenure that captures is what a warm restart needs.
@@ -322,10 +320,8 @@ pub const fn budgets() -> u64 {
     const SUM: u64 = ENGINE_BUDGET as u64 + 2 * BUDGET as u64;
     SUM
 }
-/// A start reserves `BUDGET / COVERAGE_SHARE` bytes for its copy of the shard's coverage.
 const COVERAGE_SHARE: usize = 5;
 
-/// A start's coverage reservation limits how many shard coverage entries it can load.
 pub const fn coverage_ceiling() -> u64 {
     const CEILING: usize = loaded_within(BUDGET / COVERAGE_SHARE);
     CEILING as u64

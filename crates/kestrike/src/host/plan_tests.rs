@@ -10,6 +10,7 @@ use std::net::Ipv4Addr;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{
@@ -2842,7 +2843,7 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
         let mut reader = client(&store);
         let fenced = Fencing::fenced(&mut reader, &record, session, INTERVALS, FENCE_ROUNDS);
         let fencing = fenced.expect("the fence completes");
-        let coverage = fencing.coverage().expect("a complete fencing");
+        let coverage = fencing.shared().expect("a complete fencing");
         let manifest = ShardRecord {
             checkpoint: Some(NamedCheckpoint {
                 units: layout.slot_units,
@@ -2898,9 +2899,12 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
     let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &volume, 2);
     let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
     let beside = arena.config().charge() + endpoint + side.used();
-    assert!(full + beside <= BUDGET, "{full} + {beside}");
-    assert!(within + beside <= BUDGET, "{within} + {beside}");
-    assert!(past + beside > BUDGET, "{past} + {beside}");
+    assert_eq!(
+        (full, within),
+        (past, past),
+        "the pages' entries add no byte to the attach's charge"
+    );
+    assert!(past + beside <= BUDGET, "{past} + {beside}");
     let again = plan.storage(TestPlatform::heap(4096));
     let again = again.expect("a second storage initializes");
     let unsourced = ServingAuthority::fixture();
@@ -2926,9 +2930,9 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
         &mut left,
     );
     let start = start.map(drop).map_err(|(error, _)| error);
-    assert_eq!((start, Ok(left.used())), (Ok(()), cold), "the cold plan");
-    assert!(left.used() < past, "{} < {past}", left.used());
-    let other = full - heap + beside;
+    assert_eq!((start, left.used()), (Ok(()), past), "the warm plan");
+    assert!(cold.is_ok_and(|cold| cold < past), "{cold:?} < {past}");
+    let other = full + beside;
     assert!(other <= BUDGET - BUDGET / COVERAGE_SHARE, "{other}");
 }
 
@@ -2967,7 +2971,7 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         end: blocks,
     };
     let clock = ScriptedClock::trusted();
-    let warm = |coverage: &Coverage| {
+    let warm = |coverage: Coverage| {
         let authority = ServingAuthority::fixture();
         let session = authority.session();
         let record = ShardRecord {
@@ -2980,7 +2984,7 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
             ancestry: Ancestry::new(&[journal]).unwrap(),
             ..fresh_tests::shard_record(0)
         };
-        let source = WarmSource::new(&record, layout, session, coverage).unwrap();
+        let source = WarmSource::new(&record, layout, session, &Arc::new(coverage)).unwrap();
         carrying(authority, source)
     };
     let charge = |authority: &ServingAuthority| {
@@ -2995,7 +2999,7 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
             bytes[8..16].copy_from_slice(&entry.to_le_bytes());
             page.entries.extend_from_slice(&bytes);
         }
-        warm(&Coverage::of_pages(pages, &[page]))
+        warm(Coverage::of_pages(pages, &[page]))
     };
     let (held, over) = (reserved(3_670_015), reserved(3_670_016));
     let (full, past) = (charge(&held), charge(&over));
@@ -3027,8 +3031,11 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         + peers * size_of::<Station>()
         + Burst::<EnaPort<'_>>::charge(responses, peers, dataplane.batch).unwrap();
     let beside = arena.config().charge() + native + endpoint + side.used();
-    assert!(full + beside <= BUDGET, "{full} + {beside}");
-    assert!(past + beside > BUDGET, "{past} + {beside}");
+    assert_eq!(
+        full, past,
+        "one entry more adds no byte to the attach's charge"
+    );
+    assert!(past + beside <= BUDGET, "{past} + {beside}");
     let started = |authority: ServingAuthority| {
         let storage = plan.storage(TestPlatform::heap(4096));
         let storage = storage.expect("the storage of a start");
@@ -3043,9 +3050,9 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
             .expect("the start attaches");
         left.used()
     };
-    let (warm, unfit) = (started(held), started(over));
+    let (warm, more) = (started(held), started(over));
     assert!(warm > cold, "the warm plan: {warm} over {cold}");
-    assert_eq!(unfit, cold, "the cold plan");
+    assert_eq!(more, warm, "the warm plan with one entry more");
 }
 
 /// Two clients that each keep four GETs in flight are refused none. A session holds four request slots, and

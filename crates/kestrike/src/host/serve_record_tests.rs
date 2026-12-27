@@ -247,7 +247,7 @@ fn tenure_over<'a>(
         let volume = client
             .read::<crate::failover::records::VolumeRecord>(Key::Volume(record.active))
             .expect("the volume record");
-        let coverage = fencing.coverage().expect("a complete fencing");
+        let coverage = fencing.shared().expect("a complete fencing");
         crate::storage::WarmSource::new(&record, volume.value().layout, &session, coverage)
             .expect("the record names a checkpoint")
     });
