@@ -3904,7 +3904,7 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
 fn each_gated_start_reads_the_values_it_passes_to_its_unit_once() {
     use super::super::cell::commands::{Var, unit_env};
     use std::collections::HashMap;
-    type Command = fn(Var<'_>) -> i32;
+    type Start = fn(Var<'_>) -> i32;
     let set = unit_env(&|_| Some("set".into()), 1, "digest");
     let passed: Vec<String> = (set.into_iter())
         .filter(|(_, value)| value == "set")
@@ -3932,9 +3932,9 @@ fn each_gated_start_reads_the_values_it_passes_to_its_unit_once() {
     });
     assert_eq!(exit, 7, "premise: the start ran");
     read_once("hosted");
-    let crashed: Command =
+    let crashed: Start =
         |var| super::commands::start_with(var, &|_, _, _, _| unreachable!("no owner is made"));
-    let starts: [(&str, Command); 4] = [
+    let starts: [(&str, Start); 4] = [
         ("the gated start", crashed),
         ("the returned owner's start", super::returned::start_command),
         ("the successor's start", super::successor::start_command),
