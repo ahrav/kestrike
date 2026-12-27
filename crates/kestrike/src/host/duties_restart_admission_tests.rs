@@ -344,6 +344,11 @@ fn a_refused_bound_roll_checks_again_a_view_period_apart_and_starts_in_the_same_
         );
     }
     assert_eq!(kept.refused.get(), Some(READ_COMMANDS));
+    assert_eq!(
+        kept.begun.get(),
+        Some(0),
+        "a drain begun on the refusing turn"
+    );
     assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
     assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
 }
@@ -537,7 +542,6 @@ struct History {
     session: Cell<Option<u64>>,
     at_resume: Cell<Option<(u64, u64)>>,
     drained: Cell<bool>,
-    begun: Cell<Option<u32>>,
     marked: Cell<Option<Marked>>,
     starts: Cell<u32>,
 }
@@ -787,6 +791,7 @@ fn served(mut stage: crate::host::serve::loop_tests::Stage<'_>) -> Served {
     let warm = owner.warm_committed();
     let mut ended = Vec::new();
     let mut pending = None;
+    let mut bytes = Vec::new();
     let _ = stage.serve(
         |rounds, _, stop| {
             let active = rounds.client.borrow().state() == crate::net::SessionState::Active;
@@ -794,9 +799,11 @@ fn served(mut stage: crate::host::serve::loop_tests::Stage<'_>) -> Served {
                 pending = Some(rounds.get(ended.len() as u8 + 1));
             }
             if let Some(id) = pending
-                && let Some(outcome) = rounds.fetched(id, &mut Vec::new())
+                && let Some(outcome) = rounds.fetched(id, &mut bytes)
             {
-                ended.push(outcome == crate::net::Outcome::Complete);
+                let held = crate::host::duties::capture_tests::replaced(ended.len() as u8 + 1);
+                let whole = std::mem::take(&mut bytes) == held;
+                ended.push(outcome == crate::net::Outcome::Complete && whole);
                 pending = None;
             }
             if ended.len() == 4 {
@@ -1264,7 +1271,6 @@ fn a_requested_restart_is_admitted_where_the_segment_was_made_anew_behind_the_se
 struct Waited {
     turns: Cell<u32>,
     drained: Cell<bool>,
-    closed: Cell<bool>,
 }
 
 fn waiting(
@@ -1497,16 +1503,7 @@ fn least_budget(
             });
         owner.admit_restart(&next.start(), record).is_ok()
     };
-    let (mut refused, mut least) = (0_usize, 1_usize << 26);
-    assert!(admitted(least) && !admitted(refused));
-    while least - refused > 1 {
-        let middle = refused + (least - refused) / 2;
-        match admitted(middle) {
-            true => least = middle,
-            false => refused = middle,
-        }
-    }
-    least
+    crate::storage::next_start_fixture::least(1 << 26, admitted)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

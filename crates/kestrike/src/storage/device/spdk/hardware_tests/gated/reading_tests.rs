@@ -8791,7 +8791,9 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
         let at_park =
             (hung.at_park.as_ref()).unwrap_or_else(|| panic!("{name}: {:?}", hung.tenured));
         assert_eq!(hung.tenured.open, Opened::Refused, "{name}: no open");
-        std::fs::remove_file(dir.join(record_name("open", 1))).unwrap();
+        for behind in ["open", "status"] {
+            std::fs::remove_file(dir.join(record_name(behind, 1))).unwrap();
+        }
         // At `activation-write`, the unit remains parked before its tenure writes the retained-refusal
         // marker. When the case's park returns, the tenure adds the refused open record and that marker.
         let refusal = |entry: &String| entry.starts_with("authority-refused-");

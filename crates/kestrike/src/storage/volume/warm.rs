@@ -99,7 +99,8 @@
 //! - BOUNDED: the stage refuses a load whose [`warm_bytes`] the engine budget cannot hold; the conversion holds the
 //!   load's own entries and hands the consumed chunks to helper jobs that free them after the commit or a refused
 //!   conversion; each install
-//!   tick takes at most [`INSTALL_RUN`] entries per lane and each publication tick as many pairs per destination; the
+//!   tick takes at most [`INSTALL_RUN`] entries per lane, the last install tick also reads each slot's word at most
+//!   once in the search for the policy list's tail, and each publication tick takes as many pairs per destination; the
 //!   marks walk the bitmap once, and the allocator's hold resets the allocator's tables and walks its runs twice, to
 //!   check and count them and to build the free index. A withdrawal waits for the hold in progress: at most that
 //!   reset and those walks, one install tick, or the commit's ledger read and readiness event. The decode keeps at most
@@ -379,17 +380,15 @@ pub(super) fn clock_verdict(
     Recovery::new(&contract.encode(), contract, reading, *sample).verdict()
 }
 
-/// `destinations` returns the count of enabled shards a warm load installs into.
-///
 /// # Errors
 ///
 /// `destinations` returns `MetadataFailed` when the storage has no index and `Unloadable(Limits)` when the index
 /// has zero enabled shards.
-pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<usize, MetadataOutcome> {
+pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<(), MetadataOutcome> {
     match index.map(|index| index.enabled().len()) {
         None => Err(MetadataOutcome::MetadataFailed),
         Some(0) => Err(MetadataOutcome::Unloadable(LoadRefusal::Limits)),
-        Some(count) => Ok(count),
+        Some(_) => Ok(()),
     }
 }
 
@@ -1595,7 +1594,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn begin_warm(&mut self, (source, planned): (WarmSource, Planned)) {
         let index = self.storage.index();
         let index = match (index, destinations(index.map(|index| &index.geometry))) {
-            (Some(index), Ok(_)) => index,
+            (Some(index), Ok(())) => index,
             (_, Err(MetadataOutcome::Unloadable(refusal))) => {
                 return self.refuse(refusal, None, None);
             }

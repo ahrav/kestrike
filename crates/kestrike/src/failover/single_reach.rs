@@ -410,14 +410,24 @@ fn captured(record: &ShardRecord) -> bool {
 /// `admits` returns `Reserved` before checkpoint validation when `reservation` is `Some`.
 pub(crate) fn admits(
     record: &ShardRecord,
+    bounds: &Bounds,
     reservation: Option<ReservationLimits>,
 ) -> Result<(), StartRefusal> {
     if let Some(driver) = reservation {
         return Err(StartRefusal::Reserved { driver });
     }
+    windowed(bounds).map_err(StartRefusal::Window)?;
     match captured(record) {
         true => Ok(()),
         false => Err(StartRefusal::Named),
+    }
+}
+
+fn windowed(bounds: &Bounds) -> Result<(), u64> {
+    let window = bounds.window();
+    match window > WINDOW_MAX_US {
+        true => Err(window),
+        false => Ok(()),
     }
 }
 
@@ -429,7 +439,7 @@ fn page_cap(record: &ShardRecord) -> Result<(), SingleReachCheck> {
 }
 
 /// An entry that binds no instance passes, as in the restart's enrollment check.
-fn other_instance(holder: &Holder, volume: &VolumeRecord) -> bool {
+pub(super) fn other_instance(holder: &Holder, volume: &VolumeRecord) -> bool {
     volume
         .live(holder.host)
         .and_then(|live| volume.event(live))
@@ -465,9 +475,7 @@ fn records<S: Store, L: WatermarkLog>(
     if let Err(past) = record.within_limit() {
         return Err(refuse(SingleReachCheck::PastLimit(past)));
     }
-    if bounds.window() > WINDOW_MAX_US {
-        return Err(refuse(SingleReachCheck::Window(bounds.window())));
-    }
+    windowed(bounds).map_err(|window| refuse(SingleReachCheck::Window(window)))?;
     Ok((shard, volume))
 }
 

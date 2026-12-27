@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,051 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,053 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -3206,20 +3206,21 @@ uses two of them, and raising `BOUND` leaves the budget unchanged. An
 `invalidate` always submits the coverage write, including on a saturated page
 or one that already blocks the entry. A `repeat` answers INVALIDATE(k, v) with
 no request: it is enabled where the page value the tenure holds is the value
-of its own coverage write whose success it learned from the reply and that
+of a write of its own, a fence, a confirm or a coverage write, whose success
+it learned from the reply and that
 value blocks the entry, and its acknowledgment names that write, which
 `NoAckBeforeAuthoritative` judges as it judges a reply's. An answer with no
 such write would name request 0, which no reply names; the guard keeps the
 unmutated model from that step. The guard reads the
 held value alone, so the model also answers behind a re-read that shows that
-value again; the implementation answers only until a re-read or a fence write
+value again; the implementation answers only until a re-read
 replaces the value, so each of its answers is one of the model's. Per-key
 interval hulls lie outside the model and are covered by the implementation's
 tests.
 
 | Property | Guarantee |
 |---|---|
-| `NoAckBeforeAuthoritative` | An acknowledged INVALIDATE rests on the tenure's own coverage write, learned from its reply, that committed with the tenure's fence after it fenced every page, and whose page value blocks the entry; every coverage write in flight belongs to a tenure that fenced every page. |
+| `NoAckBeforeAuthoritative` | An acknowledged INVALIDATE rests on a write of the tenure's own, learned from its reply, that committed with the tenure's fence and whose page value blocks the entry, by a tenure that fenced every page: a reply acknowledges on its coverage write, and a repeat on the fence, confirm or coverage write whose value the tenure holds; every coverage write in flight belongs to a tenure that fenced every page. |
 | `CoverageNeverDecreases` | No page's fence or blocked set shrinks across its committed writes, and no tenure's covered set shrinks in a step. |
 | `FencedCoverageComplete` | A tenure that fenced every page covers every INVALIDATE an earlier tenure acknowledged. |
 | `NoCoveredResidency` | No resident FILL is an entry that its tenure or an earlier one acknowledged. |
@@ -3232,28 +3233,34 @@ with tenure 1's pages fenced, and `coverage-safety-unfenced` repeats the
 safety check unfenced, as the `fence-unconditional` and
 `invalidate-before-fenced` mutations do. The cases are each property and their conjunction,
 eight reachability witnesses checked as the inverted invariant
-`not(witness)`, seventeen directed runs checked with `BOUND` set to the recipe's
+`not(witness)`, eighteen directed runs checked with `BOUND` set to the recipe's
 length (`successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`,
 `coverLosesToSuccessorFence`, `confirmAfterFenceTimeout`, `newerFenceWithdraws`,
 `saturationCoveredInFlight`, `ackBeforeSuccessorFence`,
 `successorFenceBeforeCover`, `rereadAfterCondition`, `saturateAfterReject`,
 `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey`,
-`fencedBeforeFirstFill`, `repeatRestsOnAcknowledgedWrite` and
-`repeatBesideSuccessorsFences`), and fifteen
+`fencedBeforeFirstFill`, `repeatRestsOnAcknowledgedWrite`,
+`repeatBesideSuccessorsFences` and `repeatRestsOnSuccessorsFenceWrite`), and sixteen
 mutations that must each break one property. In
 `repeatRestsOnAcknowledgedWrite` the tenure answers two repeats of an
 acknowledged INVALIDATE with no request: the first rests on the write whose
 page value holds the entry, and the second on a later write that saturated
 the page. In `repeatBesideSuccessorsFences` tenure 1's saturated write of
 page 0 is acknowledged, tenure 2 fences both pages, tenure 1 then answers a
-repeat of key 1 on that write, and tenure 2 refuses the FILL of key 1. Three
+repeat of key 1 on that write, and tenure 2 refuses the FILL of key 1. In
+`repeatRestsOnSuccessorsFenceWrite` tenure 1's INVALIDATE of key 1 commits
+and its reply times out, tenure 2 fences both pages and answers a repeat of
+key 1 with no request, on its fence write of page 0, and refuses the FILL of
+key 1. Four
 of the mutations plant a repeat that `NoAckBeforeAuthoritative` refuses:
 `repeat-from-coverage` answers where the tenure's in-memory coverage covers
 the entry and the tenure holds the value of an acknowledged write of the
 page, `repeat-on-committed-timeout` answers on the value of a write that
-committed and whose reply timed out, and `repeat-without-acknowledged-write`
+committed and whose reply timed out, `repeat-without-acknowledged-write`
 answers on a held value that blocks the entry with no acknowledged write of
-the tenure behind it, a fence write's value or a re-read's. These are finite
+the tenure behind it, a re-read's value, and `repeat-before-fenced` answers
+on the tenure's acknowledged fence write of the entry's page while its other
+page is unfenced. These are finite
 checks at the stated bounds.
 
 ## Capture model
@@ -6918,6 +6925,9 @@ goes out by itself: the highest fragment received, the base and the grant
 the owner last learned, and the burst, the most fragments received beyond
 that base. An ACK is due for the raised grant once the advertised grant
 admits at most one burst beyond the highest fragment received.
+The code also sends that grant once where it reaches the manifest's last
+fragment and the advertised grant does not; at this instance low credit covers
+each such state.
 
 Abstractions:
 
@@ -8901,6 +8911,12 @@ shard to the next generation on an empty listed disk. The steps stand in
 `claim` makes W0, W1 and W1b, `create_replacement` W2 to W4,
 `record_attach_bound` W5 and `supersede` W6 and W7. `retire` makes W8,
 `retire_created` A1 and A2, and `abandon` A3.
+
+The map has no row for the operator's hold. The code can open a receipt held
+or latch one, `create_replacement`, `record_attach_bound`, `supersede` and
+`retire_created` refuse over it, and `release_hold` clears it. R of the model
+holds no such flag, so no history here has a held receipt, a latch or a
+release.
 
 Three store records carry the change:
 
@@ -11449,7 +11465,10 @@ step is one act of F, of N, of the store or of the shared tick counter:
 
 - `advance`: one tick, also while F stalls and while its reads fail.
 - `fSend`: the view of F's host duties (`host::duties`) sends one read of the
-  shard record a period, sampling `sent_at`, while F's machine serves.
+  shard record a period, sampling `sent_at`, while F's machine serves. A view
+  of the code that finds its volume record at a new version reads the shard
+  record a second time under the same `sent_at` and returns that read alone
+  (`Client::read_view`); the step stands for the read a view returns.
 - `answer`: the store replies with the record as it stood at one point between
   the send and this step, or with no value. A running F steps its machine at
   the read's `sent_at` (RECORD-WINDOW of `failover::serving`): a naming reply
