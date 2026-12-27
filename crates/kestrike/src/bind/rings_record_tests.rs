@@ -789,7 +789,10 @@ fn a_record_that_ends_in_the_first_bytes_of_a_slot_s_text_reads_as_unread() {
 /// node is kept in each form a kernel prints it in, unlinked or not, so
 /// none reads as absent. Each text that is not the node's, cut into two
 /// pieces at each of its bytes, hands over its last component whole, the
-/// carriage return and the mark's text in it.
+/// carriage return and the mark's text in it. A root is told ahead of the
+/// strip: two marks behind a `/` are a path whose last component is the
+/// mark's text twice, so the slot is no root, one mark comes off as the
+/// kernel's and the other is handed over as the name.
 #[test]
 fn a_line_feed_alone_ends_a_slot_and_the_mark_comes_off_a_path_alone() {
     let kept = vec!["nvme1n1".to_owned()];
@@ -813,6 +816,7 @@ fn a_line_feed_alone_ends_a_slot_and_the_mark_comes_off_a_path_alone() {
         ("nvme1n1\\040(deleted)", "nvme1n1\\040(deleted)"),
         ("/dev/nvme1n1\r", "nvme1n1\r"),
         ("/dev/nvme1n1\\040(deleted)\r", "nvme1n1\\040(deleted)\r"),
+        ("/\\040(deleted)\\040(deleted)", "\\040(deleted)"),
     ] {
         let record = ring_info_listing(Slots::Filled, &[other]);
         assert!(
