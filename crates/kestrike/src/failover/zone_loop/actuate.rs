@@ -1705,6 +1705,26 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         observation: &Observation,
         now_us: u64,
     ) -> BTreeSet<(VolumeId, u32)> {
+        let last_us = self
+            .survey
+            .times()
+            .map_or(now_us, |(_, _, last_us)| last_us);
+        let gap_us = now_us.saturating_sub(last_us);
+        let later = |at: &mut u64| *at = at.saturating_add(gap_us).min(now_us);
+        for entry in self.survey.slots.withheld_attaches() {
+            if let Some(requested) = self.requests.get_mut(&entry) {
+                later(&mut requested.last_us);
+            }
+            if let Some((_, at, _)) = self.sighted.get_mut(&entry) {
+                later(at);
+            }
+            if let Some((_, at)) = self.displacing.get_mut(&entry) {
+                later(at);
+            }
+            if let Some((_, at)) = self.attached.get_mut(&entry) {
+                later(at);
+            }
+        }
         if let Ok(view) = &observation.zone {
             let mut read = BTreeMap::new();
             let mut waiting = BTreeMap::new();
