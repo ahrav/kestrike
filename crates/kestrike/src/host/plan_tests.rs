@@ -2719,6 +2719,12 @@ fn drawn_key(stream: &mut SplitMix64, keys: u32) -> u32 {
     first + stream.below(1 << octave) as u32
 }
 
+fn last_suffix(volume: &Volume) -> Option<u64> {
+    let record = volume.shard();
+    let last = record.ancestry.as_slice().last();
+    last.map(|suffix| suffix.session)
+}
+
 /// Each tenure reads drawn keys and attempts one PUT per miss. After two refusals, the tenure waits for
 /// `journal_at_rest` before cutting power; exhausting the GET budget triggers an immediate cut.
 fn churned(mix: &Mix) -> Churned {
@@ -2741,14 +2747,7 @@ fn churned(mix: &Mix) -> Churned {
     counts.used.2 = 1_000;
     for turn in 0.. {
         let counted = turn >= mix.settle;
-        let last = |record: &ShardRecord| {
-            record
-                .ancestry
-                .as_slice()
-                .last()
-                .map(|suffix| suffix.session)
-        };
-        let before = last(&volume.shard());
+        let before = last_suffix(&volume);
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
         let (mut fetch, mut upload, mut cut) = (None, None, None::<Volume>);
         let (mut reading, mut putting, mut rest) = (None::<u32>, None::<u32>, 0_u32);
@@ -2756,8 +2755,8 @@ fn churned(mix: &Mix) -> Churned {
         let script = &mut |round: &mut Round<'_, '_>| {
             rounds += 1;
             if !open && rounds % 50 == 0 {
-                let record = volume.shard();
-                open = last(&record).is_some() && last(&record) != before;
+                let last = last_suffix(&volume);
+                open = last.is_some() && last != before;
             }
             if !open && rounds == CEILING_ROUNDS + 1_000 {
                 round.stop.store(true, Ordering::Relaxed);
@@ -5864,21 +5863,20 @@ fn rested(fill: &[u32]) -> Vec<Rested> {
     let mut rests = Vec::new();
     for turn in 0..STREAMS + 3 {
         let idle = turn > STREAMS;
-        let named = volume.shard().checkpoint.map(|named| named.session);
+        let before = last_suffix(&volume);
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
         let (mut fetch, mut upload, mut cut) = (None, None, None::<Volume>);
         let (mut reading, mut putting, mut rest) = (None::<u32>, None::<u32>, 0_u32);
         let mut filled = if turn == STREAMS { 0 } else { fill.len() };
         let (mut seen, mut start, mut read) = (false, None::<u64>, false);
-        let mut behind = 0_u32;
+        let (mut behind, mut published) = (0_u32, 0_u32);
         let mut opened = None::<u64>;
         let mut rested = Rested::default();
         let script = &mut |round: &mut Round<'_, '_>| {
             rounds += 1;
             if !open && rounds % 50 == 0 {
-                let record = volume.shard();
-                let own = record.checkpoint.map(|named| named.session);
-                open = own.is_some() && own != named && !record.ancestry.as_slice().is_empty();
+                let last = last_suffix(&volume);
+                open = last.is_some() && last != before;
             }
             if !open && rounds == CEILING_ROUNDS + if idle { 100_000 } else { 1_000 } {
                 round.stop.store(true, Ordering::Relaxed);
@@ -5934,7 +5932,7 @@ fn rested(fill: &[u32]) -> Vec<Rested> {
             if !open || cut.is_some() {
                 return;
             }
-            if refused == 2 {
+            if refused == 2 || published == 1_027 {
                 if journal_at_rest(round) {
                     round.control.cut(7);
                     cut = Some(volume.copied());
@@ -5952,7 +5950,9 @@ fn rested(fill: &[u32]) -> Vec<Rested> {
                 let key = (turning_key(1 << 20 | filled as u32), 0);
                 match put(client, &mut upload, key, &object[..body(units)], round.now).0 {
                     None => {}
-                    Some(UploadOutcome::Published) => filled += 1,
+                    Some(UploadOutcome::Published) => {
+                        (filled, published) = (filled + 1, published + 1)
+                    }
                     Some(other) => {
                         panic!("a PUT of {units} units ahead of the stream ended {other:?}")
                     }
@@ -5967,9 +5967,8 @@ fn rested(fill: &[u32]) -> Vec<Rested> {
                         (refused, rest) = (refused + 1, 600);
                         return;
                     }
-                    Some(
-                        UploadOutcome::Published | UploadOutcome::Failed(Status::StoragePressure),
-                    ) => {}
+                    Some(UploadOutcome::Published) => published += 1,
+                    Some(UploadOutcome::Failed(Status::StoragePressure)) => {}
                     Some(other) => panic!("a PUT of tenure {turn} ended {other:?}"),
                 }
                 (refused, putting) = (0, None);
