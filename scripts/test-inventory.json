@@ -6142,7 +6142,7 @@
             "net::takeover_history_tests::fleet::degraded_tests::a_tick_under_an_actor_of_no_reconciler_fails_the_stray_tick_rule_ahead_of_the_one_tick_rule",
             "net::takeover_history_tests::fleet::degraded_tests::a_window_row_under_an_episode_that_keeps_no_window_fails_the_unscripted_rule",
             "net::takeover_history_tests::fleet::degraded_tests::an_enrollment_allowance_with_no_logged_enrollment_check_fails_the_listing_bound",
-            "net::takeover_history_tests::fleet::degraded_tests::an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clause_has_its_control",
+            "net::takeover_history_tests::fleet::degraded_tests::an_impairment_that_stands_to_the_end_excuses_a_shard_altered_to_end_unserved_and_each_clause_has_its_control",
             "net::takeover_history_tests::fleet::degraded_tests::an_outcome_row_names_the_round_and_the_actor_of_a_logged_tick",
             "net::takeover_history_tests::fleet::degraded_tests::an_unnamed_wait_inside_a_control_plane_outage_counts_the_check_its_host_s_handle_logged",
             "net::takeover_history_tests::fleet::degraded_tests::each_control_plane_outage_rule_and_the_recovery_judgment_fail_on_an_altered_report_of_the_healed_outage",

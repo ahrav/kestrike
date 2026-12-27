@@ -5988,12 +5988,6 @@ fn slot_held() -> (Gauge, bool) {
     (Gauge::known(1, 1), true)
 }
 
-fn held_entries(report: &Report) -> Vec<(u64, u32)> {
-    (report.hosts.held.iter())
-        .map(|&(_, host, shard)| (host, shard))
-        .collect()
-}
-
 /// [`s3_fresh_held_by_h0`] requires H0's activation-marked hold on s3 and a report of H0's present boot, sealed at
 /// or after the hold began, that reads its recovery slot held.
 #[test]
@@ -11289,7 +11283,7 @@ fn unrefused_hold_judged(report: &Report) -> Result<(), String> {
     if !s3.blockers.iter().any(|check| check.starts_with("Held")) {
         return Err(format!("no unrefused held exit: {:?}", s3.blockers));
     }
-    let held = held_entries(report);
+    let held = &report.hosts.held;
     if !held.is_empty() {
         return Err(format!("held entries {held:?}"));
     }
@@ -11369,7 +11363,7 @@ fn a_takeover_that_succeeds_with_a_kept_command_holds_and_its_rerun_serves_the_s
         matches!(&refused[..], [(4, H0, Some(held))] if held.starts_with("Held")),
         "{refused:?}"
     );
-    assert_eq!(held_entries(&report), []);
+    assert!(report.hosts.held.is_empty(), "{:?}", report.hosts.held);
     let slots = &report.hosts.held_slots;
     assert_eq!(held_slots(&report, (H0, 4)), [slot_held()], "{slots:?}");
     let s3 = &report.shards[3];
@@ -11478,7 +11472,7 @@ fn a_held_takeover_s_taker_that_crashes_and_returns_restarts_the_shard() {
         heal: Some(2),
     });
     let report = scripted(&Config::host_loss(1), script);
-    assert_eq!(held_entries(&report), []);
+    assert!(report.hosts.held.is_empty(), "{:?}", report.hosts.held);
     let slots = &report.hosts.held_slots;
     assert_eq!(held_slots(&report, (H0, 4)), [slot_held()], "{slots:?}");
     let (_, records) = &report.evidence.histories[3];

@@ -8371,7 +8371,7 @@
         "failover::zone_loop::tests::observe::the_zone_double_logs_an_enrollment_check_s_listings_by_host_and_position",
         "storage::store::sim_tests::each_actor_s_requests_count_by_key_and_the_store_counts_the_passed_sum",
         "storage::store::sim_tests::a_latency_window_charges_each_of_its_actor_s_requests_and_charge_clears_the_sum",
-        "net::takeover_history_tests::fleet::degraded_tests::an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clause_has_its_control",
+        "net::takeover_history_tests::fleet::degraded_tests::an_impairment_that_stands_to_the_end_excuses_a_shard_altered_to_end_unserved_and_each_clause_has_its_control",
         "net::takeover_history_tests::fleet::volume_tests::a_run_with_no_window_leaves_an_unserved_shard_under_a_healed_impairment_to_f5",
         "net::takeover_history_tests::fleet::degraded_tests::a_logged_tick_s_steps_are_the_outcome_rows_of_its_round_and_actor_in_plan_order",
         "net::takeover_history_tests::fleet::degraded_tests::a_tick_that_did_not_actuate_holds_no_step_and_no_outcome_row",
@@ -8434,7 +8434,7 @@
           "violation": "a shard ended unserved under a volume blocker whose fault was not in force at the run's end"
         },
         {
-          "test": "net::takeover_history_tests::fleet::degraded_tests::an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clause_has_its_control",
+          "test": "net::takeover_history_tests::fleet::degraded_tests::an_impairment_that_stands_to_the_end_excuses_a_shard_altered_to_end_unserved_and_each_clause_has_its_control",
           "violation": "a shard ended unserved under a volume blocker whose fault was not in force at the run's end"
         },
         {

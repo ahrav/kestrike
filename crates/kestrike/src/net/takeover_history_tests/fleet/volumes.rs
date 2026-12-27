@@ -807,8 +807,6 @@ impl Fleet<'_> {
         self.held_returns.remove(&(at, member));
         let check = recovery.status().recovery(0).check;
         let recorded = check == Some(crate::failover::report::RecoveryCheck::RecordedHolder);
-        // The member's device hold follows its latest hold, as its held entry does. The zone loop reads a held entry
-        // that names no check as a device hold, whatever the volume's state.
         let kept = recovery.refusal.is_none();
         let device_hold =
             self.repairs() && !recorded && (self.cells[at].device != Device::Up || kept);
