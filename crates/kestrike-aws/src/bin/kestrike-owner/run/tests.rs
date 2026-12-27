@@ -2099,6 +2099,24 @@ fn answered_over_a_pipe(line: &[OsString]) -> (Option<u8>, String) {
     (answer, heard(said))
 }
 
+/// The full device, opened for writing with no entry created, no byte cut and no link followed, and held on
+/// the opened descriptor to the character device 1:7. A stream of that device refuses each write, so a
+/// call that answers over it shows what the entry does with a refused line; a file of another kind under
+/// that name would take the lines and show nothing.
+fn full_device() -> std::fs::File {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let mut options = std::fs::OpenOptions::new();
+    let full = options.write(true).custom_flags(flags).open("/dev/full");
+    let full = full.expect("the full device opens for writing");
+    let status = full.metadata().expect("the descriptor's status reads");
+    assert!(
+        status.file_type().is_char_device() && status.rdev() == libc::makedev(1, 7),
+        "/dev/full is the character device 1:7"
+    );
+    full
+}
+
 /// A lab build's answers, as `main` gives them, in a child whose standard error is a pipe that the child
 /// reads for each call but the last two, which go over the full device and over a pipe whose reader has
 /// gone. For a first word that is none of the five lab words, with a
@@ -2115,7 +2133,8 @@ fn answered_over_a_pipe(line: &[OsString]) -> (Option<u8>, String) {
 /// five, which then print. The lab line is put
 /// together here from the entry's own words and the pair of the build's digests, since the closed-gates
 /// rule lets no source outside its list state the lab cfg's name; the lane's start of the built program
-/// holds that line's words and the pair's form. With `/dev/full` in standard error's place, and then with
+/// holds that line's words and the pair's form. With the full device in standard error's place, held to
+/// its kind on the opened descriptor ([`full_device`]), and then with
 /// a pipe whose reading end is closed, neither of which takes a byte of either line, the answer to no word
 /// is still that status: a refusal that its stream refuses
 /// changes no status and ends no process.
@@ -2154,8 +2173,7 @@ fn unanswered() {
         );
         assert_eq!(answer, (Some(2), refused), "{form:?}");
     }
-    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
-    let full = full.expect("the full device");
+    let full = full_device();
     let (gone, unread) = io::pipe().expect("a pipe");
     drop(gone);
     let refusing = [
