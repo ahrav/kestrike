@@ -932,7 +932,7 @@
           "return Some(Reason::ProgressUnverified);",
           "sets.all(|(_, set)| set == first).then_some(first)",
           "let report = observation.report(fact.host);",
-          "if let Err(reason) = passed.check(&release, &digest, rollback) {",
+          "if let Err(reason) = passed.check(&release, &digest, compared) {",
           "formats(release, digest, rollback)?;",
           "compatible(present, target, rollback).map_err(|_| Reason::Incompatible)",
           "} => self.start(release, authorization, observation, false),",

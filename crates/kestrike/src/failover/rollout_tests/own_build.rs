@@ -516,6 +516,72 @@ fn a_wave_whose_target_requires_a_later_grade_is_renewed_by_a_rollback_and_by_no
     assert_eq!(gate.deliverable(action.id, &world.observation()), Ok(()));
 }
 
+#[test]
+fn a_rollback_of_a_release_that_a_start_installed_reads_the_hosts_link_as_that_start_does() {
+    let current = FormatSet::current();
+    let link = current.versions(Family::Link).writes.0;
+    let later = with_row(
+        current,
+        Family::Link,
+        Versions {
+            reads: (link, link + 1),
+            writes: (link + 1, link + 1),
+        },
+    );
+    let earlier = with_row(current, Family::Link, Versions::one(link - 1));
+    assert!(
+        compatible(&later, &current, true).is_ok() && compatible(&later, &current, false).is_err()
+    );
+    assert!(
+        compatible(&earlier, &current, false).is_ok()
+            && compatible(&earlier, &current, true).is_err()
+    );
+    let third = [0x33; 32];
+    let refused = Detail::Incompatible {
+        host: host(2),
+        digest: third,
+        refusal: FormatRefusal::TargetReads(Family::Link),
+    };
+    let no = Decision::Refused(Reason::Incompatible);
+    let rows = [
+        ("the rollback direction alone", later, no, Some(refused)),
+        (
+            "the start direction alone",
+            earlier,
+            Decision::Accepted,
+            None,
+        ),
+    ];
+    for (name, present, decision, detail) in rows {
+        let mut world = solo();
+        world.records.remove(&shard(5));
+        world.entries.remove(&shard(5));
+        world.states.remove(&shard(5));
+        let mut release = release(1, NEW);
+        release.formats = vec![(OLD, current), (NEW, current), (third, present)];
+        let mut gate = gate();
+        let first = tick(&mut gate, &mut world, vec![start(A, release.clone())]);
+        assert_eq!(first.decisions, [Decision::Accepted], "{name}");
+        world.hosts.get_mut(&host(2)).unwrap().digest = Some(third);
+        world.later(20);
+        let held = tick(&mut gate, &mut world, Vec::new());
+        let halt = detail.map(|_| Reason::Incompatible);
+        assert_eq!(
+            (held.reason, gate.halt()),
+            (halt.or(held.reason), halt),
+            "{name}"
+        );
+        world.later(1);
+        let back = tick(&mut gate, &mut world, vec![rollback_of(release)]);
+        assert_eq!(
+            (back.decisions, back.details),
+            (vec![decision], vec![detail]),
+            "{name}"
+        );
+        assert_eq!(gate.halt(), halt, "{name}");
+    }
+}
+
 fn refused_by_one_row() -> Vec<(Family, Listed, Option<Detail>)> {
     let current = FormatSet::current();
     let both = |target: FormatSet| vec![(OLD, target), (NEW, target)];

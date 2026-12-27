@@ -1754,6 +1754,8 @@
             "failover::rollout::tests::own_build::a_start_onto_a_target_whose_reports_this_build_cannot_read_is_refused_and_admits_nothing",
             "failover::rollout::tests::own_build::a_successor_whose_build_cannot_read_the_installed_target_holds_every_admission_and_send",
             "failover::rollout::tests::own_build::a_target_that_requires_a_later_rule_of_the_loop_is_refused_and_one_at_or_below_is_admitted",
+            "failover::rollout::tests::own_build::a_release_that_a_start_installed_onto_a_later_grade_is_held_and_no_rollback_of_it_renews_it",
+            "failover::rollout::tests::own_build::a_rollback_of_a_release_that_a_start_installed_reads_the_hosts_link_as_that_start_does",
             "failover::rollout::tests::own_build::a_target_that_writes_a_coverage_page_this_build_cannot_read_is_refused_and_admits_nothing",
             "failover::rollout::tests::own_build::a_target_whose_attachment_era_lies_below_this_build_s_floor_is_refused_and_admits_nothing",
             "failover::rollout::tests::own_build::control_a_row_taken_out_admits_the_target_that_this_row_alone_refuses",

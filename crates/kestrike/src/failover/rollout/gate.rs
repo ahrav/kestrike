@@ -4013,10 +4013,10 @@ impl Gate {
             let Some(digest) = report.and_then(|report| report.host.build.digest) else {
                 continue;
             };
-            if let Err(reason) = passed.check(&release, &digest, rollback) {
+            if let Err(reason) = passed.check(&release, &digest, compared) {
                 return Decision::Refused(reason);
             }
-            let stalled = rollback && stalls(&release, &digest, observation.owned(fact.host));
+            let stalled = compared && stalls(&release, &digest, observation.owned(fact.host));
             if stalled || !requests_read(&release, &digest, &own) {
                 return Decision::Refused(Reason::Incompatible);
             }
@@ -5577,12 +5577,12 @@ fn format_fault(
     let (Command::Start { release, .. } | Command::Rollback { release, .. }) = command else {
         return None;
     };
-    let rollback = matches!(command, Command::Rollback { .. });
+    let rollback = rolls_back(held, release, matches!(command, Command::Rollback { .. }));
     let Some(target) = release.formats(&release.target) else {
         let digest = release.target;
         return Some(Detail::Digest { host: None, digest });
     };
-    if let Err((_, Some(unread))) = own_build(release, rolls_back(held, release, rollback)) {
+    if let Err((_, Some(unread))) = own_build(release, rollback) {
         return Some(unread);
     }
     let own = FormatSet::current();
