@@ -332,12 +332,34 @@ fn the_control_that_reads_a_running_retired_prober_as_silent_reads_quorum_unreac
     );
 }
 
-/// When H2 is lost, H6 still counts as a possible prober while its verdict is unknown.
 #[test]
-fn a_host_read_unknown_counts_as_a_possible_prober() {
-    let prober = stop(&[2], &[6], &[]);
-    assert_eq!(prober.tick.part.hosts.verdicts, [4, 1, 0, 1]);
-    assert_eq!(row(&prober), STALLED);
+fn a_silent_or_self_suspecting_host_is_no_possible_prober_and_one_whose_report_read_fails_is() {
+    let at = Blocker::QuorumUnreachable.position();
+    let unreachable = (ShardState::Protected, Some(Blocker::QuorumUnreachable));
+    let silent = stop(&[2], &[6], &[]);
+    assert_eq!(silent.tick.part.hosts.verdicts, [4, 1, 0, 1]);
+    assert_eq!(row(&silent), unreachable, "H6 seals no report");
+    let suspecting = |dwell| {
+        stop_after(&[2], &[], &[], |fixture| {
+            fixture.suspects.insert(6, dwell);
+        })
+    };
+    let dwelling = suspecting(5 * S);
+    assert_eq!(dwelling.tick.part.hosts.verdicts, [5, 1, 0, 0]);
+    assert_eq!(row(&dwelling), unreachable, "H6 suspects itself");
+    assert_eq!(row(&suspecting(0)), STALLED, "H6 reports a dwell of zero");
+    let mut unread = Stopped::new(&[2], &[], &[], |fixture| {
+        fixture.suspects.insert(6, 5 * S);
+    });
+    unread.tick();
+    (unread.fixture.world.faults.reports).extend([1, 4, 5, 6].map(host));
+    let ticks: Vec<Tick> = (0..=30).map(|_| unread.tick()).collect();
+    assert_eq!(ticks[30].part.hosts.verdicts, [1, 1, 0, 4]);
+    let last = ticks[30].survey.status().shards[0];
+    let last = (last.state, last.blocker);
+    assert_eq!(last, STALLED, "four report reads fail");
+    let named = |tick: &Tick| tick.part.flags.reports || tick.part.blockers[at] != 0;
+    assert!(!ticks.iter().skip(3).any(named), "four report reads fail");
 }
 
 /// The survey reads the silent owner H2 as unknown. With H6 lost, the possible probers of the standby H3 stand in

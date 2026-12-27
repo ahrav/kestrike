@@ -124,6 +124,11 @@ fn the_unit_restarts_every_exit_but_the_four_that_wait_for_an_operator() {
 }
 
 #[test]
+fn the_unit_bounds_a_core_at_one_byte() {
+    assert_eq!(setting(UNIT, "LimitCORE"), Ok("1"));
+}
+
+#[test]
 fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_once() {
     let digest = "ab".repeat(32);
     let parsed = |tail: &[&str]| {

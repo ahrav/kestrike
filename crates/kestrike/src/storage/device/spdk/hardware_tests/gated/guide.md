@@ -202,6 +202,25 @@ the cache's own owner.
   and the step that `check` runs under this event.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
   reservation on the volume that no gated case releases.
+- A clean stop of the cell's own owner that is cut with `owner-authorization AlreadyExists`,
+  `owner-scope AlreadyExists` or `owner-file AlreadyExists` was refused by an entry at the name or at the
+  staging name of one of that owner's three custody records. Behind a refusal at the staging name the line
+  carries a colon and the writer's text behind the kind, and that text names the staging entry: for an entry
+  that stood ahead of the write it reads
+  `owner-scope AlreadyExists: the staging name "cell-owner-scope.tmp" in <directory> holds an entry this write did not make: <cause>; the write leaves that entry and the record as they stand`.
+  For the two records of the state directory, `<directory>` reads as a descriptor's path, as
+  `/proc/thread-self/fd/<n>/.`, since the owner writes them through the state directory it holds open.
+  Behind a refusal at the record's own name the line ends at the kind.
+  The names are `<SHA-256 of the device's serial>` in the device directory (`/var/lib/kestrike-cell`) and
+  `cell-owner-scope` and `cell-owner` in the state directory, each with `.tmp` behind it as its staging name;
+  `owner-file` covers the retirement of the device directory's record as well as `cell-owner`. With no unit
+  and no command of any cycle on the volume running, the operator reads both names of each record with
+  `stat`, which follows no link. A stop that was killed between its link and its rename leaves, at the
+  staging name, a regular file of the cell's user with one name that holds one whole line of the record; the
+  record at the name without `.tmp` can be absent or older then, and neither forbids the removal. The
+  operator removes that staging file alone and syncs its directory. An entry of another type, user or
+  content at either name stays as it stands, with the cycle cut, until its origin is known: a record that
+  another writer or a person put there reads like a cut write's.
 - The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill`,
   `reuse` and `check`. The workload file gives the pattern's classes and weights and no key count. Unset, the
   count is 2048, which a gated `start` refuses with 2.
@@ -386,19 +405,36 @@ alone, a cut or empty one as well, and its absence shows nothing. The list is no
 alone writes: the gated start's record `cell-gated` stands outside it, as it stands outside the cell's own
 list for its admission of an owner, which holds the same five. The cell's own readers count each of the five
 by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
-open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read; and its
+open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read, as do
+the verdict of the cell's held check (`verdict` of `cell/holds.rs`) and the gated check of a crash where it
+lists the cycle's interrupted starts (`Interrupted::all` of `gated/crash.rs`); and its
 refusal of a record above the last start. That refusal is read by `start` for its history; by each command
 that reads the last start's open through `last_open` of `cell/commands.rs`, which are `fill`, `check` and
 `reuse`, the gated steps `mark`, `refused` and `probe`, the gated check of a covered fill (`covered_as` of
 `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
-the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; and by the
-gated `replace` step. The
+the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; by the
+gated `replace` step; and by the owner's entry (`entered` of `cell/commands.rs`), the first of the three
+readers named below. The
 admission counts an entry of any type at the name and follows no link. The search and the refusal list each
 kind's names: a listing that holds a malformed name under the kind's prefix (one with no ordinal that is
 neither a staging name nor a removal name of an open, ready or took record), or an entry at a record's name
 that is no regular file, is refused, so they neither count such an entry nor read it as absent. The
 reading holds a record's writer and the
-starts between the writer and itself by the same records. A wipe begins a cycle. The
+starts between the writer and itself by the same records. Three more readers read these names. The
+owner's entry reads the refusal of a record above its own start, under the owner lock and ahead of its
+tenure record. The lookup of the start that a gated start stands behind, which a gated `start` reads
+ahead of its launch and an owner ahead of its tenure, refuses a `cell-endings` entry of an earlier start
+that holds no `cell-open`, unless the accepted open of a later start answers it: only the owner of an
+accepted open writes that entry, and the record the lookup would answer with is gone. The lookup lists
+the endings entries and the open records. Where a start's open record is missing and no endings entry
+stands for it, the lookup passes the start over, also where a gated ready entry shows that its open was
+accepted. A start that left a tenure, took or end entry and no open is passed over as one whose owner
+ended ahead of an accepted open. A ready entry is evidence that the open was accepted, since a gated
+owner writes it behind its accepted open alone, and not that a request was served. It is the lookup's
+open point: the crash cases' fixture lays a ready record ahead of an open, and three of those cases hold
+the lookup to pass it. And a successor's
+restart refuses an entry at one of the names for a start between it and its takeover, as "The successor's
+cases" states. A wipe begins a cycle. The
 record is one more entry of the state
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
 start's ordinal and `started`, the SHA-256 of that start's own start record, which states the start's boot
@@ -2447,9 +2483,12 @@ same names and bytes.
   restart that follows no accepted takeover. The takeover's start is the last start ahead of the restart
   that entered a tenure, the one whose `cell-tenure.<n>` stands: its `cell-successor.<n>` and
   `cell-open.<n>` must read as a takeover of this run and cycle that its reader accepts beside an accepted
-  open, and the shard record must still name that takeover's tenure. Each start between the two must be a
-  try that a refused bind left: its `cell-start.<n>` stands for this run and cycle, with no
-  `cell-tenure.<n>` and no `cell-open.<n>`. So a caller may ask a start whose bind was refused again, and a
+  open, and the shard record must still name that takeover's tenure. Each start between the two must look
+  like a try whose bind was refused: its `cell-start.<n>` stands for this run and cycle, with no
+  `cell-tenure.<n>`, no `cell-open.<n>` and no entry at `cell-ready.<n>`, `cell-took.<n>`, `cell-end.<n>`
+  or `cell-endings.<n>`. With no tenure record and no open record of the start, an entry at any of those
+  four names, whatever it holds, shows that an owner entered, and the restart is refused by its name. So a
+  caller may ask a start whose bind was refused again, and a
   restart behind a start that entered a tenure and left no accepted takeover, another restart among them,
   is refused. `successor_start` reads no record of the starts ahead of it beyond what every gated start
   reads, so it may be asked again behind a

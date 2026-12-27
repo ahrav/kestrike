@@ -20,7 +20,8 @@
 //!   silence rules judge it by its phase and its receipt times. When a status that names another shard replaces a
 //!   role's row, the agent measures that role's wait for its next status from the replaced row's silence anchor.
 //!   A process holds while its status shows the phase `Held`, or carries the exit label `Held` in a phase other
-//!   than `Serving`. For refused-start and rerun exit labels, the `Held` phase determines the hold.
+//!   than `Serving`. A withdrawal label `suspend` in the status's entry overrides both conditions, and the next
+//!   start's `Starting` status, which carries the exit label `Held`, turns the bit. For refused-start and rerun exit labels, the `Held` phase determines the hold.
 //!   A `Parked` or `Closing` row is exempt from silence while its receipt is at most [`STALE_US`] old. A receipt is
 //!   the turn that handed the agent a status its process published since the previous turn. During `Parked` status
 //!   publication and during `Closing`, the process publishes once per status period. At the end of a view period,
@@ -138,10 +139,12 @@ use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, ClockTrust, Detector, Ended, EndedExit, Gauge, Headroom, Health, HeldShape,
     HostState, MAX_ENTRIES, Members, Phase, RecordedRole, RecoveryOutcome, SealError, VolumeEntry,
-    Writer, ended, held_tenure, pending, producer_missing, withdrew,
+    Withdrawal, Writer, ended, held_tenure, pending, producer_missing, withdrew,
 };
 use crate::failover::retire::Target;
-use crate::failover::zone_loop::directory::{Directory, HostEntry, HostProjection, Projection};
+use crate::failover::zone_loop::directory::{
+    Directory, DirectoryState, HostEntry, HostProjection, Projection,
+};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState};
 
 /// The restart grace, 60 s.
@@ -439,6 +442,7 @@ pub struct Agent {
     roster: Vec<Host>,
     /// The other hosts of the last sync's placement, in host order.
     placed: Vec<Host>,
+    retired: Vec<Host>,
     /// `acked` stores one entry per host in `placed` with a verified heartbeat, in host order.
     acked: Vec<Acked>,
     sequence: u64,
@@ -465,7 +469,7 @@ pub struct Agent {
     serving: Vec<Peered>,
     /// Each suspect's last sent request paired with its request count. The count rotates prober selection for that
     /// suspect. A sync retains entries for hosts named in its records.
-    asked: BTreeMap<Host, (ProbeRequest, u64)>,
+    asked: BTreeMap<Host, Asked>,
     /// The sent requests with the prober each went to, and whether an accepted sync has since moved or removed
     /// that prober.
     outstanding: Vec<(ProbeRequest, Host, bool)>,
@@ -492,6 +496,12 @@ pub struct Agent {
 
 /// One synced record as [`Agent::stands`] reads it.
 type Listed = (Shard, ShardGeneration, u32, Option<VolumeId>);
+
+struct Asked {
+    last: ProbeRequest,
+    count: u64,
+    sent: Vec<(Host, bool)>,
+}
 
 /// Reasons [`Agent::new`] refuses construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -558,6 +568,7 @@ impl Agent {
             owned: None,
             roster: Vec::new(),
             placed: Vec::new(),
+            retired: Vec::new(),
             acked: Vec::new(),
             sequence: 0,
             beat_at: 0,
@@ -697,8 +708,17 @@ impl Agent {
             class: PROBER_CLASS,
             reading,
         };
-        if let Err(refusal) = self.watch.probe(reply, now) {
-            out.refused.push(refusal);
+        match self.watch.probe(reply, now) {
+            Ok(()) => {
+                let asked = self.asked.get_mut(&request.suspect);
+                let last = asked.filter(|asked| asked.last == request);
+                let sent =
+                    last.and_then(|asked| asked.sent.iter_mut().find(|sent| sent.0 == prober));
+                if let (Reading::Dead(_), Some(sent)) = (reading, sent) {
+                    sent.1 = true;
+                }
+            }
+            Err(refusal) => out.refused.push(refusal),
         }
         None
     }
@@ -730,55 +750,81 @@ impl Agent {
         out.probes.push((requester, bytes));
     }
 
-    /// The hosts `request` goes to under PROBE-OUTSIDE-PARTITION: each candidate ranks by its place among its
-    /// partition's candidates, then by its partition's place in the order of first appearance, and the first
-    /// [`MAX_PROBERS`] candidates in that ranking receive the request. `turn` is the number of requests sent about
-    /// the suspect so far plus this host's number. The partition window moves by [`MAX_PROBERS`] each request, and
-    /// once it has covered every partition the host place within each partition moves by one. A count per suspect
-    /// makes the successive requests about one suspect cover every partition while the detector probes several
-    /// suspects in one window.
-    fn probers(&self, request: &ProbeRequest, turn: u64) -> Vec<Host> {
+    /// PROBE-OUTSIDE-PARTITION selects at most [`MAX_PROBERS`] recipients for `request`. `sent` holds the
+    /// recipients of the last request about the suspect, in that request's order, each with whether the detector
+    /// took its DEAD answer. The first such answerers of distinct partitions, at most [`Watch::quorum`], keep a
+    /// place and lead this request's order. The remaining places rotate over groups of the other candidates: one
+    /// group per partition, and a second one for a partition's hosts that the directory lists retired, behind
+    /// every group of other hosts. Each candidate ranks by its place in its group, then by its group's place in
+    /// that order. `count` is the number of requests sent about the suspect so far. The group window starts at
+    /// the first group and moves by the count of remaining places each request. The host place within each group
+    /// starts at this host's number and moves by one once the window has covered every group.
+    fn probers(&self, request: &ProbeRequest, count: u64, sent: &[(Host, bool)]) -> Vec<Host> {
         let candidates: Vec<(Host, Partition)> = (self.watch.placement().iter())
             .filter(|&&(host, partition)| {
                 host != self.own && host != request.suspect && partition != request.partition
             })
             .copied()
             .collect();
-        let mut partitions: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
-        for &(_, partition) in &candidates {
-            let order = partitions.len();
-            partitions.entry(partition.0).or_insert((order, 0)).1 += 1;
+        let mut kept: Vec<(Host, Partition)> = Vec::new();
+        for (answerer, _) in sent.iter().filter(|(_, dead)| *dead) {
+            let placed = candidates.iter().find(|(host, _)| host == answerer);
+            if let Some(&(host, partition)) = placed
+                && kept.len() < self.watch.quorum()
+                && kept.iter().all(|&(_, held)| held != partition)
+            {
+                kept.push((host, partition));
+            }
         }
-        let sweep = partitions.len().div_ceil(MAX_PROBERS).max(1) as u64;
-        let window = (turn % sweep) as usize * MAX_PROBERS;
-        let lead = turn / sweep;
+        let free = MAX_PROBERS.saturating_sub(kept.len());
+        let unit = |&(host, partition): &(Host, Partition)| {
+            (self.retired.binary_search(&host).is_ok(), partition.0)
+        };
+        let mut units: BTreeMap<(bool, u32), (usize, usize)> = BTreeMap::new();
+        for retired in [false, true] {
+            let listed = candidates.iter().map(unit);
+            for unit in listed.filter(|unit| unit.0 == retired) {
+                let order = units.len();
+                units.entry(unit).or_insert((order, 0)).1 += 1;
+            }
+        }
+        let sweep = units.len().div_ceil(free.max(1)).max(1) as u64;
+        let window = (count % sweep) as usize * free;
+        let lead = (count / sweep).wrapping_add(self.own.get());
         let rotated =
             |at: usize, by: u64, len: usize| (at + len - (by % len as u64) as usize) % len;
         let mut seen = BTreeMap::new();
         let mut ranked: Vec<(usize, usize, Host)> = (candidates.iter())
-            .map(|&(host, partition)| {
-                let (order, size) = partitions[&partition.0];
-                let at = seen.entry(partition.0).or_insert(0);
+            .map(|candidate| {
+                let (order, size) = units[&unit(candidate)];
+                let at = seen.entry(unit(candidate)).or_insert(0);
                 let rank = rotated(*at, lead, size);
                 *at += 1;
-                (rank, rotated(order, window as u64, partitions.len()), host)
+                (
+                    rank,
+                    rotated(order, window as u64, units.len()),
+                    candidate.0,
+                )
             })
+            .filter(|&(_, _, host)| kept.iter().all(|&(held, _)| held != host))
             .collect();
         ranked.sort_unstable();
-        ranked.truncate(MAX_PROBERS);
-        ranked.into_iter().map(|(_, _, host)| host).collect()
+        ranked.truncate(free);
+        let kept = kept.into_iter().map(|(host, _)| host);
+        kept.chain(ranked.into_iter().map(|(_, _, host)| host))
+            .collect()
     }
 
     fn request(&mut self, probes: &mut Vec<(Host, [u8; probe::LEN])>) {
         let current: Vec<ProbeRequest> = self.watch.probes().collect();
         for request in current {
-            let sent = self.asked.get(&request.suspect).copied();
-            if sent.is_some_and(|(last, _)| last == request) {
-                continue;
-            }
-            let count = sent.map_or(0, |(_, count)| count);
-            let turn = count.wrapping_add(self.own.get());
-            for prober in self.probers(&request, turn) {
+            let (count, sent) = match self.asked.get(&request.suspect) {
+                Some(asked) if asked.last == request => continue,
+                Some(asked) => (asked.count, &asked.sent[..]),
+                None => (0, &[][..]),
+            };
+            let probers = self.probers(&request, count, sent);
+            for &prober in &probers {
                 let message = Message::Request(request);
                 probes.push((
                     prober,
@@ -786,7 +832,12 @@ impl Agent {
                 ));
                 self.outstanding.push((request, prober, false));
             }
-            (self.asked).insert(request.suspect, (request, count.wrapping_add(1)));
+            let asked = Asked {
+                last: request,
+                count: count.wrapping_add(1),
+                sent: probers.into_iter().map(|prober| (prober, false)).collect(),
+            };
+            (self.asked).insert(request.suspect, asked);
         }
     }
 
@@ -1447,6 +1498,10 @@ impl Agent {
             false => self.watch.placement().to_vec(),
         };
         (self.watch).sync_rekeyed(sync.records, &placement, (beats, probes), now)?;
+        let retired = |entry: &&HostEntry| entry.state == DirectoryState::Retired;
+        self.retired.clear();
+        let retired = sync.directory.zone_hosts().filter(retired);
+        self.retired.extend(retired.map(|entry| entry.host));
         (self.outstanding).retain(|(_, prober, _)| !probes.contains(prober));
         if matches!(judged, Judged::Takes { .. }) {
             self.take(sync.directory, beats);
@@ -1649,7 +1704,8 @@ impl Agent {
     }
 
     /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows the phase `Held`, or
-    /// carries the exit label `Held` in a phase other than `Serving`. A process is silent when its row's silence,
+    /// carries the exit label `Held` in a phase other than `Serving`; a withdrawal label `suspend` in its entry
+    /// overrides both. A process is silent when its row's silence,
     /// counted from `Received::since`, exceeds the agent's restart grace, [`RESTART_GRACE_US`] unless a test set
     /// another. A `Parked` or `Closing` row is exempt from silence while its own receipt is at most [`STALE_US`]
     /// old.
@@ -1691,8 +1747,11 @@ impl Agent {
     }
 
     fn holds(status: &Status) -> bool {
-        status.phase == Phase::Held
-            || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving)
+        let suspended =
+            (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend));
+        let held = status.phase == Phase::Held
+            || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
+        held && !suspended
     }
 
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
