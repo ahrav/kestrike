@@ -1125,6 +1125,10 @@ unsafe impl Disk for Preparing<'_> {
         self.disk.pick_completions(sink);
     }
 
+    fn drained(&self) -> bool {
+        self.disk.drained()
+    }
+
     fn admit_medium(&mut self, gate: &Fenced) {
         self.disk.admit_medium(gate);
     }
@@ -1162,6 +1166,32 @@ fn the_preparing_double_forwards_its_simulated_device_s_loss_and_word() {
         let (clock, due) = (&rig.pace, &due);
         Subject::simulated(Preparing { disk, clock, due }, control)
     });
+}
+
+/// The preparing double hands on its driver's answer on a drained pick. Over an idle simulated device behind
+/// the rig's double, the double answers `false` ahead of any pick and `true` behind a pick that found nothing
+/// ready, as its driver does. A double that left the forward out answers the trait's default, `false`, behind
+/// that pick as well.
+#[test]
+fn the_preparing_double_hands_on_its_driver_s_answer_on_a_drained_pick() {
+    let (rig, _) = Rig::new();
+    let due = Cell::new(0);
+    let config = crate::storage::volume_fixture::config_for(7);
+    let (disk, _control) = crate::storage::volume_fixture::attached(config);
+    let disk = crate::storage::gate_fixture::reserving(disk).0;
+    let mut preparing = Preparing {
+        disk,
+        clock: &rig.pace,
+        due: &due,
+    };
+    assert!(!preparing.drained(), "no pick came yet");
+    let mut picked = Vec::with_capacity(4);
+    preparing.pick_completions(&mut CompletionSink::new(&mut picked, 4));
+    assert!(picked.is_empty(), "an idle device holds no completion");
+    assert!(
+        preparing.drained(),
+        "a pick that found nothing ready on an idle device reads as drained"
+    );
 }
 
 /// The waits behind a fence that a case names, each by its ordinal and its nanoseconds.
