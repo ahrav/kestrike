@@ -8046,13 +8046,12 @@ fn a_mount_attached_under_a_stacked_mount_is_hidden_from_every_cover() {
         (covered.clone(), None),
         "a tmpfs over the root mount's sysfs, beside a whole sysfs on a mount stacked on the root"
     );
-    let child =
-        "22 20 0:50 / / rw - tmpfs tmpfs rw\n23 20 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    let child = format!("{over}23 21 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n");
     fixture.file("sys/class/nvme/state", "1\n");
     assert_eq!(
         resolve(&format!("{root}{child}")),
         covered,
-        "a tmpfs on the root mount over the listing, beside a mount stacked on the root"
+        "a tmpfs on the root mount's sysfs over the listing, beside a mount stacked on the root"
     );
     let listed = fixture.host.sys.join("class/nvme/state");
     assert_eq!(
@@ -8060,16 +8059,27 @@ fn a_mount_attached_under_a_stacked_mount_is_hidden_from_every_cover() {
         None,
         "a reader under the tmpfs over the listing"
     );
-    let hidden =
-        "22 20 0:50 / / rw - tmpfs tmpfs rw\n23 22 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    let elsewhere =
+        "22 20 0:50 / / rw - tmpfs tmpfs rw\n24 20 0:25 / /sysother rw - sysfs sysfs rw\n";
+    let hidden = format!("{elsewhere}23 22 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n");
+    let planted = fixture.host.sys.join(super::identity::PLANTED_BASE);
+    fs::write(&planted, "24\n").unwrap();
+    fixture.table(&format!("{root}{elsewhere}"));
+    assert_eq!(
+        fixture.host.kernel_text(&listed).as_deref(),
+        Some("1"),
+        "control: the base stands on a whole sysfs that the table names at another place, and the listing reads"
+    );
     assert_eq!(
         (
             resolve(&format!("{root}{hidden}")),
             fixture.host.kernel_text(&listed)
         ),
         (covered.clone(), None),
-        "every candidate on a mount stacked on the root, so nothing proves a whole sysfs"
+        "every candidate at the base's own name on a mount stacked on the root, so nothing there proves a whole \
+         sysfs"
     );
+    fs::remove_file(&planted).unwrap();
     fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
     let state = fixture.host.sys.join("kernel/debug/state");
     let debug = |tmpfs: &str, debugfs: u32| {
@@ -11927,12 +11937,13 @@ fn a_miss_under_a_sys_base_named_by_a_link_is_judged_by_the_mount_at_its_resolve
         assert_eq!(
             resolve(linked, ""),
             Err(IdentityError::Unverifiable("controllers")),
-            "no mount at /sys, sys linked: {linked}"
+            "no sysfs record, where the listing's entry is refused ahead of its open, sys linked: {linked}"
         );
         assert_eq!(
             resolve(linked, "sysfs /sysalias sysfs rw 0 0\n"),
             Err(IdentityError::Unverifiable("controllers")),
-            "a whole sysfs recorded at the link's own path, sys linked: {linked}"
+            "a whole sysfs recorded at the link's own path alone, where no record stands at the base's resolved \
+             path and the listing's entry is refused ahead of its open, sys linked: {linked}"
         );
     }
 }
