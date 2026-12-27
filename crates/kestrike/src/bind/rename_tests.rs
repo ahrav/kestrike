@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
+use std::os::fd::BorrowedFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -178,6 +179,17 @@ impl Kernel for Reuse<'_> {
             }
             _ => self.inner.run(program, args, input),
         }
+    }
+
+    /// No process is started here, so no program holds the file: the run is [`run`](Self::run)'s.
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        _: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        self.run(program, args, input)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

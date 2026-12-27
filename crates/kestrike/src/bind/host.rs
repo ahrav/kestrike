@@ -94,12 +94,21 @@ pub trait Kernel {
     /// descriptor closes first. The route commands of a replay run through
     /// this method with the file of the host's route-step lock, so no other
     /// replay of the host makes its route read while one of them still
-    /// writes. An implementation that starts no process runs the program as
-    /// `run` does.
+    /// writes.
+    ///
+    /// An implementation says in a body of its own what its run does with
+    /// `held`. One that starts a process starts the program holding `held`,
+    /// as [`SysfsKernel`] does. One that starts its programs through
+    /// another kernel hands the call to that kernel's `run_holding`, with
+    /// `held`. One that starts no process calls its own `run`. The provided
+    /// body is what an implementation that says nothing gets: it starts no
+    /// program and refuses the call, so an implementation that says nothing
+    /// starts no program without `held`.
     ///
     /// # Errors
     ///
-    /// As [`run`](Self::run).
+    /// As [`run`](Self::run); from the provided body `Unsupported`, in a
+    /// line that names this method.
     fn run_holding(
         &self,
         program: &str,
@@ -107,8 +116,11 @@ pub trait Kernel {
         input: &str,
         held: BorrowedFd<'_>,
     ) -> io::Result<String> {
-        let _ = held;
-        self.run(program, args, input)
+        let _ = (program, args, input, held);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Kernel::run_holding: this implementation does not say how a started program holds the file",
+        ))
     }
 
     /// Runs `program` as [`run`](Self::run) does, with `input` reaching it
