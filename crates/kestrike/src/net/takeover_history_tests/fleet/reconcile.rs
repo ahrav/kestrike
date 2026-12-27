@@ -37,7 +37,7 @@ use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
     AttachReply, Attacher, Delivery, DetachReply, Elapsed, RequestSink, Witness,
 };
-use crate::failover::zone_loop::status::{Blocker, ShardState, ZoneStatus};
+use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState, ZoneStatus};
 use crate::failover::zone_loop::tests::world::World as ZoneDouble;
 use crate::storage::store::sim::{Arm, Armed, AsReconciler, Faulted, MemLog, Sent, Shared};
 use crate::storage::store::{
@@ -201,6 +201,8 @@ pub(crate) struct ReconcilerActor {
     pub(crate) effects: Rc<RefCell<Effected>>,
     pub(crate) ran: u64,
     pub(crate) planned: usize,
+    /// `enrolled` counts shards in `EnrollPhase::Enrolled` in the actor's last actuated plan.
+    pub(crate) enrolled: usize,
     pub(crate) started: u64,
     pub(crate) held: Option<Survey>,
     /// The round of the actor's last survey; an actor surveys at most once a round.
@@ -224,6 +226,7 @@ impl ReconcilerActor {
             ran: 0,
             surveyed: None,
             planned: 0,
+            enrolled: 0,
             started: 0,
             held: None,
             waits: 0,
@@ -486,8 +489,8 @@ impl ReconLog {
         self.zone_held.values().copied().max().unwrap_or(0)
     }
 
-    /// Starts or ends the fixpoint count at a settle sample. The count starts at the first sample that finds every
-    /// shard settled and every loop's plan empty, and a sample with an unsettled shard ends it. A planned step while
+    /// The fixpoint count starts at the first settle sample whose `settled` and `quiet` are both true, and a sample
+    /// with an unsettled shard ends it. A planned step while
     /// every shard stays settled keeps the count, so its writes and calls count against LOOP-FIXPOINT. A count that
     /// held a write or a call at its last settled sample stays in `breach` when it ends, so a later quiet count
     /// leaves the rule failed; the writes and calls of the round whose sample is unsettled answer that shard and
@@ -1376,7 +1379,8 @@ impl Fleet<'_> {
             .iter()
             .filter(|actor| actor.status == Status::Running);
         running.into_iter().all(|actor| {
-            actor.zone_loop.is_some() && actor.planned == 0 && self.round >= actor.waits
+            let idle = actor.planned == 0 && actor.enrolled == 0;
+            actor.zone_loop.is_some() && idle && self.round >= actor.waits
         })
     }
 
@@ -1822,6 +1826,7 @@ impl Fleet<'_> {
         if !round.is_multiple_of(TICK_ROUNDS) {
             return;
         }
+        self.lose_loop();
         for actor in &mut self.reconcilers {
             let served = std::mem::take(&mut actor.effects.borrow_mut().stale_served);
             self.recon.stale_reads += u32::from(served);
@@ -2208,6 +2213,7 @@ impl Fleet<'_> {
         };
         self.raced_back();
         self.log_wave(r, &survey);
+        self.control_record(r);
         let detaches = self.detaches_since(at, log_from);
         self.logged(r, &survey, &outcomes, &detaches);
         self.crossed_back(r, &outcomes, (at, log_from));
@@ -2217,6 +2223,12 @@ impl Fleet<'_> {
             self.reread_hosts(at);
         }
         self.reconcilers[r].planned = survey.plan().steps.len();
+        let enrolled = |state: &ShardState| {
+            let phase = EnrollPhase::Enrolled;
+            matches!(state, ShardState::Enrolling { phase: at, .. } if *at == phase)
+        };
+        let rows = survey.plan().shards.iter();
+        self.reconcilers[r].enrolled = rows.filter(|row| enrolled(&row.state)).count();
         let status = survey.status();
         let (dead, taken, condition) = {
             let mut held = effects.borrow_mut();
@@ -2259,7 +2271,11 @@ impl Fleet<'_> {
     }
 
     pub(super) fn drop_loop(&mut self, r: usize) {
-        let until = self.round + RESTART_ROUNDS;
+        let down = match self.config.scenario {
+            Scenario::Replace(cell) => cell.down_rounds(),
+            _ => RESTART_ROUNDS,
+        };
+        let until = self.round + down;
         let actor = &mut self.reconcilers[r];
         actor.zone_loop = None;
         actor.status = Status::Down { until };

@@ -177,7 +177,8 @@ Pull requests and pushes to `main` run, in dependency order:
    `EVIDENCE`: the probe refuses a `TMPDIR` that is one, and a `TMPDIR`
    or a home directory that is `EVIDENCE` or below it, and a held lane
    makes `~/.tmp` before the suite, under which the bind, SPDK connect
-   and soak tests keep their state, and, where no entry stands under
+   and soak tests keep their state and the measurement cell's cases make
+   a scratch root where their two earlier bases refuse one, and, where no entry stands under
    that name, `target` at the checkout's top, below which the tools'
    launcher builds.
    Kestrike's unit tests build as five test targets from one module
@@ -208,7 +209,7 @@ Pull requests and pushes to `main` run, in dependency order:
    SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Nine modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 35 ignored commands a cell starts
+   `command_unit_test!`: they hold the 36 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
@@ -2191,6 +2192,9 @@ when the step's test selection or the nightly pin changes.
   took 1,181 case-seconds at eight workers one case at a time on that host
   under the same versions, `loss-succession-safety-flights` 350 seconds for
   29,502,120 distinct states,
+  the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
+  eight workers one case at a time on that host under the same versions,
+  `overlap-W-bound` 7 seconds for 367,190 distinct states,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
@@ -4608,9 +4612,13 @@ owner cases of the gated hardware tests, which build in `cell_unit`, include `ho
 `bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
 `sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
 attempt, of which its table of declined attempts names one in `host/link.rs` and one in
-`host/lane.rs`;
+`host/lane.rs`, and the case
+`program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c` of
+`crates/kestrike-c/tests/c_client.rs`, which `cargo test -p kestrike-c --test c_client` runs, asserts
+one whole line of `host/keys.rs`, the declaration of `EPOCH`, and one of `host/config.rs`, the
+declaration of `FILE_BYTES`;
 each path here that opens with `host/` stands under `crates/kestrike/src/`,
-and the crate is `kestrike`.
+and the crate of every case but the last is `kestrike`.
 
 ## The test inventory and the obligation catalog
 
@@ -4772,8 +4780,8 @@ name one on a row of another strength than `sampled`, or
 are no list of texts, is refused by name, and under a standing credit a
 `credited` row keeps each record its `assumptions` name as the base has
 it. A row whose judge holds an absolute path among its words, as the id
-of a record or of a row that opens with `/` or holds a `/` behind a `:`,
-is refused by name, and so is a row of exact tests of a `lib` for whose
+of a record or of a row that opens with `/` or holds a `/` directly behind
+a `:`, is refused by name, and so is a row of exact tests of a `lib` for whose
 package `scripts/test-inventory.json` lists no target of its own:
 the command `row` gives no verdict on either. The rule holds a row to
 that command's reading of its five members and of its mutant's one line:
@@ -4806,16 +4814,21 @@ the verification contract's specification by which a judge string keeps
 its form: the judge of a keyed job names its record's own module, and the
 judge of any other job names none. `row` refuses a keyed job with no
 module or an empty one, another job with a module and a second `--module`
-at exit 2 with no receipt, and hands the module to the read-only path of
-`credit`; `admit` refuses a row whose judge's module misfits its job or
+at exit 2 ahead of the receipt's placement, so it writes no receipt and a
+receipt of an earlier run at that path stays, and hands the module to the
+read-only path of `credit`; `admit` refuses a row whose judge's module
+misfits its job or
 is not its record's own. An arm of `row` serves each of the jobs `loom`
 and `tlc`, and none serves `genmc` or `kani`, so `row` ends on a row of
-one of those two at exit 2, and `admit` reads no link of a row to a
-record of one. `row` reads the lane run whose evidence
+one of those two at exit 2, and `admit` reads no link of a row's judge to
+a record of one; it does resolve such a record where the row's
+`assumptions` name it. `row` reads the lane run whose evidence
 directory `EVIDENCE` names, with the receipt the lane's receipt step saved
 there, through the read-only path of `credit`; with no `EVIDENCE` it runs
 the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
-lane's whole time. A stored run of the `workspace` lane is made outside
+lane's whole time, but for a row of the job `quint`: that arm runs no
+recipe, and the command refuses the row and asks for the evidence
+directory of a stored lane run. A stored run of the `workspace` lane is made outside
 the workflow at the commit that `row` judges, in a clean checkout, by the
 commands of the workflow's `workspace` job under one `EVIDENCE` and the
 workflow's `env` values, with `SPDK_PKG_CONFIG_PATH` naming the host's own
@@ -7280,6 +7293,23 @@ line that names the file and the head or the commit it read:
 The second and the four later refusals hold whatever the parents declare.
 Each of these exits before the acknowledgements are read, so no `Weakens-Test`
 line clears it. A range whose head holds no commit of its own judges no table.
+
+The deploy gate compares the declared sets of the builds at the two ends of
+one transfer and of one restart (`ends_read` in
+`crates/kestrike/src/failover/rollout/gate.rs`). It reads no device and no
+stored record: a form that an earlier owner's build left on a cache volume or
+in the store is outside the comparison, whether or not a host still reports
+that build. So a commit that raises a version that a build writes to a cache
+volume, in the family `Activation`, `RecordHeader`, `RecoveryBlock`,
+`CheckpointUnit` or `ClockContract`, adds in the same change a read of the
+forms that a volume holds, from its checkpoint slots and its suffix, and the
+gate's refusal of a transfer and of a restart onto a build that does not read
+one of them. No scan holds a commit to this paragraph; review does. Until that
+read stands, the stops for a person in
+`docs/runbooks/failover/RB-rollback.md` and
+`docs/runbooks/failover/RB-wave.md` compare the builds that attached a device
+with the release's target alone, and no stop covers a handoff onto a host on
+another build.
 
 ## Lane evidence and flaky tests
 

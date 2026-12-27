@@ -1183,11 +1183,13 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
  * object under the KESTRIKE_OBJECT_KEY_LEN bytes at `key`. A null `key` is
  * refused.
  *
- * An invalidate the owner newly holds removes the key's object whatever
- * version it carries and fences the interval: the owner refuses each later
- * put of the key at a version from `low` through `high`, and at version 0,
- * and such a put ends KESTRIKE_OUTCOME_FAILED with wire status 3 where the
- * refusal decides it ahead of its deadline. KESTRIKE_OUTCOME_ACKNOWLEDGED
+ * An invalidate the owner newly holds removes the key's object where its
+ * version is 0 or at or below `high`, leaves one at a higher version that
+ * the key's fences still admit, and fences the interval: the owner refuses
+ * each later put of the key at a version from `low` through `high`, and at
+ * version 0, and such a put ends KESTRIKE_OUTCOME_FAILED with wire
+ * status 3 where the refusal decides it ahead of its deadline.
+ * KESTRIKE_OUTCOME_ACKNOWLEDGED
  * is the one outcome that shows the owner applied the invalidate, and an
  * acknowledged interval stays fenced behind a restart of the owner and
  * behind a takeover. A fenced interval stays fenced for good, so a caller

@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 59 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would create, attach or detach a volume, or re-enable I/O, before the decision step names its command and approver. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; a read of the journal of the unit `kestrike-reconciler` on `{reconciler_host}` (step V1's reread); `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; a read of the journal of the unit `kestrike-reconciler` on `{reconciler_host}` (step V1's reread); `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` for observations. The registrant removal (step F2) needs `{oncall}` and `{approver}`, and its issuer is a serving owner's poll, which no production binary runs: `TBD - BLOCKS EXECUTION`. The enable-I/O decision and its approver (step V4): `TBD - BLOCKS EXECUTION`, since no owner ruling names either. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED among the classified steps (step F2, the registrant removal); every other classified step READ-ONLY; the effect of step V4 reads `TBD - BLOCKS EXECUTION`; the actions of steps F0, F1, F2 and V4 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
@@ -165,7 +165,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   that reads `entries.phase` held with no `entries.recovery.check` held after the restart's or the acquisition's
   checks passed, when the bring-up ended short of `Live` (`short_of_live` in `host/serve.rs`), so no device step is
   named; read its `entries.metadata`, `entries.load_refusal`, `entries.readiness`, `entries.ended` and
-  `entries.withdrawal`. A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable` or `fault`, a label `collided` or `metadata-failed` on an entry that matches the final held-load form in the Target proof, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3.
+  `entries.withdrawal`. A label `unsupported`, `format-mismatch`, `stale-session`, `slot-unreadable`, `unloadable` or `fault`, a label `collided` or `metadata-failed` on an entry that matches the final held-load form in the Target proof, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3.
   An `entries.metadata` label `other-device` or `blank-device` stands on a parked entry and is no hold: a single-reach
   open found a root pair its record's label does not admit; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) and
   open no provider case by step D2 for it.
@@ -605,7 +605,7 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   `entries.ended` `refused`: a single-reach open found a root pair its record's label does not admit, and the
   owner parks with no retirement request; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)
   and stop this path before step V4.
-  `entries.metadata` reads `unsupported`, `format-mismatch`, `slot-unreadable` or `unloadable`, or `collided` or
+  `entries.metadata` reads `unsupported`, `format-mismatch`, `stale-session`, `slot-unreadable` or `unloadable`, or `collided` or
   `metadata-failed` on an entry that matches the final held-load form in step D1's Target proof, or
   `foreign-format` with no retirement request, or `entries.ended` reads `fault`, with the entry held: the hold is
   no impairment hold. Route the owner entry read here by

@@ -438,7 +438,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let Mode::Reserving { limits, .. } = self.mode else {
             return Err(Failed(None));
         };
-        if disk.reservation_limits() != Some(limits) {
+        if !limits.reported_by(disk.reservation_limits()) {
             return Err(Failed(None));
         }
         let depth = limits
@@ -787,7 +787,7 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
                 }
                 Some(entry)
             }
-            None if self.built.is_some() => {
+            None if matches!(self.mode, Mode::SingleReach { .. }) => {
                 return Err(Start::Attach(SpdkAttachError::Authority(
                     AdmissionError::Binding,
                 )));
@@ -807,7 +807,7 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` and runs no connect.
     fn start(&mut self, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
-        if self.built.is_some() && !C::TAKES_ADMITTED {
+        if matches!(self.mode, Mode::SingleReach { .. }) && !C::TAKES_ADMITTED {
             return Err(Start::Attach(SpdkAttachError::Authority(
                 AdmissionError::Binding,
             )));

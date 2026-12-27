@@ -1011,7 +1011,7 @@ fn a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_se
     );
     assert_eq!(
         whole.steps.len(),
-        77 + OTHER_ROOT_READS + SECOND_NOMINAL_READS,
+        86 + OTHER_ROOT_READS + SECOND_NOMINAL_READS,
         "a run with no failure steps the rig as often as it did, its open included"
     );
     assert!(

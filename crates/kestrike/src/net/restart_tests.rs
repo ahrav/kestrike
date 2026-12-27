@@ -5,9 +5,9 @@ use crate::oracle::{
     ActionKind, Checkpoint, Custodian, KeyId, Label, Obligation, Owner, PutOutcome, Recorder,
     ResourceKind, Row, Verdict, check,
 };
-use crate::storage::device::sim::QuiesceMode;
+use crate::storage::device::sim::{Captured, QuiesceMode};
 use crate::storage::owner_fixture::{MEDIA, SimControl, TestPlatform, reserve};
-use crate::storage::{CacheVersion, Crc32c, PoolKind, WritableFill};
+use crate::storage::{CacheVersion, Crc32c, Operation, PoolKind, WritableFill};
 
 use super::adapters::{Attempt, FRAGMENT, LEN, bound, drive, tenures};
 use super::client::Client;
@@ -132,7 +132,26 @@ fn die_busy<'s, 'm>(
     assert!(control.pending() >= 3, "{}", control.describe());
     control.tick(1);
     let unexecuted = media(&control);
-    control.execute_tick(1);
+    // The device's seeded pick can execute a read or a metadata write, so the test selects the fill's payload write by token.
+    let waiting = control.held();
+    let prefix = (crate::storage::TEST_METADATA_UNITS as usize * crate::storage::IO_UNIT) as u64;
+    let write = control
+        .capture()
+        .events
+        .iter()
+        .find_map(|event| match *event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                device,
+                ..
+            } if device.start() >= prefix => waiting
+                .iter()
+                .any(|held| held.token == token && !held.moved && !held.posted)
+                .then_some(token),
+            _ => None,
+        });
+    control.execute(write.expect("a payload write of the fill stands pending"));
     let nic: usize = scene.nets.iter().map(|net| net.borrow().nic_held()).sum();
     let standing = Standing {
         media: media(&control),

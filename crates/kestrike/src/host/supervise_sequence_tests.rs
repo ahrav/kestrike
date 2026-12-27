@@ -4,7 +4,9 @@
 //! Half the seeds build the core with no last incarnation. Beside the runs stand the scripted cases of rules 1, 2
 //! and 4 and the controls that run the planted cores over the same seeds.
 
-use super::table_tests::{Plant, Run, S, end, inc, judged, policy, published, start, tick, wake};
+use super::table_tests::{
+    Plant, Run, S, end, inc, judged, policy, published, start, started, tick, wake,
+};
 use super::{Core, EVENTS, Event, Output, STATES, State, Terms};
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::Incarnation;
@@ -39,6 +41,8 @@ struct Model {
     /// Behind an end, the time the next start is due: `Some(None)` for a time past the clock's last reading.
     due: Option<Option<u64>>,
     stop: Stop,
+    sent: bool,
+    unknown: bool,
 }
 
 impl Model {
@@ -52,6 +56,8 @@ impl Model {
             handing: None,
             due: None,
             stop: Stop::Unasked,
+            sent: false,
+            unknown: true,
         }
     }
 
@@ -75,12 +81,16 @@ impl Model {
                 self.stop = Stop::Done;
                 Some(Output::Exit)
             }
-            Event::Status { incarnation, phase } => {
+            Event::Status {
+                incarnation,
+                served: serves,
+            } => {
                 if let Some((running, _, served)) = &mut self.child
                     && *running == incarnation
-                    && phase == Phase::Serving
+                    && serves
                 {
                     *served = true;
+                    (self.sent, self.unknown) = (false, false);
                 }
                 None
             }
@@ -102,7 +112,16 @@ impl Model {
                     true => 0,
                     false => self.failures + 1,
                 };
-                self.ended = label;
+                match label {
+                    Some(Ended::RoleChanged) => (self.sent, self.unknown) = (false, false),
+                    Some(Ended::Takeover) => (self.sent, self.unknown) = (true, false),
+                    None | Some(Ended::Rerun) if !self.sent && !served => self.unknown = true,
+                    _ => {}
+                }
+                self.ended = match label {
+                    None | Some(Ended::Rerun) if self.sent => Some(Ended::Takeover),
+                    _ => label,
+                };
                 let mut wait_us = self.terms.backoff_us;
                 for _ in 1..self.failures {
                     wait_us = (wait_us * 2).min(self.terms.cap_us);
@@ -156,6 +175,7 @@ impl Model {
                 Some(Output::Start {
                     incarnation,
                     ended: self.ended,
+                    unsettled: self.sent || self.unknown,
                 })
             }
         }
@@ -212,7 +232,7 @@ impl Model {
             0..16 => tick(*now_us),
             16..22 => Event::Status {
                 incarnation: named(rng, running),
-                phase: PHASES[rng.below(PHASES.len() as u64) as usize],
+                served: PHASES[rng.below(PHASES.len() as u64) as usize] == Phase::Serving,
             },
             22..30 => {
                 let label = LABELS[rng.below(LABELS.len() as u64) as usize];
@@ -451,14 +471,14 @@ fn an_end_sent_again_behind_the_next_start_leaves_the_running_incarnation_runnin
         }
         let serving = Event::Status {
             incarnation: inc(5 * S),
-            phase: Phase::Serving,
+            served: true,
         };
         assert_eq!(run.step(serving), Ok(None));
         assert_eq!(
             run.step(end(5 * S, 901 * S, fault, None)),
             Ok(wake(902 * S))
         );
-        assert_eq!(run.step(tick(902 * S)), Ok(start(902 * S, fault)));
+        assert_eq!(run.step(tick(902 * S)), Ok(started(902 * S, fault, false)));
     }
 }
 

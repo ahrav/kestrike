@@ -1818,5 +1818,5 @@ fn an_attach_at_a_join_size_of_zero_charges_the_bytes_main_charges() {
         (120, 132),
         "the write record and its entry of the write-set array"
     );
-    assert_eq!(charge_without_limits(), 418_736);
+    assert_eq!(charge_without_limits(), 418_744);
 }

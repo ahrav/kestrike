@@ -63,6 +63,16 @@ pub(crate) fn open_loaded<S: Store, L: WatermarkLog, P: crate::storage::Platform
     super::open_suffix(client, possible, held, log, bounds, lost)
 }
 
+/// Raises a predecessor's certified end for a case that builds a history, with no load behind it.
+pub(crate) fn certify_predecessor<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    held: (Read<ShardRecord>, Target),
+    end: (u64, u64),
+) -> Result<Read<ShardRecord>, WriteRefused> {
+    super::certify_suffixes(client, possible, held, &[end])
+}
+
 /// [`super::suffix_step`] for a case that reads no count of lost tries, which this call drops.
 pub(crate) fn suffix_step<S: Store, L: WatermarkLog, P: crate::storage::Platform>(
     client: &mut Client<S, L>,
@@ -3686,7 +3696,7 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     )
     .unwrap();
     let current = read(&mut host);
-    certify(&mut host, &mut possible, (&current, own), (session, 6)).unwrap();
+    certify(&mut host, &mut possible, (&current, own), 6).unwrap();
     assert_eq!(
         stored(&store).1.ancestry.as_slice(),
         &[suffix(session, 0, 6, 14)],
@@ -3959,7 +3969,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     assert_eq!(stored(&full_store).1.ancestry.as_slice(), &four[..]);
     assert_eq!(full_store.0.borrow().asked(), full_asked);
     assert_eq!(
-        certify(
+        raise_certified(
             &mut host,
             &mut possible,
             (&current, own),
@@ -3967,7 +3977,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
         )
         .map(|_| ()),
         Err(WriteRefused::Chain),
-        "certify refuses a session the chain does not hold"
+        "a session the chain does not hold is refused"
     );
     let before = stored(&store);
     let other_shard = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
@@ -3986,7 +3996,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
             "{write}"
         );
         assert_eq!(
-            certify(&mut host, possible, tenure, ((3 << 32) | 6, 25)).map(|_| ()),
+            certify(&mut host, possible, tenure, 25).map(|_| ()),
             Err(WriteRefused::Tenure),
             "{write}"
         );
@@ -4048,7 +4058,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
         "an extension raises only the end of the tenure's own suffix"
     );
     let (followed, asked) = (stored(&store), store.0.borrow().asked());
-    let raised = certify(
+    let raised = raise_certified(
         &mut host,
         &mut possible,
         (&current, own),
@@ -4070,13 +4080,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     let before = stored(&store);
     store.schedule(Arm::Hold);
     assert_eq!(
-        certify(
-            &mut host,
-            &mut possible,
-            (&current, own),
-            ((3 << 32) | 8, 35)
-        )
-        .map(|_| ()),
+        certify(&mut host, &mut possible, (&current, own), 35).map(|_| ()),
         Err(WriteRefused::Store(StoreError::Unknown)),
         "a store outage leaves the write unknown"
     );
@@ -8552,7 +8556,8 @@ fn a_certification_raises_a_suffix_s_end_and_never_lowers_it() {
     let mut possible = suffix_set(3);
     for (end, stored_end) in [(5, 5), (7, 7), (6, 7)] {
         let current = read(&mut host);
-        let committed = certify(&mut host, &mut possible, (&current, own), (a, end)).unwrap();
+        let committed =
+            raise_certified(&mut host, &mut possible, (&current, own), (a, end)).unwrap();
         assert_eq!(
             committed.value().ancestry.as_slice(),
             &[suffix(a, 0, stored_end, 10)],
@@ -8560,4 +8565,45 @@ fn a_certification_raises_a_suffix_s_end_and_never_lowers_it() {
         );
         assert_eq!(stored(&store).1.ancestry, committed.value().ancestry);
     }
+}
+
+/// The load of a tenure established end 2 of its predecessor's suffix. A certification to 3 by that tenure, ahead of
+/// its opening, is refused with no request while the record holds no suffix of the tenure, so the opening closes the
+/// predecessor at 2. Behind the opening the same call raises the tenure's own suffix and leaves the predecessor's
+/// end as it was.
+#[test]
+fn a_certification_raises_the_tenure_s_own_suffix_and_never_a_predecessor_s_past_its_load() {
+    let predecessor = suffix(SESSION, 0, 0, 3);
+    let session = SESSION + 2;
+    let (store, mut host, own) = tenure(2, &[predecessor]);
+    let mut possible =
+        PossiblyNamed::new((shard(), session), *suffix_set(2).layout(), Some(prior()));
+    let current = read(&mut host);
+    let state = || (stored(&store), store.0.borrow().asked());
+    let before = state();
+    let early = certify(&mut host, &mut possible, (&current, own), 3);
+    assert_eq!(early.map(drop), Err(WriteRefused::Chain));
+    assert_eq!(state(), before, "the refusal sends no request");
+    let s = suffix_storage();
+    s.set_attached_pair((shard(), session)).unwrap();
+    s.set_block_write(crate::storage::device::BlockWrite::Atomic)
+        .unwrap();
+    let loaded: &[(u64, u64)] = &[(SESSION, 2)];
+    let (opened, spent) = open_suffix_under_refused_bounds(
+        &mut host,
+        &mut possible,
+        (current, own),
+        (&s, loaded),
+        open_bounds(),
+    );
+    let (current, opened) = opened.expect("the tenure opens its suffix");
+    assert!(opened && !spent);
+    let closed = Suffix {
+        certified: 2,
+        ..predecessor
+    };
+    let chain = |read: &Read<ShardRecord>| read.value().ancestry.as_slice().to_vec();
+    assert_eq!(chain(&current), [closed, suffix(session, 3, 3, 7)]);
+    let raised = certify(&mut host, &mut possible, (&current, own), 5).unwrap();
+    assert_eq!(chain(&raised), [closed, suffix(session, 3, 5, 7)]);
 }

@@ -27,8 +27,8 @@ use super::link::{Faults, LinkEnd, Net, network};
 use super::observe::Media;
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError, Refused};
 use super::owner_tests::{
-    Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, TestOwner, client_config, configured_client, drive,
-    entries, key, open, payload, pool,
+    Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, RECLAIM_RECOVERS, TestOwner, client_config,
+    configured_client, drive, entries, key, open, payload, pool,
 };
 use super::packet::PacketPool;
 use super::put::{
@@ -1610,19 +1610,29 @@ fn a_changed_prepare_conflicts_and_keeps_the_authority() {
 #[test]
 fn prepare_refusals_end_the_attempt_with_their_status() {
     scene(&PRINCIPALS, |mut scene| {
+        // Each row: what the storage clock reads at the PREPARE, in nanoseconds, whether the storage is closed first, the status the PREPARE ends with, the body length and the life in milliseconds. The `Expired` rows prepare a life of 400 ms. From a sample of 2.2 s it ends at 2.6 s, which rounds down to the whole second 2 that the sample has already passed; from a sample of 2.0 s it ends at 2.4 s, which rounds down to the sample itself, and a sample on the end's whole second has reached it. The `Closed` row stands last, since the closed storage refuses every later BEGIN.
         let cases = [
-            (Some(1), false, Status::TooLarge, BODY_CAP + 1),
-            (None, false, Status::ClockUnavailable, 100),
-            (Some(u64::MAX - 1), false, Status::InvalidRequest, 100),
+            (Some(1), false, Status::TooLarge, BODY_CAP + 1, 1_000),
+            (None, false, Status::ClockUnavailable, 100, 1_000),
+            (
+                Some(u64::MAX - 1),
+                false,
+                Status::InvalidRequest,
+                100,
+                1_000,
+            ),
             (
                 Some((u64::from(u32::MAX) - 1) * 1_000_000_000),
                 false,
                 Status::InvalidRequest,
                 100,
+                1_000,
             ),
-            (Some(1), true, Status::Closed, 100),
+            (Some(2_200_000_000), false, Status::Expired, 100, 400),
+            (Some(2_000_000_000), false, Status::Expired, 100, 400),
+            (Some(1), true, Status::Closed, 100, 1_000),
         ];
-        for (n, (clock, close, status, body)) in cases.into_iter().enumerate() {
+        for (n, (clock, close, status, body, life)) in cases.into_iter().enumerate() {
             let at = request(1, n as u64 + 1);
             let name = 10 + n as u8;
             let serial = scene.begin(1, at, name);
@@ -1631,10 +1641,20 @@ fn prepare_refusals_end_the_attempt_with_their_status() {
                 scene.storage.close();
             }
             let before = scene.owner.put_report();
-            let header = scene.frame(1, Kind::PutPrepare, at, name, prepare(serial, body, 1_000));
-            assert_eq!(error(&scene.one(1, &header)), Some(status), "{status:?}");
+            let header = scene.frame(1, Kind::PutPrepare, at, name, prepare(serial, body, life));
+            scene.inject(1, &header);
+            scene.turns(1);
+            assert_eq!(scene.live(), 0, "{status:?} ended in the PREPARE's turn");
+            scene.turns(3);
+            let replies = scene.replies(1);
+            assert_eq!(replies.len(), 1, "{status:?}: {replies:?}");
+            assert_eq!(error(&replies[0]), Some(status), "{status:?}");
             set_clock(scene.storage, &[Some(1)]);
-            assert_eq!(scene.live(), 0, "{status:?} ended the attempt");
+            assert_eq!(
+                scene.ledger().reserved,
+                0,
+                "{status:?} left no extent reserved"
+            );
             let refused = scene.owner.put_report();
             let counts = |report: &PutReport| {
                 (
@@ -1648,7 +1668,7 @@ fn prepare_refusals_end_the_attempt_with_their_status() {
                 (before.reserve_refused + 1, before.failed_other + 1, [0; 4]),
                 "{status:?}"
             );
-            let resent = scene.frame(1, Kind::PutPrepare, at, name, prepare(serial, body, 1_000));
+            let resent = scene.frame(1, Kind::PutPrepare, at, name, prepare(serial, body, life));
             assert_eq!(
                 error(&scene.one(1, &resent)),
                 Some(status),
@@ -1697,6 +1717,47 @@ fn an_admitted_prepare_counts_no_refusal() {
             before,
             "a resent admitted PREPARE counts no refusal"
         );
+    });
+}
+
+/// The control of the `Expired` rows above: the same life of 400 ms from a sample of 2.6 s ends at 3.0 s, a whole second the sample has not reached, so the PREPARE is answered READY and the upload stays live. The clock's next reading is that end itself: the reservation judges the end against the sample it computed it from, so a later reading refuses nothing.
+#[test]
+fn a_prepare_whose_end_lies_ahead_is_granted() {
+    scene(&PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 10);
+        set_clock(scene.storage, &[Some(2_600_000_000), Some(3_000_000_000)]);
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, prepare(serial, 100, 400));
+        let reply = scene.one(1, &header);
+        assert_eq!(
+            (reply.kind, error(&reply)),
+            (Kind::PutReady, None),
+            "the PREPARE is granted"
+        );
+        assert_eq!(scene.live(), 1, "the upload stays live");
+    });
+}
+
+/// The `Expired` refusal stands ahead of the storage claim. With the pool gate held, a PREPARE whose end lies ahead reaches the claim, which the held gate refuses, and ends `Contended`; under the same hold the PREPARE of the first `Expired` row reads `Expired` and not the claim's `Contended`. A check placed behind the claim, whose refusal `reserve` returns where the claim is made, would read `Contended` for both.
+#[test]
+fn a_prepare_whose_end_has_passed_is_refused_ahead_of_the_storage_claim() {
+    scene(&PRINCIPALS, |mut scene| {
+        let storage = scene.storage;
+        let cases = [
+            (2_600_000_000, Status::Contended),
+            (2_200_000_000, Status::Expired),
+        ];
+        for (n, (clock, status)) in cases.into_iter().enumerate() {
+            let at = request(1, n as u64 + 1);
+            let name = 10 + n as u8;
+            let serial = scene.begin(1, at, name);
+            set_clock(storage, &[Some(clock)]);
+            let header = scene.frame(1, Kind::PutPrepare, at, name, prepare(serial, 100, 400));
+            let reply =
+                crate::storage::owner_fixture::with_pool_held(storage, || scene.one(1, &header));
+            assert_eq!(error(&reply), Some(status), "the sample {clock}");
+            assert_eq!(scene.live(), 0, "{status:?} ended the attempt");
+        }
     });
 }
 
@@ -6661,6 +6722,7 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
             None,
         ),
         (Before(Status::InvalidRequest), Status::InvalidRequest, None),
+        (Before(Status::Expired), Status::Expired, None),
     ];
     let requests = Requests::<(), ()>::new(
         RequestTable::new(4, 2, 2),
@@ -13093,6 +13155,11 @@ fn a_receive_refused_for_an_empty_pool_for_the_peer_below_its_share_ends_the_len
 /// third receiving, three buffers. Peer 0's upload of two fragments primes
 /// with the fourth and, in the second poll, copies to the end of its first
 /// segment inside its second fragment.
+///
+/// Peer 0 goes on waiting, so the third poll asks for a further turn that
+/// lends nothing. The fourth poll's reclaim recovers the owner's port, and
+/// that turn ends ahead of its stages and runs no PUT: the turn that lends
+/// nothing is the fifth, the next one that runs the stages.
 #[test]
 fn a_receive_that_stops_for_a_buffer_at_the_end_of_a_first_segment_ends_the_lending() {
     let at = request(1, 1);
@@ -13134,6 +13201,18 @@ fn a_receive_that_stops_for_a_buffer_at_the_end_of_a_first_segment_ends_the_lend
         assert!(
             !scene.owner.put_lends(),
             "the turn after peer 0's receive stopped for a buffer below its share lends nothing"
+        );
+        RECLAIM_RECOVERS.set(true);
+        scene.polls(1);
+        assert_eq!(
+            scene.owner.turn_stages(),
+            (0, 0),
+            "premise: the fourth poll ended behind a recovery, ahead of its stages"
+        );
+        scene.polls(1);
+        assert!(
+            !scene.owner.put_lends(),
+            "the turn behind one that ended behind a recovery lends nothing"
         );
     });
 }

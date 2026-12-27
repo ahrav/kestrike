@@ -177,10 +177,12 @@ mod containment_tests;
 mod dataplane;
 #[cfg(test)]
 mod dataplane_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 mod device_file;
 mod dma;
 mod ena;
+#[cfg(test)]
+mod ena_reset_log_tests;
 #[cfg(test)]
 mod ena_tests;
 #[cfg(test)]
@@ -237,7 +239,7 @@ pub use dataplane::{
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use device_file::{DeviceFile, Unopened};
 pub use dma::{DmaMode, DmaPolicy, DmaReport, IovaMode};
 #[cfg(test)]
@@ -258,7 +260,7 @@ pub(crate) use hosted::runtime::{in_reach, probed};
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use pci::{BUS_MASTER, Command, MEMORY};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{

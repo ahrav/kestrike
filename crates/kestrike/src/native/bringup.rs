@@ -136,6 +136,7 @@ use super::dataplane::{
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::pci::Command;
 use super::recovery::RecoveryWatch;
@@ -458,7 +459,8 @@ pub struct Ended<R, E> {
 /// The caller's own device beside the port, on the one registration: none
 /// for a client, the volume's controller for an owner. A start runs its
 /// claim ahead of every acquisition and its four other places in order
-/// around the port's.
+/// around the port's, and tells the stage once where the arena's release
+/// is next ([`ahead_of_arena_release`](Self::ahead_of_arena_release)).
 pub trait CallerStage<P: Platform> {
     type Error;
 
@@ -540,6 +542,24 @@ pub trait CallerStage<P: Platform> {
     /// two included, in the start's order: a caller that records its start
     /// reads its clock here. The default records nothing.
     fn completed(&mut self, _stage: Stage) {}
+
+    /// Down, once, between the finish and the arena's release: behind the
+    /// environment's finish and the drop of the receive view, and ahead of
+    /// the arena's unmap, so every release stage of the start ran but the
+    /// arena's. `view` says whether the start made a receive view, which
+    /// the finish then dropped. A start whose environment's stage refused
+    /// gets the call too, behind no finish and with no view. A start
+    /// refused at its arena's stage or ahead of it gets none, and neither
+    /// does a start whose release held at the environment's finish or ahead
+    /// of it. No teardown watchdog stands by then: the finish ended the
+    /// release's own, and a start whose environment's stage refused armed
+    /// none. So the call stands under no deadline. It returns nothing: it
+    /// can neither hold nor fail the release, it is no stage, and no report
+    /// names it. An unwind out of it leaves the arena mapped and the
+    /// start's reservation kept, as an unwind out of
+    /// [`completed`](Self::completed) behind the arena's stage does. The
+    /// default does nothing.
+    fn ahead_of_arena_release(&mut self, _view: bool) {}
 }
 
 /// No device beside the port: a client's stage.
@@ -1137,6 +1157,16 @@ impl<P: Platform> Stages<P> for Native {
 /// stage, `()` for a client, and the body gets it too. The environment's
 /// core is the calling thread's.
 ///
+/// `lines` is the caller's writer for the log the port's driver writes at a
+/// re-initialization, which a recovery of the transport runs on the thread
+/// that polls it: the port offers that log to `lines` a line a write, and
+/// `lines` takes a line whole or refuses it without a wait, so the polling
+/// thread writes that log to no descriptor and waits on no reader of it.
+/// The handoff counts each line it refuses, and the caller reads its tally.
+/// The environment's own log of its initialization is not offered to
+/// `lines`: the environment's stage echoes it to the environment's stream
+/// on the calling thread, ahead of the port.
+///
 /// `_lock` is the caller's to pair with `mappings`: the lock of the state
 /// directory the mappings were read from, as
 /// [`OwnerLock::mappings`] reads them. The call borrows it, so no bind or
@@ -1171,7 +1201,10 @@ impl<P: Platform> Stages<P> for Native {
 /// kernel refused, and a refused environment configuration behind which
 /// the arena's release held. A caller's
 /// stop or detach that unwinds ends the release there: the stages ahead of
-/// it ran, and no later stage runs. A caller that outlives an unwind keeps
+/// it ran, and no later stage runs. A caller's `ahead_of_arena_release`
+/// that unwinds does so behind every release stage of the start but the
+/// arena's: the arena stays mapped, the reservation is kept and no result
+/// returns. A caller that outlives an unwind keeps
 /// the lock, which it owns outside the frames the unwind drops, for the
 /// life of the process, as behind a held release.
 ///
@@ -1213,6 +1246,7 @@ pub fn bring_up<P, C, B, R>(
     mappings: &Mappings,
     _lock: &OwnerLock,
     supervisor: Arc<dyn Supervisor>,
+    lines: &Handoff,
     platform: P,
     budget: &mut EngineBudget,
     caller: &mut C,
@@ -1229,6 +1263,7 @@ where
         mappings,
         None,
         supervisor,
+        Some(lines),
         platform,
         budget,
         caller,
@@ -1239,7 +1274,8 @@ where
 /// [`bring_up`] over `stages`. The arena and the environment are this
 /// frame's: every stage between them borrows one or both, so those stages
 /// and their release run inside [`Start::devices`], and the environment's
-/// finish, the view's drop and the arena's release follow here.
+/// finish, the view's drop, the caller's place ahead of the arena's
+/// release and that release follow here.
 ///
 /// `reserved` is the start's reservation of the process's one environment
 /// where the caller took it ahead of this call, as a start does that
@@ -1247,6 +1283,12 @@ where
 /// bring-up then uses that reservation and takes none of its own. A
 /// reservation handed over is given back where a stale inventory ends the
 /// start ahead of it.
+///
+/// `lines` is the start's writer for its port's reset log, where the
+/// caller lends one: the port the start attaches then offers each
+/// re-initialization's log to it ([`EnaPort::replay_to`]). A start that
+/// lends none leaves its port the environment's replay, whose write waits
+/// on the environment's stream.
 #[expect(
     clippy::too_many_arguments,
     reason = "the arguments of `bring_up`, the binding of its stages and the caller's reservation"
@@ -1257,6 +1299,7 @@ pub(crate) fn run<P, S, C, B, R>(
     mappings: &Mappings,
     reserved: Option<Reservation<'static>>,
     supervisor: Arc<dyn Supervisor>,
+    lines: Option<&Handoff>,
     platform: P,
     budget: &mut EngineBudget,
     caller: &mut C,
@@ -1334,6 +1377,7 @@ where
         config,
         mappings,
         supervisor,
+        lines,
         ran: Vec::new(),
         platform: PhantomData,
     };
@@ -1349,6 +1393,10 @@ where
             (body, ended)
         }
     };
+    // The caller's place between the finish and the arena's release: behind a finish that returned, and where the environment's stage refused, behind which no finish runs. A release that held gets no call. The finish records the view's drop last, and only for a view the start made. An unwind out of the call leaves the arena mapped and the reservation kept.
+    if ended.is_ok() {
+        caller.ahead_of_arena_release(start.ran.last() == Some(&ReleaseStage::ViewDrop));
+    }
     let released = ended.and_then(|()| start.release_arena(ManuallyDrop::into_inner(arena)));
     let release = match released {
         Ok(()) => Ok(ReleaseReport { stages: start.ran }),
@@ -1422,6 +1470,8 @@ struct Start<'s, P, S> {
     config: &'s DataplaneConfig<'s>,
     mappings: &'s Mappings,
     supervisor: Arc<dyn Supervisor>,
+    /// The writer the start's caller lent for the port's reset log.
+    lines: Option<&'s Handoff>,
     ran: Vec<ReleaseStage>,
     platform: PhantomData<fn(P)>,
 }
@@ -1444,7 +1494,7 @@ macro_rules! stage {
     };
 }
 
-impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
+impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// The stages from the registration to the burst, the body, and the
     /// release through the caller's detach: everything that borrows the
     /// environment, which finishes once this returns. `view` receives the
@@ -1474,6 +1524,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         Result<Option<Watchdog>, Refused<C::Error>>,
     )
     where
+        's: 'e,
         C: CallerStage<P>,
         B: for<'b> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
     {
@@ -1513,6 +1564,10 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 return (Err(StartError::PortAttach(error)), release.map(Some));
             }
         };
+        // The port gets this bring-up's writer behind its attach and ahead of the port's own start, so each recovery it runs replays to that writer.
+        if let Some(lines) = self.lines {
+            port.replay_to(lines);
+        }
         caller.completed(Stage::PortAttach);
         // The device the port's attach leased, kept here because a body may take the port's proof and its lease with it.
         let leased = port.device_lease().map(DeviceLease::device);

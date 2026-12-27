@@ -275,6 +275,45 @@ mod grids {
     type Image<'a> = (&'a [(FormatId, usize)], Option<u64>, MetadataOutcome);
 
     #[test]
+    fn a_cold_attach_over_a_damaged_root_at_another_position_reads_neither_another_nor_a_blank_device()
+     {
+        let damaged = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+        for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+            let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
+            for (held_a, held_b, lost) in [
+                (Held::Zero, Held::Zero, MetadataOutcome::BlankDevice),
+                (Held::Other, Held::Zero, MetadataOutcome::OtherDevice),
+                (Held::Zero, Held::Other, MetadataOutcome::OtherDevice),
+                (Held::Other, Held::Other, MetadataOutcome::OtherDevice),
+            ] {
+                for unit in [8192, 12_288, 16_384] {
+                    let far = root(FORMAT, below(), LAYOUT.metadata_units, Slot::B, unit);
+                    for (flipped, ended) in [(unit - 1, damaged), (9, damaged), (0, lost)] {
+                        let store = media(MEDIA);
+                        for (at, held) in [(Slot::A, held_a), (Slot::B, held_b)] {
+                            let start = at.block() as usize * UNIT;
+                            let bytes = image(held, below(), at, write).expect("bytes");
+                            store.borrow_mut()[start..start + UNIT].copy_from_slice(&bytes);
+                        }
+                        store.borrow_mut()[unit..2 * unit].copy_from_slice(&far);
+                        store.borrow_mut()[unit + flipped] ^= 1;
+                        let before = store.borrow().clone();
+                        let row = format!(
+                            "{write:?}: {held_a:?} in A, {held_b:?} in B, byte {flipped} of the root at {unit}"
+                        );
+                        assert_eq!(
+                            opened(&store, Labeled::Committed(FORMAT)),
+                            (ended, 0),
+                            "{row}"
+                        );
+                        assert!(*store.borrow() == before, "{row}: the medium");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_cold_attach_reads_the_own_root_behind_another_device_s_root_at_two_other_positions() {
         let label = Labeled::Committed(FORMAT);
         let (mismatch, other) = (

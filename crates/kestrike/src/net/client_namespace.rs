@@ -513,6 +513,8 @@ impl Wires {
         if left.operation == Operation::Put {
             self.armed[word] |= bit;
             self.uploads[word] |= bit;
+            // The owner may still hold the ended upload on this wire slot, so the next request passes over the slot while another is free and unmarked.
+            self.refused[word] |= bit;
         }
     }
 

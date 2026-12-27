@@ -2074,3 +2074,51 @@ fn a_failed_write_mark_on_a_resident_word_poisons_the_selection_at_each_reading(
         }
     }
 }
+
+thread_local! {
+    static HELD: std::cell::RefCell<Option<super::tables::PoolAccess<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[test]
+fn a_mark_the_commit_parked_applies_at_the_call_s_end_once_the_gate_is_free() {
+    use super::evict::OBSERVE_COMMIT;
+
+    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(ready(8)));
+    let victim_slot = publish(storage, 1);
+    let other = publish(storage, 2);
+    STORAGE.with(|cell| cell.set(Some(storage)));
+    INTERPOSE_BEFORE_COMMIT.with(|hook| {
+        hook.set(Some(|| {
+            let storage = STORAGE.with(std::cell::Cell::get).unwrap();
+            HELD.with(|held| *held.borrow_mut() = storage.live_pool().unwrap().lock());
+        }))
+    });
+    OBSERVE_COMMIT.with(|cell| {
+        cell.set(Some(|_, commit| {
+            if commit.is_some() {
+                HELD.with(|held| drop(held.borrow_mut().take()));
+            }
+        }))
+    });
+    probe::arm();
+    let report = evict(storage);
+    let counts = probe::counts();
+    probe::disarm();
+    OBSERVE_COMMIT.with(|cell| cell.set(None));
+    let hooked = INTERPOSE_BEFORE_COMMIT
+        .with(std::cell::Cell::take)
+        .is_none();
+    assert!(hooked, "the commit ran behind the hook's hold");
+    assert_eq!(victim(&report), Some(victim_slot));
+    assert_eq!(
+        (report.mark_pending, report.stale_marks),
+        (false, 0),
+        "the call's end applied the mark"
+    );
+    assert_eq!((counts.gate_taken, counts.gate_busy), (2, 0));
+    assert_eq!(node(storage, victim_slot).state, DETACHED | EVICTED);
+    let (members, _, _, in_flight) = domain(storage);
+    assert_eq!((members, in_flight), (vec![other], 1));
+    assert_eq!(victim(&evict(storage)), Some(other));
+}

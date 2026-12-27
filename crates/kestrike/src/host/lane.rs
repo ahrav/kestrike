@@ -377,7 +377,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             // A tenure whose log never opened records no suffix of its own: its own exact-version write over the
             // record settles the set and proves the record still holds the tenure.
             let certified = match own_suffix {
-                true => checkpoint::certify(client, &mut possible, (&read, own), (session, end)),
+                true => checkpoint::certify(client, &mut possible, (&read, own), end),
                 false => checkpoint::confirm(client, &mut possible, &read, own),
             };
             Done::Certify {
@@ -610,6 +610,7 @@ pub(crate) struct Inline<'scope, S, L, P: Platform> {
     holding: bool,
     /// [`Inline::defer`] initializes the queue; [`Inline::release_deferred`] runs one queued job per call in FIFO order.
     deferred: Option<VecDeque<Job>>,
+    sampled: VecDeque<Option<(u64, u64)>>,
     opens: Vec<Result<bool, WriteRefused>>,
 }
 
@@ -737,6 +738,7 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 released: VecDeque::new(),
                 holding: false,
                 deferred: None,
+                sampled: VecDeque::new(),
                 opens: Vec::new(),
             })),
             outstanding: Vec::with_capacity(DEPTH),
@@ -764,9 +766,9 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 waiting.ready.notify_one();
             }
             #[cfg(test)]
-            Mode::Inline(inline) => match inline.deferred.as_mut() {
-                Some(deferred) => deferred.push_back(job),
-                None => inline.run(kind, job),
+            Mode::Inline(inline) => match inline.deferred.is_some() {
+                true => inline.queue(job),
+                false => inline.run(kind, job),
             },
         }
         self.outstanding.push(kind);
@@ -911,11 +913,33 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
         self.deferred.get_or_insert_with(VecDeque::new);
     }
 
+    /// A deferred `Job::Step` uses the `(head, durable)` pair captured at submission when `with_suffix` succeeds.
+    fn queue(&mut self, job: Job) {
+        let sample = match &job {
+            Job::Step { .. } => {
+                let sampled = self.storage.with_suffix(|log| (log.head(), log.durable()));
+                sampled.ok()
+            }
+            _ => None,
+        };
+        self.sampled.push_back(sample);
+        self.deferred
+            .get_or_insert_with(VecDeque::new)
+            .push_back(job);
+    }
+
+    pub(crate) fn deferred_len(&self) -> usize {
+        self.deferred.as_ref().map_or(0, VecDeque::len)
+    }
+
     pub(crate) fn release_deferred(&mut self) -> bool {
         let Some(job) = self.deferred.as_mut().and_then(VecDeque::pop_front) else {
             return false;
         };
+        let sample = self.sampled.pop_front().flatten();
+        checkpoint::SUBMITTED.with(|submitted| submitted.set(sample));
         self.run(std::mem::discriminant(&job), job);
+        checkpoint::SUBMITTED.with(|submitted| submitted.set(None));
         true
     }
 

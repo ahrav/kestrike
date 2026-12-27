@@ -7,8 +7,8 @@ use std::num::{NonZeroU16, NonZeroU32};
 use super::super::super::seeded::SplitMix64;
 use super::{
     Coverage, Draft, ENTRY_LEN, Entry, Fencing, GROUP_BYTES, Held, Interval, KeyHash, Limits,
-    Marks, Progress, REMOVAL_SHARE, decode_entries, encode_entries, loaded_within, merge,
-    merge_each, merged, page_len, page_of,
+    Marks, Progress, REMOVAL_SHARE, SHRINKS, Withdraw, decode_entries, encode_entries,
+    loaded_within, merge, merge_each, merged, page_len, page_of,
 };
 use crate::failover::records::{CoveragePage, Record, ShardRecord, SuccessorRule};
 use crate::storage::store::sim::Shared;
@@ -686,6 +686,38 @@ fn a_partial_or_inverted_entry_leaves_a_page_only_as_the_page_saturates() {
     }
 }
 
+/// A planted merge keeps the new entry alone, and the plant is off again ahead of the store call. So the successor
+/// rule meets the page that a coverage write of the fencing itself built: the write sends no request, the tenure
+/// withdraws on `Blocked`, and the stored page keeps the first entry.
+#[test]
+fn a_coverage_write_whose_merge_drops_an_entry_is_refused_ahead_of_its_request() {
+    let mut rng = SplitMix64::new(0xC29);
+    let (first, second) = (key(&mut rng, 0), key(&mut rng, 0));
+    let store = Shared::new();
+    let mut host = client(&store);
+    host.create_shard(record()).unwrap();
+    let mut fencing = Fencing::new(&record(), &session_at(3, 0), 4).unwrap();
+    for at in 0..record().pages.get() {
+        assert_eq!(fencing.fence(&mut host, at), Ok(Progress::Done));
+    }
+    let stored = fencing.cover_page(&mut host, &[(first, interval(1, 2))]);
+    assert_eq!(stored, Ok(Progress::Done));
+    let before = page(&store, 0);
+    SHRINKS.with(|plant| plant.set(true));
+    let request = fencing.cover_begin(&[(second, interval(5, 9))]);
+    SHRINKS.with(|plant| plant.set(false));
+    let request = request.unwrap().expect("every page is fenced");
+    let asked = store.0.borrow().asked();
+    let ended = fencing.cover_end(request.run(&mut host));
+    let blocked = Withdraw::Store(StoreError::Successor(SuccessorRule::Blocked));
+    assert!(
+        matches!(ended, Err(answer) if answer == blocked),
+        "{ended:?}"
+    );
+    assert_eq!(store.0.borrow().asked(), asked, "no request left");
+    assert_eq!(page(&store, 0), before);
+}
+
 #[test]
 fn a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_them_all_commits() {
     let mut rng = SplitMix64::new(0xB10C_CED0);
@@ -778,6 +810,41 @@ fn a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_t
             assert_eq!(&stands, held.value(), "{row}: the page stands");
         }
     }
+}
+
+#[test]
+fn a_batch_of_pages_refuses_the_one_that_unblocks_a_version_and_commits_the_pages_beside_it() {
+    let mut rng = SplitMix64::new(0xC30);
+    let keys = [0, 1, 2].map(|at| key(&mut rng, at));
+    let page = |fence, at: usize, low| CoveragePage {
+        fence,
+        saturated: false,
+        entries: encode_entries(&[(keys[at], interval(low, 6))]),
+    };
+    let shard = ShardRecord {
+        pages: NonZeroU16::new(3).unwrap(),
+        ..record()
+    };
+    let store = Shared::new();
+    let mut host = client(&store);
+    host.create_shard(shard).unwrap();
+    let held = [0, 1, 2].map(|at| {
+        let empty = host.read::<CoveragePage>(Key::Page(shard.shard, at as u16));
+        host.replace(&empty.unwrap(), page(2, at, 2)).unwrap()
+    });
+    let next = [page(3, 0, 1), page(3, 1, 3), page(3, 2, 2)];
+    let asked = store.0.borrow().asked();
+    let written = host.replace_all(held.iter().zip(next.clone()));
+    let written: Vec<_> = (written.into_iter())
+        .map(|result| result.map(Read::into_value))
+        .collect();
+    let refused = Err(StoreError::Successor(SuccessorRule::Blocked));
+    let [first, _, last] = next.clone();
+    assert_eq!(written, [Ok(first), refused, Ok(last)]);
+    assert_eq!(store.0.borrow().asked() - asked, 2, "two pages were sent");
+    let stands = [0, 1, 2].map(|at| self::page(&store, at));
+    let [first, _, last] = next;
+    assert_eq!(stands, [first, held[1].value().clone(), last]);
 }
 
 /// `merge_each` gives the page and the changes of one merge per entry that reads the whole page, in order, whether
@@ -1186,4 +1253,46 @@ fn negative_control_entries_added_one_at_a_time_fill_the_table_one_past_the_coun
             coverage.insert((key_among(&mut rng, NonZeroU16::MAX, 0), interval(1, 1)));
         }
     });
+}
+
+#[test]
+fn admits_with_equals_admission_by_the_coverage_that_took_the_entry() {
+    let mut rng = SplitMix64::new(0x2695);
+    let (mut contained, mut folded, mut saturating, mut admitted_above) = (0, 0, 0, 0);
+    for case in 0..256 {
+        let limits = Limits {
+            intervals: 1 + (rng.next_u64() % 4) as usize,
+            page_bytes: page_len(3 + (rng.next_u64() % 6) as usize),
+        };
+        let mut coverage = Coverage::new(PAGES, limits);
+        let keys: Vec<_> = (0..4).map(|_| key(&mut rng, 0)).collect();
+        for _ in 0..12 {
+            let low = rng.next_u64() % 12;
+            let asked = interval(low, low + rng.next_u64() % 4);
+            let entry = (keys[(rng.next_u64() % 4) as usize], asked);
+            let mut next = coverage.clone();
+            next.add(entry.0, entry.1);
+            for version in 0..=20 {
+                let version = CacheVersion(version);
+                let admits = !next.excludes(&entry.0, version);
+                assert_eq!(
+                    coverage.admits_with(entry, version),
+                    admits,
+                    "case {case}: {entry:?} over {:?}, version {version:?}",
+                    coverage.intervals_of(&entry.0)
+                );
+                admitted_above += usize::from(admits && version > asked.high());
+            }
+            let before = coverage.intervals_of(&entry.0);
+            contained += usize::from(next == coverage && !coverage.saturated[0]);
+            folded += usize::from(before.len() > 1 && next.intervals_of(&entry.0).len() == 1);
+            saturating += usize::from(next.saturated[0] && !coverage.saturated[0]);
+            coverage = next;
+        }
+    }
+    assert!(
+        contained > 0 && folded > 0 && saturating > 0 && admitted_above > 0,
+        "the cases reach {contained} contained entries, {folded} folds, {saturating} saturations and \
+         {admitted_above} admitted versions above an interval"
+    );
 }

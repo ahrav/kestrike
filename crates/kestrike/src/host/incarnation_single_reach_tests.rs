@@ -32,7 +32,7 @@ use crate::failover::restart::tests::shard_now;
 use crate::failover::retire::Target;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::failover::single_reach::tests::{
-    Locals, execution_bytes, fresh_store, instance, named_checkpoint, single,
+    Locals, execution_bytes, first_generation, fresh_store, instance, named_checkpoint, single,
 };
 use crate::host::cause::Cause;
 use crate::host::duties::Periods;
@@ -59,7 +59,7 @@ use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::volume_fixture::{BUFFER, MEDIA, config_for, facts, root_formats};
+use crate::storage::volume_fixture::{BUFFER, MEDIA, committed_label, config_for, facts};
 use crate::storage::warm_sim::{SuffixRecord, invalidation_of, object_key, storage};
 use crate::storage::{
     CaptureEntry, EngineBudget, IO_UNIT, MetadataOutcome, OpenReason, Operation, ServingClock,
@@ -141,6 +141,7 @@ enum Drive {
     LongPark,
     Unwindowed,
     Unvetted,
+    Window(u64),
 }
 
 impl Drive {
@@ -148,6 +149,7 @@ impl Drive {
         let fixed = inputs();
         let (window, periods) = match self {
             Self::Unwindowed => super::periods_past_their_sum(),
+            Self::Window(window) => (window, linked().periods),
             Self::Late(_) => {
                 let bounds = bounds_with(limits(), WINDOW_US, 0);
                 let periods = Periods::new(&bounds, 2_500, 125_000, (500, 1_000));
@@ -180,7 +182,7 @@ const UNVETTED: &str = "the case's vetting step refuses";
 
 fn vetting<S, L>(
     refuses: bool,
-) -> impl FnOnce(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String> {
+) -> impl FnMut(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String> {
     move |_, _, _, _| match refuses {
         true => Err(UNVETTED.to_owned()),
         false => Ok(()),
@@ -230,7 +232,9 @@ fn incarnation_over<C: Connect<SimDisk>>(
         Drive::Gets(keys) => (keys, false),
         Drive::Fails(keys) => (keys, false),
         Drive::Late(keys) => (keys, true),
-        Drive::Stops | Drive::LongPark | Drive::Unwindowed | Drive::Unvetted => (&[], false),
+        Drive::Stops | Drive::LongPark | Drive::Unwindowed | Drive::Unvetted | Drive::Window(_) => {
+            (&[], false)
+        }
     };
     let calls = match drive {
         Drive::LongPark => LONG_PARK,
@@ -299,6 +303,7 @@ fn incarnation_over<C: Connect<SimDisk>>(
             link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: std::num::NonZeroU32::MIN,
             taken_us: 0,
         },
@@ -462,17 +467,6 @@ fn incarnation_over<C: Connect<SimDisk>>(
     }
 }
 
-fn committed(device: &Media) -> Option<Label> {
-    let [Some(id), Some(other)] = root_formats(device, IO_UNIT as u32) else {
-        panic!("the device holds two roots");
-    };
-    assert_eq!(id, other, "both roots carry one format ID");
-    Some(Label {
-        state: LabelState::Committed,
-        id,
-    })
-}
-
 fn attached() -> Reach {
     crate::bind::identity_reach(DeviceKind::Hdd, mapped_at(Reach::Attached).pci)
 }
@@ -480,7 +474,10 @@ fn attached() -> Reach {
 #[test]
 fn a_fresh_single_reach_incarnation_serves_and_its_restart_behind_a_clean_stop_opens_cold() {
     for reach in [instance(), attached()] {
-        let store = fresh_store(single(fresh_tests::shard_record(0), reach));
+        let store = fresh_store(first_generation(single(
+            fresh_tests::shard_record(0),
+            reach,
+        )));
         let device = media(MEDIA);
         let mut local = Locals::default();
         let handed = (Handed::Single(reach), false);
@@ -497,7 +494,7 @@ fn a_fresh_single_reach_incarnation_serves_and_its_restart_behind_a_clean_stop_o
         assert_eq!((first.attempts, first.reach), (1, reach), "{reach:?}");
         assert_eq!(
             first.label,
-            committed(&device),
+            Some(committed_label(&device)),
             "{reach:?}: the record's label commits the format the open wrote"
         );
         let restart = incarnation((&store, &device), &mut local, handed, Drive::Stops);
@@ -528,7 +525,7 @@ fn invalidating(replace: SuffixRecord, entries: &[CaptureEntry]) -> Vec<SuffixRe
 
 fn warm_single(reach: Reach) -> (Shared, Media, ShardRecord) {
     let (store, device, _) = warm_volume_holding((1, 1), false, invalidating);
-    let label = committed(&device);
+    let label = Some(committed_label(&device));
     crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
         label,
         ..single(record, reach)
@@ -602,7 +599,7 @@ fn fresh_at(reach: Reach) -> (Shared, Locals) {
     let record = fresh_tests::shard_record(0);
     let store = match reach {
         Reach::Shared => fresh_tests::store(record, fresh_tests::volume_record()),
-        single_reach => fresh_store(single(record, single_reach)),
+        single_reach => fresh_store(first_generation(single(record, single_reach))),
     };
     (store, Locals::default())
 }
@@ -720,6 +717,16 @@ fn parked_in_silence(ran: &Ran, arm: &str) {
 }
 
 fn refused_with_nothing_written(
+    world: (Shared, Locals),
+    handed: (Handed, Connector),
+    refusal: (SingleReachCheck, Refused),
+    arm: &str,
+) {
+    refused_under(Drive::Stops, world, handed, refusal, arm);
+}
+
+fn refused_under(
+    drive: Drive,
     (store, mut local): (Shared, Locals),
     (handed, connector): (Handed, Connector),
     (check, refused): (SingleReachCheck, Refused),
@@ -729,7 +736,7 @@ fn refused_with_nothing_written(
     let device = media(MEDIA);
     let untouched = device.borrow().clone();
     let handed = (handed, false, connector);
-    let ran = connected_by((&store, &device), &mut local, handed, Drive::Stops);
+    let ran = connected_by((&store, &device), &mut local, handed, drive);
     match refused {
         Refused::Parks => {
             let exit = Exit::Refused(Refusal::SingleReach(check.clone()));
@@ -742,6 +749,9 @@ fn refused_with_nothing_written(
                 Exit::Refused(Refusal::SingleReach(
                     SingleReachCheck::Unsupplied | SingleReachCheck::Attach(_),
                 )) => RecoveryCheck::Driver,
+                Exit::Refused(Refusal::SingleReach(SingleReachCheck::Window(_))) => {
+                    RecoveryCheck::Window
+                }
                 _ => RecoveryCheck::Records,
             };
             match (before.reach, before.attempts) {
@@ -769,6 +779,7 @@ fn refused_with_nothing_written(
         Refused::Parks => 1 + PARK_CALLS / 2,
         Refused::Leaves => 1,
     };
+    let role_reads = role_reads + usize::from(matches!(drive, Drive::Window(_)));
     assert_eq!(
         ran.requests,
         vec![role_read; role_reads].concat(),
@@ -1185,6 +1196,35 @@ fn negative_control_a_park_that_publishes_nothing_fails_the_entry_s_rule() {
 }
 
 #[test]
+fn a_window_above_the_ceiling_parks_a_single_reach_incarnation_and_a_corrected_one_serves() {
+    let one = instance();
+    let handed = Handed::Single(one);
+    let over = |world, arm| {
+        let refusal = (SingleReachCheck::Window(10_000_001), Refused::Parks);
+        let handed = (handed, Connector::Admitting);
+        refused_under(Drive::Window(10_000_001), world, handed, refusal, arm);
+    };
+    over(restart_at(one), "restart");
+    let record = first_generation(single(fresh_tests::shard_record(0), one));
+    let store = fresh_store(record);
+    over((store.clone(), Locals::default()), "fresh");
+    let (device, mut local) = (media(MEDIA), Locals::default());
+    let world = (&store, &device);
+    let corrected = incarnation(
+        world,
+        &mut local,
+        (handed, false),
+        Drive::Window(10_000_000),
+    );
+    assert_eq!(corrected.exit, Exit::Stopped, "{:?}", corrected.open);
+    assert!(
+        matches!(&corrected.open, Opening::Fresh(_, a) if a.get() == 2),
+        "the same record starts under a window at the ceiling: {:?}",
+        corrected.open
+    );
+}
+
+#[test]
 fn a_refused_vetting_step_ends_a_single_reach_restart_ahead_of_its_fencer() {
     let (store, mut local) = restart_at(instance());
     let (before, device) = (shard_now(&store), media(MEDIA));
@@ -1285,6 +1325,7 @@ fn begun_early(
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: std::num::NonZeroU32::MIN,
             taken_us: 0,
         },
@@ -1343,7 +1384,7 @@ fn an_early_end_drops_its_clock_connect_and_admission_in_order_and_counts_on_the
     let other = || (mapped(attached()), false);
     let own = |refuses| (mapped(one), refuses);
     type World = fn() -> (Shared, Locals);
-    let rows: [(World, _, _, _, _); 9] = [
+    let rows: [(World, _, _, _, _); 13] = [
         (
             || fresh_at(instance()),
             other(),
@@ -1353,10 +1394,38 @@ fn an_early_end_drops_its_clock_connect_and_admission_in_order_and_counts_on_the
         ),
         (
             || restart_at(instance()),
-            (elsewhere, false),
-            refused(binding),
+            (elsewhere.clone(), false),
+            refused(binding.clone()),
             driver(Restart),
             "another volume",
+        ),
+        (
+            || restart_at(instance()),
+            (elsewhere.clone(), true),
+            refused(binding),
+            driver(Restart),
+            "another volume ahead of the vetting step",
+        ),
+        (
+            || restart_at(attached()),
+            (elsewhere.clone(), false),
+            refused(C::Reach(attached())),
+            Some((Restart, RecoveryCheck::Records)),
+            "another reach and another volume",
+        ),
+        (
+            retired,
+            (elsewhere.clone(), false),
+            ended(Exit::Retired),
+            None,
+            "retired beside another volume",
+        ),
+        (
+            || named(instance(), false),
+            (elsewhere, false),
+            ended(alone.clone()),
+            None,
+            "unnamed beside another volume",
         ),
         (
             || fresh_at(instance()),
@@ -1437,15 +1506,7 @@ fn an_early_end_drops_its_clock_connect_and_admission_in_order_and_counts_on_the
                 *part,
                 "{arm}"
             );
-            let parked = Status {
-                ended: None,
-                ..parked
-            };
-            let unheld = ran.unheld.map(|status| Status {
-                ended: None,
-                ..status
-            });
-            assert_eq!(unheld, quietly.then_some(parked), "{arm}");
+            assert_eq!(ran.unheld, quietly.then_some(parked), "{arm}");
         }
     }
 }
@@ -1460,6 +1521,7 @@ fn refused_periods_end_an_incarnation_unwound_where_the_admission_s_drop_unwinds
     let refused = Exit::Fault(super::UNWINDOWED.to_owned());
     assert_eq!(ran.open, Opening::Refused(Cause::Exit(refused)));
     assert_eq!((ran.connects, ran.admits), (0, 0));
+    assert_eq!(ran.recovery, RecoveryStatus::NO_ATTEMPT);
     assert!(ran.requests.is_empty(), "{:?}", ran.requests);
     assert_eq!((shard_now(&store), local.persists), (before, 0));
 }
@@ -1533,14 +1595,15 @@ fn standby_alone<C: Connect<SimDisk>>(
             &StandbyGate::qualified(),
             &Source::INITIAL,
         ),
-        (&link, run(2)),
-        (&fixed, &unbound),
+        (&link, run(2), &mut crate::host::Settling::new(false)),
+        (&fixed, &unbound, &mut |_, _, _, _| Ok(())),
         (&mut client, &mut fresh_tests::plane(), &local),
         device,
         Box::new(ZeroClock),
         &mut status,
         waiting,
     );
+    assert_eq!(status, RecoveryStatus::NO_ATTEMPT);
     let ended: Box<crate::host::recover::Ended<'_, SimDisk>> = match stood {
         Err(ended) => ended,
         Ok(_) => panic!("a refused branch takes no tenure"),

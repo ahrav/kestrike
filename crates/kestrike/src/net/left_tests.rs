@@ -407,26 +407,31 @@ fn an_upload_its_deadline_ended_leaves_no_identity() {
 
 #[test]
 fn the_owner_s_answer_to_the_client_s_put_cancel_settles_a_retained_upload_and_its_identity() {
-    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (mut requests, mut core) = uploads(&releases);
-    let (id, left) = begun(&mut core, &mut requests, 6);
-    core.prepare(&mut requests, id, 0, 0, 60_000).unwrap();
-    let ended_us = silent(&mut core, &mut requests, id);
-    core.tick(&mut requests, ended_us + 1, &1);
-    assert_eq!(requests.take_left(), Some(left));
-    let (session, answer) = answer_to(&left, SESSION);
-    assert!(
-        core.receive(&mut requests, session, &answer, ended_us + 2),
-        "the upload takes the answer"
-    );
     let failed = UploadOutcome::Failed(Status::Cancelled);
-    assert_eq!(core.outcome(&requests, id), Some(failed));
-    refused_put(&mut core, &mut requests, 7);
-    assert_eq!(
-        requests.take_left(),
-        None,
-        "the owner's answer settled the identity"
-    );
+    for (kind, settled) in [
+        (Kind::PutError, failed),
+        (Kind::PutResult, UploadOutcome::Published),
+    ] {
+        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+        let (mut requests, mut core) = uploads(&releases);
+        let (id, left) = begun(&mut core, &mut requests, 6);
+        core.prepare(&mut requests, id, 0, 0, 60_000).unwrap();
+        let ended_us = silent(&mut core, &mut requests, id);
+        core.tick(&mut requests, ended_us + 1, &1);
+        assert_eq!(requests.take_left(), Some(left));
+        let answer = reply(id, &requests, kind, Status::Cancelled);
+        assert!(
+            core.receive(&mut requests, SESSION, &answer, ended_us + 2),
+            "the upload takes the {kind:?}"
+        );
+        assert_eq!(core.outcome(&requests, id), Some(settled));
+        refused_put(&mut core, &mut requests, 7);
+        assert_eq!(
+            requests.take_left(),
+            None,
+            "the owner's {kind:?} settled the identity"
+        );
+    }
 }
 
 #[test]

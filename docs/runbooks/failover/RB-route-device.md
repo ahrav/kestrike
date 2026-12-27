@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
 | Entry conditions | A device alarm fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`; `{store_read_role}`; for step G3, read access to the image, granted with its handover. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`; `{store_read_role}`; for step G3, read access to the image, granted with its handover. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -112,10 +112,10 @@ shard, and every shard of the host moves once its heartbeats stop.
   and `in-use` or `available` with `warning` or `impaired`, read impaired; only `in-use` or `available` with
   `ok` reads available. The count takes the active volume of each shard the tick read by that health
   (`Builder::shard` in `failover/report/status/build.rs`): only a lost volume raises it, and it leaves out a
-  replaced volume and the volume of a shard whose row reads `Unobserved` (`plan` in
-  `failover/zone_loop/plan.rs`). A tick whose `complete.volumes` reads false judges no volume's health. Where
-  the count reads zero, on a record whose store read was incomplete the row's guard on `zones.flags.store`
-  leaves the alarm's series as it stood (`failover/report/alarms.json`). A record that counts a lost volume
+  replaced volume and, unless an earlier tick judged it lost, the volume of a shard whose row reads `Unobserved` (`plan` in
+  `failover/zone_loop/plan.rs`). A tick whose `complete.volumes` reads false judges no volume's health. The row
+  states no guard on `zones.flags.store` (`failover/report/alarms.json`): a record that counts none lost ends
+  the alarm's firing whatever `complete.store` reads, and a record that counts a lost volume
   fires the row whatever `complete.store` reads. The count carries a volume whose last judgement read lost through a
   tick whose `complete.volumes` reads false, and through each complete listing that shows the volume in state
   `error` while it reads impaired or has no health (LOST-CARRIED in
@@ -123,11 +123,13 @@ shard, and every shard of the host moves once its heartbeats stop.
   late listing each start the volume's error run anew. So a volume that stays in state `error` keeps one firing
   across failed listings, across a loop that stood still, and across a tick that read neither the volume's
   shard nor the volume listing. A tick whose directory file the loop refuses reads no
-  shard: its status counts none lost beside `complete.store` false, which the row's guard skips, and each
+  shard: its status counts the kept volume lost beside `complete.store` false, and each
   complete listing behind it counts the kept volume lost while it shows the volume in state `error`. A tick
-  that could not read the volume's shard while it read others keeps the volume the same way, and drops it where
-  that tick's complete listing shows the volume out of state `error`. The count alone is carried: on such a
-  tick the shard row reads `VolumeImpaired`, and the loop starts no replacement on a carried count. A loss
+  that could not read the volume's shard while it read others counts the volume the same way, and drops it where
+  that tick's complete listing shows the volume out of state `error`: a volume that returns while its shard
+  stays unread leaves the count on that listing, and a volume that the shard's record no longer names active
+  stays counted while the listing shows it in state `error`, until a tick reads the shard. The count alone is carried: on such a
+  tick the shard row reads `VolumeImpaired`, or `Unobserved` where the tick could not read the shard, and the loop starts no replacement on a carried count. A loss
   that begins while every tick starts the error run anew, as under a standstill behind each tick, is counted
   by no tick: the row stays quiet, the shard reads `VolumeImpaired` and `shard-blocked` fires. A loss that
   begins while its shard is unread is counted from the first tick that reads the shard where the listings
@@ -137,7 +139,7 @@ shard, and every shard of the host moves once its heartbeats stop.
   complete listing: it counts none lost until its `loss_ticks`-th complete listing in a row, the second by
   default, which counts the volume lost again. A restart resets the loop's observations and leaves the alarm's
   firing as it stands: the row fires again at a status whose count is above the last one that the evaluator read, so
-  where it accepts one of those statuses that counts none lost beside `complete.store` true ahead of one that counts
+  where it accepts one of those statuses that counts none lost ahead of one that counts
   the volume lost. So one volume that stays
   lost can page once for each start of the service. A run that starts while
   `complete.volumes` reads false counts none lost until its `loss_ticks`-th complete listing in a row. A count
