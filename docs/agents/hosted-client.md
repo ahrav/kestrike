@@ -437,7 +437,7 @@ A ticket is valid with the runtime that issued it alone, and the runtime does no
 | 3 | `Published` | put | The owner published this attempt | Published |
 | 4 | `Acknowledged` | invalidate | The INVALIDATED that names the request, its key and its interval, under its session | Applied at the cache |
 | 5 | `NotStarted` | put | No send call was offered a frame of it | Not published |
-| 6 | `Failed` | all | Get: the engine's failure with its status, any copied prefix discarded. Put: the owner settled that this attempt did not publish. Invalidate: sent and still pending in the turn in which the driver sees a later session become active | Get: no byte. Put: not published. Invalidate: it may have applied |
+| 6 | `Failed` | all | Get: the engine's failure with its status, or the driver's refusal of a manifest that names allocation zero, any copied prefix discarded. Put: the owner settled that this attempt did not publish. Invalidate: sent and still pending in the turn in which the driver sees a later session become active | Get: no byte. Put: not published. Invalidate: it may have applied |
 | 7 | `Pressure` | get | The owner refused under pressure before the engine handed out any byte | Refused; a fresh get may be submitted later |
 | 8 | `Unknown` | put | A frame may have reached the owner, and no reply settled the attempt | It may be published; the runtime never sends it again |
 | 9 | `OwnerUnavailable` | all | The engine's admission refused it unsent, for no session, for no route that admits the session's tenure or, where it is an invalidate, because its client has spent its request numbers; or it was offered to no owner, since the owner's READY named another shard than the slot declares | No send call reported a frame of it taken |
@@ -460,7 +460,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 - "a status is the engine's retained reason and can be local, as on a failed get with no endpoint, and a failed put's status is the owner's."
 - Only a get that ends `Pressure` or `Failed` and a put that ends `Failed` carry a status. A `Missing` get carries none, whichever status the owner gave. An `Unknown` put carries neither a status nor an endpoint, also where the owner's own reply said it could not tell, and its publication is unresolved.
 - Absence is `None` and never the number 0. It means that the driver did not observe the fact, never that the owner gave no status or sent no reply. A reader infers nothing from an absent endpoint.
-- The endpoint is present where a reply of the owner decided the request: a `Complete` or `Missing` get, a `Pressure` get, a get the owner's own error failed, an object above the get's limits among them, a `Published` or `Failed` put, an `Acknowledged` invalidate. It is absent where the deadline, a cancel, an admission refusal, the stop or the engine itself decided: a spent retry ladder, an ended session, a route that stopped admitting the session, an oversized START that the client itself refused.
+- The endpoint is present where a reply of the owner decided the request: a `Complete` or `Missing` get, a `Pressure` get, a get the owner's own error failed, an object above the get's limits among them, a get whose manifest names allocation zero, a `Published` or `Failed` put, an `Acknowledged` invalidate. It is absent where the deadline, a cancel, an admission refusal, the stop or the engine itself decided: a spent retry ladder, an ended session, a route that stopped admitting the session, an oversized START that the client itself refused.
 
 | Status | Name | Where this guide names it |
 | --- | --- | --- |
@@ -469,7 +469,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 | 5 | `ObjectPressure` | A failed put; a get refused under pressure |
 | 7 | `RequestPressure` | A failed put; a get refused under pressure |
 | 11 | `TooLarge` | A get whose object is above either byte limit; a put the store refused for size |
-| 16 | `IntegrityError` | A failed get that ends with the integrity status; its caller refills it as for a miss |
+| 16 | `IntegrityError` | A failed get that ends with the integrity status, one whose manifest names allocation zero among them; its caller refills it as for a miss |
 | 17, 18 | `TimedOut`, `Cancelled` | 17: a get the owner ended at its own longest wait. Both: the statuses a settled give-up of a put can carry, which is stated ahead of its code |
 | 19 | `OwnerUnavailable` | A get whose retry ladder ran out unanswered |
 | 20 | `SessionMismatch` | A get whose session ended |
@@ -479,7 +479,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 
 ### Allocation
 
-`allocation()` is the manifest's allocation of a `Complete` get, where the driver observed it.
+`allocation()` is the manifest's allocation of a `Complete` get, where the driver observed it. A present allocation is never the number 0: the wire admits a manifest that names allocation zero on START, DATA and COMPLETE, and a get the engine completed under one ends `Failed` ([A get that ends `Failed`](#a-get-that-ends-failed)).
 
 - "Compare two present `Complete` allocations only if both gets name one endpoint and you know its owner served both without restarting. Equal allocations there name one object and its bytes."
 - "Another endpoint or a restarted owner may reuse the number for different bytes, warm or cold on the same or another volume. The completion proves neither continuity nor freshness."
@@ -558,6 +558,7 @@ A failed get returns no bytes. Its status is the engine's retained reason, and i
 - **The retry ladder** is the time after which an owner counts as silent. The client sends the GET, waits `fetch.retry_us`, and resends at most `fetch.attempts` times; each wait is double the one before, for the first 3 doublings (`RETRY_DOUBLINGS`). A START, a DATA fragment that moves the receipt base or a grant advance restarts the count, and so does the owner's answer that it holds the get, parked behind a fill or waiting on its own read, ahead of the START and behind it; any other fragment the window holds restarts the wait and leaves the count. A full ladder with no such progress and no such answer, the wait behind the last resend included, ends the get `Failed` with status 19 and no endpoint.
 - **The ladder's two values are held to the engine's low ends.** `start` calls the engine's own check of them (`FetchConfig::check_ladder`) ahead of any native step and refuses a retry time under `FetchConfig::MIN_RETRY_US` as `Config` naming `clients.fetch.retry_us`, and a count of resends under `FetchConfig::MIN_ATTEMPTS` as `Config` naming `clients.fetch.attempts`. The check sets no upper end: the request's deadline bounds every ladder. The engine states the two values a product ships as `FetchConfig::DEFAULT_RETRY_US` and `FetchConfig::DEFAULT_ATTEMPTS`; `Config` holds the engine's `ClientConfig` as a value and has no default of its own.
 - An object above `metadata_cap` or `body_cap` ends the get `Failed` with status 11 (`TooLarge`) and no bytes, lengths or allocation; the owner's refusal names its endpoint, and the client's own refusal of an oversized START names none ([The two byte limits](#the-two-byte-limits)).
+- A get whose authenticated manifest names allocation zero ends `Failed` with status 16 (`IntegrityError`) and the endpoint whose frames carried the manifest, with no bytes, lengths or allocation. The wire admits a zero there, so the driver is the first to judge it: it does so where the engine reports the get complete, and clears the fragments it copied ([Buffers and copies](#buffers-and-copies)). An object with no byte is not such a get: it has no fragment, so the driver observes no manifest, and it ends `Complete` with no allocation.
 - A get that ends `Failed` with the integrity status, 16 (`IntegrityError`), is refilled by its caller as for a miss. That is the caller's act: the handle does nothing of its own for it and promises nothing more.
 
 **A get parked behind a fill.** The engine this runtime turns holds a get parked behind a fill by the rules below: its owner answers the GET frames of a parked get, and its client restarts the count of unanswered resends on such an answer.
