@@ -493,6 +493,8 @@ pub(crate) struct PoolImage {
     pub apart_limit: u64,
     pub read_limit: u64,
     pub holder_rights: usize,
+    /// [`TableImage::ordered`] for the volume, held outside the mapping.
+    pub ordered: bool,
 }
 
 impl PoolImage {
@@ -534,6 +536,7 @@ impl PoolImage {
                 .map_or(u64::MAX, |marks| marks.read_units),
             holder_rights: config.object_rights()
                 - volume.maintenance.map_or(0, |marks| marks.spare_rights),
+            ordered: TableImage::ordered(config),
         })
     }
 

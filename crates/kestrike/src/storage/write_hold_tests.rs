@@ -476,10 +476,13 @@ fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
             .expect("64 entries leave one of 65 units");
         let mut next = reserve(&storage, &key(200), 0, 100).expect("premise: the reservation");
         let taken = held_units(&storage, next.id());
+        // The volume joins writes, so it places in address order. The cursor stands behind the members' 65 units,
+        // and the return of unit 64, which ends at the cursor, moves the cursor to that unit.
+        let behind = if unheld == 64 { 64 } else { 65 };
         assert_eq!(
             taken,
-            (unheld, 1),
-            "{case}: the next fill takes the lowest unit that no hold entry covers"
+            (behind, 1),
+            "{case}: the next fill takes the first free unit at or behind the last placement, which no hold entry covers"
         );
         assert_eq!(
             next.receive(&mut dev.volume, &bytes(100, 200), &mut ample_io()),

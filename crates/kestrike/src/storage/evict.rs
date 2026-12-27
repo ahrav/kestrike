@@ -685,17 +685,18 @@ fn select(
 ) -> Option<Victim> {
     let at = tables.queue().start();
     let (first, inside) = newest_kept(tables, newest, at);
+    let ordered = live.image.ordered;
     if at != POLICY_NONE && visits != 0 {
         let records = live.records();
         let slot = at as usize;
         let record = &records[slot];
-        let current = record.ident.load(Ordering::Relaxed);
+        let current = record.ident.load(Ordering::Relaxed) & read_bits(ordered);
         let newer = record.prev();
         let others = tables.queue().members_len() >= 2;
         if candidate(current) && !inside {
             let victim = Victim::read(live, slot, word::incarnation(current));
             *ahead = newer;
-            tables.queue().set_hand(newer);
+            tables.queue().set_hand(rest_behind(ordered, newer));
             prefetch_after_selection(tables, live, slot, newer);
             report.visited += 1;
             return Some(victim);
@@ -721,7 +722,12 @@ fn select(
             }
         }
     }
-    let walked = walk(tables.queue(), live.records(), visits, (first, inside));
+    let walked = walk(
+        tables.queue(),
+        live.records(),
+        (visits, ordered),
+        (first, inside),
+    );
     let kept = walked.held + walked.unpublished + walked.detached_seen + walked.newest;
     report.visited += walked.visited;
     report.cleared += walked.visited - kept - usize::from(walked.found.is_some());
@@ -927,7 +933,7 @@ fn pass_behind(
         visited += 1;
         let slot = at as usize;
         let record = &records[slot];
-        let current = record.ident.load(Ordering::Relaxed);
+        let current = record.ident.load(Ordering::Relaxed) & read_bits(live.image.ordered);
         let newer = record.prev();
         let turns = at == tables.domain.covered || newer == POLICY_NONE;
         let here = inside || at == first;
@@ -1098,7 +1104,7 @@ struct Walked {
 fn walk(
     mut queue: Queue<'_>,
     records: &[Record],
-    visits: usize,
+    (visits, ordered): (usize, bool),
     (first, mut inside): (u32, bool),
 ) -> Walked {
     let pass = queue.members_len();
@@ -1121,7 +1127,7 @@ fn walk(
         visited += 1;
         let slot = at as usize;
         let record = &records[slot];
-        let current = record.ident.load(Ordering::Relaxed);
+        let current = record.ident.load(Ordering::Relaxed) & read_bits(ordered);
         let newer = record.prev();
         let next = match newer {
             POLICY_NONE => queue.tail(),
@@ -1193,7 +1199,7 @@ fn walk(
                 at = next;
             }
             Visit::Candidate(incarnation) => {
-                queue.set_hand(newer);
+                queue.set_hand(rest_behind(ordered, newer));
                 walked.found = Some((slot, incarnation, newer));
                 walked.visited = visited;
                 return walked;
@@ -1286,6 +1292,21 @@ pub(super) fn pay_visits(budget: &mut WorkBudget, visits: usize) {
         .and_then(|()| budget.debit_n(WorkKind::Update, VISIT_UPDATES * visits));
     debug_assert!(paid.is_ok(), "visits were bounded by the allowance");
     probe::note_n(Primitive::Load, visits);
+}
+
+/// `read_bits` masks a member's word for a visit. On an ordered volume the mask clears the visited bit, so the
+/// visit treats a read member as a candidate and victims leave in queue order.
+#[inline(always)]
+fn read_bits(ordered: bool) -> u64 {
+    if ordered { !VISITED } else { u64::MAX }
+}
+
+/// `rest_behind` returns the hand's rest once a selection chose a victim whose head-side neighbour is `newer`: `newer`,
+/// or none on an ordered volume, where the next selection starts at the tail and revisits each member that a
+/// selection retained.
+#[inline(always)]
+fn rest_behind(ordered: bool, newer: u32) -> u32 {
+    if ordered { POLICY_NONE } else { newer }
 }
 
 #[inline(always)]
