@@ -1049,6 +1049,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 #[cfg(test)]
                 super::roll_tests::resumed(reason);
                 owner.resume(reason);
+                self.page_quiet = None;
                 #[cfg(test)]
                 if super::roll_tests::planted(super::roll_tests::Plant::ResumeEndsSessions) {
                     owner.end_sessions();
