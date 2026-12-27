@@ -66,8 +66,17 @@ SPDK and builds it, and it starts through `scripts/tool.sh`, which needs Bash
 4.4 or later. Before the command, the host needs the programs and libraries
 SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at the pinned
 tag installs. One of them is the Python module `elftools` (the package
-`pyelftools`): without it the command ends in a Python traceback that names the
-module. Run the command as the user who owns the checkout. `PREFIX` is an
+`pyelftools`): without it the command fails behind its clone, in DPDK's
+build, and the line that names the module,
+`Exception: elftools module not found`, stands hundreds of lines above the
+command's last. The command starts that build with no `PYTHONPATH`, under the
+variables that
+[docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install) lists
+for the word `cleared`, `HOME` among them. So the module is found in the
+system's site directory or in the user's, where
+`pip3 install --user pyelftools` puts it, and not in a directory that
+`PYTHONPATH` alone names. Run the command as the user who
+owns the checkout. `PREFIX` is an
 absolute path to an empty directory that this user owns, or to an absent name
 in a directory that this user owns;
 [docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install) states
