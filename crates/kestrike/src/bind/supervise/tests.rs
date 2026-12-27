@@ -41,11 +41,11 @@ use super::super::fixture::{make_fifo, temp_base};
 use super::super::mappings::STAGING_SUFFIX;
 use super::super::tool_tests::refuse;
 use super::child::{Child, Launch, launch};
-use super::record::Record;
+use super::record::{Record, label_form};
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
-    Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision, Waited,
-    newest, supervise, word, word_of_eight,
+    EndLabel, Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
+    Supervision, Waited, newest, supervise, word, word_of_eight,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -665,7 +665,8 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
                 .map(|start| (start.incarnation.get(), start.pid));
             assert_eq!(started, Some((second.incarnation, second.pid)));
             let ended = (reading.end).map(|end| (end.incarnation.get(), end.waited, end.label));
-            let stop = (second.incarnation, Waited::Exit(0), Some(Ended::Stopped));
+            let stopped = EndLabel::Known(Some(Ended::Stopped));
+            let stop = (second.incarnation, Waited::Exit(0), stopped);
             assert_eq!(ended, Some(stop));
             let opened = fs::read_to_string(stage.state.join(OPEN_NAME)).unwrap();
             let line = format!(
@@ -1675,10 +1676,6 @@ fn the_drain_behind_an_end_takes_what_the_child_left_whole_and_tells_where_its_b
     );
 }
 
-/// The table of the labels' words holds one word for each of the eight exit labels, the label's own name in
-/// lower case, and `none` for an end that names no label; its nine words differ. The match below names
-/// every label, so a ninth fails the build of this case until the table and the case hold it. A table that
-/// lacked a label would spell it `none`.
 #[test]
 fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
     let spelled = |label: Ended| match label {
@@ -1713,6 +1710,22 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
     words.sort_unstable();
     words.dedup();
     assert_eq!(words.len(), 11, "{words:?}");
+    for listed in words {
+        assert!(label_form(listed), "{listed}");
+    }
+    for formed in ["x", "role-changed", "handed-over"] {
+        assert!(label_form(formed), "{formed}");
+    }
+    for other in [
+        "",
+        "Held",
+        "role_changed",
+        "held2",
+        "held again",
+        "halt\u{e9}",
+    ] {
+        assert!(!label_form(other), "{other:?}");
+    }
     let eight = [
         "none", "stopped", "rerun", "held", "deposed", "retire", "refused", "retired", "fault",
     ];

@@ -18,6 +18,10 @@
 //!   stands on a line that ends in a carriage return (LINES-WHOLE of `record`), whatever its text reads as,
 //!   and is passed over. So are the part behind the last line feed and a line of a kind the reader does not
 //!   read: a `cut` and any kind a later writer adds.
+//! - END-BY-FORM: every `end` line whose `label=` word matches the labels' form (`label_form` of `record`)
+//!   is the end of its child. A word of [`LABELS`] reads as its label. Any other word of that form reads
+//!   as [`EndLabel::Unknown`], which preserves the word, and its line is the newest end where it is the
+//!   last `end` line (NEWEST-BY-ORDER).
 //! - KEPT-LINES-OF-THE-NEWEST-START: the kept lines a reading returns are `line` lines that stand behind the
 //!   newest start and name its volume and its incarnation, the newest [`KEPT_LINES`] of them. A line of an
 //!   earlier start, and one that names another volume, is never returned.
@@ -28,7 +32,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use super::super::held_directory::HeldDirectory;
-use super::record::{LABELS, RECORD_NAME, Waited, word};
+use super::record::{LABELS, RECORD_NAME, Waited, label_form, word};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, PHASES, Phase, WITHDRAWALS, Withdrawal};
 use crate::host::link::Incarnation;
@@ -49,15 +53,44 @@ pub struct Started {
 }
 
 /// An `end` line: the end of the child of `incarnation`, as the wait through its descriptor returned it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finished {
     pub volume: VolumeId,
     pub incarnation: Incarnation,
     /// The boot clock's reading right behind the wait that returned the end, in microseconds.
     pub at_us: u64,
     pub waited: Waited,
-    /// The exit label of the end, and `None` for an end that names none.
-    pub label: Option<Ended>,
+    /// The exit label that the line's `label=` word names.
+    pub label: EndLabel,
+}
+
+/// What the `label=` word of an `end` line names (END-BY-FORM).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndLabel {
+    /// A word of [`LABELS`]: the label of its row, and `None` for the word `none`.
+    Known(Option<Ended>),
+    /// Any other word of the labels' form, kept as the line holds it.
+    Unknown(Unlisted),
+}
+
+impl EndLabel {
+    fn of(word: &str) -> Option<Self> {
+        match LABELS.iter().find(|(listed, _)| *listed == word) {
+            Some((_, label)) => Some(Self::Known(*label)),
+            None => label_form(word).then(|| Self::Unknown(Unlisted(word.to_owned()))),
+        }
+    }
+}
+
+/// A `label=` word of the labels' form outside [`LABELS`], as its `end` line holds it. Only [`read`]
+/// makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unlisted(String);
+
+impl Unlisted {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// A `line` line: a line of a child's standard output that the shell kept unread.
@@ -224,8 +257,8 @@ fn phased(own: &[u8]) -> Option<(Phase, Option<Withdrawal>)> {
     words.next().is_none().then_some((phase, withdrawal))
 }
 
-/// An `end` line from its head and its own fields: its wait status, then its label by its word of
-/// [`LABELS`], and nothing behind them.
+/// An `end` line from its head and its own fields: its wait status, then a final `label=` word that
+/// [`EndLabel::of`] accepts, and nothing behind them.
 fn finished(head: &Head, own: &[u8]) -> Option<Finished> {
     let mut words = own.split(|byte| *byte == b' ');
     let (kind, number) = std::str::from_utf8(words.next()?).ok()?.split_once('=')?;
@@ -235,14 +268,13 @@ fn finished(head: &Head, own: &[u8]) -> Option<Finished> {
         "signal" => Waited::Signal(number),
         _ => return None,
     };
-    let named = value(&mut words, "label=")?;
-    let (_, label) = LABELS.iter().find(|(word, _)| *word == named)?;
+    let label = EndLabel::of(value(&mut words, "label=")?)?;
     words.next().is_none().then_some(Finished {
         volume: head.volume,
         incarnation: head.incarnation,
         at_us: head.at_us,
         waited,
-        label: *label,
+        label,
     })
 }
 
@@ -276,7 +308,11 @@ impl fmt::Display for Reading {
                     Waited::Exit(code) => format!("exit={code}"),
                     Waited::Signal(signal) => format!("signal={signal}"),
                 };
-                let (at_us, label) = (end.at_us, word(end.label));
+                let at_us = end.at_us;
+                let label = match &end.label {
+                    EndLabel::Known(label) => word(*label),
+                    EndLabel::Unknown(kept) => kept.as_str(),
+                };
                 let withdrawal = self.withdrawal.as_ref();
                 let withdrawal = spelled(withdrawal.map(|label| label as &dyn fmt::Debug));
                 writeln!(
