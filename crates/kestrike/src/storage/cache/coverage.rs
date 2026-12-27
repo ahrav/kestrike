@@ -2557,6 +2557,11 @@ impl Fencing {
         self.coverage.pages
     }
 
+    pub(crate) fn page_shape(&self) -> (u16, u64) {
+        let cap = self.coverage.limits.page_bytes as u64;
+        (self.coverage.pages.get(), cap)
+    }
+
     pub fn shard(&self) -> Shard {
         self.shard
     }

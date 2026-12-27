@@ -230,6 +230,45 @@ fn an_admission_on_a_serving_owner_issues_no_command_and_no_store_request() {
 }
 
 #[test]
+fn a_record_that_names_another_page_count_or_cap_than_the_serving_fencing_refuses_the_restart() {
+    let passes = hosted();
+    let checked = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&checked);
+    let left = probed(
+        move |turn: Turn<'_, '_>| {
+            let Some(record) = turn.duties.read.as_ref().map(|read| *read.value()) else {
+                return;
+            };
+            if turn.duties.open() != super::super::Open::Opened || !turn.owner.covered() {
+                return;
+            }
+            assert_eq!((record.pages.get(), record.page_cap.get()), (2, 4096));
+            let start = passes.start();
+            assert_eq!(turn.owner.admit_restart(&start, &record), Ok(()));
+            for (pages, cap) in [(1, 4096), (3, 4096), (65_535, 4096), (2, 4095), (2, 8192)] {
+                let named = ShardRecord {
+                    pages: std::num::NonZeroU16::new(pages).unwrap(),
+                    page_cap: std::num::NonZeroU32::new(cap).unwrap(),
+                    ..record
+                };
+                let refused = turn.owner.admit_restart(&start, &named);
+                let differs = StartRefusal::Pages {
+                    serving: (2, 4096),
+                    record: (pages, u64::from(cap)),
+                };
+                assert_eq!(refused, Err(differs), "{pages} pages of {cap} bytes");
+                assert_eq!(differs.stage(), "shard-record");
+            }
+            counted.set(counted.get() + 1);
+        },
+        unrequested,
+    );
+    assert!(checked.get() > 100, "{} admissions ran", checked.get());
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(tenure_of(&left.record), tenure_of(&unrequested().record));
+}
+
+#[test]
 fn a_composition_changed_between_the_check_and_the_stop_resumes_the_restart_at_the_withdrawal() {
     let control = unrequested();
     let at = Rc::new(Cell::new(0));

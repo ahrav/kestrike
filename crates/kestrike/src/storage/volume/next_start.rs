@@ -340,6 +340,11 @@ pub enum StartRefusal {
     Named,
     /// `PageCap` reports that `Fencing::page_bytes` rejected the restart record.
     PageCap,
+    /// `record` and `serving` differ in page count (first tuple element) or page cap in bytes (second tuple element).
+    Pages {
+        serving: (u16, u64),
+        record: (u16, u64),
+    },
     /// `Unreserved` reports that `ReservationLimits::reported_by` rejected `driver`, the limits the start's driver
     /// reports, under `fencer`.
     Unreserved {
@@ -369,7 +374,7 @@ impl StartRefusal {
             }
             Self::Plan(_) | Self::Chain(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
             Self::Record(_) | Self::Uncounted { .. } => "record",
-            Self::Named | Self::PageCap => "shard-record",
+            Self::Named | Self::PageCap | Self::Pages { .. } => "shard-record",
             Self::Unreserved { .. } => "ready",
             Self::SequenceArena => "capture",
             Self::Load(_) | Self::Clock { .. } => "load",

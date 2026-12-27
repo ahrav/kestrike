@@ -4730,6 +4730,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         record: &crate::failover::records::ShardRecord,
     ) -> Result<(), crate::storage::StartRefusal> {
         use crate::storage::StartRefusal;
+        let named = (record.pages.get(), u64::from(record.page_cap.get()));
+        let fenced = (self.coverage.as_ref()).map(Fencing::page_shape);
+        if let Some(serving) = fenced.filter(|serving| *serving != named) {
+            return Err(StartRefusal::Pages {
+                serving,
+                record: named,
+            });
+        }
         let serving = (self.coverage.as_ref()).map(Fencing::interval_bound);
         if let Some(serving) = serving.filter(|serving| next.intervals.max(1) < *serving) {
             return Err(StartRefusal::Plan(crate::storage::PlanShort {
