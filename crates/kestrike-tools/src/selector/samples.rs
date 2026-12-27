@@ -666,6 +666,7 @@ pub(super) fn sampled_runs(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             list: texts[0].0.clone(),
             ignored: texts[1].0.clone(),
             output: Some(texts[2].0.clone()),
+            outcomes: None,
             exit: Some(0u64.into()),
             today: Text::from("2026-01-01"),
         };

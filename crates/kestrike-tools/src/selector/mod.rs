@@ -30,6 +30,7 @@ mod inventory;
 mod judges;
 mod lane;
 mod listing;
+mod outcomes;
 mod pattern;
 mod registry;
 mod report;
@@ -58,6 +59,7 @@ pub use judges::{
 };
 pub use lane::{members_of, selection_of, unbuilt};
 pub use listing::parse_listing;
+pub use outcomes::{record_names, recorded};
 pub use pattern::{
     GrammarRefusal, Group, MAX_COUNT, MAX_COUNT_DIGITS, MAX_NESTING, MAX_STEPS, Match, Pattern,
     StepsExceeded,
@@ -71,8 +73,8 @@ pub use report::{
 };
 pub use rows::{
     FLEET_CYCLE_RECONCILERS, FLEET_CYCLE_ROUNDS, FLEET_CYCLE_ZONES, FLEET_JUDGES,
-    FLEET_LINK_ROUNDS, custom_harnesses, judge_fleet_cycle_set, judge_fleet_cycles, judge_rows,
-    libtest_lane, runs_custom_harness, test_outputs,
+    FLEET_LINK_ROUNDS, custom_harnesses, harnesses_at, judge_fleet_cycle_set, judge_fleet_cycles,
+    judge_rows, libtest_lane, runs_custom_harness, test_outputs,
 };
 pub use summaries::{
     EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, executable_of,

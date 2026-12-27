@@ -717,3 +717,51 @@ fn an_absent_or_empty_temporary_directory_is_the_default_and_a_named_one_is_reso
     assert_eq!(scratch_parent(Some(".".into())).unwrap(), here);
     assert!(scratch_parent(Some(real.join("absent").into())).is_err());
 }
+
+#[test]
+fn a_log_goes_to_a_name_with_a_hexadecimal_suffix_outside_the_manifest_s_own_harnesses() {
+    use super::run::logged;
+    let scratch = crate::paths::tests::Scratch::new("peak-logged");
+    let manifest = scratch.0.join("Cargo.toml");
+    let tables =
+        "[[test]]\nname = \"sim-worker\"\nharness = false\n\n[[test]]\nname = \"net_unit\"\n";
+    std::fs::write(&manifest, tables).unwrap();
+    for (name, expected) in [
+        ("kestrike-0123abcd", true),
+        ("net_unit-00ff", true),
+        ("sim_worker-4567", false),
+        ("sim-worker-4567", false),
+        ("rust_out", false),
+        ("kestrike-", false),
+        ("kestrike-0123ABCD", false),
+        ("kestrike-0123abcg", false),
+        ("-0123abcd", true),
+    ] {
+        let found = logged(name, Some(manifest.as_os_str()));
+        assert_eq!(found, Ok(expected), "{name}");
+    }
+    assert_eq!(logged("sim_worker-4567", None), Ok(true));
+    let absent = scratch.0.join("absent.toml");
+    let refused = logged("kestrike-0123abcd", Some(absent.as_os_str())).unwrap_err();
+    assert!(refused.starts_with("unreadable input "), "{refused}");
+}
+
+#[test]
+fn a_record_is_published_under_a_new_name_and_never_over_an_entry() {
+    use super::run::publish;
+    let scratch = crate::paths::tests::Scratch::new("peak-publish");
+    let log = scratch.0.join("log");
+    std::fs::write(&log, "ok a\n").unwrap();
+    let directory = scratch.0.join("records");
+    std::fs::create_dir(&directory).unwrap();
+    let record = directory.join(format!("a-00ff.{}.outcomes", std::process::id()));
+    publish(&log, directory.as_os_str(), "a-00ff").unwrap();
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "ok a\n");
+    std::fs::write(&log, "ok b\n").unwrap();
+    let taken = publish(&log, directory.as_os_str(), "a-00ff").unwrap_err();
+    assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "ok a\n");
+    let absent = publish(&scratch.0.join("absent"), directory.as_os_str(), "b-00ff").unwrap_err();
+    assert_eq!(absent.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+}

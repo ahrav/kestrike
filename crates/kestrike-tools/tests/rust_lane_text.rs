@@ -1638,7 +1638,9 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     );
     let listings = calls * kinds[0].split(' ').count();
     seconds.extend(std::iter::repeat_n(int(&listed[0][1]), listings));
-    assert!(compiled(r"judge \d+m --cfg ordinary\n(?:  #[^\n]*\n)*  step census ").is_match(lane));
+    let judged =
+        r#"judge \d+m --cfg ordinary --outcomes "\$EVIDENCE"\n(?:  #[^\n]*\n)*  step census "#;
+    assert!(compiled(judged).is_match(lane));
     let (_, contract) = lane
         .split_once("  step contract ")
         .expect("workspace runs the contract step");
@@ -1786,7 +1788,8 @@ fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab
     let comment = lane.replace("\n  # ", " ");
     let suite = matched(r"the suite took (\d+),(\d+) s:", &comment);
     let suite = int(&format!("{}{}", &suite[1], &suite[2]));
-    let watchdog = int(&matched(r"\n  judge (\d+)m --cfg ordinary\n", lane)[1]);
+    let judged = r#"\n  judge (\d+)m --cfg ordinary --outcomes "\$EVIDENCE"\n"#;
+    let watchdog = int(&matched(judged, lane)[1]);
     let [.., build] = behind_the_suite();
     let owner = int(&matched(r"\n  step lab-owner deadline (\d+)m ", lane)[1]);
     for (name, took, minutes, hundredths) in [
