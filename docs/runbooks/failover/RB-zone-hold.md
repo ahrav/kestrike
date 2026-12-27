@@ -333,7 +333,18 @@ escalate to `{escalation_owner}` with the rows.
   A restore that writes `false` over a set that the reads since the attempt do not rule out as admitted is a
   clear as well, and the same read comes first, starting at the attempted set's `version` (inclusive) or the
   lower start the Action keeps: while it finds such a run, or cannot show that there is none,
-  instead write the previous content with `zone_hold` `true` at a version above both and stop.
+  instead write the previous content with `zone_hold` `true` at a version above both and stop. Where
+  `{evidence_store_wait}`, as the Action counts it, passes inside the read that this Rollback asks ahead of a
+  restore that writes `false`, the operation then open counts as not completed and that read as one that cannot
+  show that there is no such run, also where the store answers later, and for that read alone this order holds
+  in the place of the Action's stop past that wait: in the same holding of the lock and ahead of the release
+  that the stop orders, make that write of the previous content with `zone_hold` `true` at a version above both
+  by the README's rule for the repair of a refused edit, take the repair to its own end, then release the lock
+  and stop; where the repair cannot be begun or does not end admitted, change nothing more, leave the unit
+  running, keep the kept copy and its digest, release the lock, take the README's escalation and stop; in either
+  case write no `false`, make no second restore and make or await no further operation in `{evidence_store}` in
+  that holding, and the record that the read ended on that wait and the records of the restore go with the next
+  write `{evidence_store}` takes from this run.
   A run that relies on an inherited hold records its rollback as its end in its Evidence under this step,
   naming the same execution as the claim.
   Where a run stops while it still needs the hold, as a run of [RB-zone-return](RB-zone-return.md) that has
