@@ -131,6 +131,8 @@ mod request_shard_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod restart_local_fault_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod restart_stale_record_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod retained_refusal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod search;
