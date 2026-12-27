@@ -59,6 +59,36 @@ thread_local! {
     static UNBOUNDED: Cell<bool> = const { Cell::new(false) };
     static UNMARKED: Cell<bool> = const { Cell::new(false) };
     static FIRST_KEYS: Cell<bool> = const { Cell::new(false) };
+    static SHORT_GAP: Cell<bool> = const { Cell::new(false) };
+    static BOUND_FROM_GAP: Cell<bool> = const { Cell::new(false) };
+    static UNSTARTED: Cell<bool> = const { Cell::new(false) };
+    static REARMED: Cell<bool> = const { Cell::new(false) };
+    static SPENT_KEPT: Cell<bool> = const { Cell::new(false) };
+    static UNHELD: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn unheld() -> bool {
+    UNHELD.with(Cell::get)
+}
+
+pub(super) fn short_gap() -> bool {
+    SHORT_GAP.with(Cell::get)
+}
+
+pub(super) fn bound_from_gap() -> bool {
+    BOUND_FROM_GAP.with(Cell::get)
+}
+
+pub(super) fn unstarted() -> bool {
+    UNSTARTED.with(Cell::get)
+}
+
+pub(super) fn rearmed(ends: bool) -> bool {
+    ends && REARMED.with(Cell::get)
+}
+
+pub(super) fn spent_kept() -> bool {
+    SPENT_KEPT.with(Cell::get)
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -156,6 +186,12 @@ pub(crate) fn armed() -> bool {
         &UNBOUNDED,
         &UNMARKED,
         &FIRST_KEYS,
+        &SHORT_GAP,
+        &BOUND_FROM_GAP,
+        &UNSTARTED,
+        &REARMED,
+        &SPENT_KEPT,
+        &UNHELD,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -186,6 +222,12 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "unbounded" => &UNBOUNDED,
         "unmarked" => &UNMARKED,
         "first-keys" => &FIRST_KEYS,
+        "short-gap" => &SHORT_GAP,
+        "bound-from-gap" => &BOUND_FROM_GAP,
+        "unstarted" => &UNSTARTED,
+        "rearmed" => &REARMED,
+        "spent-kept" => &SPENT_KEPT,
+        "unheld" => &UNHELD,
         _ => panic!("no plant {plant}"),
     }
 }

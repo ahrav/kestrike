@@ -115,6 +115,19 @@ pub struct WatchBounds {
     /// standing declarations that brake nominations on declared evidence (DECLARED-BRAKE). Automatic recovery of
     /// every shard of a failed placement partition needs a value above the largest partition's host count.
     pub self_suspect: usize,
+    pub sync: Option<SyncBounds>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncBounds {
+    pub period: u64,
+    pub late: u64,
+}
+
+impl SyncBounds {
+    pub fn gap(&self) -> u64 {
+        self.period.saturating_add(self.late)
+    }
 }
 
 impl WatchBounds {
@@ -129,6 +142,14 @@ impl WatchBounds {
             .h
             .checked_mul(u64::from(self.arbiter.rounds))
             .and_then(|v| v.checked_add(self.detect.jitter));
+        let unsound = |sync: SyncBounds| {
+            sync.period == 0
+                || sync.late < self.detect.jitter
+                || sync.period.checked_add(sync.late).is_none()
+        };
+        if self.sync.is_some_and(unsound) {
+            return Err(WatchRefusal::Sync);
+        }
         if self.arbiter.h != self.detect.h
             || self.arbiter.k > MAX_PROBERS
             || self.arbiter.rounds == u32::MAX
@@ -176,6 +197,7 @@ pub enum WatchRefusal {
     /// The host agent's sync names the version in force with a different placement or different keys.
     Divergent,
     Miskeyed,
+    Sync,
 }
 
 /// An indirect prober's reading of a suspect.
@@ -373,6 +395,7 @@ pub struct Watch {
     /// The nominations the observer published since it started, saturating at `u64::MAX`; nothing reads it but
     /// [`Watch::census`].
     nominations: u64,
+    holding: bool,
 }
 
 /// What a [`Watch`] holds about its peers, for the host report's detector fields: the tracked peers, the peers
@@ -461,7 +484,18 @@ impl Watch {
             peer_read_at: None,
             suspect_until: None,
             nominations: 0,
+            holding: false,
         })
+    }
+
+    pub(crate) fn hold(&mut self, holding: bool) {
+        self.holding = holding;
+    }
+
+    pub(crate) fn declarations(&self) -> usize {
+        let stands =
+            |p: &&Watched| peer_of(&self.detector, p.slot).stands_declared(&self.bounds.detect);
+        self.peers.iter().filter(stands).count()
     }
 
     fn next(&mut self) -> ObservationGeneration {
@@ -1189,14 +1223,15 @@ impl Watch {
 
     fn kept(&self, p: &Watched, t: &StandbyTarget) -> bool {
         let silent = peer_of(&self.detector, p.slot).silent(&self.bounds.detect);
-        t.listed && p.heard.is_none() && !silent
+        let held = self.declared(p);
+        #[cfg(test)]
+        let held = held || super::tests::plant("held-silent");
+        (t.listed && p.heard.is_none() && !silent) || (self.holding && held)
     }
 
     /// An unhealthy observer contributes its own declaration to DECLARED-BRAKE.
     fn braked(&self, healthy: bool) -> bool {
-        let stands =
-            |p: &&Watched| peer_of(&self.detector, p.slot).stands_declared(&self.bounds.detect);
-        let declared = self.peers.iter().filter(stands).count() + usize::from(!healthy);
+        let declared = self.declarations() + usize::from(!healthy);
         let braked = declared >= self.bounds.self_suspect;
         #[cfg(test)]
         let braked = braked && !super::tests::plant("unbraked");

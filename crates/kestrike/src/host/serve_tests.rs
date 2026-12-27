@@ -2374,6 +2374,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         shards: 16,
         per_tick: 4,
         self_suspect: 3,
+        sync: None,
     };
     let mut agent = Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
