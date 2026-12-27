@@ -92,6 +92,29 @@ fn lost_replies(writes: u64) -> (Alarm, Tally) {
     (writer.alarm(), writer.outcomes())
 }
 
+fn unsent_writes(writes: u64) -> Tally {
+    let store = seeded();
+    let mut writer = client(&store);
+    let key = Key::Shard(shard());
+    for _ in 0..writes {
+        let read = writer.read::<ShardRecord>(key).unwrap();
+        store.schedule(Arm::Unsent);
+        assert!(writer.bump(&read).is_err());
+    }
+    writer.outcomes()
+}
+
+fn failed_reads(reads: u64) -> Tally {
+    let store = seeded();
+    let mut reader = client(&store);
+    let key = Key::Shard(shard());
+    for _ in 0..reads {
+        store.schedule(Arm::Unavailable);
+        assert!(reader.read::<ShardRecord>(key).is_err());
+    }
+    reader.outcomes()
+}
+
 /// `store-regression` and `store-instance-change`: a record the store double returns below the client's mark, and
 /// a record of another store instance, raise the client alarms the entry's watermark reads; a clean read of the
 /// same record reads `clear`.
@@ -689,6 +712,36 @@ fn lost_write_replies_give_the_unknown_rate() {
     }
 }
 
+#[test]
+fn unsent_writes_and_failed_reads_give_the_refused_and_unavailable_rates() {
+    let catalog = super::catalog();
+    let refused = |writes| StoreOutcomes::from(unsent_writes(writes)).refused;
+    let unavailable = |reads| StoreOutcomes::from(failed_reads(reads)).unavailable;
+    for (id, name) in [
+        ("store-refused-rate", "store_refused_rate"),
+        ("store-unavailable-rate", "store_unavailable_rate"),
+    ] {
+        let row = super::row(&catalog, id);
+        let count = row["condition"]["at_least"].as_u64().unwrap();
+        for (fault, requests) in [(true, count), (false, count - 1)] {
+            let name = if fault {
+                name.to_owned()
+            } else {
+                format!("{name}.clean")
+            };
+            let history = controls::history(&row, &name);
+            let controls::Step::Report { entries, .. } = history.last().unwrap() else {
+                panic!("a report row")
+            };
+            let (held, given) = match id {
+                "store-refused-rate" => (entries[0].store.refused, refused(requests)),
+                _ => (entries[0].store.unavailable, unavailable(requests)),
+            };
+            assert_eq!(held, given, "{id}, fault {fault}");
+        }
+    }
+}
+
 /// `suffix-backlog-full`, `self-suspect-host` and `producer-missing`: a suffix backlog at its queue bound, a
 /// detector tick that returned a repair demand, and one of two assigned volumes without a fresh entry give the
 /// control values; a short backlog, a tick with no repair demand and every assigned volume fresh give the clean.
@@ -869,6 +922,7 @@ mod survey {
             entries: Vec::new(),
             held: false,
             unsent: false,
+            unformatted: false,
             judgement: VolumeJudgement {
                 health: Some(Health::Available),
                 others: 0,

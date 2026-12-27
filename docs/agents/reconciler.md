@@ -1890,7 +1890,10 @@ outside warm-up on which the shard row shows no other blocker the outcomes
 name it on a `RecordAttach` of the slot's
 host: `Alarm(Binding)` where the listing refuses the record or an entry
 binds the host's instance (`Plan::parked`), and `Alarm(RowMismatch)` where
-a statement refuses it (`Plan::mismatched`). While a planned transfer of the
+a statement refuses it (`Plan::mismatched`). The plan asks the statement of
+the candidate's row ahead of the full record's shed and of an entry that
+binds the host's instance, as the writer does, so a record that both
+refuse reads `Alarm(RowMismatch)` (`Zone::parks`). While a planned transfer of the
 shard to another host is in flight, the plan keeps that record back and
 names it in neither list, so those ticks read no alarm on it. A record step that meets the state over a record that
 moved behind its survey waits `RowMismatch` and returns its write. A host
@@ -1899,7 +1902,9 @@ whose own row a statement contradicts takes no new reservation
 reserved on it keeps its host and parks its first record in
 `Plan::mismatched`, so each tick reads `Alarm(RowMismatch)` on its
 `RecordAttach` while the shard's row reads `NoEligibleHost`, the blocker
-that the published status carries (`Zone::enroll`). The slot's earlier
+that the published status carries (`Zone::enroll`). The slot keeps that
+host until its clock passes `attach_stuck_us`, when the slot moves to
+another host (`ZoneLoop::slots`), which the shard then names its standby. The slot's earlier
 checks stand first: a slot host whose instance the listing shows, or whose
 report's era is below `MIN_ERA`, reads `NoEligibleHost` with no line
 (`Zone::vacant`), and a record that the listing refuses as well reads
@@ -1963,7 +1968,7 @@ the plan holds a vetoed end in `Plan::mismatched` (`Zone::fences`), and
 with no write, which the step reads as an alarm (`ZoneLoop::end`). The
 mark (`Reconciler::mark_deposed`) asks the same second question of each of
 its two listings and of the newest one it reads, and refuses `RowMismatch` with no write: the release step
-alarms `RowMismatch`, drops its kept listing and starts its pair of
+alarms `RowMismatch`, returns its write to the tick, drops its kept listing and starts its pair of
 listings again. This costs the true state that the two other writers pay
 for: an older row that is true for a listed attachment whose host has
 since moved holds the fence until that attachment detaches or the
@@ -1982,7 +1987,11 @@ entry binds or, for an entry that binds none, the instance that the
 standby's own fresh report states, and with no such report the instance of
 its row where no report of another host states that instance. A row that
 a report contradicts proves nothing. Where the standby states an instance
-that the listing shows, the end asks nothing of the row. Where the row
+that the listing shows, the end asks nothing of the row. It still refuses
+`Conflict` there where an entry of another host binds that instance,
+ended or behind its mark (`set_barred` in
+`crates/kestrike/src/failover/reconcile.rs`), since the listed attachment
+can be that host's. Where the row
 alone would prove the standby attached, `Reconciler::end_deposed` refuses
 `RowMismatch` with no write, and the plan holds the owner's `End` in
 `Plan::mismatched`.
@@ -2019,7 +2028,13 @@ that neither the witness binds nor a contradicted row names alarms
 the instance that each host of a contradicted row states
 (`Displacement::stated`): a sighting of it writes the barrier as a
 sighting of the witness's own instances does, so a flip parked at its
-commit fails its condition, and no detach takes it. So the instance that a
+commit fails its condition, and no detach takes it. The loop counts a
+third sighting from the survey's own statements (`reclaim::sights`): a
+listed instance that a fresh report gives to any host with an entry in
+the displaced record, whatever that entry binds. It writes the barrier
+for it as for the two others, alarms `Foreign` and sends no detach of it,
+also on a tick that reads no record of the shard and so asks the fence's
+kept witness (`ZoneLoop::unread_bar`). So the instance that a displaced
 host states stands in no listing of the displaced volume when the flip
 commits. The refusal ends when the host's report states its row's
 instance, when the listed instance of a contradicted row detaches, when a
@@ -2037,7 +2052,9 @@ listing. Such a step needs no unit of the tick's budgets either
 contradicted row latches no rejection (`actuate::row_check`), so the loop
 retires no replacement by a row that a report contradicts. The two barrier
 roads take their witness with the survey's statements, so that they sight
-a contradicted row's instance and a stated one; they write two records
+a contradicted row's instance and a stated one, and each asks the survey's
+statements beside its witness for the instance that a displaced host
+states; they write two records
 back unchanged and bind no row.
 
 Both writers read every row of the directory. An entry's host can be one

@@ -9,6 +9,7 @@ use crate::failover::loss::{Phase, Receipt};
 use crate::failover::records::VolumeId;
 use crate::failover::report::Gauge;
 use crate::failover::zone_loop::MOVES_UNCOUNTED;
+use crate::failover::zone_loop::evidence::FORMAT_HOLD_UNKEPT;
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::status::Blocker;
 
@@ -1171,17 +1172,18 @@ const UNWRITTEN: u64 = 0xF1EE_7B10_5EED_0004;
 const LED_HORIZON: u64 = 700;
 
 fn a_led_replacement_is_held_back() {
-    a_led_replacement_walked(false, (2, 3, 2, None));
+    let hold = Some(Blocker::DeviceFailureHold);
+    a_led_replacement_walked(false, (1, 2, 1, hold, false));
 }
 
 /// Every owner of the held-back replacement refuses to format it. The tuple specifies the expected number of refused
-/// starts, number of distinct owners in the shard's record history, attempt count in the last record, and final
-/// blocker. When the blocker is `Some`, the walk stalls at the host scenario's settle with a reclaim due and the
-/// standby role vacant. When it is `None`, the walk settles with the standby role filled. When `unmarked` is true,
-/// each host agent ignores its takeover marks.
+/// starts, number of distinct owners in the shard's record history, attempt count in the last record, final blocker,
+/// and whether the run stalls at the host scenario's settle with a reclaim due and the standby role vacant. A run
+/// that settles ends with a standby named in the last record. When `unmarked` is true, each host agent ignores its
+/// takeover marks.
 fn a_led_replacement_walked(
     unmarked: bool,
-    (held, hosts, attempts, blocker): (usize, usize, u32, Option<Blocker>),
+    (held, hosts, attempts, blocker, stalls): (usize, usize, u32, Option<Blocker>, bool),
 ) {
     let config = Config::lost_alone(1);
     let _seeded = super::volumes::Seeded::hold(UNWRITTEN);
@@ -1235,12 +1237,12 @@ fn a_led_replacement_walked(
             held,
             &[][..],
             &[3][..],
-            (hosts, attempts, blocker.is_none()),
+            (hosts, attempts, !stalls),
             true,
             blocker,
-            blocker.map(|_| ("the host scenario's settle", true)),
+            stalls.then_some(("the host scenario's settle", true)),
         ),
-        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here); the takeover's mark keeps the successor's host healthy, so the walk ends at the first successor; agents that ignore the mark take the volume to the bound on moves behind the second takeover, and with the loop's count of moves off as well to each of six hosts, whichever of them it takes last; a rule that stops the walk at the first held-back start turns the blockers and the owners and attempts of the shard's records"
+        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here); the zone loop keeps the held-back entry's volume for the shard, so the shard stays with the flip's owner at E = 1 under DeviceFailureHold; with that memory off the named standby takes the shard over and the takeover's mark keeps the successor's host healthy, so the walk ends at the first successor; agents that ignore the mark take the volume to the bound on moves behind the second takeover, and with the loop's count of moves off as well to each of six hosts, whichever of them it takes last"
     );
 }
 
@@ -1263,10 +1265,13 @@ fn a_replacement_volume_led_by_the_root_magic_is_held_back_unformatted_and_serve
         "premise: the led root's first sector holds {zeros} zero bytes, 3 of its unit, 7 of its prefix and 24 of its payload words among them"
     );
     a_led_replacement_is_held_back();
-    a_led_replacement_walked(true, (3, 4, 3, Some(Blocker::MoveBound)));
+    FORMAT_HOLD_UNKEPT.set(true);
+    a_led_replacement_walked(false, (2, 3, 2, None, false));
+    a_led_replacement_walked(true, (3, 4, 3, Some(Blocker::MoveBound), true));
     MOVES_UNCOUNTED.set(true);
-    a_led_replacement_walked(true, (6, 6, 6, Some(Blocker::AttachClosed)));
+    a_led_replacement_walked(true, (6, 6, 6, Some(Blocker::AttachClosed), true));
     MOVES_UNCOUNTED.set(false);
+    FORMAT_HOLD_UNKEPT.set(false);
     let failed = crate::storage::unwritten_armed(a_led_replacement_is_held_back);
     assert!(
         failed.contains(
