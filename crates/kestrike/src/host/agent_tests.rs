@@ -57,6 +57,7 @@ thread_local! {
     static EARLY_CREDIT: Cell<bool> = const { Cell::new(false) };
     static HELD_CREDIT: Cell<bool> = const { Cell::new(false) };
     static UNBOUNDED: Cell<bool> = const { Cell::new(false) };
+    static UNMARKED: Cell<bool> = const { Cell::new(false) };
     static FIRST_KEYS: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -76,6 +77,10 @@ pub(super) fn unordered(older: bool) -> bool {
 
 pub(super) fn unbounded(bounded: bool) -> bool {
     fire(&UNBOUNDED, bounded)
+}
+
+pub(super) fn unmarked(marked: bool) -> bool {
+    fire(&UNMARKED, marked)
 }
 
 pub(super) fn first_keys(later: bool) -> bool {
@@ -149,6 +154,7 @@ pub(crate) fn armed() -> bool {
         &EARLY_CREDIT,
         &HELD_CREDIT,
         &UNBOUNDED,
+        &UNMARKED,
         &FIRST_KEYS,
     ]
     .into_iter()
@@ -178,6 +184,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "early-credit" => &EARLY_CREDIT,
         "held-credit" => &HELD_CREDIT,
         "unbounded" => &UNBOUNDED,
+        "unmarked" => &UNMARKED,
         "first-keys" => &FIRST_KEYS,
         _ => panic!("no plant {plant}"),
     }
@@ -409,7 +416,7 @@ pub(super) fn dead_votes(agent: &Agent) -> Vec<Vec<u8>> {
     votes_on(agent, |_| true)
 }
 
-fn nominated(records: &[ShardRecord], statuses: &[Status]) -> (Agent, Outputs) {
+pub(super) fn nominated(records: &[ShardRecord], statuses: &[Status]) -> (Agent, Outputs) {
     let mut agent = synced(records, statuses);
     for t in [10, 20, 30] {
         at(&mut agent, t, &[]);
@@ -5732,7 +5739,16 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_or
     let entries = sealed_entries(&mut agent, REPORT_US, &taken, None);
     let mut both = synced(&records, &first);
     let in_order = sealed_entries(&mut both, REPORT_US, &[held, starting(8)], None);
-    assert_eq!(entries, [], "the report of the turn over the taken status");
+    let second = VolumeEntry {
+        phase: Some(Phase::Starting),
+        ended: Some(Ended::Held),
+        ..VolumeEntry::unobserved(volume, shard)
+    };
+    assert_eq!(
+        entries,
+        [second],
+        "the report of the turn over the taken status"
+    );
     assert_eq!(
         in_order,
         [held.entry.unwrap()],
@@ -6131,10 +6147,15 @@ fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_h
         &[starting(9)],
         None,
     ));
+    let third = VolumeEntry {
+        phase: Some(Phase::Starting),
+        ended: Some(Ended::Rerun),
+        ..VolumeEntry::unobserved(held.volume, held.shard)
+    };
     assert_eq!(
         ended,
-        [],
-        "the Starting status of the incarnation behind it"
+        [third],
+        "the Starting status of the incarnation behind it ends the latch's entry and seals the third start"
     );
     let mut agent = synced(&records, &[held]);
     let moved = ShardRecord {
@@ -7671,19 +7692,39 @@ fn a_collided_load_s_final_status_behind_an_untaken_status_leaves_the_health_bit
         ..status
     };
     let predecessor = idle(6, Phase::Starting);
+    let short = |ended: Option<Ended>| VolumeEntry {
+        phase: Some(Phase::Starting),
+        ended,
+        ..VolumeEntry::unobserved(volume, shard)
+    };
     let orders = [
-        (vec![predecessor], starting, t + g + 1),
-        (vec![starting], idle(7, Phase::Standby), t + g + 1),
-        (vec![predecessor], labelled(starting), t),
-        (vec![idle(6, Phase::Closing)], starting, t + g + 1),
-        (vec![], starting, t + g + 1),
-        (vec![labelled(predecessor)], starting, t + g + 1),
+        (vec![predecessor], starting, t + g + 1, vec![short(None)]),
+        (vec![starting], idle(7, Phase::Standby), t + g + 1, vec![]),
+        (
+            vec![predecessor],
+            labelled(starting),
+            t,
+            vec![short(Some(Ended::Held))],
+        ),
+        (
+            vec![idle(6, Phase::Closing)],
+            starting,
+            t + g + 1,
+            vec![short(None)],
+        ),
+        (vec![], starting, t + g + 1, vec![]),
+        (
+            vec![labelled(predecessor)],
+            starting,
+            t + g + 1,
+            vec![short(None)],
+        ),
     ];
-    for (order, (kept, untaken, onset)) in orders.into_iter().enumerate() {
+    for (order, (kept, untaken, onset, sealed)) in orders.into_iter().enumerate() {
         let (row, healthy) = (Some((untaken.run(), untaken.phase)), healthy_until(onset));
         assert_eq!(
             read_at_t(&records, &kept, &taken(&[untaken])),
-            (vec![], row, healthy),
+            (sealed, row, healthy),
             "order {order}: no final status"
         );
         for ending in [Metadata::Collided, Metadata::MetadataFailed] {
@@ -7778,7 +7819,15 @@ fn a_cleared_latch_of_a_collided_load_brings_back_no_entry_of_a_row_its_incarnat
     let at = 2 * REPORT_US;
     assert!(at < STALE_US, "the standby's status is fresh");
     let cleared = sealed_entries(&mut agent, at, &[], Some(&[moved]));
-    assert_eq!(cleared, [], "no entry of the replaced row");
+    let second = VolumeEntry {
+        phase: Some(Phase::Starting),
+        ..VolumeEntry::unobserved(starting.volume, starting.shard)
+    };
+    assert_eq!(
+        cleared,
+        [second],
+        "the second start's entry and none of the replaced row"
+    );
 }
 
 /// The heartbeat reads the row of the incarnation that held. A predecessor's serving status stands fresh, with a
