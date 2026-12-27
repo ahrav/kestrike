@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-trace-correspondence-traces-written-anew",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record suffix-trace-correspondence states 202 driven steps in the place of 221. The suffix replay's committed traces are written anew under the model whose recovery refuses a damaged history: 28 traces of 336 steps stand where 30 of 369 stood, and the replay compares at the initial state and after each of 202 driven steps, in 27 of the traces. No other clause of the member changes, and the replay takes out no comparison and no control.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-trace-correspondence",
+    "reason": "The suffix model's recovery refuses a damaged history whole, and the replay's committed traces are written anew under that model: two runs left the family, and storage::suffix_replay_tests::committed_suffix_traces_replay holds each of the 28 traces to its steps, its driven steps and its stop. The one schedule with a store step behind a pending block, the publish of the run damagedTombReused, left the driven steps with that run, so no driven store step finds a block pending."
+  }
+}
