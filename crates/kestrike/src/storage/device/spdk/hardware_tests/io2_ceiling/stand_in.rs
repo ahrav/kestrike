@@ -82,13 +82,14 @@ fio-run)
   for made in "${{10}}" "${{12}}" "${{14}}"; do
     case "$made" in "$dir"/state/cell-raw-*) ;; *) exit 9 ;; esac
   done
-  cat "$dir/state/cell-unstopped" > "$dir/marked"
-  echo '[prefill]' > "${{10}}"
-  cat "$dir/output" > "${{12}}"
+  cat "$dir/state/cell-unstopped" > "$dir/marked" && echo '[prefill]' > "${{10}}" || exit 9
+  cat "$dir/output" > "${{12}}" || exit 9
   workload=$(digest "$4") && job=$(digest "${{10}}") && output=$(digest "${{12}}") || exit 9
-  {late}
+  {{
+    {late}
+  }} || exit 9
   [ {run} -eq 0 ] || exit {run}
-  cat > "${{14}}" << END
+  cat > "${{14}}" << END || exit 9
 {{"form": 1, "workload_sha256": "$workload", "job_sha256": "$job",
 "arguments": ["$8", "--filename=$6", "--size=1073741824", "--output-format=json", "--output=${{12}}", "${{10}}"],
 "device": {{"path": "$6", "word": "$6", "dev": 5, "ino": 77, "rdev": {NODE}, "type": "{device}", "length": 1073745920}},
@@ -98,7 +99,7 @@ END
   ;;
 fio)
   cmp -s "$6" "$dir/output" && cmp -s "$8" "$dir/receipt" || exit 9
-  cat "$dir/lines"
+  cat "$dir/lines" || exit 9
   exit {judge}
   ;;
 esac
@@ -106,12 +107,14 @@ esac
         )
     }
 
-    /// The inputs of a run in the scratch directory `dir`, and its tools, the host's shell over the stand-in's text.
+    /// The inputs of a run in the scratch directory `dir`, whose device is the name `node` in it, where nothing stands, and its tools, the host's shell over the stand-in's text.
     pub(super) fn written(self, dir: &Path) -> (Inputs, Tools) {
         // A child of a process that ignores `SIGCHLD` leaves no status to collect.
         assert_eq!(children_awaited(), Ok(()));
         let variables = variables(dir, "characterization");
-        let inputs = Inputs::read(&|name| variables.get(name).cloned()).expect("the inputs");
+        let read = Inputs::read(&|name| variables.get(name).cloned()).expect("the inputs");
+        let device = dir.join("node");
+        let inputs = Inputs { device, ..read };
         std::fs::create_dir(&inputs.state).unwrap();
         std::fs::set_permissions(&inputs.state, PermissionsExt::from_mode(0o700)).unwrap();
         let recorded = LINES.lines().filter(|line| *line == P90).count();

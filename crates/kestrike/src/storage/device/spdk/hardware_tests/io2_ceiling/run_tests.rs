@@ -57,7 +57,7 @@ fn both_tools_are_handed_the_words_of_their_commands_in_order() {
             "--workload",
             "SEALED",
             "--device",
-            "/dev/nvme1n1",
+            "@ROOT@/node",
             "--fio",
             "@ROOT@/fio",
             "--job",

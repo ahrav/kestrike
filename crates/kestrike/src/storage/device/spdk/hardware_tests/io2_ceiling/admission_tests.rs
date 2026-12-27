@@ -165,12 +165,13 @@ fn a_volume_with_a_binding_on_record_is_refused_by_the_device_s_variable() {
     }
 }
 
-/// A volume whose serial is another than the one the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL` is refused by the device's variable. The named volume is taken, and so is each where the caller names none. The serial is the one that the variable gave first: a second answer of none drops nothing.
+/// A volume whose serial is another than the one the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL` is refused by the device's variable, and a caller that names none by the serial's own: the run writes the volume. The named volume is taken. The serial is the one that the variable gave first: a second answer of none drops nothing.
 #[test]
 fn a_volume_that_the_caller_did_not_name_is_refused_by_the_device_s_variable() {
     let probed = "vol0123456789abcdef";
     let named = |serial: Option<&str>| serial_admitted(serial.map(OsStr::new), probed);
-    assert_eq!(named(None), Ok(()));
+    let unnamed = "KESTRIKE_CELL_ADMITTED_SERIAL: this entry writes the volume, so it takes none whose serial the caller does not name";
+    assert_eq!(named(None), Err(unnamed.to_owned()));
     assert_eq!(named(Some(probed)), Ok(()));
     let refusal = r#"KESTRIKE_CELL_DEVICE: the volume's serial reads "vol0123456789abcdef", and KESTRIKE_CELL_ADMITTED_SERIAL names another"#;
     for other in ["vol0123456789abcde0", "vol0123456789abcdef0", ""] {
@@ -395,6 +396,39 @@ fn a_program_that_another_account_can_supply_is_refused_as_fio_s() {
     let (root, caller, other) = (0, 1000, 1001);
     assert!(supplied(root, 0o755, caller) && supplied(caller, 0o755, caller));
     assert!(!supplied(other, 0o755, caller) && !supplied(other, 0o755, root));
+}
+
+/// `fio-run` opens the path of fio's program again, so a path is taken only where root and the command's user alone can put another entry on it. A directory that its group or others can write refuses each path that leads through it, by a link of a directory of the user's own as well, and one with the sticky bit does not while the user owns the entry. No case makes an entry of another account.
+#[test]
+fn a_path_on_which_another_account_can_put_a_program_is_refused_as_fio_s() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new();
+    let [shared, own] = ["shared", "own"].map(|name| dir.path().join(name));
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::create_dir(&own).unwrap();
+    let (file, link) = (shared.join("fio"), own.join("link"));
+    std::fs::write(&file, b"\x7fELF").unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("../shared/fio", &link).unwrap();
+    let rule = "a path on which root and the command's user alone can put another entry";
+    for (mode, taken) in [
+        (0o755, true),
+        (0o775, false),
+        (0o757, false),
+        (0o1777, true),
+    ] {
+        std::fs::set_permissions(&shared, PermissionsExt::from_mode(mode)).unwrap();
+        for path in [&file, &link] {
+            let refused = refused("FIO", &path.display().to_string(), rule);
+            let given = program(path).map(|(path, _)| path);
+            let expected = if taken {
+                Ok(path.clone())
+            } else {
+                Err(refused)
+            };
+            assert_eq!(given, expected, "{mode:o}");
+        }
+    }
 }
 
 /// A refusal of a path states its variable, the path and the rule it breaks: fio's for a path that `/usr/bin/env` reads as an assignment, and the state's for a state directory that does not resolve, with what the read gave.

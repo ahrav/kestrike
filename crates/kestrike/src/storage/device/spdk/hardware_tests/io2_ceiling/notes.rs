@@ -8,16 +8,16 @@ place of the case that text names, with that text's variables under the class ch
 with no KESTRIKE_CELL_TARGETS, and with no KESTRIKE_CELL_STEP, which is refused. Beside them:
   KESTRIKE_CELL_ADMITTED_SERIAL
                              the serial of the volume to write, as the record that approved the volume states it
-                             and not as the node shows it. Set it, though the shared text calls it optional or
-                             names none: unset, the run writes whatever volume stands at KESTRIKE_CELL_DEVICE
+                             and not as the node shows it. The shared text calls it optional or names none, and
+                             this entry refuses a run without it
   KESTRIKE_CELL_FIO          fio's program, an absolute path that holds no '=' and leads through no mount of
                              type proc, to a regular file with an execute bit of at most 268435456 bytes that root
                              or the command's user owns and that neither its group nor others can write, outside
                              the names a run keeps in the state directory. fio-run opens the path again by its
-                             name and runs the program as root, so root and the command's user alone can write
-                             each directory that the path leads through, one behind a link among them. Use fio
-                             3.32: measure-judge fio takes the output of no other release, which it reads only
-                             behind the run
+                             name and runs the program as root, so the path is refused where another account can
+                             put an entry on it, one behind a link among them. Keep it so until the writers'
+                             end. Use fio 3.32: measure-judge fio takes the output of no other release, which it
+                             reads only behind the run
 KESTRIKE_CELL_DEVICE is the volume's kernel node, with no binding on record and one block of 4096 bytes behind the
 span. Its serial is compared with the named one once, ahead of fio-run, and another volume is refused there. fio-run
 and fio then open the node by its name, so a volume that takes the name behind that check is written: the check of
@@ -33,8 +33,8 @@ The run writes the volume. It starts two commands of the sealed tools, each unde
   measure-judge fio --workload W --output P --receipt Q
 W, P and Q are sealed copies of the workload file, of O and of R. J, O and R are cell-raw-job, cell-raw-output and
 cell-raw-receipt in the state directory, each with a dot, the run's name, a dot and the cycle behind it. They stay
-there, and a second run of one run and cycle is refused until they and a .part file beside R are moved away, which
-waits for the writers' end below. A receipt that stands is no sign of that end.
+there, and a second run of one run and cycle is refused until each of them that stands, and a .part file beside R
+where one stands, is moved away, which waits for the writers' end below. A receipt that stands is no sign of it.
 The writers' end is reached where this command has returned, fio-run and every fio it started have exited and no
 process holds the node. From ahead of the run until then, behind a timeout or an interruption as well, the operator
 keeps the state path, J, O, R, the node's name and fio's file unchanged, and keeps off the volume every other host,

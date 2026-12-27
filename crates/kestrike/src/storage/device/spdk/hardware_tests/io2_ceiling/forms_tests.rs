@@ -44,7 +44,12 @@ const CALLS: [(&str, &str); 14] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 19] = [
+const CURED: [(&str, &str); 20] = [
+    // The run starts fio's program as root by its path, so no other account may put another program there.
+    (
+        "fio_placed(state, &path)?;",
+        "fio_placed(state, &path)?; held_alone(&path)?;",
+    ),
     // The removal of the mark by hand is offered at the state path, so only while that path names the locked directory.
     (
         "let note = match own",
@@ -145,7 +150,8 @@ const CURED: [(&str, &str); 19] = [
 ];
 
 /// The items that the cures and the table add, which the kind's driver has none of, the functions that read a sum, an end or a run for another file, and the operator's note, which is written anew and compared with no text: it names no case and no ids, and it states what the cures ask of the operator.
-const ADDED: [&str; 19] = [
+const ADDED: [&str; 20] = [
+    "held_alone",
     "adopting",
     "childless",
     "reported",

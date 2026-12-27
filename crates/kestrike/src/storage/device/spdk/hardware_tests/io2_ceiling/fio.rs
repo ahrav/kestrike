@@ -1,6 +1,6 @@
 //! fio's program: the form of its path, its digest, and its place apart from the names that the cell's own check reserves in the state directory and the two of the kind's capture samples. Its refusals stand ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
 //!
-//! - SUPPLIED-AT-THE-READ: the owner, the mode and the digest of the program are those of the file that the admission read. No descriptor of it is kept, and a run is handed the path, which `fio-run` resolves again. So they say nothing of a file put at the name behind that read, and no link and no directory on the path is held to an owner. The operator keeps the path and the file's bytes unchanged until the run's writers have ended.
+//! - SUPPLIED-AT-THE-READ: the owner, the mode and the digest of the program are those of the file that the admission read, and each directory on its path was root's or the command's user's alone to change then. No descriptor of it is kept, and a run is handed the path, which `fio-run` resolves again. So they say nothing of a file that one of the two puts at the name behind that read. The operator keeps the path and the file's bytes unchanged until the run's writers have ended.
 
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
@@ -29,7 +29,7 @@ pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -
     sha256_within(&file, meta.len(), timely).ok()
 }
 
-/// fio's program as the variable names it, with its digest: the path in the form [`fio_named`] takes, held by [`fio_placed`] apart from the names it reserves in the state directory `state`, and the file read under the clock and its limit, as [SUPPLIED-AT-THE-READ](self) states. A read that the limit ends is refused by the limit's variable.
+/// fio's program as the variable names it, with its digest: the path in the form [`fio_named`] takes, held by [`fio_placed`] apart from the names it reserves in the state directory `state` and by [`held_alone`] to the accounts that can change it, and the file read under the clock and its limit, as [SUPPLIED-AT-THE-READ](self) states. A read that the limit ends is refused by the limit's variable.
 pub(super) fn fio_of(
     var: &dyn Fn(&str) -> Option<OsString>,
     state: &Path,
@@ -37,6 +37,7 @@ pub(super) fn fio_of(
 ) -> Result<(PathBuf, String), String> {
     let path = fio_named(var)?;
     fio_placed(state, &path)?;
+    held_alone(&path)?;
     let refused = |rule: &str| cell_form::refused("FIO", &path.display().to_string(), rule);
     match executable_sha256(&path, &mut || inside(clock(), limit_us)) {
         Some(Hashed::Whole(sha256)) => Ok((path, sha256)),
@@ -67,6 +68,52 @@ pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
             "a path at or below neither name of the measure case's capture samples in the state directory",
         ),
         Ok(false) => Ok(()),
+    }
+}
+
+/// Refuses the absolute `path` unless root and the command's user alone can put another entry on it, at each level of the path and of a link's target. The directory that holds the entry is one that [`cell_form::supplied`] takes, or one of theirs with the sticky bit whose entry one of the two owns, which no other account can then replace. A level that cannot be read and the 41st link refuse the path.
+fn held_alone(path: &Path) -> Result<(), String> {
+    // SAFETY: `geteuid` has no precondition.
+    let caller = unsafe { libc::geteuid() };
+    let kept = |holder: &std::fs::Metadata, entry: &std::fs::Metadata| {
+        let sticky = holder.mode() & 0o1000 != 0 && cell_form::supplied(entry.uid(), 0, caller);
+        let mode = if sticky { 0 } else { holder.mode() };
+        cell_form::supplied(holder.uid(), mode, caller)
+    };
+    let parts = |path: &Path| -> Vec<OsString> {
+        let parts = path.components().rev();
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    let walked = || -> std::io::Result<bool> {
+        let (mut pending, mut at, mut links) = (parts(path), PathBuf::from("/"), 0);
+        while let Some(part) = pending.pop() {
+            let holder = std::fs::symlink_metadata(&at)?;
+            match part.to_str() {
+                Some("/") => at = PathBuf::from("/"),
+                Some("..") => drop(at.pop()),
+                _ => {
+                    at.push(&part);
+                    let entry = std::fs::symlink_metadata(&at)?;
+                    if !kept(&holder, &entry) || links == 40 {
+                        return Ok(false);
+                    }
+                    if entry.is_symlink() {
+                        links += 1;
+                        pending.extend(parts(&std::fs::read_link(&at)?));
+                        at.pop();
+                    }
+                }
+            }
+        }
+        Ok(true)
+    };
+    match walked() {
+        Ok(true) => Ok(()),
+        _ => Err(cell_form::refused(
+            "FIO",
+            &path.display().to_string(),
+            "a path on which root and the command's user alone can put another entry",
+        )),
     }
 }
 

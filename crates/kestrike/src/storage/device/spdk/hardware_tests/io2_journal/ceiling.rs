@@ -16,7 +16,7 @@ pub(super) const CEILINGS: Table = &[
 
 /// Ends the process with the command's status, since libtest's own failure status is 101.
 #[test]
-#[ignore = "needs a cell: root, a disposable Multi-Attach io2 volume on its kernel node with no binding on record, fio 3.32, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
+#[ignore = "needs a cell: root, a disposable Multi-Attach io2 volume on its kernel node with no binding on record, fio 3.32, a state directory of this cell alone, the serial of that volume in KESTRIKE_CELL_ADMITTED_SERIAL and the KESTRIKE_CELL_* variables of the usage text"]
 fn characterize() {
     said::entered();
     std::process::exit(queued(|| {
