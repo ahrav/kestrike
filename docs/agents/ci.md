@@ -1322,9 +1322,15 @@ Activation restores the job condition, moves `barriers` to `FAST_JOBS` and
 `isa-aarch64` to `HEAVY_JOBS`, and removes their `PENDING_JOBS` entries after
 the native prerequisites and receipts have been validated. A change that
 restores the condition of `barriers`, `isa-aarch64` or `tag-compare-aarch64`
-first shows, on that job's runner, the record `share/spdk-sys/build.txt` of
-the install at `/opt/spdk-v25.05.1-aarch64`, with a `Patches:` line that holds
-the digest of the tree's patch set. Aggregation judges
+first shows, on that job's runner, that the runner's operator made the
+install at `/opt/spdk-v25.05.1-aarch64` by the whole act that
+[Runner capacity and isolation](#runner-capacity-and-isolation) states for an
+install under `/opt`: root's one act on the empty directory where root owns
+`/opt`, the one user's run of `crates/spdk-sys/native/install.sh build` into
+it, and the install made read-only for the account that runs jobs. It shows
+two things of that install: its record `share/spdk-sys/build.txt`, with a
+`Patches:` line that holds the digest of the tree's patch set, and that the
+account that runs jobs cannot write it. Aggregation judges
 a barrier receipt in the process of the bounded child that reads the lane's
 artifact (`barrier_judgment` of
 `crates/kestrike-tools/src/verify_receipts/barrier.rs`), and that judgment's
@@ -8144,7 +8150,12 @@ records with `"outcome": "timeout"`, without a class:
   twice on the aarch64 host, one run after the other since both build into
   one target directory. The environment holds the workflow-level `env` values
   of `.github/workflows/agent-checks.yml` and the `barriers` job's
-  `SPDK_PKG_CONFIG_PATH`, with `EVIDENCE` unset. One run is in a temporary
+  `SPDK_PKG_CONFIG_PATH`, with `EVIDENCE` unset. The job's
+  `SPDK_PKG_CONFIG_PATH` names the install at `/opt/spdk-v25.05.1-aarch64`,
+  so the host holds that install as well, made as
+  [Runner capacity and isolation](#runner-capacity-and-isolation) states,
+  beside the install at the build script's default path that the list of the
+  host's needs above names. One run is in a temporary
   worktree of the head commit, where the run passes, and the other in a second
   temporary worktree of the head where `patch -p0` at the top level applied
   the mutant's `diff` from the run directory's `list.json`. With `EVIDENCE`
