@@ -12,7 +12,7 @@ use super::super::super::store::{
 };
 use super::super::super::store_tests::{page, record, seeded, shard};
 use super::{
-    Cover, Entry, Fencing, FencingRefusal, Interval, PageRequest, Progress, Withdraw,
+    Answer, Cover, Entry, Fencing, FencingRefusal, Interval, PageRequest, Progress, Withdraw,
     decode_entries, page_len, page_of,
 };
 use crate::failover::records::{CoveragePage, Record, ShardRecord};
@@ -1813,7 +1813,14 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
     assert_eq!(Some(known.version()), stored_version(&store).next());
     let (committed, asked) = (commits(&store, 0), store.0.borrow().asked());
     let third = fencing.cover_begin(&[entry(0, 5, 9)]).unwrap().unwrap();
-    let Ok(Cover::Next(reread)) = fencing.cover_end(third.run(&mut client)) else {
+    let third = third.run(&mut client);
+    let refused = Err(StoreError::Refused(Refusal::Condition));
+    assert!(
+        matches!(&third.answer, Answer::Written { written, .. } if *written == refused),
+        "the third write fails its condition and is not rejected for its size: {:?}",
+        third.answer
+    );
+    let Ok(Cover::Next(reread)) = fencing.cover_end(third) else {
         panic!("the third write fails its condition on the version the store holds");
     };
     assert_eq!(store.release(), [Outcome::Committed(known.version())]);
@@ -1827,7 +1834,14 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
         known.value(),
         "the stored page lacks the lost entry"
     );
-    let answer = fencing.cover_end(reread.run(&mut client));
+    let reread = reread.run(&mut client);
+    let own = earlier().get();
+    assert!(
+        matches!(&reread.answer, Answer::Reread { read: Ok(read), .. } if read.value().fence == own),
+        "the page that the re-read returns carries the fence of the tenure's session: {:?}",
+        reread.answer
+    );
+    let answer = fencing.cover_end(reread);
     assert_eq!(
         answer.as_ref().err(),
         Some(&regressed()),
