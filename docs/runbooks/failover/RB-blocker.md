@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 148 |
+| Revision | 149 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -960,7 +960,13 @@ successor observation or a planned exit closed the flip first. It ends at its ne
 While a restart holds (`Exit::Held`), the host agent's health bit reads false where the held shard's record names
 this host owner and a standby on another host (HOST-HEALTH in `host/agent.rs`). A shard that this host took over at its own nomination and has not served since is the exception: its hold leaves the bit as it is, and so opens no takeover by itself. The standby's detector reads the
 declared failure and its arbiter nominates on the ordinary quorum while its counted votes read silent or declared
-and fewer than `self_suspect` declarations stand (DECLARED-BRAKE in `failover/detect/host.rs`). The declaration
+and fewer than `self_suspect` declarations stand (DECLARED-BRAKE in `failover/detect/host.rs`). The standby's own
+health bit bars no nomination and a prober's own bit bars no DEAD vote, against a host that reads declared and
+against one that reads silent; a host that suspects its own link, or whose clock is untrusted, does neither. The
+standby's own declaration counts as one toward the brake, and a fault that a host does not declare is outside the
+brake. A DEAD vote that
+reads declared counts toward no quorum beside a silent reading: a standby that stops hearing the declaring host
+nominates no shard of it until its own reading turns declared again. The declaration
 nominates the held shard and each other shard of the host whose tenure the host's unhealthy heartbeat leaves
 out. That heartbeat lists each tenure whose last Report is younger than the restart grace, and a shard whose
 tenure it lists on an active volume keeps its owner (`Watch::kept` in the same file). The takeover's
@@ -983,8 +989,9 @@ compare-and-swap clears the standby's name, so one nomination yields at most one
 - **Expected invariant:** the standby takes the shard over once: the record then names the standby owner at
   `E + 1` with no standby.
 - **Timeout:** `{takeover_wait}`.
-- **Deviation:** the standby suspects itself (`self-suspect-host`) or at least `self_suspect` peers declare at
-  once: the brake holds, and a correlated declaration nominates only with a second observer class; the only
+- **Deviation:** the standby suspects itself (`self-suspect-host`) or at least `self_suspect` hosts declare at
+  once, the standby's own host among them: the brake holds, and a correlated declaration nominates only with a
+  second observer class; the only
   production observer class is the host agents' (`PROBER_CLASS`, `host/agent.rs`). Escalate to
   `{escalation_owner}`. The record names no standby: no takeover ends the hold. The shard's need reads standby, not
   fresh, while the owner's host reads live with a live attach of the active volume (`need_of` in
@@ -2828,8 +2835,10 @@ record the entry and escalate to `{escalation_owner}` with it.
   `entries.named` true, and the host part reads `health` `healthy` and `detector.self_suspect_us` 0. Phase
   `standby` alone shows no such host: a waiting process publishes it for an unnamed host and for one whose pair is
   not enrolled (`standing` in `host/recover.rs`), and only an enrolled standby the record names runs the takeover.
-  The arbiter declines the nomination of an unhealthy observer, and the detector reading describes its last tick
-  only. A standby that fails one of these reads is not live. These reads do not show that the standby's
+  A standby whose `health` reads `unhealthy` can take the shard onto a host that already holds a failed shard, and
+  no run shows that such a host loads it; a host that suspects itself nominates nothing, and the detector reading
+  describes its
+  last tick only. A standby that fails one of these reads is not live. These reads do not show that the standby's
   nomination forms. `nominate` in `failover/arbiter.rs` declines `Quorum` unless the standby's counted votes name
   at least `k` placement partitions (`QUORUM_MIN` is 2), and `ClockUntrusted` unless the standby's clock is
   trusted and its sample is no older than `clock_age`. The host report carries the second fact alone: its `detector` part

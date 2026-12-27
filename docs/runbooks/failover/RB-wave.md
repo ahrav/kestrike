@@ -246,7 +246,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   blocker such as `Placement` or `CensusFull`, `StandbySilent` on a shard whose named standby the loop reads
   silent (`ShardPlan::name_silent`), a reading it makes for a standby with no wait entry only beside an owner whose report does not read `health`
   `unhealthy` and for a standby whose host stands at three unhealthy reports
-  whatever the owner's report reads, and `SelfSuspect` or `QuorumUnreachable` on a `Protected` shard
+  whatever the owner's report reads, once that standby's own takeover is neither due nor running or has had the
+  fence's bound and one silent window, and `SelfSuspect` or `QuorumUnreachable` on a `Protected` shard
   whose owner reads lost and whose standby cannot gather a quorum (`plan::Zone::protected_blocker`). The survey
   matches a held restart only while the owner reads live (`observe::held_restart`). Under `OwnerNotReady` the
   owner reads other than live, and under those two labels of a `Protected` shard it reads lost, so the hold the
