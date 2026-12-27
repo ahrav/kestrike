@@ -42,7 +42,12 @@ pub(crate) struct ExtentRoot {
     pub(super) held_units: u64,
     /// The first `hold_count` entries identify the held runs.
     pub(super) holds: [HeldRun; HOLD_LIMIT],
+    /// Best-fit volumes set `cursor` to [`BEST_FIT`]. On address-ordered volumes, `cursor` is 0, the unit after the last placement, or the start of the free run that a return joined at `cursor`. For a nonzero address-order `cursor`, unit `cursor - 1` is taken.
+    pub(super) cursor: u64,
 }
+
+/// `BEST_FIT` is the [`ExtentRoot::cursor`] of a best-fit volume; it exceeds every unit a volume holds.
+pub(super) const BEST_FIT: u64 = u64::MAX;
 
 impl Default for ExtentRoot {
     fn default() -> Self {
@@ -59,6 +64,7 @@ impl Default for ExtentRoot {
             holds: [HeldRun::default(); HOLD_LIMIT],
             hold_count: 0,
             held_units: 0,
+            cursor: BEST_FIT,
         }
     }
 }
@@ -226,6 +232,8 @@ enum Fit {
     Indexed { found: Found, start: u64, len: u64 },
     /// The first fit at `start`, which begins the unindexed maximal run `start..high`.
     Fallback { start: u64, high: u64 },
+    /// `start..high` is the maximal free run selected in address order. The index may hold that run.
+    Ordered { start: u64, high: u64 },
 }
 
 /// The extent allocator of one volume, over tables it borrows and never grows.
@@ -326,6 +334,7 @@ impl<'t> ExtentAllocator<'t> {
             holds: [HeldRun::default(); HOLD_LIMIT],
             hold_count: 0,
             held_units: 0,
+            cursor: BEST_FIT,
         };
         let mut allocator = Self::attach(root, space, nodes);
         allocator.index_init(capacity);
@@ -434,13 +443,28 @@ impl<'t> ExtentAllocator<'t> {
     }
 
     /// `restore_runs` runs [`restored_runs`](Self::restored_runs) over tables a prior [`init`](Self::init) sized, keeping their payload units, metadata units, index capacity and charge, each read before the blank state overwrites the root; it returns true when the runs and totals are valid and the root's charge is positive.
+    /// Restored tables of an address-ordered volume stay address-ordered, with the cursor [`place_in_order`](Self::place_in_order) sets.
     pub(crate) fn restore_runs(
         (root, space, nodes): (&'t mut ExtentRoot, &'t mut [u64], &'t mut [RunNode]),
         held: impl Iterator<Item = (u64, u64)> + Clone,
         totals: (usize, usize),
     ) -> bool {
         let shape = Self::shape_of(root);
-        Self::restored_runs(shape, (root, space, nodes), held, totals).is_ok()
+        let ordered = root.cursor != BEST_FIT;
+        match Self::restored_runs(shape, (root, space, nodes), held, totals) {
+            Ok(mut allocator) => {
+                if ordered {
+                    allocator.place_in_order();
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// `place_in_order` enables address-ordered placement. The cursor starts at the lowest start address among the longest free runs, or at unit 0 when every unit is taken. Reservations select the lowest fitting run at or after the cursor, wrapping to the lowest fitting run in the volume if needed.
+    pub(crate) fn place_in_order(&mut self) {
+        self.root.cursor = self.longest_run_at().map_or(0, |(start, _)| start);
     }
 
     /// The payload units, metadata units, index capacity and charge a prior [`init`](Self::init) set on `root`.
@@ -566,7 +590,9 @@ impl<'t> ExtentAllocator<'t> {
             _ => return Err(ExtentRefusal::NoFit { units }),
         };
         self.prefetch(match fit {
-            Fit::Indexed { start, .. } | Fit::Fallback { start, .. } => start,
+            Fit::Indexed { start, .. }
+            | Fit::Fallback { start, .. }
+            | Fit::Ordered { start, .. } => start,
         });
         let taken = match fit {
             // The minimum precedes the narrowing: a run can hold `2^32` or more extents of `n` units.
@@ -611,22 +637,11 @@ impl<'t> ExtentAllocator<'t> {
                 }
                 start
             }
-            Fit::Fallback { start, high } => {
-                self.mark(start, n, false);
-                self.update(
-                    start,
-                    start + n,
-                    Change::Split {
-                        low: start,
-                        start,
-                        end: start + n,
-                        high,
-                    },
-                );
-                let (rest, rest_len) = plan::remainder(start, n, high);
-                self.offer(rest, rest_len);
-                self.split_placeable(high - start, rest_len);
-                start
+            Fit::Fallback { start, high } => self.take_low(start, n, high),
+            Fit::Ordered { start, high } => {
+                self.unindex(start, high - start);
+                self.root.cursor = start + n;
+                self.take_low(start, n, high)
             }
         };
         self.root.ledger = ledger;
@@ -645,10 +660,14 @@ impl<'t> ExtentAllocator<'t> {
 
     /// The placement of `n` units, leaving the tables unchanged: the smallest indexed key at least `(n, 0)`, else first fit, which then finds the maximal run around its start.
     /// An index miss with a root that shows a fitting run means every fitting run was dropped, so the first fit lies in an unindexed run.
+    /// An address-ordered volume places by [`next_fit`](Self::next_fit).
     #[inline(always)]
     fn search(&mut self, n: u64) -> Option<Fit> {
         if self.longest_run() < n {
             return None;
+        }
+        if self.root.cursor != BEST_FIT {
+            return self.next_fit(n);
         }
         if let Some(found) = self.index_best_fit(n) {
             let (start, mut len) = key_run(found.key);
@@ -664,6 +683,43 @@ impl<'t> ExtentAllocator<'t> {
         );
         let high = start + self.free_after(start);
         Some(Fit::Fallback { start, high })
+    }
+
+    /// The caller requires a root summary with `longest_run() >= n`. On an address-ordered volume, `next_fit` leaves the tables unchanged and selects the lowest fitting run at or after `cursor`, wrapping to the lowest fitting run in the volume if needed.
+    /// For a nonzero address-order `cursor`, unit `cursor - 1` is taken, so even a fit at `cursor` starts a maximal free run.
+    #[inline(never)]
+    fn next_fit(&mut self, n: u64) -> Option<Fit> {
+        let start = match self.fit_from(self.root.cursor, n) {
+            Some(start) => start,
+            None => self.first_fit(n)?,
+        };
+        debug_assert!(
+            start == 0 || self.space[((start - 1) / 64) as usize] >> ((start - 1) % 64) & 1 == 0,
+            "an address-order fit starts a maximal free run"
+        );
+        let last = start + n - 1;
+        let high = last + self.free_after(last);
+        Some(Fit::Ordered { start, high })
+    }
+
+    /// The caller supplies an unindexed maximal free run `start..high`. `take_low` allocates its lowest `n` units and offers the remainder to the index.
+    #[inline(always)]
+    fn take_low(&mut self, start: u64, n: u64, high: u64) -> u64 {
+        self.mark(start, n, false);
+        self.update(
+            start,
+            start + n,
+            Change::Split {
+                low: start,
+                start,
+                end: start + n,
+                high,
+            },
+        );
+        let (rest, rest_len) = plan::remainder(start, n, high);
+        self.offer(rest, rest_len);
+        self.split_placeable(high - start, rest_len);
+        start
     }
 
     /// `len` is the length of the maximal free run a reservation split, and `rest` the length of the run's free remainder.
@@ -745,6 +801,9 @@ impl<'t> ExtentAllocator<'t> {
         self.mark(start, len, true);
         let (low, high) = plan::joined(start, end, self.free_before(start), self.free_after(end));
         self.update(start, end, Change::Joined { low, high });
+        if end == self.root.cursor {
+            self.root.cursor = low;
+        }
         let c = self.root.charge;
         if low == start && high == end {
             self.offer_at(start, len, own);
@@ -942,6 +1001,11 @@ impl ExtentAllocator<'_> {
         self.root.index.capacity as usize
     }
 
+    /// The cursor of an address-ordered volume, or `None` on a best-fit volume.
+    pub(crate) fn cursor(&self) -> Option<u64> {
+        (self.root.cursor != BEST_FIT).then_some(self.root.cursor)
+    }
+
     /// Asserts the module's invariants: the ledger against the set bits, the placeable count against the free runs, the clear tail, every summary against the bitmap, the index's tree shape and entries, and an index that holds every free run while nothing was dropped.
     pub(crate) fn check(&self, metadata_units: u64) {
         let free = self.free_set();
@@ -992,6 +1056,18 @@ impl ExtentAllocator<'_> {
                 self.space[words - 1] >> tail,
                 0,
                 "bits past the volume stay clear"
+            );
+        }
+        let cursor = self.root.cursor;
+        if cursor != BEST_FIT {
+            assert!(
+                cursor <= self.root.payload_units,
+                "an address-order cursor stays within the volume"
+            );
+            assert!(
+                cursor == 0
+                    || self.space[((cursor - 1) / 64) as usize] >> ((cursor - 1) % 64) & 1 == 0,
+                "the unit below an address-order cursor is taken"
             );
         }
         self.summaries_check(&free);

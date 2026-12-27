@@ -1033,9 +1033,18 @@ impl TableImage {
         }
     }
 
+    /// `ordered` is true for a volume whose `write_join` is nonzero. Such a
+    /// volume joins adjacent payload writes into one device command, so its
+    /// allocator places in address order, its eviction takes members in
+    /// queue order and a warm load links its members by extent start.
+    pub(crate) fn ordered(config: &ValidatedConfig) -> bool {
+        config.volume().write_join > 0
+    }
+
     /// Writes every table of `control` to its initial state: every slot free
     /// and in the free-slot set, cursors at zero, and the extent allocator
-    /// with one free run covering the volume.
+    /// with one free run covering the volume, address-ordered when
+    /// [`ordered`](Self::ordered) holds.
     ///
     /// # Safety
     ///
@@ -1082,10 +1091,13 @@ impl TableImage {
                 &mut *self.extent_space.slice_ptr(control).as_ptr(),
                 &mut *self.extent_index.slice_ptr(control).as_ptr(),
             );
-            if initialized.is_err() {
+            let Ok(mut extents) = initialized else {
                 unreachable!(
                     "validation admitted the volume's units and slot count, the layout sized both tables from them, and the largest object's first extent charges at least one unit"
                 );
+            };
+            if Self::ordered(config) {
+                extents.place_in_order();
             }
             self.records.init(control, |_| Record::free());
             self.tails.init(control, |_| 0);
