@@ -1889,7 +1889,7 @@
    "region": [{"step": "3", "field": "Action"}],
    "in": ["| none, with `entries.metadata` `stale-session` | | A cold open found a valid root whose generation stands at or above its session (`MetadataOutcome::StaleSession`) and wrote nothing; the bring-up holds with no retirement request.",
           "On a shard of shared reach the hold ends by itself: the supervisor starts the process again behind every end, each start's own bump raises `E` by one and its session's activated epoch by two, and the first start whose session stands above the roots' generation resets both roots and serves an empty index (`Decision::Reset` in `storage/recovery/root.rs`).",
-          "a record that begins at `E = 0` over a volume that an earlier record reset `n` times is held at `n` starts and resets at start `n + 1`; under a higher generation no start is held, and under a lower one every start is.",
+          "a record that begins at `E = 0` over a volume whose roots an earlier record's start at `E = n` wrote is held at `n` starts and resets at start `n + 1`; under a higher generation no start is held, and under a lower one every start is. At `n = 1` no entry reads this label: the fresh start ends at its look, and the next start resets.",
           "To have the medium read as it stands, stop the owner process ahead of its next start: `TBD - BLOCKS EXECUTION`, as [step T2](#step-t2-stop-the-stalled-owner-process) states that stop (no owner process or supervisor ships on this tree).",
           "Retain the medium and the record and escalate to `{escalation_owner}` with the owner entry and the shard record item. |"]},
   {"case": "the_committed_blocker_runbook_names_the_pair_of_two_format_ids_a_committed_label_opens_over_and_the_holds_that_remain",
