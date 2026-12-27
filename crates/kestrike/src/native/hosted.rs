@@ -2454,13 +2454,18 @@ fn held(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
 /// Takes the lock of `held`, the directory the step's walk judged at
 /// `directory`, which a refusal names as `what`. Where
 /// another holder has it, the lock is tried again every [`LOCK_TURN`] until
-/// it is free or `wait` has passed. Each try comes back at once, so the
-/// wait ends at its bound, and a wait of zero is one try.
+/// it is free or `wait` has passed. Each try comes back at once, and a
+/// wait of zero is one try.
+/// After `WouldBlock`, `taken` schedules a retry if time remains. A sleep
+/// overrun can delay a retry past the end of `wait`, and that retry takes
+/// a lock that is free by then.
 ///
 /// # Errors
 ///
-/// The line of a lock another holder kept for the whole of `wait`, and of
-/// a lock that cannot be taken, which is not tried again.
+/// `taken` returns the line of another holder when a try fails with
+/// `WouldBlock` and `wait` has elapsed since the first try began. For
+/// acquisition errors other than `WouldBlock`, `taken` returns the lock's
+/// line immediately.
 fn taken(
     held: &HeldDirectory,
     directory: &Path,
