@@ -2825,3 +2825,17 @@ little free space; the case of the reserve's refusal reads the free
 space of its state file system and passes a reserve above it.
 The one-host run of the pinned image and the two-host check are the
 end-to-end checks.
+
+The unit tests make their scratch directories under `TMPDIR`, or `/tmp`
+where it is unset, and the `host` target makes its cases' directories
+under `tmp` of Cargo's target directory, `target/tmp` by default,
+whatever `TMPDIR` reads, both by the rule `run` holds its state
+directory to: `TMPDIR`, or that `tmp`, and each directory above it up to
+`/` belongs to root or to the user who runs the tests, and its group or
+others can write it only where it is sticky. Where a user namespace
+shows root's directories under another user ID, as it can show `/home`
+and `/tmp`, each unit test that makes a scratch directory under one of
+them fails with `<directory> holds <scratch directory> and belongs to
+another user`. Run the unit tests with `TMPDIR` set to a directory that
+meets the rule; the `host` target needs a target directory that meets
+it.
