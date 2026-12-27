@@ -144,7 +144,7 @@ pub fn exists(path: &Path) -> io::Result<bool> {
 
 /// `listing` gives the names of the entries of `directory` in byte order, and an empty list where
 /// [`exists`] gives `false` for `directory`, which it calls ahead of the open. A failed open of kind
-/// `NotFound`, `NotADirectory` or `PermissionDenied`, or with `ELOOP`, yields an empty list.
+/// `NotFound` or `NotADirectory`, or with `ELOOP`, yields an empty list.
 ///
 /// # Errors
 ///
@@ -159,9 +159,7 @@ pub fn listing(directory: &Path) -> io::Result<Vec<OsString>> {
         Err(error)
             if matches!(
                 error.kind(),
-                io::ErrorKind::NotFound
-                    | io::ErrorKind::NotADirectory
-                    | io::ErrorKind::PermissionDenied
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
             ) || error.raw_os_error() == Some(libc::ELOOP) =>
         {
             return Ok(Vec::new());
