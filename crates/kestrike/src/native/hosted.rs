@@ -240,8 +240,11 @@
 //!   `TOLD` behind the ready record's publication. Behind the end
 //!   record's publication the start's lines for the error stream and its
 //!   end line go out on one helper thread, which the start waits on for at
-//!   most `SAID`: a line no reader takes is lost, changes no status and
-//!   holds the process and its locks no longer than that. The
+//!   most `SAID`. If the wait expires while the helper is writing, the
+//!   helper continues: it can still write all or part of a line if its
+//!   reader accepts it before process exit. The start keeps its status in
+//!   either case, and the wait holds the process and its locks for at most
+//!   `SAID`. The
 //!   environment's native log of its initialization goes out there too,
 //!   ahead of the start's own lines: the start has its environment stage
 //!   keep that log in place of the stage's write of it to the error
@@ -281,8 +284,10 @@
 //!   step ends at 1 or at 2. The usage of refused words is a best effort
 //!   as a start's last lines are: a helper thread, which starts with the
 //!   calling thread's mask, writes it through a duplicate of the error
-//!   stream, and the step waits on it for at most `SAID`, so a line no
-//!   reader takes is lost and the step still ends at 2. A `stop` that runs keeps the disposition and
+//!   stream, and the step waits on it for at most `SAID`. If the wait
+//!   expires while that helper is writing, the helper continues: it can
+//!   still write all or part of the usage if its reader accepts it before
+//!   process exit. The step keeps its exit status in either case. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
