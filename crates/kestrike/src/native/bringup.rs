@@ -840,7 +840,9 @@ impl Custody {
 
 /// The environment's native log of one start, in the one slot the start's
 /// stages and its caller share: the environment's stage fills the slot,
-/// and whoever takes the log first has it, so it goes out once. The slot's
+/// once a start, and whoever takes the log first has it, so a start's log
+/// goes out once. The slot does not close: a take leaves it empty until
+/// the next fill. The slot's
 /// lock is held for the fill and for the take alone, never across a write
 /// of the log.
 #[derive(Debug, Clone, Default)]
@@ -852,8 +854,9 @@ impl KeptLog {
         *self.slot() = Some(log);
     }
 
-    /// Takes the log out of the slot: `None` for a slot that holds none or
-    /// an empty one, and for every take behind the first.
+    /// Takes the log that stands in the slot out of it, so each kept log
+    /// goes to one taker: `None` for a slot that holds none or an empty
+    /// one, as it does behind a take until the next [`keep`](Self::keep).
     pub(crate) fn take(&self) -> Option<String> {
         self.slot().take().filter(|log| !log.is_empty())
     }
