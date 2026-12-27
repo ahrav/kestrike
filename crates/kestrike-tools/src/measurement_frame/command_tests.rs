@@ -1807,6 +1807,28 @@ fn the_verdict_is_recorded_above_gate_head_with_the_retained_receipts_digest() {
     );
 }
 
+/// A campaign whose id takes its target has no id where the field of the target's cell key holds a
+/// lone surrogate: `report` ends with the fault of the id's part at exit 2 and writes no receipt. The
+/// case changes the cell alone, so the cited receipt still reads; a report that left such a key out
+/// of the id would write a receipt and exit 1.
+#[test]
+fn a_target_key_that_no_id_hashes_ends_the_report_with_no_receipt() {
+    let mut twin = Twin::new(&valued(regressing));
+    let cell = TARGET.replace(r#""rto""#, r#""\ud800""#);
+    object(at_mut(&mut twin.campaign.value, "target")).insert("cell", word(&cell));
+    assert_eq!(
+        twin.report(&mut standing),
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: "measurement-frame: refused: the campaign id's part '\\ud800' holds a lone \
+                  surrogate, which has no UTF-8 form\n"
+                .to_owned(),
+        }
+    );
+    assert!(!twin.receipt().exists());
+}
+
 #[test]
 fn a_receipt_the_campaign_does_not_derive_is_refused() {
     let twin = Twin::new(&valued(regressing));
