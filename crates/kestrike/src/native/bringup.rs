@@ -136,6 +136,7 @@ use super::dataplane::{
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::pci::Command;
 use super::recovery::RecoveryWatch;
@@ -1137,6 +1138,16 @@ impl<P: Platform> Stages<P> for Native {
 /// stage, `()` for a client, and the body gets it too. The environment's
 /// core is the calling thread's.
 ///
+/// `lines` is the caller's writer for the log the port's driver writes at a
+/// re-initialization, which a recovery of the transport runs on the thread
+/// that polls it: the port offers that log to `lines` a line a write, and
+/// `lines` takes a line whole or refuses it without a wait, so the polling
+/// thread writes that log to no descriptor and waits on no reader of it.
+/// The handoff counts each line it refuses, and the caller reads its tally.
+/// The environment's own log of its initialization is not offered to
+/// `lines`: the environment's stage echoes it to the environment's stream
+/// on the calling thread, ahead of the port.
+///
 /// `_lock` is the caller's to pair with `mappings`: the lock of the state
 /// directory the mappings were read from, as
 /// [`OwnerLock::mappings`] reads them. The call borrows it, so no bind or
@@ -1213,6 +1224,7 @@ pub fn bring_up<P, C, B, R>(
     mappings: &Mappings,
     _lock: &OwnerLock,
     supervisor: Arc<dyn Supervisor>,
+    lines: &Handoff,
     platform: P,
     budget: &mut EngineBudget,
     caller: &mut C,
@@ -1229,6 +1241,7 @@ where
         mappings,
         None,
         supervisor,
+        Some(lines),
         platform,
         budget,
         caller,
@@ -1247,6 +1260,12 @@ where
 /// bring-up then uses that reservation and takes none of its own. A
 /// reservation handed over is given back where a stale inventory ends the
 /// start ahead of it.
+///
+/// `lines` is the start's writer for its port's reset log, where the
+/// caller lends one: the port the start attaches then offers each
+/// re-initialization's log to it ([`EnaPort::replay_to`]). A start that
+/// lends none leaves its port the environment's replay, whose write waits
+/// on the environment's stream.
 #[expect(
     clippy::too_many_arguments,
     reason = "the arguments of `bring_up`, the binding of its stages and the caller's reservation"
@@ -1257,6 +1276,7 @@ pub(crate) fn run<P, S, C, B, R>(
     mappings: &Mappings,
     reserved: Option<Reservation<'static>>,
     supervisor: Arc<dyn Supervisor>,
+    lines: Option<&Handoff>,
     platform: P,
     budget: &mut EngineBudget,
     caller: &mut C,
@@ -1334,6 +1354,7 @@ where
         config,
         mappings,
         supervisor,
+        lines,
         ran: Vec::new(),
         platform: PhantomData,
     };
@@ -1422,6 +1443,8 @@ struct Start<'s, P, S> {
     config: &'s DataplaneConfig<'s>,
     mappings: &'s Mappings,
     supervisor: Arc<dyn Supervisor>,
+    /// The writer the start's caller lent for the port's reset log.
+    lines: Option<&'s Handoff>,
     ran: Vec<ReleaseStage>,
     platform: PhantomData<fn(P)>,
 }
@@ -1444,7 +1467,7 @@ macro_rules! stage {
     };
 }
 
-impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
+impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// The stages from the registration to the burst, the body, and the
     /// release through the caller's detach: everything that borrows the
     /// environment, which finishes once this returns. `view` receives the
@@ -1474,6 +1497,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         Result<Option<Watchdog>, Refused<C::Error>>,
     )
     where
+        's: 'e,
         C: CallerStage<P>,
         B: for<'b> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
     {
@@ -1513,6 +1537,10 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 return (Err(StartError::PortAttach(error)), release.map(Some));
             }
         };
+        // The port gets this bring-up's writer behind its attach and ahead of the port's own start, so each recovery it runs replays to that writer.
+        if let Some(lines) = self.lines {
+            port.replay_to(lines);
+        }
         caller.completed(Stage::PortAttach);
         // The device the port's attach leased, kept here because a body may take the port's proof and its lease with it.
         let leased = port.device_lease().map(DeviceLease::device);

@@ -135,6 +135,9 @@ struct Watched<'a, 'c, const POLLS: usize = AMPLE> {
     loading: Vec<usize>,
     steps: Arc<AtomicUsize>,
     exchange: Option<(u64, Exchange<'a>)>,
+    /// When `POLLS < AMPLE`, the rig batches `clear` format commands into the poll after the format request so cold opens fit the warm-load poll budget.
+    clear: usize,
+    unformatted: bool,
 }
 
 impl<'a, 'c> Watched<'a, 'c> {
@@ -145,6 +148,10 @@ impl<'a, 'c> Watched<'a, 'c> {
 
 impl<'a, 'c, const POLLS: usize> Watched<'a, 'c, POLLS> {
     fn patient(arena: &'a BufferArena<TestPlatform>, shape: &Shape, now: &'c Cell<u64>) -> Self {
+        let layout = shape.layout().expect("the shape lays out");
+        let region =
+            crate::failover::records::delta_blocks(&layout) * crate::storage::IO_UNIT as u64;
+        let clear = region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize;
         Self {
             sim: Sim::shaped(arena, shape),
             now,
@@ -161,6 +168,8 @@ impl<'a, 'c, const POLLS: usize> Watched<'a, 'c, POLLS> {
             loading: Vec::new(),
             steps: Arc::default(),
             exchange: None,
+            clear,
+            unformatted: false,
         }
     }
 }
@@ -176,6 +185,7 @@ impl<'a, const POLLS: usize> Rig<'a> for Watched<'a, '_, POLLS> {
         authority: ServingAuthority,
     ) -> RigVolume<'s, 'a, Self::Disk> {
         self.starts += 1;
+        self.unformatted = false;
         let volume = self.sim.attach(storage, authority);
         self.depths.push(volume.table_report().depth);
         volume
@@ -195,12 +205,22 @@ impl<'a, const POLLS: usize> Rig<'a> for Watched<'a, '_, POLLS> {
         {
             *polls += 1;
         }
+        let bootstrapping = crate::storage::MetadataOutcome::Bootstrapping;
+        let formatting =
+            std::mem::take(&mut self.unformatted) && volume.metadata_outcome() == bootstrapping;
+        if POLLS < AMPLE && formatting {
+            for _ in 0..self.clear {
+                self.sim.step(volume, out);
+            }
+        }
         match &mut self.exchange {
             Some((from_us, exchange)) if self.now.get() >= *from_us => {
                 exchange.step(&mut self.sim, volume, out);
             }
             _ => self.sim.step(volume, out),
         }
+        self.unformatted =
+            volume.metadata_outcome() == crate::storage::MetadataOutcome::Unformatted;
         if let (Some(from_us), Some(control)) = (self.unproven_from_us, self.sim.control())
             && self.now.get() >= from_us
         {
