@@ -178,10 +178,12 @@ fn only_eviction_and_the_return_name_the_visited_bit() {
             "evict.rs: if candidate(current & !VISITED) && visits >= 2 && tables.queue().members_len() >= 2 {",
             "evict.rs: if current & VISITED != 0 {",
             "evict.rs: let set = SlotState::Resident.bits() | VISITED;",
+            "evict.rs: let unit = if current & VISITED == 0 {",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
-            "evict.rs: use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_MARKS};",
+            "evict.rs: use super::word::{self, ABANDONED, ANCHORED, EVICTED, RESERVED, STATE, VISITED, WRITE_MARKS};",
+            "evict.rs: } else if !retired && candidate(current & !VISITED) {",
             "reserve.rs: !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS),",
             "reserve.rs: self, FLAGS, INCARNATION, MARKER, POLICY, RANGE_DROPPED, STATE, VISITED, WRITE_FAILED,",
         ]

@@ -61,6 +61,20 @@
 //! when that member is its victim, so their misses overlap the work between
 //! the two steps.
 //!
+//! Window. A step whose volume holds fewer than two free runs of the kept
+//! run's length selects by address instead of by the hand: `select_window`
+//! names the next member of the cheapest window of that many contiguous
+//! units, where a window is free units, extents whose eviction is in flight
+//! and the direct extents of residents the index's anchor alone holds, and a
+//! unit of a resident whose visited bit is set costs two and a half units of
+//! one whose bit is clear. The hand keeps its place. A step with no short
+//! reading of the domain selects a window's member or nothing; one with a
+//! short reading falls back to the hand's member where no window exists or
+//! a slot holds a sequence. A member whose commit evicts nothing is named
+//! again by the next step. The step reads every slot's record under the pool
+//! gate and sorts the extents, so its work grows with the volume's slots,
+//! and its allowance does not pay for it.
+//!
 //! Mark. The first pool-gate hold the next eviction takes applies a pending
 //! mark before any selection, and the call ends with one try to apply it
 //! itself; a busy gate leaves it pending. The mark applies only while the
@@ -95,6 +109,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use super::allocation::{AllocationId, Departure, Owned, RetireOutcome, retire_held};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::gate::GateError;
+use super::held::Held;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::policy::{MARK_EXPIRED, MARK_NONE, POLICY_NONE, PendingMark, PolicySlot, Queue};
@@ -104,7 +119,7 @@ use super::recovery::{epoch_of, reusable};
 use super::remove::RemoveError;
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
-use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_MARKS};
+use super::word::{self, ABANDONED, ANCHORED, EVICTED, RESERVED, STATE, VISITED, WRITE_MARKS};
 use crate::index::HASH_CHARGE;
 
 /// Shard-gate attempts one commit makes.
@@ -299,13 +314,36 @@ impl<P: Platform> Storage<P> {
         let mut behind_refused = None;
         let refuse_replacing = true;
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
-            if !admit(tables, budget) {
+            let short = admit(tables, budget);
+            let target = live.telemetry().kept_run();
+            // With no kept run the step reads no extent and selects as the hand does.
+            let spans = (target > 0).then(|| read_spans(tables, live)).flatten();
+            let ready = (spans.as_ref()).map_or(READY_RUNS, |spans| ready_runs(spans, target));
+            if !short && ready >= READY_RUNS {
                 return None;
             }
             let Some(steps) = budget.remaining().checked_sub(reserve) else {
                 report.budget_exhausted = true;
                 return None;
             };
+            if let Some(spans) = spans.filter(|_| ready < READY_RUNS) {
+                let room = room_beside(live.image.retired_limit, tables.domain.retired_units);
+                match select_window(spans, (target, ready), room) {
+                    Window::Member((slot, incarnation), units) => {
+                        report.visited = 1;
+                        report.units = units as usize;
+                        pay_visits(budget, report.visited);
+                        return Some(Victim::read(live, slot, incarnation));
+                    }
+                    // Where a reading of the domain is short and no window can make the run, the hand's next
+                    // member wherever it lies is the choice.
+                    Window::None if short => {}
+                    Window::Wait | Window::None => {
+                        report.beyond_allowance = true;
+                        return None;
+                    }
+                }
+            }
             let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
             let round = &self.maintain.allowance;
             let chosen = select_within_allowance(
@@ -909,6 +947,211 @@ fn pass_behind(
     report.visited += visited;
     pass.victim = pass.victim.or(marked);
     pass
+}
+
+/// Runs of `target` free units headroom keeps ready: the run the next claim of that length takes, and a second
+/// one, so a claim that splits the first finds the next already made.
+const READY_RUNS: u64 = 2;
+
+/// What the window search charges for each unit of a resident whose visited bit is clear, and of one whose bit is
+/// set. A cost by the unit takes a large resident no sooner than small ones of the same units.
+const UNREAD_COST: u64 = 2;
+const READ_COST: u64 = 5;
+
+/// The cost of a span no window crosses.
+const BARRED: u64 = u64::MAX;
+
+/// What [`select_window`] found.
+enum Window {
+    /// The cheapest window's next member to evict, as its slot and incarnation, and the units of its extent.
+    Member((usize, u32), u32),
+    /// The cheapest window needs no further eviction, or its next member's charge exceeds the room the retired
+    /// allowance leaves: returns of retired extents complete it.
+    Wait,
+    /// No run of free units and evictable residents is as long as the target.
+    None,
+}
+
+/// One run of units as the window search reads it.
+#[derive(Clone, Copy)]
+struct Span {
+    start: u64,
+    len: u64,
+    /// Zero for free units and for an eviction in flight, [`BARRED`] for units no eviction of this step frees and
+    /// for a free run that is ready as it stands.
+    cost: u64,
+    /// The resident that holds the units, with the incarnation its word carries.
+    member: Option<(usize, u32)>,
+    /// The units are an extent whose eviction is in flight.
+    flight: bool,
+}
+
+/// The volume's units in address order as the window search reads them: each direct extent a slot holds, each run
+/// the allocator's hold set keeps, and between them the free runs. A slot holds its extent from its claim to the
+/// extent's return, so the units no extent and no hold accounts for are the free ones, and the free units past the
+/// last extent are the ledger's free units less the gaps before it.
+///
+/// `None` where a slot holds a sequence, whose extents its block lists and this read does not follow, and where
+/// the extents read overlap or leave more gaps than the ledger has free units.
+///
+/// The read visits every slot's record under the pool gate and sorts what it read, so its work grows with the
+/// volume's slots, and no allowance pays for it.
+fn read_spans(tables: &mut Tables<'_>, live: &Pool) -> Option<Vec<Span>> {
+    let span = |start, len, cost, member, flight| Span {
+        start,
+        len,
+        cost,
+        member,
+        flight,
+    };
+    let mut held = Vec::new();
+    for (slot, record) in live.records().iter().enumerate() {
+        let current = record.ident.load(Ordering::Relaxed);
+        let state = current & STATE;
+        let retired = state == SlotState::Retired.bits();
+        if !retired && state != SlotState::Resident.bits() && state != SlotState::Filling.bits() {
+            continue;
+        }
+        let Held::Direct(locator) = Held::decode(record.locator())? else {
+            return None;
+        };
+        let (start, len) = (locator.start_unit(), u64::from(locator.len_units()));
+        if len == 0 {
+            continue;
+        }
+        held.push(if retired && current & EVICTED != 0 {
+            span(start, len, 0, None, true)
+        } else if !retired && candidate(current & !VISITED) {
+            let unit = if current & VISITED == 0 {
+                UNREAD_COST
+            } else {
+                READ_COST
+            };
+            let member = (slot, word::incarnation(current));
+            span(start, len, unit * len, Some(member), false)
+        } else {
+            span(start, len, BARRED, None, false)
+        });
+    }
+    let free_units = tables.free_units();
+    let holds = tables.extents();
+    held.extend((holds.holds().iter()).map(|run| span(run.start, run.len, BARRED, None, false)));
+    held.sort_unstable_by_key(|span| span.start);
+    let mut spans = Vec::with_capacity(2 * held.len() + 1);
+    let (mut end, mut gaps) = (0, 0);
+    for extent in held {
+        if extent.start < end {
+            return None;
+        }
+        if extent.start > end {
+            spans.push(span(end, extent.start - end, 0, None, false));
+            gaps += extent.start - end;
+        }
+        end = extent.start + extent.len;
+        spans.push(extent);
+    }
+    let last = free_units.checked_sub(gaps)?;
+    if last > 0 {
+        spans.push(span(end, last, 0, None, false));
+    }
+    Some(spans)
+}
+
+/// Whether `span` is a run of free units.
+fn is_free(span: &Span) -> bool {
+    span.cost == 0 && !span.flight
+}
+
+/// Runs of `target` free units among `spans`, a longer run counted once for each whole `target` in it. A free
+/// run stands between two extents, so no two free runs join.
+fn ready_runs(spans: &[Span], target: u64) -> u64 {
+    let free = spans.iter().filter(|span| is_free(span));
+    free.map(|span| span.len / target).sum()
+}
+
+/// Selection where the volume holds fewer than [`READY_RUNS`] free runs of `target` units: the next member of
+/// the cheapest window of `target` contiguous units, instead of the hand's next member wherever it lies. The
+/// kernel's lumpy reclaim frees a high-order block the same way, from the pages beside one reclaimed page, and a
+/// log-structured file system's cleaner picks its segment by the same cost.
+///
+/// A window is a run of free units, of extents whose eviction is in flight and of direct extents of residents the
+/// index's anchor alone holds. It costs [`UNREAD_COST`] for each unit of such a resident whose visited bit is clear
+/// and [`READ_COST`] for each unit of one whose bit is set; of two windows of one cost the one that evicts fewer
+/// units is cheaper, and of two such the lower one. A free run of `target` units or more is ready as it stands and
+/// bars the windows beside it, as do a filling slot's extent, a leased or unpublished resident's, a retired
+/// slot's that is not in flight and a held run.
+///
+/// `spans` is [`read_spans`]'s reading, `ready` its count of ready runs, and `room` the units the retired
+/// allowance leaves for a victim's charge.
+fn select_window(mut spans: Vec<Span>, (target, ready): (u64, u64), room: Option<u64>) -> Window {
+    for span in &mut spans {
+        if is_free(span) && span.len >= target {
+            span.cost = BARRED;
+        }
+    }
+    // A window that needs no further eviction is a run in the making. It counts beside the runs that are ready, and
+    // while the two fall short the search goes on beside it, so two runs are made at once.
+    let mut made = ready;
+    let (low, high) = loop {
+        match cheapest(&spans, target) {
+            None if made > ready => return Window::Wait,
+            None => return Window::None,
+            Some((0, low, high)) => {
+                made += 1;
+                if made >= READY_RUNS {
+                    return Window::Wait;
+                }
+                for span in &mut spans[low..=high] {
+                    span.cost = BARRED;
+                }
+            }
+            Some((_, low, high)) => break (low, high),
+        }
+    };
+    let next =
+        (spans[low..=high].iter()).find_map(|span| span.member.map(|member| (member, span.len)));
+    match next {
+        Some((member, len)) if room.is_some_and(|room| len <= room) => {
+            Window::Member(member, len as u32)
+        }
+        _ => Window::Wait,
+    }
+}
+
+/// The cheapest window of `target` contiguous units among `spans`, which lie in address order: its cost and the
+/// positions of its first and last span. Of two windows of one cost the one that evicts fewer units is cheaper, and
+/// of two such the lower one.
+fn cheapest(spans: &[Span], target: u64) -> Option<(u64, usize, usize)> {
+    let evicted = |span: &Span| if span.cost > 0 { span.len } else { 0 };
+    let mut best: Option<(u64, u64, usize, usize)> = None;
+    let (mut low, mut end) = (0, 0);
+    let (mut units, mut cost, mut taken) = (0_u64, 0_u64, 0_u64);
+    for (high, span) in spans.iter().enumerate() {
+        let joins = span.start == end;
+        end = span.start + span.len;
+        if span.cost == BARRED {
+            (low, units, cost, taken) = (high + 1, 0, 0, 0);
+            continue;
+        }
+        if !joins {
+            (low, units, cost, taken) = (high, 0, 0, 0);
+        }
+        units += span.len;
+        cost += span.cost;
+        taken += evicted(span);
+        // The shortest window that ends at this span is the cheapest that does.
+        while units - spans[low].len >= target {
+            units -= spans[low].len;
+            cost -= spans[low].cost;
+            taken -= evicted(&spans[low]);
+            low += 1;
+        }
+        if units >= target && best.is_none_or(|(least, fewest, ..)| (cost, taken) < (least, fewest))
+        {
+            best = Some((cost, taken, low, high));
+        }
+    }
+    best.map(|(cost, _, low, high)| (cost, low, high))
 }
 
 fn room_beside(limit: u64, retired: u64) -> Option<u64> {

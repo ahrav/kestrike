@@ -73,7 +73,8 @@
 //! member and `free_units.saturating_sub(escrow_units) + in_flight_units <
 //! low_units` (LOW-UNITS), `longest_run + in_flight_units < kept_run`
 //! (KEPT-RUN) or `free_slots + filling_slots + in_flight < min_free_slots`
-//! (FREE-SLOTS). The free units
+//! (FREE-SLOTS), and one member of a window while the volume holds fewer
+//! than two free runs of `kept_run` units, whatever the three read. The free units
 //! are the ledger's whole free units, whatever runs they lie in.
 //! Held capacity never counts as headroom, promised units count as held,
 //! and in-flight evictions count as headroom. While grace is blocked,
@@ -88,8 +89,12 @@
 //! builder's placement that finds no free run before moving any units raises
 //! it to the units of the extent it waits for, and a warm load's fold raises
 //! it to the units of the longest one-extent object it installed. While
-//! KEPT-RUN reads short, each successful Headroom eviction returns one
-//! policy-selected victim. Returned units satisfy KEPT-RUN when they form a
+//! the volume holds fewer than two free runs of the kept run's units, each
+//! successful Headroom eviction returns the next member of the cheapest
+//! window of that many contiguous units, as the `evict` module's selection
+//! states, so the run is made where it costs the fewest residents; a step
+//! takes the hand's member wherever it lies only where a reading is short
+//! and no window exists. Returned units satisfy KEPT-RUN when they form a
 //! contiguous free run at least as long as the target. After a claim,
 //! KEPT-RUN reads short only if the longest remaining free run is shorter
 //! than the target. Warm loading sets the target before the first claim.
