@@ -302,7 +302,7 @@ const OPTIONS: [Opt; 5] = [
 /// `rejected input: <sentence>` and 2, where the manifest cannot be read or is refused, `registry` or
 /// `revision` fails, a receipt cannot be read or decoded, the manifest declares no such profile,
 /// [`judge_profile`] returns a fault, or the credited or not credited line holds a surrogate, which
-/// UTF-8 cannot encode. It writes that line through [`say`], which escapes each code point of
+/// UTF-8 cannot encode. It writes its one line through [`say`], which escapes each code point of
 /// U+0000 to U+001F, U+007F to U+009F, U+2028 and U+2029 as Python's `repr` does, so the answer is
 /// one line whatever a name or a text in it holds. A usage fault writes the reader's usage and
 /// refusal to `err`
