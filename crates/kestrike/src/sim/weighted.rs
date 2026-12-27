@@ -29,7 +29,10 @@
 //!   draw is integer arithmetic.
 //! - A class is drawn with odds equal to its kind's share, whatever its
 //!   candidate count, and each candidate of the drawn class with the same
-//!   probability. Equal shares draw every runnable class alike.
+//!   probability. Equal shares draw every runnable class alike. Each draw
+//!   reduces a 64-bit word modulo a count, the shares' sum or the class's
+//!   candidates, so a remainder's probability is within 2^-64 of its exact
+//!   value.
 //! - Every share is at least one, so every runnable class keeps a positive
 //!   part of each turn: the hook orders the events of one instant and holds
 //!   none back past it, and the controller still moves the clock only when
