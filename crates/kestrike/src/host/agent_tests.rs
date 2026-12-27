@@ -8451,15 +8451,40 @@ fn a_starting_status_whose_label_is_not_held_ends_a_latch_whose_successor_the_ce
 fn a_starting_status_delivered_again_behind_its_own_final_status_changes_no_latch_and_no_row() {
     let records = [record(1, OWN, Some(11))];
     let volume = records[0].active;
+    let moved = [ShardRecord {
+        attempts: records[0].attempts + 2,
+        ..records[0]
+    }];
+    let other = [record(2, OWN, Some(11))];
+    // During restart grace, `agent.healthy(now)` returns `false` for `held_final` and `true` for `first_report`.
     let finals = [
-        held_final(&records[0], run(8)),
-        first_report(&records[0], 8),
+        (held_final(&records[0], run(8)), false),
+        (first_report(&records[0], 8), true),
     ];
-    for last in finals {
-        let shape = last.entry.unwrap().held_shape();
+    type History<'a> = (
+        &'a str,
+        Option<&'a [ShardRecord]>,
+        &'a [&'a [ShardRecord]],
+        bool,
+    );
+    let histories: [History<'_>; 3] = [
+        ("the latch stands", None, &[], true),
+        ("a sync dropped the latch", None, &[&other, &records], false),
+        ("a sync kept the latch unset", Some(&moved), &[], false),
+    ];
+    for ((last, healthy), (history, with, later, stands)) in
+        (finals.iter()).flat_map(|last| histories.iter().map(move |history| (*last, *history)))
+    {
+        let name = format!("{:?}, {history}", last.entry.unwrap().held_shape());
         let starting = starting_behind(&records[0], 8, None);
         let mut agent = synced(&records, &[starting]);
-        assert_eq!(held_entries(&mut agent, REPORT_US, &[last]), 1, "{shape:?}");
+        sealed_entries(&mut agent, REPORT_US, &[last], with);
+        let mut now = REPORT_US;
+        for sync in later {
+            now += REPORT_US;
+            sealed_entries(&mut agent, now, &[], Some(sync));
+        }
+        now += REPORT_US;
         let row = |agent: &Agent| {
             let kept = agent
                 .statuses
@@ -8467,26 +8492,27 @@ fn a_starting_status_delivered_again_behind_its_own_final_status_changes_no_latc
                 .find(|kept| kept.status.volume == volume);
             kept.map(|kept| (kept.status.phase, kept.at))
         };
-        let (before, healthy) = (row(&agent), agent.healthy(REPORT_US));
-        assert_eq!(
-            held_entries(&mut agent, 2 * REPORT_US, &[starting]),
-            1,
-            "{shape:?}: the replay keeps the latch"
-        );
-        assert_eq!(row(&agent), before, "{shape:?}: the replay moves no row");
-        assert_eq!(agent.healthy(2 * REPORT_US), healthy, "{shape:?}");
+        let (before, latched) = (row(&agent), agent.latched.clone());
+        assert_eq!(latched.len(), usize::from(stands), "{name}");
+        assert_eq!(agent.healthy(now), healthy, "{name}");
+        sealed_entries(&mut agent, now, &[starting], None);
+        assert_eq!(agent.latched, latched, "{name}: the replay moves no latch");
+        assert_eq!(row(&agent), before, "{name}: the replay moves no row");
+        assert_eq!(agent.healthy(now), healthy, "{name}");
     }
 }
 
 #[test]
 fn a_latch_carried_by_a_later_starting_status_ends_at_the_restart_grace_and_moves_no_health() {
     let records = [record(1, OWN, Some(11))];
-    for last in [
+    let finals = [
         held_final(&records[0], run(7)),
         first_report(&records[0], 7),
-    ] {
-        let shape = last.entry.unwrap().held_shape();
+    ];
+    for (last, second) in finals.iter().flat_map(|last| [(*last, 8), (*last, 9)]) {
+        let shape = (last.entry.unwrap().held_shape(), second);
         let starting = starting_behind(&records[0], 8, Some(Ended::Held));
+        let later = starting_behind(&records[0], second, Some(Ended::Held));
         let mut agent = synced(&records, &[last]);
         let mut bare = synced(&records, &[]);
         assert_eq!(
@@ -8501,8 +8527,8 @@ fn a_latch_carried_by_a_later_starting_status_ends_at_the_restart_grace_and_move
         );
         let carried = REPORT_US;
         let again = carried + RESTART_GRACE_US / 2;
-        assert_eq!(held_entries(&mut agent, again, &[starting]), 1, "{shape:?}");
-        sealed_entries(&mut bare, again, &[starting], None);
+        assert_eq!(held_entries(&mut agent, again, &[later]), 1, "{shape:?}");
+        sealed_entries(&mut bare, again, &[later], None);
         for (after, kept) in [(RESTART_GRACE_US, 1), (RESTART_GRACE_US + REPORT_US, 0)] {
             let now = carried + after;
             assert_eq!(
@@ -8563,31 +8589,95 @@ fn a_final_refusal_taken_with_no_status_of_its_run_leaves_the_row_of_a_starting_
     let records = [record(1, OWN, Some(11))];
     let volume = records[0].active;
     let closing = Status::idle(records[0].shard, volume, run(7), Phase::Closing);
-    for with_row in [true, false] {
-        let before: &[Status] = if with_row { &[closing] } else { &[] };
-        let mut agent = synced(&records, before);
-        let mut bare = synced(&records, before);
+    let cases = [
+        ("a Closing row of an earlier run", vec![closing], None),
+        ("no row", vec![], None),
+        (
+            "a latch of an earlier run",
+            vec![first_report(&records[0], 7)],
+            Some(Ended::Held),
+        ),
+    ];
+    for (name, before, label) in cases {
+        let mut agent = synced(&records, &before);
+        let mut bare = synced(&records, &before);
         let last = first_report(&records[0], 8);
-        let starting = starting_behind(&records[0], 8, None);
-        assert_eq!(
-            held_entries(&mut agent, REPORT_US, &[last]),
-            1,
-            "{with_row}"
-        );
+        let starting = starting_behind(&records[0], 8, label);
+        assert_eq!(held_entries(&mut agent, REPORT_US, &[last]), 1, "{name}");
         sealed_entries(&mut bare, REPORT_US, &[starting], None);
         assert_eq!(
             row_of(&agent, volume),
             Some((run(8), Phase::Starting)),
-            "{with_row}"
+            "{name}"
+        );
+        assert_eq!(
+            (agent.healthy(REPORT_US), bare.healthy(REPORT_US)),
+            (label.is_none(), label.is_none()),
+            "{name}: a row labelled held reads a hold inside the grace"
         );
         for now in [2 * REPORT_US, RESTART_GRACE_US, 2 * RESTART_GRACE_US] {
             sealed_entries(&mut agent, now, &[], None);
             sealed_entries(&mut bare, now, &[], None);
-            assert_eq!(agent.healthy(now), bare.healthy(now), "{with_row} at {now}");
+            assert_eq!(agent.healthy(now), bare.healthy(now), "{name} at {now}");
         }
         assert!(
             !agent.healthy(2 * RESTART_GRACE_US),
-            "{with_row}: silent past the grace"
+            "{name}: silent past the grace"
+        );
+    }
+}
+
+#[test]
+fn a_carried_latch_that_ends_ahead_of_its_grace_leaves_the_next_latch_of_its_volume_its_own() {
+    let records = [record(1, OWN, None)];
+    let other = [record(2, OWN, None)];
+    let unlabelled = starting_behind(&records[0], 9, None);
+    type End<'a> = (
+        &'a str,
+        &'a [Status],
+        Option<&'a [ShardRecord]>,
+        Option<&'a [ShardRecord]>,
+    );
+    let ends: [End<'_>; 2] = [
+        (
+            "a sync with no record of the shard",
+            &[],
+            Some(&other),
+            Some(&records),
+        ),
+        (
+            "a Starting status with no exit label",
+            &[unlabelled],
+            None,
+            None,
+        ),
+    ];
+    let held = |agent: &mut Agent, now, statuses: &[Status], sync| {
+        let entries = sealed_entries(agent, now, statuses, sync);
+        let held = entries.iter().filter(|entry| entry.held_shape().is_some());
+        held.count()
+    };
+    for (name, statuses, sync, relisted) in ends {
+        let mut agent = synced(&records, &[first_report(&records[0], 7)]);
+        let starting = starting_behind(&records[0], 8, Some(Ended::Held));
+        let carried = REPORT_US;
+        assert_eq!(held(&mut agent, carried, &[starting], None), 1, "{name}");
+        assert_eq!(
+            held(&mut agent, 2 * REPORT_US, statuses, sync),
+            0,
+            "{name}: the carried latch ends"
+        );
+        let last = first_report(&records[0], 9);
+        assert_eq!(
+            held(&mut agent, 3 * REPORT_US, &[last], relisted),
+            1,
+            "{name}"
+        );
+        let past = carried + RESTART_GRACE_US + REPORT_US;
+        assert_eq!(
+            held(&mut agent, past, &[], None),
+            1,
+            "{name}: one grace behind the earlier latch's carried status"
         );
     }
 }
@@ -8657,12 +8747,20 @@ fn a_refusal_s_latch_keeps_no_row_of_an_unlisted_role_past_the_restart_grace() {
         Check::FirstReport(Failed(None)),
         Check::Lineage(Lineage::Preempt(Failed(None))),
     ];
-    for check in checks {
+    let (shard, volume) = (records[0].shard, records[0].active);
+    let rows = [
+        Status::idle(shard, volume, run(8), Phase::Closing),
+        starting_behind(&records[0], 8, None),
+        starting_behind(&records[0], 8, Some(Ended::Held)),
+    ];
+    for (check, row) in checks
+        .iter()
+        .flat_map(|check| rows.iter().map(move |row| (check.clone(), *row)))
+    {
         let last = refused_final(&records[0], run(8), check);
-        let shape = last.entry.unwrap().held_shape();
-        let closing = Status::idle(records[0].shard, records[0].active, run(8), Phase::Closing);
-        let mut agent = synced(&records, &[closing]);
-        let mut bare = synced(&records, &[closing]);
+        let shape = (last.entry.unwrap().held_shape(), row.phase, row.ended);
+        let mut agent = synced(&records, &[row]);
+        let mut bare = synced(&records, &[row]);
         sealed_entries(&mut agent, REPORT_US, &[last], None);
         sealed_entries(&mut bare, REPORT_US, &[], None);
         let lagging = RESTART_GRACE_US + 2 * REPORT_US;

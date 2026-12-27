@@ -312,6 +312,8 @@ struct Newest {
     incarnation: Incarnation,
     shard: Shard,
     accounted: bool,
+    /// `ended` stays true for `incarnation` once the agent takes a status of it that [`Agent::final_held`] accepts.
+    ended: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1123,7 +1125,10 @@ impl Agent {
             let latched = (self.latched.iter()).find(|held| held.volume == status.volume);
             let replayed = status.phase == Phase::Starting
                 && status.entry.is_none()
-                && latched.is_some_and(|held| held.incarnation == status.incarnation);
+                && newest.is_some_and(|at| {
+                    let kept = &self.newest[at];
+                    kept.ended && kept.incarnation == status.incarnation
+                });
             if older || replayed {
                 continue;
             }
@@ -1146,10 +1151,12 @@ impl Agent {
                 continue;
             }
             let first = newest.is_none_or(|at| status.incarnation > self.newest[at].incarnation);
+            let ended = Self::final_held(status);
             let run = match newest {
                 Some(at) => {
                     let kept = &mut self.newest[at];
                     kept.accounted &= !first;
+                    kept.ended = ended || (kept.ended && !first);
                     (kept.incarnation, kept.shard) = (status.incarnation, status.shard);
                     at
                 }
@@ -1159,6 +1166,7 @@ impl Agent {
                         incarnation: status.incarnation,
                         shard: status.shard,
                         accounted: false,
+                        ended,
                     });
                     self.newest.len() - 1
                 }
