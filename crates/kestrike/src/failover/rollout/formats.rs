@@ -366,8 +366,8 @@ impl FormatSet {
 }
 
 /// For [`Family::Link`], `target` must read every version `present` writes when `rollback` is false; `present`
-/// must read every version `target` writes when `rollback` is true. For all other families, each build must read
-/// every version the other writes.
+/// must read every version `target` writes when `rollback` is true. [`compatible`] skips the families of
+/// LOOP-RULES. For every other family, each build must read every version the other writes.
 ///
 /// # Errors
 ///
