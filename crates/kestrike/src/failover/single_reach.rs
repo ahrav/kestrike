@@ -84,8 +84,8 @@ use crate::failover::fresh::{Activated, LocalRecords};
 use crate::failover::poll::{Contradiction, Holder, contradiction};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, EXECUTION, Enrollment, Execution, Layout, Lineage, Reach, Record, ShardRecord,
-    SuccessorRule, TenureBinding, VolumeRecord,
+    CreationSource, EXECUTION, Enrollment, Execution, Layout, Lineage, PastLimit, Reach, Record,
+    ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
 };
 use crate::failover::restart::{
     self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
@@ -127,7 +127,7 @@ pub enum Start {
 pub trait Device {
     fn built(&self) -> Statement;
 
-    fn admit(&mut self, reach: Reach) -> Result<(), Start>;
+    fn admit(&mut self, own: Pair, reach: Reach) -> Result<(), Start>;
 
     fn start(&mut self, reach: Reach) -> Result<(), Start>;
 
@@ -141,6 +141,7 @@ pub enum SingleReachCheck {
     Records(StoreError),
     Deposed,
     Reach(Reach),
+    PastLimit(PastLimit),
     Fresh,
     Restart,
     Volume(Trigger),
@@ -246,7 +247,9 @@ pub struct Restart<'a> {
 }
 
 impl Restart<'_> {
-    /// ```
+    /// The compiler reports E0624 when another crate calls `Restart::run`:
+    ///
+    /// ```compile_fail,E0624
     /// use kestrike::failover::restart::LocalSource;
     /// use kestrike::failover::single_reach::{Device, HoldSource, Restart};
     /// use kestrike::storage::store::{Client, Store, WatermarkLog};
@@ -260,22 +263,7 @@ impl Restart<'_> {
     ///     let _ = restart.run(client, local, device);
     /// }
     /// ```
-    ///
-    /// ```compile_fail,E0277
-    /// use kestrike::failover::restart::LocalSource;
-    /// use kestrike::failover::single_reach::{Device, HoldSource, Restart};
-    /// use kestrike::storage::store::{Client, Store, WatermarkLog};
-    ///
-    /// fn run<S: Store, L: WatermarkLog>(
-    ///     restart: &Restart<'_>,
-    ///     client: &mut Client<S, L>,
-    ///     local: &impl LocalSource,
-    ///     device: &mut impl Device,
-    /// ) {
-    ///     let _ = restart.run(client, local, device);
-    /// }
-    /// ```
-    pub fn run<S: Store, L: WatermarkLog>(
+    pub(crate) fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         local: &impl HoldSource,
@@ -426,6 +414,9 @@ fn records<S: Store, L: WatermarkLog>(
     if reach == Reach::Shared || record.reach != reach {
         return Err(refuse(SingleReachCheck::Reach(record.reach)));
     }
+    if let Err(past) = record.within_limit() {
+        return Err(refuse(SingleReachCheck::PastLimit(past)));
+    }
     Ok((shard, volume))
 }
 
@@ -441,6 +432,9 @@ fn judge(
             return Err(SingleReachCheck::AttachPending);
         }
         Some(Contradiction::Retire(trigger)) => return Err(SingleReachCheck::Volume(trigger)),
+        Some(Contradiction::Unnamed) => {
+            return Err(SingleReachCheck::Volume(Trigger::VolumeState));
+        }
         Some(Contradiction::Ended) => return Err(SingleReachCheck::Local(Local::Ended)),
     }
     exhausted(shard).map_err(SingleReachCheck::Exhausted)
@@ -503,7 +497,7 @@ pub struct Fresh {
 }
 
 impl Fresh {
-    pub fn run<S: Store, L: WatermarkLog>(
+    pub(crate) fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         local: &mut impl HoldRecords,
@@ -526,10 +520,6 @@ impl Fresh {
         }
         if record.checkpoint.is_some() {
             return Err(refuse(SingleReachCheck::Named));
-        }
-        if record.label.is_some() {
-            let field = StoreError::Codec(crate::failover::records::CodecError::Field);
-            return Err(refuse(SingleReachCheck::Records(field)));
         }
         let host = self.holder.host;
         if other_instance(&self.holder, held) {
@@ -581,7 +571,8 @@ impl Fresh {
                 recovery: Some(read),
             });
         }
-        device.admit(shard.value().reach).map_err(|start| Refused {
+        let admitted = device.admit(own, shard.value().reach);
+        admitted.map_err(|start| Refused {
             check: start.into(),
             recovery: Some(read),
         })?;

@@ -1608,7 +1608,7 @@ fn roomed<R>(
     assert!(stands, "{name}: the build over the room stands");
 }
 
-/// The room of the release board, of a request table and of the source slots, each held to the same three properties: every reservation of it returns the allocator's refusal and keeps nothing; the room asks the allocator for exactly the bytes its build charges; and the build over the room allocates nothing, charges what the standing build charges, and gives what that build gives. The reservations are counted by hand: the board's counts and the words of its marks; the table's records, their free list and its peers' counts; the slots' one block. The scripted refusal stands in a test build with debug assertions alone.
+/// The room of the release board, of a request table and of the source slots, each held to the same three properties: every reservation of it returns the allocator's refusal and keeps nothing; the room asks the allocator for exactly the bytes its build charges; and the build over the room allocates nothing, charges what the standing build charges, and gives what that build gives. The reservations are counted by hand: the board's counts and the words of its marks; the table's records, their free list and its peers' counts; the slots' one block. The board is held at 70 slots and at 64, where its marks, one for each slot and one behind them, take a word more than the slots' own. The scripted refusal stands in a test build with debug assertions alone.
 ///
 /// The case rejects a block of a room left to an allocation that ends the process where the allocator refuses it, a block the build over a room allocates itself, and a room of another size than its build charges: one too small, which its fill grows, and one too large, which asks the allocator for more than the charge.
 #[cfg(debug_assertions)]
@@ -1618,13 +1618,16 @@ fn each_room_returns_the_allocator_s_refusal_asks_for_its_build_s_charge_and_is_
     use super::fetch::Releases;
     use super::memory::{ValidEndpointConfig, source_room, sources_over};
     const SLOTS: u32 = 70;
-    let charge = Releases::charge(SLOTS);
-    let reserve = || Releases::room(SLOTS).ok();
-    roomed("the release board", 2, charge, reserve, |room| {
-        let mut budget = EngineBudget::new(charge);
-        let board = Releases::over(room, &mut budget);
-        board.is_ok_and(|board| board.check(SLOTS).is_ok()) && budget.used() == charge
-    });
+    // The board keeps one mark more than it has slots, so at 64 slots its marks take a second word.
+    for slots in [SLOTS, 64] {
+        let charge = Releases::charge(slots);
+        let reserve = || Releases::room(slots).ok();
+        roomed("the release board", 2, charge, reserve, |room| {
+            let mut budget = EngineBudget::new(charge);
+            let board = Releases::over(room, &mut budget);
+            board.is_ok_and(|board| board.check(slots).is_ok()) && budget.used() == charge
+        });
+    }
     let arena = packet_arena(&packet_config(6, 16384));
     let valid: ValidEndpointConfig<u32> = config().validate(arena.config()).unwrap();
     let charge = valid.charge();

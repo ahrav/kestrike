@@ -27,6 +27,7 @@ use super::owner::{Bundle, Keys, Owner, OwnerError};
 use super::owner_tests::{Mux, OWNER, PRINCIPALS, entries, pool};
 
 const NONCE: [u8; 16] = *b"supplied nonce 1";
+const KEY: [u8; 16] = *b"supplied key 001";
 const UNAVAILABLE: EntropyError = EntropyError::Unavailable { code: 5 };
 
 /// Bytes each budget carries before the start.
@@ -83,9 +84,22 @@ struct Refusal<'k> {
     entries: &'k [KeyEntry<'k>],
     put: &'k [u32],
     draw: Result<[u8; 16], EntropyError>,
+    /// `Owner::start_with_nonce` calls the nonce closure once if the first draw returns an error or an all-zero nonce, and twice otherwise.
+    draws: u32,
     /// Bytes the budget's limit lacks for the prior charge and one owner.
     short: usize,
     expected: fn(&OwnerError) -> bool,
+}
+
+fn drawn(
+    first: Result<[u8; 16], EntropyError>,
+    calls: &Cell<u32>,
+) -> impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError> + '_ {
+    move |bytes| {
+        calls.set(calls.get() + 1);
+        *bytes = if calls.get() == 1 { first? } else { KEY };
+        Ok(())
+    }
 }
 
 /// The bytes an owner's start charges over a fresh stack, with nothing refused before it.
@@ -108,11 +122,7 @@ fn first_charge() -> Result<usize, String> {
         ends(),
         &receive,
         &mut budget,
-        |bytes| {
-            calls.set(calls.get() + 1);
-            *bytes = NONCE;
-            Ok(())
-        },
+        drawn(Ok(NONCE), &calls),
     );
     let started = match started {
         Ok(owner) => (owner.boot_nonce(), calls.get()),
@@ -123,9 +133,9 @@ fn first_charge() -> Result<usize, String> {
             ));
         }
     };
-    if started != (NONCE, 1) {
+    if started != (NONCE, 2) {
         return Err(format!(
-            "premise: a first start draws once and carries the supplied nonce: {started:?}"
+            "premise: a first start draws twice and carries the first draw as its nonce: {started:?}"
         ));
     }
     budget
@@ -152,6 +162,7 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
             entries: &entries,
             put: &[],
             draw: Ok([0; 16]),
+            draws: 1,
             short: 0,
             expected: |error| *error == OwnerError::Entropy(EntropyError::Zero),
         },
@@ -160,6 +171,7 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
             entries: &entries,
             put: &[],
             draw: Err(UNAVAILABLE),
+            draws: 1,
             short: 0,
             expected: |error| *error == OwnerError::Entropy(UNAVAILABLE),
         },
@@ -168,6 +180,7 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
             entries: &malformed,
             put: &[],
             draw: Ok(NONCE),
+            draws: 2,
             short: 0,
             expected: |error| {
                 *error
@@ -182,6 +195,7 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
             entries: &entries,
             put: &[STRANGER],
             draw: Ok(NONCE),
+            draws: 2,
             short: 0,
             expected: |error| {
                 *error
@@ -195,6 +209,7 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
             entries: &entries,
             put: &[],
             draw: Ok(NONCE),
+            draws: 2,
             short: 1,
             expected: |error| matches!(error, OwnerError::Budget(_)),
         },
@@ -220,11 +235,7 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
             parts.1,
             &receive,
             &mut budget,
-            |bytes| {
-                calls.set(calls.get() + 1);
-                *bytes = refusal.draw?;
-                Ok(())
-            },
+            drawn(refusal.draw, &calls),
         );
         let refused = match started {
             Ok(_) => return Err(format!("premise: the start under {name} is accepted")),
@@ -236,10 +247,11 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
                 refused.error
             ));
         }
-        if calls.get() != 1 {
+        if calls.get() != refusal.draws {
             return Err(format!(
-                "premise: the start under {name} draws its nonce {} times, not once",
-                calls.get()
+                "premise: the start under {name} calls its nonce closure {} times, not {}",
+                calls.get(),
+                refusal.draws
             ));
         }
         if budget != before {
@@ -273,10 +285,7 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
         parts.1,
         &receive,
         &mut budget,
-        |bytes| {
-            *bytes = NONCE;
-            Ok(())
-        },
+        crate::entropy::fixed_draws(NONCE),
     );
     match started {
         Ok(owner) => {

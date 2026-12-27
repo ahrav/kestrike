@@ -11,7 +11,7 @@ use crate::rust_lane::suite::{
     Act, Arranged, EARLIER, LISTINGS, PLANTED_ROW, Suite,
     assert_the_case_that_mounts_ran_ahead_of_the_suite, assert_the_lane_judged_the_runner_s_rows,
     behind_the_suite, behind_the_unheld_step, body, ends, first, held_domain, held_line,
-    landlock_refusal, mount_cases, rows, text_of, unheld_text,
+    landlock_refusal, mount_cases, rows, text_of, unheld_text, verdict_of,
 };
 use crate::rust_lane_deadline::lane_script;
 
@@ -77,7 +77,7 @@ fn the_workspace_suite_runs_unheld_where_the_kernel_refuses_a_landlock_domain() 
     assert_the_case_that_mounts_ran_ahead_of_the_suite(
         &suite,
         "the inherited evidence directory: wrote\nthe runner's variable: no 'PEAK_RSS_HOLD' in the environment\n",
-        "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of 32 MiB\n",
+        &format!("- {}", verdict_of(1, "within", 32, 1)),
     );
     assert!(
         absent(&suite.base().join(".tmp")),
@@ -117,17 +117,20 @@ fn a_held_lane_whose_library_stays_inside_its_bound_ends_green_on_the_runner_s_f
             ["sim_worker-4567", "exit 0"]
         ]
     );
-    let peak = rows[0][2]
-        .parse::<u64>()
-        .expect("the peak is a count")
-        .div_ceil(1024);
+    let [tree, peak] = [2, 3].map(|at| {
+        rows[0][at]
+            .parse::<u64>()
+            .expect("the peak is a count")
+            .div_ceil(1024)
+    });
     assert!(
-        peak >= 64,
-        "the library's row holds the 64 MiB the binary wrote: {peak}"
+        peak >= 64 && peak <= tree,
+        "the library's row holds the 64 MiB the binary wrote: {peak} within {tree}"
     );
     let behind = format!(
-        "{}- the library's test process kestrike-0123abcd (exit 0) peaked at {peak} MiB resident, within its bound of 128 MiB\n",
-        held_line(&suite.evidence())
+        "{}- {}",
+        held_line(&suite.evidence()),
+        verdict_of(peak, "within", 128, tree)
     );
     assert_the_case_that_mounts_ran_ahead_of_the_suite(&suite, "", &behind);
 }
@@ -274,17 +277,15 @@ fn the_lane_fails_where_a_case_that_mounts_does_not_run_and_pass_outside_the_hol
     let cases = mount_cases();
     for case in &cases {
         let (module, name) = case.rsplit_once("::").expect("the case lies in a module");
-        let path = top().join("crates/kestrike/src").join(format!(
-            "{}.rs",
-            crate::mount_cases::lane::source_file(module)
-        ));
+        let path = top().join(crate::mount_cases::lane::source_path(module));
         let source =
             fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        first(&format!(r"(?m)^#\[test\]\nfn {name}\(\) \{{$"), &source);
+        first(&format!(r"(?m)^#\[test\]\nfn {name}\(\)\s+\{{$"), &source);
         assert!(
             source.contains("libc::mount(")
                 || source.contains("mounted(")
-                || source.contains("mount_code("),
+                || source.contains("mount_code(")
+                || source.contains("covered("),
             "{}",
             path.display()
         );
@@ -302,6 +303,8 @@ fn the_lane_fails_where_a_case_that_mounts_does_not_run_and_pass_outside_the_hol
             .cloned()
             .collect();
         let written = unheld_text(&others);
+        let lines: Vec<&str> = written.split_inclusive('\n').collect();
+        let tail = lines[lines.len().saturating_sub(40)..].concat();
         let shown = (
             ended.code,
             behind_the_unheld_step(&ended),
@@ -309,11 +312,7 @@ fn the_lane_fails_where_a_case_that_mounts_does_not_run_and_pass_outside_the_hol
         );
         assert_eq!(
             shown,
-            (
-                Some(1),
-                format!("{written}::error::{reason}\n").as_str(),
-                ""
-            ),
+            (Some(1), format!("{tail}::error::{reason}\n").as_str(), ""),
             "{case}"
         );
         assert_eq!(suite.evidence_text("unheld.txt"), written);

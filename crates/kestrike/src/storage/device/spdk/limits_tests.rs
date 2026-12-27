@@ -95,6 +95,11 @@ fn unusable_namespaces_refuse_in_order() {
     let mut tiny = facts(512);
     tiny.sectors = 7;
     assert_eq!(tiny.limits(8), Err(LimitsError::ZeroCapacity));
+    for boundary in [3, 100, 255, u32::MAX] {
+        let mut masked = facts(512);
+        masked.boundary = boundary;
+        assert_eq!(masked.limits(8), Err(LimitsError::Boundary(boundary)));
+    }
 }
 
 #[test]
@@ -122,6 +127,125 @@ fn trackers_leave_the_qpair_s_completion_headroom() {
             qpair.limits(u32::MAX).unwrap().depth,
             trackers,
             "{entries} entries"
+        );
+    }
+}
+
+/// One read that SPDK's NVMe driver, at the release the workspace links, made on a namespace of 512-byte
+/// sectors: the namespace's largest transfer in bytes and its boundary in sectors, the read's byte offset and
+/// length, the commands the target took for it and the requests the qpair held behind the submit.
+type Held = (u32, u32, u64, u64, u32, u32);
+
+/// Reads of the namespace's largest transfer at a boundary that is a power of two.
+const BOUNDED: [Held; 3] = [
+    (131_072, 64, 4096, 131_072, 5, 6),
+    (262_144, 64, 4096, 262_144, 9, 10),
+    (262_144, 512, 4096, 262_144, 2, 3),
+];
+
+/// Reads within the namespace's largest transfer at a boundary of 100, 255 or 24 sectors.
+const MASKED: [Held; 5] = [
+    (131_072, 100, 16_384, 118_784, 17, 18),
+    (262_144, 100, 16_384, 249_856, 33, 34),
+    (262_144, 255, 4096, 262_144, 5, 6),
+    (131_072, 24, 8192, 126_976, 17, 18),
+    (65_536, 100, 16_384, 53_248, 9, 10),
+];
+
+/// The commands SPDK sends and the requests its qpair holds for one command of `count` sectors at `lba`, within
+/// the namespace's largest transfer, at a boundary of `stripe` sectors, which is nonzero. SPDK splits a command
+/// with `(lba & (stripe - 1)) + count > stripe` into pieces of at most `stripe - (at & (stripe - 1))` sectors,
+/// `at` being a piece's first sector, and holds one request for each piece and one for the command.
+fn cut(lba: u64, count: u64, stripe: u64) -> (u32, u32) {
+    let mask = stripe - 1;
+    if (lba & mask) + count <= stripe {
+        return (1, 1);
+    }
+    let (mut at, mut left, mut pieces) = (lba, count, 0);
+    while left > 0 {
+        let piece = (stripe - (at & mask)).min(left);
+        (at, left, pieces) = (at + piece, left - piece, pieces + 1);
+    }
+    (pieces, pieces + 1)
+}
+
+fn bounded(max_transfer: u32, boundary: u32) -> NamespaceFacts {
+    NamespaceFacts {
+        max_transfer,
+        boundary,
+        ..facts(512)
+    }
+}
+
+/// At a boundary that is a power of two, a read of the largest transfer that starts inside a boundary held the
+/// commands and the requests of the cut rule on SPDK, and `limits` reserves both for each command: the depth is
+/// the qpair's trackers over those commands, and the request pool is the depth times those requests.
+#[test]
+fn a_power_of_two_boundary_reserves_the_commands_and_requests_spdk_held() {
+    for (grant, boundary, start, len, commands, requests) in BOUNDED {
+        let row = format!("a grant of {grant} bytes, a boundary of {boundary} sectors");
+        assert_eq!(
+            cut(start / 512, len / 512, u64::from(boundary)),
+            (commands, requests),
+            "{row}"
+        );
+        let limits = bounded(grant, boundary).limits(1000).unwrap();
+        assert_eq!(u64::from(limits.transfer), len, "{row}");
+        // A 256-entry qpair has 192 trackers.
+        let depth = 192 / commands;
+        assert_eq!(
+            (limits.depth, limits.io_queue_requests),
+            (depth, depth * requests),
+            "{row}"
+        );
+    }
+    // A 128 KiB command crosses a boundary of 128 KiB or more at most once: two children and the parent.
+    for shift in 8..u32::BITS {
+        let limits = bounded(128 << 10, 1 << shift).limits(8).unwrap();
+        assert_eq!(
+            (limits.depth, limits.io_queue_requests),
+            (8, 24),
+            "a boundary of 2^{shift} sectors"
+        );
+    }
+}
+
+/// A boundary that is no power of two refuses with a cause of its own, behind the capacity's check and ahead of
+/// the transfer's. Each read of [`MASKED`] is within its namespace's largest transfer and holds the counts of
+/// the cut rule, which are more commands and more requests than the `ceil(transfer / boundary) + 1` children and
+/// their parent that the depth counts at a power of two.
+#[test]
+fn a_boundary_that_is_no_power_of_two_is_refused_ahead_of_the_transfer() {
+    for (grant, boundary, start, len, commands, requests) in MASKED {
+        let row = format!("a grant of {grant} bytes, a boundary of {boundary} sectors");
+        assert_eq!(
+            cut(start / 512, len / 512, u64::from(boundary)),
+            (commands, requests),
+            "{row}"
+        );
+        let children =
+            u32::try_from(u64::from(grant).div_ceil(u64::from(boundary) * 512) + 1).unwrap();
+        assert!(
+            len <= u64::from(grant) && commands > children && requests > children + 1,
+            "{row}: {children} children"
+        );
+        let mut masked = bounded(grant, boundary);
+        assert_eq!(
+            masked.limits(1000),
+            Err(LimitsError::Boundary(boundary)),
+            "{row}"
+        );
+        masked.max_transfer = 0;
+        assert_eq!(
+            masked.limits(1000),
+            Err(LimitsError::Boundary(boundary)),
+            "{row}: ahead of the transfer's check"
+        );
+        masked.sectors = 7;
+        assert_eq!(
+            masked.limits(1000),
+            Err(LimitsError::ZeroCapacity),
+            "{row}: behind the capacity's check"
         );
     }
 }

@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
 };
 use crate::storage::device::BlockWrite;
 use crate::storage::device::sim::{Media, media};
@@ -16,7 +16,7 @@ use crate::storage::volume_fixture::{
     MEDIA, attach_under, decoded_roots, fixture_format, seeded_media,
 };
 use crate::storage::warm_sim::{
-    PREFIX, append_suffix_to, attach_successor, block_unit, layout, object_key, removal_of,
+    append_suffix_to, attach_successor, block_unit, layout, object_key, prefix, removal_of,
     shard_store, storage, tenure_a_over, tick,
 };
 use crate::storage::{IO_UNIT, MetadataOutcome, Readiness, ServingAuthority};
@@ -32,10 +32,12 @@ const REFUSED: (MetadataOutcome, Option<LoadCause>) = (
     MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
     Some(LoadCause::Saved),
 );
-const ROOTS: Layout = Layout {
-    unit: IO_UNIT as u32,
-    metadata_units: PREFIX,
-};
+fn roots() -> Layout {
+    Layout {
+        unit: IO_UNIT as u32,
+        metadata_units: prefix(),
+    }
+}
 
 fn content(n: u8) -> Vec<u8> {
     [&object_key(n)[..4], &[n; 40][..]].concat()
@@ -72,7 +74,7 @@ fn waits_and_formats(name: &str, store: &Media) {
         (Ok(()), MetadataOutcome::Open, vec![0, 4096]),
         "seed {ARBITRARY:#x}: the {name} medium formats slot A, then slot B, on request"
     );
-    let roots = decoded_roots(store, ROOTS);
+    let roots = decoded_roots(store, roots());
     assert!(
         roots.iter().all(Option::is_some),
         "{name}: both roots decode after the format"
@@ -125,6 +127,7 @@ fn reopens_warm(
         "seed {ARBITRARY:#x}: the never-written unit of LSN 1 holds nonzero bytes on the arbitrary medium alone"
     );
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");
@@ -176,7 +179,7 @@ fn reopens_warm(
 #[test]
 fn a_never_formatted_atomic_device_waits_formats_on_request_and_reopens_warm_whatever_bytes_it_holds()
  {
-    for unit in [0, 1, block_unit(1) as usize, PREFIX as usize] {
+    for unit in [0, 1, block_unit(1) as usize, prefix() as usize] {
         assert!(
             nonzero(&arbitrary(), unit),
             "seed {ARBITRARY:#x}: unit {unit} holds nonzero bytes"

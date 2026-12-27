@@ -310,7 +310,7 @@ fn a_setup_fault_of_the_bring_up_hands_over_an_entry_with_no_recovery_part() {
 /// with no final status the last report still holds the wait's entry.
 #[test]
 fn a_setup_fault_behind_a_standby_s_takeover_takes_the_wait_s_entry_out_of_the_reports() {
-    let world = World::standby();
+    let world = World::fenced();
     let link: &'static Link = Box::leak(Box::default());
     let witness = standby::witness_of(&world.store);
     let (agent, placement) = agent_on(c_host(), shard_now(&world.store).owner);

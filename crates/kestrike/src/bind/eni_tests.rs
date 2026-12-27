@@ -3,14 +3,15 @@
 use std::fs;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::Duration;
 
 use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
 use super::fixture::{
-    ENI, ENI_BDF, ENS6_LINK, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK6_LOCAL,
-    NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line, rename_listed,
-    tmpfs_or_temp_dir,
+    ENI, ENI_BDF, ENS6_LINK, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK_LOCAL,
+    LOOPBACK6_LOCAL, NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line,
+    rename_listed, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::metadata::body;
@@ -100,13 +101,18 @@ fn the_configured_eni_resolves_to_its_device() {
     assert_eq!((eni.device_number, eni.network_card), (1, 0));
     let (_, during, _) = fixture
         .host
-        .resolve_eni_while(&SysfsKernel, &FakeMetadata::new(), ENI, None, |netdev| {
-            netdev.to_owned()
-        })
+        .resolve_eni_while(
+            &SysfsKernel,
+            &FakeMetadata::new(),
+            ENI,
+            None,
+            |(netdev, mac)| (netdev.to_owned(), mac),
+        )
         .unwrap();
     assert_eq!(
-        during, "ens6",
-        "the work beside the field requests gets the device"
+        during,
+        ("ens6".to_owned(), eni.mac),
+        "the work beside the field requests gets the device and the MAC the listing matched"
     );
 }
 
@@ -183,7 +189,7 @@ fn a_sighting_resolves_the_same_eni() {
         let ran = std::cell::Cell::new(0);
         let (again, netdev, _) = fixture
             .host
-            .resolve_eni_while(&SysfsKernel, &counting, ENI, Some(&seen), |netdev| {
+            .resolve_eni_while(&SysfsKernel, &counting, ENI, Some(&seen), |(netdev, _)| {
                 ran.set(ran.get() + 1);
                 netdev.to_owned()
             })
@@ -213,7 +219,7 @@ fn a_sighting_reruns_the_device_work_on_a_renamed_device() {
             &FakeMetadata::new(),
             ENI,
             Some(&seen),
-            |netdev| {
+            |(netdev, _)| {
                 if ran.borrow().is_empty() {
                     fs::rename(net.join("ens6"), net.join("ens9")).unwrap();
                     rename_listed(
@@ -762,6 +768,19 @@ fn the_capture_refuses_each_unrepresented_address_word() {
         ("inet 10.0.1.5/24 scope global ens6 eth0", "label"),
         ("inet 10.0.1.5/24 scope global ens6x", "label"),
         ("inet 10.0.1.5/24 scope global foo", "label"),
+        ("inet 10.0.1.5/33 scope global ens6", "addresses"),
+        ("inet 10.0.1.5/024 scope global ens6", "addresses"),
+        ("inet 10.0.1.5/08 scope global ens6", "addresses"),
+        ("inet 10.0.1.5/+24 scope global ens6", "addresses"),
+        ("inet 10.0.1.5/x scope global ens6", "addresses"),
+        ("inet 10.0.1.5 scope global ens6", "addresses"),
+        ("inet ten.0.1.5/24 scope global ens6", "addresses"),
+        ("inet default scope global ens6", "addresses"),
+        (
+            "inet 10.0.1.5/33 scope global deprecated ens6",
+            "deprecated",
+        ),
+        ("inet 10.0.1.5/33 ens6", "scope"),
     ];
     for (words, detail) in refused {
         set(&format!("3: ens6    {words}"));
@@ -1347,10 +1366,19 @@ fn a_link_line_s_alias_group_and_queue_length_leave_the_captured_state_unchanged
     };
     let link = ENS6_LINK
         .replace("group default qlen 1000", "group 7 qlen 500")
-        .replace('\n', "\\    alias uplink a\\    altname eniA\n");
+        .replace('\n', "\\    alias uplink altname eniB\\    altname eniA\n");
     assert!(link.contains("group 7 qlen 500") && link.ends_with("altname eniA\n"));
     set("ip -6 -o link show dev ens6", link);
     assert_eq!(fixture.host.net_state(&kernel, "ens6").unwrap(), plain);
+    set(
+        "ip -4 -o rule show",
+        "32765:\tfrom all iif eniB lookup 7\n".into(),
+    );
+    assert_eq!(
+        fixture.host.net_state(&kernel, "ens6"),
+        Ok(plain),
+        "a rule that names a word of the alias"
+    );
     set(
         "ip -4 -o rule show",
         "32765:\tfrom all iif eniA lookup 7\n".into(),
@@ -1483,6 +1511,37 @@ fn the_capture_feeds_both_programs_before_it_finishes_either() {
     assert_eq!(
         *kernel.events.borrow(),
         ["feed -4", "feed -6", "finish -4", "finish -6"]
+    );
+}
+
+/// A kernel that does not say how a program it starts holds a file runs
+/// none through [`Kernel::run_holding`]. `Ordered` forwards its starts to
+/// the fake kernel and keeps the trait's body for that method: asked for a
+/// route batch with an open file, it answers `Unsupported` in a line that
+/// names the method, starts, feeds and finishes no program, and the fake
+/// kernel runs no command line.
+#[test]
+fn a_kernel_that_keeps_the_provided_run_holding_is_refused_by_the_method_s_name_and_runs_nothing() {
+    let fixture = Fixture::new(512);
+    let fake = FakeKernel::new(&fixture.host);
+    let kernel = Ordered {
+        kernel: &fake,
+        events: std::cell::RefCell::default(),
+    };
+    let held = fs::File::open(&fixture.root).expect("premise: the fixture's root opens");
+    let batch = "route replace 10.0.2.0/24 dev if6\n";
+    let told = |error: std::io::Error| {
+        let named = error.to_string().contains("Kernel::run_holding");
+        (error.kind(), named)
+    };
+    let answer = (kernel.run_holding("ip", &["-batch", "-"], batch, held.as_fd())).map_err(told);
+    let (started, ran) = (fake.starts.borrow().len(), fake.runs.borrow().len());
+    let noted = kernel.events.borrow().len();
+    assert_eq!(
+        (answer, started, ran, noted),
+        (Err((std::io::ErrorKind::Unsupported, true)), 0, 0, 0),
+        "(the answer, as its kind and whether its line names the method; the programs the fake kernel \
+         started; the command lines it ran; the feeds and finishes noted)"
     );
 }
 
@@ -2430,6 +2489,67 @@ fn ib_cidr_admission_malformed_text_refuses() {
             "{text:?}"
         );
     }
+}
+
+/// The metadata's one address for the ENI is an address the ENI can hold in its subnet: one inside the subnet
+/// that is none of the unspecified address, a loopback address, a multicast address and the limited broadcast
+/// address. `0.0.0.0` lies in `0.0.0.0/24`, `233.252.0.1` in `233.252.0.0/24`, `127.0.0.1`, a loopback
+/// address, in `127.0.0.0/8` and `255.255.255.255`, the limited broadcast address, in `255.255.255.0/24`, so a
+/// resolution that holds the address to its subnet alone admits all four; `198.51.100.5` is of none of the
+/// four classes and lies outside `192.0.2.0/24`, so a resolution that holds the address to the four classes
+/// alone admits it. Each refuses the resolution at the
+/// address field. `192.0.2.5` in `192.0.2.0/24` resolves with that address and subnet, and so do that subnet's
+/// network address `192.0.2.0` and its broadcast address `192.0.2.255`: the rule does not refuse an address for
+/// being one of the two.
+#[test]
+fn a_metadata_address_that_is_unspecified_multicast_or_outside_its_subnet_refuses_the_resolution() {
+    let fixture = Fixture::new(512);
+    let field = |name: &str| format!("network/interfaces/macs/{}/{name}", super::fixture::ENI_MAC);
+    let subnet = (Ipv4Addr::new(192, 0, 2, 0), 24);
+    let rows = [
+        ("0.0.0.0", "0.0.0.0/24", None),
+        ("233.252.0.1", "233.252.0.0/24", None),
+        ("198.51.100.5", "192.0.2.0/24", None),
+        ("127.0.0.1", "127.0.0.0/8", None),
+        ("255.255.255.255", "255.255.255.0/24", None),
+        (
+            "192.0.2.5",
+            "192.0.2.0/24",
+            Some(Ipv4Addr::new(192, 0, 2, 5)),
+        ),
+        (
+            "192.0.2.0",
+            "192.0.2.0/24",
+            Some(Ipv4Addr::new(192, 0, 2, 0)),
+        ),
+        (
+            "192.0.2.255",
+            "192.0.2.0/24",
+            Some(Ipv4Addr::new(192, 0, 2, 255)),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (address, cidr, admitted) in rows {
+        let metadata = FakeMetadata::new();
+        metadata.0.lock().unwrap().extend([
+            (field("local-ipv4s"), address.to_owned()),
+            (field("subnet-ipv4-cidr-block"), cidr.to_owned()),
+        ]);
+        let resolved = fixture
+            .host
+            .resolve_eni(&metadata, ENI)
+            .map(|eni| (eni.ipv4, eni.cidr));
+        let expected = admitted
+            .map(|address| (address, subnet))
+            .ok_or(EniError::Attribute("local-ipv4s"));
+        if resolved != expected {
+            wrong.push(format!("{address} in {cidr}: {resolved:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the address in its CIDR: the resolution's answer) {wrong:#?}"
+    );
 }
 
 /// CIDR strings both entry points refuse.
@@ -3912,15 +4032,16 @@ fn the_capture_admits_a_gateway_whose_lookup_returns_a_unicast_route() {
     }
 }
 
-/// The state captured for `ens6` when `ip -4 -o` prints each of `listings`,
-/// a command's words and its output. Behind the output of the complete
-/// route listing stands the local-table entry of the ENI's address, as a
-/// listing of every table holds it.
 fn captured_state(listings: &[(&str, &str)]) -> Result<NetState, EniError> {
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
-    for (command, output) in listings {
-        let local = if *command == COMPLETE { ENS6_LOCAL } else { "" };
+    let complete = [(COMPLETE, "")];
+    for (command, output) in complete.iter().chain(listings) {
+        let local = if *command == COMPLETE {
+            LOOPBACK_LOCAL
+        } else {
+            ""
+        };
         kernel.outputs.borrow_mut().insert(
             format!("ip -4 -o {command}"),
             Some(format!("{output}{local}")),
@@ -4114,10 +4235,10 @@ fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_
             captured(None, Some(aliased("")), &witnessed),
             captured(None, Some(aliased("7: from all lookup table")), &witnessed),
         ],
-        [tables(), tables(), Ok(vec![]), Ok(vec![])],
+        [tables(), text(), Ok(vec![]), text()],
         "(the routes recorded, or the refusal) with an alias whose second line is blank and one whose \
-         second line an index leads, beside the named table's route alone and beside a route that lists \
-         its table"
+         second line an index leads, which could hold the other names of the link, beside the named \
+         table's route alone and beside a route that lists its table"
     );
 }
 

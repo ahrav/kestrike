@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reconciler-status-built-from-the-survey-and-authority-free-sixth",
+  "kind": "contract-change",
+  "changed": "The record reconciler-status-built-from-the-survey-and-authority-free gains one clause on the class of a replacement that no listed disk fits. The status builder (Builder::class in crates/kestrike/src/failover/report/status/build.rs) gave every row in Replacing the class cold, whatever its blocker, so the alarm row shard-blocked, which reads the count of class blocked, named no such shard. A row in Replacing that carries NoEligibleHost now reads blocked. ShardState::class still gives Replacing the class cold, and every other blocker beside Replacing leaves it so. No plan gives a row that pair of state and blocker at this head. The record names one more test.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reconciler-status-built-from-the-survey-and-authority-free",
+    "reason": "Its invariant states the rule in the clause that begins \"a replacement at Open or Issued whose row carries NoEligibleHost\". failover::report::status::build::tests::a_replacement_that_no_disk_fits_reads_blocked_and_every_other_one_cold builds one part for each of six rows under a lost owner and compares the whole class count and the exception row: the pair at Open and at Issued reads blocked; Replacing with no blocker, Replacing with ForeignVolume and ReplacementHeld with NoEligibleHost read cold; and NoCandidate with NoEligibleHost reads fresh, the class its lost owner gives. On a scratch copy the test fails where the pair stays cold, where any blocker gives blocked and where any state with that blocker does. One run of each on aarch64."
+  }
+}

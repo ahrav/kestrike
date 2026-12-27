@@ -53,8 +53,8 @@ pub(crate) use authority::lapse_plant;
 #[cfg(test)]
 pub(crate) use authority::reclaim_plant;
 pub use authority::{
-    AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledReport, RegistrantJudgment,
-    ServingAuthority, ServingClock,
+    AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledRefusal, PolledReport,
+    RegistrantJudgment, ServingAuthority, ServingClock,
 };
 #[cfg(test)]
 mod bootstrap_deadline_tests;
@@ -69,9 +69,12 @@ pub(crate) mod checkpoint;
 mod checkpoint_run_tests;
 mod clock;
 #[cfg(test)]
+mod clock_step_back_tests;
+#[cfg(test)]
 mod clock_tests;
 #[cfg(test)]
 mod closed_cursor_tests;
+mod composed;
 mod config;
 #[cfg(test)]
 mod config_tests;
@@ -100,7 +103,12 @@ mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
 #[cfg(test)]
+pub(crate) use label_tests::place_lower_root;
+#[cfg(test)]
 mod fenced_invalidation_tests;
+mod following;
+#[cfg(test)]
+mod following_tests;
 #[cfg(test)]
 mod gate_command_wait_tests;
 #[cfg(any(test, feature = "measure"))]
@@ -126,6 +134,8 @@ mod helpers_tests;
 mod journal_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+mod loaded_ends;
+pub use loaded_ends::LoadedEnds;
 #[cfg(test)]
 mod loss_grant_tests;
 #[cfg(test)]
@@ -143,6 +153,12 @@ mod metadata_submit_clock_tests;
 mod metadata_tests;
 #[cfg(test)]
 pub(crate) use metadata::{Forwarded, PLANT, Plant};
+mod next_start;
+pub use next_start::{
+    ChainMember, ChainShort, NextStart, PlanMember, PlanShort, RecordShort, StartRefusal,
+};
+#[cfg(test)]
+pub(crate) mod next_start_tests;
 #[cfg(test)]
 mod no_room_order_tests;
 mod open;
@@ -211,6 +227,8 @@ mod sealed_sim_tests;
 pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]
 mod single_reach_gate_tests;
+#[cfg(test)]
+mod suffix_closed_end_tests;
 #[cfg(test)]
 mod suffix_failed_tail_tests;
 #[cfg(test)]
@@ -302,7 +320,7 @@ pub use read::{
     ControlRefusal, Grant, KeyReadError, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadRefusal,
     ReadRefused, ReadStatus, ValidatedChunk, VerifiedReadInfo,
 };
-pub(crate) use read::{JoinedRefusal, KeyRead};
+pub(crate) use read::{Holder, JoinedRefusal, KeyRead};
 pub use report::{
     PhaseReport, RECOVERY_PHASES, RECOVERY_TRANSITIONS, RecoveryPhase, RecoveryReport, Transition,
 };

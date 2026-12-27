@@ -23,7 +23,7 @@ trusted_base:
   - the crates that Cargo.lock pins
   - the Rust toolchain 1.99.0 (cargo 1.99.0 and rustc 1.99.0) that builds the row judge and the tested crates, with the flags .cargo/config.toml gives; the launcher builds the row judge at the plain dev profile, and the dev profile values that the workspace lane sets are for the tests; the launcher and the lane name that toolchain, and the row judge's own Cargo children take the cargo on the caller's search path, which the pin binds only where rustup starts it, so the caller's cargo, compiler flags, compiler wrapper and Cargo configuration stay trusted
   - the SPDK 25.05.1 install with its bundled DPDK 25.03.0 and the Kestrike native patches of crates/spdk-sys/native/patches/, which crates/spdk-sys/build.rs links into the test binaries of spdk-sys and of the packages that depend on it, the kestrike test binaries of every row among them; the build checks its version and header digest, and no receipt holds a digest of its archives
-  - the C compiler, ar, nm and pkg-config that build script runs, the system libraries it links, and the operating system and processor under every tool
+  - the C compiler, ar, nm, objdump and pkg-config that build script runs, the system libraries it links, and the operating system and processor under every tool
   - the grader that runs the row judge, writes the receipts and sets status; the validator checks that the live receipts agree with each other, that a mutant receipt agrees with them in command, tool and inputs alone, and that the receipts agree with the ledger and the tree, and authenticates no writer
   - the statement texts, namely each row's test as its frozen file states it
   - the supplies as crates/kestrike/src/storage/device/acceptance.rs:9-14 states them at the baseline commit (S1 a completed write is durable; S2 a write of the atomic unit lands whole or not at all; S3 the device enforces exclusive ownership; S4 loss is reported), with one mechanism per kind and supply from that module's table of mechanisms
@@ -32,6 +32,7 @@ trusted_base:
   - 'the supply S3 on ebs through its mechanism, in the words "S3: NVMe reservations under extended host identifiers." of crates/kestrike/src/storage/device/acceptance.rs'
   - "the supply S4 on ebs through its mechanism, in the words 'S4: the control plane's listing of the volume.' of crates/kestrike/src/storage/device/acceptance.rs"
   - the claim covers neither the relation between a shipped binary and its source nor a physical device of the nvme or hdd kind, as out_of_scope states
+  - H in the texts of this claim is the baseline commit 7f901c208b3e67ff15b8c29eb15bc25b3a170441 of the scope, the commit whose records of verification/obligations.json, Safety conjuncts of tla/*.tla and named invariants of quint/*.qnt are the sources
 frozen_paths:
   - verification/invariants/project.yaml
   - verification/invariants/findings-policy.md

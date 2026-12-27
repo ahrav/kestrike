@@ -5,10 +5,11 @@ use super::case::{Case, Settings, mutation, owned, pairs, violation};
 
 #[rustfmt::skip]
 pub(super) const DEVICE_ACTIONS: &[&str] = &["Attach", "Draw", "Resume", "Format", "Commit", "Admit", "RefuseOther", "RefuseBlank",
-                  "Save", "Serve", "Stop", "OldFormat", "OldSave", "Substitute", "Return",
+                  "Save", "Serve", "Stop", "OldFormat", "OldSave", "LateFormat", "Substitute", "Return",
                   "Decide", "Succeed", "Lose", "Done"];
 #[rustfmt::skip]
 pub(super) const DEVICE_PARTS: &str = concat!("INVARIANTS EnrollsOneDevice RecordNotBelowEnrolled BlankNeverServed LowerRootsNeverServed\n",
+                "INVARIANT LabelRootNeverRefused\n",
                 "PROPERTY CommitAfterBothRoots\n");
 
 pub(super) fn device(name: &str, settings: &[(String, String)], coverage: Option<&[&str]>) -> Case {
@@ -42,19 +43,22 @@ pub(super) fn cases() -> Vec<Case> {
         all.push(Case { extra: format!("INVARIANT {case}\n"), expected: violation(case), ends: owned(&[last]),
                         ..device(case, &none, Some(&[])) });
     }
-    for (case, last) in [("DevNoOtherUnderNoLabel", "RefuseOther"), ("DevNoRaceLoss", "Lose")] {
+    for (case, last) in [("DevNoOtherUnderNoLabel", "RefuseOther"), ("DevNoRaceLoss", "Lose"),
+                         ("DevNoLateRootAdmitted", "Admit")] {
         all.push(Case { extra: format!("PROPERTY {case}\n"),
                         expected: format!("Error: Action property {case} is violated."), ends: owned(&[last]),
                         ..device(case, &none, Some(&[])) });
     }
-    let compare = "    /\\ rec.label = \"committed\" /\\ Valid(own.dev) = {rec.id}\n";
+    let compare = "    /\\ rec.label = \"committed\" /\\ Carries(own.dev)\n";
     let kept_label = ("label |-> \"none\", id |-> 0, ver |-> rec.ver + 1]", "label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]");
     let no_version = ("    /\\ dec[k].on\n    /\\ dec[k].ver = rec.ver\n", "    /\\ dec[k].on\n");
-    let mutations: [(&str, &str, &str, (&str, &str)); 8] = [
+    let mutations: [(&str, &str, &str, (&str, &str)); 9] = [
         ("open-skips-label-compare", "SupersededNeverServed", "Serve",
          (compare, "    /\\ rec.label = \"committed\" /\\ Valid(own.dev) # {}\n")),
         ("open-admits-blank-device", "BlankNeverServed", "Serve",
-         (compare, "    /\\ rec.label = \"committed\" /\\ Valid(own.dev) \\subseteq {rec.id}\n")),
+         (compare, "    /\\ rec.label = \"committed\" /\\ (Carries(own.dev) \\/ Valid(own.dev) = {})\n")),
+        ("open-refuses-late-root", "LabelRootNeverRefused", "RefuseOther",
+         ("Carries(d) == Valid(d) = {rec.id} \\/ Outranks(d)\n", "Carries(d) == Valid(d) = {rec.id}\n")),
         ("successor-keeps-label", "ReplacementIsNewGeneration", "Serve", kept_label),
         ("kept-label-serves-old-state", "ServedWhereWritten", "Serve", kept_label),
         ("successor-without-version", "RecordNotBelowEnrolled", "Succeed", no_version),

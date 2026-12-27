@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{EXPECTED, LITMUS};
+use super::{RC11, Set};
 use crate::json::{Object, Value, parse};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -15,7 +15,11 @@ pub(crate) fn checkout() -> PathBuf {
 }
 
 pub(crate) fn declaration() -> Value {
-    let text = fs::read_to_string(checkout().join(EXPECTED)).expect("the declaration reads");
+    declaration_of(&RC11)
+}
+
+pub(crate) fn declaration_of(set: &Set) -> Value {
+    let text = fs::read_to_string(checkout().join(set.expected)).expect("the declaration reads");
     parse(&text).expect("the declaration parses")
 }
 
@@ -41,6 +45,7 @@ pub(crate) fn field<'v>(declared: &'v Value, key: &str) -> &'v str {
 
 pub(crate) struct Top {
     _scratch: Scratch,
+    set: &'static Set,
     pub(crate) path: PathBuf,
     pub(crate) evidence: PathBuf,
 }
@@ -49,24 +54,28 @@ impl Top {
     /// `new` copies the declaration, the litmus files and the three committed files a receipt binds
     /// into a scratch top, and makes an empty `evidence` directory beside it.
     pub(crate) fn new(label: &str) -> Self {
+        Self::of(&RC11, label)
+    }
+
+    pub(crate) fn of(set: &'static Set, label: &str) -> Self {
         let scratch = Scratch::new(label);
         let path = scratch.0.join("top");
         let source = checkout();
-        fs::create_dir_all(path.join(LITMUS)).expect("the litmus directory is made");
+        fs::create_dir_all(path.join(set.litmus)).expect("the litmus directory is made");
         fs::create_dir_all(path.join("scripts")).expect("the scripts directory is made");
         for file in [
-            EXPECTED,
+            set.expected,
             "scripts/test-inventory.json",
             "scripts/test-registry.json",
             "verification/obligations.json",
         ] {
             fs::copy(source.join(file), path.join(file)).expect("a committed file copies");
         }
-        for entry in fs::read_dir(source.join(LITMUS)).expect("the litmus directory lists") {
+        for entry in fs::read_dir(source.join(set.litmus)).expect("the litmus directory lists") {
             let name = entry.expect("an entry lists").file_name();
             fs::copy(
-                source.join(LITMUS).join(&name),
-                path.join(LITMUS).join(&name),
+                source.join(set.litmus).join(&name),
+                path.join(set.litmus).join(&name),
             )
             .expect("a litmus file copies");
         }
@@ -74,26 +83,33 @@ impl Top {
         fs::create_dir(&evidence).expect("the evidence directory is made");
         Self {
             _scratch: scratch,
+            set,
             path,
             evidence,
         }
     }
 
     pub(crate) fn litmus(&self, name: &str) -> PathBuf {
-        self.path.join(LITMUS).join(format!("{name}.litmus"))
+        self.path
+            .join(self.set.litmus)
+            .join(format!("{name}.litmus"))
     }
 
     pub(crate) fn write_declaration(&self, expected: &Value) {
-        fs::write(self.path.join(EXPECTED), crate::json::text(expected))
-            .expect("the declaration is written");
+        fs::write(
+            self.path.join(self.set.expected),
+            crate::json::text(expected),
+        )
+        .expect("the declaration is written");
     }
 
     /// `evidence_for` writes the identity of this top's litmus files and, for each declared test, a
     /// run record: the output `edit` returns for the test's [`output`], exit status 0 and the lane's
     /// command, with the litmus path under this top.
     pub(crate) fn evidence_for(&self, edit: &dyn Fn(&str, String) -> String) {
-        let expected = parse(&fs::read_to_string(self.path.join(EXPECTED)).expect("reads"))
-            .expect("the declaration parses");
+        let expected =
+            parse(&fs::read_to_string(self.path.join(self.set.expected)).expect("reads"))
+                .expect("the declaration parses");
         let mut digests = Object::new();
         for (name, _) in tests(&expected).iter() {
             let bytes = fs::read(self.litmus(name.to_str().expect("ASCII"))).expect("reads");
