@@ -210,7 +210,8 @@ its own for that; a tool's own ownership checks run after the build.
 
 With the two words `--fresh-build <directory>` ahead of the tool's name, the launcher builds the binary
 for that one call and starts the binary that build left. `<directory>` is an absolute path of an existing
-directory that holds no entry and is itself no link. The launcher trusts that directory as the caller's
+directory that holds no entry and is itself no link. The launcher refuses a path that holds `{` or `}`,
+since Cargo reads a brace in its build directory as a path template. The launcher trusts that directory as the caller's
 own and adds no ownership check. The directory is Cargo's build directory and its target directory for
 the call (`CARGO_BUILD_BUILD_DIR` and `--target-dir`), so Cargo finds no fingerprint and no binary of an
 earlier build and compiles the checkout's sources, with the same pinned toolchain and the same build
@@ -251,6 +252,7 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | 127 | The top level's physical path holds a line feed, which the one line that names the binary to the caller's shell cannot carry; the build's shell refuses it ahead of rustup, rustc and Cargo, for a fresh build as well | `tool.sh: the top level's path holds a line feed` |
 | 127 | `--fresh-build` is the last word, or the word after it is empty or a relative path | `tool.sh: --fresh-build names no absolute path` |
 | 127 | The path after `--fresh-build` is absent, is no directory or is a link | `tool.sh: <path> is not a directory` |
+| 127 | The path after `--fresh-build` holds `{` or `}`, which Cargo reads in its build directory as a path template | `tool.sh: <path> holds a brace, which Cargo reads as a template` |
 | 127 | The directory after `--fresh-build` holds an entry, a name that starts with a dot included, or the launcher cannot list it: it lacks read permission, or a glob setting of the listing cannot be made | `tool.sh: <path> is not an empty directory` |
 | 127 | The workflow path is absent, a directory, a FIFO, a device or another file that is not a regular file once links are followed | `tool.sh: <path> is not a regular file` |
 | 127 | The workflow is a regular file that cannot be opened, or a read of it fails | `tool.sh: cannot read <path>` |
@@ -3169,7 +3171,8 @@ bash scripts/tool.sh peak-rss own RECORD NAME BOUND_MIB TREE_BOUND_MIB
 bash scripts/tool.sh peak-rss holds DIRECTORY
 ```
 
-`run` starts BINARY with ARGS and the caller's environment less `PEAK_RSS_RECORD` and `PEAK_RSS_HOLD`,
+`run` starts BINARY with ARGS and the caller's environment less `PEAK_RSS_RECORD`, `PEAK_RSS_HOLD` and
+`PEAK_RSS_OUTCOMES`,
 in the hold of the directory a nonempty `PEAK_RSS_HOLD` names, waits for it, and appends
 `<basename>\t<exit N | signal N>\t<peak KiB>` to the file `PEAK_RSS_RECORD` names. That peak is the
 `ru_maxrss` of the runner's `wait4`: the largest resident set among BINARY and the descendants it waited
@@ -3223,6 +3226,32 @@ there, and 1 otherwise. Every other word list prints the usage line on standard 
 docs of `entry`, of `crates/kestrike-tools/src/peak_rss/run.rs` and of
 `crates/kestrike-tools/src/peak_rss/hold.rs` state the rules in full.
 
+Where a nonempty `PEAK_RSS_OUTCOMES` names a directory, `run` leaves there the outcome record of a
+BINARY that runs libtest's harness, which the selector's `run --outcomes` reads
+([The test selector](#the-test-selector)). `run` takes a BINARY for such a one where its basename is
+`<target>-<hash>`, the hash one or more lowercase hexadecimal digits, as Cargo names a test executable,
+and where no `[[test]]` table of the manifest `CARGO_MANIFEST_PATH` names, which Cargo sets for a test
+executable it starts, gives that target `harness = false`; a hyphen and an underscore in the target's
+name read alike. To such a BINARY `run` gives the words `--logfile` and the path `log` in the directory
+it made for `own`, ahead of ARGS, so a `--` among ARGS leaves the two words an option: libtest writes
+one line for each case that ended there, `ok NAME`,
+`failed NAME`, `failed: MESSAGE NAME`, `ignored NAME` or `ignored: REASON NAME`, through a descriptor
+of its own, so the bytes a case or a process it starts writes to BINARY's standard streams stand in
+no line of it, and libtest prints `` warning: `--logfile` is deprecated `` on standard error with no
+line feed behind it. When BINARY has ended, by an exit or a signal, `run` copies that file to
+`<basename>.<the runner's process ID>.outcomes` in the directory, a name it creates exclusively, and
+removes `log` with the directory. Every other BINARY starts with ARGS alone and leaves no record: a
+documentation test's executable, which rustdoc names `rust_out`, and a target with a harness of its
+own, to which the option would be a filter or an unknown flag. A BINARY that wrote no `log`, a
+temporary directory that takes no file, a basename outside UTF-8, a record's name that is taken and a
+copy that fails, behind which `run` removes the record it created,
+each leave no record; `run` then says
+`peak-rss: no outcome record of <basename> in PEAK_RSS_OUTCOMES=<directory>: <cause>` on standard
+error where the copy failed, and ends as BINARY ended. A manifest that cannot be read or parsed ends
+`run` with exit 1 ahead of the start. The cases stand in
+`crates/kestrike-tools/tests/peak_rss/outcomes.rs` and in
+`crates/kestrike-tools/src/peak_rss/peak_rss_tests.rs`.
+
 The tool reads no file under the top the binary is given: every path it opens comes from its arguments
 or its environment, and each command ends alike under a top that does not exist
 (`peak_rss::tool::each_command_ends_alike_under_a_top_that_does_not_exist`). The `workspace` lane starts
@@ -3252,11 +3281,30 @@ committed `scripts/test-inventory.json` with its ignores from `scripts/test-regi
 controls from `verification/obligations.json`.
 
 - `listing` and `run` take the options `--cfg`, `--module`, `--crate`, `--target`, `--arch`, `--list`,
-  `--ignored`, `--output`, `--exit` and `--today`. Each writes one JSON report, its keys sorted, on
+  `--ignored`, `--output`, `--exit` and `--today`, and `run` under `--cfg ordinary` takes
+  `--outcomes`. Each writes one JSON report, its keys sorted, on
   standard output; `select-tests: <reason>` for a refusal and `select-tests: policy gap: <gap>` for each
   policy gap on standard error; and exits with the report's code: 0 credited, 1 an inventory mismatch, 2
   a tool failure, 3 a zero selection, 4 an execution mismatch. A policy gap leaves the code as it is. An
   argument fault writes the usage and exits 2 with no report.
+- `run --cfg ordinary --outcomes DIR` takes the outcomes of each libtest program from the program's
+  record in DIR, a file `<program>.<digits>.outcomes` that
+  [the tool peak-rss](#the-tool-peak-rss) leaves: `<program>` is the file name of the executable in the
+  program's `Running` line of the run's text. A case's own bytes on the program's streams can break a
+  `test NAME ... ok` line of the text and no line of the record. The judge holds the record's `ok` and
+  `ignored` names to the listing as it holds the text's, and refuses a `failed` line of a record
+  whatever the text shows. The summary line's counts stay a second reading: where they differ from the
+  record's, the refusal adds `; its record lacks [...]` with the listed cases that have no outcome
+  there. Each target judged on a record gains the count `unread_lines` in the report, the outcomes of
+  its record that the text's lines did not give. A `Running` line's program with no record or with
+  several, a record whose program no `Running` line starts with libtest's harness, an `.outcomes` name
+  of another form, and a record with a name on two lines, with a last line that lacks its line feed or
+  with a line of another form are each an execution mismatch that names the file or the program. The
+  judge reads two kinds of target from the text's lines as before, since neither has a libtest log
+  tied to a `Running` line: a `doc:` target, whose cases rustdoc runs through executables it names
+  itself under a `Doc-tests` line, and a target whose `[[test]]` table in `crates/<crate>/Cargo.toml`
+  holds `harness = false`. A case of such a target that writes to its descriptors can still break its
+  line. A call without `--outcomes` judges every target on the text.
 - `check` holds the inventory, the registry and the catalog to each other and to the crates' sources,
   and the qualified rows to their sample lines. It writes `select-tests: <problem>` on standard error
   for each problem and exits 2, and exits 0 where every rule holds. Behind the problems it writes
