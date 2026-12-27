@@ -291,6 +291,7 @@ struct Received {
     /// The row retains the volume's latest qualifying Report metadata. A status qualifies when its phase differs
     /// from `Phase::Standby` and it supplies both an activated tenure and `report_age_us`.
     reported: Option<Reported>,
+    held: bool,
 }
 
 /// An owner status's activated tenure and Report age, and the timestamp of the agent's turn before the status
@@ -331,14 +332,37 @@ struct Kept {
     sent_at: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// `Left` retains an ended process's exit or final status for a later report.
+#[derive(Debug, Clone)]
 struct Left {
     volume: VolumeId,
     shard: Shard,
     incarnation: Incarnation,
-    exit: EndedExit,
-    /// A sealed report carried the exit in an entry of a later incarnation.
+    kept: Stays,
+    /// `sealed` is true once a sealed report carried the exit or the final status's entry.
     sealed: bool,
+}
+
+#[derive(Debug, Clone)]
+enum Stays {
+    Exit(EndedExit),
+    Final(Box<Status>, u64),
+}
+
+impl Left {
+    fn exit(&self) -> Option<EndedExit> {
+        match &self.kept {
+            Stays::Exit(exit) => Some(*exit),
+            Stays::Final(..) => None,
+        }
+    }
+
+    fn last(&self) -> Option<&Status> {
+        match &self.kept {
+            Stays::Exit(_) => None,
+            Stays::Final(status, _) => Some(status.as_ref()),
+        }
+    }
 }
 
 /// The counts of the last status of a volume's incarnation that added to the progress totals, and the tenure that
@@ -875,12 +899,13 @@ impl Agent {
                         (age.filter(|_| kept)).and_then(|(age, waited)| age.checked_add(waited));
                 }
                 let entry = Self::stamped(status, own);
-                let left = (self.left.iter()).find(|left| {
-                    (left.volume, left.shard) == (status.volume, status.shard)
-                        && left.incarnation < status.incarnation
+                let left = (self.left.iter()).find_map(|left| {
+                    let later = (left.volume, left.shard) == (status.volume, status.shard)
+                        && left.incarnation < status.incarnation;
+                    left.exit().filter(|_| later)
                 });
-                let carrying = left.map(|left| VolumeEntry {
-                    ended_exit: Some(left.exit),
+                let carrying = left.map(|exit| VolumeEntry {
+                    ended_exit: Some(exit),
                     ..entry
                 });
                 carrying
@@ -933,8 +958,16 @@ impl Agent {
                     .filter(|status| self.began_short(status))
                     .filter(unlatched)
             };
-            let entries = (pass(true).chain(begun()).chain(pass(false)))
+            let finals = |first: bool| {
+                (self.left.iter().filter_map(Left::last)).filter(move |last| listed(last) == first)
+            };
+            let unkept = |status: &&Status| {
+                !(finals(true).chain(finals(false))).any(|last| last.volume == status.volume)
+            };
+            let rows = (pass(true).chain(begun()).chain(pass(false)))
                 .chain(placeless(true, false).chain(placeless(false, false)))
+                .filter(unkept);
+            let entries = (finals(true).chain(rows).chain(finals(false)))
                 .filter_map(seals)
                 .take(MAX_ENTRIES)
                 .collect();
@@ -1004,10 +1037,15 @@ impl Agent {
             Ok(report) => {
                 for left in self.left.iter_mut().filter(|left| !left.sealed) {
                     let carries = |entry: &VolumeEntry| {
-                        entry.volume == left.volume && entry.ended_exit == Some(left.exit)
+                        entry.volume == left.volume
+                            && match &left.kept {
+                                Stays::Exit(exit) => entry.ended_exit == Some(*exit),
+                                Stays::Final(..) => true,
+                            }
                     };
                     left.sealed = entries.iter().any(carries);
                 }
+                (self.left).retain(|left| !(left.sealed && left.last().is_some()));
                 out.report = Some(report);
             }
             Err(refusal) => out.seal_refused = Some(refusal),
@@ -1133,6 +1171,10 @@ impl Agent {
 
     fn expire(&mut self, now: u64) {
         let grace = self.grace();
+        (self.left).retain(|left| match &left.kept {
+            Stays::Exit(_) => true,
+            Stays::Final(_, taken) => now.saturating_sub(*taken) <= grace,
+        });
         let expired: Vec<VolumeId> = (self.carried.iter())
             .filter(|&&(_, at)| now.saturating_sub(at) > grace)
             .map(|&(volume, _)| volume)
@@ -1164,7 +1206,10 @@ impl Agent {
     }
 
     fn passed(left: &Left, &(shard, generation, attempts, owned): &Listed) -> bool {
-        let (exited, epoch) = left.exit.tenure;
+        let Some(exit) = left.exit() else {
+            return false;
+        };
+        let (exited, epoch) = exit.tenure;
         let next = (epoch.get() / 2).saturating_add(1);
         shard == left.shard && owned.is_some() && (generation, attempts) > (exited, next)
     }
@@ -1313,12 +1358,20 @@ impl Agent {
                         .unwrap_or(now)
                 }
             };
+            let stood = row
+                .map(|at| &self.statuses[at])
+                .is_some_and(|kept| kept.status.shard == status.shard && kept.held);
+            let held = match Self::suspended(&taken) {
+                true => stood,
+                false => Self::holds(&taken),
+            };
             let received = Received {
                 status: taken,
                 at: now,
                 since,
                 published_after: self.turned_at,
                 reported: own.or(last),
+                held,
             };
             match row {
                 Some(at) => {
@@ -1332,23 +1385,59 @@ impl Agent {
                 None => self.statuses.push(received),
             }
             (self.unreported).retain(|&(shard, volume, _)| (shard, volume) != role);
-            self.leave(status);
+            self.leave(status, now);
         }
     }
 
-    fn leave(&mut self, status: &Status) {
+    fn suspended(status: &Status) -> bool {
+        (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend))
+    }
+
+    fn held_short(status: &Status) -> bool {
+        let ended = matches!(
+            status.phase,
+            Phase::Recovering | Phase::Withdrawn | Phase::Closing
+        );
+        status.tenure.is_none()
+            && status.ended == Some(Ended::Held)
+            && ended
+            && Self::own_entry(status).is_some_and(|entry| entry.tenure.is_none())
+    }
+
+    fn leave(&mut self, status: &Status, now: u64) {
         let own = Self::own_entry(status);
+        let last = |left: &Left| left.volume == status.volume && left.last().is_some();
+        if Self::held_short(status) {
+            (self.left).retain(|left| !last(left));
+            if own.is_some_and(|entry| Self::stamped(status, entry).encode().is_ok()) {
+                self.left.push(Left {
+                    volume: status.volume,
+                    shard: status.shard,
+                    incarnation: status.incarnation,
+                    kept: Stays::Final(Box::new(*status), now),
+                    sealed: false,
+                });
+            }
+        } else if status.tenure.is_some() {
+            (self.left).retain(|left| !last(left));
+        }
         let Some((entry, exit)) = own.and_then(|entry| Some((entry, entry.exit?))) else {
             return;
         };
-        let at = (self.left.iter()).position(|kept| kept.volume == status.volume);
-        let kept = at.map(|at| self.left[at]).filter(|kept| {
-            kept.shard == status.shard
-                && kept.incarnation == status.incarnation
-                && Some(kept.exit.tenure) == entry.tenure
-                && kept.exit.exit.operation == exit.operation
-        });
-        if kept.is_some_and(|kept| ended(&kept.exit.exit) || pending(exit.status)) {
+        let at = (self.left.iter())
+            .position(|kept| kept.volume == status.volume && kept.exit().is_some());
+        let kept = at
+            .and_then(|at| {
+                let kept = &self.left[at];
+                Some((kept.shard, kept.incarnation, kept.exit()?))
+            })
+            .filter(|&(shard, incarnation, left)| {
+                shard == status.shard
+                    && incarnation == status.incarnation
+                    && Some(left.tenure) == entry.tenure
+                    && left.exit.operation == exit.operation
+            });
+        if kept.is_some_and(|(.., left)| ended(&left.exit) || pending(exit.status)) {
             return;
         }
         let left = (entry.tenure)
@@ -1357,11 +1446,11 @@ impl Agent {
                 volume: status.volume,
                 shard: status.shard,
                 incarnation: status.incarnation,
-                exit: EndedExit {
+                kept: Stays::Exit(EndedExit {
                     exit,
                     tenure,
                     withdrawal: entry.withdrawal,
-                },
+                }),
                 sealed: false,
             });
         let view = self.synced.as_deref().unwrap_or_default();
@@ -1724,7 +1813,7 @@ impl Agent {
         });
         let quiet = |kept: &Received| {
             let status = &kept.status;
-            let held = Self::holds(status);
+            let held = kept.held;
             let pauses = matches!(status.phase, Phase::Parked | Phase::Closing);
             let aside = pauses && kept.fresh_at(now, self.stale_us);
             #[cfg(test)]
