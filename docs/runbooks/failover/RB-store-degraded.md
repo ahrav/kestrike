@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -134,7 +134,8 @@
     beside a reference clock's. The line's lost call goes by its own rule, under `Unsent` and under a
     leading code alike: where it reads `stage: Credentials`
     ([the reconciler guide](../../agents/reconciler.md#credential-read)), escalate to `{escalation_owner}`
-    with the line, beside the leading fault's own escalation; the line names one call of its tick, so
+    with the line and, for `kind: InvalidData`, the time `date -u` prints on `{reconciler_host}` beside a
+    reference clock's, beside the leading fault's own escalation; the line names one call of its tick, so
     another `stage` rules no credential failure out. In both cases go on to step 2 for an outage that the
     hosts' entries or the provider's check show.
   - The reconciler's: `client` reads `ClientWithdrawn`, or the unit stopped on exit 3. Read its alarm in the last
@@ -216,7 +217,8 @@
     - Exit 1 with `stage: Credentials` in a `DescribeTable call failed` line: the service's read of its
       instance role's credentials failed before any request to the store, which no store outage gives
       ([the reconciler guide](../../agents/reconciler.md#credential-read)). Escalate to `{escalation_owner}`
-      with the line, issue no start and stop nothing: the unit starts again by itself every 75 s. Go on to
+      with the line and, for `kind: InvalidData`, the time `date -u` prints on `{reconciler_host}` beside a
+      reference clock's, issue no start and stop nothing: the unit starts again by itself every 75 s. Go on to
       step 2 only where the hosts' entries or the provider's check show an outage.
     - Every other stopped state has a cause of its own. Exit 126 with the line
       `kestrike-reconciler: refused: this host's CPU lacks ...` is one: the executable was built for a CPU
@@ -970,7 +972,9 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
   - `lookup`: read which name servers the host asks, `cat /etc/resolv.conf`.
   - `expired` or `not-valid-yet`: read the host's clock, `date -u`, against a trusted source. The service
     holds a certificate's dates to the host's wall clock, so a host whose clock is wrong reads a sound
-    certificate so.
+    certificate so: `not-valid-yet` under a clock that runs behind. A clock that runs ahead of the
+    credentials' `Expiration` ends the call at its credential read, with `stage: Credentials` and
+    `kind: InvalidData`, and this step is not reached.
   - Every cause of the handshake: read the dates and the names of the certificate the peer presents, with
     `-dates -ext subjectAltName` added to the `openssl x509` of step 1's second read, run under
     `timeout 10`. `not-valid-for-name`: the certificate names another host than the endpoint.
