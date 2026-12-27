@@ -148,6 +148,24 @@
 {"family": "coverage", "name": "coverage-mutant-repeat-from-coverage", "after": "coverage-mutant-ack-on-failed-reply"},
 {"family": "coverage", "name": "coverage-mutant-repeat-on-committed-timeout", "after": "coverage-mutant-repeat-from-coverage"},
 {"family": "coverage", "name": "coverage-run-repeatBesideSuccessorsFences", "after": "coverage-run-repeatRestsOnAcknowledgedWrite"},
-{"family": "coverage", "name": "coverage-mutant-repeat-without-acknowledged-write", "after": "coverage-mutant-repeat-on-committed-timeout"}
+{"family": "coverage", "name": "coverage-mutant-repeat-without-acknowledged-write", "after": "coverage-mutant-repeat-on-committed-timeout"},
+{"family": "tenure", "name": "tenure-reach-witnessResumeFb", "after": "tenure-replay"},
+{"family": "tenure", "name": "tenure-reach-witnessResumeWrite", "after": "tenure-reach-witnessResumeFb"},
+{"family": "tenure", "name": "tenure-reach-witnessResumeRefusedFenced", "after": "tenure-reach-witnessResumeWrite"},
+{"family": "tenure", "name": "tenure-mutant-resume-ignores-page-fence", "after": "tenure-reach-witnessResumeRefusedFenced"},
+{"family": "tenure", "name": "tenure-run-resumeReachesFb", "after": "tenure-mutant-resume-ignores-page-fence"},
+{"family": "tenure", "name": "tenure-run-resumeRerunIssuesNoRegister", "after": "tenure-run-resumeReachesFb"},
+{"family": "tenure", "name": "tenure-run-resumeRerunRegisterIssuesNothing", "after": "tenure-run-resumeRerunIssuesNoRegister"},
+{"family": "tenure", "name": "tenure-run-resumeRereadRefusesBehindFence", "after": "tenure-run-resumeRerunRegisterIssuesNothing"},
+{"family": "tenure", "name": "tenure-run-resumeRefusesBehindSecondAttach", "after": "tenure-run-resumeRereadRefusesBehindFence"},
+{"family": "tenure", "name": "tenure-run-resumeRefusesBehindUnrecordedAttach", "after": "tenure-run-resumeRefusesBehindSecondAttach"},
+{"family": "tenure", "name": "tenure-run-resumeAdmitsBehindEarlierGeneration", "after": "tenure-run-resumeRefusesBehindUnrecordedAttach"},
+{"family": "tenure", "name": "tenure-run-resumeAcquireRefusesBehindHolder", "after": "tenure-run-resumeAdmitsBehindEarlierGeneration"},
+{"family": "tenure", "name": "tenure-run-resumeRereadRefusesBehindFence-skips-reread", "after": "tenure-run-resumeAcquireRefusesBehindHolder"},
+{"family": "tenure", "name": "tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments", "after": "tenure-run-resumeRereadRefusesBehindFence-skips-reread"},
+{"family": "tenure", "name": "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing", "after": "tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments"},
+{"family": "tenure", "name": "tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation", "after": "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing"},
+{"family": "tenure", "name": "tenure-run-resumeRerunRegisterIssuesNothing-registers", "after": "tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation"},
+{"family": "tenure", "name": "tenure-run-resumeAcquireRefusesBehindHolder-acquires", "after": "tenure-run-resumeRerunRegisterIssuesNothing-registers"}
 ]
 }

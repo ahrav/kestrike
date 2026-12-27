@@ -231,6 +231,24 @@ pub(crate) fn named_later_of(record: ShardRecord, slot: u32, units: u32) -> Shar
     }
 }
 
+pub(crate) fn ending_later_at(record: ShardRecord, slot: u32, end: u64) -> ShardRecord {
+    use crate::failover::records::{Ancestry, Suffix};
+    let later = named_later_at(record, slot);
+    let named = later.checkpoint.expect("the record names a checkpoint");
+    let start = end - 16;
+    let suffix = Suffix {
+        session: named.session,
+        start,
+        certified: end,
+        end,
+    };
+    ShardRecord {
+        cut: start,
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..later
+    }
+}
+
 /// The fence of each coverage page `store` holds for the fixture shard, in page order, read from the store's
 /// committed state with no request of a client, so a scheduled arm stays unspent: a run that leaves the fences of a
 /// freshly seeded store fenced no page.
