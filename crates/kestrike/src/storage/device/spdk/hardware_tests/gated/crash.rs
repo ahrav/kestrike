@@ -582,9 +582,6 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// With none it exits as the standing fill, and 1 at once where the clock cannot be read, where an ask cannot be
 /// published and where the owner's record is refused or answers the ask under another session, and 1 at its
 /// limit where no record answers the ask inside it or the acts are not owed.
-/// `filling` exits 2 before connecting if the cycle already has a pattern record or if reading the workload or
-/// that record returns an error. The pattern record marks an earlier fill of the cycle that connected: the
-/// owner may count one more acknowledgment of that fill than the ledger holds rows.
 pub(crate) fn filling<C: Call>(
     exercise: &Exercise,
     owner: u32,

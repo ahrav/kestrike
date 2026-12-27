@@ -884,10 +884,6 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
 /// unrelated names.
 pub(crate) const SCAN_ENTRIES: usize = 16_384;
 
-/// `START_RESERVE` budgets 64 state-directory entries for one start and the commands behind it: the identity
-/// record, the start record and its staging name, the mappings file, the owner's `OWNER_RESERVE`, one
-/// `FILL_RESERVE` and one `CHECK_RESERVE`. A start that changes the generation adds five: the intent record,
-/// the generation record, a staging name for each, and the identity record's staging name.
 pub(crate) const START_RESERVE: usize = 64;
 /// `FILL_RESERVE` budgets 8 state-directory entries for `fill`: the ledger, the pattern record and that record's
 /// staging name.
