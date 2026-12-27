@@ -25,13 +25,12 @@ pub(crate) struct Act {
     pub(crate) version: u64,
 }
 
-/// The current round uses versions `base` through `base + 1`. `former` records the previous round's base and the number of its acts in the cycle's ledger. `steps` yields that prefix before the current round.
+/// The pattern of one exercise; its versions run from `base` to `base + 1`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pattern {
     pub(crate) seed: u64,
     pub(crate) keys: u64,
     base: u64,
-    former: Option<(u64, usize)>,
     classes: Vec<Class>,
     weights: Vec<u64>,
     total: u64,
@@ -67,57 +66,18 @@ impl Pattern {
             seed,
             keys,
             base: 1,
-            former: None,
             classes,
             weights: weights.to_vec(),
             total,
         })
     }
 
-    /// `starting_at` returns a single-round pattern and requires `1 <= base < u64::MAX`. Every key receives its first fill at `base`; `Twice` keys also receive a fill at `base + 1`. Choosing `base` above another ledger's highest version keeps the fill versions disjoint from that ledger's.
+    /// `starting_at` requires `1 <= base < u64::MAX`. Every key gets its first fill at `base`; only `Twice` keys get a second fill at `base + 1`. If `base` exceeds every version in another ledger, every fill uses a version above that ledger's range.
     pub(crate) fn starting_at(self, base: u64) -> Result<Self, String> {
         if base == 0 || base == u64::MAX {
             return Err("the pattern's base version is 0 or leaves no second version".to_owned());
         }
-        let former = None;
-        Ok(Self {
-            base,
-            former,
-            ..self
-        })
-    }
-
-    /// `above` examines up to `written.saturating_add(1)` acts of the current round. It returns one more than their highest version, or `1` for an empty round.
-    ///
-    /// # Errors
-    ///
-    /// `above` returns an error if that highest version is `u64::MAX`.
-    pub(crate) fn above(&self, written: usize) -> Result<u64, String> {
-        let issued = self.round(self.base).take(written.saturating_add(1));
-        let highest = issued.map(|act| act.version).max().unwrap_or(0);
-        highest
-            .checked_add(1)
-            .ok_or_else(|| "the pattern's highest version leaves no later base".to_owned())
-    }
-
-    /// `behind` returns the round at `base` with the first `written` acts of the current round as its prefix.
-    ///
-    /// # Errors
-    ///
-    /// `behind` returns the errors of `above` and `starting_at`, and an error if `base` is below `above(written)`.
-    pub(crate) fn behind(self, written: usize, base: u64) -> Result<Self, String> {
-        let lowest = self.above(written)?;
-        if base < lowest {
-            return Err(format!(
-                "the second pattern starts at version {base}, at or below version {} of the first",
-                lowest - 1
-            ));
-        }
-        let former = Some((self.base, written));
-        Ok(Self {
-            former,
-            ..self.starting_at(base)?
-        })
+        Ok(Self { base, ..self })
     }
 
     fn draw(&self, key: u64, which: u64) -> u64 {
@@ -171,16 +131,9 @@ impl Pattern {
         content(self.seed, key, version, self.length(key))
     }
 
+    /// `steps` yields all base-version fills before any invalidation or second fill. Both passes visit keys in ascending order. The second pass computes each key's acts together when it reaches that key.
     pub(crate) fn steps(&self) -> impl Iterator<Item = Act> + '_ {
-        let former = self
-            .former
-            .map(|(base, written)| self.round(base).take(written));
-        former.into_iter().flatten().chain(self.round(self.base))
-    }
-
-    /// `round` yields all fills at `first` before any invalidation or fill at `first + 1`. Both passes visit keys in ascending order. The second pass computes each key's acts together when it reaches that key.
-    fn round(&self, first: u64) -> impl Iterator<Item = Act> + '_ {
-        let second = first + 1;
+        let (first, second) = (self.base, self.base + 1);
         let act = |op, key, version| Act { op, key, version };
         let fills = (0..self.keys).map(move |key| act(Op::Fill, key, first));
         let fates = (0..self.keys).flat_map(move |key| {

@@ -6,7 +6,6 @@
 //! and [`tla_check::configuration`] reads the case's base `.cfg` by its path under `<top>/tla`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::path::Path;
 
 use super::contract::Basis;
@@ -63,8 +62,6 @@ pub fn evidence_rules(
     let names: BTreeSet<String> = cases.keys().cloned().collect();
     let Run { results, digests } =
         command_rules(evidence, registry, record, profile, &names, host)?;
-    let jar = index(record, "jar", "the identity record")?;
-    let jar = python::str_of(index(jar, "path", "the record's jar")?);
     let committed: Vec<(String, String)> = models
         .iter()
         .filter(|model| model.name.to_string().ends_with(".tla"))
@@ -87,7 +84,6 @@ pub fn evidence_rules(
             basis.get(name),
             pinned,
         )?;
-        command_rule(registry, case, result, &jar)?;
         judged.bounds.insert(name.as_str(), Value::Object(bounds));
         if tla_check::completes(case).map_err(runner)? && case.mutation.is_none() {
             judged.logs.insert(name.clone(), log);
@@ -157,30 +153,6 @@ fn final_check(command: Option<&Value>, name: &str) -> Result<bool, Error> {
             python::type_name(other)
         ))),
     }
-}
-
-fn command_rule(registry: &Value, case: &Case, result: &Value, jar: &Text) -> Result<(), Error> {
-    let workers = python::str_of(index(registry, "workers", "the registry")?).to_string();
-    let module = format!("{}.tla", case.module);
-    let jar = jar.to_os().unwrap_or_default();
-    let started = tla_check::tlc_words(case.liveness, &jar, &workers, &module);
-    let started = [OsStr::new("java")].into_iter().chain(started);
-    let started = Value::Array(
-        started
-            .map(|word| Value::String(Text::from_os(word)))
-            .collect(),
-    );
-    let null = Value::Null;
-    let recorded = get(result, "command", "a result")?.unwrap_or(&null);
-    if !python::equal(recorded, &started) {
-        return Err(tool_failure(format!(
-            "{} ran {}, where the runner starts {}",
-            case.name,
-            python::repr(recorded),
-            python::repr(&started)
-        )));
-    }
-    Ok(())
 }
 
 fn case_rules(

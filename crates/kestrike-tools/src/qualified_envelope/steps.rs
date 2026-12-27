@@ -20,7 +20,6 @@ pub(super) const STEPS: &[(Domain, &str, &str, &str)] = &[
         "build_storage_seconds",
         "build",
     ),
-    (Domain::Asan, "build-cell", "build_cell_seconds", "build"),
 ];
 
 /// Step checks report the first failure in order: unknown step, absent figure, value other

@@ -628,13 +628,10 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
             if matches!(progress, QuiesceProgress::Quiesced(_)) {
                 break;
             }
-            if now.saturating_sub(started) > PATIENCE {
-                // The controller may write the buffer of a command the table still owns, so the thread parks with
-                // the table and the registration live.
-                super::super::super::connect::hold(&format!(
-                    "the holder's table stayed unquiesced: {progress:?}"
-                ));
-            }
+            assert!(
+                now.saturating_sub(started) <= PATIENCE,
+                "the holder's table stayed unquiesced: {progress:?}"
+            );
         }
         let (at, fields) = (self.console.ms(), self.summary.fields());
         self.console
@@ -680,8 +677,8 @@ fn identity<N: Native>(
 ///
 /// # Panics
 ///
-/// Where the attach refuses, the registration does not map or verify, or the stop or the teardown fails. A caller
-/// on a device aborts on such an unwind, since the controller may still be attached.
+/// Where the attach refuses, the registration does not map or verify, the table stays unquiesced, or the stop or
+/// the teardown fails. A caller on a device aborts on such an unwind, since the controller may still be attached.
 pub(super) fn hold<N: Native>(
     station: Station<'_, '_, '_>,
     metadata: &dyn Metadata,
@@ -713,11 +710,12 @@ pub(super) fn hold<N: Native>(
             SpdkDisk::<N>::attach_mapped(host, lock, metadata, registration, config, admitted)
         })
         .unwrap_or_else(|error| panic!("the holder's attach refused: {error}"));
-    if let Err(unready) = super::super::super::connect::ready(&mut registration, &mut disk) {
-        // If `stop` cannot prove the controller disabled within `PATIENCE`, it parks with the registration live.
-        let stop = super::super::super::connect::stop(disk, registration, PATIENCE).map(drop);
-        panic!("the holder's driver did not turn ready: {unready:?}; its stop: {stop:?}");
-    }
+    registration.map().expect("the registration maps its arena");
+    registration
+        .verify()
+        .expect("the registration verifies its pages");
+    disk.enable_reservations(&registration)
+        .expect("the verified registration enables the reservation commands");
     let own = disk.own();
     let table = match tabled(disk, arena) {
         Ok(table) => table,

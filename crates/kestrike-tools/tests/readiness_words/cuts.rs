@@ -126,19 +126,14 @@ impl Failure {
 const MASKED: &str = "the region holds a literal's content, a link's destination or a fence's info \
                       string, which a member cut reads as no JSON";
 
-const SPELLED: &str = "the region of a Markdown document holds a backslash, which a member cut reads \
-                       as no JSON: a page shows an escape as the document spells it";
-
 /// A text that a row's cuts and keys read, with its mask. The mask holds the text's bytes, with a
 /// blank in place of each byte of a literal's content, of a link's destination or of a fence's
 /// info string. The place of a mark holds where the mask holds a character other than white space
-/// inside it, and at every place of a mark of white space alone. `page` is `true` for the text of
-/// a Markdown document and for each part cut from it.
+/// inside it, and at every place of a mark of white space alone.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Reading {
+pub(super) struct Reading {
     text: String,
     mask: String,
-    page: bool,
 }
 
 impl Reading {
@@ -146,12 +141,7 @@ impl Reading {
         Self {
             mask: text.clone(),
             text,
-            page: false,
         }
-    }
-
-    pub(super) fn page(self) -> Self {
-        Self { page: true, ..self }
     }
 
     /// `veiled` blanks in the mask each character of `text` that starts inside a range of `veils`
@@ -169,11 +159,7 @@ impl Reading {
                 mask.push(each);
             }
         }
-        Self {
-            text,
-            mask,
-            page: false,
-        }
+        Self { text, mask }
     }
 
     pub(super) fn text(&self) -> &str {
@@ -185,14 +171,10 @@ impl Reading {
     }
 
     /// `json` requires `self.text == self.mask` because parsing discards character-mask
-    /// information. A parse decodes each escape, and a page shows the escape's own characters, so
-    /// `json` refuses a Markdown document's text that holds a backslash.
+    /// information.
     pub(super) fn json(&self) -> Result<Value, String> {
         if self.text != self.mask {
             return Err(MASKED.to_owned());
-        }
-        if self.page && self.text.contains('\\') {
-            return Err(SPELLED.to_owned());
         }
         json::parse_unique(&self.text).map_err(|error| format!("the document is no JSON: {error}"))
     }
@@ -232,7 +214,7 @@ impl Reading {
     }
 
     /// The count of the places of `mark` that hold, left to right, none overlapping another.
-    pub(crate) fn count(&self, mark: &str) -> usize {
+    pub(super) fn count(&self, mark: &str) -> usize {
         let (mut count, mut from) = (0, 0);
         while let Some(at) = self.place(mark, from) {
             count += 1;
@@ -249,39 +231,16 @@ impl Reading {
         self.text.ends_with(mark) && self.holds(self.text.len() - mark.len(), mark)
     }
 
-    pub(super) fn shown(&self) -> bool {
-        self.holds(0, &self.text)
-    }
-
     fn slice(&self, range: Range<usize>) -> Self {
         Self {
             text: self.text[range.clone()].to_owned(),
             mask: self.mask[range].to_owned(),
-            page: self.page,
-        }
-    }
-
-    /// A page removes the single backslash immediately preceding an escaped `|` before reading the
-    /// table cell's text. The mask stays byte-aligned with the cell text.
-    fn unpiped(&self) -> Self {
-        let (mut text, mut mask, mut from) = (String::new(), String::new(), 0);
-        for (at, _) in self.text.match_indices("\\|") {
-            text.push_str(&self.text[from..at]);
-            mask.push_str(&self.mask[from..at]);
-            from = at + 1;
-        }
-        text.push_str(&self.text[from..]);
-        mask.push_str(&self.mask[from..]);
-        Self {
-            text,
-            mask,
-            page: self.page,
         }
     }
 
     /// The text with each run of white space as one blank and none at either end, as `joined`
     /// gives it, and the mask's bytes of the characters kept.
-    pub(super) fn joined(&self) -> Self {
+    fn joined(&self) -> Self {
         let (mut text, mut mask) = (String::new(), String::new());
         let mut gap = false;
         for (at, each) in self.text.char_indices() {
@@ -297,11 +256,7 @@ impl Reading {
             text.push(each);
             mask.push_str(&self.mask[at..at + each.len_utf8()]);
         }
-        Self {
-            text,
-            mask,
-            page: self.page,
-        }
+        Self { text, mask }
     }
 }
 
@@ -449,11 +404,9 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
             reading.slice(start..start + line_at(text, start).len())
         }
         Cut::Cells { id, cell } => {
-            let lead = format!("| `{id}` |");
-            let at = |line: &str| line.as_ptr().addr() - text.as_ptr().addr();
             let lines: Vec<&str> = table_lines(text)
                 .into_iter()
-                .filter(|(found, line)| found == id && reading.holds(at(line), &lead))
+                .filter(|(found, _)| found == id)
                 .map(|(_, line)| line)
                 .collect();
             let [line] = lines[..] else {
@@ -473,8 +426,7 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
                 .ok_or_else(|| format!("cell {cell} lies beyond the row's five cells"))?;
             let kept = text::strip_str(&row[found.clone()]);
             let start = start + kept.as_ptr().addr() - row.as_ptr().addr();
-            let cell = reading.slice(start..start + kept.len());
-            if reading.page { cell.unpiped() } else { cell }
+            reading.slice(start..start + kept.len())
         }
         Cut::After(mark) => reading.slice(found(reading.find(mark))? + mark.len()..text.len()),
         Cut::Before(mark) => reading.slice(0..found(reading.find(mark))?),
@@ -566,7 +518,7 @@ fn item_end(item: &str, mask: &str) -> usize {
             continue;
         }
         fence = markdown::opens(masked).ok().flatten();
-        open = fence.is_none() && !markdown::settles(masked.trim_start_matches([' ', '\t']));
+        open = fence.is_none() && !markdown::closed(masked.trim_start_matches([' ', '\t']));
     }
     item.len()
 }

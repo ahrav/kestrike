@@ -5,7 +5,6 @@ use std::path::Path;
 
 use super::cases::family_cases;
 use super::head::CONSTANTS;
-use super::ready::UNDOCUMENTED;
 use super::replay::replay_declaration;
 use crate::fixtures::case::{grouped, module};
 use crate::quint_check::dispatch::Module;
@@ -30,10 +29,7 @@ pub(in crate::quint_check) const FAMILY: Family = Family {
 pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
     let original = model(source, "tenure.qnt")?;
-    let mut text = instance(case, &original, Some(OWN_INIT), Names::TypesApart)?;
-    if UNDOCUMENTED.contains(&f.name.as_str()) {
-        text = undocumented(&text);
-    }
+    let text = instance(case, &original, Some(OWN_INIT), Names::TypesApart)?;
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = format!("{}{}", f.extra, grouped(Some(&recipe)));
     let bindings = forms::bindings(CONSTANTS, case);
@@ -44,13 +40,6 @@ pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> 
             module("coreCase", "tenure", &bindings, &extra),
         ),
     ])
-}
-
-pub(super) fn undocumented(text: &str) -> String {
-    let kept = text
-        .split('\n')
-        .filter(|line| !line.trim_start().starts_with("///"));
-    kept.collect::<Vec<_>>().join("\n")
 }
 
 pub(super) fn argv(
