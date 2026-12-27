@@ -1919,7 +1919,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 84);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 87);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2099,6 +2099,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "release",
             "retention",
             "unfenced",
+            "window",
         ],
     ),
     ("report", "entries.recovery.store", &[]),
@@ -2120,6 +2121,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
         "zones.gate.state",
         &["absent", "idle", "admitting", "verifying", "held", "done"],
     ),
+    ("status", "zones.gate.hold_alarm", &["clear"]),
     (
         "report",
         "entries.ended",
@@ -2135,7 +2137,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
         "entries.metadata",
         &[
             "bootstrapping",
-            "unformatted",
             "open",
             "slot-unreadable",
             "format-mismatch",
@@ -2271,6 +2272,7 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("owner-stalled", "entries.phase", "recovering".into()),
         ("owner-ended-fault", "entries.role", "standby".into()),
         ("metadata-unsupported", "entries.phase", "held".into()),
+        ("first-format-held", "entries.phase", "held".into()),
     ]
 }
 
@@ -4345,13 +4347,15 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
     let families = record_fed();
     assert!(families.len() >= 10, "{families:?}");
     let unread = ["zones.classes.silent", "zones.blockers.store-unavailable"];
+    let carried = ["zones.volumes.lost", "zones.stale_serving"];
+    let unguarded = [unread, carried].concat();
     let catalog = catalog();
     let mut covered = Vec::new();
     for row in catalog["rows"].as_array().unwrap() {
         let signal = row["signal"].as_str().unwrap();
         let fed = (families.iter())
             .any(|family| signal == family || signal.starts_with(&format!("{family}.")));
-        if row["source"] != "status" || !fed || unread.contains(&signal) {
+        if row["source"] != "status" || !fed || unguarded.contains(&signal) {
             continue;
         }
         let complete = |steps: &mut Vec<controls::Step>| {
@@ -4412,8 +4416,8 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 22, "{covered:?}");
-    for signal in unread {
+    assert_eq!(covered.len(), 20, "{covered:?}");
+    for signal in unguarded {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();
         let guards = filters(&row["guard"]).iter();

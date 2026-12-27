@@ -849,7 +849,10 @@ provider's statement behind a successor write, that the predecessor's
 processes have ended. The model reads it as a premise on serving, a constant
 that `Device.cfg` sets true: an old tenure serves nothing, which disables `OldServe`,
 an old tenure's serve of its device's saved state with the record at a later
-generation. `Done` is
+generation. The statement rests on the evidence of loss that permits the successor
+write; no check here shows that each form of that evidence ends the predecessor.
+The 20 s that a tenure of a new generation waits, where its record held no label
+at its open, is a precaution beside the evidence, and the model has no step for it. `Done` is
 the terminal stutter, an open held at the last generation; `Stop` and
 `Attach` leave every state a successor, so deadlock checking passes with or
 without it.
@@ -913,14 +916,15 @@ attach; the step states what the open decides where one does. A damaged slot has
 no state: under a committed label and beside no valid root of its ID, a blank slot
 of the model stands for a slot of zeros, and the code ends an open
 `SlotUnreadable` at a slot of other bytes that holds no root. A process that
-resumes with no open is left out: every tenure starts at `Attach`. The
-write-back of the shard record ahead of a retirement (`retire_single` in
-`failover/reconcile.rs`) has no step: it raises the store's version and
-changes no field, and each step of the model that raises the version
+resumes with no open is left out: every tenure starts at `Attach`. Two
+write-backs of a single-reach shard's record have no step: in
+`failover/reconcile.rs`, the one ahead of a retirement (`retire_single`) and
+the one ahead of a claim over a receipt that names the active volume (`claim`). Each raises the store's
+version and changes no field, and each step of the model that raises the version
 (`Draw`, `Commit` and `Succeed`) also changes the label or the generation.
-The model check therefore covers no interleaving of that write with a
-decider, an owner's label write or a parked successor write; `A1` of
-`quint/succession.qnt` is that write.
+The model check therefore covers no interleaving of either write with a
+decider, an owner's label write or a parked successor write; `A1` and `W0` of
+`quint/succession.qnt` are those writes.
 
 The invariants are over served state, apart from `EnrollsOneDevice` and
 `RecordNotBelowEnrolled`, which read the record and `home` and can fail
