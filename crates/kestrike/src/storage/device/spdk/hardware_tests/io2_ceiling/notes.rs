@@ -5,11 +5,12 @@ pub(super) const NOTE: &str = "\
 The shared usage text names the cell's own case. This entry characterizes the raw volume of the kind io2 under the
 ids of another measure: it measures no cache and binds no device. Run the ignored case that was started here in
 place of the case that text names, with that text's variables under the class characterization and no other, so
-with no KESTRIKE_CELL_TARGETS, and with no KESTRIKE_CELL_STEP, which is refused. KESTRIKE_CELL_ADMITTED_SERIAL is
-held to its form and compared with no serial: read the serial of the node at KESTRIKE_CELL_DEVICE ahead of the run,
-since the run writes the volume that stands there. Beside them:
+with no KESTRIKE_CELL_TARGETS, and with no KESTRIKE_CELL_STEP, which is refused. KESTRIKE_CELL_ADMITTED_SERIAL names
+the serial of the volume to write, and a run whose KESTRIKE_CELL_DEVICE is the node of another volume is refused.
+Unset, the run writes the volume that stands at that name, so read its serial ahead of the run. Beside them:
   KESTRIKE_CELL_FIO          fio's program, an absolute path that holds no '=' and leads through no mount of
-                             type proc, to a regular file with an execute bit of at most 268435456 bytes, outside
+                             type proc, to a regular file with an execute bit of at most 268435456 bytes that root
+                             or the command's user owns and that neither its group nor others can write, outside
                              the names a run keeps in the state directory; measure-judge fio reads the output of
                              fio 3.32 alone
 KESTRIKE_CELL_DEVICE is the volume's kernel node, with no binding on record and one block of 4096 bytes behind the
