@@ -1441,11 +1441,7 @@ impl Agent {
                 peer.is_some_and(|peer| peer.beats_under(&beat) && peer.probes_under(&probe))
             });
             let same = repeats && peers.next().is_none();
-            let retired = directory.zone_hosts().filter(Self::retired);
-            let retired = retired
-                .map(|entry| entry.host)
-                .eq(self.retired.iter().copied());
-            return match same && retired && placement == self.watch.placement() {
+            return match same && placement == self.watch.placement() {
                 true => Ok(Judged::Repeats),
                 false => Err(WatchRefusal::Divergent),
             };
@@ -1477,14 +1473,7 @@ impl Agent {
             keyed: probe.keyed(),
         });
         self.keys.peers.extend(taken);
-        self.retired.clear();
-        let retired = directory.zone_hosts().filter(Self::retired);
-        self.retired.extend(retired.map(|entry| entry.host));
         (self.acked).retain(|acked| !beats.contains(&acked.host));
-    }
-
-    fn retired(entry: &&HostEntry) -> bool {
-        entry.state == DirectoryState::Retired
     }
 
     fn sync(&mut self, sync: Synced<'_>, now: u64) -> Result<(), WatchRefusal> {
@@ -1501,6 +1490,10 @@ impl Agent {
             false => self.watch.placement().to_vec(),
         };
         (self.watch).sync_rekeyed(sync.records, &placement, (beats, probes), now)?;
+        let retired = |entry: &&HostEntry| entry.state == DirectoryState::Retired;
+        self.retired.clear();
+        let retired = sync.directory.zone_hosts().filter(retired);
+        self.retired.extend(retired.map(|entry| entry.host));
         (self.outstanding).retain(|(_, prober, _)| !probes.contains(prober));
         if matches!(judged, Judged::Takes { .. }) {
             self.take(sync.directory, beats);

@@ -4420,15 +4420,27 @@ fn a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_ho
     let mut apart = vec![(host(OWN), Partition(9)), (host(11), Partition(1))];
     apart.extend((100..148).map(|h| (host(h), Partition(h as u32))));
     let retired: Vec<u64> = (100..148).filter(|h| ![120, 147].contains(h)).collect();
-    let mut agent = standby_over(&apart, &retired, (11, 3));
+    let mut agent = standby_over(&apart, &[], (11, 3));
+    let again = agent.turn(
+        1,
+        Inputs {
+            sync: Some(Synced {
+                records: &[record(1, 11, Some(OWN))],
+                directory: &directory_stated(1, (&apart, &[]), &retired, host_key, host_key),
+            }),
+            clock: clock(1),
+            ..Inputs::NONE
+        },
+    );
+    assert!(again.refused.is_empty(), "{:?}", again.refused);
     for now in [10, 20] {
         at(&mut agent, now, &[]);
     }
     assert_eq!(
         asked_by(&at(&mut agent, 30, &[])),
         [100, 101, 102, 103, 104, 105, 120, 147],
-        "48 partitions of one host, 46 of them retired: the first request asks the two other hosts and six \
-         retired ones"
+        "48 partitions of one host, 46 of them listed retired by a second directory of the version in force: \
+         the first request asks the two other hosts and six retired ones"
     );
 }
 
