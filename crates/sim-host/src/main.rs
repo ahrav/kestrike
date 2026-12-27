@@ -1,6 +1,6 @@
 //! The `sim-host` binary: parses the command line and runs one subcommand.
 //! Its exit code is the subcommand's, or [`cli::EXIT_USAGE`] for a refused
-//! command line.
+//! command line, which prints its cause and [`cli::HELP`].
 
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 
@@ -34,11 +34,18 @@ fn main() -> ExitCode {
     let command = match parsed {
         Ok(command) => command,
         Err(error) => {
-            complain(format_args!("sim-host: {error}\n{}", cli::USAGE));
+            complain(format_args!("sim-host: {error}\n{}\n", cli::HELP));
             return ExitCode::from(cli::EXIT_USAGE);
         }
     };
     ExitCode::from(match command {
+        Command::Help => match printed(format_args!("{}", cli::USAGE)) {
+            Ok(()) => 0,
+            Err(error) => {
+                complain(format_args!("sim-host: standard output: {error}\n"));
+                2
+            }
+        },
         Command::Run(run) => sim_host::runner::run(run),
         Command::Check(check) => match run_check(&check) {
             Ok(code) => code,

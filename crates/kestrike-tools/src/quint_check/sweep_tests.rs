@@ -81,9 +81,10 @@ fn blobs_of(holder: &Value) -> BTreeMap<String, String> {
 }
 
 /// For a path in `over.changed`, the document holds the blob ID of that path's changed text. For the other
-/// paths in `over.paths` it holds the blob ID from `OVER_COMMIT`. For `quint/loss.qnt` and
-/// `quint/watchdog.qnt` it holds the blob ID that `loss_recorded.json` and `watchdog_recorded.json` name,
-/// and for every other path the blob ID from `FROZEN_COMMIT`.
+/// paths in `over.paths` it holds the blob ID from `OVER_COMMIT`. For `quint/detect.qnt`, the document holds blob
+/// ID `29020b0875b2715b5fc3ba31062aa1560a6d1a3e`. For `quint/loss.qnt` and `quint/watchdog.qnt`, it holds the
+/// blob IDs that `loss_recorded.json` and `watchdog_recorded.json` name, respectively, and for every other path
+/// the blob ID from `FROZEN_COMMIT`.
 pub(super) fn frozen_blob(path: &str) -> &'static str {
     OVER.get(path).unwrap_or_else(|| &BLOBS[path])
 }

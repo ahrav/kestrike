@@ -537,7 +537,11 @@ const VALUES: &[Value] = values! {
     KESTRIKE_START_CONFIG_CLIENTS_FETCH_RETRY_US = 115,
         field(Field::FetchLadder(FetchLadderError::RetryUs { found: 0 }));
     KESTRIKE_START_CONFIG_CLIENTS_FETCH_ATTEMPTS = 116,
-        field(Field::FetchLadder(FetchLadderError::Attempts { found: 0 }));
+        field(Field::FetchLadder(FetchLadderError::Attempts {
+            found: 0,
+            retry_us: 0,
+            least: 0,
+        }));
     KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_ATTEMPTS = 117, field(Field::BootstrapAttempts);
     KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_RETRY_US = 118, field(Field::BootstrapRetry);
     KESTRIKE_START_CONFIG_BACKOFF_CEILING_US = 119, field(Field::BackoffCeiling);

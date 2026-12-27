@@ -77,6 +77,7 @@ struct Root {
     name: &'static str,
     prefix: Vec<String>,
     free: usize,
+    moves: &'static str,
     stand: &'static str,
 }
 
@@ -91,7 +92,20 @@ fn roots() -> Vec<Root> {
         name,
         prefix,
         free,
+        moves: FREE,
         stand,
+    };
+    let spared = Root {
+        moves: "spared",
+        ..root(
+            "spared",
+            lost(),
+            14,
+            concat!(
+                "record.g == 2 and replaced and ownerLost and ex.marks == Set() and ",
+                idle!()
+            ),
+        )
     };
     vec![
         root(
@@ -172,6 +186,16 @@ fn roots() -> Vec<Root> {
             12,
             r#"LOOPS.forall(p => loop(p).pc == "flip") and record.g == 2"#,
         ),
+        spared,
+        root(
+            "lossy",
+            [lost(), vec!["lossLoseActive".into()]].concat(),
+            12,
+            concat!(
+                "record.g == 2 and replaced and ownerLost and activeLost and ",
+                idle!()
+            ),
+        ),
     ]
 }
 
@@ -190,9 +214,20 @@ const WITNESSES: &[(&str, &str)] = &[
     ("witnessBumpBehindFlip", "sealed"),
     ("witnessReturnBehindDetach", "sealed"),
     ("witnessSuccessorServes", "exited"),
+    ("witnessSealedRespared", "spared"),
+    ("witnessOwnerReturnsUnderMove", "spared"),
 ];
 
-const SEALS: &str = r#"else on(p, {...l, pc: "seal", pver: ex.page.ver, pent: ex.page.entries})"#;
+const SEALS: &str = concat!(
+    "else stepped(if (marked(\"barred\")) {...ex, marks: ex.marks.union(Set(\"blind\"))} else ex,\n",
+    "        p, {...l, pc: \"seal\", pver: ex.page.ver, pent: ex.page.entries}, \"\")"
+);
+const SPARE: &str =
+    "      else if (marked(\"bare\")) rest(p, \"spare\")\n      else if (marked(\"barred\"))";
+const LOSS_ROAD: &str = concat!(
+    "      else if (activeLost) on(p, {...l, pc: \"detach\"})\n",
+    "      else if (marked(\"bare\")) rest(p, \"spare\")\n      else if (marked(\"barred\"))"
+);
 const SKIPS_SEAL: (&str, &str) = (SEALS, r#"else on(p, {...l, pc: "detach"})"#);
 const FENCED: &str = concat!(
     "      if (fencedAt(ex.page.fence, l.gen)) rest(p, \"fenced\")\n",
@@ -263,6 +298,30 @@ const MUTANTS: &[Mutant] = &[
         (
             "ex.page.ver == l.pver else record.ver == l.sver",
             "ex.page.ver == l.pver else true",
+        ),
+    ),
+    (
+        "step-detaches-unsealed-beside-lost-volume",
+        "detachBehindSeal",
+        "lossy",
+        (SPARE, LOSS_ROAD),
+    ),
+    (
+        "withdrawal-keeps-page-version",
+        "sealBehindBarrier",
+        "spared",
+        (
+            "{...drawing, page: {...ex.page, ver: ex.page.ver + 1}, bar: ex.page.ver + 1}",
+            "{...drawing, bar: ex.page.ver + 1}",
+        ),
+    ),
+    (
+        "seal-ignores-move",
+        "sealReadsNoMove",
+        "spared",
+        (
+            "      else if (marked(\"barred\")) rest(p, \"attacher\")\n",
+            "",
         ),
     ),
 ];
@@ -340,7 +399,7 @@ fn limit(root: &Root) -> usize {
 }
 
 fn rooted(root: &Root, gated: bool) -> String {
-    let len = root.prefix.len();
+    let (len, moves) = (root.prefix.len(), root.moves);
     let bound = limit(root);
     let mut action = String::from("  action rooted = any {\n");
     for (at, step) in root.prefix.iter().enumerate() {
@@ -350,11 +409,14 @@ fn rooted(root: &Root, gated: bool) -> String {
     if gated {
         writeln!(
             action,
-            "    all {{ turn == {len}, {}, {FREE} }},\n    all {{ turn > {len}, turn < {bound}, {FREE} }},",
+            "    all {{ turn == {len}, {}, {moves} }},\n    all {{ turn > {len}, turn < {bound}, {moves} }},",
             root.stand
         )
     } else {
-        writeln!(action, "    all {{ turn >= {len}, turn < {bound}, {FREE} }},")
+        writeln!(
+            action,
+            "    all {{ turn >= {len}, turn < {bound}, {moves} }},"
+        )
     }
     .expect("a String takes every write");
     action.push_str("  }\n");

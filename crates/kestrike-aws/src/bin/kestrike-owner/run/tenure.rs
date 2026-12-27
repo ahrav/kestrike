@@ -55,13 +55,14 @@
 //!   goes on, reaches a descriptor from the owner's thread, and a recovery of the port inside the owner's
 //!   poll writes its reset log to none. The one line that thread writes itself is the line of a kept
 //!   process (`hold`), behind which it never returns. The native libraries' lines outside that capture
-//!   stand outside this: DPDK writes each such line, and SPDK each line of its own, on the thread that
-//!   makes the native call, to its own stream, the process's standard error in this build, and the owner's
-//!   poll makes such calls. Where the capture's memory stream did not open, the re-initialization's lines
-//!   are such lines too, and the reset log is empty. The ENA driver's watchdog runs inside the port's
-//!   service on that thread, outside the capture, and writes its `Keep alive timeout` and `Trigger reset is
-//!   on` lines so, and a write of one can wait there on a reader. The body formats no open line: the
-//!   library writes each open's one line.
+//!   reach no descriptor from that thread either: DPDK writes each such line, and SPDK each line of its
+//!   own, on the thread that makes the native call, and the owner's poll makes such calls, but to the
+//!   stream of the native log's destination, which the environment's first pre-init hook sets up and
+//!   which takes each line without a wait or drops and counts it. Where the capture's memory stream did
+//!   not open, the re-initialization's lines are such lines too, and the reset log is empty. The ENA
+//!   driver's watchdog runs inside the port's service on that thread, outside the capture, and its
+//!   `Keep alive timeout` and `Trigger reset is on` lines go the same way, so a write of one waits on no
+//!   reader. The body formats no open line: the library writes each open's one line.
 
 use std::cell::Cell;
 use std::convert::Infallible;
@@ -127,6 +128,7 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) keys: Keys<'p>,
     pub(crate) run: Run,
     pub(crate) ended: Option<Label>,
+    pub(crate) unsettled: bool,
     pub(crate) inputs: Inputs,
     pub(crate) client: Client<S, L>,
     pub(crate) local: FreshRecords<'l>,
@@ -354,6 +356,7 @@ where
         keys,
         run,
         ended,
+        unsettled,
         inputs,
         client,
         mut local,
@@ -422,6 +425,7 @@ where
             link: &link,
             run,
             ended,
+            unsettled,
             tries: TRIES,
             taken_us: 0,
         },

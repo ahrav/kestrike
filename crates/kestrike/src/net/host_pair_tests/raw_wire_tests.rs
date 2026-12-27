@@ -971,8 +971,11 @@ fn a_part_is_written_in_the_raw_samples_form_byte_for_byte() {
 /// kind, the wire slot the transport reads and its place; where the header of the last datagram it took
 /// stands; the datagrams it returned to its end; the most
 /// datagrams each of its next sends takes, all of them once the queue is empty;
-/// and the state of an uncertain post: `1` makes the next send take nothing and leave the transport
-/// failing every send (`2`) until its next reclaim. `marked` makes the transport's next receive hand its
+/// and the state of an uncertain post: `1` arms the transport, whose next send that the transport under it takes
+/// a datagram of takes its first datagram alone, as the one the device may hold, and leaves the transport
+/// taking none (`2`) until its next reclaim, while an empty offer and one of which the transport under it takes
+/// nothing leave it armed: it answers each send until that reclaim that its recovery is due, and `due` counts
+/// those answers. `marked` makes the transport's next receive hand its
 /// datagrams over marked as cut (`1`) or as another peer's (`2`). `paced` makes each receive leave the
 /// transport one datagram to take at its next send and none at the three sends behind that one; a rate
 /// part's turn makes no more, since a request the transport does not take ends the turn's starts. `returned`,
@@ -987,6 +990,7 @@ struct Probe {
     received: Rc<Cell<usize>>,
     caps: Rc<RefCell<VecDeque<usize>>>,
     uncertain: Rc<Cell<u8>>,
+    due: Rc<Cell<u32>>,
     marked: Rc<Cell<u8>>,
     paced: Rc<Cell<bool>>,
     returned: Rc<RefCell<Option<Vec<Stamped>>>>,
@@ -1066,20 +1070,29 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
     /// payload is one retained range of the arena, which the
     /// device reads in place.
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        match self.probe.uncertain.get() {
-            0 => {}
-            1 => {
-                self.probe.uncertain.set(2);
-                return Ok(0);
+        let armed = match self.probe.uncertain.get() {
+            0 => false,
+            1 => true,
+            _ => {
+                self.probe.due.set(self.probe.due.get() + 1);
+                return Err(DatagramError::RecoveryDue);
             }
-            _ => return Err(DatagramError::Failed { code: Some(5) }),
-        }
-        let cap = self.probe.caps.borrow_mut().pop_front();
-        let offered = batch.len().min(cap.unwrap_or(usize::MAX));
+        };
+        // The uncertain post takes the batch's first datagram and no cap of the script.
+        let offered = if armed {
+            batch.len().min(1)
+        } else {
+            let cap = self.probe.caps.borrow_mut().pop_front();
+            batch.len().min(cap.unwrap_or(usize::MAX))
+        };
         if offered == 0 {
             return Ok(0);
         }
         let taken = self.under.send(&batch[..offered])?;
+        // The injection stays armed until the link takes the one datagram the device may hold.
+        if armed && taken == 1 {
+            self.probe.uncertain.set(2);
+        }
         for datagram in &batch[..taken] {
             let read = stamped(datagram.header).expect("a raw header");
             let wire = [datagram.header[REQUEST_AT], datagram.header[REQUEST_AT + 1]];
@@ -2955,7 +2968,7 @@ fn the_cases_file_names_no_type_of_the_cache() {
     let named = "use crate::bind::private_state_dir;
 use crate::native::{Dataplane, PacketMempool, stations};
 use crate::net::REQUEST_AT;
-use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
+use crate::net::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use crate::net::ena_hardware_tests::{BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PoolRule, Unexpected, mappings, peer, served_under};
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::packet::{PacketLease, PacketPool};
@@ -3282,9 +3295,10 @@ fn a_line_that_standard_error_does_not_take_fails_its_write() {
     assert!(passed, "{:?}\n{printed}", ended.status);
 }
 
-/// A request the transport took nothing of, with its post left uncertain, is followed by the transport's own
-/// turn before the next send: the queued DATA datagrams of a fill in flight leave on that turn's flush, the
-/// request starts on a later turn and no row is lost.
+/// A request whose post the transport left uncertain counts as taken and opens its row, and the transport takes
+/// nothing of the batch that the same turn offers behind it. The flush that meets that answer runs the
+/// transport's own turn before the next send: the queued DATA datagrams of a fill in flight leave on a later
+/// turn's flush, the request's exchange runs to its end and no row is lost.
 #[test]
 fn a_request_the_transport_left_uncertain_is_followed_by_the_transport_s_turn() {
     let ((mut near, far), probes) = ends();
@@ -3301,13 +3315,132 @@ fn a_request_the_transport_left_uncertain_is_followed_by_the_transport_s_turn() 
     let mut pinger = Pinger::new(&mut near, vec![241_059], storage(64));
     pinger.closed(&[row(0, 0, 0)], true, 2, 200_000, &clock);
     assert!(armed.get(), "the post was left uncertain once");
-    assert_eq!(probes[0].uncertain.get(), 0, "and settled by a reclaim");
+    assert_eq!(
+        (probes[0].due.get(), probes[0].uncertain.get()),
+        (1, 0),
+        "the turn's batch met a transport whose recovery was due, and a reclaim settled the post"
+    );
     assert!(pinger.rows.len() > 2 && pinger.rows.iter().all(|row| !row.lost));
-    // The refused request opened no row and took no sequence: each request the transport took is one row.
+    // The request of the uncertain post opened its row and took its sequence: each request the transport
+    // took is one row.
     let sent = probes[0].stamps.borrow();
     let requests = sent.iter().filter(|sent| sent.0 == FILL).count();
     let rows = pinger.rows.len();
     assert_eq!((requests, pinger.sequence as usize), (rows, rows));
+}
+
+/// A request offered behind a post the transport left uncertain, in the same turn, is not taken: the transport
+/// answers that its recovery is due, its own turn follows at once, and the request opens no row and takes no
+/// sequence. The first request meets the uncertain post and counts as taken. The second start of the turn meets
+/// the answer and returns `false`, with the sequence, the rows, the lowest free slot and the exchanges in flight
+/// as the first start left them, and the start's own reclaim has settled the post ahead of any receive. In a
+/// part the request so declined starts on a later turn and no row is lost. The case rejects a start that runs
+/// the transport's turn on that answer and returns `true` with no row opened: a closed part starts the same row
+/// again at once, and an open part steps past it, so a row of the tape is never sent.
+#[test]
+fn a_request_offered_behind_an_uncertain_post_starts_on_a_later_turn() {
+    {
+        let ((mut near, _far), probes) = ends();
+        let clock = stepped(|_| ());
+        let mut pinger = Pinger::new(&mut near, vec![241_059], storage(64));
+        probes[0].uncertain.set(1);
+        assert!(
+            pinger.start(true, 0, &clock),
+            "the request of the uncertain post counts as taken"
+        );
+        let stood = (
+            pinger.sequence,
+            pinger.rows.len(),
+            pinger.free.peek().map(|slot| slot.0),
+            pinger.live,
+        );
+        let second = pinger.start(true, 0, &clock);
+        let stands = (
+            pinger.sequence,
+            pinger.rows.len(),
+            pinger.free.peek().map(|slot| slot.0),
+            pinger.live,
+        );
+        assert_eq!(
+            (second, stands),
+            (false, stood),
+            "the second start declines: its sequence, rows, lowest free slot and exchanges in flight stand"
+        );
+        assert_eq!(
+            stood,
+            (1, 1, Some(1), 1),
+            "the first start alone opened a row"
+        );
+        assert_eq!(
+            (probes[0].due.get(), probes[0].uncertain.get()),
+            (1, 0),
+            "the start met a transport whose recovery was due, and its own reclaim settled the post"
+        );
+    }
+    let ((mut near, far), probes) = ends();
+    let far = RefCell::new(far);
+    let clock = stepped(|_| far.borrow_mut().answer());
+    let mut pinger = Pinger::new(&mut near, vec![241_059], storage(64));
+    probes[0].uncertain.set(1);
+    pinger.closed(&[row(0, 0, 0)], true, 2, 200_000, &clock);
+    assert_eq!(
+        (probes[0].due.get(), probes[0].uncertain.get()),
+        (1, 0),
+        "the turn's second request met a transport whose recovery was due, and a reclaim settled the post"
+    );
+    assert!(pinger.rows.len() > 2 && pinger.rows.iter().all(|row| !row.lost));
+    // The request that met the answer opened no row and took no sequence: each request the transport took
+    // is one row.
+    let sent = probes[0].stamps.borrow();
+    let requests = sent.iter().filter(|sent| sent.0 == FILL).count();
+    let rows = pinger.rows.len();
+    assert_eq!((requests, pinger.sequence as usize), (rows, rows));
+}
+
+/// The test transport's uncertain post is a datagram the link under it took, as the product's is one its device
+/// may hold. An armed injection stays armed across an offer of which the link takes nothing and across an empty
+/// offer, and a send behind either is not answered as recovery due: the one datagram the link takes poisons the
+/// transport, and nothing else does. The link holds one datagram a direction and the far end takes no turn, so
+/// it is full behind the first request. The case rejects a double that poisons itself on an offer its link did
+/// not take, a state the product's uncertain post cannot reach.
+#[test]
+fn the_test_transport_s_uncertain_post_is_a_datagram_its_link_took() {
+    let ((mut near, mut far), probes) = ends_over(1);
+    bare(&mut near, (HIT, 0, 1), (8076, 0));
+    probes[0].uncertain.set(1);
+    let mut header = [0; HEADER_LEN];
+    stamp(&mut header, HIT, 1, 2, 8076);
+    let request = Outgoing {
+        peer: PeerId(0),
+        header: &header,
+        payload: [Payload::EMPTY; 2],
+    };
+    assert_eq!(
+        near.link.send(&[request]),
+        Ok(0),
+        "the full link takes none"
+    );
+    let armed = probes[0].uncertain.get();
+    assert_eq!(
+        (armed, near.link.send(&[request]), probes[0].due.get()),
+        (1, Ok(0), 0),
+        "the injection is still armed, and a further send is not answered as recovery due"
+    );
+    assert_eq!(
+        (near.link.send(&[]), probes[0].uncertain.get()),
+        (Ok(0), 1),
+        "an empty offer leaves it armed as well"
+    );
+    // The far end takes the first request off the link: the next offer's one datagram is the uncertain post.
+    assert_eq!(taken(&mut far).len(), 1);
+    assert_eq!(near.link.send(&[request]), Ok(1));
+    assert_eq!(
+        (near.link.send(&[request]), probes[0].uncertain.get()),
+        (Err(DatagramError::RecoveryDue), 2),
+        "the datagram the link took poisons the transport"
+    );
+    near.link.reclaim();
+    assert_eq!((probes[0].due.get(), probes[0].uncertain.get()), (1, 0));
 }
 
 /// SPAN: a fill whose queued DATA datagrams the next batch would offer is ended as lost ahead of that batch once
@@ -5962,17 +6095,20 @@ fn the_ask_s_second_ends_between_two_clock_reads_off_the_grid() {
     assert_eq!(took_of(&probes[0], ASK), 2, "one offer an ask");
 }
 
-/// COUNTERS: an ask the transport does not take is offered again behind the transport's own turn, and an answer
-/// the transport does not take is dropped behind the transport's own turn, so no send follows a post the device
-/// left uncertain: the transport of this file fails every send between such a post and its next reclaim. The
-/// responder read its port for the dropped answer, and the next bound holds its next read. An ask of which the
-/// transport takes no offer for its second, the last one left uncertain, gives none, and the transport's turn
-/// stands behind that last offer as well: the next ask's first offer leaves.
+/// COUNTERS: an ask or an answer whose post the transport left uncertain counts as taken and is handed over no
+/// second time, and the transport's own turn stands between that post and the end's next send. The pinger's
+/// turn follows each offer of an ask, so the ask whose one offer the device may hold is answered. A
+/// responder's answer that met such a post is the transport's, and the batch that the same turn offers behind
+/// it meets a transport whose recovery is due: the flush runs the transport's turn, and the batch leaves on
+/// the responder's next turn. An ask of which the transport takes no offer for its second but the last, which
+/// it left uncertain, gives none, since its second ran out at the clock read behind that offer. The
+/// transport's turn stands behind that last offer as well: the next ask's first offer leaves, and the answer
+/// that arrives late for the ask before it is dropped.
 #[test]
 fn an_ask_or_an_answer_the_transport_left_uncertain_is_followed_by_the_transport_s_turn() {
     let ((mut near, mut far), probes) = ends();
     far.count_by(scripted);
-    let reads = [read_of(1), read_of(2), read_of(3), read_of(4)];
+    let reads = [read_of(1), read_of(2), read_of(3), read_of(4), read_of(5)];
     probes[1].reads.borrow_mut().extend(reads);
     // The responder serves the pinger: its slot 0 holds a hit of one DATA datagram under the pinger's word.
     bare(&mut near, (HIT, 0, 1), (8076, 0));
@@ -5993,37 +6129,63 @@ fn an_ask_or_an_answer_the_transport_left_uncertain_is_followed_by_the_transport
     assert_eq!(
         pinger.ask(&clock),
         Some(read_of(1)),
-        "the ask left on its second offer"
+        "the ask left on its one offer, which the device may hold"
     );
     assert_eq!(
         (probes[0].uncertain.get(), took_of(&probes[0], ASK)),
         (0, 1)
     );
     probes[1].uncertain.set(1);
-    // The turn that takes the ask also takes a hit's request, so its batch leaves behind the answer.
+    // The turn that takes the ask also takes a hit's request, so its batch is offered behind the answer.
     bare(pinger.end, (HIT, 5, 1), (8240, 0));
-    assert_eq!(pinger.ask(&clock), None, "the answer was dropped");
     assert_eq!(
-        (unsettled.get(), took_of(&probes[1], TOLD)),
-        (0, 1),
-        "the responder's turn settled the post, and the answer left no second time"
+        pinger.ask(&clock),
+        Some(read_of(2)),
+        "the answer left on the post the device may hold"
+    );
+    assert_eq!(
+        (
+            unsettled.get(),
+            probes[1].due.get(),
+            took_of(&probes[1], TOLD)
+        ),
+        (0, 1, 2),
+        "the responder's turn settled the post behind its batch's one offer, and the answer left once"
     );
     assert_eq!(
         took_of(&probes[1], DATA),
-        3,
-        "the turn's batch, the hit's two DATA datagrams, left behind the settled post"
+        1,
+        "the turn's batch, the hit's two DATA datagrams, did not leave behind the uncertain post"
     );
     assert_eq!(pinger.ask(&clock), Some(read_of(3)));
+    assert_eq!(
+        took_of(&probes[1], DATA),
+        3,
+        "the batch left on the responder's next turn"
+    );
     // The ask's second holds 1,001 offers: the transport takes none of the first thousand, and the clock
     // read ahead of the last leaves that one uncertain.
     probes[0].caps.borrow_mut().extend([0; 1000]);
     armed.set(read.get() + 999);
-    assert_eq!(pinger.ask(&clock), None, "no offer taken for a second");
     assert_eq!(
-        (probes[0].uncertain.get(), took_of(&probes[0], ASK)),
-        (0, 3)
+        pinger.ask(&clock),
+        None,
+        "the second ran out at the clock read behind the last offer"
     );
-    assert_eq!(pinger.ask(&clock), Some(read_of(4)), "the next ask left");
+    assert_eq!(
+        (
+            probes[0].uncertain.get(),
+            probes[0].due.get(),
+            took_of(&probes[0], ASK)
+        ),
+        (0, 0, 4),
+        "the last offer counts as taken, and the transport's turn settled its post"
+    );
+    assert_eq!(
+        pinger.ask(&clock),
+        Some(read_of(5)),
+        "the next ask's first offer left, and the late answer was dropped"
+    );
 }
 
 /// COUNTERS: an answer that reaches the pinger inside a part is dropped as a datagram of no exchange in

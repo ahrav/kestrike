@@ -184,8 +184,10 @@ fn generation() -> u64 {
 
 #[test]
 fn a_resume_activates_behind_an_end_between_the_bump_and_the_acquire() {
-    let behind_bump = &["report", "register", "acquire", "report", "write", "read"][..];
-    let behind_register = &["report", "acquire", "report", "write", "read"][..];
+    let behind_bump = &[
+        "report", "register", "acquire", "report", "look", "write", "read",
+    ][..];
+    let behind_register = &["report", "acquire", "report", "look", "write", "read"][..];
     for (stop_at, commands) in [(2, behind_bump), (4, behind_register)] {
         let mut ended = ended(stop_at);
         ended.restart_refuses_unheld();
@@ -1199,7 +1201,9 @@ fn a_late_acquire_for_an_unregistered_pair_is_refused_and_creates_no_registratio
     assert_eq!(activated.session().target(), bumped_target());
     assert_eq!(
         *ended.log.borrow(),
-        ["report", "register", "acquire", "report", "write", "read"]
+        [
+            "report", "register", "acquire", "report", "look", "write", "read"
+        ]
     );
 }
 

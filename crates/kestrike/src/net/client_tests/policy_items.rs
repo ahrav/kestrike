@@ -46,8 +46,20 @@ fn first_taken_answers_only_for_a_decided_get_that_has_not_retired() {
         |_| false,
     );
     let flying = (client.first_taken(sent), first_sends(&client));
+    let before_us = (client.first_taken_us(unsent), client.first_taken_us(sent));
+    turn = drive(
+        &mut client,
+        &mut owner,
+        &mut owner_end,
+        &net,
+        turn,
+        40,
+        |_| false,
+    );
+    let resent = client.fetch_report().gets_per_datagram[0];
     client.cancel(sent);
     let cancelled_sent = client.first_taken(sent);
+    let taken_us = (client.first_taken_us(unsent), client.first_taken_us(sent));
     // The first GET is decided and not retired, so it still answers, and by its own bit.
     let unsent_behind = client.first_taken(unsent);
     assert_eq!(
@@ -59,6 +71,11 @@ fn first_taken_answers_only_for_a_decided_get_that_has_not_retired() {
         (flying, cancelled_sent, unsent_behind),
         ((None, 1), Some(true), Some(false)),
         "a GET whose first frame the transport took: undecided, then cancelled, beside the unsent GET's own bit"
+    );
+    assert_eq!(
+        (before_us, resent, taken_us),
+        ((None, None), 2, (None, Some(now))),
+        "the time of the first take: undecided, then cancelled behind a resend 30 turns later"
     );
     // The second GET's CANCEL leaves, and both requests retire.
     drive(
@@ -79,6 +96,7 @@ fn first_taken_answers_only_for_a_decided_get_that_has_not_retired() {
         (None, None),
         "a retired GET"
     );
+    assert_eq!(client.first_taken_us(sent), None, "a retired GET's time");
 }
 
 /// `abandon_opening` ends a pending opening and leaves a client with none pending as it is. A client that never opened stays `Idle`. An opening whose HELLO waits at a silent owner's address ends `Failed` at the call, a second call changes nothing, and the owner's CHALLENGE to that HELLO reopens nothing. The next `session` starts a handshake of its own, which completes. On the active client the call changes neither the state nor the session, and a GET under that session completes.

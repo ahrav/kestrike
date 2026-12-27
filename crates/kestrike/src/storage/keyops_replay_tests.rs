@@ -84,36 +84,50 @@ fn object() -> Key {
 
 /// The trace with every ITF integer as a number, every set as an array and every map as an object keyed by its
 /// keys' decimal text.
-pub(super) fn plain(v: &mut Value) {
-    match v {
-        Value::Object(map) if map.contains_key("#bigint") => {
-            *v = map["#bigint"]
-                .as_str()
-                .unwrap()
-                .parse::<i64>()
-                .unwrap()
-                .into();
+///
+/// # Errors
+///
+/// `fixture` and the tag, for a tag that stands beside another member or whose payload has another form: an integer
+/// that is no `i64` text, a set that is no array or repeats a member, and a map that is no array of pairs or repeats
+/// a key.
+pub(super) fn plain(v: &mut Value) -> Result<(), String> {
+    let map = match v {
+        Value::Object(map) => map,
+        Value::Array(list) => return list.iter_mut().try_for_each(plain),
+        _ => return Ok(()),
+    };
+    let mut tags = ["#bigint", "#set", "#map"].into_iter();
+    let Some(tag) = tags.find(|tag| map.contains_key(*tag)) else {
+        return map.values_mut().try_for_each(plain);
+    };
+    let refused = || format!("fixture {tag}");
+    let payload = map.remove(tag).filter(|_| map.is_empty());
+    let mut payload = payload.ok_or_else(refused)?;
+    plain(&mut payload)?;
+    *v = match (tag, payload) {
+        ("#bigint", Value::String(text)) => text.parse::<i64>().map_err(|_| refused())?.into(),
+        ("#set", Value::Array(members)) => {
+            let repeats = |at: usize| members[..at].contains(&members[at]);
+            if (1..members.len()).any(repeats) {
+                return Err(refused());
+            }
+            members.into()
         }
-        Value::Object(map) if map.contains_key("#set") => {
-            let mut members = map.remove("#set").unwrap();
-            plain(&mut members);
-            *v = members;
+        ("#map", Value::Array(pairs)) => {
+            let mut held = serde_json::Map::new();
+            for pair in pairs {
+                let Some([key, value]) = pair.as_array().map(Vec::as_slice) else {
+                    return Err(refused());
+                };
+                if held.insert(key.to_string(), value.clone()).is_some() {
+                    return Err(refused());
+                }
+            }
+            held.into()
         }
-        Value::Object(map) if map.contains_key("#map") => {
-            let mut pairs = map.remove("#map").unwrap();
-            plain(&mut pairs);
-            *v = pairs
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|pair| (pair[0].to_string(), pair[1].clone()))
-                .collect::<serde_json::Map<_, _>>()
-                .into();
-        }
-        Value::Object(map) => map.values_mut().for_each(plain),
-        Value::Array(list) => list.iter_mut().for_each(plain),
-        _ => {}
-    }
+        _ => return Err(refused()),
+    };
+    Ok(())
 }
 
 pub(super) fn n(v: &Value, field: &str) -> i64 {
@@ -145,7 +159,7 @@ fn parsed(json: &str) -> Result<Value, String> {
     if states != recipe + 1 {
         return Err("fixture recipe length".into());
     }
-    plain(&mut trace);
+    plain(&mut trace)?;
     Ok(trace)
 }
 

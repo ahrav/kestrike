@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server, Stamp};
+use super::channel::{Call, Desk, Replied, Reply, Server, Stamp};
 use super::inputs::{Base, Reader, Workload};
 use super::ledger::{Book, Header, Ledger};
 use super::ops::{Local, Op, Ops, Request};
@@ -230,7 +230,7 @@ or behind the record's ordinal left an accepted open at the successor generation
 open of the code store-superseded, the first pattern stands whole in the ledger under the session of the last
 accepted open ahead of that ordinal, at generation g, and the second pattern stands whole behind it under the
 session of the successor's open. A start is passed over in these readings where its start record reads whole
-and it left no tenure, open, ready, took or end record, as a start refused at its bind does. RESULT then
+and it left no tenure, open, ready, took, end or endings record, as a start refused at its bind does. RESULT then
 reads order shown. Every other check of a return behind a generation change reads check:5, whatever rule
 fails: an accepted open of the former disk, a hit beside its refusal and a pass under StaleSession among them.
 That arm exits 2 where no pattern record stands behind a generation change. A store-superseded open with no
@@ -442,6 +442,14 @@ Set by start for the owner alone:
                              file the owner read. It refuses ahead of its entry, so it writes no record of
                              the start, binds and attaches nothing, opens nothing and leaves the owner file
                              as it stood; start's wait then ends on a unit with no open record or at its limit
+  KESTRIKE_CELL_IMAGE_SHA256 the SHA-256 of the executable start ran from, read through the exe link of
+                             start's own process under /proc, 64 lowercase hexadecimal digits. The owner
+                             exits 2 where the variable is unset, is
+                             not 64 lowercase hexadecimal digits or differs from the SHA-256 of the owner's
+                             own executable, read the same way. It refuses ahead of its workload's read and
+                             its entry, as above, so a file put at the executable's path between start's
+                             read and the unit's start takes no step of an owner; a build published at that
+                             path in between is refused as well
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 An input file (the workload, the manifest, the peer's two files, the boundary record) whose path lies in the
 state directory or passes through an entry of it is refused with exit 2 by each command that reads it.
@@ -462,6 +470,22 @@ with nothing attached, the owner file kept and cell-owner-scope kept where it st
 file, and the measure command zeroes
 ahead of its serve stretch and its refill. No command here zeroes: such a file stands, and each later start is
 refused the same way, until the operator empties the state directory.
+The fixture owner's open gives its warm load one limit: the wait's end stands one limit past a reading of that
+owner's clock ahead of the open.
+Each turn of the load's wait starts with a reading of that clock, and the load is polled in that turn while the
+reading stands under that end. At a reading at or past it with the load still running, the open shuts the warm
+volume and attaches cold as the fallback with the reason Bootstrapping. Where the warm volume's shut fails behind
+that reading, the open starts no fallback and reads refused with the reason Bootstrapping beside the failed stop
+step, and the owner file stands. At such a reading with the load verified and its replay still pending, the open
+starts no fallback and reads refused with the reason Replay, and the owner file stands. Where a reading in that
+wait fails, or the reading ahead of the open gave no end, the open shuts the warm volume and reads refused with
+the reason warm-wait, and the owner file stands.
+start's wait for the open record is one limit of its own, counted from start's reading behind the launch, so it
+can end ahead of the owner's.
+The owner reads the unit's stop request ahead of each turn of that wait and ahead of the fallback's attach.
+Where the request is set, the open shuts the warm volume where it still stands, starts no attach and reads
+refused, with the reason warm-wait in the wait and attach ahead of the fallback, and keeps the owner file. A
+poll in flight ends ahead of that reading.
 A clean stop also publishes, ahead of cell-owner-scope, the device's authorization of its warm open: one line in
 the device directory /var/lib/kestrike-cell, outside every state directory, under the hex SHA-256 of the volume's
 serial, holding the serial and the SHA-256 of the owner line. An open loads an owner file only where that line
@@ -532,9 +556,14 @@ for a mark under a second link that holds another line and for
 an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
 While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and
 device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the
-mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity
-of another device or inode number stays, and where a mappings record of this boot stands the operator removes the
-mark alone: a start that finds a bound volume and no identity record exits 2.
+mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A sync of the
+state directory goes between the two removals: without it a loss of power can bring the entry back with no mark
+beside it. A cell-identity of another device or inode number stays, and where a mappings record of this boot
+stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.
+Ahead of a one-link mark's removal, and where no mark stands, start lists the state directory, at most 16384
+entries, and exits 2 while an entry cell-identity.<pid>.aside stands that is another file than the mark, an
+identity that a removal took from cell-identity and did not return, and where that listing fails or holds more
+entries; the mark and the entry stay until the operator on the rig at rest removes that entry.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
@@ -546,7 +575,7 @@ act (a cycle's pattern is written once, and a cut fill leaves its cycle to check
 refuses, answers under another session than its open record's, the channel ends, or a ledger or a pattern
 record that fill finds behind its connect refuses it. fill
 and check exit 2 where a record of the cycle that they read is refused: an
-open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready
+open, end, tenure, took, ready or endings record above the last start; the last start's start, open, tenure or ready
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
@@ -557,7 +586,7 @@ stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
-owner writes it ahead of its attach on a host with no IOMMU and
+owner writes it ahead of its attach where KESTRIKE_ALLOW_NO_IOMMU=1 is set and
 behind an unproven driver stop, a registration that failed with its error retained or a registration's undo
 that failed, on every host, and a proven stop of the cycle's last start removes it behind its read of the
 start history and its removal of its took record. start carries a well-formed mark of this boot, untouched,
@@ -579,7 +608,9 @@ made before it: from a kill to the close of the dead
 owner's device file the controller can still write the memory the owner held, which an IOMMU alone closes.
 Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
-writes the mark again each second, and ending it there is a killed owner. From an unproven stop until its mark
+writes the mark again each second, and ending it there is a killed owner. Where a start's attach refuses with
+its controller still attached, the owner does not end either: its thread parks behind the attach's refusal,
+and ending it there is a killed owner. From an unproven stop until its mark
 stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
 second, or each quarter of that timeout where that is shorter. While the manager takes the asks, a stop of the
 unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
@@ -598,7 +629,7 @@ id of another boot, is removed ahead of an owner's install and ahead of the writ
 whoever wrote it. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
 names of the start, open, end,
-tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
+tenure, took, ready and endings records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's
 end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1.
@@ -704,18 +735,29 @@ impl Exercise {
     pub(crate) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let reader = Reader(var);
         let base = reader.base()?;
-        if std::os::unix::net::SocketAddr::from_pathname(base.state.join(SOCKET)).is_err() {
-            return Err(Reader::name("STATE"));
-        }
+        Reader::socketed(&base.state)?;
         let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
         let once = |text: String| move |_: &str| Some(OsString::from(text.clone()));
         let keys = match reader.set("KEYS")? {
             Some(text) => Reader(&once(text)).number("KEYS")?,
             None => DEFAULT_KEYS,
         };
-        let event = Event::parse(reader.set("EVENT")?.as_deref()).ok_or(Reader::name("EVENT"))?;
-        let arm = Arm::parse(reader.set("ARM")?.as_deref()).ok_or(Reader::name("ARM"))?;
+        let event = reader.set("EVENT")?;
+        let rule = "replace, return, successor or cut, or unset";
+        let event = Event::parse(event.as_deref())
+            .ok_or_else(|| Reader::refused("EVENT", event.as_deref().unwrap_or(""), rule))?;
+        let arm = reader.set("ARM")?;
+        let arm = Arm::parse(arm.as_deref())
+            .ok_or_else(|| Reader::refused("ARM", arm.as_deref().unwrap_or(""), Arm::WORDS))?;
         let successor = event == Event::Successor;
+        let lone = |short: &str, record: &str| {
+            let name = Reader::name(short);
+            format!("{name} is not set: the event successor takes the peer's {record}")
+        };
+        let stray = |short: &str, path: &str, record: &str| {
+            let rule = format!("the peer's {record} beside the event successor alone");
+            Reader::refused(short, path, &rule)
+        };
         let boundary = super::boundary::BOUNDARY;
         let boundary = match (successor, reader.set(boundary)?) {
             (true, Some(record)) => Some(Reader(&once(record)).path(boundary)?),
@@ -733,9 +775,11 @@ impl Exercise {
             )),
             (false, None, None) => None,
             (true, None, None) if boundary.is_some() => None,
-            (true, None, _) | (false, Some(_), _) => return Err(Reader::name("PEER_OPEN")),
-            (true, Some(_), None) | (false, None, Some(_)) => {
-                return Err(Reader::name("PEER_LEDGER"));
+            (true, None, _) => return Err(lone("PEER_OPEN", "open record")),
+            (false, Some(open), _) => return Err(stray("PEER_OPEN", &open, "open record")),
+            (true, Some(_), None) => return Err(lone("PEER_LEDGER", "ledger")),
+            (false, None, Some(ledger)) => {
+                return Err(stray("PEER_LEDGER", &ledger, "ledger"));
             }
         };
         Ok(Self {
@@ -763,8 +807,14 @@ impl Exercise {
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
         #[cfg(test)]
         SNAPSHOTS.set(SNAPSHOTS.get() + 1);
-        super::binding::read_bytes(&self.workload, WORKLOAD_BYTES, |_| true)
-            .map_err(|_| Reader::name("WORKLOAD"))
+        let unread = |error: std::io::Error| {
+            let rule = format!(
+                "a regular file of at most {WORKLOAD_BYTES} bytes: the read gave {:?}",
+                error.kind()
+            );
+            Reader::refused("WORKLOAD", &self.workload.display().to_string(), &rule)
+        };
+        super::binding::read_bytes(&self.workload, WORKLOAD_BYTES, |_| true).map_err(unread)
     }
 
     #[cfg(test)]
@@ -791,17 +841,19 @@ impl Exercise {
         let classes = workload.classes();
         let pattern = Pattern::new(self.seed, self.keys, classes.clone(), workload.weights())
             .map_err(|error| format!("{}: {error}", Reader::name("KEYS")))?;
+        let rule = format!("a count whose double is at most {}", u64::MAX);
+        let doubled = self.keys.checked_mul(2);
         let shape = Shape {
             bytes: self.base.bytes,
-            keys: self.keys.checked_mul(2).ok_or(Reader::name("KEYS"))?,
+            keys: doubled.ok_or_else(|| Reader::refused("KEYS", &self.keys.to_string(), &rule))?,
             classes,
             concurrency: 1,
             record: None,
             cpus,
         };
-        if self.base.bytes != workload.volume_bytes() {
-            return Err(Reader::name("BYTES"));
-        }
+        let volume = workload.volume_bytes();
+        let rule = format!("the workload's volume size, {volume} bytes");
+        Reader::held("BYTES", self.base.bytes, &rule, self.base.bytes == volume)?;
         let prefix = shape.prefix();
         if prefix
             .as_ref()
@@ -881,7 +933,7 @@ pub(crate) const START_RESERVE: usize = 64;
 /// staging name.
 pub(crate) const FILL_RESERVE: usize = 8;
 /// `CHECK_RESERVE` budgets 8 state-directory entries for `check`: the ledger, which `check` creates where none
-/// stands.
+/// stands, the report `cell-check.<ordinal>` and that report's staging name.
 pub(crate) const CHECK_RESERVE: usize = 8;
 /// `OWNER_RESERVE` budgets 13 state-directory entries for an owner's tenure: eleven names (the tenure, took, open,
 /// ready and end records, the custody mark, the owner socket, the owner file, its scope record, the release's
@@ -915,8 +967,8 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
 
 /// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`. It skips each staging
 /// name `cell-<kind>.<ordinal>.tmp`. For kind `open`, it skips each removal name `cell-open.<ordinal>.<pid>.aside`
-/// whatever the entry's type. For kinds `ready` and `took`, it skips a removal name only when the entry is a regular
-/// file. A removal name holds a canonical ordinal and a canonical pid that fits `u32`. Skipped entries count toward
+/// whatever the entry's type.
+/// A removal name holds a canonical ordinal and a canonical pid that fits `u32`. Skipped entries count toward
 /// the budget.
 ///
 /// # Errors
@@ -963,12 +1015,7 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
         return Ok(None);
     }
-    let aside = match kind {
-        "open" => taken_aside(rest),
-        "ready" | "took" => taken_aside(rest) && entry.file_type()?.is_file(),
-        _ => false,
-    };
-    if aside {
+    if matches!(kind, "open" | "ready" | "took") && taken_aside(rest) {
         return Ok(None);
     }
     let ordinal = canonical(rest)
@@ -1520,7 +1567,8 @@ pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
 ///
 /// # Errors
 ///
-/// `clean` returns an error if a visited open, tenure or end record has no start record of its ordinal, or if a
+/// `clean` returns an error if a visited start has no start record of its ordinal, if an entry stands at the name
+/// of a visited start's open, ready, took, end or endings record while its tenure record does not, or if a
 /// visited end record reads status 0 while the open record of its ordinal is refused or missing.
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
     if open.owner_file {
@@ -1531,7 +1579,11 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
 
 /// `preceding` returns the tenure before `ordinal` with the status of its end record: the latest earlier start
 /// whose open record reads warm or cold. The search passes a start with a refused open and a start with neither
-/// an open record nor a tenure record, and ends with `None` at a start with a tenure record alone.
+/// an open record nor a tenure record, and ends with `None` at a start with a tenure record alone. It visits each
+/// earlier start that a start record, a tenure record or a record that only an owner writes behind its tenure
+/// record names: the open, ready, took and end records and a gated owner's endings record. Such a record with no
+/// tenure record of its start is what stands of a tenure whose own record is gone, so the search refuses it and
+/// passes no start it names.
 ///
 /// # Errors
 ///
@@ -1545,7 +1597,7 @@ pub(crate) fn preceding(
         ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
     };
     let mut before = listed("open")?;
-    for kind in ["start", "tenure", "end", "ready", "took"] {
+    for kind in ["start", "tenure", "end", "ready", "took", "endings"] {
         before.extend(listed(kind)?);
     }
     before.retain(|&before| before < ordinal);
@@ -1554,7 +1606,8 @@ pub(crate) fn preceding(
     for before in before {
         started(dir, before, base)?;
         let tenured = entered(dir, before, base)?;
-        let owned = ["open", "ready", "took", "end"].into_iter().find(|kind| {
+        let owned = ["open", "ready", "took", "end", "endings"];
+        let owned = owned.into_iter().find(|kind| {
             let record = std::fs::symlink_metadata(dir.join(record_name(kind, before)));
             !matches!(record, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         });
@@ -1597,7 +1650,9 @@ pub(crate) const CHECKPOINT_US_PER_LIMIT_S: u64 = 375_000;
 pub(crate) const CLOSE_US_PER_LIMIT_S: u64 = 125_000;
 
 pub(crate) fn stoppable<'a, R: Rig<'a>>(limit_s: u64) -> Result<(), String> {
-    Reader::held("LIMIT_S", closes(limit_s, R::PATIENCE))
+    let patience = R::PATIENCE;
+    let rule = format!("an eighth of the limit holds twice the rig's patience, {patience:?}");
+    Reader::held("LIMIT_S", limit_s, &rule, closes(limit_s, patience))
 }
 
 pub(super) fn closes(limit_s: u64, patience: Patience) -> bool {
@@ -1901,8 +1956,9 @@ pub(crate) fn resolved(
 }
 
 /// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
-/// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the first
-/// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
+/// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the
+/// version of its key's `issued` list whose content equals its bytes and keeps version 0 where none does. Where
+/// two issued versions equal the bytes, `judged` returns an error that names the key and both versions.
 #[cfg(test)]
 pub(crate) fn judged(
     scene: &Scene<'_>,
@@ -1916,8 +1972,11 @@ pub(crate) fn judged(
 
 pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
 
-/// `judged_under` is `judged` under `arm`. It returns `UNREAD`, ahead of its first request, for a warm or cold open
-/// of `Composition::Cache` whose checkpoint note is unread.
+/// `judged_under` is `judged` under `arm` and `boundary`. A scene of `Composition::Cache` holds the event
+/// `successor`, a peer and a boundary together or none of the three. Ahead of its other checks and of any request,
+/// `judged_under` returns `boundary::UNMARKED` where the boundary alone is missing and `GATED_SUCCESSOR` for any
+/// other part of the three, then `UNREAD` for a warm or cold open of that composition whose checkpoint note is
+/// unread.
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
     boundary: Option<Boundary<'_>>,

@@ -4,6 +4,7 @@ mod cases;
 mod family;
 mod handoff;
 mod head;
+mod marks;
 mod ready;
 mod reclaim;
 mod reclaim_cases;
@@ -33,6 +34,7 @@ mod tenure_tests;
 
 use handoff::*;
 pub use head::*;
+pub use marks::*;
 pub use ready::*;
 pub use reclaim::*;
 pub use reclaim_cases::*;

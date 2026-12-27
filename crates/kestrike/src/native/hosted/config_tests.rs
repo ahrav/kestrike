@@ -976,37 +976,38 @@ fn a_slot_s_shard_number_passes_from_one_through_the_largest_and_zero_is_refused
     assert_eq!(ConfigError::Slots.field(), "slots");
 }
 
-/// The engine's check of the fetch ladder is the configuration's: a retry time or a resend count one under the engine's low end is refused with the engine's own error and by its field, the retry time first where both are under, and both values at their low ends pass. The low ends are the engine's constants by name.
+/// `Config::validate` preserves the engine's fetch-ladder error and identifies the failing field. If both fields fail, `clients.fetch.retry_us` takes precedence over `clients.fetch.attempts`. At 1,000 µs, the minimum is 15 resends.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_fetch_ladder_under_a_low_end_is_refused_by_its_field_and_the_low_ends_pass() {
+fn a_fetch_ladder_under_a_low_end_is_refused_by_its_field_and_the_least_ladder_passes() {
     let checked = |retry_us: u64, attempts: u32| {
         let mut config = config();
         let fetch = &mut config.clients[0].fetch;
         (fetch.retry_us, fetch.attempts) = (retry_us, attempts);
         config.validate().map(|_| ())
     };
-    let (retry_us, attempts) = (FetchConfig::MIN_RETRY_US, FetchConfig::MIN_ATTEMPTS);
-    assert_eq!(
-        checked(retry_us, attempts),
-        Ok(()),
-        "both values at their low ends pass"
-    );
+    assert_eq!(FetchConfig::MIN_RETRY_US, 1_000);
+    let (retry_us, attempts) = (1_000, 15);
+    assert_eq!(checked(retry_us, attempts), Ok(()));
     let short = FetchLadderError::RetryUs {
         found: retry_us - 1,
     };
     let refused = checked(retry_us - 1, attempts).expect_err("a retry time under its low end");
     assert_eq!(refused, ConfigError::FetchLadder(short));
     assert_eq!(refused.field(), "clients.fetch.retry_us");
-    let few = FetchLadderError::Attempts {
-        found: attempts - 1,
-    };
-    let refused = checked(retry_us, attempts - 1).expect_err("a resend count under its low end");
-    assert_eq!(refused, ConfigError::FetchLadder(few));
-    assert_eq!(refused.field(), "clients.fetch.attempts");
+    for found in [attempts - 1, FetchConfig::MIN_ATTEMPTS] {
+        let few = FetchLadderError::Attempts {
+            found,
+            retry_us,
+            least: attempts,
+        };
+        let refused = checked(retry_us, found).expect_err("a resend count under its least");
+        assert_eq!(refused, ConfigError::FetchLadder(few));
+        assert_eq!(refused.field(), "clients.fetch.attempts");
+    }
     assert_eq!(
         checked(retry_us - 1, attempts - 1),
         Err(ConfigError::FetchLadder(short)),

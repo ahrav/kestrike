@@ -10,8 +10,11 @@ fn read(state: &Path, path: &Path) -> Result<Vec<u8>, String> {
     admitted(state, path).and_then(|held| captured(&held))
 }
 
-fn unread() -> Result<Vec<u8>, String> {
-    Err("KESTRIKE_CELL_WORKLOAD".to_owned())
+fn refused(path: &Path, rule: &str) -> Result<Vec<u8>, String> {
+    Err(format!(
+        "KESTRIKE_CELL_WORKLOAD: {}: {rule}",
+        path.display()
+    ))
 }
 
 fn placed() -> (Scratch, PathBuf, PathBuf) {
@@ -73,25 +76,59 @@ fn the_walk_reads_a_regular_file_of_the_bound_at_its_final_name_and_follows_the_
     let held = away.join("workload.json");
     symlink(&held, away.join("linked.json")).unwrap();
     std::fs::create_dir(away.join("dir.json")).unwrap();
+    let whole = "KESTRIKE_CELL_WORKLOAD: a regular file of at most 1048576 bytes: the read gave InvalidData";
+    let whole: Result<Vec<u8>, String> = Err(whole.to_owned());
+    let opened = "a file the command opens at the path's last name, with no link followed there: the open gave";
+    let (looped, absent) = (
+        format!("{opened} FilesystemLoop"),
+        format!("{opened} NotFound"),
+    );
+    let level = "a path whose every level above its last name is a directory";
+    let ended = "a path that ends at its file's name";
+    let crossed = "a path that crosses at most 40 symbolic links";
     let mut spelled = held.clone().into_os_string();
-    for (case, path) in [
-        ("a link at the final name", away.join("linked.json")),
-        ("a directory at the final name", away.join("dir.json")),
-        ("an absent name", away.join("absent.json")),
-        ("a name below a regular file", held.join("workload.json")),
-        ("a path that ends at a parent step", away.join("..")),
-        ("a path that ends behind its final name", {
-            spelled.push("/.");
-            PathBuf::from(&spelled)
-        }),
+    for (case, path, rule) in [
+        (
+            "a link at the final name",
+            away.join("linked.json"),
+            Some(looped.as_str()),
+        ),
+        ("a directory at the final name", away.join("dir.json"), None),
+        (
+            "an absent name",
+            away.join("absent.json"),
+            Some(absent.as_str()),
+        ),
+        (
+            "a name below a regular file",
+            held.join("workload.json"),
+            Some(level),
+        ),
+        (
+            "a path that ends at a parent step",
+            away.join(".."),
+            Some(ended),
+        ),
+        (
+            "a path that ends behind its final name",
+            {
+                spelled.push("/.");
+                PathBuf::from(&spelled)
+            },
+            Some(ended),
+        ),
     ] {
-        assert_eq!(read(&state, &path), unread(), "{case}");
+        let expected = match rule {
+            None => whole.clone(),
+            Some(rule) => refused(&path, rule),
+        };
+        assert_eq!(read(&state, &path), expected, "{case}");
     }
     let bound = usize::try_from(WORKLOAD_BYTES).unwrap();
     std::fs::write(&held, vec![b' '; bound]).unwrap();
     assert_eq!(read(&state, &held).map(|bytes| bytes.len()), Ok(bound));
     std::fs::write(&held, vec![b' '; bound + 1]).unwrap();
-    assert_eq!(read(&state, &held), unread(), "a byte past the bound");
+    assert_eq!(read(&state, &held), whole, "a byte past the bound");
     std::fs::write(&held, b"{}").unwrap();
     symlink("away", at("link-1")).unwrap();
     for link in 2..=LINKS + 1 {
@@ -99,7 +136,9 @@ fn the_walk_reads_a_regular_file_of_the_bound_at_its_final_name_and_follows_the_
     }
     let through = |links: usize| at(&format!("link-{links}")).join("workload.json");
     assert_eq!(read(&state, &through(LINKS)), Ok(b"{}".to_vec()));
-    assert_eq!(read(&state, &through(LINKS + 1)), unread());
+    let beyond = through(LINKS + 1);
+    assert_eq!(read(&state, &beyond), refused(&beyond, crossed));
     symlink("round", at("round")).unwrap();
-    assert_eq!(read(&state, &at("round").join("workload.json")), unread());
+    let round = at("round").join("workload.json");
+    assert_eq!(read(&state, &round), refused(&round, crossed));
 }
