@@ -1253,19 +1253,29 @@ fn each_transcribed_exchange_builds_its_request_and_maps_its_reply() {
                 Dynamo(table).write(&key, &create),
                 Outcome::NotCommitted(Refusal::Denied)
             ),
-            "throttling" | "provisioned-throughput-exceeded" => {
-                let expected = if name == "throttling" {
-                    code("ThrottlingException")
-                } else {
-                    code("ProvisionedThroughputExceededException")
-                };
-                assert_eq!(classify(&expected), Outcome::Unknown, "{name}");
+            "throttling" => {
+                let expected = code("ThrottlingException");
+                let sentence = "a write the store refuses for its request rate is throttled";
+                assert_eq!(classify(&expected), Outcome::Throttled, "{sentence}");
                 assert_eq!(
                     table.write("shard#7", &create),
                     Err(Fault::Error(expected)),
                     "{name}"
                 );
-                assert_eq!(store.write(&key, &create), Outcome::Unknown, "{name}");
+                assert_eq!(store.write(&key, &create), Outcome::Throttled, "{sentence}");
+                assert_eq!(second.sent(), 1, "{name}: one request through the store");
+            }
+            "provisioned-throughput-exceeded" => {
+                let expected = code("ProvisionedThroughputExceededException");
+                let sentence =
+                    "a write the store refuses for its provisioned capacity is throttled";
+                assert_eq!(classify(&expected), Outcome::Throttled, "{sentence}");
+                assert_eq!(
+                    table.write("shard#7", &create),
+                    Err(Fault::Error(expected)),
+                    "{name}"
+                );
+                assert_eq!(store.write(&key, &create), Outcome::Throttled, "{sentence}");
                 assert_eq!(second.sent(), 1, "{name}: one request through the store");
             }
             "internal-server-error" => {
@@ -2140,13 +2150,26 @@ fn a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_change
     assert_eq!(reads(3, &unenrolled, written.version()), (2, 1));
     written = writer.replace(&written, enrolled.clone()).unwrap();
     assert_eq!(reads(2, &enrolled, written.version()), (3, 2));
-    written = writer.replace(&written, enrolled.clone()).unwrap();
+    let earlier = written;
+    written = writer.replace(&earlier, enrolled.clone()).unwrap();
     assert_eq!(
         reads(1, &enrolled, written.version()),
         (4, 2),
         "a rewrite of the equal record stores equal bytes at a later version"
     );
     assert_eq!(written.version().get(), 3);
+    assert_eq!(
+        writer.replace(&earlier, enrolled.clone()),
+        Err(StoreError::Refused(Refusal::Condition)),
+        "a write that names the version ahead of the rewrite"
+    );
+    written = writer.replace(&written, enrolled.clone()).unwrap();
+    assert_eq!(written.version().get(), 4);
+    let last = writer.read_volume(record().active).unwrap();
+    assert_eq!(
+        (last.value(), last.version()),
+        (&enrolled, written.version())
+    );
 }
 
 #[test]

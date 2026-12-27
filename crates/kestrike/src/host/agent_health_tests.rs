@@ -1,4 +1,6 @@
-use super::tests::{OWN, agent, fired, nominated, placement, planted, reader_key, record, status};
+use super::tests::{
+    OWN, agent, directory, fired, nominated, placement, planted, reader_key, record, status,
+};
 use super::{Agent, Inputs, RESTART_GRACE_US, STALE_US, Synced};
 use crate::failover::detect::tests::clock;
 use crate::failover::records::{ShardRecord, VolumeId};
@@ -15,9 +17,10 @@ const _: () = assert!(RESTART_GRACE_US == GRACE && STALE_US == 3 * S);
 
 fn turn(agent: &mut Agent, now: u64, records: Option<&[ShardRecord]>, statuses: &[Status]) {
     let placement = placement();
+    let listed = directory(1, &placement);
     let sync = records.map(|records| Synced {
         records,
-        placement: &placement,
+        directory: &listed,
     });
     let inputs = Inputs {
         statuses,
@@ -411,7 +414,7 @@ fn a_replay_a_refused_sync_and_a_bumped_attempt_count_leave_a_turned_clock_turne
     let unplaced = Inputs {
         sync: Some(Synced {
             records: &[record(1, 11, Some(14))],
-            placement: &[],
+            directory: &directory(1, &[]),
         }),
         clock: clock(110 * S),
         ..Inputs::NONE
@@ -1168,9 +1171,10 @@ fn sealed(
     statuses: &[Status],
 ) -> (Vec<VolumeEntry>, Members) {
     let placement = placement();
+    let listed = directory(1, &placement);
     let sync = records.map(|records| Synced {
         records,
-        placement: &placement,
+        directory: &listed,
     });
     let inputs = Inputs {
         statuses,

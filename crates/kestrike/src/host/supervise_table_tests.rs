@@ -140,6 +140,7 @@ impl Subject {
                 Event::End {
                     now_us,
                     label,
+                    planned,
                     unpublished,
                     ..
                 },
@@ -147,6 +148,7 @@ impl Subject {
                 incarnation,
                 now_us,
                 label,
+                planned,
                 unpublished,
             }),
             (Some(Plant::WorkingTerms), ..) => {
@@ -273,7 +275,18 @@ pub(super) fn end(of: u64, now_us: u64, label: Option<Ended>, unpublished: Optio
         incarnation: inc(of),
         now_us,
         label,
+        planned: false,
         unpublished: unpublished.map(inc),
+    }
+}
+
+pub(super) fn planned_end(of: u64, now_us: u64) -> Event {
+    Event::End {
+        incarnation: inc(of),
+        now_us,
+        label: Some(Ended::Rerun),
+        planned: true,
+        unpublished: None,
     }
 }
 
@@ -459,6 +472,19 @@ fn early_rows() -> Vec<Row> {
                 core(backoff(Some(until_us)), 7, after, fault),
                 wake(until_us),
             ),
+        )
+    }));
+    let planned = [(0, false), (3, false), (u32::MAX, false), (5, true)];
+    rows.extend(planned.map(|(streak_before, served)| {
+        let rerun = Some(Ended::Rerun);
+        row(
+            "a planned end resets the streak and backs off the first value",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(running(served), 7, streak_before, held),
+                planned_end(7, 100 * S),
+            ),
+            (core(backoff(Some(U)), 7, 0, rerun), wake(U)),
         )
     }));
     rows.extend(LABELS.map(|label| {
@@ -1420,11 +1446,8 @@ fn the_event_built_from_a_status_carries_its_incarnation_and_whether_it_shows_a_
 fn an_incarnation_whose_serving_status_names_no_tenure_counts_in_the_streak() {
     let volume = VolumeId::new("vol-1").unwrap();
     let waits = |tenure| {
-        let (mut core, mut now, mut waits) = (
-            Core::new(policy(), None, &Source::INITIAL).unwrap(),
-            S,
-            Vec::new(),
-        );
+        let core = Core::new(policy(), None, &Source::INITIAL).unwrap();
+        let (mut core, mut now, mut waits) = (core, S, Vec::new());
         for _ in 0..3 {
             let Some(Output::Start { incarnation, .. }) = core.step(tick(now)) else {
                 panic!("a tick with no child running starts one");
@@ -1439,6 +1462,7 @@ fn an_incarnation_whose_serving_status_names_no_tenure_counts_in_the_streak() {
                 incarnation,
                 now_us: now,
                 label: Some(Ended::Fault),
+                planned: false,
                 unpublished: None,
             };
             let Some(Output::Wake { at_us }) = core.step(ended) else {

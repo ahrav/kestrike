@@ -336,6 +336,8 @@ pub(super) struct FillHold<'v, 'k> {
     pub(super) fingerprints: &'k mut [u64],
     /// Each record's place word, as the `place_claim` module encodes it.
     pub(super) places: &'k mut [u64],
+    /// Each record's cache version, the `version` of the `begin_fill` call that granted the record.
+    pub(super) versions: &'k mut [u64],
 }
 
 impl<P: Platform> Storage<P> {
@@ -351,7 +353,9 @@ impl<P: Platform> Storage<P> {
     /// invalidation of `key` commits after the origin change it reports. Under
     /// those conditions REVOKE closes the stale-fill race: an invalidation
     /// that returns `Ok` and commits after the grant and before the fill's
-    /// publication revokes the attempt; a reservation or publication whose
+    /// publication revokes the attempt unless its version test spares it; a
+    /// spared attempt rests on the order of the key's versions. Behind a
+    /// revocation, a reservation or publication whose
     /// gate-held `check` passes its cutoff read, visit debit and record
     /// decode then refuses
     /// [`FillReserveError::Superseded`](super::writable::FillReserveError::Superseded)
@@ -410,7 +414,7 @@ impl<P: Platform> Storage<P> {
         // gate is released, and only the state word and the row it returns,
         // atomics of the shared view, outlive it.
         let hold = unsafe { self.fill_hold(table) };
-        match grant(self, hold, key, route.fingerprint(), budget) {
+        match grant(self, hold, (key, version), route.fingerprint(), budget) {
             Ok((state, row, serial)) => {
                 guard.release();
                 Ok(FillAttempt {
@@ -568,6 +572,7 @@ impl<P: Platform> Storage<P> {
                 keys: &mut *table.keys.slice_ptr(&self.root).as_ptr(),
                 fingerprints: &mut *table.fingerprints.slice_ptr(&self.root).as_ptr(),
                 places: &mut *table.places.slice_ptr(&self.root).as_ptr(),
+                versions: &mut *table.versions.slice_ptr(&self.root).as_ptr(),
             }
         }
     }
@@ -872,7 +877,7 @@ impl Walk<'_> {
 fn grant<'v, P: Platform>(
     storage: &Storage<P>,
     hold: FillHold<'v, '_>,
-    key: &Key,
+    (key, version): (&Key, CacheVersion),
     fingerprint: u64,
     budget: &mut WorkBudget,
 ) -> Result<(&'v AtomicU64, &'v FillRow, FillSerial), BeginError> {
@@ -904,6 +909,7 @@ fn grant<'v, P: Platform>(
     probe::note(Primitive::Store);
     hold.keys[record] = *key;
     hold.fingerprints[record] = fingerprint;
+    hold.versions[record] = version.0;
     let state = &hold.view.states[record];
     state.store(fill::occupied(next_serial), Ordering::Relaxed);
     hold.view.control.next_serial.advance(next_serial);

@@ -9,8 +9,9 @@
 //!   the current boot with a sequence above the highest admitted one, a boot whose stamp is above every stamp admitted
 //!   from the host, or any other boot once the current boot is suspected and the heartbeat acknowledges one of the
 //!   observer's last `D` heartbeats of this observer boot, which a recording cannot carry. A peer with no
-//!   current boot, such as every peer of a new `Watch` and a host tracked again after leaving the records, admits
-//!   any authenticated boot, so the replay floor lasts as long as this table remembers the peer. A refused
+//!   current boot, such as every peer of a new `Watch`, a host tracked again after leaving the records and a peer
+//!   whose key a sync changed ([`Watch::sync_rekeyed`]), admits any authenticated boot, so the replay floor lasts as
+//!   long as this table remembers the peer under one key. A refused
 //!   heartbeat, probe reply, sync or tick leaves every table, counter and deadline as it was; a refused sync rewrites
 //!   only its `seen` and `roster` scratch.
 //! - NAMED-TARGET: a nomination names a shard the last sync listed with this observer as standby, the `(g, owner, E)`
@@ -169,6 +170,11 @@ pub enum WatchRefusal {
     /// The prober has no placement, is the observer or the suspect, sits in the suspect's partition, or the
     /// suspect's vote record is full.
     Prober,
+    /// The host agent's sync names a directory version below the version in force.
+    Version,
+    /// The host agent's sync names the version in force with a different placement or different keys.
+    Divergent,
+    Miskeyed,
 }
 
 /// An indirect prober's reading of a suspect.
@@ -279,19 +285,19 @@ struct Watched {
     /// The latest issuance among votes evicted from this cycle; a prober with no vote replies to no earlier one.
     floor: Option<u64>,
     /// An ALIVE vote arrived and no DEAD vote of a later cycle has.
-    vetoed: bool,
+    vetoed: Option<Host>,
     /// The last observed window close.
     observed_at: u64,
     /// Healthy heartbeats of this boot sent with no outstanding work; each counts as progress.
     idle: u64,
     opening: Option<Opening>,
-    returned_at: Option<u64>,
-    returned: bool,
     /// The greatest receipt time among this host's admitted heartbeats.
     received: Option<u64>,
     /// The first tick that published a nomination on a declared reading of this host. A healthy heartbeat, a
     /// retrack and a reboot clear it, and a reattempt keeps it.
     nominated_at: Option<u64>,
+    returned_at: Option<u64>,
+    returned: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -582,22 +588,44 @@ impl Watch {
         placement: &[(Host, Partition)],
         now: u64,
     ) -> Result<(), WatchRefusal> {
+        self.sync_rekeyed(records, placement, (&[], &[]), now)
+    }
+
+    /// [`Watch::sync`] with `beats` and `probes` listing the hosts whose heartbeat keys and probe keys the caller
+    /// replaces, respectively. Replacing a suspected peer's heartbeat key ends its suspicion.
+    ///
+    /// # Errors
+    ///
+    /// `sync_rekeyed` returns the refusals of [`Watch::sync`]. A refusal preserves every table, counter and
+    /// deadline; only the `seen` and `roster` scratch may change.
+    pub(crate) fn sync_rekeyed(
+        &mut self,
+        records: &[ShardRecord],
+        placement: &[(Host, Partition)],
+        (beats, probes): (&[Host], &[Host]),
+        now: u64,
+    ) -> Result<(), WatchRefusal> {
         self.check(records, placement, now)?;
         let own = self.own;
         let (detector, roster) = (&mut self.detector, &self.roster);
         self.peers.retain(|p| {
-            let keep = roster.iter().any(|(h, _)| *h == p.host);
+            let keep = roster.iter().any(|(h, _)| *h == p.host) && !beats.contains(&p.host);
             if !keep {
                 detector.untrack(p.slot);
             }
             keep
         });
+        let stands = |h: Host| partition_of(placement, h).filter(|_| !probes.contains(&h));
         for p in &mut self.peers {
             let moved = p.probers[..p.count]
                 .iter()
                 .zip(&p.votes)
-                .any(|(h, v)| h.and_then(|h| partition_of(placement, h)) != Some(v.partition));
-            if moved {
+                .any(|(h, v)| h.and_then(stands) != Some(v.partition));
+            let unvetoed = p.vetoed.is_some_and(|h| probes.contains(&h));
+            if unvetoed {
+                p.vetoed = None;
+            }
+            if moved || unvetoed {
                 p.restart(Phase::Idle);
             }
         }
@@ -607,7 +635,9 @@ impl Watch {
         for r in records.iter().filter(|r| r.standby == Some(own)) {
             let target = Target::of(r);
             let prior = self.targets.iter().find(|t| t.shard == r.shard);
-            let kept = prior.filter(|t| t.target == target);
+            let kept = prior
+                .filter(|t| t.target == target)
+                .filter(|_| !beats.contains(&r.owner));
             self.scratch.push(StandbyTarget {
                 shard: r.shard,
                 target,
@@ -657,14 +687,14 @@ impl Watch {
                 issued: [0; MAX_PROBERS],
                 count: 0,
                 floor: None,
-                vetoed: false,
+                vetoed: None,
                 observed_at: now,
                 idle: 0,
                 opening: None,
-                returned_at: None,
-                returned: false,
                 received: None,
                 nominated_at: None,
+                returned_at: None,
+                returned: false,
             });
         }
         for i in 0..self.peers.len() {
@@ -686,7 +716,7 @@ impl Watch {
                 .expect("watched peers stay tracked")
                 .expect("check bounded the time and the generation is newer");
             p.liveness = Liveness::Alive;
-            p.vetoed = false;
+            p.vetoed = None;
             p.returned_at = None;
             p.returned = false;
             p.restart(Phase::Idle);
@@ -807,7 +837,7 @@ impl Watch {
         if reboot {
             p.liveness = Liveness::Alive;
             p.idle = 0;
-            p.vetoed = false;
+            p.vetoed = None;
             p.returned_at = None;
             p.returned = false;
             p.restart(Phase::Idle);
@@ -902,7 +932,8 @@ impl Watch {
         let failure = match reply.reading {
             Reading::Alive => {
                 p.restart(Phase::Vetoed(rounds));
-                p.vetoed = true;
+                p.vetoed = Some(reply.prober);
+                p.nominated_at = None;
                 return Ok(());
             }
             Reading::Unknown => None,
@@ -990,7 +1021,7 @@ impl Watch {
             }),
         };
         if failure.is_some() {
-            p.vetoed = false;
+            p.vetoed = None;
         }
         Ok(())
     }
@@ -1055,7 +1086,9 @@ impl Watch {
             match p.liveness {
                 Liveness::Dead(_) => {}
                 reading => {
-                    p.vetoed &= reading != Liveness::Alive;
+                    if reading == Liveness::Alive {
+                        p.vetoed = None;
+                    }
                     if p.phase != Phase::Idle {
                         p.restart(Phase::Idle);
                     }
@@ -1079,6 +1112,9 @@ impl Watch {
             self.suspect_until = Some(now + self.bounds.arbiter.dwell);
         }
         if let Some(until) = self.suspect_until.filter(|&u| now < u) {
+            for i in 0..self.peers.len() {
+                self.start_wait(i, now);
+            }
             return Ok(Some(RepairDemand { suspects, until }));
         }
         let n = self.peers.len();
@@ -1272,12 +1308,16 @@ impl Watch {
             self.nominations = self.nominations.saturating_add(1);
             self.targets[j].published = Some((p.cycle, at.now));
         }
+        self.start_wait(i, at.now);
+    }
+
+    fn start_wait(&mut self, i: usize, now: u64) {
         let p = &self.peers[i];
         let published = |t: &StandbyTarget| {
-            t.target.owner == host && t.published.is_some_and(|(cycle, _)| cycle == p.cycle)
+            t.target.owner == p.host && t.published.is_some_and(|(cycle, _)| cycle == p.cycle)
         };
         if p.nominated_at.is_none() && self.declared(p) && self.targets.iter().any(published) {
-            self.peers[i].nominated_at = Some(at.now);
+            self.peers[i].nominated_at = Some(now);
         }
     }
 
@@ -1302,7 +1342,7 @@ impl Watch {
             let declares = declares && !super::tests::plant("declared-counts");
             #[cfg(test)]
             let recovers = recovers && !super::tests::plant("recovering-counts");
-            if p.vetoed || peer.suspicion().is_none() || declares || recovers {
+            if p.vetoed.is_some() || peer.suspicion().is_none() || declares || recovers {
                 continue;
             }
             let silent = matches!(p.liveness, Liveness::Dead(s) if s.failure == Failure::Silent)
@@ -1378,14 +1418,9 @@ impl Watch {
         })
     }
 
-    /// Whether `n` stands at `now` for a report: [`Watch::revalidate`] accepts it, or it lacks a quorum alone while its
-    /// owner is silent to this observer.
-    ///
     /// The arbiter refuses for want of a quorum ahead of its gray and clock checks, and a cycle with no counting vote
     /// never reaches it. The second arm therefore reads those checks here: the observer is healthy, its clock is
-    /// trusted, and neither its own suspicion nor a vote that still counts needs a second observer class. A silent
-    /// suspicion outlives heartbeats that arrive in every other window, so the arm also asks that [`Watch::hears`]
-    /// reads false.
+    /// trusted, and neither its own suspicion nor a vote that still counts needs a second observer class.
     pub(crate) fn stands(&self, n: &Nominated, now: u64, clock: Clock, healthy: bool) -> bool {
         let braked = self.braked();
         match self.answer(n, now, clock, healthy) {
@@ -1398,7 +1433,7 @@ impl Watch {
                     && clock.trusted(&self.bounds.arbiter, now)
                     && own.is_some()
                     && (own.into_iter().chain(votes)).all(|s| !s.failure.needs_second_class())
-                    && !self.hears(p.host, now)
+                    && !self.heard_within_return(p)
             }
             Some((_, answer)) => answer == Ok(n.nomination),
             None => false,
@@ -1423,7 +1458,7 @@ impl Watch {
                 && self.targets.iter().any(|t| {
                     t.shard == n.shard
                         && t.target == target
-                        && (t.published).is_some_and(|(cycle, at)| {
+                        && t.published.is_some_and(|(cycle, at)| {
                             cycle == p.cycle && self.confirmed(p, at, now)
                         })
                         && !self.kept(p, t)
@@ -1447,13 +1482,26 @@ impl Watch {
     fn confirmed(&self, p: &Watched, published: u64, now: u64) -> bool {
         let since = published.max(peer_of(&self.detector, p.slot).window_at());
         let heard = p.received.is_some_and(|at| at >= since);
-        let waited = p
-            .nominated_at
-            .is_some_and(|first| now >= first.saturating_add(self.horizon()));
+        let waited = self.wait_end_of(p).is_some_and(|end| now >= end);
         let confirmed = !self.declared(p) || heard || waited;
         #[cfg(test)]
         let confirmed = confirmed || super::tests::plant("unconfirmed");
         confirmed
+    }
+
+    fn wait_end_of(&self, p: &Watched) -> Option<u64> {
+        p.nominated_at
+            .map(|first| first.saturating_add(self.horizon()))
+    }
+
+    /// The earliest time after `now` when wait expiry confirms a held quorum's nomination on a declared reading
+    /// (DECLARED-CONFIRMED). The caller revalidates the nomination at the wait end and ticks at
+    /// [`Watch::deadline`].
+    pub(crate) fn wait_end(&self, now: u64) -> Option<u64> {
+        let waiting = |p: &&Watched| matches!(p.phase, Phase::Held(_)) && self.declared(p);
+        let ends = self.peers.iter().filter(waiting);
+        let ends = ends.filter_map(|p| self.wait_end_of(p));
+        ends.filter(|&end| end > now).min()
     }
 
     /// The latest peer read time in the AZ: the greatest send time of an acknowledged observer heartbeat minus a

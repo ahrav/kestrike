@@ -13,10 +13,11 @@ use crate::failover::report::status::ZonePart;
 use crate::failover::report::{Health, Phase, Reader, VolumeEntry};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
+use crate::failover::zone_loop::directory::{Directory, HostProjection};
 use crate::failover::zone_loop::slot::{MOVE_WINDOW_US, MOVES_MAX, UNCOUNTED};
 use crate::failover::zone_loop::status::{Blocker, Moved, ShardState};
 use crate::host::HostGate;
-use crate::host::agent::tests::{boot_of, keys, planted, reader_key, reporting, slices};
+use crate::host::agent::tests::{boot_of, directory, keys, planted, reader_key, reporting, slices};
 use crate::host::agent::{Agent, HostSample, Inputs, RESTART_GRACE_US, Synced};
 use crate::host::link::tests::run;
 use crate::host::link::{Inbound, Status};
@@ -108,7 +109,7 @@ struct Walk {
     cell: Cell,
     agents: Vec<Agent>,
     mail: Vec<Mail>,
-    placement: Vec<(Host, Partition)>,
+    directory: Directory<HostProjection>,
     now: u64,
     pids: Vec<u32>,
     owner: Looping,
@@ -142,28 +143,22 @@ impl Walk {
         let (cell, owner) = zone(1);
         let hosts: Vec<Host> = (1..=HOSTS).map(host).collect();
         let agent = |own: &Host| {
-            let peers: Vec<Host> = hosts.iter().copied().filter(|peer| peer != own).collect();
             let identity = (*own, boot_of(*own), 500);
             let writer = reporting(*own, 3 * S);
             let gate = HostGate::qualified();
-            Agent::new(
-                (&gate, &Source::INITIAL),
-                identity,
-                bounds(),
-                keys(*own, &peers),
-                writer,
-            )
-            .unwrap()
+            let gate = (&gate, &Source::INITIAL);
+            Agent::new(gate, identity, bounds(), keys(*own), writer).unwrap()
         };
+        let placement: Vec<(Host, Partition)> = (1..=HOSTS)
+            .map(|number| (host(number), Partition(number as u32)))
+            .collect();
         let now = cell.now_us;
         let mut pids = vec![0; HOSTS as usize];
         let first_pid = next_pid(&mut pids, owner);
         Self {
             agents: hosts.iter().map(agent).collect(),
             mail: vec![Mail::default(); HOSTS as usize],
-            placement: (1..=HOSTS)
-                .map(|number| (host(number), Partition(number as u32)))
-                .collect(),
+            directory: directory(1, &placement),
             now,
             pids,
             owner: Looping {
@@ -270,7 +265,7 @@ impl Walk {
                 probes: &slices(&probes),
                 sync: Some(Synced {
                     records: &records,
-                    placement: &self.placement,
+                    directory: &self.directory,
                 }),
                 clock: Clock::Trusted { sampled_at: now },
                 wall_us: now,

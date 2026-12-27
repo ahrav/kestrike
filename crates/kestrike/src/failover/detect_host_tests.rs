@@ -2699,16 +2699,16 @@ fn a_declared_nomination_revalidates_behind_a_heartbeat_of_its_owner() {
         "the heartbeat at 31 arrived ahead of the tick at 33"
     );
     assert!(!valid(&w, &nominated, 35), "no heartbeat since the tick");
-    w.heartbeat(&beat(12, 7, 4, &[]), key, 34).unwrap();
+    w.heartbeat(&held(12, 4), key, 34).unwrap();
     assert!(
         !valid(&w, &nominated, 35),
-        "the second owner's heartbeat at 34"
+        "the second owner's unhealthy heartbeat at 34"
     );
     w.heartbeat(&held(11, 5), key, 36).unwrap();
     assert!(valid(&w, &nominated, 36), "an unhealthy heartbeat at 36");
     w.heartbeat(&beat(12, 7, 5, &[]), key, 38).unwrap();
     tick(&mut w, 40);
-    w.heartbeat(&beat(12, 7, 6, &[]), key, 40).unwrap();
+    w.heartbeat(&held(12, 6), key, 40).unwrap();
     assert!(
         !valid(&w, &nominated, 40),
         "the heartbeat at 36 arrived ahead of the close at 40"
@@ -2790,6 +2790,53 @@ fn a_declared_nomination_revalidates_two_windows_behind_its_owner_s_first_nomina
     }
 }
 
+#[test]
+fn an_alive_vote_ends_a_declared_nomination_s_wait_as_a_healthy_heartbeat_does() {
+    for heard in [false, true] {
+        let mut w = watch(&[record(1, 11, 2)]);
+        let (shards, _) = run_one_class(&mut w, 4, &|n| vec![held(11, n)], &|_| DECLARED);
+        assert_eq!(shards, [1]);
+        let first = w.published()[0];
+        assert!(!valid(&w, &first, 40), "the heartbeat at 35");
+        tick(&mut w, 50);
+        if heard {
+            w.heartbeat(&beat(11, 7, 5, &[]), key, 51).unwrap();
+        } else {
+            let open = request_for(&w, 11);
+            let other_cycle = ProbeRequest {
+                cycle: open.cycle + 1,
+                ..open
+            };
+            let refused = w.probe(reply(other_cycle, 24, Reading::Alive), 51);
+            assert_eq!(refused, Err(WatchRefusal::Stale));
+            w.probe(reply(open, 24, Reading::Alive), 51).unwrap();
+        }
+        assert!(!valid(&w, &first, 51), "heard {heard}: refused at 51");
+        let mut nominated = heard.then_some(first);
+        for (close, sequence) in [(60, 6), (70, 7), (80, 8), (90, 9), (100, 10), (110, 11)] {
+            if heard || close >= 90 {
+                w.heartbeat(&held(11, sequence), key, close - 5).unwrap();
+                answer_one_class(&mut w, close - 5, &|_| DECLARED);
+            }
+            tick(&mut w, close);
+            let declared = matches!(
+                w.liveness(host(11)),
+                Some(Liveness::Dead(s)) if s.failure == Failure::Declared
+            );
+            assert_eq!(declared, close >= 90, "heard {heard}: the close at {close}");
+            nominated = nominated.or(w.published().first().copied());
+            if let Some(nominated) = nominated {
+                assert_eq!(
+                    valid(&w, &nominated, close),
+                    close == 110,
+                    "heard {heard}: two windows behind the declared tick at 90, at {close}"
+                );
+            }
+        }
+        assert!(nominated.is_some(), "heard {heard}");
+    }
+}
+
 /// The `unconfirmed` control accepts the heartbeat at 35 when revalidating the declared nomination at its
 /// publishing tick at 40.
 #[test]
@@ -2820,9 +2867,9 @@ const DEFECTS: [&str; 10] = [
     "gray-unread-after-quorum",
     "stale-gray-counts",
     "recovering-counts",
+    "unconfirmed",
     "returning-reads-dead",
     "read-by-last-sent",
-    "unconfirmed",
 ];
 
 /// Whether the running control planted `defect`.
@@ -3425,6 +3472,172 @@ fn the_tenures_a_full_heartbeat_omits_are_nominated() {
     let beats = |n: u64| vec![listing(11, n, &listed)];
     let (shards, _) = run_one_class(&mut w, 6, &beats, &|_| DECLARED);
     assert_eq!(shards, [owned - 1, owned]);
+}
+
+fn stands(w: &Watch, n: &Nominated, t: u64) -> bool {
+    w.stands(n, t, clock(t), true)
+}
+
+fn silent_and_nominated() -> (Watch, Nominated) {
+    let mut w = watch(&[record(1, 11, 2)]);
+    w.heartbeat(&stalled(11, 1), key, 5).unwrap();
+    for t in [10, 20, 30, 40] {
+        tick(&mut w, t);
+    }
+    answer(&mut w, 40, SILENT);
+    tick(&mut w, 50);
+    let [n] = w.published() else {
+        panic!("one nomination: {:?}", w.published());
+    };
+    let n = *n;
+    assert!(valid(&w, &n, 50) && stands(&w, &n, 50));
+    (w, n)
+}
+
+fn own(w: &Watch) -> Option<Failure> {
+    match w.liveness(host(11)) {
+        Some(Liveness::Dead(suspicion)) => Some(suspicion.failure),
+        _ => None,
+    }
+}
+
+#[test]
+fn an_owner_heard_under_a_standing_quorum_is_nominated_no_more_until_two_windows_stand_empty() {
+    let (mut w, n) = silent_and_nominated();
+    answer(&mut w, 50, SILENT);
+    assert!(stands(&w, &n, 54));
+    w.heartbeat(&beat(11, 7, 2, &[]), key, 55).unwrap();
+    tick(&mut w, 60);
+    tick(&mut w, 70);
+    assert_eq!(own(&w), Some(Failure::Silent));
+    for t in [70, 71, 79] {
+        assert!(!valid(&w, &n, t) && !stands(&w, &n, t), "{t}: one empty");
+    }
+    tick(&mut w, 80);
+    assert!(
+        valid(&w, &n, 80) && stands(&w, &n, 80),
+        "the quorum of 50 counts to 85, and two windows stand empty"
+    );
+    w.heartbeat(&beat(11, 7, 3, &[]), key, 82).unwrap();
+    assert!(!valid(&w, &n, 82) && !stands(&w, &n, 82), "heard again");
+}
+
+#[test]
+fn a_stalled_owner_heard_in_every_window_is_nominated_by_a_gray_suspicion_of_two_classes_alone() {
+    let mut w = watch(&[record(1, 11, 2)]);
+    let mut n = None;
+    for window in 1..=30 {
+        let t = window * H;
+        w.heartbeat(&stalled(11, window), key, t - 5).unwrap();
+        answer(&mut w, t - 5, GRAY);
+        for at in t - 5..t {
+            assert!(n.is_none_or(|n| stands(&w, &n, at)), "{at}");
+        }
+        tick(&mut w, t);
+        n = n.or(w.published().first().copied());
+        for at in t..t + 5 {
+            assert!(n.is_none_or(|n| stands(&w, &n, at)), "{at}");
+        }
+        assert_eq!(n.is_some(), t >= 50, "{t}: nominated on four flat windows");
+    }
+
+    let (mut w, n) = silent_and_nominated();
+    for t in (60..=120).step_by(H as usize) {
+        w.heartbeat(&stalled(11, t / H), key, t - 5).unwrap();
+        answer(&mut w, t - 5, GRAY);
+        let gray = |w: &Watch| own(w) == Some(Failure::Gray);
+        let read = (valid(&w, &n, t - 5), stands(&w, &n, t - 5));
+        assert_eq!(read, (gray(&w), gray(&w)), "{t}: ahead of the close");
+        tick(&mut w, t);
+        assert_eq!(
+            gray(&w),
+            t >= 70,
+            "{t}: two exit windows, and a dwell of 30 from 40"
+        );
+        let read = (valid(&w, &n, t), stands(&w, &n, t));
+        assert_eq!(read, (gray(&w), gray(&w)), "{t}: behind the close");
+    }
+}
+
+#[test]
+fn a_lapsed_quorum_keeps_no_nomination_of_an_owner_heard_in_every_other_window_with_flat_counters()
+{
+    let (mut w, n) = silent_and_nominated();
+    answer(&mut w, 50, Reading::Unknown);
+    assert!(!valid(&w, &n, 54) && stands(&w, &n, 54), "a silent owner");
+    for t in (60..=210).step_by(H as usize) {
+        if t % 20 == 0 {
+            w.heartbeat(&stalled(11, t / H), key, t - 5).unwrap();
+        }
+        answer(&mut w, t - 5, Reading::Unknown);
+        for at in t - 5..t {
+            assert!(!stands(&w, &n, at), "{at}: at most one window empty");
+        }
+        tick(&mut w, t);
+        assert_eq!(
+            own(&w),
+            Some(Failure::Silent),
+            "{t}: no two exit windows in a row"
+        );
+        assert!(!w.hears(host(11), t), "{t}: three stalled windows");
+        assert!(!valid(&w, &n, t), "{t}: the quorum has lapsed");
+        assert_eq!(
+            w.returning(host(11), t),
+            t < 105,
+            "{t}: first heard at 55, and a span of 30 + 2 * 10"
+        );
+        for at in t..t + 5 {
+            assert!(!stands(&w, &n, at), "{at}: at most one window empty");
+        }
+    }
+    assert!(!stands(&w, &n, 219), "one window empty behind 195");
+    tick(&mut w, 220);
+    assert!(stands(&w, &n, 220), "two windows empty behind 195");
+}
+
+#[test]
+fn a_stalled_owner_heard_in_every_other_window_stays_silent_and_is_nominated_again_past_its_span() {
+    for votes in [SILENT, GRAY] {
+        let (mut w, n) = silent_and_nominated();
+        for t in (60..=300).step_by(H as usize) {
+            if t % 20 == 0 {
+                w.heartbeat(&stalled(11, t / H), key, t - 5).unwrap();
+            }
+            answer(&mut w, t - 5, votes);
+            tick(&mut w, t);
+            assert_eq!(own(&w), Some(Failure::Silent), "{t}: not gray");
+            assert_eq!(w.stalled(host(11)), Some(t as u32 / 10 - 1), "{t}");
+            for at in [t, t + 4, t + 5] {
+                let read = (valid(&w, &n, at), stands(&w, &n, at));
+                let past = at >= 105;
+                assert_eq!(read, (past, past), "{at}: first heard at 55");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gray_suspicion_that_reads_silent_behind_a_cut_stands_again_from_the_close_behind_the_return() {
+    let mut w = watch(&[record(1, 11, 2)]);
+    let mut n = None;
+    for window in 1..=9 {
+        let t = window * H;
+        if window <= 6 {
+            w.heartbeat(&stalled(11, window), key, t - 5).unwrap();
+        }
+        answer(&mut w, t - 5, GRAY);
+        tick(&mut w, t);
+        n = n.or(w.published().first().copied());
+    }
+    let n = n.expect("the stalled owner's nomination");
+    assert_eq!(own(&w), Some(Failure::Silent), "three empty windows");
+    assert!(stands(&w, &n, 90));
+    w.heartbeat(&stalled(11, 10), key, 95).unwrap();
+    answer(&mut w, 95, GRAY);
+    assert!(!valid(&w, &n, 99) && !stands(&w, &n, 99));
+    tick(&mut w, 100);
+    assert_eq!(own(&w), Some(Failure::Gray));
+    assert!(valid(&w, &n, 100) && stands(&w, &n, 100));
 }
 
 #[path = "detect_attempt_tests.rs"]

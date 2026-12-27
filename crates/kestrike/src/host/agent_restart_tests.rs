@@ -1,5 +1,5 @@
 use super::HostGate;
-use super::agent::tests::{boot_of, keys, record, reporting, slices};
+use super::agent::tests::{boot_of, directory, keys, record, reporting, slices};
 use super::agent::{Agent, HostSample, Inputs, RESTART_GRACE_US, Synced};
 use super::link::tests::run;
 use super::link::{Inbound, Status};
@@ -12,6 +12,7 @@ use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::{Ended, Phase, held_tenure};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
+use crate::failover::zone_loop::directory::{Directory, HostProjection};
 
 const SECOND: u64 = 1_000_000;
 const TURN: u64 = SECOND / 2;
@@ -100,7 +101,7 @@ struct Zone {
     now: u64,
     agents: Vec<Agent>,
     mail: Vec<Mail>,
-    placement: Vec<(Host, Partition)>,
+    directory: Directory<HostProjection>,
     records: Vec<ShardRecord>,
     processes: Vec<(u32, u64, Process)>,
     outage: u64,
@@ -118,25 +119,19 @@ impl Zone {
     fn out(b: WatchBounds, outage: u64, shards: &[(u32, u64, u64, Process)]) -> Self {
         let hosts: Vec<Host> = (1..=HOSTS).map(host).collect();
         let agent = |own: &Host| {
-            let peers: Vec<Host> = hosts.iter().copied().filter(|h| h != own).collect();
             let identity = (*own, boot_of(*own), 500);
             let writer = reporting(*own, 3 * SECOND);
-            Agent::new(
-                (&HostGate::qualified(), &Source::INITIAL),
-                identity,
-                b,
-                keys(*own, &peers),
-                writer,
-            )
-            .unwrap()
+            let gate = (&HostGate::qualified(), &Source::INITIAL);
+            Agent::new(gate, identity, b, keys(*own), writer).unwrap()
         };
+        let placement: Vec<(Host, Partition)> = (1..=HOSTS)
+            .map(|n| (host(n), Partition(n as u32)))
+            .collect();
         Self {
             now: 0,
             agents: hosts.iter().map(agent).collect(),
             mail: vec![Default::default(); HOSTS as usize],
-            placement: (1..=HOSTS)
-                .map(|n| (host(n), Partition(n as u32)))
-                .collect(),
+            directory: directory(1, &placement),
             records: (shards.iter())
                 .map(|&(shard, owner, standby, _)| record(shard, owner, Some(standby)))
                 .collect(),
@@ -247,7 +242,7 @@ impl Zone {
                 probes: &slices(&probes),
                 sync: synced.then_some(Synced {
                     records: &self.records,
-                    placement: &self.placement,
+                    directory: &self.directory,
                 }),
                 clock: Clock::Trusted { sampled_at: now },
                 wall_us: now,
@@ -538,6 +533,32 @@ fn an_unhealthy_heartbeat_that_arrives_in_the_publishing_turn_confirms_as_its_ow
         zone.moved,
         [served(1), served(2)],
         "the owners' heartbeats of 133 s arrive in the turn at 133.5 s that publishes"
+    );
+}
+
+#[test]
+fn a_nomination_behind_a_rise_passes_at_the_end_of_its_wait_as_its_owner_serves() {
+    let h = 3 * SECOND;
+    let run = |outage: u64| Zone::out(bounds(h, h / 2), outage, &refused(1, outage)).run();
+    let taken = |at: u64, owner_unhealthy: bool| Move {
+        shard: 1,
+        at,
+        owner_unhealthy,
+    };
+    let zone = run(137 * SECOND);
+    let serves = 142 * SECOND;
+    assert_eq!(zone.turned[0], [FELL, serves]);
+    assert_eq!(
+        zone.moved,
+        [taken(144 * SECOND, false)],
+        "an outage of 137 s: the owner's bit reads true from 142 s"
+    );
+    let zone = run(145 * SECOND);
+    assert_eq!(zone.turned[0], [FELL, 145 * SECOND + TURN]);
+    assert_eq!(
+        zone.moved,
+        [taken(145 * SECOND, true)],
+        "an outage of 145 s: the shard moves as the store returns"
     );
 }
 
