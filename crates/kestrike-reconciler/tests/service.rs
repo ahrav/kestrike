@@ -3169,7 +3169,8 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(12));
+            assert_eq!(document["format"], json!(13));
+            assert_eq!(document["status_schema"], json!(SCHEMA), "{document}");
             assert_eq!(
                 document["unit_holders"].as_array().map(Vec::len),
                 document["inflight"].as_u64().map(|_| 0),
