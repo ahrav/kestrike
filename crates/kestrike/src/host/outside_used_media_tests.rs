@@ -5,6 +5,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::*;
 use crate::failover::records::ROOT_UNITS;
 
+#[path = "outside_late_landing_tests.rs"]
+mod late_landing;
+
 const FIRST: u8 = 0xA1;
 const SECOND: u8 = 0xB2;
 const LATER: u64 = 7;

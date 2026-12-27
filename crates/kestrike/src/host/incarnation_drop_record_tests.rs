@@ -12,6 +12,9 @@ use crate::host::supervise::{
     Unpublished,
 };
 
+#[path = "outside_late_clear_tests.rs"]
+mod outside_late_clear;
+
 const REPORT_US: u64 = 1_000;
 const STEP_US: u64 = 100_000;
 const PID: u32 = 7;
