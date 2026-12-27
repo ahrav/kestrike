@@ -15,7 +15,7 @@ use super::super::bringup_tests::{
 use super::super::dataplane_tests::{BOOT, COVERS, MOUNTS, OTHER_BOOT, host, mappings};
 use super::super::ena::PortError;
 use super::super::hosted::runtime::HELD_IN_REACH;
-use super::super::hosted::{Given, HEARD, Kind, Start, Streams};
+use super::super::hosted::{Given, HEARD, HELD_CONTAINED, Kind, Start, Streams};
 use super::{
     Client, DEADLINE, Kept, Scene, credential, files, held, kept_files, lines_of, reader, record,
     scripted, served_counts, staged_record, value,
@@ -31,7 +31,8 @@ const UNBOOTED: &str = "native::hosted_tests::boot_mark::a_start_is_refused_by_a
 const SECOND: &str = "native::hosted_tests::boot_mark::a_start_under_a_second_state_directory_is_refused_by_the_mark_of_the_same_mappings_directory";
 const STALE: &str = "native::hosted_tests::boot_mark::a_start_removes_another_boot_s_mark_and_lays_and_lifts_its_own";
 const LIFTED: &str = "native::hosted_tests::boot_mark::a_start_whose_stop_is_proved_lifts_its_mark_and_the_next_start_is_admitted";
-const HELD: &str = "native::hosted_tests::boot_mark::a_start_whose_release_holds_at_its_port_s_stop_keeps_its_mark";
+const HELD: &str = "native::hosted_tests::boot_mark::a_start_whose_release_holds_at_its_receive_pool_keeps_its_mark";
+const CONTAINED: &str = "native::hosted_tests::boot_mark::a_start_contained_at_its_port_s_refused_stop_parks_with_its_mark_and_no_end_record";
 const PARKED: &str = "native::hosted_tests::boot_mark::a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release_that_ran_to_its_end";
 const UNLIFTED: &str = "native::hosted_tests::boot_mark::a_start_whose_mark_is_not_lifted_ends_at_one_and_names_the_reboot";
 
@@ -408,7 +409,7 @@ fn a_start_whose_stop_is_proved_lifts_its_mark_and_the_next_start_is_admitted() 
     });
 }
 
-/// A start whose release holds keeps its mark: a release that the port's stop refuses ends the start at 1 with `held=PortStop` in its end record, and the mark stands at its last count and behind it.
+/// A start whose release holds keeps its mark: a release that the receive pool's release refuses, behind the port's proven stop, ends the start at 1 with `held=ReceivePool` in its end record, and the mark stands at its last count and behind it. That stage asks no supervisor, so the start returns its held release.
 ///
 /// The case rejects a start that lifts its mark wherever its release returned.
 #[cfg_attr(
@@ -416,17 +417,53 @@ fn a_start_whose_stop_is_proved_lifts_its_mark_and_the_next_start_is_admitted() 
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_start_whose_release_holds_at_its_port_s_stop_keeps_its_mark() {
+fn a_start_whose_release_holds_at_its_receive_pool_keeps_its_mark() {
     crate::exact_child::run(HELD, DEADLINE, || {
         let site = Site::new();
-        let stop = Plant::Refuse(ReleaseStage::PortStop);
-        let ran = started(&site, &site.client.start, Some(stop), Vec::new());
+        let pool = Plant::Refuse(ReleaseStage::ReceivePool);
+        let ran = started(&site, &site.client.start, Some(pool), Vec::new());
         assert_eq!(ran.status, 1, "{:?} {:?}", ran.heard, ran.said);
         let end = record(&site.client.state, "end");
-        assert_eq!(value(&end, "held"), "PortStop", "the release held");
+        assert_eq!(value(&end, "held"), "ReceivePool", "the release held");
         let kept = [None, laid(), laid(), laid(), laid()];
         assert_eq!(ran.marks, kept, "the mark at each count");
         assert_eq!(held_at(&site.entry()), laid(), "the mark stands");
+    });
+}
+
+/// A start whose port's stop refuses is contained, and it keeps its mark: the port asks its supervisor, the start returns on the containment's notice, and its starter parks with the contained notice, the mark standing and the state directory holding no `end` record.
+///
+/// The case rejects a start that lifts its mark where the containment is told. It reads the mark at the starter's park alone, which can stand ahead of the polling thread's end: a start that lifts its mark where its release returns is the case of the receive pool's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_contained_at_its_port_s_refused_stop_parks_with_its_mark_and_no_end_record() {
+    crate::exact_child::run(CONTAINED, DEADLINE, || {
+        let site = Arc::new(Site::new());
+        let (told, parked) = mpsc::channel();
+        let given = Arc::clone(&site);
+        // The start's thread parks for good, so its handle is kept and never joined.
+        let start = std::thread::spawn(move || {
+            let entry = given.entry();
+            crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                let _ = told.send((why.to_owned(), held_at(&entry)));
+            })));
+            let stop = Plant::Refuse(ReleaseStage::PortStop);
+            started(&given, &given.client.start, Some(stop), Vec::new());
+        });
+        let (notice, mark) = parked.recv_timeout(DEADLINE).expect("the start parks");
+        assert_eq!(notice, HELD_CONTAINED, "the park is the starter's own");
+        assert_eq!(mark, laid(), "the mark at the park");
+        let end = site.client.state.join("end");
+        assert!(!end.exists(), "a contained start has no end record");
+        assert!(!start.is_finished(), "the start ended behind its park");
+        std::mem::forget(start);
+        // The parked thread keeps the case's site to the end of its process, so the site's directories are removed here.
+        for kept in [&site.client.root, &site.root] {
+            let _ = std::fs::remove_dir_all(kept);
+        }
     });
 }
 

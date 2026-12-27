@@ -99,7 +99,7 @@ fn stopping(runtime: Runtime) -> mpsc::Receiver<StopReport> {
 }
 
 /// Waits for the polling thread's end, where its stages drop, and returns the scripted function's command register as they left it. A thread that has not ended within [`PROMPT`] fails the case.
-fn ended(scene: &Scripted) -> u16 {
+pub(super) fn ended(scene: &Scripted) -> u16 {
     let (steps, began) = (scene.steps(), Instant::now());
     loop {
         if let Some(function) = steps.function() {
@@ -111,7 +111,7 @@ fn ended(scene: &Scripted) -> u16 {
 }
 
 /// The report of a stop that returned on a containment's notice: contained, with no release.
-fn on_the_notice() -> StopReport {
+pub(super) fn on_the_notice() -> StopReport {
     StopReport {
         outcome: Outcome::Contained,
         release: None,
