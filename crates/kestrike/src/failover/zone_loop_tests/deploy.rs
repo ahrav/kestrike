@@ -632,8 +632,7 @@ fn a_transfer_whose_target_is_lost_ahead_of_its_first_copy_sends_none_and_leaves
 }
 
 #[test]
-fn a_transfer_whose_target_is_proven_silent_leaves_the_shard_s_start_to_the_plan_until_an_exit_is_under_way()
- {
+fn a_transfer_keeps_its_hold_beside_a_target_proven_silent_with_and_without_an_exit_under_way() {
     for exiting in [false, true] {
         let mut zone = Zone::new();
         zone.open(100);
@@ -660,14 +659,7 @@ fn a_transfer_whose_target_is_proven_silent_leaves_the_shard_s_start_to_the_plan
         let slot = census.and_then(|census| census.slot(record_shard()));
         let slot = slot.map(|slot| slot.host);
         let reserved = planned.iter().sum::<usize>();
-        match exiting {
-            true => assert_eq!((reserved, slot), (0, None), "{planned:?}"),
-            false => {
-                assert!(reserved >= 1, "{planned:?}");
-                let free = |slot| slot != host(TARGET) && slot != admitted.owner;
-                assert!(slot.is_some_and(free), "{slot:?}");
-            }
-        }
+        assert_eq!((reserved, slot), (0, None), "{exiting}: {planned:?}");
         assert_eq!(zone.unreleased(), 1);
         assert_eq!(zone.record().owner, admitted.owner);
     }

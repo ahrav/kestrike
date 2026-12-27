@@ -3679,7 +3679,7 @@
             "failover::zone_loop::tests::successor::quiet_host::a_paused_reservation_under_an_impaired_volume_leaves_its_enrollment_unit_to_another_shard",
             "failover::zone_loop::tests::successor::quiet_host::a_retired_host_s_unheard_missing_or_refused_report_leaves_the_source_whole",
             "failover::zone_loop::tests::successor::quiet_host::a_standby_whose_host_fell_silent_behind_unhealthy_reports_reads_standby_silent",
-            "failover::zone_loop::tests::deploy::a_transfer_whose_target_is_proven_silent_leaves_the_shard_s_start_to_the_plan_until_an_exit_is_under_way",
+            "failover::zone_loop::tests::deploy::a_transfer_keeps_its_hold_beside_a_target_proven_silent_with_and_without_an_exit_under_way",
             "failover::zone_loop::tests::successor::a_slot_whose_named_standby_reads_in_conflict_holds_no_in_flight_unit",
             "failover::zone_loop::tests::silent::a_doubt_on_a_survey_that_leaves_the_shard_or_the_listing_unread_starts_the_bound_anew",
             "failover::zone_loop::tests::unlisted_standby::a_reserved_host_that_never_enrolls_yields_its_slot_though_each_read_of_the_volume_shows_it",
