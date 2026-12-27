@@ -150,8 +150,18 @@
 //!   move. A move's evidence reads current only for the tick that read it ([`Moving::current`]): a tick sets the
 //!   flag from its own observation, and a tick with an unread store, no inventory or the store client's alarm, a
 //!   tick the gate refuses at its bound, and a tick with no observation, each clear it.
+//! - DELIVERY-ONCE: a [`Delivery`] is one gate's reading of one observation for the delivery of every unreleased
+//!   action. The refusals that no action enters (the rebuild wait, the latched halt, KEPT, a zone hold and a
+//!   standing halt input on the graded rows) are one answer for the gate and the observation, and the reading
+//!   takes it at the first action that asks and keeps it for the rest, as it keeps the observation's record
+//!   pairs and the part of the flight that is the same whichever action a flight leaves out
+//!   ([`Gate::ambient`]). Each action's answer is the one [`Gate::deliverable`] gives it alone, and
+//!   `deliverable` is that reading asked once. A pass over a gate's rows therefore reads the rows and the zone's
+//!   shards for the shared refusals once, where a `deliverable` for each row reads them once a row. The checks
+//!   that read the action ([`Gate::delivers`]) run once for each action asked.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
@@ -1517,6 +1527,47 @@ impl Handover {
             }
         }
         Self(Some(Box::new(gate)))
+    }
+}
+
+/// One gate's delivery reading of one observation (DELIVERY-ONCE). The gate and the observation are borrowed, so
+/// neither changes while the reading stands.
+#[derive(Debug)]
+pub struct Delivery<'a> {
+    gate: &'a Gate,
+    observation: &'a Observation<'a>,
+    /// The answer of the refusals no action enters ([`Gate::delivering`]), unset until an unreleased action asks.
+    zone: OnceCell<Result<(), Reason>>,
+    shared: Shared,
+}
+
+/// What the admission checks of a delivery read alike for every action of one gate and one observation
+/// ([`Gate::delivers`]). Each member is unset until an action reaches its checks.
+#[derive(Debug, Default)]
+struct Shared {
+    /// The observation's record pairs.
+    pairs: OnceCell<Vec<(Host, Option<Host>)>>,
+    /// The part of the flight that is the same whichever action a flight leaves out ([`Gate::ambient`]).
+    ambient: OnceCell<Flight>,
+}
+
+impl Delivery<'_> {
+    /// Whether the unreleased action `id` may be delivered on this reading's observation, as
+    /// [`Gate::deliverable`] states it.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of [`Gate::deliverable`], in its order: [`Reason::Unknown`] ahead of every refusal the
+    /// reading shares among its actions.
+    pub fn of(&self, id: ExitOperation) -> Result<(), Reason> {
+        let Self {
+            gate, observation, ..
+        } = *self;
+        let action = (gate.unreleased())
+            .find(|action| action.id == id)
+            .ok_or(Reason::Unknown)?;
+        (*self.zone.get_or_init(|| gate.delivering(observation)))?;
+        gate.delivers(action, observation, &self.shared)
     }
 }
 
@@ -3697,10 +3748,25 @@ impl Gate {
         id: ExitOperation,
         observation: &Observation<'_>,
     ) -> Result<(), Reason> {
-        let action = (self.unreleased())
-            .find(|action| action.id == id)
-            .copied()
-            .ok_or(Reason::Unknown)?;
+        self.delivery(observation).of(id)
+    }
+
+    /// The delivery reading of `observation` for every unreleased action of this gate: [`Delivery::of`] answers
+    /// for one action as [`Gate::deliverable`] does. A caller that asks for several actions on one observation
+    /// asks them of one reading, which reads the refusals no action enters once (DELIVERY-ONCE).
+    pub fn delivery<'a>(&'a self, observation: &'a Observation<'a>) -> Delivery<'a> {
+        Delivery {
+            gate: self,
+            observation,
+            zone: OnceCell::new(),
+            shared: Shared::default(),
+        }
+    }
+
+    /// The refusals of a delivery that no action enters, in the order [`Gate::deliverable`] states them: the
+    /// rebuild wait, the latched halt, the bounds of the kept baselines (KEPT), a zone hold, then a standing halt
+    /// input on the graded rows.
+    fn delivering(&self, observation: &Observation<'_>) -> Result<(), Reason> {
         if !self.rebuilt {
             return Err(Reason::Rebuilding);
         }
@@ -3713,10 +3779,8 @@ impl Gate {
         if let Some(reason) = self.hold(observation) {
             return Err(reason);
         }
-        if let Some(reason) = self.graded(observation).standing_halt(observation) {
-            return Err(reason);
-        }
-        self.delivers(&action, observation)
+        let halt = self.graded(observation).standing_halt(observation);
+        halt.map_or(Ok(()), Err)
     }
 
     fn graded(&self, observation: &Observation<'_>) -> Cow<'_, Self> {
@@ -3733,7 +3797,16 @@ impl Gate {
         Cow::Owned(gate)
     }
 
-    fn delivers(&self, action: &Action, observation: &Observation<'_>) -> Result<(), Reason> {
+    /// The refusals of a delivery that read `action`: the record's tenure, a restart's release and the builds the
+    /// zone hosts report, then the admission checks against the flight without `action` and the observation's
+    /// record pairs. `shared` holds what those checks read alike for every action of `observation`, so a caller
+    /// hands each action of one observation the same value and a value of its own to each other observation.
+    fn delivers(
+        &self,
+        action: &Action,
+        observation: &Observation<'_>,
+        shared: &Shared,
+    ) -> Result<(), Reason> {
         let (shard, generation, attempts) = action.shard;
         let record = observation.shard(shard).and_then(|fact| fact.record);
         let standing = record.is_some_and(|record| {
@@ -3756,8 +3829,10 @@ impl Gate {
                 return Err(reason);
             }
         }
-        let flight = self.flight_without(observation, Some(action.id));
-        self.check(action, observation, &flight, &observation.pairs())
+        let ambient = shared.ambient.get_or_init(|| self.ambient(observation));
+        let flight = self.flight_over(ambient, Some(action.id));
+        let pairs = shared.pairs.get_or_init(|| observation.pairs());
+        self.check(action, observation, &flight, pairs)
     }
 
     /// [`Reason::Stale`] when a zone host's build is unknown: the host has no fresh report that names a build and
@@ -3938,8 +4013,10 @@ impl Gate {
 
     fn withholds(&self, observation: &Observation<'_>) -> bool {
         let store = Err(Reason::Store);
+        let shared = Shared::default();
         self.unpaired(observation)
-            && (self.unreleased()).any(|action| self.delivers(action, observation) == store)
+            && (self.unreleased())
+                .any(|action| self.delivers(action, observation, &shared) == store)
     }
 
     /// Admits the one retry of the resumed action at `at` once its backoff has passed, through the admission checks
@@ -4227,9 +4304,30 @@ impl Gate {
         observation: &Observation<'_>,
         except: Option<ExitOperation>,
     ) -> Flight {
+        self.flight_over(&self.ambient(observation), except)
+    }
+
+    /// The flight that `ambient`, the part [`Gate::ambient`] reads, and the gate's unreleased actions other than
+    /// `except` make: the hosts of both, and the transfers among those actions with the part's reported exits.
+    fn flight_over(&self, ambient: &Flight, except: Option<ExitOperation>) -> Flight {
         let others = || (self.unreleased()).filter(move |action| Some(action.id) != except);
         let mut hosts: Vec<Host> = others().map(|action| action.host).collect();
-        hosts.extend(self.moves.keys());
+        hosts.extend(&ambient.hosts);
+        hosts.sort_unstable();
+        hosts.dedup();
+        let own = others().filter(|action| target(action).is_some()).count();
+        Flight {
+            hosts,
+            transfers: own + ambient.transfers,
+        }
+    }
+
+    /// The part of a flight that is the same whichever unreleased action the flight leaves out
+    /// ([`Gate::flight_without`]): each host of `self.moves`, each host whose report shows an exit in progress or
+    /// an active roll and each host a slot of the wave holds, ascending, with the count of the reported exits in
+    /// progress the gate did not admit.
+    fn ambient(&self, observation: &Observation<'_>) -> Flight {
+        let mut hosts: Vec<Host> = self.moves.keys().copied().collect();
         // An operation id is unique within one tenure, so a reported exit is keyed by its host and shard as well, and
         // an action of the gate accounts only for the exit its own host reports for its own shard.
         let mut foreign: BTreeSet<(u64, u32, [u8; 16])> = BTreeSet::new();
@@ -4262,10 +4360,9 @@ impl Gate {
         }
         hosts.sort_unstable();
         hosts.dedup();
-        let own = others().filter(|action| target(action).is_some()).count();
         Flight {
             hosts,
-            transfers: own + foreign.len(),
+            transfers: foreign.len(),
         }
     }
 

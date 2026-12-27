@@ -519,8 +519,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let commands = std::mem::take(&mut deploy.commands);
         let outcome = deploy.gate.tick(&observation, commands);
-        let deliverable =
-            |action: &Action| deploy.gate.deliverable(action.id, &observation).is_ok();
+        let delivery = deploy.gate.delivery(&observation);
+        let deliverable = |action: &Action| delivery.of(action.id).is_ok();
         let waiting: Vec<Action> = (deploy.gate.unreleased())
             .filter(|action| !outcome.admitted.contains(action))
             .filter(|action| deploy.resend(action, view, now_us) && deliverable(action))

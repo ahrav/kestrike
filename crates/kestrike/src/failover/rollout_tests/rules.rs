@@ -3192,6 +3192,55 @@ fn a_delivery_on_a_view_no_tick_read_reads_a_blocker_against_the_row_that_view_c
     assert_eq!((halted.state, halted.reason), restart_refused);
 }
 
+/// DELIVERY-ONCE. Under a handoff cap of one the gate holds the transfer of shard 2 and release 1's canary, the
+/// restart of shard 1 on host 1, both unreleased. One reading of the tick's view delivers both, whichever it is
+/// asked first: the flight each is checked against leaves that action out, so the transfer meets no transfer but
+/// itself. A view that no tick read completes the restart, so its record left the admitted tenure: one reading
+/// of that view refuses the restart `Moved` and delivers the transfer, as a `deliverable` of each alone does.
+/// Under an operator hold one reading refuses both by the hold and still answers an identity the gate holds no
+/// unreleased action under with `Unknown`, asked first or last.
+#[test]
+fn one_reading_answers_each_unreleased_action_as_a_delivery_of_it_alone_does() {
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let mut gate = gate_with(2, 1);
+    let commands = vec![start(A, release(1, NEW)), handoff(&world, 2, 7)];
+    let first = tick(&mut gate, &mut world, commands);
+    assert_eq!(admitted_pairs(&first), [(2, 2), (1, 1)]);
+    let (transfer, restart) = (first.admitted[0].id, first.admitted[1].id);
+    let absent = operation(9);
+    world.later(20);
+    {
+        let observation = world.observation();
+        let forward = gate.delivery(&observation);
+        assert_eq!([forward.of(transfer), forward.of(restart)], [Ok(()); 2]);
+        let backward = gate.delivery(&observation);
+        assert_eq!([backward.of(restart), backward.of(transfer)], [Ok(()); 2]);
+    }
+    let mut completed = world.clone();
+    completed.complete(&first.admitted[1]);
+    let observation = completed.observation();
+    let forward = gate.delivery(&observation);
+    assert_eq!(forward.of(restart), Err(Reason::Moved));
+    assert_eq!(forward.of(transfer), Ok(()));
+    assert_eq!(forward.of(restart), Err(Reason::Moved), "asked again");
+    let backward = gate.delivery(&observation);
+    assert_eq!(backward.of(transfer), Ok(()));
+    assert_eq!(backward.of(restart), Err(Reason::Moved));
+    assert_eq!(gate.deliverable(restart, &observation), Err(Reason::Moved));
+    assert_eq!(gate.deliverable(transfer, &observation), Ok(()));
+
+    world.inputs.operator = true;
+    let observation = world.observation();
+    let held = gate.delivery(&observation);
+    assert_eq!(held.of(absent), Err(Reason::Unknown), "asked first");
+    assert_eq!(held.of(transfer), Err(Reason::OperatorHold));
+    assert_eq!(held.of(restart), Err(Reason::OperatorHold));
+    assert_eq!(held.of(absent), Err(Reason::Unknown), "asked last");
+    assert_eq!(gate.halt(), None);
+    assert_eq!(gate.unreleased().count(), 2);
+}
+
 #[test]
 fn a_delivery_on_a_view_no_tick_read_grades_the_rows_on_that_view() {
     let mut world = solo();
