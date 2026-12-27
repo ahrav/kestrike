@@ -21,10 +21,14 @@ fn the_five_ceilings_print_under_the_journal_s_ids() {
     assert_eq!(ran.words.len(), 2, "one run of each tool gives the five");
 }
 
-/// The ignored case runs what the kind `io2`'s own does, statement for statement, with the journal's table handed to the driver, and it is a test that is ignored. No run of it is made here.
+/// The ignored case has the signature and the statements of the kind `io2`'s own, token for token but for the journal's table that it hands to the driver, and it is a test that is ignored. No run of it is made here.
 #[test]
 fn the_ignored_case_is_the_kind_s_with_the_journal_s_table() {
     use syn::spanned::Spanned;
+    let tokens = |text: &str| -> String {
+        let tokens: proc_macro2::TokenStream = text.parse().expect("the text tokenizes");
+        tokens.to_string()
+    };
     let case = |source: &str| -> (Vec<String>, String) {
         let file = syn::parse_file(source).expect("the source parses");
         let found = file.items.iter().find_map(|item| match item {
@@ -33,34 +37,43 @@ fn the_ignored_case_is_the_kind_s_with_the_journal_s_table() {
         });
         let found = found.expect("the case");
         let attributes = found.attrs.iter().filter_map(|of| of.path().get_ident());
-        let body = &source[found.block.span().byte_range()];
-        let body: String = body.split_whitespace().collect();
-        (attributes.map(ToString::to_string).collect(), body)
+        assert!(matches!(found.vis, syn::Visibility::Inherited), "private");
+        let from = found.sig.span().byte_range().start;
+        let text = tokens(&source[from..found.block.span().byte_range().end]);
+        (attributes.map(ToString::to_string).collect(), text)
     };
-    let (kind, body) = case(include_str!("../io2/characterize.rs"));
-    let handed = body.replacen("characterized(", "characterized(CEILINGS,", 1);
-    let handed = handed.replacen("queued(||", "queued(||{", 1);
-    let handed = handed.replacen("var_os(name))", "var_os(name))}", 1);
+    let (kind, text) = case(include_str!("../io2/characterize.rs"));
+    let call = "|| characterized(&|name| std::env::var_os(name))";
+    let handed = "|| { characterized(CEILINGS, &|name| std::env::var_os(name)) }";
+    assert!(text.contains(&tokens(call)), "premise: {text}");
+    let handed = text.replacen(&tokens(call), &tokens(handed), 1);
     assert_eq!(case(include_str!("ceiling.rs")), (kind.clone(), handed));
     assert_eq!(kind, ["doc", "test", "ignore"]);
 }
 
-/// The start form of the root holds the `mod` lines of the ceilings' two files and nothing else but comments, and each stands in the compiled root, which gives no module another path. Over the start commit's tree it takes the root's place, where the module's other files do not build.
+/// The start form of the root declares the ceilings' two files and nothing else, and the compiled root declares each as it does: private, with no attribute that turns it off or gives it another path. Over the start commit's tree it takes the root's place, where the module's other files do not build.
 #[test]
 fn the_start_form_of_the_root_names_the_ceilings_files_as_the_compiled_root_does() {
-    let code = |root: &'static str| -> Vec<&'static str> {
-        let lines = root.lines().map(str::trim);
-        lines
-            .filter(|line| !line.is_empty() && !line.starts_with("//"))
-            .collect()
+    let configured = |attributes: &[syn::Attribute]| {
+        let mut attributes = attributes.iter();
+        attributes.any(|of| !of.path().is_ident("doc"))
     };
-    let start = code(include_str!("mod.start.rs"));
-    assert_eq!(start, ["mod ceiling;", "mod ceiling_tests;"]);
-    let compiled = code(include_str!("mod.rs"));
-    assert!(
-        start.iter().all(|line| compiled.contains(line)),
-        "{compiled:?}"
-    );
-    let attribute = compiled.iter().find(|line| line.starts_with('#'));
-    assert_eq!(attribute, None, "an attribute can give a file another path");
+    let declared = |source: &str| -> usize {
+        let file = syn::parse_file(source).expect("the root parses");
+        assert!(!configured(&file.attrs), "an attribute of the root");
+        for name in ["ceiling", "ceiling_tests"] {
+            let plain = file.items.iter().filter(|item| match item {
+                syn::Item::Mod(item) => {
+                    let private = matches!(item.vis, syn::Visibility::Inherited);
+                    let bare = item.content.is_none() && !configured(&item.attrs);
+                    item.ident == name && private && bare
+                }
+                _ => false,
+            });
+            assert_eq!(plain.count(), 1, "{name}");
+        }
+        file.items.len()
+    };
+    assert_eq!(declared(include_str!("mod.start.rs")), 2, "nothing else");
+    declared(include_str!("mod.rs"));
 }
