@@ -2193,6 +2193,10 @@ when the step's test selection or the nightly pin changes.
   workers and 239 in the three witnesses and the variant
   `tenure-mutant-resume-ignores-page-fence` at eight workers, all four on
   shard 0, the variant taking 164,
+  the two tenure cases that read the takeover fence from the attach entries,
+  which took 389 case-seconds one case at a time at eight workers on that
+  host under those builds, beside a build: 383 in the search and 6 in its
+  control,
   the `creation-replay` and
   `detect-witness-replay` cases, whose tests took 21 and 18 seconds on 16
   cores of a 96-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and
