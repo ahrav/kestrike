@@ -16,7 +16,7 @@ use super::operator::abspath;
 use super::words::sentence;
 use crate::gameday::{Names, REQUEST, Refusal, Scalar, Schema, conform, layout, need, parsed};
 use crate::json::{Object, Value, line};
-use crate::paths::resolve;
+use crate::paths::{resolve, within};
 use crate::plants::files::strerror;
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -365,6 +365,7 @@ pub fn kept_outside(evidence: &Path, files: &[(&Path, &str)]) -> Result<(), Refu
                  layout; keep it outside"
             )
         })?;
+        from_outside(path, what, [&root, &named])?;
         need(!leads_through(path, [&root, &named])?, || {
             sentence!(
                 *what,
@@ -415,10 +416,27 @@ pub fn package_placed(evidence: &Path, package: &Path) -> Result<(), Refusal> {
     };
     let within = written.starts_with(&root) || written.starts_with(&named);
     let through = leads_through(package, [&root, &named])?;
-    if !through && (copy(&written) || (!within && copy(&reached))) {
+    let copied = copy(&written) || (!within && copy(&reached));
+    if copied && !through {
         return Ok(());
     }
+    if copied {
+        from_outside(package, what, [&root, &named])?;
+    }
     kept_outside(evidence, &[(package, what)])
+}
+
+fn from_outside(path: &Path, what: &str, tops: [&Path; 2]) -> Result<(), Refusal> {
+    let relative = !path.as_os_str().as_bytes().starts_with(b"/");
+    let below = relative && leads_through(Path::new(""), tops)?;
+    need(!below, || {
+        sentence!(
+            what,
+            " is named by a relative path, and the working directory lies below the evidence \
+             directory; name it by an absolute path, or run the command from a directory outside \
+             the evidence directory"
+        )
+    })
 }
 
 fn spelled(path: &Path) -> Result<PathBuf, Refusal> {
@@ -445,6 +463,18 @@ fn resolved(path: &Path, what: &str) -> Result<PathBuf, Refusal> {
             " bytes, and the system opens a path of at most ",
             PATH_BYTES.to_string(),
             " bytes"
+        )));
+    }
+    // With `/` as its root, `within` refuses only a path it cannot follow.
+    if within(Path::new("/"), path).is_err() {
+        return Err(Refusal::new(sentence!(
+            what,
+            " cannot be resolved: the lookup of a component on its way fails for another cause \
+             than a missing entry, or the working directory of a relative path cannot be read, so \
+             where the path leads is unknown; a directory that may not be searched fails so, and \
+             so do links that lead past the ",
+            PATH_BYTES.to_string(),
+            " bytes of one lookup"
         )));
     }
     resolve(path)

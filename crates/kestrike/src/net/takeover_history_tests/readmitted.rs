@@ -185,7 +185,7 @@ pub(super) struct Tenured {
 
 pub(super) fn loaded(serving: &mut Serving<'_>, outcome: MetadataOutcome) -> Tenured {
     Tenured {
-        ends: serving.owner.certified().unwrap_or_default(),
+        ends: serving.raised(),
         ..reported(serving, outcome)
     }
 }
@@ -583,7 +583,7 @@ fn successor(
         tenured
     } else {
         let tenured = loaded(d, outcome);
-        let opened = d.open_certifying(&world.records, &tenured.ends);
+        let opened = d.open_suffix(&world.records);
         assert!(opened, "premise: D's suffix opens");
         tenured
     };
@@ -644,7 +644,7 @@ fn run(row: Row) -> Shown {
                 step: RESERVED,
                 ..suffix_bounds()
             };
-            let opened = c.open_suffix_over(&world.records, bounds, &seen.ends);
+            let opened = c.open_suffix_under_refused_bounds(&world.records, bounds);
             assert!(opened, "premise: C's suffix opens");
             seen
         };
@@ -1045,6 +1045,9 @@ fn installs_no_fill_of_the_interval(acts: &'static [Act]) {
 
 #[test]
 fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recovery_reads_none() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "C's suffix refuses fill 10 at the reservation it recorded before any slot returned",
+    );
     const ACTS: [Act; 5] = [F9, Act::Seal, F10, Act::Seal, F11];
     let (name, shown) = seen(Row::of(&ACTS));
     assert_eq!(

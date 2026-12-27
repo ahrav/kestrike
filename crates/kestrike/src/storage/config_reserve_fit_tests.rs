@@ -80,6 +80,9 @@ fn marked(
         low_units,
         min_free_slots,
         retired_units,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     });
     config
 }

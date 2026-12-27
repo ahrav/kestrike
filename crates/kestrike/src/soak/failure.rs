@@ -50,6 +50,10 @@ impl ReceiptError {
             code: error.raw_os_error(),
         }
     }
+
+    pub(super) fn exists(&self) -> bool {
+        self.code == Some(libc::EEXIST)
+    }
 }
 
 impl fmt::Display for ReceiptError {
@@ -80,7 +84,7 @@ impl fmt::Display for SoakFailure {
             ),
             Self::Stalled { id, deadline, .. } => write!(
                 f,
-                "read {id} was still live at its deadline, {deadline} microseconds after the run began, so the volume gave it no verdict within the soak's patience"
+                "read {id} was still live at its deadline, {deadline} microseconds after the run began, so the volume gave it no verdict by that deadline"
             ),
             Self::Missing { key, generation } => write!(
                 f,
@@ -132,7 +136,8 @@ impl fmt::Display for SoakFailure {
             ),
             Self::Metadata { outcome } => write!(
                 f,
-                "the volume's metadata ended {outcome:?}: its bootstrap refused, its format failed, or a metadata write failed for good"
+                "the volume's metadata ended {outcome:?}: {}",
+                metadata_cause(outcome)
             ),
             Self::Withheld => f.write_str(
                 "the volume withheld its readiness while the storage stayed open and the device present",
@@ -147,7 +152,9 @@ impl fmt::Display for SoakFailure {
                 f,
                 "maintenance met a poisoned or busy gate, a malformed table or a contended commit ({contended} counted), or its expiry sweep drew no clock sample (clock unavailable: {clock_unavailable})"
             ),
-            Self::Interrupted => f.write_str("a SIGTERM ended the run before its duration"),
+            Self::Interrupted => {
+                f.write_str("a SIGTERM, SIGINT or SIGHUP ended the run before its duration")
+            }
             Self::Receipt { error, withdrawn } => {
                 write!(f, "a line of the receipt did not reach its file: {error}")?;
                 match withdrawn {
@@ -183,9 +190,9 @@ impl fmt::Display for SoakFailure {
     }
 }
 
-const KEEP: &str = "keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces the receipt at its first write";
+const KEEP: &str = "keep the receipt, the file of its name with .partial behind it where one stands, and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and both files. A partial file that this run made holds this run's lines, and the receipt's name then holds what stood before the run. A next run that concludes at the same receipt path replaces the receipt";
 
-const RECEIPT: &str = "this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again";
+const RECEIPT: &str = "this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Clear the cause the line above names: give the receipt's file system room, make the receipt writable, or give its pipe a reader that stays. Then run again once this process has exited. Where the receipt is a file, give that run a receipt path of its own: a run at this path replaces what this run wrote, and it is refused while the file of this receipt's name with .partial behind it stands";
 
 const STALE_SESSION: &str = "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. Do not repeat the run under this store: each run raises its session, so a repeat passes once the count is above the volume's, and the volume then holds the sessions of two stores. Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
 
@@ -203,12 +210,26 @@ macro_rules! rerun {
         concat!(
             "this run proves nothing about the volume",
             $what,
-            " once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write"
+            " once this process has exited, and with a receipt path of its own, since a run that concludes at the same receipt path replaces the receipt"
         )
     };
 }
 
 impl SoakFailure {
+    /// A `true` result means the remedy calls for another soak run.
+    pub(crate) fn reruns(&self) -> bool {
+        matches!(
+            self,
+            Self::Inconclusive
+                | Self::Interrupted
+                | Self::NeverServing
+                | Self::Receipt {
+                    withdrawn: None,
+                    ..
+                }
+        )
+    }
+
     pub fn remedy(&self, reach: Reach) -> &'static str {
         let single = reach != Reach::Shared;
         match self {
@@ -216,7 +237,7 @@ impl SoakFailure {
                 rerun!(" past the step at which it stopped: run the soak again")
             }
             Self::Interrupted => {
-                rerun!(" past its SIGTERM: run the soak again for its whole duration")
+                rerun!(" past the signal that ended it: run the soak again for its whole duration")
             }
             Self::NeverServing => {
                 rerun!(", which admitted no fill and no read: run the soak again")
@@ -270,6 +291,57 @@ impl SoakFailure {
             | Self::Records { .. }
             | Self::Unrenewed { .. }
             | Self::Label => KEEP,
+        }
+    }
+}
+
+fn metadata_cause(outcome: &MetadataOutcome) -> &'static str {
+    use crate::storage::GateRefusal;
+    match outcome {
+        MetadataOutcome::Bootstrapping => {
+            "the bootstrap had not ended, waiting for serving authority, probing the root slots, writing its first roots or loading, or a stop or the volume's loss ended it with no evidence of whether a root write landed"
+        }
+        MetadataOutcome::Unformatted => {
+            "both root slots decode invalid, and the volume was not formatted"
+        }
+        MetadataOutcome::Open => {
+            "the volume stood open: both first roots are persisted, or a warm load committed its readiness"
+        }
+        MetadataOutcome::SlotUnreadable { .. } => {
+            "the read of that root slot ended in a failure or a stop, or the command table refused its submit for good"
+        }
+        MetadataOutcome::Unsupported { .. } => {
+            "that root slot holds a block of the encoding version shown, which this build reads as foreign or damaged"
+        }
+        MetadataOutcome::FormatMismatch => {
+            "the root slots hold roots of two formats, or a slot records another layout than this build's"
+        }
+        MetadataOutcome::TiedRoots => {
+            "both root slots hold roots of one generation and root sequence whose other fields differ"
+        }
+        MetadataOutcome::StaleSession => {
+            "a valid root slot holds a session at or above the one this run took from its soak store"
+        }
+        MetadataOutcome::Unfenced(GateRefusal::ForeignHolder) => {
+            "the attach was refused at its gate, ahead of any command to the medium: another registrant holds the volume's reservation"
+        }
+        MetadataOutcome::Unfenced(_) => {
+            "the attach was refused at its gate for the reason shown, ahead of any command to the medium"
+        }
+        MetadataOutcome::EntropyUnavailable => "the format drew no entropy",
+        MetadataOutcome::MetadataFailed => "a metadata write or the warm load failed for good",
+        MetadataOutcome::Collided => "two restored keys share one fingerprint",
+        MetadataOutcome::ForeignFormat { .. } => {
+            "that root slot holds a whole root of the encoding version shown, which this build refuses, and neither slot holds a root of this build's version: another build formatted the volume"
+        }
+        MetadataOutcome::Unloadable(_) => {
+            "the warm load refused for the reason shown, ahead of any device or record write"
+        }
+        MetadataOutcome::OtherDevice => {
+            "a valid root carries another format ID than the soak store's label, or stands under a soak store that holds no label"
+        }
+        MetadataOutcome::BlankDevice => {
+            "both root slots decode invalid under a committed label of the soak store"
         }
     }
 }

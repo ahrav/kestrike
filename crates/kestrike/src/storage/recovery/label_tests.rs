@@ -11,6 +11,7 @@ use crate::storage::seeded::SplitMix64;
 
 const OWN: FormatId = FormatId([0x11; 16]);
 const OTHER: FormatId = FormatId([0x22; 16]);
+const THIRD: FormatId = FormatId([0x33; 16]);
 
 fn session() -> super::Session {
     session_at(1, 7)
@@ -66,6 +67,15 @@ fn lower() -> Probed {
 
 fn invalid() -> Probed {
     Some(Err(Undecodable::Invalid))
+}
+
+fn ranked(format: FormatId, (generation, sequence): (u64, u64)) -> Probed {
+    let reset = Root::reset(
+        generation,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    Some(Ok((format, Root { sequence, ..reset })))
 }
 
 const UNREADABLE: Probed = None;
@@ -143,6 +153,18 @@ fn every_row_of_the_cold_label_table_holds() {
             refused(OtherDevice),
         ),
         (Committed(OWN), invalid(), invalid(), refused(BlankDevice)),
+        (
+            Committed(OWN),
+            invalid(),
+            below(OTHER),
+            refused(OtherDevice),
+        ),
+        (
+            Committed(OWN),
+            below(OTHER),
+            invalid(),
+            refused(OtherDevice),
+        ),
         (Committed(OWN), UNREADABLE, invalid(), unreadable(Slot::A)),
         (Committed(OWN), UNREADABLE, UNREADABLE, unreadable(Slot::A)),
         (
@@ -192,6 +214,18 @@ fn every_row_of_the_warm_label_table_holds() {
         (Committed(OWN), below(OWN), below(OTHER), Some(OtherDevice)),
         (Committed(OWN), below(OTHER), below(OWN), Some(OtherDevice)),
         (Committed(OWN), UNREADABLE, below(OTHER), Some(OtherDevice)),
+        (Committed(OWN), below(OTHER), UNREADABLE, Some(OtherDevice)),
+        (Committed(OWN), invalid(), below(OTHER), Some(OtherDevice)),
+        (Committed(OWN), below(OTHER), invalid(), Some(OtherDevice)),
+        (Committed(OWN), layout(), below(OTHER), Some(OtherDevice)),
+        (Committed(OWN), below(OTHER), layout(), Some(OtherDevice)),
+        (
+            Committed(OWN),
+            below(OTHER),
+            unsupported(),
+            Some(OtherDevice),
+        ),
+        (Committed(OWN), below(OTHER), foreign(), Some(OtherDevice)),
         (Committed(OWN), layout(), invalid(), Some(FormatMismatch)),
         (Committed(OWN), invalid(), layout(), Some(FormatMismatch)),
         (Committed(OWN), layout(), layout(), Some(FormatMismatch)),
@@ -371,7 +405,8 @@ fn a_shared_record_takes_the_baseline_s_result_on_both_gates() {
 }
 
 #[test]
-fn root_validation_s_refusals_stand_under_every_label() {
+fn root_validation_s_refusals_stand_under_every_label_except_beside_a_committed_label_s_higher_root()
+ {
     assert!(
         pairs()
             .iter()
@@ -384,6 +419,7 @@ fn root_validation_s_refusals_stand_under_every_label() {
         Labeled::Committed(OWN),
         Labeled::Committed(OTHER),
     ];
+    let mut outranked = 0;
     for (a, b) in pairs() {
         let baseline = decide(&a, &b, &session());
         let Decision::Refused(outcome) = baseline else {
@@ -393,13 +429,26 @@ fn root_validation_s_refusals_stand_under_every_label() {
             continue;
         }
         for label in labels {
+            let higher = [(&a, &b), (&b, &a)]
+                .iter()
+                .any(|&(own, other)| *own == above(OWN) && *other == below(OTHER));
+            let expected = if label == Labeled::Committed(OWN) && higher {
+                outranked += 1;
+                refused(MetadataOutcome::StaleSession)
+            } else {
+                baseline
+            };
             assert_eq!(
                 decide_under(&a, &b, &session(), label),
-                baseline,
+                expected,
                 "{label:?} {a:?} {b:?}"
             );
         }
     }
+    assert_eq!(
+        outranked, 2,
+        "the label's root at the session above the other ID's root, in each slot order"
+    );
 }
 
 #[test]
@@ -446,6 +495,114 @@ fn negative_control_a_gate_that_ignores_the_label_formats_a_blank_device() {
     blank_device_refuses_the_format();
 }
 
+const RANKS: [(u64, u64); 4] = [(3, 0), (3, 1), (4, 0), (4, 1)];
+
+type Ranked = (FormatId, (u64, u64));
+
+/// `two_id_pairs` generates 96 ordered pairs per label: 6 ordered pairs of distinct format IDs × 4 choices from `RANKS` per root.
+fn two_id_pairs() -> Vec<(Labeled, Ranked, Ranked)> {
+    let labels = [
+        Labeled::Shared,
+        Labeled::Unlabeled,
+        Labeled::Pending(OWN),
+        Labeled::Committed(OWN),
+    ];
+    let roots: Vec<_> = [OWN, OTHER, THIRD]
+        .into_iter()
+        .flat_map(|format| RANKS.map(|rank| (format, rank)))
+        .collect();
+    let mut pairs = Vec::new();
+    for label in labels {
+        for &a in &roots {
+            for &b in roots.iter().filter(|b| b.0 != a.0) {
+                pairs.push((label, a, b));
+            }
+        }
+    }
+    pairs
+}
+
+#[test]
+fn of_two_format_ids_only_a_committed_label_s_strictly_higher_root_opens() {
+    use MetadataOutcome::{FormatMismatch, OtherDevice};
+    assert!(
+        RANKS
+            .iter()
+            .all(|&(generation, _)| generation < session().get())
+    );
+    let (mut opened, mut tied, mut higher, mut unmatched, mut unlabeled) = (0, 0, 0, 0, 0);
+    for (label, (f, p), (g, q)) in two_id_pairs() {
+        let (a, b) = (ranked(f, p), ranked(g, q));
+        let cold = decide_under(&a, &b, &session(), label);
+        let warm = warm_gate_under(&a, &b, label);
+        let own = [(f, p, q, Slot::B), (g, q, p, Slot::A)]
+            .into_iter()
+            .find(|(format, ..)| *format == OWN);
+        let expected = match (label, own) {
+            (Labeled::Committed(_), Some((_, own, other, stale))) if own > other => {
+                opened += 1;
+                (reset(OWN, stale), None)
+            }
+            (Labeled::Committed(_), Some((_, own, other, _))) => {
+                *(if own == other { &mut tied } else { &mut higher }) += 1;
+                (refused(FormatMismatch), Some(OtherDevice))
+            }
+            (Labeled::Committed(_), None) => {
+                unmatched += 1;
+                (refused(FormatMismatch), Some(OtherDevice))
+            }
+            (Labeled::Shared, _) => {
+                unlabeled += 1;
+                (refused(FormatMismatch), None)
+            }
+            (Labeled::Unlabeled | Labeled::Pending(_), _) => {
+                unlabeled += 1;
+                (refused(FormatMismatch), Some(FormatMismatch))
+            }
+        };
+        assert_eq!((cold, warm), expected, "{label:?} {f:?}{p:?} {g:?}{q:?}");
+    }
+    assert_eq!(
+        (opened, tied, higher, unmatched, unlabeled),
+        (24, 16, 24, 32, 288),
+        "opened, ties, higher roots of another ID, pairs without the label's ID, other labels"
+    );
+}
+
+fn a_root_at_or_above_the_label_s_root_is_refused() {
+    let at = session().get();
+    let label = Labeled::Committed(OWN);
+    for (own, other) in [
+        ((at - 2, 0), (at - 2, 0)),
+        ((at - 2, 1), (at - 2, 1)),
+        ((at - 2, 0), (at - 2, 1)),
+        ((at - 2, 0), (at - 1, 0)),
+    ] {
+        let (kept, beside) = (ranked(OWN, own), ranked(OTHER, other));
+        for (a, b) in [(&kept, &beside), (&beside, &kept)] {
+            let cold = decide_under(a, b, &session(), label);
+            let warm = warm_gate_under(a, b, label);
+            assert!(
+                cold == refused(MetadataOutcome::FormatMismatch)
+                    && warm == Some(MetadataOutcome::OtherDevice),
+                "a root of another ID at or above the label's root is served: {a:?} {b:?} decides {cold:?} cold and {warm:?} warm"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_root_of_another_id_that_ties_or_stands_higher_keeps_the_refusal_on_both_gates() {
+    a_root_at_or_above_the_label_s_root_is_refused();
+}
+
+#[test]
+#[should_panic(expected = "a root of another ID at or above the label's root is served")]
+fn negative_control_a_gate_that_takes_the_label_s_root_at_any_order_serves_beside_a_tied_root() {
+    let _reset = Reset::planting(root::Plant::AnyOrder);
+    a_root_at_or_above_the_label_s_root_is_refused();
+}
+
 fn blank_device_refuses_the_warm_load() {
     let gated = warm_gate_under(&invalid(), &invalid(), Labeled::Committed(OWN));
     assert_eq!(
@@ -471,7 +628,11 @@ pub(crate) struct Reset;
 
 impl Reset {
     pub(crate) fn plant() -> Self {
-        root::PLANT.with(|plant| plant.set(Some(root::Plant::IgnoreLabel)));
+        Self::planting(root::Plant::IgnoreLabel)
+    }
+
+    pub(crate) fn planting(plant: root::Plant) -> Self {
+        root::PLANT.with(|cell| cell.set(Some(plant)));
         Self
     }
 }

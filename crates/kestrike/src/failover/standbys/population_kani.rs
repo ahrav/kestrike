@@ -195,9 +195,12 @@ mod verification {
                     peers: Members::Unavailable,
                     self_suspect_us: None,
                     nominations: None,
+                    clock: None,
                 },
                 producer_missing: Members::Unavailable,
                 recovery_io: Gauge::Unavailable,
+                instance: None,
+                entries_refused: None,
             },
             entries: Vec::new(),
         }
@@ -770,6 +773,7 @@ mod verification {
             invalidations: Gauge::Unavailable,
             read_defects: None,
             served: None,
+            absent_pairs: None,
         }
     }
 

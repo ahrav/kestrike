@@ -78,9 +78,22 @@ pub(super) struct Capture {
     pub(super) budget: EngineBudget,
     pub(super) pass: Pass,
     /// The earliest turn time of the next start: one view period after a refused start or after a pass that ended
-    /// unpublished while it served a due publication, and `u64::MAX` once a poisoned capture mutex, a closed or
-    /// drained storage or a halted tenure refuses every later start.
+    /// unpublished while it served a due publication, unless `ceiling_ends_hold` ends that hold sooner or
+    /// `waits_ceiling` stands in its place, and
+    /// `u64::MAX` once a poisoned capture mutex, a closed or drained storage or a halted tenure refuses every later
+    /// start. An admitted start clears it, since that start consumed the hold; no start is admitted while it reads
+    /// `u64::MAX`.
     pub(super) start_at: u64,
+    /// `start_at` is the hold behind a pass that served the publication a cold open made due and ended with it
+    /// still due, so the policy's time ceiling ends the hold where it comes due first.
+    pub(super) ceiling_ends_hold: bool,
+    /// The last pass served the publication a cold open made due and ended with it still due behind a unit write
+    /// of its stage, which spent the stage's slot. The retry waits for the policy's time ceiling: the due
+    /// publication brings no start forward until a pass starts.
+    pub(super) waits_ceiling: bool,
+    /// The running pass staged a unit write, so its stage's slot is spent: quarantined where the pass ends
+    /// unpublished, and held in the set behind a Publish that was sent.
+    pub(super) spent: bool,
     pub(super) refused: u64,
     pub(super) abandoned: u64,
     pub(super) side_list: bool,
@@ -91,8 +104,9 @@ pub(super) struct Capture {
     pub(super) refusal: Option<WriteRefused>,
     /// This turn's adoption of a Publish completion moved the pass.
     landed: bool,
-    /// The tenure owes a publication that no Publish has settled since: a suffix step reported one due, or the
-    /// tenure's suffix reservation was refused, which leaves the log closed until a Publish commits. The tenure's
+    /// The tenure owes a publication that no Publish has settled since: a suffix step reported one due, the tenure's
+    /// suffix reservation was refused, which leaves the log closed until a Publish commits, or the tenure opened
+    /// cold, over a record that names no checkpoint, and owes its first publication from that open. The tenure's
     /// entry reports it as `publication_due`.
     pub(super) publish_due: bool,
     /// The running pass started while a publication was due, so it serves that publication.
@@ -172,7 +186,7 @@ pub(super) enum Unit {
 thread_local! {
     /// The Publish carries the owner thread's epoch minus one, standing for an epoch read before a load commit.
     pub(super) static STALE_EPOCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// [`Duties::capturing`] admits a storage with a sequence arena.
+    /// Setting `ADMIT_ARENA` to `true` bypasses the `SequenceArena` refusal in tests.
     pub(super) static ADMIT_ARENA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Setting `ADMIT_SIDE_LIST` to `true` bypasses the `SideList` refusal in tests.
     pub(super) static ADMIT_SIDE_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -196,24 +210,36 @@ pub enum CaptureRefusal {
     /// The capture budget falls below [`Cut::turn_reserve`] for an empty copy. That reserve covers the first chunk
     /// and chunk list needed to copy one member. Below it, every walk that visits a member abandons its pass.
     Budget,
+    /// Capture requires indexed lane storage.
+    NoIndex,
 }
 
 impl CaptureRefusal {
-    pub(in crate::host) fn of(
-        policy: &CapturePolicy,
-        mut budget: EngineBudget,
-        arena: bool,
-    ) -> Option<Self> {
+    pub(in crate::host) fn of_arena(arena: bool) -> Option<Self> {
         #[cfg(test)]
         let admit_arena = ADMIT_ARENA.with(std::cell::Cell::get);
         #[cfg(not(test))]
         let admit_arena = false;
+        if arena && !admit_arena {
+            return Some(Self::SequenceArena);
+        }
+        None
+    }
+
+    pub(in crate::host) fn of(
+        policy: &CapturePolicy,
+        mut budget: EngineBudget,
+        (arena, indexed): (bool, bool),
+    ) -> Option<Self> {
         #[cfg(test)]
         let admit_side_list = ADMIT_SIDE_LIST.with(std::cell::Cell::get);
         #[cfg(not(test))]
         let admit_side_list = false;
-        if arena && !admit_arena {
-            return Some(Self::SequenceArena);
+        if let Some(refused) = Self::of_arena(arena) {
+            return Some(refused);
+        }
+        if !indexed {
+            return Some(Self::NoIndex);
         }
         if !policy.covers_snapshot() && !admit_side_list {
             return Some(Self::SideList);
@@ -250,10 +276,20 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// inside that headroom, so the next walk and the next encode write into memory they already hold; the first
     /// pass of a tenure reserves them.
     ///
-    /// Under such a policy the time ceiling makes a pass due, and `CeilingNeedsChange` can still defer the start:
-    /// the duties feed no changed bytes to the byte
-    /// trigger, and pass `planned_restart` and `fill_stopped` as `false`. The paced interval spaces the pass's unit
-    /// writes; the walk takes the side list before the first write, so the fast interval does not apply.
+    /// Under such a policy a pass becomes due on the time ceiling or on a due publication, and `CeilingNeedsChange`
+    /// can still defer the start that the ceiling alone brings. The duties feed the byte
+    /// trigger no bytes a FILL changed; a start that serves a due publication feeds it the most a count holds, so
+    /// that start is due whatever the ceiling. A pass that served a due publication and ended with it still due
+    /// holds the next start one view period (`Duties::finish`). Behind a pass that served the publication a cold
+    /// open made due, the time ceiling ends that hold where it comes due first, so that retry starts at the earlier
+    /// of one view period and the ceiling; where that pass staged a unit write, which spends its slot whether or
+    /// not it publishes, the retry waits for the ceiling alone. A publication is due once a suffix step sampled one, once the tenure's
+    /// suffix reservation was refused, and from the open of a cold tenure, whose opened record names no checkpoint,
+    /// until a Publish settles it. The settle of a cold open marks its publication due where a policy stands by then
+    /// (`Duties::settle`), so the caller sets the policy ahead of the duties' first turn. The duties pass
+    /// `planned_restart` and `fill_stopped` as `true` for the pass a planned exit asks for and as `false` for every
+    /// other. The paced interval spaces the pass's unit writes; the walk takes the side list before the first
+    /// write, so the fast interval does not apply.
     ///
     /// # Errors
     ///
@@ -293,8 +329,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let refusal = match self.capture {
             Some(_) => None,
             None => {
-                let arena = self.lane.storage().has_sequence_arena();
-                CaptureRefusal::of(&policy, budget, arena)
+                let storage = self.lane.storage();
+                let indexed = storage.index_geometry().is_some();
+                CaptureRefusal::of(&policy, budget, (storage.has_sequence_arena(), indexed))
             }
         };
         if let Some(cause) = refusal {
@@ -315,6 +352,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             landed: false,
             publish_due: false,
             serving_due: false,
+            ceiling_ends_hold: false,
+            waits_ceiling: false,
+            spent: false,
             idled: false,
             looked: None,
             spare: Cut::new(),
@@ -433,8 +473,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         // Most turns end here: no start is due until the policy's triggers, a due publication or the roll say so.
         if !planned {
             let capture = self.counts();
-            let triggered = capture.publish_due || (capture.policy).due(nanos(now), false, false);
-            if now < capture.start_at || !triggered {
+            let policy_due = (capture.policy).due(nanos(now), false, false);
+            let held = now < capture.start_at && !(capture.ceiling_ends_hold && policy_due);
+            let owed = capture.publish_due && !capture.waits_ceiling;
+            if held || !(owed || policy_due) {
                 return Pass::Idle;
             }
         }
@@ -459,12 +501,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             && self.set_here();
         let capture = self.counts();
         let serving_due = capture.publish_due;
-        if ready && serving_due && now >= capture.start_at {
+        // The duties feed the byte trigger nothing between passes, so behind a held start the policy is due by
+        // its time ceiling alone. This reads it ahead of the feed below.
+        let unheld = capture.ceiling_ends_hold && (capture.policy).due(nanos(now), false, false);
+        let brought = serving_due && !capture.waits_ceiling;
+        if ready && brought && (unheld || now >= capture.start_at) {
             // A due publication counts as the byte trigger for this start, which clears it.
             capture.policy.changed_bytes(u64::MAX);
         }
-        let due = now >= capture.start_at
-            && (capture.policy).due(nanos(now), planned_restart, fill_stopped);
+        let due = now >= capture.start_at || unheld;
+        let due = due && (capture.policy).due(nanos(now), planned_restart, fill_stopped);
         if ready && due && !planned && !serving_due {
             let free = matches!(&self.possible, Set::Here(set) if set.free_slot().is_some());
             match self.checkpoint_current(owner) {
@@ -511,6 +557,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         match started {
             Ok(Some(started)) => {
                 capture.serving_due = serving_due;
+                (capture.ceiling_ends_hold, capture.waits_ceiling) = (false, false);
+                capture.start_at = 0;
                 let cut = std::mem::take(&mut capture.spare);
                 self.roll_pass(started.counter);
                 Pass::Walking {
@@ -530,6 +578,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Err(refusal) => {
                 capture.refused += 1;
                 capture.start_at = now.saturating_add(view_us);
+                capture.ceiling_ends_hold = false;
                 let slot = refusal == CaptureError::NoFreeCheckpointSlot;
                 self.bound_refused(None, slot);
                 Pass::Idle
@@ -782,7 +831,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     });
                     match written {
                         Ok(Ok(())) => {
-                            let _ = self.counts().policy.submitted(nanos(now));
+                            let capture = self.counts();
+                            capture.spent = true;
+                            let _ = capture.policy.submitted(nanos(now));
                             Some(Unit::Written(at))
                         }
                         Ok(Err(refused)) => kept(refused),
@@ -949,14 +1000,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.publication_settled();
                 self.read = Some(read);
                 self.unsettled = None;
+                self.wrote = vec![submitted];
                 if first || open_again {
                     self.reopen(Open::Opening);
                 }
             }
             Err(refusal) => {
                 self.counts().abandoned += 1;
-                if matches!(refusal, WriteRefused::Store(_)) {
+                if let WriteRefused::Store(error) = refusal {
                     self.read = None;
+                    // The record may name this checkpoint only where the request may have committed.
+                    if error.may_commit() {
+                        self.wrote.push(submitted);
+                    }
                     if let Some(prior) = prior {
                         let unsettled = self.unsettled.get_or_insert(Unsettled {
                             prior,
@@ -984,7 +1040,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// Ends the pass, retrying while the capture mutex is busy. A pass the storage already ended ends in the policy.
     /// A pass that started while a publication was due and ended with it still due, its Publish refused or never
     /// submitted, holds the next start one view period, as a refused start does; a publication that came due while
-    /// another pass ran starts the next pass on the next turn.
+    /// another pass ran starts the next pass on the next turn. Where the duties' read names no checkpoint, so that
+    /// the publication is the one a cold open made due, the policy's time ceiling ends that hold where it comes due
+    /// first: the retry starts at the earlier of one view period and the ceiling, and under a ceiling shorter than
+    /// one view period no later than the ceiling alone would place it. Behind a Publish that ended in a store error
+    /// the duties hold no read until the next view, and the base of the unsettled Publish names what the read
+    /// named. A pass that writes a unit of its stage spends its slot, whether or not it publishes: where the pass
+    /// that served a cold open's publication staged a unit write, no view period is held and the retry waits for
+    /// the time ceiling, so the due publication spends the tenure's slots no faster than the ceiling does. A start
+    /// that a planned exit asks for is not held by that wait.
     fn finish<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -992,14 +1056,24 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now: u64,
     ) -> Pass {
         let view_us = self.periods.view_us;
+        let cold = match &self.read {
+            Some(read) => read.value().checkpoint.is_none(),
+            None => (self.unsettled.as_ref()).is_some_and(|unsettled| unsettled.prior.is_none()),
+        };
         let capture = self.counts();
         match owner.storage().finish_capture(&mut capture.policy, counter) {
             Ok(()) => {}
             Err(CaptureError::Unavailable) => return Pass::Finishing { counter },
             Err(_) => capture.policy.finished(),
         }
+        let spent = std::mem::take(&mut capture.spent);
         if std::mem::take(&mut capture.serving_due) && capture.publish_due {
-            capture.start_at = capture.start_at.max(now.saturating_add(view_us));
+            if cold && spent {
+                capture.waits_ceiling = true;
+            } else {
+                capture.start_at = capture.start_at.max(now.saturating_add(view_us));
+                capture.ceiling_ends_hold = cold;
+            }
         }
         Pass::Idle
     }
@@ -1137,6 +1211,9 @@ pub(super) fn walk_turn<P: Platform>(
         Ok(0) => match storage.capture_saved(counter) {
             Ok(saved) => {
                 cut.save(saved);
+                if let Some(pair) = storage.capture_key_pair() {
+                    cut.key(pair);
+                }
                 let input = cut.bytes();
                 Walked::Done(cut, input)
             }

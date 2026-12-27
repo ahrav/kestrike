@@ -720,6 +720,16 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     recorded_serial(state)
 }
 
+/// `attached_volume` returns `Ok(None)` for every mappings record that `recorded_serial` accepts.
+///
+/// # Errors
+///
+/// `attached_volume` returns `Err` for a missing mappings record and for a record that `recorded_serial` refuses.
+pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {
+    recorded_serial(state)?.ok_or("the mappings record: none stands")?;
+    Ok(None)
+}
+
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {
     use std::io::Write;
     let mut image = super::tools::anonymous(libc::MFD_CLOEXEC).map_err(MappingsError::Io)?;
@@ -849,10 +859,90 @@ pub(crate) fn records_refused(_panic: &(dyn std::any::Any + Send)) -> bool {
     false
 }
 
-pub(crate) fn unstaged(target: &Path) {
-    let mut staged = target.to_owned().into_os_string();
-    staged.push(".tmp");
-    let _ = fs::remove_file(staged);
+/// `stepped` runs `call` as the step `at` of [`written`]. A test build first reads the record writer's script of
+/// the calling thread, as the start commit's writer does at each of its own steps: the script's observer runs,
+/// the step is recorded as reached with the outcome scripted for this occurrence, and a scripted errno fails
+/// the step ahead of `call`. A short outcome panics at every step.
+fn stepped<T>(
+    _at: bind::record_step::RecordStep,
+    call: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    #[cfg(test)]
+    {
+        let scripted = SCRIPT.with(|script| {
+            let mut script = script.borrow_mut();
+            let script = script.as_mut()?;
+            (script.observe)(_at);
+            let next = script.outcomes.iter().position(|(step, _)| *step == _at);
+            let outcome = next.map(|next| script.outcomes.remove(next).1);
+            script.reached.push((_at, outcome));
+            outcome
+        });
+        match scripted {
+            Some(Scripted::Errno(errno)) => return Err(io::Error::from_raw_os_error(errno)),
+            Some(Scripted::Short(_)) => panic!("a short outcome is scripted at {_at:?}"),
+            Some(Scripted::Pass) | None => {}
+        }
+    }
+    call()
+}
+
+/// `Staged` passes each write of the staging file through the step `Write`, so a write of no byte reaches no
+/// step, as under the start commit's writer.
+struct Staged<'f>(&'f File);
+
+impl io::Write for Staged<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut file = self.0;
+        stepped(bind::record_step::RecordStep::Write, || {
+            io::Write::write(&mut file, bytes)
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `written` writes `bytes` to `path` through the harness's own writer and returns the written file beside the
+/// result of the directory's open and sync behind the rename, so the file is handed back also where that
+/// result is an error. An outer error precedes a completed rename and hands no file back.
+///
+/// The writer takes the steps of the start commit's `Mappings::write_kept` in that writer's order and with its
+/// mode, but for its unlink and its cleanup. It reaches that writer's first step, `TemporaryUnlink`, for the
+/// script's count of a publication's steps alone and unlinks nothing there, so a file of another writer that
+/// stands at the staging name ahead of the write is not removed. It creates the staging file at `path` with
+/// `.tmp` behind it exclusively: an entry that stands at the staging name refuses the write with
+/// `AlreadyExists` and stays, a file that an ended write left there included. It writes the bytes, syncs the
+/// file, renames it over `path`, and opens and syncs the directory. Behind a failed write, file sync or rename
+/// it unlinks the staging name where one look, with no link followed, reads the device and inode of the file
+/// this call created; the look and the unlink are two calls, and an entry that takes the staging name between
+/// them is unlinked. Behind the rename it unlinks nothing and takes no look at `path`.
+pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {
+    use bind::record_step::RecordStep;
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".tmp");
+    let staging = PathBuf::from(staging);
+    let _ = stepped(RecordStep::TemporaryUnlink, || Ok(()));
+    let file = stepped(RecordStep::Create, || {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&staging)
+    })?;
+    let renamed = io::Write::write_all(&mut Staged(&file), bytes)
+        .and_then(|()| stepped(RecordStep::FileSync, || file.sync_all()))
+        .and_then(|()| stepped(RecordStep::Rename, || fs::rename(&staging, path)));
+    if let Err(error) = renamed {
+        let own = fs::symlink_metadata(&staging).and_then(|entry| Ok((entry, file.metadata()?)));
+        if own.is_ok_and(|(entry, own)| (entry.dev(), entry.ino()) == (own.dev(), own.ino())) {
+            let _ = fs::remove_file(&staging);
+        }
+        return Err(error);
+    }
+    Ok((file, Mappings::sync_directory_of(path)))
 }
 
 pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
@@ -1645,6 +1735,10 @@ impl Record {
         None
     }
 
+    pub(crate) fn of_one_host(&self) -> Option<Self> {
+        None
+    }
+
     pub(crate) fn restated(&self, serial: &str) -> Option<Self> {
         let _ = serial;
         None
@@ -1868,3 +1962,126 @@ pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
 }
 
 pub(crate) use crate::storage::recovery::session_at;
+
+#[cfg(test)]
+type Stepped = Result<(super::replace::Held, super::replace::Held), super::replace::Unsuperseded>;
+
+#[cfg(test)]
+fn shard_stepped(
+    lock: &bind::OwnerLock,
+    step: Option<(&str, super::replace::Admit<'_>)>,
+) -> Stepped {
+    use super::replace::Unsuperseded;
+    let given = (lock, step);
+    let lacking = match given.1 {
+        Some((volume, _)) => format!("this tree's store holds no successor step for {volume}"),
+        None => "this tree's store holds no single-reach record".to_owned(),
+    };
+    let stepped: Cell<Stepped> = Cell::new(Err(Unsuperseded::Refused(lacking)));
+    head_form! {
+        fn stepped_over(
+            lock: &bind::OwnerLock,
+            step: Option<(&str, super::replace::Admit<'_>)>,
+        ) -> Stepped {
+            use super::replace::Held;
+            use crate::failover::loss::Evidence;
+            use crate::failover::reconcile::{Reconciler, Successor, Supersession};
+            use crate::failover::records::{LabelState, Layout, MIN_ERA, ShardRecord, VolumeId};
+            use crate::failover::retire::Target;
+            use crate::net::ownership::ShardGeneration;
+            use crate::storage::MetadataOutcome;
+            use crate::storage::store::Key;
+            let refused = Unsuperseded::Refused;
+            let (mut client, (shard, host, _)) = crate::soak::gated_client(lock).map_err(refused)?;
+            let held = |record: &ShardRecord| Held {
+                generation: record.generation.get(),
+                owner: record.owner.get(),
+                attempts: record.attempts,
+                active: record.active.as_str().to_owned(),
+                own: record.owner == host,
+                single: record.reach != Reach::Shared,
+                label: (record.label)
+                    .filter(|label| label.state == LabelState::Committed)
+                    .map(|label| label.id.bytes().iter().map(|byte| format!("{byte:02x}")).collect()),
+            };
+            let read = client
+                .read::<ShardRecord>(Key::Shard(shard))
+                .map_err(|error| refused(format!("soak store: {error:?}")))?;
+            let record = *read.value();
+            let before = held(&record);
+            let Some((volume, admit)) = step else {
+                return Ok((before.clone(), before));
+            };
+            let (generation, attempts, code) = admit(&before).map_err(refused)?;
+            let blank = MetadataOutcome::BlankDevice;
+            let outcome = (super::owner::label(&blank) == code).then_some(blank);
+            let reported = ShardGeneration::new(generation).map(|generation| Target {
+                generation,
+                owner: record.owner,
+                attempts,
+            });
+            let evidence = outcome
+                .zip(reported)
+                .and_then(|(outcome, tenure)| Evidence::opened(outcome, record.label, tenure))
+                .ok_or_else(|| refused(format!("the report {code} of generation {generation} is no loss")))?;
+            let next = record.generation.get().checked_add(1);
+            let successor = (next.and_then(ShardGeneration::new))
+                .zip(VolumeId::new(volume))
+                .map(|(generation, volume)| Successor {
+                    generation,
+                    volume,
+                    host: record.owner,
+                    layout: Layout {
+                        units: 24,
+                        slots: 3,
+                        slot_units: 2,
+                        entries: 1,
+                    },
+                    era: MIN_ERA,
+                })
+                .ok_or_else(|| refused("the successor's generation or volume name".to_owned()))?;
+            let mut step = Reconciler::new(client);
+            match step.supersede(shard, evidence, successor) {
+                Ok(Supersession::Started(_)) => {}
+                Ok(Supersession::Retained) => {
+                    let retained = "the store's step retains the tenure its shard record names (Retained)";
+                    return Err(refused(retained.to_owned()));
+                }
+                Err(error) => {
+                    let failed = format!("the store's step: {error:?}; its writes may stand");
+                    return Err(Unsuperseded::Failed(failed));
+                }
+            }
+            let after = step
+                .read::<ShardRecord>(Key::Shard(shard))
+                .map(|read| held(read.value()))
+                .map_err(|error| Unsuperseded::Failed(format!("soak store: {error:?}")))?;
+            match after.active == volume && Some(after.generation) == next && after.attempts == 0 {
+                true => Ok((before, after)),
+                false => Err(Unsuperseded::Failed(format!(
+                    "the shard record behind the store's step does not name the successor: {after:?}"
+                ))),
+            }
+        }
+        stepped.set(stepped_over(given.0, given.1));
+    }
+    stepped.into_inner()
+}
+
+#[cfg(test)]
+pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held, String> {
+    use super::replace::Unsuperseded;
+    match shard_stepped(lock, None) {
+        Ok((held, _)) => Ok(held),
+        Err(Unsuperseded::Refused(why) | Unsuperseded::Failed(why)) => Err(why),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn superseded(
+    lock: &bind::OwnerLock,
+    volume: &str,
+    admit: super::replace::Admit<'_>,
+) -> Stepped {
+    shard_stepped(lock, Some((volume, admit)))
+}

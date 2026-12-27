@@ -22,8 +22,7 @@
 //! SHARE-BEFORE-ISSUE: the share charges a named slot's window and suffix-run reads, and checkpoint-unit writes and
 //! read-backs, each its byte length as the volume submits it to the device, and suffix-block writes as the suffix log
 //! hands one out for writing. A command the bucket cannot hold stays staged with
-//! its buffer and is offered again at a later tick, and a command the device turns away returns its charge, so each
-//! charged metadata command the device accepts was charged at the tick it was accepted. The attach's two root probes
+//! its buffer and is offered again at a later tick. The attach's two root probes
 //! and its RESET roots, with each failed root write retried up to `metadata_retries` times, so at most
 //! `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside it. A charge is for issue: the bucket drains with
 //! the clock alone, so a command that stalls, fails or never completes holds its bytes only until they drain, and the
@@ -189,8 +188,7 @@ impl IoShare {
         fits
     }
 
-    /// Returns `bytes` the volume charged at this tick for a command the device then turned away, so the bucket and
-    /// the window hold a metadata command's bytes only once the device accepted it.
+    /// Returns `bytes` the volume charged at this tick for a command the device then turned away.
     pub(crate) fn refund(&mut self, bytes: u64) {
         let charged = u128::from(bytes) * u128::from(self.interval);
         (self.used, self.held) = (self.used.checked_sub(bytes))
