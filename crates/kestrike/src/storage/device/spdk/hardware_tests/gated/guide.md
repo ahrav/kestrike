@@ -2401,7 +2401,7 @@ and rules 1 to 3 pass:
 
 | The record | `check` |
 | --- | --- |
-| stands beside a peer, is another text than `cell-boundary.<ordinal>` of the last start in the state directory, or that entry does not stand | exit 2 |
+| stands beside a peer, is another text than the highest `cell-boundary.<ordinal>` at or below the last start in the state directory, or no such entry stands | exit 2 |
 | names another run, cycle or former cell, a successor session, another code or variant, a probe whose `seq` is not the line behind `last_seq` beside an acknowledged fill or is set beside any other reply, or holds no reply and no `silent` | exit 2 |
 | names another volume than the mappings record's, or that record names none of attached reach or does not stand, or the open is a gated one | exit 2 |
 | marks a `last_seq` the ledger does not hold | exit 2 |

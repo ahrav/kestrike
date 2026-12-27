@@ -2,7 +2,9 @@
 
 use super::super::binding::Record as Mappings;
 use super::super::boundary::{Excluded, INSTANCE, Last, Probe, Record, Silent};
-use super::super::exercise::{GATED_SUCCESSOR, open_record, record_name};
+use super::super::exercise::{
+    GATED_SUCCESSOR, open_record, record_name, start_record, tenure_record,
+};
 use super::super::ledger::{Book, LEDGER};
 use super::super::ops::{Op, Outcome};
 use super::super::owner::{OpenRecord, Opened};
@@ -12,7 +14,8 @@ use super::super::rules_tests::{KEYS, pattern};
 use super::super::state;
 use super::takeover::{failed, given, judged};
 use super::{
-    Cell, FORMER, Mem, OWN, gated_cell, gated_former, gated_noted, gated_start, opened, tree,
+    Cell, FORMER, Mem, OWN, gated_cell, gated_former, gated_noted, gated_start, loaded_digest,
+    opened, tree,
 };
 
 const A: &str = "i-0123456789abcdef0";
@@ -458,6 +461,43 @@ fn a_record_that_marks_a_line_the_ledger_does_not_hold_is_refused() {
     record.last_acknowledged.as_mut().unwrap().seq = ledger.lines.len() as u64;
     let cell = successor(cell, &record);
     refused(&cell, &mut mem, "a last_seq the ledger does not hold");
+}
+
+#[test]
+fn an_owner_under_a_later_start_than_the_refusal_s_reads_check_6_by_the_record_of_that_start() {
+    const LATER: u64 = OWN + (1 << 32);
+    let Some((cell, mut mem)) = served(true) else {
+        return;
+    };
+    let record = recorded(&cell, &SERVED);
+    let cell = successor(cell, &record);
+    let (base, held) = (cell.exercise.base.clone(), cell.held());
+    let publish = |kind: &str, line: String| {
+        state::publish(&held, &record_name(kind, 2), line.as_bytes()).unwrap();
+    };
+    publish(
+        "start",
+        start_record(&base, 2, "b1", (2_000_000, None, None), true),
+    );
+    publish("tenure", tenure_record(&base, 2));
+    let ready = super::super::inputs::Base {
+        state: held.clone(),
+        ..base.clone()
+    };
+    super::readied(&ready, 2, &loaded_digest()).unwrap();
+    let later = OpenRecord {
+        generation: Some(LATER >> 32),
+        session: Some(LATER),
+        ..opened(Opened::Cold)
+    };
+    publish("open", open_record(&base, 2, &later));
+    mem.session = LATER;
+    let (exit, result, _) = judged(&cell, &mut mem);
+    assert_eq!(
+        (exit, result),
+        (0, failed("6")),
+        "the record of start 1 behind an accepted open of start 2"
+    );
 }
 
 /// `fill` takes no record of a refused successor: it exits 2 ahead of its connect over a cell whose ledger

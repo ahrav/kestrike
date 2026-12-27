@@ -505,7 +505,7 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// `alone` returns `Err` if `cell` is not the record's former cell, if the record differs from `cell-boundary.<last>` of `state`, if it holds no reply and no `silent`, or if `attached_volume` does not return `volume` for `state`.
+    /// `alone` returns `Err` if `cell` is not the record's former cell, if the record differs from the highest `cell-boundary.<ordinal>` of `state` at or below `last`, if it holds no reply and no `silent`, or if `attached_volume` does not return `volume` for `state`.
     fn alone(
         &self,
         cell: &str,
@@ -518,7 +518,10 @@ impl Record {
                     .to_owned(),
             );
         }
-        let name = super::exercise::record_name("boundary", last);
+        let stands = ordinals(state, "boundary")
+            .map_err(|error| format!("the boundary records: {:?}", error.kind()))?;
+        let highest = stands.into_iter().filter(|ordinal| *ordinal <= last).max();
+        let name = super::exercise::record_name("boundary", highest.unwrap_or(last));
         let own =
             state::read(state, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
         if own.and_then(|text| Self::parse(&text).ok()).as_ref() != Some(self) {

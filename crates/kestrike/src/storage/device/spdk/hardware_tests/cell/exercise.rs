@@ -410,8 +410,8 @@ Optional:
                              acknowledgment, or null; the successor's session is null; and the record
                              holds neither the detach, the listings nor the invalidations. check takes
                              it with the event successor and no peer, on the owner's own cell, and
-                             exits 2 where it is given beside a peer, is another text than
-                             cell-boundary.<ordinal> of the last start in the state directory, names
+                             exits 2 where it is given beside a peer, is another text than the highest
+                             cell-boundary.<ordinal> at or below the last start in the state directory, names
                              another run, cycle or former cell than this cell's and this host, a
                              successor session, another code or another variant, or holds no reply and
                              no word silent; where the state directory's mappings record names another
