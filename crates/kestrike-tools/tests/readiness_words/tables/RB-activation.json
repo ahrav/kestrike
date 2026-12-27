@@ -785,7 +785,7 @@
   {"case": "a_committed_activation_blocks_on_the_rollout_of_a_report_schema_change",
    "document": "crates/kestrike/src/failover/report.rs",
    "region": [],
-   "in": ["pub const SCHEMA: u16 = 9;", "return Err(ReportError::Schema { found });"]},
+   "in": ["pub const SCHEMA: u16 = 10;", "return Err(ReportError::Schema { found });"]},
   {"case": "a_committed_activation_blocks_on_the_rollout_of_a_report_schema_change",
    "document": "crates/kestrike/src/failover/report.rs",
    "region": [{"written": true}],
