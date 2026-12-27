@@ -14761,6 +14761,36 @@ pub(super) fn three_declaring_hosts_nominate_none_on_declared_evidence_on(root: 
     }
     passes_its_fleet_checks(report, Verdict::Pass);
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    // `NO_TAKEOVER` credit requires the same owner to hold the shard throughout each stall window.
+    let windows = report.volumes.stall_versions.clone();
+    assert_eq!(windows.len(), 3, "{windows:?}");
+    for (taken, &(shard, from, until)) in windows.iter().enumerate() {
+        let mut moved = report.clone();
+        let versions = &mut moved.evidence.histories[shard as usize - 1].1;
+        let at = from.max(1);
+        let before = versions[at - 1];
+        let successor = ShardRecord {
+            owner: before.standby.expect("a named standby"),
+            standby: None,
+            ..before
+        };
+        versions.splice(at..at, [successor]);
+        for record in &mut versions[at + 1..] {
+            (record.owner, record.standby) = (successor.owner, None);
+        }
+        moved.volumes.stall_versions[taken].2 = until.map(|until| until + 1);
+        let moves: Vec<Option<usize>> = (moved.volumes.stall_versions.iter())
+            .map(|&stall| hosts::moved_in_stall(&moved, stall))
+            .collect();
+        let mut one = [Some(0); 3];
+        one[taken] = Some(1);
+        assert_eq!(moves, one, "a takeover of shard {shard} alone");
+        assert_eq!(
+            hosts::expected(&moved),
+            Verdict::Unrun(hosts::NO_TAKEOVER),
+            "a takeover of shard {shard} alone"
+        );
+    }
 }
 
 /// The three-declarations control runs with `unbraked`.

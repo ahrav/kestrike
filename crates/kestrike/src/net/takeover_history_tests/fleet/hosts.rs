@@ -3056,6 +3056,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let windows = volumes.stall_versions.iter().map(|&(shard, ..)| shard);
     let windowed = windows.eq(volumes.stalled.iter().copied());
     let stalled_moves = volumes.stall_versions.first().and_then(in_stall);
+    // `NO_TAKEOVER` requires at least one stall window because `all` returns true for an empty iterator. The same
+    // owner holds the shard throughout each window.
+    let unmoved = !volumes.stall_versions.is_empty()
+        && (volumes.stall_versions.iter()).all(|stall| in_stall(stall) == Some(0));
     let stalled_rows: Vec<usize> = (volumes.stalled.iter())
         .filter_map(|&shard| shard_row(report, shard))
         .collect();
@@ -3069,13 +3073,34 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let mut blockers = recon.blockers.iter();
             blockers.any(|(_, of, blocker, _)| (*of, *blocker) == (shard, Blocker::VolumeImpaired))
         });
-    let warm = |row: usize| {
-        let recoveries = &report.shards[row].recoveries;
-        let swept = |r: &Recovered| {
-            r.after_crash && r.sweep.is_some_and(|(of, served)| of > 0 && of == served)
+    let swept =
+        |r: &Recovered| r.after_crash && r.sweep.is_some_and(|(of, served)| of > 0 && of == served);
+    let warm = |row: usize| report.shards[row].recoveries.iter().any(swept);
+    // `WARM_AFTER_STALL` requires a post-crash recovery with a whole sweep for each stall of a shard. The
+    // recovery's tenure first appears in the shard's record inside the stall's span: from the version count at the
+    // stall's start to the count at the shard's next stall, or to the history's end.
+    let warm_behind = |at: usize| {
+        let (shard, from, _) = volumes.stall_versions[at];
+        let Some(row) = shard_row(report, shard) else {
+            return false;
         };
-        recoveries.iter().any(swept)
+        let Some(versions) = history_at(report, row) else {
+            return false;
+        };
+        let mut later = volumes.stall_versions[at + 1..].iter();
+        let next = later.find(|(of, ..)| *of == shard);
+        let span = from..next.map_or(versions.len(), |&(_, begun, _)| begun);
+        let first = |tenure: Tenure| {
+            let named = |version: &ShardRecord| {
+                super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
+            };
+            versions.iter().position(named)
+        };
+        (report.shards[row].recoveries.iter())
+            .any(|r| swept(r) && first(r.tenure).is_some_and(|first| span.contains(&first)))
     };
+    let warm_stalls =
+        !volumes.stall_versions.is_empty() && (0..volumes.stall_versions.len()).all(warm_behind);
     // The successor's restart after the stall: the shard's last recovery is by a host other than its first owner
     // and its sweep received every object.
     let succeeded = |row: usize| {
@@ -3396,12 +3421,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         ],
         Scenario::Stall => vec![
             (windowed && !volumes.stalled.is_empty(), VOLUME_STALLED),
-            (stalled_moves == Some(0), NO_TAKEOVER),
+            (unmoved, NO_TAKEOVER),
             (blocked(Blocker::DeviceFailureHold) >= 1, DEVICE_HOLD),
-            (
-                stalled && stalled_rows.iter().all(|&row| warm(row)),
-                WARM_AFTER_STALL,
-            ),
+            (warm_stalls, WARM_AFTER_STALL),
         ],
         Scenario::LostAlone => replaced,
         Scenario::Correlated => {

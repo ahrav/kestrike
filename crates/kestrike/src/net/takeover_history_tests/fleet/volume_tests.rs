@@ -1960,6 +1960,41 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
     assert_eq!(unheld, missing(hosts::DEVICE_HOLD));
     let cold = altered(&stalled, |r| r.shards[FAULTED].recoveries.truncate(1));
     assert_eq!(cold, missing(hosts::WARM_AFTER_STALL));
+    // `WARM_AFTER_STALL` requires a recovery on a tenure first recorded during the stall.
+    let borrowed = altered(&stalled, |r| {
+        let recoveries = &mut r.shards[FAULTED].recoveries;
+        let whole = recoveries.last().unwrap().sweep;
+        (recoveries[0].after_crash, recoveries[0].sweep) = (true, whole);
+        recoveries.last_mut().unwrap().after_crash = false;
+    });
+    assert_eq!(borrowed, missing(hosts::WARM_AFTER_STALL));
+    // Each stall of a shard requires its own warm recovery.
+    let again = altered(&stalled, |r| {
+        r.volumes.stalled.push(S3);
+        r.volumes.stall_versions.push(stall);
+    });
+    assert_eq!(again, missing(hosts::WARM_AFTER_STALL));
+    // `NO_TAKEOVER` requires the owner to remain constant within each stall window.
+    let beside = altered(&stalled, |r| {
+        let versions = &mut r.evidence.histories[BESIDE].1;
+        let seeded = versions[0];
+        let taken = ShardRecord {
+            owner: seeded.standby.expect("a named standby"),
+            standby: None,
+            ..seeded
+        };
+        versions.splice(1..1, [taken]);
+        for record in &mut versions[2..] {
+            (record.owner, record.standby) = (taken.owner, None);
+        }
+        r.volumes.stalled.push(S4);
+        r.volumes.stall_versions.push((S4, 1, None));
+        let moves: Vec<Option<usize>> = (r.volumes.stall_versions.iter())
+            .map(|&window| hosts::moved_in_stall(r, window))
+            .collect();
+        assert_eq!(moves, [Some(0), Some(1)]);
+    });
+    assert_eq!(beside, missing(hosts::NO_TAKEOVER));
     // Two changes of hands, to the standby the record names and back, fail the at-most-once rule while the stall's
     // window is open: on a log whose stall did not close.
     let back = altered(&stalled, |r| {
