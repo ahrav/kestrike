@@ -3493,22 +3493,39 @@ pub(super) fn private_scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(&base, &format!("hosted-{name}"), 0o700)
 }
 
-/// The regular files of `dir`, each by its name with its bytes, in the names' order.
+/// `files` sorts entries by their returned keys. Regular files map `<name>` to file bytes; symlinks map `<name>/link` to target path bytes. Directories, sockets, and remaining entries use the suffixes `/directory`, `/socket`, and `/other`, respectively, and carry empty byte vectors.
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
     let entries = std::fs::read_dir(dir).unwrap();
     let mut files: Vec<_> = entries
         .map(|entry| entry.unwrap())
-        .filter(|entry| entry.file_type().unwrap().is_file())
         .map(|entry| {
             let name = entry.file_name().into_string().unwrap();
-            (name, std::fs::read(entry.path()).unwrap())
+            let kind = entry.file_type().unwrap();
+            if kind.is_file() {
+                return (name, std::fs::read(entry.path()).unwrap());
+            }
+            if kind.is_symlink() {
+                let target = std::fs::read_link(entry.path()).unwrap();
+                return (
+                    format!("{name}/link"),
+                    target.as_os_str().as_bytes().to_vec(),
+                );
+            }
+            let kind = match (kind.is_dir(), kind.is_socket()) {
+                (true, _) => "directory",
+                (_, true) => "socket",
+                _ => "other",
+            };
+            (format!("{name}/{kind}"), Vec::new())
         })
         .collect();
     files.sort();
     files
 }
 
-/// The regular files of `dir` but the lock file, which a start that took its lock leaves there: each by its name with its bytes.
+/// A start that acquires the lock leaves its lock file in `dir`. The snapshot filters that file from the [`files`] result.
 fn kept_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut files = files(dir);
     files.retain(|(name, _)| name != "bind.lock");
@@ -3530,10 +3547,13 @@ struct Client {
     bound: PathBuf,
     kind: Kind,
     start: Start,
+    /// A child that another case forks while a lock's file is open here would hold the lock until it executes.
+    _live: Live,
 }
 
 impl Client {
     fn new(step: &str, one: bool) -> Self {
+        let live = Live::enter();
         let root = private_scratch("lock");
         let state = root.join("state");
         let bound = if one {
@@ -3559,6 +3579,7 @@ impl Client {
             bound,
             kind,
             start,
+            _live: live,
         };
         client.plant();
         client
@@ -3609,7 +3630,10 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let removed = std::fs::remove_dir_all(&self.root);
+        if !std::thread::panicking() {
+            removed.unwrap_or_else(|error| panic!("remove {}: {error}", self.root.display()));
+        }
     }
 }
 
