@@ -1904,12 +1904,12 @@ impl<'a> Zone<'a> {
             && !reconcile::mark_room(volume, (standby, owner), own, &self.peers, listing)
     }
 
-    /// DEVICE-HOLD-GUARD: true while another attached host reports the device-failure hold for the shard's active
-    /// volume and the owner's entry is absent, has a device hold, is the final entry of a hold on a `collided` or
-    /// `metadata-failed` load, which serves nothing, or is non-serving with phase `None`, `Starting`,
-    /// or `Recovering`. A lost predecessor's device hold blocks standby reservation when the owner also has a device
-    /// hold. The guard still checks a deposed host for a device hold after the takeover fence ends its entry and
-    /// records the mark's `Detach`.
+    /// DEVICE-HOLD-GUARD: true while another attached host reports a device hold ([`holds_at_device`]) for the shard's
+    /// active volume and the owner is unresolved. A matched hold (`ShardRecords::held` or `ShardRecords::unsent`)
+    /// resolves the owner. Every other owner is unresolved while its entry is absent, is a device hold under
+    /// [`holds_at_device`], is the final entry of a hold on a `collided` or `metadata-failed` load, or is non-serving
+    /// with phase `None`, `Starting` or `Recovering`. The guard still checks a deposed host for a device hold after
+    /// the takeover fence ends its entry and records the mark's `Detach`.
     fn device_guard(&self, records: &ShardRecords, owner: Option<&VolumeEntry>) -> bool {
         let record = &records.record;
         let matched = records.held || records.unsent;

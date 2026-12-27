@@ -40,9 +40,8 @@
 //!   for the active volume at the record's generation and at the record's tenure or one attempt below it, and
 //!   [`ShardRecords::entries`] leaves that entry out. The status builder reads the same entry (`held_entry`) from the
 //!   owner's fresh report for the shard's class. The match reads no record beyond the shard's own reads. After a later
-//!   incarnation of the owner bumps, the match stands until the loop holds the owner's first report sealed after the
-//!   agent took that incarnation's `Starting` status: one report period and a tick when reports arrive, and at most the
-//!   fresh window, past which the owner reads other than live.
+//!   incarnation of the owner bumps, the match stands while the live owner's latest report holds the entry at the
+//!   record's tenure or one attempt below it.
 //! - UNSENT-HOLD: The loop takes [`ShardRecords::unsent`] from the last report it holds for the record owner.
 //! - A failed census fails every shard and a failed shard read fails that shard, each as [`Source::Store`]. A store
 //!   error that withdraws the reconciler's client (`Regression`, `Namespace`, `Log`) makes every later store read of
@@ -161,8 +160,8 @@ pub struct ShardRecords {
     /// ([`VolumeEntry::held_restart`]) of a restart held after a bump whose reply is unknown, when that host reads
     /// live, for the shard's active volume, at
     /// the record's generation and at the record's tenure `(g, 2E)` or one attempt below it, `(g, 2E - 2)`, where a
-    /// restart that read `E - 1` leaves the record once its bump commits. The match is diagnostic evidence: it shows
-    /// no bump committed or uncommitted, and the plan names a blocker from it and orders no step.
+    /// restart that read `E - 1` leaves the record once its bump commits. The match is diagnostic evidence: the
+    /// bump's outcome stays unknown. The plan uses the match to identify a blocker.
     pub held: bool,
     /// With `E = record.attempts`, `unsent` is true when `record.owner` reports an entry matching `record.shard`,
     /// `record.active` and `record.generation` at epoch `2E` or `2E - 2`, and [`VolumeEntry::held_unsent`] returns

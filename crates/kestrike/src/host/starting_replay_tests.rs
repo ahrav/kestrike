@@ -1,7 +1,7 @@
 //! Replays the committed traces of the Starting-order model `quint/starting.qnt` against the supervisor core
 //! ([`Core`]), its keeper ([`Unpublished`]), the volume's status cell ([`StatusCell`]) and the host agent's turn.
-//! The model's cell is the status cell's first slot: the replay's statuses carry no entry, so none of them waits
-//! in the second slot, which holds final statuses that carry an entry.
+//! The model's cell corresponds to the status cell's first slot, which holds the replay's entryless statuses. The
+//! second slot takes only a status that carries an entry.
 //!
 //! The core runs under [`policy`], which holds the model's `TRIES` and `BACKOFF`, and takes the model's `now`
 //! as its clock's reading. The incarnations are stand-ins: a [`Child`] is the handle of one started

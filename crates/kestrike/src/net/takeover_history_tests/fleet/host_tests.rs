@@ -6673,8 +6673,7 @@ fn a_held_fresh_activation_whose_host_crashes_retries_on_the_host_s_return_and_s
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
-/// Whether H0 has crashed and runs again, holds a fresh activation of s3, and a report of its present boot reads its
-/// recovery slot held under that hold.
+/// Whether H1 has rebooted, holds a fresh activation of s3, and reports its recovery slot as held for that boot.
 fn s3_fresh_held_by_the_returned_h1(fleet: &Fleet<'_>) -> bool {
     fleet.log.host_losses > 0
         && fleet.hosts[1].up == hosts::Up::Running
