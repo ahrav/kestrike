@@ -1046,16 +1046,16 @@ fn a_trace_is_read_as_strict_utf_8_and_a_failed_reservation_names_its_path() {
 }
 
 #[test]
-fn a_listing_lists_nothing_or_is_refused_as_the_runner_s_glob() {
+fn a_listing_lists_nothing_or_is_refused_with_its_directory() {
     let made = Made::new(&state("the declared traces"));
     let source = made.scratch.0.join("quint");
-    let names = "fixtures: fixture names differ from the declaration";
     let fixtures = made.fixtures();
+    let denied = format!("{}: Permission denied", fixtures.display());
     fs::set_permissions(&fixtures, Permissions::from_mode(0o300)).unwrap();
     let scan_denied = fs::read_dir(&fixtures).is_err();
     let found = made.verify();
     fs::set_permissions(&fixtures, Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(found, if scan_denied { names } else { "ok" });
+    assert_eq!(found, if scan_denied { &denied } else { "ok" });
     assert_eq!(made.verify(), "ok");
     let outer = made.scratch.0.join("outer");
     DirBuilder::new().mode(0o700).create(&outer).unwrap();
@@ -1115,13 +1115,10 @@ fn a_listing_classifies_each_status_and_scan_error() {
     assert_eq!(classified(Path::new("d"), Ok(None), unreached), Ok(vec![]));
     let file = classified(Path::new("d"), Ok(Some(false)), unreached);
     assert_eq!(file, Ok(vec![]));
-    let denied = classified(Path::new("d"), Ok(Some(true)), || Err(raw(libc::EACCES)));
-    assert_eq!(denied, Ok(vec![]));
-    let failed = classified(Path::new("d"), Ok(Some(true)), || Err(raw(libc::EIO)));
-    assert_eq!(
-        failed,
-        Err(Refusal(format!("d: {}", system(&raw(libc::EIO)))))
-    );
+    for code in [libc::EACCES, libc::EIO] {
+        let failed = classified(Path::new("d"), Ok(Some(true)), || Err(raw(code)));
+        assert_eq!(failed, Err(Refusal(format!("d: {}", system(&raw(code))))));
+    }
     let names = classified(Path::new("d"), Ok(Some(true)), || Ok(vec!["t".into()]));
     assert_eq!(names, Ok(vec![OsString::from("t")]));
     assert_eq!(spelled(Path::new("")), Path::new("."));

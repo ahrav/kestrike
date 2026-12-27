@@ -415,10 +415,7 @@ fn classified(
         Ok(_) => return Ok(Vec::new()),
         Err(e) => return Err(failed(e)),
     }
-    match scan() {
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
-        scan => scan.map_err(failed),
-    }
+    scan().map_err(failed)
 }
 
 fn scanned(directory: &Path) -> io::Result<Vec<OsString>> {

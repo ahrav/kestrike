@@ -200,8 +200,6 @@ fn linked_out(name: &str) -> Error {
     ))
 }
 
-/// `listing` returns the names in `directory`: none where it is no directory or its listing is
-/// refused, and the error of any other failed listing.
 fn listing(directory: &Path) -> Result<Vec<OsString>, Error> {
     if !is_dir(directory).map_err(|error| Error::Os(error.into_error()))? {
         return Ok(Vec::new());
@@ -211,11 +209,7 @@ fn listing(directory: &Path) -> Result<Vec<OsString>, Error> {
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<io::Result<Vec<_>>>()
     });
-    match listed {
-        Ok(names) => Ok(names),
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
-        Err(error) => Err(Error::Os(error)),
-    }
+    listed.map_err(Error::Os)
 }
 
 fn released(name: &str) -> Error {
