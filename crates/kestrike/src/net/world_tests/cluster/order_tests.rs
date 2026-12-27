@@ -19,13 +19,15 @@ use crate::oracle::Obligation;
 use crate::sim::choice::{Candidate, Chooser, Domain};
 use crate::sim::trace::{Event, Outcome, Terminal};
 use crate::sim::turn::{End, Hook, Turn};
+use crate::sim::weighted::{Shares, Weighted};
 
 use super::super::bundle::FAILURE;
 use super::order::Order;
 use super::tests::{RAISED, checker, drawn_at, driven, fresh, profile_at, published};
 use super::{
-    APPLIED, CLIENT_POLL, CLIENTS, Checker, Failure, GET, NO_EFFECT, OUTCOME, PROBE, Plant, READ,
-    Ran, SOUND, Shape, content, decoded, misread, run, shape,
+    APPLIED, CANCEL, CLIENT_POLL, CLIENTS, Checker, Failure, GET, INVALIDATE, NO_EFFECT, OUTCOME,
+    OWNER_POLL, PREPARE, PROBE, PUT, Plant, READ, Ran, SERVICE, SOUND, Shape, content, decoded,
+    misread, run, shape,
 };
 use crate::net::link::{Faults, TxRelease};
 
@@ -183,6 +185,10 @@ const LIMITS: (
 ) = (RAISED, 4096, crate::net::link::UNBOUNDED);
 
 const PLANTS: [Plant; 3] = [Plant::Depth1, Plant::Depth2, Plant::Depth3];
+
+/// A root at which the depth-3 control's drawn run forms no premise and
+/// its run under [`fitted`] forms one.
+const FITTED_ROOT: u64 = 2;
 
 /// The control of `depth`, which carries that depth's plant.
 fn control(depth: u8) -> &'static Shape {
@@ -806,4 +812,52 @@ fn the_depth_2_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
 #[test]
 fn the_depth_3_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
     caught_as_drawn_and_idle_once_diverted(3, 7);
+}
+
+/// The shares a cross-entropy fit to the three ordering controls gave the
+/// cluster world's kinds of event, of eight for every kind it left alone:
+/// a client's poll and a read's collection run ahead, and an owner's poll
+/// and a CANCEL behind.
+fn fitted() -> Shares {
+    let workload = |code: u8| [Domain::Workload as u8, code];
+    Shares::new(
+        8,
+        &[
+            (workload(OWNER_POLL), 2),
+            (workload(CLIENT_POLL), 40),
+            (workload(SERVICE), 4),
+            (workload(READ), 40),
+            (workload(PREPARE), 16),
+            (workload(GET), 16),
+            (workload(PUT), 12),
+            (workload(INVALIDATE), 10),
+            (workload(CANCEL), 1),
+        ],
+    )
+}
+
+/// The depth-3 control from a root at which the drawn selection forms no
+/// premise: the run ends with the control's no-effect ending. Under the
+/// fitted shares the same root forms the premise and fails under the
+/// foreign-bytes rule. Each forced selection is a decision on the tape, so
+/// the caught run's tape replays to the same ending with no hook.
+#[test]
+fn the_fitted_shares_catch_the_depth_3_control_at_a_root_its_drawn_run_leaves_idle() {
+    let (shape, root) = (control(3), FITTED_ROOT);
+    let (drawn, _) = witnessed(3, root, None);
+    assert_eq!(
+        (drawn.acted, drawn.failure.clone()),
+        (false, Some(Failure::Unsuccessful(NO_EFFECT)))
+    );
+    let (_, topology, _) = drawn_at(shape, root);
+    let witness = Witness::new(topology.hot % topology.owners, topology.hot, None);
+    let shares = fitted();
+    let mut hook = Weighted::new(&shares, root, witness);
+    let profile = profile_at(shape, root);
+    let chooser = profile.recorder(&super::sites());
+    let caught = run(chooser, &profile, shape, LIMITS, &mut hook);
+    assert!(caught.acted);
+    assert_eq!(caught.failure, Some(FOREIGN));
+    let tape = hook.into_inner().tape;
+    assert_eq!(ending(&replayed(3, root, tape)), ending(&caught));
 }

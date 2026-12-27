@@ -11,6 +11,8 @@
 //! drives the shard simulation's stale and unrecorded attach arms.
 //! `chaos` holds the macro production code asks a seeded chaos point
 //! through, and in test builds the points' catalog and decisions.
+//! `weighted` holds a hook that forces each turn's selection to a class of
+//! the runnable events drawn by its kind's share.
 
 #[cfg_attr(
     not(test),
@@ -120,6 +122,12 @@ pub(crate) mod turn_tests;
 
 #[cfg(test)]
 pub(crate) mod unwind;
+
+#[cfg(test)]
+pub(crate) mod weighted;
+
+#[cfg(test)]
+pub(crate) mod weighted_tests;
 
 #[cfg(test)]
 pub(crate) mod window;
