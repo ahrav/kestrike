@@ -344,7 +344,7 @@ fn a_requested_restart_under_a_plan_below_the_serving_plan_is_refused_before_any
         (
             |composition| {
                 sized(composition, 65, 63);
-                composition.shards = vec![32, 31];
+                composition.shards = vec![61, 61];
             },
             PlanShort {
                 member: PlanMember::Slots,

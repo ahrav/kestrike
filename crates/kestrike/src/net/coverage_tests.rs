@@ -260,7 +260,7 @@ impl Derived {
                 0 < self.min_free_slots && self.min_free_slots < self.slots,
             ),
             (
-                "shard visible limits sum within the slots",
+                "the shard's visible limit is within the slots",
                 self.visible <= self.slots,
             ),
             (
@@ -951,7 +951,7 @@ fn every_constraint_refuses_a_derivation_that_breaks_it() {
         ),
         (
             |d| d.visible = d.slots + 1,
-            "shard visible limits sum within the slots",
+            "the shard's visible limit is within the slots",
         ),
         (|d| d.span = 4096, "span at least a fragment and a chunk"),
         (|d| d.header_max = d.span + 1, "header windows fit the span"),

@@ -181,7 +181,7 @@ fn a_foreign_context_routes_itself() {
 /// An indexed storage hashing with the keyed rounds of a fixed pair on the
 /// multi-key mechanism `lanes`.
 fn keyed(lanes: Lanes) -> Storage<TestPlatform> {
-    let limits = [16usize, 16];
+    let limits = [32usize, 32];
     let mut storage = storage(32, &index_config(&limits, (1, 1), 1));
     storage.install_hasher(
         KeyHasher::with_key_pair(0x0706_0504_0302_0100, 0x0f0e_0d0c_0b0a_0908).with_lanes(lanes),

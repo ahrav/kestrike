@@ -718,7 +718,7 @@ fn each_member_of_the_plan_one_step_below_the_serving_value_is_refused_with_both
     let written = written();
     let slots = Composition::fixture(POOLS, BUDGET).changed(|c| {
         sized(c, 65, 63);
-        c.shards = vec![32, 31];
+        c.shards = vec![61, 61];
     });
     assert_eq!(admitted(&slots, &written), short(PlanMember::Slots, 64, 63));
     let units = Composition::fixture(POOLS, BUDGET).changed(|c| sized(c, 64, 64));
@@ -739,7 +739,7 @@ fn a_plan_at_the_serving_values_and_a_larger_plan_are_admitted() {
     let written = written();
     let larger = Composition::fixture(POOLS, BUDGET).changed(|c| {
         sized(c, 83, 82);
-        c.shards = vec![41, 41];
+        c.shards = vec![73, 73];
     });
     assert_eq!(admitted(&larger, &written), Ok(()));
     assert_eq!(started(&larger, &written), Ok(()));
@@ -813,7 +813,7 @@ fn a_slot_count_one_above_the_bound_layout_s_entry_cap_is_refused_and_the_cap_it
     let plan = |slots: usize| {
         Composition::fixture(POOLS, BUDGET).changed(|c| {
             sized(c, slots as u64 + 1, slots);
-            c.shards = vec![slots - slots / 2, slots / 2];
+            c.shards = vec![crate::index::shard_room(slots, 2); 2];
         })
     };
     assert_eq!(admitted(&plan(cap), &written), Ok(()));
@@ -829,16 +829,21 @@ fn a_slot_count_one_above_the_bound_layout_s_entry_cap_is_refused_and_the_cap_it
 #[test]
 fn a_lower_shard_limit_or_another_enabled_shard_count_is_refused_under_an_unchanged_plan() {
     let written = written();
-    let shards = |shards: &[usize], fills: &[usize]| {
-        let composition = Composition::fixture(POOLS, BUDGET).changed(|c| {
-            (c.shards, c.fills) = (shards.to_vec(), fills.to_vec());
-        });
-        assert_eq!(started(&composition, &written), Ok(()), "{shards:?}");
-        admitted(&composition, &written)
+    let one = |limit: usize| {
+        Composition::fixture(POOLS, BUDGET).changed(|c| {
+            (c.shards, c.fills) = (vec![limit], vec![4]);
+        })
     };
-    let limit = short(PlanMember::ShardLimit(1), 32, 31);
-    assert_eq!(shards(&[32, 31], &FILLS), limit, "a lower total");
-    assert_eq!(shards(&[33, 31], &FILLS), limit, "an equal total");
+    let (storage, arena) = (
+        one(64).storage_built(),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (volume, _control) = serving(&storage, &arena, &written);
+    let layout = layout();
+    let lower = one(63);
+    assert_eq!(started(&lower, &written), Ok(()));
+    let admitted = volume.admit_start(&lower.start(), Some(sourced(&written, &layout)));
+    assert_eq!(admitted, short(PlanMember::ShardLimit(0), 64, 63));
 }
 
 #[test]
@@ -869,17 +874,6 @@ fn an_index_whose_every_shard_holds_the_serving_slot_count_is_admitted_and_loads
     });
     let held = admitted(&wider, &written);
     assert_eq!(held, Ok(()), "one shard of the serving 64 slots under 82");
-    let partly = Composition::fixture(POOLS, BUDGET).changed(|c| {
-        sized(c, 83, 82);
-        c.shards = vec![64, 18];
-    });
-    assert_eq!(started(&partly, &written), Ok(()));
-    let limit = short(PlanMember::ShardLimit(1), 32, 18);
-    assert_eq!(
-        admitted(&partly, &written),
-        limit,
-        "one shard of two holds 64"
-    );
 }
 
 fn chain_short(
@@ -1465,7 +1459,7 @@ fn a_check_frees_its_heap_and_its_peak_stays_one_size_below_a_storage_s_charge()
     for (payload, slots) in [(65_u64, 64_usize), (83, 82)] {
         let composition = Composition::fixture(POOLS, BUDGET).changed(|composition| {
             sized(composition, payload, slots);
-            composition.shards = vec![slots / 2; 2];
+            composition.shards = vec![crate::index::shard_room(slots, 2); 2];
         });
         let next = composition.start();
         let config = next
