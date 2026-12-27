@@ -6268,26 +6268,26 @@ fn the_owner_of_the_last_start_enters_once() {
     );
 }
 
-/// A gated owner writes the endings record of its start behind that start's tenure record, and no other
-/// command writes it. Where it is the one owner record that stands of the last start, an owner of that start
+/// A gated owner writes these records of its start behind that start's tenure record, and no other command
+/// writes them. Where one of them is the one owner record that stands of the last start, an owner of that start
 /// has run: a second owner is refused at its entry and leaves no tenure record, whether the entry is empty,
 /// ends in a cut line or is a link to no entry. With no such entry the owner enters.
 #[test]
-fn a_second_owner_is_refused_where_the_start_s_one_owner_record_is_its_endings_entry() {
+fn a_second_owner_is_refused_where_the_start_s_one_owner_record_is_a_gated_owner_s() {
     let _quiet = super::binding::spawn_quiet();
-    let entry = |endings: Option<Effect>| {
+    let entry = |laid: Option<(&str, Effect)>| {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
         started(&scratch.anchored(), 1);
-        if let Some(lay) = endings {
-            lay(&dir.join(record_name("endings", 1)));
+        if let Some((kind, lay)) = laid {
+            lay(&dir.join(record_name(kind, 1)));
         }
         let lock = OwnerLock::acquire(dir).unwrap();
         let entry = entered(&base, 1, lock).map(drop);
         let code = entry.map_err(|refused| refused.code);
         (code, dir.join(record_name("tenure", 1)).is_file())
     };
-    assert_eq!(entry(None), (Ok(()), true), "no endings entry");
+    assert_eq!(entry(None), (Ok(()), true), "no such entry");
     let refused = || (Err("entered".to_owned()), false);
     let empty: Effect = |at| std::fs::write(at, b"").unwrap();
     let cut: Effect = |at| std::fs::write(at, b"{\"form\":1,\"run\":\"made").unwrap();
@@ -6295,11 +6295,13 @@ fn a_second_owner_is_refused_where_the_start_s_one_owner_record_is_its_endings_e
     // counts the name only where a read of the entry succeeds, takes the link for no entry and admits a
     // second owner.
     let dangling: Effect = |at| std::os::unix::fs::symlink("gone", at).unwrap();
-    assert_eq!(
-        [empty, cut, dangling].map(|lay| entry(Some(lay))),
-        [refused(), refused(), refused()],
-        "an empty entry, one that ends in a cut line and a link to no entry"
-    );
+    for kind in super::exercise_tests::GATED {
+        assert_eq!(
+            [empty, cut, dangling].map(|lay| entry(Some((kind, lay)))),
+            [refused(), refused(), refused()],
+            "{kind}: an empty entry, one that ends in a cut line and a link to no entry"
+        );
+    }
 }
 
 #[test]

@@ -32,30 +32,27 @@ use super::crash::{
     Signals, Stream, Timing, UNPROVEN_STOP, checking, filled, filling, filling_with, kill_run,
     kill_words, misses, owing, reported, reusing, ruled, settled, streamed, unreached,
 };
-use super::hold::Arming;
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
-use super::owner_tests::{Doubled, Paced, Run, SEED, rig, shape};
-use super::reading_tests::By;
-use super::takeover;
+use super::owner_tests::{Doubled, Paced, Run, SEED, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
-pub(super) const KEYS: u64 = 8;
+const KEYS: u64 = 8;
 const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
 
 /// One cycle over a simulated device: the state directory of its tenures, the exercise its commands read, and
 /// the pattern that exercise's workload gives.
-pub(super) struct Cycle {
-    pub(super) setup: Setup,
-    pub(super) exercise: Exercise,
-    pub(super) acts: Acts,
+struct Cycle {
+    setup: Setup,
+    exercise: Exercise,
+    acts: Acts,
 }
 
 impl Cycle {
-    pub(super) fn new() -> Self {
+    fn new() -> Self {
         let setup = owner_setup();
         super::owner_tests::bind_alone(&setup);
         let exercise = Exercise {
@@ -83,11 +80,11 @@ impl Cycle {
         }
     }
 
-    pub(super) fn dir(&self) -> &Path {
+    fn dir(&self) -> &Path {
         &self.setup.state
     }
 
-    pub(super) fn base(&self) -> &Base {
+    fn base(&self) -> &Base {
         &self.exercise.base
     }
 
@@ -105,7 +102,7 @@ impl Cycle {
         }
     }
 
-    pub(super) fn ledger(&self) -> Ledger {
+    fn ledger(&self) -> Ledger {
         let held = Book::open(self.dir(), &self.exercise.header()).unwrap();
         held.expect("the cycle's ledger").0
     }
@@ -129,25 +126,15 @@ impl Cycle {
     }
 }
 
-/// What a case does to the device of a serving tenure: it runs at each service of the owner's rig.
-pub(super) type Device = Box<dyn FnMut(&SimControl)>;
-
-pub(super) fn untouched() -> Device {
-    Box::new(|_| {})
-}
-
 /// `killable` arms the kill of a simulated owner: once `kill` is raised, no device command executes from the
-/// owner's next service on, and the tenure's `stop` is raised. `device` runs ahead of each look at `kill`.
-fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>, mut device: Device) {
+/// owner's next service on, and the tenure's `stop` is raised.
+fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
     let attached = Rc::new(RefCell::new(None::<SimControl>));
     let watched = Rc::clone(&attached);
     rig.watch = Some(Box::new(move |control| {
         *watched.borrow_mut() = control.cloned();
     }));
     let servicing = move || {
-        if let Some(control) = attached.borrow().as_ref() {
-            device(control);
-        }
         if !kill.load(Ordering::Acquire) {
             return;
         }
@@ -167,21 +154,8 @@ fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>, mut
 /// how often the owner parked.
 fn tenure<T: Send>(
     cycle: &Cycle,
-    rigs: (&mut Sim<'_>, &mut Doubled),
-    start: (u64, &Given),
-    commands: impl FnOnce(&AtomicBool) -> T + Send,
-) -> (Tenured, T, u32) {
-    tenure_over(cycle, rigs, start, untouched(), commands)
-}
-
-/// `tenure_over` is [`tenure`] with `device` run at each service. A start that was given a takeover's form runs
-/// over the recording disk and its shortened shape, as the owner's command runs one; the disk waits for no
-/// terminal at its hand-back, since nothing services the simulated device there.
-pub(super) fn tenure_over<T: Send>(
-    cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
     (ordinal, given): (u64, &Given),
-    device: Device,
     commands: impl FnOnce(&AtomicBool) -> T + Send,
 ) -> (Tenured, T, u32) {
     cycle.started(ordinal, given);
@@ -189,7 +163,7 @@ pub(super) fn tenure_over<T: Send>(
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
     );
-    killable(rig, Arc::clone(&kill), Arc::clone(&stop), device);
+    killable(rig, Arc::clone(&kill), Arc::clone(&stop));
     let (parks, unkilled) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
     let (parked, expired) = (Rc::clone(&parks), Rc::clone(&unkilled));
     let (killing, raised) = (Arc::clone(&kill), Arc::clone(&stop));
@@ -226,21 +200,9 @@ pub(super) fn tenure_over<T: Send>(
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
             serving_clock: &Paced::open,
-            shape: takeover::shortened(shape(), given.takeover).unwrap(),
             ..Run::of(ordinal)
         };
-        let mut inside = Doubled::new();
-        inside.registry = Rc::clone(&doubled.registry);
-        let armed = given.takeover.map(|_| takeover::Armed {
-            dir: cycle.dir().to_path_buf(),
-            base: cycle.base().clone(),
-            ordinal,
-            bound: shape().bytes,
-            clock: clock_us,
-            patience_us: 0,
-        });
-        let by = By(&cycle.setup, run);
-        let (tenured, _) = takeover::tenured(rig, inside, Arming::Plain, by, armed);
+        let tenured = tenured_by(rig, doubled, &cycle.setup, run);
         (tenured, client.join().unwrap())
     });
     drop(watching);
@@ -252,7 +214,7 @@ pub(super) fn tenure_over<T: Send>(
     (tenured, done, parks.get())
 }
 
-pub(super) fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
+fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
     let exit = filling(
@@ -363,7 +325,7 @@ fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, Strin
     ((exit, String::from_utf8(out.text).unwrap()), live)
 }
 
-pub(super) fn check(exercise: &Exercise) -> (i32, String) {
+fn check(exercise: &Exercise) -> (i32, String) {
     let mut out = Vec::new();
     let exit = check_into(exercise, &mut out);
     (exit, String::from_utf8(out).unwrap())
@@ -389,7 +351,7 @@ fn handed(ordinal: u64, text: &str) -> Handed {
 }
 
 /// The object of the line `out` holds under `tag`.
-pub(super) fn tagged(out: &str, tag: &str) -> Option<Value> {
+fn tagged(out: &str, tag: &str) -> Option<Value> {
     let line = (out.lines()).find_map(|line| line.strip_prefix(tag)?.strip_prefix(' '))?;
     serde_json::from_str(line).ok()
 }

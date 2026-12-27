@@ -1,5 +1,5 @@
-//! What a takeover's cycle shares between its commands and its disk: the word of its form, the record that holds
-//! each start to one form, the named extents and the blocks written there.
+//! What a takeover's cycle shares between its commands and its owner: the word of its form, the record that holds
+//! each start to one form, and the shape of an armed start.
 
 use std::path::Path;
 
@@ -130,16 +130,10 @@ pub(crate) fn next(base: &Base, given: Option<Form>) -> Result<(), String> {
     same(base, last.saturating_add(1), given)
 }
 
-/// The count of the named extents, each one [`UNIT`] long.
+/// The count of the named extents, the units directly below the owner's byte bound. Each is one [`UNIT`] long.
 pub(crate) const EXTENTS: usize = 4;
 pub(super) const UNIT: usize = IO_UNIT;
 const NAMED_BYTES: u64 = (EXTENTS * UNIT) as u64;
-
-/// The first bytes of the named extents: the [`EXTENTS`] units directly below the owner's byte bound `bound`.
-pub(super) fn extents(bound: u64) -> [u64; EXTENTS] {
-    let first = bound.saturating_sub(NAMED_BYTES);
-    std::array::from_fn(|at| first + (at * UNIT) as u64)
-}
 
 /// `shortened` is the shape a start of the form `given` runs over: `shape` with the named extents cut off its
 /// end, or `shape` itself for a start that was given no form.
@@ -157,56 +151,4 @@ pub(crate) fn shortened(shape: Shape, given: Option<Form>) -> Result<Shape, Stri
         .filter(|&bytes| bytes > 0);
     let bytes = bytes.ok_or("the takeover: the named extents fill the owner's bytes")?;
     Ok(Shape { bytes, ..shape })
-}
-
-/// What a block written to a named extent is for: a write of the stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Tag {
-    Pending,
-}
-
-impl Tag {
-    fn bytes(self) -> [u8; 8] {
-        match self {
-            Self::Pending => *b"pending\0",
-        }
-    }
-}
-
-/// A block repeats one word of this many bytes: its tag, its session, its extent's index and its sequence
-/// number, eight bytes each and each number little-endian.
-const WORD: usize = 32;
-
-/// The content of one named extent. `sequence` numbers the disk's writes of a tenure from 1, so two blocks of
-/// one tenure are never equal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Block {
-    pub(super) tag: Tag,
-    pub(super) session: u64,
-    pub(super) extent: u64,
-    pub(super) sequence: u64,
-}
-
-impl Block {
-    fn word(&self) -> [u8; WORD] {
-        let mut word = [0; WORD];
-        word[..8].copy_from_slice(&self.tag.bytes());
-        word[8..16].copy_from_slice(&self.session.to_le_bytes());
-        word[16..24].copy_from_slice(&self.extent.to_le_bytes());
-        word[24..].copy_from_slice(&self.sequence.to_le_bytes());
-        word
-    }
-
-    pub(super) fn fill(&self, unit: &mut [u8]) {
-        let word = self.word();
-        for (at, byte) in unit.iter_mut().enumerate() {
-            *byte = word[at % WORD];
-        }
-    }
-
-    pub(super) fn bytes(&self) -> Vec<u8> {
-        let mut unit = vec![0; UNIT];
-        self.fill(&mut unit);
-        unit
-    }
 }

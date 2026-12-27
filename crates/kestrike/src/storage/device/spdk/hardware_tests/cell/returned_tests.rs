@@ -1033,7 +1033,10 @@ fn a_start_refused_at_its_bind_is_passed_over_in_each_reading_of_the_starts() {
         let shown = (true, SUPERSEDED, Some("shown"));
         assert_eq!(verdict(&result), shown, "{named}, {reach:?}");
 
-        for kind in ["tenure", "ready", "took", "end"] {
+        let entries = ["tenure", "ready", "took", "end"]
+            .into_iter()
+            .chain(super::exercise_tests::GATED);
+        for kind in entries {
             let (entered, bare) = rerun(reach, place);
             match kind {
                 "tenure" => {
@@ -1052,12 +1055,14 @@ fn a_start_refused_at_its_bind_is_passed_over_in_each_reading_of_the_starts() {
                     let line = super::commands::took_record(bare, BOOT);
                     publish(&entered.held(), &record_name(kind, bare), &line);
                 }
-                _ => entered.end(bare, Ended::Failed),
+                "end" => entered.end(bare, Ended::Failed),
+                // An entry counts by its presence, whatever it holds.
+                _ => publish(&entered.held(), &record_name(kind, bare), ""),
             }
             let (exit, result) = entered.check(Arm::Event, None);
             let left = "a start that left a record of an owner or a stop and no open record";
             match (kind, place) {
-                ("ready" | "took" | "end", 2) => {
+                (kind, 2) if kind != "tenure" => {
                     assert_eq!(
                         (exit, result),
                         (2, None),
