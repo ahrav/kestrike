@@ -237,9 +237,8 @@ So the delta blocks bound what an owner takes in the long run:
   needs a record is refused.
 
 A restart behind a tenure that filled 16,387 blocks reads them again, on an
-EBS volume in 257 reads of 262,144 bytes, two outstanding, which the
-recovery share below admits in 0.98 s. No device was read for this page. The
-agent gives a restart 60 seconds.
+EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
+for this page. The agent gives a restart 60 seconds.
 
 So an owner that rolls under a steady load restarts about every 5 minutes,
 or sooner.

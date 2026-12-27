@@ -1,5 +1,5 @@
 //! `the_bootstrap_commands_are_timed` measures the longest bootstrap command wait on the bound device under random
-//! reads and the product's recovery share.
+//! reads while two owners share the host's recovery I/O budget.
 //!
 //! The run's figure is the maximum `longest_wait_ns` across its spans. Count the figure only if the record's top-level
 //! `refused` is null and the test passes. Report each refused run and its reason beside the figure. `load` is the

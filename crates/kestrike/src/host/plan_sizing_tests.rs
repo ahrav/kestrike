@@ -674,7 +674,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (journal, commands) = (delta * unit, (delta * unit).div_ceil(long));
     page.states(&format!(
         "A restart behind a tenure that filled {} blocks reads them again, on an EBS volume in {commands} reads of \
-         {} bytes, two outstanding, which the recovery share below admits in 0.98 s.",
+         {} bytes, two outstanding.",
         grouped(delta),
         grouped(long)
     ));

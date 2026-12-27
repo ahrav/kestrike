@@ -19,9 +19,9 @@
 //! attach cadence are the operator's configuration of the host, which each share takes as given; an owner started
 //! beyond the count adds its own part and capacity.
 //!
-//! SHARE-BEFORE-ISSUE: the share charges a named slot's window and suffix-run reads, and checkpoint-unit writes and
-//! read-backs, each its byte length as the volume submits it to the device, and suffix-block writes as the suffix log
-//! hands one out for writing. A command the bucket cannot hold stays staged with
+//! SHARE-BEFORE-ISSUE: a divided share charges a named slot's window and suffix-run reads, and every share charges
+//! checkpoint-unit writes and read-backs, each its byte length as the volume submits it to the device, and
+//! suffix-block writes as the suffix log hands one out for writing. A command the bucket cannot hold stays staged with
 //! its buffer and is offered again at a later tick. The attach's two root probes
 //! and its RESET roots, with each failed root write retried up to `metadata_retries` times, run outside the share.
 //! Guarded first-format signature reads bypass the share. The bucket charges metadata commands at issue and drains
@@ -62,7 +62,8 @@ pub(crate) const RESERVE: u64 = super::delta::UNIT_LEN as u64;
 /// owners' charges in any span of one interval sum to at most `bytes` plus the owners' bucket capacities, at most
 /// `2 * bytes`. The gate's two nominal root probes, root writes, and guarded first-format signature reads run
 /// outside the share.
-/// First-format clear commands also run outside the share.
+/// First-format clear commands run outside the share. A warm load's slot and suffix reads run outside the share when
+/// `owners` is 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostShare {
     /// The host's recovery device bytes per interval, across all its owners.
