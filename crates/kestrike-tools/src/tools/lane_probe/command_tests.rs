@@ -69,6 +69,34 @@ fn piece(text: &str) -> io::Result<Vec<u8>> {
     Ok(text.as_bytes().to_vec())
 }
 
+/// A copy that takes `whole` writes whole, then `part` bytes of the next write, and then fails each
+/// write.
+struct Short {
+    kept: Vec<u8>,
+    whole: usize,
+    part: usize,
+}
+
+impl Write for Short {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.whole > 0 {
+            self.whole -= 1;
+            self.kept.extend_from_slice(bytes);
+            return Ok(bytes.len());
+        }
+        let taken = std::mem::take(&mut self.part).min(bytes.len());
+        if taken == 0 {
+            return Err(io::Error::from_raw_os_error(libc::EFBIG));
+        }
+        self.kept.extend_from_slice(&bytes[..taken]);
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[test]
 fn the_relay_copies_each_piece_and_reads_on_behind_a_failed_write_and_an_interrupted_read() {
     let stream = Pieces(vec![
@@ -172,6 +200,38 @@ fn the_relay_says_whether_its_copy_ends_inside_a_line() {
             (kept.as_bytes(), expected),
             "{pieces:?}"
         );
+    }
+}
+
+/// A write that takes a part of its piece and then fails leaves the copy at the last byte it took,
+/// and the relay's answer is of that byte: a part that ends inside a line behind a piece that
+/// ended one, and a part that ends a line behind a piece that left one open. Behind the failed
+/// write the relay still reads the stream to its end and hands the reader each piece.
+#[test]
+fn the_relay_s_answer_is_of_the_last_byte_a_failed_write_took() {
+    let rows: [(&[&str], usize, &str, bool); 2] = [
+        (&["a\n", "bc", "\nd\n"], 1, "a\nb", true),
+        (&["a", "b\nc", "\nd\n"], 2, "ab\n", false),
+    ];
+    for (pieces, part, kept, expected) in rows {
+        let mut stream = Pieces(pieces.iter().copied().map(piece).collect());
+        let mut copy = Short {
+            kept: Vec::new(),
+            whole: 1,
+            part,
+        };
+        let mut first = First::new(b"d", Wanted::Line(b"d"));
+        let (unread, unwritten, open) = relay(&mut stream, &mut copy, &mut first);
+        assert!(unread.is_none(), "{pieces:?}");
+        let unwritten = unwritten.expect("the write behind the part failed");
+        assert_eq!(unwritten.raw_os_error(), Some(libc::EFBIG), "{pieces:?}");
+        assert_eq!(
+            (copy.kept.as_slice(), open),
+            (kept.as_bytes(), expected),
+            "{pieces:?}"
+        );
+        assert!(stream.0.is_empty(), "{pieces:?}: the stream is read on");
+        assert_eq!(first.end(), Found::Line, "{pieces:?}");
     }
 }
 
