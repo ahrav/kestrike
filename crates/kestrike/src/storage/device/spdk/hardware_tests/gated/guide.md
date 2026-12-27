@@ -324,7 +324,10 @@ under the name of one of these records that only its owner writes, each behind t
 `cell-open`, `cell-ready`, `cell-took`, `cell-end` or `cell-endings`. Such an entry counts by its presence
 alone, a cut or empty one as well, and its absence shows nothing. The list is not every record an owner
 alone writes: the gated start's record `cell-gated` stands outside it, as it stands outside the cell's own
-list for its admission of an owner, which holds the first four. The reading holds a record's writer and the
+list for its admission of an owner, which holds the same five. The cell's own readers count each of the five
+by its name: its admission of an owner, its search for the tenure ahead of a start, which `fill` and `check`
+read, and its refusal of a record above the last start, which `start`, `fill`, `check` and `stop` read. The
+reading holds a record's writer and the
 starts between the writer and itself by the same records. A wipe begins a cycle. The
 record is one more entry of the state
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
