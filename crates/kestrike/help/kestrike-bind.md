@@ -1063,9 +1063,12 @@ moved the staging entry "<name>" to "<new name>" in "<directory>": <type>, user 
 Both names print as a kept line prints a name: inside
 quotation marks, with a byte outside UTF-8 as `\x` and two hexadecimal
 digits and a control character as its escape. The directory prints
-inside quotation marks with each byte outside printable ASCII as `\x`
-and two hexadecimal digits, as every line of the tool that names a
-state directory prints it, here and in each other line of the run. `<type>` is `regular file`,
+inside quotation marks with its bytes escaped as the lines of a bind and
+of a release escape a state directory's: `\t`, `\r` and `\n` for a tab, a
+carriage return and a line feed, a backslash ahead of a quote, an
+apostrophe and a backslash, and `\x` with two hexadecimal digits for
+every other byte outside printable ASCII. The line of the path rule
+shows its path so escaped, with no marks. `<type>` is `regular file`,
 also for an empty one, `directory`, `symbolic link`, `FIFO`, `socket`,
 `block device` or `character device`. The line holds no `sha256` for an
 entry that is no regular file, and `sha256 unread (<why>)` for a regular

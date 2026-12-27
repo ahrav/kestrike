@@ -2555,9 +2555,10 @@ the enablement the install recorded and run `systemctl daemon-reload`: a unit th
    the check's readings do not show it. The count finds a holder whose open file stands in a mapping alone,
    which the check does not read, and the run refuses; the count's set of the block size can still drop a store
    that this holder makes meanwhile (What the count costs a holder), at each start that reaches the count. The
-   unit starts again behind exit 75 alone, the tool's status for a refusal that the same command may pass
-   later (`kestrike-bind --help` holds the table), and behind a run that the service manager killed at its
-   time bound. A refusal for such a holder exits 1, and the unit makes no further start behind it. Behind runs
+   unit starts again behind exit 75 alone of the tool's exit statuses, the status for a refusal that the same
+   command may pass later (`kestrike-bind --help` holds the table). A run that the service manager killed at
+   its time bound, and a start that ended at a status outside the tool's table, as `status=203/EXEC`, take a
+   restart as well. A refusal for such a holder exits 1, and the unit makes no further start behind it. Behind runs
    that exit 75 four starts is the bound
    until a `systemctl daemon-reload` or a `systemctl reset-failed` of that boot, behind which up to four more
    starts follow.
@@ -2670,7 +2671,7 @@ is stopped stays down.
    `--serial`, or, where `KESTRIKE_BIND_SERIAL` is empty, the volume ID without its hyphen; and the ENI is the
    file's `--eni`, with no `eni.id=` line where `KESTRIKE_BIND_ENI` is empty. `KESTRIKE_BIND_WC_MANIFEST` and
    `KESTRIKE_BIND_OPTIONS` hold the manifest and the options of that bind's command. Where a value differs,
-   correct the file ahead of item 5: a slip shows at the next boot alone, as four refusals or as exit 2.
+   correct the file ahead of item 5: a slip shows at the next boot alone, as a refusal or as exit 2.
 3. The unit starts behind the mounts of `/var/lib/kestrike` and `/etc/kestrike` (`RequiresMountsFor=`), behind
    `systemd-modules-load.service` and behind `network-online.target`. Where `{bind_state_dir}`, `{wc_manifest}`,
    an approved module file or a directory that `KESTRIKE_BIND_OPTIONS` names as `--other-state-dir` stands
@@ -2763,8 +2764,12 @@ route:
   escalate to `{escalation_owner}`. Only where the rule admits the release, stop each unit of
   `{namespace_units}` and keep it from a start until a new bind's read-back has passed. Make no stop of this
   unit for that.
-- `ActiveState=activating` and `SubState=auto-restart`: a run exited 75, and the unit starts again 60 seconds
-  behind the end of that run, four starts in all. Exit 75 is the tool's status for a refusal that the same
+- `ActiveState=activating` and `SubState=auto-restart`: a run ended, and the unit starts again 60 seconds
+  behind the end of that run, four starts in all. Read that run's end with
+  `systemctl show kestrike-bind.service -p Result -p ExecMainStatus`. `Result=timeout` goes by the item below
+  on a run that passed the unit's 1,800 seconds, and a reading other than `Result=exit-code` beside
+  `ExecMainStatus=75` by the rule above on a run that ended with no line of the tool. Exit 75 is the tool's
+  status for a refusal that the same
   command may pass later: `Lock(Kind(WouldBlock))`, where another holder has a lock the tool takes,
   `instance metadata: <error>`, where the service gave the token request no answer, and, at this unit's bind
   with `--earlier-boot`, `identity: not-found` and the cause `rings-listing`. A volume that
@@ -3619,7 +3624,9 @@ statements, and what does not:
   a run that exited 75 made 4 starts, and a run that ignored `SIGTERM` past a `TimeoutStartSec=` of 2 seconds
   and was killed one second later made 4 starts, in 3 runs each. An active unit that named the copy in
   `Requisite=` and `After=`, started with its dependencies ignored, read `inactive` behind the copy's first
-  restart, which followed a run that exited 75, in 3 runs. A copy that held `RestartForceExitStatus=75` in the
+  restart, which followed a run that exited 75, in 3 runs. In each pause behind a run that exited 75 the copy
+  read `ActiveState=activating` and `SubState=auto-restart` with `Result=exit-code` beside `ExecMainStatus=75`,
+  in 3 reads of 1 run. A copy that held `RestartForceExitStatus=75` in the
   list's place was refused at its load, with
   `Service has RestartForceExitStatus= set, which isn't allowed for Type=oneshot services`, in 2 starts. The
   tool ran in none of these: the case of its table of exit statuses holds exit 75 to `identity: not-found`

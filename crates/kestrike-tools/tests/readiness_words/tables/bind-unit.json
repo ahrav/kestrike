@@ -30,7 +30,8 @@
     "\n# The deployment holds the volume's type and its Multi-Attach setting fixed while this unit is enabled.\n",
     "Exit 126 is the CPU check's refusal of this build on this host's processor.",
     "The restart that Restart= makes behind exit 75 stops such a unit as well, where it is active then.",
-    "That status alone starts the unit again,\n# inside the start limit, 60 seconds behind the end of the run.",
+    "Of the tool's exit statuses that one alone starts the unit again,\n# inside the start limit, 60 seconds behind the end of the run.",
+    "A run that ends at another nonzero exit status, or\n# that the service manager kills at TimeoutStartSec=, takes a restart as well.",
     "for a name it lacks, the command takes the value that the service\n# manager's own environment holds for that name",
     "A run that exits 0 inside TimeoutStopSec= leaves its bind\n# beside a unit that reads failed"
    ]
@@ -82,7 +83,8 @@
     "takes no mask and no stop of this unit: the item on a kept staging entry in step 3's Deviation moves it with `kestrike-bind --move-kept --state-dir {bind_state_dir}`, which takes the directory's owner lock, whatever this unit reads.",
     "a restart of a unit of `{namespace_units}` that is active, queued while a run of this unit is in progress, starts that unit again where the run ends with exit 2 while the unit is still stopping",
     "no unit of `{namespace_units}` takes a start or a restart until a boot whose run exits 0",
-    "unit starts again behind exit 75 alone, the tool's status for a refusal that the same command may pass later",
+    "unit starts again behind exit 75 alone of the tool's exit statuses, the status for a refusal that the same command may pass later",
+    "Read that run's end with `systemctl show kestrike-bind.service -p Result -p ExecMainStatus`.",
     "A refusal for such a holder exits 1, and the unit makes no further start behind it.",
     "at this unit's bind with `--earlier-boot`, `identity: not-found` and the cause `rings-listing`",
     "A file that names a volume which is never attached ends each run at `identity: not-found`, so the unit runs its four starts and ends `failed`.",
