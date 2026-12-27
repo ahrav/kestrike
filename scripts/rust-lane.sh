@@ -978,13 +978,14 @@ listings() {
 # a job's log keeps: the whole seconds from the suite's start to its end, or to the end of its stop at the watchdog,
 # and the watchdog it ran under, as `step` writes a step's. A watchdog holds a multiple of its suite's measured run
 # on the runner class that runs the lane, and that line is the measure for the runner of the job.
+# The lane clears `$EVIDENCE/*.outcomes` so the judge reads only records from this run.
 judge() {
   local -
   local watchdog=$1 code copier out ended waited began=$SECONDS unwritten=
   shift
   code=0 waited=0
-  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{run.txt,exit.txt,report.json}) \
-    || fail "the lane could not unlink run.txt, exit.txt or report.json in the evidence and starts no suite"
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{run.txt,exit.txt,report.json} "$EVIDENCE"/*.outcomes) \
+    || fail "the lane could not unlink run.txt, exit.txt, report.json or an outcome record in the evidence and starts no suite"
   coproc COPY { set -C; exec cat 3>&1 > "$EVIDENCE/run.txt"; }
   copier=$COPY_PID
   exec {out}>&"${COPY[1]-}"- {ended}<&"${COPY[0]-}"-
@@ -1250,6 +1251,10 @@ workspace() {
   # one level in every selection `build` finds the three targets of the steps ahead of it built.
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
+  # Incremental compilation is off, which lowers the peak memory of the compiler of the library's test target.
+  # Cargo's dev profile takes 256 codegen units under incremental compilation and 16 without it, so the lane sets
+  # the 256 it builds with. Both hold for every step, since Cargo builds a unit again where its profile differs.
+  export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_CODEGEN_UNITS=256
   commit_record
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
@@ -1373,16 +1378,19 @@ workspace() {
   # working directory, so `$BUILT` resolves even when the checkout path contains whitespace. A case of the suite
   # that starts the launcher can build the binary again between two test binaries; Cargo runs one test binary at
   # a time, so that build ends before Cargo starts the next one.
+  # PEAK_RSS_OUTCOMES names EVIDENCE. For each test binary with libtest's harness, the runner passes a `--logfile`
+  # path and copies that log to `<binary>.<runner's process ID>.outcomes` in EVIDENCE when the binary ends. The
+  # judge reads those records under `--outcomes`.
   runner_variable
-  RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
-    "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
+  RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" PEAK_RSS_OUTCOMES="$EVIDENCE"
+    WEAKEN_BUILD_RECORD="$record" "${HELD[@]}" "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 123m --cfg ordinary
+  judge 123m --cfg ordinary --outcomes "$EVIDENCE"
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
   peak_bound
-  step campaign-perf deadline 2m env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG bash --posix -c '\unset -f cargo &&
+  step campaign-perf deadline 2m env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG -u CARGO_PROFILE_DEV_CODEGEN_UNITS -u CARGO_INCREMENTAL bash --posix -c '\unset -f cargo &&
     "$@" clippy --locked --manifest-path campaign-perf/bench/Cargo.toml --all-targets -- -D warnings &&
     "$@" test --locked --manifest-path campaign-perf/bench/Cargo.toml &&
     "$@" clippy --locked --manifest-path campaign-perf/bench/check/Cargo.toml --all-targets -- -D warnings &&

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -65,7 +65,10 @@ minutes and 3 seconds.
 
 A survey reads the shard where it reads the owner's report and each record that it asks for the shard: the shard
 record, the records of the active volume and of a spare, the replacement receipt, and the record of the volume that a
-receipt of a later generation created (`ZoneLoop::shard_records` in `failover/zone_loop/observe.rs`). A failed read of
+receipt of a later generation created (`ZoneLoop::shard_records` in `failover/zone_loop/observe.rs`). On a shard of
+single reach it asks for that last record under a receipt that states the volume as created: under one at `Open` or
+`Issued` no volume is recorded yet, and the record that the create left on a listed disk is read with the listed
+disks, whose failed read stops no clock. A failed read of
 one of them stops the clock of that shard, since a survey that lacks a record cannot say which volume the owner has to
 serve. A failed read of the zone's census stops the clock of every shard. Such a row reads `state` `Unobserved` with
 `source` `Store`, and `store-unread` tickets it: find the key that its `error` stands for as
@@ -155,7 +158,7 @@ shard, and hears nothing of it while its clock stands still.
 | Blocker `ReplacementExhausted` | No generation is left for a replacement | [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation) |
 | Blocker `VolumeImpaired` | The volume reads impaired and its owner does not serve | [RB-hold-device](RB-hold-device.md#an-impaired-volume) |
 | Blocker `QuorumUnreachable` | The owner's host reads lost or silent, and its standby can gather no quorum | [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum) |
-| Blocker `StandbyStalled` | A lost owner's standby, on a live host, does not take the shard over | [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-does-not-act) |
+| Blocker `StandbyStalled` | A lost owner's standby, on a live host, does not take the shard over: its clock reads untrusted, its wait entry is missing, or it waits and has stated no nomination of the record for the loop's bound | [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-does-not-act) |
 | Blocker `RestartHeld` | A restart holds behind a bump of unknown outcome | [RB-unknown-write](RB-unknown-write.md#step-1-identify-the-write) |
 | Blocker `RecordedHolderHold` | A recorded holder holds the device | [RB-blocker](RB-blocker.md#a-recorded-holder-hold) |
 | Blocker `DeviceFailureHold` | The device refused the owner's recovery, or the owner's bring-up held its first format of the active volume back and the zone loop keeps the shard with that owner | [RB-hold-device](RB-hold-device.md#a-device-hold), whose step D1 sends a first format held back to [RB-blocker](RB-blocker.md#a-volume-whose-first-format-is-held-back) |

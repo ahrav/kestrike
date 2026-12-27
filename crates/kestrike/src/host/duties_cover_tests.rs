@@ -767,6 +767,12 @@ fn an_idle_turn_behind_a_throttled_page_sorts_the_held_pairs_again_only_once_a_h
                     4 => {
                         idle += 1;
                         assert!(sent.is_empty(), "an idle turn: {sent:?}");
+                        let scans = COVER_SORTS.get() - sorts;
+                        assert_eq!(
+                            duties.page_quiet,
+                            (scans == 2).then_some(1),
+                            "the scan from the lowest page records the held count"
+                        );
                         if idle == 8 {
                             assert_eq!(
                                 COVER_SORTS.get() - sorts,

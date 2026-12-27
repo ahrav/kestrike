@@ -6,7 +6,7 @@ use super::loss::tests::single_reach::{self as evidence_of, committed, single};
 use super::loss::tests::{Plant, with_plant};
 use super::loss::{
     CreateError, Evidence, JudgedTenure, ListedLayout, Phase, Provider, Receipt,
-    Request as Replacement,
+    Request as Replacement, SettleError,
 };
 use super::reconcile::{AttachRecorded, ReconcileError, Reconciler, StandbyGate};
 use super::records::{
@@ -387,8 +387,9 @@ fn successor_checks() -> Result<(), &'static str> {
     if bytes.len() != crate::failover::records::SINGLE_REACH_LEN || commits(&store) != before + 1 {
         return Err("one write of format 4 commits");
     }
-    if written.is_err() {
-        return Err("the writing client admits its successor write");
+    let witness = written.map(|flipped| (flipped.shard(), flipped.generation()));
+    if witness != Ok((read.shard, expected(&read, next).generation)) {
+        return Err("the witness names the shard and the generation its write made");
     }
     let store = store_of(read);
     let inner = store.clone();
@@ -1090,7 +1091,7 @@ impl Told {
         let record = shard_at(&self.store, shard());
         let receipt = receipt_at(&self.store, shard());
         let marked = receipt.is_some_and(|receipt| stands(&receipt, &record));
-        (!marked).then(|| lost(&record))
+        (record.generation.get() == self.from && !marked).then(|| lost(&record))
     }
 }
 
@@ -1181,6 +1182,7 @@ enum Cut {
     Ahead,
     Lost,
     Kept,
+    Parked,
 }
 
 struct Cuts {
@@ -1206,9 +1208,14 @@ impl Store for Cuts {
             Some((last, cut)) if at == last => match cut {
                 Cut::Ahead => Outcome::NotCommitted(Refusal::Unsent),
                 Cut::Lost => Outcome::Unknown,
+                Cut::Parked => {
+                    self.inner.schedule(Arm::Hold);
+                    self.inner.write(key, write)
+                }
                 Cut::Kept => {
                     let kept = self.inner.write(key, write);
-                    assert!(matches!(kept, Outcome::Committed(_)), "{kept:?}");
+                    let judged = Outcome::NotCommitted(Refusal::Condition);
+                    assert!(matches!(kept, Outcome::Committed(_)) || kept == judged);
                     Outcome::Unknown
                 }
             },
@@ -1232,7 +1239,7 @@ fn cut_at(told: &Told, cut: Option<(usize, Cut)>) -> (Result<(), ReconcileError>
 
 #[test]
 fn a_caller_with_empty_memory_finishes_behind_every_cut_and_every_lost_reply() {
-    for story in [Story::Whole, Story::Next, Story::Abandon, Story::Raised] {
+    for story in STORIES {
         let table = rows(story);
         let whole = told(story, Reach::Instance);
         let (ended, written) = cut_at(&whole, None);
@@ -1247,7 +1254,7 @@ fn a_caller_with_empty_memory_finishes_behind_every_cut_and_every_lost_reply() {
                 let (ended, written) = cut_at(&told, Some((at, cut)));
                 let error = match cut {
                     Cut::Ahead => StoreError::Refused(Refusal::Unsent),
-                    Cut::Lost | Cut::Kept => StoreError::Unknown,
+                    Cut::Lost | Cut::Kept | Cut::Parked => StoreError::Unknown,
                 };
                 assert_eq!(ended, Err(ReconcileError::Store(error)), "{case}");
                 assert_eq!(written, keys[..=at], "{case}");
@@ -1255,6 +1262,180 @@ fn a_caller_with_empty_memory_finishes_behind_every_cut_and_every_lost_reply() {
                 settled(&told.zone(), told.from + 1, &case);
             }
         }
+    }
+}
+
+const STORIES: [Story; 4] = [Story::Whole, Story::Next, Story::Abandon, Story::Raised];
+
+#[test]
+fn a_third_caller_finishes_behind_two_that_stopped_over_one_receipt() {
+    for (story, first) in STORIES
+        .into_iter()
+        .flat_map(|story| (0..rows(story).len()).map(move |at| (story, at)))
+    {
+        for (ended, again) in [
+            (Cut::Lost, Cut::Lost),
+            (Cut::Lost, Cut::Kept),
+            (Cut::Kept, Cut::Lost),
+            (Cut::Kept, Cut::Kept),
+        ] {
+            for second in 0.. {
+                let case = format!("{story:?}, {ended:?} at {first}, {again:?} at {second}");
+                let told = told(story, Reach::Instance);
+                assert!(cut_at(&told, Some((first, ended))).0.is_err(), "{case}");
+                let (stopped, written) = cut_at(&told, Some((second, again)));
+                if stopped.is_ok() {
+                    assert_eq!(written.len(), second, "{case}: each write was a stop");
+                    break;
+                }
+                finish(&told.zone(), told.from);
+                settled(&told.zone(), told.from + 1, &case);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_write_in_flight_lands_at_any_request_of_the_next_caller_and_one_generation_follows() {
+    for (story, parked) in STORIES
+        .into_iter()
+        .flat_map(|story| (0..rows(story).len()).map(move |at| (story, at)))
+    {
+        for at in 0.. {
+            let case = format!("{story:?}, write {parked} in flight, landing at request {at}");
+            let told = told(story, Reach::Instance);
+            assert!(
+                cut_at(&told, Some((parked, Cut::Parked))).0.is_err(),
+                "{case}"
+            );
+            let store = told.store.clone();
+            let evidence = told.evidence();
+            let (_, landed) = paused(&told, evidence.as_ref(), at, move || {
+                assert_eq!(store.release().len(), 1);
+            });
+            if !landed {
+                let late = told.store.release();
+                let refused = [Outcome::NotCommitted(Refusal::Condition)];
+                assert_eq!(late, refused, "{case}: behind the next caller's end");
+            }
+            finish(&told.zone(), told.from);
+            settled(&told.zone(), told.from + 1, &case);
+            if !landed {
+                break;
+            }
+        }
+    }
+}
+
+struct Ends(Result<VolumeId, CreateError>, Option<LayoutRefusal>, usize);
+
+impl Provider for Ends {
+    fn create(&mut self, _token: &str, _layout: Layout) -> Result<VolumeId, CreateError> {
+        self.2 += 1;
+        self.0
+    }
+
+    fn admits(&self, _layout: &Layout) -> Result<(), LayoutRefusal> {
+        self.1.map_or(Ok(()), Err)
+    }
+}
+
+#[test]
+fn under_a_mark_each_end_of_a_create_leaves_the_receipt_that_the_next_attempt_reads() {
+    let gate = StandbyGate::qualified();
+    let refusal = LayoutRefusal::TooWide { units: 9, max: 8 };
+    let disk = successor("vol-0c").volume;
+    let (failed, unknown) = (CreateError::Failed, CreateError::Unknown);
+    let open = receipt_of(1, layout(), Phase::Open);
+    let raised = Receipt {
+        attempt: 2,
+        ..open.clone()
+    };
+    let issued = receipt_of(1, layout(), Phase::Issued);
+    let wide = Some(refusal);
+    for (case, (held, attempt), (ends, admits), error, (left, calls)) in [
+        (
+            "another attempt",
+            (&open, 2),
+            (Ok(disk), None),
+            ReconcileError::Stale,
+            (&open, 0),
+        ),
+        (
+            "a refused layout",
+            (&open, 1),
+            (Ok(disk), wide),
+            ReconcileError::Layout(refusal),
+            (&open, 0),
+        ),
+        (
+            "an issued one",
+            (&issued, 1),
+            (Ok(disk), wide),
+            ReconcileError::Settle(SettleError::Unread),
+            (&issued, 0),
+        ),
+        (
+            "a refused create",
+            (&open, 1),
+            (Err(failed), None),
+            ReconcileError::Create(failed),
+            (&raised, 1),
+        ),
+        (
+            "a lost reply",
+            (&open, 1),
+            (Err(unknown), None),
+            ReconcileError::Create(unknown),
+            (&issued, 1),
+        ),
+    ] {
+        for reach in REACHES {
+            let case = format!("{case}, {reach:?}");
+            let store = world(reach);
+            put_receipt(&store, held.clone());
+            let before = all_commits(&store);
+            let mut provider = Ends(ends, admits, 0);
+            let admitted = (open.request, attempt);
+            let (made, wrote) =
+                reconciler(&store).create_attempt(&gate, admitted, 0, &mut provider);
+            assert_eq!(made.map(drop), Err(error), "{case}");
+            assert_eq!(receipt_at(&store, shard()).as_ref(), Some(left), "{case}");
+            assert_eq!(provider.2, calls, "{case}");
+            assert_eq!(wrote, all_commits(&store) > before, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_repeat_over_a_created_receipt_returns_its_volume_with_no_create_and_no_write() {
+    let gate = StandbyGate::qualified();
+    let (disk, other) = (successor("vol-0c"), successor("vol-0d"));
+    for (reach, attach) in REACHES
+        .into_iter()
+        .flat_map(|reach| [(reach, false), (reach, true)])
+    {
+        let store = world(reach);
+        match attach {
+            true => raised(&store, disk),
+            false => created(&store, disk),
+        }
+        let before = all_commits(&store);
+        let request = receipt_at(&store, shard()).unwrap().request;
+        let mut provider = Ends(Ok(other.volume), None, 0);
+        let (made, wrote) =
+            reconciler(&store).create_attempt(&gate, (request, 1), 0, &mut provider);
+        let case = format!("{reach:?}, an attach event {attach}");
+        assert_eq!(
+            made.unwrap().value(),
+            &volume_now(&store, disk.volume),
+            "{case}"
+        );
+        assert_eq!(
+            (provider.2, wrote, all_commits(&store)),
+            (0, false, before),
+            "{case}"
+        );
     }
 }
 
@@ -1329,7 +1510,7 @@ fn paused(
 
 #[test]
 fn a_caller_paused_at_each_request_changes_nothing_of_a_later_generation() {
-    for story in [Story::Whole, Story::Next, Story::Abandon, Story::Raised] {
+    for story in STORIES {
         let mut pauses = 0;
         for at in 0.. {
             let case = format!("{story:?}, paused at request {at}");
@@ -2326,7 +2507,7 @@ fn the_step_ends_exhausted_at_the_last_generation_with_no_write() {
 }
 
 #[test]
-fn the_successor_takes_the_host_the_caller_names_and_a_rerun_for_another_host_retains() {
+fn the_successor_takes_the_host_of_its_volume_s_attach_and_an_attach_for_another_host_conflicts() {
     for reach in REACHES {
         let store = world(reach);
         let read = stored(&store).1;
@@ -2365,7 +2546,7 @@ fn a_rerun_after_a_crash_inside_the_creation_records_the_attach_on_the_provision
 }
 
 #[test]
-fn an_unknown_successor_write_behind_the_owner_s_bump_retains_and_creates_nothing() {
+fn an_unknown_successor_write_behind_the_owner_s_bump_commits_nothing_and_a_claim_retains() {
     let gate = StandbyGate::qualified();
     for arm in [Arm::Hold, Arm::Failure { commit: false }] {
         let store = world(Reach::Instance);
