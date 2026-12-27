@@ -272,7 +272,10 @@ version word is answered ahead of the parse.
   its first line lists the whole candidate, each host with the digests of
   its two keys and each shard with its layout:
   `no directory file stands at <path>, so the candidate is compared with no earlier directory and passes the directory file's checks: version 1; format 2; zone_hold false; host_roles_max 10; host 11 listed, active, instance i-0123456789abcdef0, zone 1, partition 1, color 0, report key SHA-256 of its 32 bytes <digest>, request key SHA-256 of its 32 bytes <digest>; shard 1 listed, units 64, slots 3, slot_units 3, entries 64`.
-  Hold every value of that line to the approved one: each later version
+  Hold every value of that line to the approved one, or the second line's
+  digest to the approved file's, as
+  [the first file's rule](../runbooks/failover/README.md#the-zones-first-file)
+  states: each later version
   keeps a host's instance and zone and keeps a retired host retired, so no
   later edit sets right a wrong instance, two instances exchanged or a
   host listed `retired`. The line states the checks that ran: the

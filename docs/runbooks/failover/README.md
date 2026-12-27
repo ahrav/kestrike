@@ -1485,7 +1485,7 @@ file, since no later version sets right a host's instance or a host listed `reti
 `--retire <host>` for each host that the file lists `retired`.
 
 The first line holds one phrase for each host, each shard and each disk, and two key digests in each host's phrase,
-all on one line of the terminal. Where the holder of the approved file hands over the 64 digits that
+all on one line of output. Where the holder of the approved file hands over the 64 digits that
 `sha256sum -- <the approved file>` prints, hold the candidate by them: the second line of part 4 prints those digits
 behind `SHA-256 of its bytes` only for a candidate whose bytes are the approved file's, and equal bytes hold every
 value, each key and the `format` among them. Behind other digits the candidate is not the approved file: stop. With
