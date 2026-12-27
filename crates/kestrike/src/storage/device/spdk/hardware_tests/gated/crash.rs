@@ -3155,6 +3155,7 @@ pub(crate) fn checking<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
+    let _said = super::super::cell::said::Deferred::begin();
     let held = {
         let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
         if let Some((open, ledger)) = &exercise.peer {
@@ -3272,7 +3273,6 @@ fn concluded(
     book: Book,
     out: &mut impl Write,
 ) -> i32 {
-    let _said = super::super::cell::said::Deferred::begin();
     let witnesses = (reads.session, reads.adopted);
     let judgment = read_start(exercise, sampled, witnesses, handed)
         .map_err(|why| (None, why))

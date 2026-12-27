@@ -168,6 +168,7 @@ pub(super) fn marking(
         Err(why) => return usage(&why),
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let _said = Deferred::begin();
     let admitted = match locked(base, "mark") {
         Ok(admitted) => admitted,
         Err(exit) => return exit,
