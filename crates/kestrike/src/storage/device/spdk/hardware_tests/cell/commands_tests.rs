@@ -6007,6 +6007,35 @@ fn the_owner_of_the_last_start_enters_once() {
     );
 }
 
+/// A gated owner writes the endings record of its start behind that start's tenure record, and no other
+/// command writes it. Where it is the one owner record that stands of the last start, an owner of that start
+/// has run: a second owner is refused at its entry and leaves no tenure record, whether the entry is empty or
+/// ends in a cut line. With no such entry the owner enters.
+#[test]
+fn a_second_owner_is_refused_where_the_start_s_one_owner_record_is_its_endings_entry() {
+    let _quiet = super::binding::spawn_quiet();
+    let entry = |endings: Option<&[u8]>| {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        started(&scratch.anchored(), 1);
+        if let Some(held) = endings {
+            std::fs::write(dir.join(record_name("endings", 1)), held).unwrap();
+        }
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let entry = entered(&base, 1, lock).map(drop);
+        let code = entry.map_err(|refused| refused.code);
+        (code, dir.join(record_name("tenure", 1)).is_file())
+    };
+    assert_eq!(entry(None), (Ok(()), true), "no endings entry");
+    let refused = || (Err("entered".to_owned()), false);
+    let (empty, cut) = (&b""[..], &b"{\"form\":1,\"run\":\"made"[..]);
+    assert_eq!(
+        [entry(Some(empty)), entry(Some(cut))],
+        [refused(), refused()],
+        "an empty entry and one that ends in a cut line"
+    );
+}
+
 #[test]
 fn an_empty_start_history_admits_no_owner_at_its_entry_behind_its_attach_or_at_its_handback() {
     let _quiet = super::binding::spawn_quiet();

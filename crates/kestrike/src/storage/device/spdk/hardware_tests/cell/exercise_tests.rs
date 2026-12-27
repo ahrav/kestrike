@@ -2647,6 +2647,58 @@ fn a_start_with_no_tenure_record_keeps_the_clean_stop_and_one_with_a_tenure_reco
     assert!(!clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
 }
 
+/// A gated owner writes the endings record of its start behind that start's tenure record, and no other
+/// command writes it, so an entry at its name counts by the name, empty or ending in a cut line. Beside its
+/// start record and no tenure record `clean` refuses the entry by name, as it refuses an entry of each of the
+/// cell's four owned kinds there. Where the entry alone names its start, `clean` visits that start and
+/// refuses the missing start record. With no endings entry the start is passed and the clean stop ahead of it
+/// is read.
+#[test]
+fn clean_counts_an_earlier_start_s_endings_entry_and_refuses_it_with_no_tenure_record() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    let first = cycle.filled(&mut rig, End::Clean);
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    let start = start_record(base, 2, BOOT, (cycle.clock.get(), None, None), true);
+    let read = || clean(dir, 3, &first, base);
+    assert_eq!(read(), Ok(true), "no entry names the start 2");
+    cycle.publish("start", 2, &start);
+    assert_eq!(read(), Ok(true), "the start 2 left no owner record");
+    let untenured = |kind: &str| {
+        let name = record_name(kind, 2);
+        Err(format!("{name} stands with no tenure record of its start"))
+    };
+    for kind in ["open", "ready", "took", "end"] {
+        let entry = dir.join(record_name(kind, 2));
+        std::fs::write(&entry, b"{}\n").unwrap();
+        assert_eq!(read(), untenured(kind));
+        std::fs::remove_file(entry).unwrap();
+    }
+    let entry = dir.join(record_name("endings", 2));
+    let (empty, cut) = (&b""[..], &b"{\"form\":1,\"run\":\"made"[..]);
+    let counted = [empty, cut].map(|held| {
+        std::fs::write(&entry, held).unwrap();
+        let beside = read();
+        std::fs::remove_file(dir.join(record_name("start", 2))).unwrap();
+        let alone = read();
+        cycle.publish("start", 2, &start);
+        (beside, alone)
+    });
+    let refused = || {
+        (
+            untenured("endings"),
+            Err("no start record stands".to_owned()),
+        )
+    };
+    assert_eq!(
+        counted,
+        [refused(), refused()],
+        "the entry beside its start record and alone, empty and ending in a cut line"
+    );
+    std::fs::remove_file(entry).unwrap();
+    assert_eq!(read(), Ok(true), "the endings entry gone");
+}
+
 #[test]
 fn a_start_or_open_record_of_another_run_cycle_form_or_ordinal_is_refused() {
     let scratch = Scratch::new();
