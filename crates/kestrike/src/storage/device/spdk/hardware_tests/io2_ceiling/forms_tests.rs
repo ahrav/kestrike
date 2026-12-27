@@ -51,10 +51,10 @@ const CURED: [(&str, &str); 13] = [
         r#""a path that the check reads to an entry other than the owner lock's file in the state directory""#,
         r#""a path that the check reads to an entry apart from the owner lock's file and from each entry of the state directory that the lock's acquisition can remove or move""#,
     ),
-    // The probed volume is held to the serial that the caller names, by the input check's one read of it.
+    // The probed volume is held to the serial that the caller names, by the input check's one read of it. A binding on record is refused first, since the probe gives the recorded serial for one of this boot.
     (
         "volume_admitted((device.step, device.size), inputs.bytes)?;",
-        "let named = cell_form::serial_named(var, &inputs); serial_admitted(named.as_deref(), &device.serial)?; volume_admitted((device.step, device.size), inputs.bytes)?;",
+        "volume_admitted((device.step, device.size), inputs.bytes)?; let named = cell_form::serial_named(var, &inputs); serial_admitted(named.as_deref(), &device.serial)?;",
     ),
     // The stop mark is opened for data, under both locks, only behind a read of its type.
     (

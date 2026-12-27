@@ -19,7 +19,7 @@ pub(super) fn probed(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Resul
     read(lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))
 }
 
-/// The cell's probe as this entry needs it. [`probed`] has read the stop mark and the admission compares the serial, so neither is asked for here. A volume that a mappings record of this boot names is returned as recorded, with sysfs unread: the admission refuses every binding on record by its step.
+/// The cell's probe as this entry needs it. [`probed`] has read the stop mark and the admission compares the serial, so neither is asked for here. A volume that a mappings record of this boot names is returned as recorded, with sysfs unread: the admission refuses every binding on record by its step, ahead of the comparison of the serial.
 fn device_by(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Result<Device, String> {
     let host = kind.host();
     let namespace = (inputs.device.file_name())
