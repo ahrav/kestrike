@@ -2800,7 +2800,7 @@ impl Host {
         let Ok(inside) = resolved.strip_prefix(&real) else {
             return true;
         };
-        let Some((places, left)) = entry
+        let Some((places, left, _)) = entry
             .strip_prefix(base)
             .ok()
             .and_then(|below| lookups(root, &real, below))
@@ -3801,19 +3801,23 @@ fn block_device(opened: &fs::Metadata, number: (u32, u32)) -> bool {
 /// path and returns `ELOOP` at the next one.
 pub(super) const LINKS_FOLLOWED: u32 = 40;
 
-/// The places where a name is looked up on the way of `below`, an entry's
-/// path below `real`, the canonical name of its base, as [`walk_names`]
-/// hands them on: each with what the walk saw there, a name or a link, and
-/// relative to `root` as the mount table names places. A place outside
-/// `real` is kept, since [`Host::covered`] holds each place against both
-/// names of the base. A place outside `root` has no name in the table and
-/// is left out. The flag beside the places is the walk's report that a
-/// parent step, or the absolute text of a followed link, put it at a place
-/// outside `real`.
+/// The places where a name is looked up on the way of `below`, a path
+/// walked from `start`, as [`walk_names`] hands them on: each with what
+/// the walk saw there, a name or a link, and relative to `root` as the
+/// mount table names places. For an entry, `start` is the canonical name
+/// of its base and `below` the entry's path below it; [`base_lookups`]
+/// walks a base's own spelling from the place the kernel starts it at. A
+/// place outside `start` is kept, since [`Host::covered`] holds each place
+/// against both names of the base. A place outside `root` has no name in
+/// the table and is left out. Two flags stand beside the places. The
+/// first is the walk's report that a parent step, or the absolute text of
+/// a followed link, put it at a place outside `start`. The second is
+/// whether the walk reached the end of `below`: an absent name ends it
+/// ahead of that, with the places up to the name.
 ///
 /// `None` where the walk gives none: reading a name or a link fails, or it
 /// follows more than [`LINKS_FOLLOWED`] links.
-fn lookups(root: &Path, real: &Path, below: &Path) -> Option<(Vec<(Seen, PathBuf)>, bool)> {
+fn lookups(root: &Path, start: &Path, below: &Path) -> Option<(Vec<(Seen, PathBuf)>, bool, bool)> {
     let mut places = Vec::new();
     let mut left = false;
     let mut note = |seen, place: &Path| match seen {
@@ -3824,20 +3828,20 @@ fn lookups(root: &Path, real: &Path, below: &Path) -> Option<(Vec<(Seen, PathBuf
             }
         }
     };
-    walk_names(below, real, &mut note)?;
-    Some((places, left))
+    let ended = walk_names(below, start, &mut note)?;
+    Some((places, left, ended))
 }
 
 /// The places where a name is looked up while the kernel resolves `base`
 /// as its host spells it, as [`walk_names`] hands them on from the place
 /// the kernel starts at: the thread's root directory, or the working
-/// directory for a `base` that is not absolute. It keeps each place below
-/// `root` with what the walk saw there, relative to `root`, as [`lookups`]
-/// keeps an entry's. [`Host::covered`] holds each against the names of
-/// the base in a judgment and leaves out a place under none of them: the
-/// names above and beside a base are no part of it. The walk reports a
-/// step [outside](Seen::Outside) against the place it starts at, which
-/// says nothing of the base, so that report is dropped.
+/// directory for a `base` that is not absolute. [`lookups`] keeps each
+/// place below `root` with what the walk saw there, relative to `root`,
+/// as it keeps an entry's. [`Host::covered`] holds each against the
+/// names of the base in a judgment and leaves out a place under none of
+/// them: the names above and beside a base are no part of it. The walk
+/// reports a step [outside](Seen::Outside) against the place it starts
+/// at, which says nothing of the base, so that report is dropped.
 ///
 /// The working directory is the one the calling thread holds, and the walk
 /// starts at the name the kernel prints for it. A mount over that
@@ -3861,16 +3865,8 @@ pub(super) fn base_lookups(root: &Path, base: &Path) -> Option<Vec<(Seen, PathBu
             (place_of(&printed)? == held).then_some(printed)?
         }
     };
-    let mut places = Vec::new();
-    let mut note = |seen, place: &Path| match seen {
-        Seen::Outside => {}
-        Seen::Name | Seen::Link => {
-            if let Ok(rooted) = place.strip_prefix(root) {
-                places.push((seen, rooted.to_path_buf()));
-            }
-        }
-    };
-    walk_names(base, &start, &mut note)?.then_some(places)
+    let (places, _, ended) = lookups(root, &start, base)?;
+    ended.then_some(places)
 }
 
 /// Whether `below`, a place below the `proc` base under one of its names,
