@@ -1509,8 +1509,9 @@ const BIND_FIRST: &str = "give KESTRIKE_MAPPINGS the mappings path of the state 
 /// # Errors
 ///
 /// `instance and boot` when the host shows no instance and boot as the binder stamps them
-/// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's mount
-/// table cannot be read or checked. Otherwise the instance or boot differs from the recorded value, or the
+/// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, its file does not
+/// stand on the mount the cover rule accepts, the host refuses `openat2`, or the thread's mount table cannot be
+/// read or checked. Otherwise the instance or boot differs from the recorded value, or the
 /// mappings lack an NVMe binding.
 /// For a record from another boot, the error's second line names the release of `state_dir`.
 fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded, String> {
