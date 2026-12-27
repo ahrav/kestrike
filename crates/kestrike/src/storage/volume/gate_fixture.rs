@@ -460,6 +460,14 @@ pub(crate) struct Registry {
 pub(crate) type Control = Rc<RefCell<Registry>>;
 
 /// A driver that adds reservation commands to a simulated device.
+///
+/// Inside one pick the simulated device's completions go ahead of the reservation completions, which is one
+/// schedule a device may give: a reservation completion that was ready before a device completion still goes out
+/// behind it wherever both fit in one pick. A reservation completion that was eligible and that a pick left out for
+/// want of room is not left out twice: the next pick hands it over ahead of the device's completions, so a ready
+/// reservation completion waits through at most the pick that had no room for it. That is a bound in picks. It is
+/// no bound in time and no claim of the order in which a device completes its commands. A reservation command that
+/// the registry's `budget` holds is not left out and takes no place ahead of the device's completions.
 #[cfg(test)]
 pub(crate) struct Reserving {
     inner: SimDisk,
@@ -475,6 +483,9 @@ pub(crate) struct Reserving {
     /// Set once the inner device proved its stop; every later reservation submit refuses `DeviceGone`.
     stopped: bool,
     drained: bool,
+    /// The last pick left a reservation completion out for want of room alone: the registry's `budget` let it out
+    /// and the sink had no place left for it.
+    left_out: bool,
 }
 
 #[cfg(test)]
@@ -577,6 +588,7 @@ pub(crate) fn reserving_as(
         pending: VecDeque::new(),
         stopped: false,
         drained: false,
+        left_out: false,
     }
 }
 
@@ -746,6 +758,9 @@ impl Reserving {
                 return;
             }
         }
+        if std::mem::take(&mut self.left_out) {
+            self.hand_over(sink);
+        }
         match PICK_CAP.with(Cell::get) {
             Some(cap) => {
                 let room = cap.min(sink.remaining());
@@ -759,6 +774,15 @@ impl Reserving {
             }
             None => self.inner.pick_completions(sink),
         }
+        self.hand_over(sink);
+        let held = self.registry.borrow().budget == Some(0);
+        self.left_out = !self.pending.is_empty() && !held;
+        self.drained = self.inner.drained() && (self.pending.is_empty() || held);
+    }
+
+    /// Hands over the pending reservation completions that the registry's `budget` lets out, in the order of their
+    /// submits, for as long as the sink has room. Each command executes right before its push.
+    fn hand_over(&mut self, sink: &mut CompletionSink<'_>) {
         let mut registry = self.registry.borrow_mut();
         crate::instrument::unmeasured(|| {
             while registry.budget != Some(0) && sink.remaining() > 0 {
@@ -789,13 +813,10 @@ impl Reserving {
                 }
             }
         });
-        let held = registry.budget == Some(0);
-        drop(registry);
-        self.drained = self.inner.drained() && (self.pending.is_empty() || held);
     }
 }
 
-// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands. I12 a pick runs the simulated device's pick first and then takes each reservation command out of `pending` right before its one push, so a pick of that device that unwinds leaves every pending reservation command for a later pick; with `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes.
+// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands. I12 a pick takes each reservation command out of `pending` right before its one push, so each pushed completion is its token's one report and every command not pushed stays pending for a later pick. Where the pick before left a ready reservation completion out for want of room, the pick hands the pending reservation completions over first and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves those completions pushed, once; in every other pick the simulated device's pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes.
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
