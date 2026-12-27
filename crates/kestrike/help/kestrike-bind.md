@@ -574,7 +574,10 @@ with `master`, and one that another device is stacked on with `upper`.
 An IPv4 address of the ENI refuses the bind with `label` under a label
 other than the ENI's name, as `ens6:1` is, with `scope` at a scope other
 than `global` or inside 127.0.0.0/8, with `peer` where it names a peer,
-and with `deprecated` where it is deprecated; an IPv6 address of the ENI
+with `deprecated` where it is deprecated, and with `addresses` where
+its object in the address listing holds a member outside those named
+above, as `tentative` or `protocol`, or one of them in another type or
+range, as a prefix length above 32; an IPv6 address of the ENI
 other than one link-local address refuses it with `ipv6`. A route of the
 ENI in a table other
 than main, apart from the kernel's local-table entries of its addresses,
@@ -611,8 +614,10 @@ neither one of the ENI's addresses nor inside a prefix route the kernel
 adds with an address or a link-scope or host-scope route that release
 replays first; a route with `onlink` needs neither, and an IPv6 gateway
 must be link-local or `onlink`, on an ENI whose MTU is at least 1280 and
-a host whose `net.ipv6.conf.default.disable_ipv6` is 0. An address or
-route line with whitespace outside ASCII refuses.
+a host whose `net.ipv6.conf.default.disable_ipv6` is 0. A
+route line with whitespace outside ASCII refuses. An address has no
+line of its own: a label that holds such whitespace is a label other
+than the ENI's name and refuses with `label`.
 The routes of the host's other devices, and its `blackhole`,
 `unreachable`, `prohibit`, `throw`, `nat` and `xresolve` routes, which
 belong to no device, do not refuse the bind, with these exceptions: a
