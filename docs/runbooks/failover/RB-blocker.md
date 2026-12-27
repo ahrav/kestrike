@@ -3398,9 +3398,10 @@ Deviation of step I1 tells the two apart.
   owner's last bump. With `binding: none` and `attempts: 0`, take the instance from the one `event:` line of the active
   volume's record (`kestrike-record 'volume#<volume id>'`). A record that gives no instance by either line takes the
   last line of the table.
-- **Action:** on the reconciler service of this tree, read `holds.warm_up` of the row's document first: where it
-  reads false, the row takes no line of the table and goes by the Deviation's sentences on a run that left its
-  warm-up. In every other case read the state of that instance from the provider:
+- **Action:** on the reconciler service of this tree, read `holds.warm_up` of the row's document first. Where it
+  reads false, read the instance all the same: the line of `running` and `pending` says nothing of the host, and a
+  row on that line goes by the Deviation's sentences on a run that left its warm-up. Every other line holds, since
+  it rests on the provider's answer. In every case read the state of that instance from the provider:
   `aws ec2 describe-instances --profile {ec2_read_profile} --region {region} --instance-ids <instance id> --query 'Reservations[].Instances[].{id:InstanceId,state:State.Name,launch:LaunchTime}'`.
   Take the line of the table below that fits the answer. The step changes nothing: an act on an instance that the
   table names is no act of this step. [RB-retirement](RB-retirement.md#a-single-reach-shard) says how to read whether
@@ -3421,14 +3422,16 @@ Deviation of step I1 tells the two apart.
   A run that left its warm-up, which `holds.warm_up` false shows on the reconciler service of this tree:
   this service leaves its warm-up only behind a tick whose directory listed
   no host in the zone, and each shard of single reach then reads `LossUnconfirmed` until the service starts again,
-  wherever its volume's health and its replacement give it no other state. The table does not apply to such a row:
-  the row shows nothing of the host and nothing of the device, either way. `shard-blocked` has stood since the
+  wherever its volume's health and its replacement give it no other state. The line of `running` and `pending` does
+  not apply to such a row: the row shows nothing of the host and nothing of the device, either way. Every other line
+  of the table applies to it and gives its act. `shard-blocked` has stood since the
   third status of the run that held such a row and fires for no shard that blocks behind it: a row that turns
   `VolumeImpaired`
   raises no firing, so read the zone's rows at each read of the document. On a row of reach `attached`, read the
   state and status of the active volume as [RB-correlated-hold](RB-correlated-hold.md) step 1 does: a volume in
-  state `error` is recorded and goes to [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone). No listing
-  shows a disk of reach `instance`: record its health as unread. Record each row with the document's `holds` and
+  state `error` is recorded and goes to [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone). No volume
+  listing shows a disk of reach `instance`: the instance's state is the one sign of it, so on the line of `running`
+  and `pending` record its health as unread. Record each row with the document's `holds` and
   `complete`, and escalate to `{escalation_owner}` with them as a run that left its warm-up. A start of the unit
   over a directory that lists a host of the zone puts the hold back, and the rows then read `Protected`, or
   `Initial` at `E = 0`. No step of
