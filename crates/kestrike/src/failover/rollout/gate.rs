@@ -343,8 +343,8 @@ pub enum Command {
     Removed { shard: Shard, directory: u64 },
 }
 
-/// A command's decision. A replayed `Handoff` answers `Admitted` with the action its first effect admitted, which
-/// admits nothing new, for the life of the gate: the gate keeps each handoff's row as its receipt and refuses a
+/// A command's decision. While the gate holds the handoff's row as its receipt, a replayed `Handoff` returns
+/// `Admitted` with the action recorded in that receipt. The gate refuses a
 /// handoff under a new id once the gate holds [`MAX_HOSTS`] handoff receipts ([`Reason::Receipts`]). A gate's
 /// first rebuild restores the controller's log and, as receipts, the abandoned and replaced handoffs of the
 /// record it takes ([`Handover`]). The tick's outcome marks an answer from a receipt ([`Detail::Receipt`]).

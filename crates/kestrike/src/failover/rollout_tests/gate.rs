@@ -2108,7 +2108,7 @@ fn the_standby_of_an_omitted_shard_that_the_listing_shows_detached_is_admitted()
 /// volume.
 #[test]
 fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_attachment() {
-    let cases: [(&str, Relist); 3] = [
+    let cases: [(&str, Relist); 4] = [
         ("the listing holds no row of the volume", rowless),
         ("two rows of the volume differ", |rows| {
             let mut rows = owner_alone(rows)?;
@@ -2118,6 +2118,18 @@ fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_at
             rows.push(again);
             Some(rows)
         }),
+        (
+            "two rows of the volume differ and each alone reads host 1 detached",
+            |rows| {
+                let mut rows = owner_alone(rows)?;
+                let held = rows.iter().find(|row| row.volume == volume(SIXTH));
+                let mut again = held.expect("the fixture lists shard 6's volume").clone();
+                again.attachments.clear();
+                again.condition.state = ListedVolumeState::Available;
+                rows.push(again);
+                Some(rows)
+            },
+        ),
         ("a row names an attachment that is no instance", |rows| {
             let mut rows = owner_alone(rows)?;
             let row = rows.iter_mut().find(|row| row.volume == volume(SIXTH));

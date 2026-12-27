@@ -352,12 +352,15 @@ fn an_exit_at_another_tenure_than_a_row_s_own_is_no_exit_of_that_row_or_of_its_c
     assert_eq!(flying(&gate, &mut world).1, before);
 
     let (mut gate, mut world, handoff) = abandoned_handoff();
-    record_past_the_tenure(&mut world, &handoff);
+    cancel_resumed(&mut world, &handoff);
     world.later(20);
     let ended = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(ended.abandoned, []);
     assert_eq!(flying(&gate, &mut world).1, 0);
     cancel_received(&mut world, &handoff);
+    assert_eq!(flying(&gate, &mut world).1, 0);
+    world.entry(handoff.shard.0.get()).tenure = tenure(&handoff, 1);
+    assert_eq!(gate.handover().abandoned(), [handoff]);
     assert_eq!(flying(&gate, &mut world).1, 1);
 }
 
