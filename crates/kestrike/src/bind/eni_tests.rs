@@ -5491,7 +5491,7 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 /// case the mark that stands past the last. Root entries alone under a
 /// census that moves across every listing are not believed either: the
 /// capture takes its six listings of the routes and refuses, and the case
-/// reads the seventh itself. Nor is a
+/// reads the seventh itself, with the census that stood ready around it. Nor is a
 /// listing across a deletion the census counts believed where it agrees
 /// with an earlier one under a still census: behind root entries alone
 /// under a still census and the same across a deletion, the next two
@@ -5568,10 +5568,12 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     listings.all_taken();
     let (fixture, kernel) = namespace();
     // The address table settles in two listings under a still census. Each of the six listings of the
-    // routes then stands across a deletion the census counts, and a seventh stands ready behind them.
+    // routes then stands across a deletion the census counts. A seventh listing stands ready behind them
+    // under a still census of its own, so a capture that took it would read it whole.
     let listings = table_reads(&fixture, LISTING, &[roots.as_str(); 7]);
     let mut moved = vec![(0, 0), (0, 0)];
     moved.extend(EVERY_LISTING_MOVED);
+    moved.push((6, 6));
     let moved = censuses(&moved);
     let census: Vec<&str> = moved.iter().map(String::as_str).collect();
     let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &census);
@@ -5579,6 +5581,13 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
         fixture.host.net_state(&kernel, "ens6"),
         tables,
         "root entries alone in every listing, each across a deletion the census counts"
+    );
+    let census =
+        || fs::read_to_string(fixture.root.join("proc/thread-self/net/rt6_stats")).unwrap();
+    assert_eq!(
+        [census(), census()],
+        [rt6_stats(2, 6), rt6_stats(2, 6)],
+        "the capture took the census around six listings and left that of a seventh"
     );
     assert_eq!(
         fs::read_to_string(fixture.root.join(LISTING)).unwrap(),
