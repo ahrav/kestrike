@@ -38,7 +38,7 @@
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
    "region": [{"flat": true}],
    "in": ["| State `Replacing` with the blocker `NoEligibleHost` | The shard's disk is lost, and no disk that the directory lists holds its layout on a host that can take the role: each one is too small or in use, or its host fails a condition, the owner's host at its roles' cap among them |"],
-   "order": ["| State `Replacing` with the blocker `NoEligibleHost` |", "| State `Replacing`, with any other blocker or none | A replacement is under way, or due in a loop whose gate is closed |"]},
+   "order": ["| State `Replacing` with the blocker `NoEligibleHost` |", "| State `Replacing`, with any other blocker or none | A replacement is under way, or due in a loop whose gate is closed."]},
   {"case": "the_committed_runbooks_name_the_disk_to_bind_where_no_listed_disk_fits",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"step": "L2", "field": "Target proof"}],
