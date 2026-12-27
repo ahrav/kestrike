@@ -150,3 +150,42 @@ fn a_start_under_the_plan_s_layout_behind_a_format_under_the_small_one_clears_th
     assert!(reset > formatted);
     assert_eq!(roots_of(&store, PLAN.units), [Some(reset); 2]);
 }
+
+#[test]
+fn an_adoption_under_an_unbound_authority_writes_both_roots_and_no_byte_of_the_region() {
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
+        let under = |attempts| {
+            ServingAuthority::fixture_under(session_at(1, attempts))
+                .store_labeled(StoreLabel::Unrecorded)
+        };
+        let store = used_media(1 << 22);
+        {
+            let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+            let (disk, control) = device(&store, 16_384);
+            let mut volume = attach_with(&storage, &arena, disk, under(2));
+            let outcome = run(&mut volume, &control, 64);
+            assert_eq!(outcome, MetadataOutcome::Unformatted, "{write:?}");
+            volume
+                .format_from(fixture_format)
+                .expect("two invalid roots");
+            assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Open);
+        }
+        assert!(used_behind_the_roots(&store), "{write:?}: the format");
+
+        let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+        let (disk, control) = device(&store, 16_384);
+        let mut volume = attach_with(&storage, &arena, disk, under(3));
+        let outcome = run(&mut volume, &control, 64);
+        assert_eq!(outcome, MetadataOutcome::Bootstrapping, "{write:?}");
+        assert!(volume.adoption().is_some(), "{write:?}");
+        assert_eq!(written(&control), [], "{write:?}: ahead of the adoption");
+
+        volume.adopt();
+        let outcome = run(&mut volume, &control, 64);
+        assert_eq!(outcome, MetadataOutcome::Open, "{write:?}");
+        assert_eq!(written(&control), ROOTS, "{write:?}: the adoption");
+        assert!(used_behind_the_roots(&store), "{write:?}: the adoption");
+        assert_eq!(roots_of(&store, SOAK_UNITS), [Some(volume.session()); 2]);
+    }
+}
