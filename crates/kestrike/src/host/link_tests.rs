@@ -761,6 +761,13 @@ fn a_version_11_status_decodes_the_end_labels_of_schema_10_and_refuses_an_ended_
     carrying.extend(kept.encode_as::<ENTRY_10>().unwrap());
     assert_eq!(decode(&carrying), Err(LinkError::Field));
     assert_eq!(decode(&sealed), Ok(same));
+    let carried = Status {
+        entry: Some(kept),
+        ..status
+    };
+    let mut out = vec![0; STATUS_LEN];
+    assert_eq!(encode_status(&carried, &mut out), Err(LinkError::Field));
+    assert_eq!(out, vec![0; STATUS_LEN]);
 }
 
 #[test]

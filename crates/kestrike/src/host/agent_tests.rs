@@ -9045,6 +9045,33 @@ fn a_refused_transfer_tickets_once_behind_its_successor_s_status_and_again_behin
 }
 
 #[test]
+fn a_status_whose_entry_names_an_ended_exit_seals_no_entry_and_counts_as_refused() {
+    use crate::failover::report::ExitStatus;
+    let records = [record(1, OWN, Some(11))];
+    let (_, left) = leaving(1, ExitStatus::Exited);
+    let plain = successor(1, 1);
+    let supplied = Status {
+        entry: plain.entry.map(|entry| VolumeEntry {
+            ended_exit: Some(left),
+            ..entry
+        }),
+        ..plain
+    };
+    assert!(supplied.entry.unwrap().encode().is_ok());
+    for (status, sealed, refused) in [(plain, 1, 0), (supplied, 0, 1)] {
+        let mut agent = synced(&records, &[status]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        assert_eq!(
+            (report.entries.len(), out.entries_refused),
+            (sealed, refused)
+        );
+    }
+}
+
+#[test]
 fn a_failed_transfer_whose_record_passes_its_next_tenure_ahead_of_a_report_tickets_at_the_first_report()
  {
     use crate::failover::report::alarm_tests::fired_on_entries;

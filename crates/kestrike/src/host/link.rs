@@ -472,6 +472,9 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         .map(VolumeEntry::encode)
         .transpose()
         .map_err(LinkError::Entry)?;
+    if status.entry.is_some_and(|entry| entry.ended_exit.is_some()) {
+        return Err(LinkError::Field);
+    }
     let mut out = header(out, STATUS_LEN, Kind::Status, VERSION)?;
     let present = [
         (status.tenure.is_some(), TENURE),
