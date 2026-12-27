@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::super::capture_tests::{policy_every, shard_record};
+use super::super::cover_tests::{entry, hold, key_on, pages};
 use super::super::step_tests::{NEVER, STEP_US, fill, step_duties_on, tick_fills};
 use super::super::tests::Filling;
 use super::{leaked, linked};
@@ -9,10 +10,10 @@ use crate::failover::records::{Namespace, Reach};
 use crate::failover::report::VolumeEntry;
 use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries, timed_fired_on_entries};
 use crate::failover::serving::State;
-use crate::host::Exit;
 use crate::host::duties::Open;
 use crate::host::serve::loop_tests::staged_over;
 use crate::host::serve::tests::{content, warm_volume_certified};
+use crate::host::{Exit, Rerun};
 use crate::net::{Outcome as Fetched, SessionState};
 use crate::storage::store::dynamo::{Dynamo, Fault};
 use crate::storage::store::sim::{Faulting, Shared};
@@ -79,6 +80,7 @@ struct Through {
     entries: Vec<VolumeEntry>,
     /// The index in `entries` of the first entry sealed inside the window.
     opened_at: usize,
+    acknowledged: usize,
     ahead: Stretch,
     inside: Stretch,
 }
@@ -105,6 +107,10 @@ fn rows_fired(entries: &[VolumeEntry]) -> Vec<(String, usize)> {
 }
 
 fn through(answers: Answers, window: usize) -> Through {
+    through_holding(answers, window, false)
+}
+
+fn through_holding(answers: Answers, window: usize, holds: bool) -> Through {
     staged_over(warm_volume_certified(1), |mut stage| {
         let link = leaked();
         let switch = Rc::new(Cell::new(Answers::Sound));
@@ -120,6 +126,7 @@ fn through(answers: Answers, window: usize) -> Through {
         let mut entries = Vec::new();
         let (mut opened_at, mut ahead, mut counts) = (None, Stretch::default(), Stretch::default());
         let (mut turn, mut due, mut key) = (0_u64, 0_u32, 11_u8);
+        let mut acknowledged = 0;
         let mut filling: Filling<'_> = None;
         let (served, _) = stage.serve_until(
             |rounds, _, _| {
@@ -142,6 +149,7 @@ fn through(answers: Answers, window: usize) -> Through {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                acknowledged += duties.acknowledged().len();
                 tick_fills(storage, now);
                 if let Some(status) = link.status.take() {
                     entries.extend(status.entry);
@@ -155,6 +163,10 @@ fn through(answers: Answers, window: usize) -> Through {
                 if opened_at.is_none() && counts.fills_acknowledged >= FILLS_AHEAD {
                     switch.set(answers);
                     opened_at = Some(entries.len());
+                    if holds {
+                        let page = pages(owner);
+                        hold(owner, entry(key_on(0, page, 0)));
+                    }
                     (counts.gets_whole, counts.gets_other) = gets.replace((0, 0));
                     ahead = std::mem::take(&mut counts);
                 }
@@ -198,6 +210,7 @@ fn through(answers: Answers, window: usize) -> Through {
             exit: served.exit,
             entries,
             opened_at: opened_at.expect("the window opened"),
+            acknowledged,
             ahead,
             inside: counts,
         }
@@ -301,4 +314,33 @@ fn a_row_fires_while_an_owner_s_store_reads_fail_and_its_writes_commit() {
         [("store-unavailable-rate".to_owned(), 1)],
         "{unavailable} failed reads"
     );
+}
+
+#[test]
+fn a_denied_owner_s_held_invalidate_ends_its_tenure_with_no_row_fired() {
+    let ran = through_holding(Answers::Denied, WINDOW, true);
+    assert_eq!(ran.exit, Exit::Rerun(Rerun::Withdrawn));
+    assert_eq!(
+        ran.acknowledged, 0,
+        "the denied page write acknowledges nothing"
+    );
+    assert_eq!(
+        ran.entries.len(),
+        ran.opened_at + 1,
+        "the tenure's last status"
+    );
+    assert_eq!(store_gains(&ran), [0, 0, 1], "the denied page write");
+    assert_eq!(rows_fired(&ran.entries), []);
+}
+
+#[test]
+fn control_a_held_invalidate_that_commits_leaves_the_owner_serving_with_no_row_fired() {
+    let ran = through_holding(Answers::Sound, WINDOW, true);
+    serves_through_the_window(&ran);
+    assert_eq!(
+        ran.acknowledged, 1,
+        "the page write acknowledges the held INVALIDATE"
+    );
+    assert_eq!(store_gains(&ran), [0, 0, 0]);
+    assert_eq!(rows_fired(&ran.entries), []);
 }
