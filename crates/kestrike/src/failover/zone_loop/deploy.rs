@@ -984,6 +984,7 @@ pub(super) fn held(
             let slot = (view.census.as_ref().ok()).and_then(|census| census.slot(shard));
             let unserved = need == Some(Need::Standby)
                 || record.standby != Some(to)
+                || silent.contains(&shard)
                 || displaced(view, records, slot, silent.contains(&shard)).is_some();
             let undelivered = unserved && idle(view, action, record.active);
             (need != Some(Need::Fresh) && !undelivered).then_some((shard, to))

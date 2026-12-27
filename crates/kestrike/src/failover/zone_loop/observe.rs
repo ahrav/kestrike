@@ -136,9 +136,13 @@ impl Reports {
         let Ok(view) = &observation.zone else {
             return Self::Doubted;
         };
+        let retired = |host: Host| {
+            let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
+            at.is_ok_and(|at| view.hosts[at].entry.state == DirectoryState::Retired)
+        };
         let told = observation.complete.reports
-            && observation.refused.is_empty()
-            && observation.absent.is_empty();
+            && (observation.refused.iter()).all(|&(host, _)| retired(host))
+            && observation.absent.iter().all(|&host| retired(host));
         if !told {
             return Self::Doubted;
         }
@@ -146,6 +150,7 @@ impl Reports {
         let heard = |seen: &HostView| seen.advanced_us.is_some() && seen.held_us <= fresh_us;
         let gone = |seen: &HostView| listed && seen.verdict == HostEvidence::Lost;
         let mut unheard = (view.hosts.iter())
+            .filter(|seen| seen.entry.state != DirectoryState::Retired)
             .filter(|seen| !heard(seen) && !gone(seen))
             .map(|seen| seen.entry.host);
         match (unheard.next(), unheard.next()) {

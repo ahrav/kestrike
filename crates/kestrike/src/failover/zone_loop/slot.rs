@@ -66,6 +66,7 @@ struct Clock {
     unready: bool,
     waited: bool,
     withheld: bool,
+    paused: bool,
     /// An `Attach` step's volume read has restarted this entry's clock.
     read: bool,
 }
@@ -138,6 +139,12 @@ impl Slots {
         }
     }
 
+    pub(super) fn pause(&mut self, shard: Shard) {
+        if let Some(clock) = self.clocks.get_mut(&shard) {
+            clock.paused = true;
+        }
+    }
+
     pub(super) fn owner_waits(&mut self, shard: Shard, host: Host) {
         if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
             (clock.unready, clock.waited) = (true, true);
@@ -151,8 +158,13 @@ impl Slots {
     }
 
     pub(super) fn withheld_attaches(&self) -> impl Iterator<Item = (VolumeId, u32)> + '_ {
-        let withheld = self.clocks.values().filter(|clock| clock.withheld);
+        let withheld = (self.clocks.values()).filter(|clock| clock.withheld || clock.paused);
         withheld.filter_map(|clock| Some((clock.volume, clock.attempt.1?)))
+    }
+
+    pub(super) fn paused_attaches(&self) -> impl Iterator<Item = (VolumeId, u32)> + '_ {
+        let paused = self.clocks.values().filter(|clock| clock.paused);
+        paused.filter_map(|clock| Some((clock.volume, clock.attempt.1?)))
     }
 
     pub(super) fn unready(&self, shard: Shard, host: Host) -> bool {
@@ -317,7 +329,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let mut stood = BTreeSet::new();
         for (&shard, clock) in clocks.iter_mut() {
-            if std::mem::take(&mut clock.waited) || clock.withheld || paused {
+            let waited = std::mem::take(&mut clock.waited) | std::mem::take(&mut clock.paused);
+            if waited || clock.withheld || paused {
                 stand(clock);
                 stood.insert(shard);
             }
@@ -468,6 +481,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 unready: false,
                 waited: false,
                 withheld: false,
+                paused: false,
                 read,
             });
             if bare {

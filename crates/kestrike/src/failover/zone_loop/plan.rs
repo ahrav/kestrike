@@ -150,7 +150,8 @@
 //!   restart, until its silence window passes), stays refused `CensusFull` while that reservation stands, until an
 //!   entry becomes releasable or the cap rises.
 //! - SLOT-HOST: the census entry selects the enrollment candidate, and the shard record names the standby authorized
-//!   to take over. When the record names a live, attached standby S and the shard's entry names another host X than
+//!   to take over. When the record names an attached standby S that [`displaced`] accepts (S reads `Live`, or
+//!   reads `Unknown` on a survey whose silent set holds the shard) and the shard's entry names another host X than
 //!   the owner, at the record's generation and owner and at its attempt or an earlier one, the shard needs a standby
 //!   and does not read `Protected`. While X is not failed (`Zone::slot_failed`, or an attach of X the plan ends this
 //!   tick), the plan resumes X's enrollment: a re-reservation of X at the record's target where the entry holds an
@@ -1710,9 +1711,15 @@ impl<'a> Zone<'a> {
 
     fn name_silent(&self, plan: &mut ShardPlan, standby: Host) {
         plan.name_silent();
-        if plan.state == ShardState::StandbySilent && self.unhealthy(standby) {
+        let live = self.verdict(standby) == HostEvidence::Live;
+        if plan.state == ShardState::StandbySilent && live && self.unhealthy(standby) {
             plan.state = ShardState::StandbyUnhealthy;
         }
+    }
+
+    fn paused(&self, records: &ShardRecords) -> bool {
+        let slot = self.census.slot(records.record.shard);
+        self.displaced(records).is_none() && displaced(self.view, records, slot, true).is_some()
     }
 
     /// For the shard's census entry, [`displaced`] identifies the SLOT-HOST.
@@ -4593,7 +4600,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                     plan.state,
                     ShardState::StandbyUnknown | ShardState::OwnerUnknown
                 ) && !bound
-                    && !records.unformatted;
+                    && !records.unformatted
+                    && !zone.paused(records);
                 let claim = claim.filter(|_| owed);
                 let work = match work {
                     Work::InFlight(_, Step::Attach { host, .. }) if barred(host) => Work::Idle,
