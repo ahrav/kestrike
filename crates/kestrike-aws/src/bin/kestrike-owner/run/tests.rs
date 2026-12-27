@@ -21,6 +21,7 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -2088,11 +2089,11 @@ const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the wo
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
 /// child's own stands in that stream's place.
-fn answered_over_a_pipe(line: &[&str]) -> (Option<u8>, String) {
+fn answered_over_a_pipe(line: &[OsString]) -> (Option<u8>, String) {
     let (said, saying) = io::pipe().expect("a pipe");
     let answer = {
         let _said = swapped(saying.as_fd(), io::stderr().as_fd());
-        crate::answered(&words(line))
+        crate::answered(line)
     };
     drop(saying);
     (answer, heard(said))
@@ -2100,7 +2101,9 @@ fn answered_over_a_pipe(line: &[&str]) -> (Option<u8>, String) {
 
 /// A lab build's answers, as `main` gives them, in a child whose standard error is a pipe for each call but
 /// the last, which goes over the full device. For a first word that is none of the five lab words, with a
-/// lab word behind it, and for no word, the answer is the status of a refused command line and two lines,
+/// lab word behind it, for no word, and for a first word that is no text, the bytes of `run` and one byte
+/// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
+/// and two lines,
 /// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
 /// its module answered from a command line the entry refused. For each of the five lab words in its full
@@ -2117,13 +2120,18 @@ fn answered_over_a_pipe(line: &[&str]) -> (Option<u8>, String) {
 fn unanswered() {
     let pair = crate::lab::pair(kestrike::native::PATCHES);
     let lab_line = format!("{}{pair}\n", crate::LAB);
-    let lines: [&[&str]; 2] = [&["owner", "reset"], &[]];
-    for line in lines {
+    let undecodable = OsString::from_vec(b"run\xff".to_vec());
+    let lines = [
+        words(&["owner", "reset"]),
+        Vec::new(),
+        vec![undecodable, "reset".into()],
+    ];
+    for line in &lines {
         let refusal = (Some(2), format!("{lab_line}{UNANSWERED}"));
         assert_eq!(answered_over_a_pipe(line), refusal, "{line:?}");
     }
     let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
-    let answer = answered_over_a_pipe(&["reset"]);
+    let answer = answered_over_a_pipe(&words(&["reset"]));
     assert_eq!(answer, (Some(2), format!("{lab_line}{usage}")), "`reset`");
     let run: Vec<&str> = std::iter::once("run")
         .chain(line(Path::new("relative.conf"), "1", "none"))
@@ -2135,7 +2143,7 @@ fn unanswered() {
         &["status", "--config", "relative.conf"],
         &run,
     ];
-    let answers = forms.map(answered_over_a_pipe);
+    let answers = forms.map(|form| answered_over_a_pipe(&words(form)));
     drop(std::panic::take_hook());
     for (form, answer) in forms.into_iter().zip(answers) {
         let word = form[0];
@@ -2378,7 +2386,8 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
 /// refusal says that the build constructs no host gate, and a lab build's `run` constructs both gates. An
 /// entry that answers nothing for such a command line, which leaves it to the default build's refusal,
 /// fails the case, and so does one that answers the refusal only where a first word stands, one that reads
-/// a lab word behind the first word, one that writes the refusal ahead of the lab line or for a lab word
+/// a lab word behind the first word, one that passes over a first word it cannot decode or decodes it with
+/// loss, one that writes the refusal ahead of the lab line or for a lab word
 /// as well, one that hands a lab word to no module or hands its module less than the whole command line,
 /// and one whose refusal, where its stream refuses the
 /// line, panics or gives another status. The child's deadline runs from its start.
