@@ -688,9 +688,14 @@ fn unread_for_a_file(held: std::os::fd::BorrowedFd<'_>) -> Kind {
     real_unless_file(held, Err(std::io::Error::from_raw_os_error(libc::EIO)))
 }
 
+fn served_for_a_file(held: std::os::fd::BorrowedFd<'_>) -> Kind {
+    real_unless_file(held, Ok(0x6969))
+}
+
 const PROC: &str =
     "is an entry of a proc file system, which reads as another file to another process";
 const UNREAD: &str = "is to stand: it could not be opened, or its file system's type, owner and mode could not be read";
+const SERVED: &str = "is to stand on a local file system type: its file system's type reads 0x6969";
 
 /// The mappings path passes the name check, so each refusal tests the file-system type check on the pinned file.
 #[test]
@@ -699,6 +704,7 @@ fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
     for (reader, rule) in [
         (proc_for_a_file as Reader, PROC),
         (unread_for_a_file, UNREAD),
+        (served_for_a_file, SERVED),
     ] {
         let client = Client::new("serve", false);
         let entry = client.bound.join("mappings");
@@ -736,6 +742,7 @@ fn a_linked_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
     for (reader, rule) in [
         (proc_for_a_file as Reader, PROC),
         (unread_for_a_file, UNREAD),
+        (served_for_a_file, SERVED),
     ] {
         let client = Client::new("serve", false);
         let config = client.start.hosted(&credential());

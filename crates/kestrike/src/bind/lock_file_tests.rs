@@ -352,3 +352,61 @@ fn a_lock_file_whose_mode_reads_wider_behind_its_change_is_refused_and_its_lock_
         assert_eq!(refused, denied, "mode {open:o}");
     }
 }
+
+/// For an unprivileged owner, the owner write bit controls write access even when the group and other write
+/// bits are set. `OwnerLock::acquire` sets a lock file whose mode lacks that bit to `0o600`, then opens and
+/// locks it. Root can open all four modes for writing, so only an unprivileged run tests whether
+/// `OwnerLock::acquire` tightens permissions before opening the file.
+///
+/// `OwnerLock::acquire` requires the expected owner and a link count of one before tightening permissions.
+/// When `bind.lock` names the same inode as the record, refusal preserves mode `0o444` and both names. When
+/// the expected owner is another user's ID, refusal preserves mode `0o444`.
+#[test]
+fn a_lock_file_whose_mode_withholds_writing_from_its_owner_is_tightened_and_taken() {
+    let dir = scratch("unwritable");
+    let _live = Live::enter();
+    let (entry, record) = (dir.join("bind.lock"), dir.join("end"));
+    let stand = |path: &Path, closed: u32| {
+        let _ = fs::remove_file(&entry);
+        fs::write(path, b"").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(closed)).unwrap();
+    };
+    let taken: Vec<_> = [0o444, 0o400, 0o066, 0o000]
+        .into_iter()
+        .map(|closed| {
+            stand(&entry, closed);
+            let stood = mode(&dir);
+            let held = OwnerLock::acquire(&dir).map(|lock| (mode(&dir), lock));
+            (closed, stood, held.map(|(tightened, _)| tightened))
+        })
+        .collect();
+    stand(&record, 0o444);
+    fs::hard_link(&record, &entry).unwrap();
+    let linked = OwnerLock::acquire(&dir).map(drop);
+    let found = fs::metadata(&record).unwrap();
+    let kept = (found.mode() & 0o7777, found.nlink());
+    stand(&entry, 0o444);
+    let other = euid().wrapping_add(1);
+    let foreign = OwnerLock::acquire_expecting_owner(&dir, other).map(drop);
+    let left = mode(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    for (closed, stood, tightened) in taken {
+        assert_eq!(
+            stood, closed,
+            "the premise: the lock file stood at {closed:o}"
+        );
+        assert_eq!(tightened.unwrap(), 0o600, "a lock file left at {closed:o}");
+    }
+    let said = linked.map_err(|error| (error.kind(), error.to_string()));
+    let names = "the lock file bind.lock has 2 names, and a lock file has one";
+    let denied = io::ErrorKind::PermissionDenied;
+    assert_eq!(said, Err((denied, names.to_owned())), "a second name");
+    assert_eq!(
+        kept,
+        (0o444, 2),
+        "the record's mode and names as they stood"
+    );
+    let kind = foreign.as_ref().err().map(io::Error::kind);
+    assert_eq!(kind, Some(denied), "another user's ID: {foreign:?}");
+    assert_eq!(left, 0o444, "the mode of a lock file held to another user");
+}

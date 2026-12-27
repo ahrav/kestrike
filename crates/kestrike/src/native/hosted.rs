@@ -2638,7 +2638,19 @@ pub(crate) fn admitted_on(
         mappings.map_err(|error| format!("the mappings: {named:?}: {}", file_fault(&error)))?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
     client_inventory(&mappings).map_err(|refused| format!("the mappings: {named:?}: {refused}"))?;
-    let run = std::fs::read_to_string(RUN);
+    let run = identity(Path::new(RUN))?;
+    Ok(((lock, own), mappings, run))
+}
+
+/// `identity` returns the original text of `source`, including any
+/// surrounding whitespace.
+///
+/// # Errors
+///
+/// `identity` returns an error if reading `source` as UTF-8 fails, if its
+/// trimmed text is empty, or if `kernel_run` rejects the trimmed text.
+pub(crate) fn identity(source: &Path) -> Result<String, String> {
+    let run = std::fs::read_to_string(source);
     let run = run.map_err(|error| format!("the start's identity: {error}"))?;
     if run.trim().is_empty() {
         return Err("the start's identity: the kernel gave none".to_owned());
@@ -2649,7 +2661,7 @@ pub(crate) fn admitted_on(
             "the start's identity: {run} is no identity as the kernel spells one"
         ));
     }
-    Ok(((lock, own), mappings, run))
+    Ok(run)
 }
 
 /// A start over the process's native stages: what [`admitted_on`] gives on the running host, with

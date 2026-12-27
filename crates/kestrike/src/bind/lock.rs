@@ -1121,7 +1121,7 @@ pub(crate) fn overflow_uid() -> io::Result<u32> {
     if let Some(path) = STAND_IN_OVERFLOW.with_borrow(Clone::clone) {
         return overflow_uid_at(&path);
     }
-    overflow_uid_at(Path::new(OVERFLOW_UID))
+    overflow_uid_held(Path::new(OVERFLOW_UID), Some(libc::PROC_SUPER_MAGIC))
 }
 
 #[cfg(test)]
@@ -1132,7 +1132,15 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
 pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
+    overflow_uid_held(path, None)
+}
+
+pub(super) fn overflow_uid_held(
+    path: &Path,
+    _kind: Option<super::local_fs::Magic>,
+) -> io::Result<u32> {
     let unread = |error: io::Error| {
         OverflowUserRefusal::error(
             path,

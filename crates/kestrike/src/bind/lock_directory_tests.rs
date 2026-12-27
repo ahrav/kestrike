@@ -1210,3 +1210,38 @@ fn acquire_refuses_a_directory_another_user_owns_where_the_host_shows_one() {
     });
     assert_eq!(observed, expected);
 }
+
+/// `overflow_uid_held` requires the opened file to reside on procfs (`0x9fa0`) when called with
+/// `Some(libc::PROC_SUPER_MAGIC)`. A scratch file with a well-formed ID returns `InvalidData` under that
+/// requirement, and `/proc/sys/kernel/overflowuid` returns its ID.
+#[test]
+fn the_overflow_user_id_is_read_from_a_file_of_a_proc_file_system_alone() {
+    let dir = scratch("lock-directory-overflow-kind");
+    let path = dir.join("overflowuid");
+    fs::write(&path, "65534\n").unwrap();
+    let held_to_proc = |path: &Path| {
+        super::lock::overflow_uid_held(path, Some(libc::PROC_SUPER_MAGIC))
+            .map_err(|error| (error.kind(), error.to_string()))
+    };
+    let held = held_to_proc(&path);
+    let unheld = overflow_uid_at(&path).map_err(|error| error.kind());
+    let kernel = Path::new("/proc/sys/kernel/overflowuid");
+    let own = held_to_proc(kernel);
+    let plain = overflow_uid_at(kernel).map_err(|error| error.kind());
+    let named = format!("{}: its file system's type reads 0x", path.display());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        unheld,
+        Ok(65534),
+        "the control: the scratch file under no hold"
+    );
+    let (kind, message) = held.expect_err("a file of the scratch directory's file system");
+    assert_eq!(kind, io::ErrorKind::InvalidData, "{message}");
+    let proc = ", and the kernel's file stands on type 0x9fa0";
+    assert!(
+        message.starts_with(&named) && message.ends_with(proc),
+        "{message}"
+    );
+    let own = own.expect("the kernel's own file passes the hold");
+    assert_eq!(Ok(own), plain, "the kernel's file under no hold");
+}
