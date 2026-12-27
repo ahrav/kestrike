@@ -174,9 +174,7 @@ pub(super) unsafe fn start_over<H>(
 /// With the polling thread's own panic, where it unwound, as [`Runtime::stop`] does: the token is spent, no report was written, a second stop is refused, and a handle given before still answers. An exported item runs this under [`guarded`], which returns [`PANICKED`] for it.
 pub unsafe fn stop(runtime: abi::RuntimeToken, report: *mut abi::StopReport) -> i32 {
     let stopped = || {
-        let StopReport {
-            outcome, release, ..
-        } = tables::spend(runtime).ok_or(REFUSED)?.stop();
+        let StopReport { outcome, release } = tables::spend(runtime).ok_or(REFUSED)?.stop();
         // A stop that returned on a containment's notice gives no release, and the report has no member that says so.
         let held = release.ok_or(abi::UNBOUND)?.err().map(|held| held.stage);
         Ok(abi::StopReport {

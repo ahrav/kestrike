@@ -165,10 +165,10 @@ int32_t kestrike_completion_release(kestrike_handle_token handle,
 /*
  * A stop with nothing held and its outcome present, but under two scripts,
  * each a report that a stop which returns can give: `held`, the header pool
- * held with no outcome, a release held ahead of the registration's undo, where
- * the stop gave the unfinished requests none; and `held-with-outcome`, the
- * port's close held behind a proven stop. A release held at the port's stop
- * itself shows no stop proven and carries no outcome.
+ * held beside the contained outcome, a release held ahead of the
+ * registration's undo, where the stop contained the runtime; and
+ * `held-stopped`, the port's close held beside the stopped outcome, behind a
+ * proven stop.
  */
 int32_t kestrike_stop(kestrike_runtime_token runtime,
 		      kestrike_stop_report *report)
@@ -184,14 +184,13 @@ int32_t kestrike_stop(kestrike_runtime_token runtime,
 	report->held_present = KESTRIKE_ABSENT;
 	report->outcome_present = KESTRIKE_PRESENT;
 	report->outcome = KESTRIKE_OUTCOME_STOPPED;
-	if (held || scripted("KESTRIKE_SCRIPT_STOP", "held-with-outcome")) {
+	if (held || scripted("KESTRIKE_SCRIPT_STOP", "held-stopped")) {
 		report->held_present = KESTRIKE_PRESENT;
 		report->held = KESTRIKE_RELEASE_PORT_CLOSE;
 	}
 	if (held) {
 		report->held = KESTRIKE_RELEASE_HEADER_POOL;
-		report->outcome_present = KESTRIKE_ABSENT;
-		report->outcome = 0;
+		report->outcome = KESTRIKE_OUTCOME_CONTAINED;
 	}
 	return KESTRIKE_OK;
 }

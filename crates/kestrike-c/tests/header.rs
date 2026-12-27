@@ -120,7 +120,8 @@ type Script = (
 /// The program exits on every other return code:
 /// with 0 where each call answered, a start refused ahead of any native
 /// step or at a stage among them, each of which the table reads "may end",
-/// and a stop that left a stage held, with its outcome or with none; and
+/// and a stop that left a stage held, beside the contained outcome or the
+/// stopped one; and
 /// with 1 behind a get the hosted client refused, whose cause it prints.
 /// The refused stages are the first and the last number of each row of
 /// stages in the table, and three between.
@@ -149,7 +150,7 @@ const SCRIPTS: [Script; 16] = [
         &["start", "get-outcome", "stop-outcome-present"],
     ),
     (
-        &[("KESTRIKE_SCRIPT_STOP", "held-with-outcome")],
+        &[("KESTRIKE_SCRIPT_STOP", "held-stopped")],
         0,
         &["start", "get-outcome", "stop-outcome-present"],
     ),

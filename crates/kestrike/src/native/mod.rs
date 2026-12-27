@@ -155,7 +155,9 @@
 //!   reads the clear back where a port of its environment shows it to
 //!   control the function, and it reads the function's command register,
 //!   writing nothing, where none does. Where
-//!   that is not shown, the start does not return
+//!   that is not shown, the process is held: a linked start returns
+//!   `Contained` while its polling thread parks for good, and the client
+//!   program's starter parks for good in its place
 //!   ([`hosted`]). A caller of [`bring_up`] claims nothing: behind a refused
 //!   registration, caller's attach or port's attach its release stops the
 //!   allowed functions itself, or is held there, and behind a failed

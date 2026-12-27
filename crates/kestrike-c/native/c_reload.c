@@ -30,8 +30,8 @@
  *
  * Behind an answer for which the header's table "When the process may end"
  * reads "stays alive" the program keeps itself alive: a first or a second
- * start so answered and a stop that left a stage held with no outcome. It
- * keeps itself alive as well behind a second start that came up beside the
+ * start so answered. It keeps itself alive as well behind a stop whose report
+ * reads the contained outcome, behind a second start that came up beside the
  * first, which leaves two runtimes, and behind a stop that did not return
  * KESTRIKE_OK. It prints its line ahead of the hold, but for a first start so
  * answered, which holds with no line. The program reads the state
@@ -138,8 +138,7 @@ int main(int argc, char **argv)
 		kestrike_runtime_token up = first == KESTRIKE_OK ? result.runtime : again.runtime;
 
 		stopped = (reloaded ? behind : before).stop(up, &report);
-		holds = stopped != KESTRIKE_OK || (report.held_present == KESTRIKE_PRESENT &&
-						   report.outcome_present == KESTRIKE_ABSENT);
+		holds = stopped != KESTRIKE_OK || report.outcome == KESTRIKE_OUTCOME_CONTAINED;
 		if (report.held_present == KESTRIKE_PRESENT)
 			held = (int32_t)report.held;
 	}

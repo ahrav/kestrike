@@ -372,6 +372,12 @@ impl Handle {
         self.shell.left_behind()
     }
 
+    /// The waiters the lock counts as parked on `entry`, for a case that waits until a caller stands in its wait before it wakes it.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn parked_on(&self, entry: u32) -> u32 {
+        self.shell.lock.sleepers(entry).1
+    }
+
     /// Whether the runtime is contained, read from the table under its lock: for the client program's request words, which answer a contained runtime with one error. The read submits nothing and counts nothing.
     pub(crate) fn contained(&self) -> bool {
         self.shell.lock.contained()

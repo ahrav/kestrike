@@ -2034,11 +2034,11 @@ pub(crate) struct Ran {
     pub(crate) native: Option<String>,
 }
 
-/// The notice of a client that parks behind a containment: its supervisor's park of the thread that asked, and its starter's behind a contained start or stop. Both parks write this one line, the first of the two park lines the bind runbook reads, so a containment adds no line for an operator to learn.
+/// The notice of a client that parks behind a containment: its supervisor's park of the thread that asked, its starter's behind a contained start or stop, and the park of a thread that drops a [`Runtime`] on a report with no release. Each park writes this one line, the first of the two park lines the bind runbook reads, so a containment adds no line for an operator to learn.
 pub(crate) const HELD_CONTAINED: &str =
     "a stop of the client's dataplane stayed unproven or passed its deadline";
 
-/// The starter's hold of a contained start on an unwind. [`guarded`] parks the starter of a contained start on its straight line, behind a loaded stop's reply. An unwind of the starter passes that line by, and the runtime's drop returns on a containment's notice with no join, so nothing else holds the process there. Where this drops in an unwind and the start is contained, by the start's own answer or by its runtime's handle, the thread parks for good with [`HELD_CONTAINED`]. It errs to holding: a runtime that its drop contained behind a joined release, whose network function reads stopped, parks too.
+/// The starter's hold of a containment on an unwind. [`guarded`] parks the starter of a contained start on its straight line, behind a loaded stop's reply, and an unwind of the starter passes that line by. A [`Runtime`] that drops in the unwind parks the thread itself where its stop's steps return on a containment's notice. This guard holds what that drop does not reach: a contained start, which gave no runtime, an unwind behind an explicit stop that returned its report on a notice, and a drop that joined its polling thread and contained the runtime behind a release with no proven stop. Where it drops in an unwind and the start is contained, by the start's own answer or by its runtime's handle, the thread parks for good with [`HELD_CONTAINED`]. It errs to holding: behind such a joined release it parks also where the network function reads stopped.
 #[derive(Default)]
 struct ContainedHold {
     /// Whether the start itself returned contained.
@@ -2226,7 +2226,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     // RECORDS: the rig gets the mappings read under the lock of their directory and that lock, which the starter gave up for it.
     let mappings = mappings.clone();
-    // THE HOLD OUTLIVES AN UNWIND: this thread pays the hold of a start that ends with its network function in reach, and its half of that hold stands ahead of the runtime's start, so it drops behind the runtime on every way out of this call, an unwind among them. A stop of the runtime, and its drop in an unwind, that join the polling thread return behind the arming of the hold. One that returns on a containment's notice joins nothing: this thread then pays the contained hold, in [`guarded`] on its straight line and where `unwound` drops in an unwind.
+    // THE HOLD OUTLIVES AN UNWIND: this thread pays the hold of a start that ends with its network function in reach, and its half of that hold stands ahead of the runtime's start, so it drops behind the runtime on every way out of this call, an unwind among them. A stop of the runtime, and its drop in an unwind, that join the polling thread return behind the arming of the hold. On a containment's notice neither joins. The stop returns, and this thread pays the contained hold in [`guarded`] on its straight line. The runtime's drop parks this thread itself. `unwound` parks it in an unwind behind a contained start or a stop that returned.
     let mut unwound = ContainedHold::default();
     let (owed, pays) = runtime::starter_hold();
     let rig = move |_: &Config| {

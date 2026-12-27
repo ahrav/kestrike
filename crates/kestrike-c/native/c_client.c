@@ -66,11 +66,12 @@
  * Words the program refuses end it at status 2 with the usage line, ahead of
  * any effect. A `serve` that cannot start ends at 1 with its reason on the
  * error stream, or keeps itself alive where the header's table "When the
- * process may end" reads "stays alive": behind such an answer of the start and
- * behind a stop that left a stage held with no outcome, whose `end` record it
- * attempts first. It keeps itself alive as well behind a stop that did not
- * return KESTRIKE_OK, which shows no runtime down. A process that called
- * kestrike_start makes no copy of itself, for its life; a `stop` never calls it.
+ * process may end" reads "stays alive", behind such an answer of the start.
+ * It keeps itself alive as well behind a stop whose report reads the
+ * contained outcome, whose `end` record it attempts first, and behind a stop
+ * that did not return KESTRIKE_OK, which shows no runtime down. A process that
+ * called kestrike_start makes no copy of itself, for its life; a `stop` never
+ * calls it.
  */
 
 #define _GNU_SOURCE
@@ -1254,11 +1255,11 @@ static int serve(struct start *start)
 		       (int64_t)backing_pages(start));
 	ok = recorded(state, "end", pairs) && ok;
 	/*
-	 * A stage held with no outcome leaves memory the device may still reach:
-	 * the record's attempt comes first, and the process stays.
+	 * A report that reads the contained outcome shows no stop of the port
+	 * proven: the record's attempt comes first, and the process stays.
 	 */
-	if (report.held_present == KESTRIKE_PRESENT && report.outcome_present == KESTRIKE_ABSENT) {
-		failed("the stop left a stage held with no outcome, so the process stays alive", "");
+	if (report.outcome == KESTRIKE_OUTCOME_CONTAINED) {
+		failed("the stop's report reads the contained outcome, so the process stays alive", "");
 		stay_alive();
 	}
 	(void)printed("END", pairs);

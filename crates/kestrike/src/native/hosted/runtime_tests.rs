@@ -14,7 +14,8 @@ use spdk_sys as sys;
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{
-    self, hosted_public_start, hosted_start, process_latch, run_in_scratch,
+    self, Script, hosted_public_start, hosted_start, hosted_unwatched, process_latch,
+    run_in_scratch,
 };
 use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
@@ -31,7 +32,8 @@ use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Tak
 use super::lock::Tell;
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
-    StartError, StopReport, Wire, native, placed, reserved, returned, serve, source_slots, spawn,
+    StartError, StopReport, Told, Wire, native, placed, reserved, returned, serve, source_slots,
+    spawn,
 };
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
@@ -62,9 +64,6 @@ const FAR_US: u64 = 60_000_000;
 
 /// The time a case's wakes must arrive within.
 const PROMPT: Duration = Duration::from_secs(30);
-
-/// The time inside which a call that returned would have told its return, for a case that holds that none came behind a park.
-const UNRETURNED: Duration = Duration::from_millis(200);
 
 /// The seed of every link.
 const SEED: u64 = 0x5EED_3102;
@@ -589,6 +588,24 @@ impl Scripted {
         plant: Option<Plant>,
         on_polling_thread: impl FnOnce() + Send + 'static,
     ) -> Result<Runtime, StartError> {
+        let scripted = self.scripted(&config, fail, plant, on_polling_thread);
+        hosted_start(config, self.latch, scripted)
+    }
+
+    /// `unwatched` waits for the polling thread to finish, then returns the shell's final `Option<Told>`.
+    fn unwatched(&self, config: Config, fail: Option<bringup::Stage>) -> Option<Told> {
+        let scripted = self.scripted(&config, fail, None, || {});
+        hosted_unwatched(config, self.latch, scripted)
+    }
+
+    /// Before acquisition begins, the polling thread invokes the returned closure to configure the script with the scene's values and `fail`, set `PLANT`, and run `on_polling_thread`, in that order.
+    fn scripted<F: FnOnce() + Send + 'static>(
+        &self,
+        config: &Config,
+        fail: Option<bringup::Stage>,
+        plant: Option<Plant>,
+        on_polling_thread: F,
+    ) -> impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static + use<F> {
         let (gate, reached) = (Arc::clone(&self.gate), Arc::clone(&self.reached));
         let recorded = Arc::clone(&self.recorded);
         let function = self.function;
@@ -598,7 +615,7 @@ impl Scripted {
         // The scripted stages hold the ring's bound and the reserve they are given to the configuration's own.
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
-        hosted_start(config, self.latch, move |script| {
+        move |script: &Script| {
             reached.fetch_add(1, Ordering::SeqCst);
             let counted = Some(Arc::clone(&script.counted));
             *recorded.lock().unwrap_or_else(PoisonError::into_inner) = counted;
@@ -613,7 +630,7 @@ impl Scripted {
             PLANT.set(plant);
             on_polling_thread();
             Box::new(move |_| gate.pass())
-        })
+        }
     }
 }
 

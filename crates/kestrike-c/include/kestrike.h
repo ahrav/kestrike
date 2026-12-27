@@ -878,9 +878,10 @@ uint32_t kestrike_version(void);
  * mappings', with KESTRIKE_START_CONFIG_MAPPINGS, ahead of any native step
  * and with nothing written to the function.
  *
- * The call returns KESTRIKE_PANICKED, with nothing written into `result`,
- * where the hosted client returns the start as contained: the header
- * reserves the number 4 among the start errors for that answer. One such
+ * The call returns KESTRIKE_PANICKED, the number 2, with nothing written
+ * into `result`, where the hosted client returns the start as contained.
+ * No start error names that answer, and the number 4 names no error of
+ * this header. One such
  * start ends at or behind the
  * environment's native initialization with no stop of a port proven, and the
  * network function is not shown stopped: its bus mastering off and, read
@@ -954,7 +955,7 @@ int32_t kestrike_start(const kestrike_config *config,
  * the process keeps until then.
  *
  * On the notice of a containment the call returns KESTRIKE_PANICKED, with
- * nothing written and the token spent, in two cases. The first is the
+ * nothing written and the token spent, in three cases. The first is the
  * supervisor's containment: the hosted client's supervisor holds the
  * polling thread behind an unproven stop of the port, or holds the
  * teardown watchdog's thread where a step of the release passed its
@@ -963,9 +964,15 @@ int32_t kestrike_start(const kestrike_config *config,
  * its own deadline. The second is the function in reach: the polling
  * thread tells the containment and parks because the network function
  * could not be shown stopped, its bus mastering off and no request of its
- * own pending, behind a release with no proven stop of the port. In both
- * cases the parking thread sets the action of SIGINT, SIGHUP and SIGQUIT
+ * own pending, behind a release with no proven stop of the port. In these
+ * two cases the parking thread sets the action of SIGINT, SIGHUP and SIGQUIT
  * to ignore for the whole process, as the head of this file states. The
+ * third is a turn's unwind: a turn of the polling thread's request driver
+ * panicked, and the polling thread caught the unwind and contained the
+ * runtime, with no supervisor asked and no thread parked. Its release
+ * then runs, each stage behind the port's proven stop, and the call
+ * returns on the notice all the same, whether that release has run to
+ * its end or not. The
  * call returns so as well on a runtime that was contained before it.
  * Behind each the process stays alive until the host or the device is
  * confirmed contained from outside.

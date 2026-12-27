@@ -88,13 +88,10 @@ const UNWOUND_COUNT: &str = "native::hosted_tests::a_start_in_reach_whose_starte
 const UNWOUND_READY: &str = "native::hosted_tests::a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with_the_notice";
 const UNWOUND_CONTAINED: &str = "native::hosted_tests::a_served_start_whose_ready_step_unwinds_behind_a_contained_stop_still_parks";
 const ARMED: &str = "native::hosted_tests::a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_attempt_on";
-const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it";
+const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_returns_contained_and_leaves_its_polling_thread_held";
 const CONTAINED_GUARD: &str =
     "native::hosted_tests::a_guarded_start_that_is_contained_parks_its_starter";
 const DEADLINE: Duration = Duration::from_secs(60);
-
-/// The time inside which a start that returned would have told its return, for a case that holds that none came behind a park.
-const UNRETURNED: Duration = Duration::from_millis(200);
 
 /// The scripted network function's command register as the fixture makes it, which is how the environment's probe leaves a function: memory decoding, bus-master enable and interrupt disable.
 pub(super) const LIVE: u16 = 0x0406;
@@ -1618,7 +1615,7 @@ fn a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stop
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() {
+fn a_start_whose_port_s_driver_stop_fails_returns_contained_and_leaves_its_polling_thread_held() {
     run_in_scratch(CONTAINED, DEADLINE, || {
         let state = scratch("contained");
         let (kind, words) = start_of("start-fail", &state, UNROUTED);
@@ -1645,12 +1642,11 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
                 }
             }
         };
-        // The script supplies 10 initially, 9 after each of the arena and environment stages, 6 at release entry, and 6 after the start returns.
+        // The script supplies 10 initially and 9 after each of the arena and environment stages. A contained start reads the final count of 6 at release entry.
         let counts = Arc::new(Mutex::new(VecDeque::from([
             free(10),
             free(9),
             free(9),
-            free(6),
             free(6),
         ])));
         let read = reader(move || counts.lock().unwrap().pop_front().expect("a count"));
@@ -1755,9 +1751,6 @@ fn a_guarded_start_that_is_contained_parks_its_starter() {
         let contained = "a stop of the client's dataplane stayed unproven or passed its deadline";
         let contained = Some(contained.to_owned());
         assert_eq!(notice, Ok(contained), "the starter's park");
-        let returned = parked.recv_timeout(UNRETURNED);
-        let waiting = Err(mpsc::RecvTimeoutError::Timeout);
-        assert_eq!(returned, waiting, "the contained start's starter returned");
         assert!(!state.join("end").exists(), "a contained start has no end");
         std::mem::forget(start);
     });
@@ -2231,7 +2224,7 @@ fn a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with
     });
 }
 
-/// A served start whose stop is contained holds its process also where its starter unwinds out of its ready step. The start comes up; its ready step is entered and panics, and the unwind drops the runtime, whose release leaves the port's stop unproven: the port asks the supervisor, the runtime tells the containment, and the supervisor parks the polling thread. The runtime's drop returns on that notice with no join, so nothing of the runtime holds the starter: it parks where its frames drop, with the contained notice and no end record.
+/// A served start whose stop is contained holds its process also where its starter unwinds out of its ready step. The start comes up; its ready step is entered and panics, and the unwind drops the runtime, whose release leaves the port's stop unproven: the port asks the supervisor, the runtime tells the containment, and the supervisor parks the polling thread. The runtime's drop joins nothing on that notice and parks the starter there, with the contained notice and no end record.
 ///
 /// A hold that is paid only on the starter's straight line fails here: the unwind passes that line by, the starter's thread ends, and the process goes on to hand back memory behind an unproven stop.
 #[cfg_attr(

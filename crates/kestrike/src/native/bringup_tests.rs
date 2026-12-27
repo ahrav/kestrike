@@ -1630,7 +1630,31 @@ pub(super) fn hosted_start_observed(
     observer: impl FnOnce() -> Box<dyn hosted::runtime::Observer> + Send + 'static,
 ) -> Result<hosted::Runtime, hosted::StartError> {
     let reserve = move || Reservation::of(latch);
-    hosted::runtime::start_over(config, reserve, move |_| {
+    hosted::runtime::start_over(config, reserve, scripted_rig(latch, prepare, observer))
+}
+
+/// `hosted_unwatched` waits for the polling thread to finish, then returns the shell's final `Option<Told>`.
+pub(super) fn hosted_unwatched(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+) -> Option<hosted::runtime::Told> {
+    let reserve = move || Reservation::of(latch);
+    let rig = scripted_rig(latch, prepare, || Box::new(()));
+    hosted::runtime::unwatched(config, reserve, rig)
+}
+
+/// The polling thread of [`hosted_start_observed`] invokes the returned closure to build the rig.
+fn scripted_rig(
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+    observer: impl FnOnce() -> Box<dyn hosted::runtime::Observer> + Send + 'static,
+) -> impl FnOnce(
+    &hosted::Config,
+) -> Result<hosted::runtime::Rig<Scripted, TestPlatform>, hosted::StartError>
++ Send
++ 'static {
+    move |_| {
         let process = Process::under(latch);
         let between = prepare(&process.script);
         let platform = TestPlatform::heap(4096);
@@ -1649,7 +1673,7 @@ pub(super) fn hosted_start_observed(
             between,
             crossed: Box::new(|_, _| {}),
         })
-    })
+    }
 }
 
 /// The hosted runtime's start from `config` on the public start's own path,
