@@ -299,7 +299,13 @@ fn each_phase_and_exit_label_takes_its_table_place() {
         ),
         (Exit::Retired, Ended::Retired),
         (Exit::Fault(String::new()), Ended::Fault),
+        (
+            Exit::Rerun(crate::host::Rerun::RoleChanged),
+            Ended::RoleChanged,
+        ),
+        (Exit::Rerun(crate::host::Rerun::Takeover), Ended::Takeover),
     ];
+    assert_eq!(exits.len(), super::ENDINGS.len());
     let idle = Status::idle(Shard::new(1).unwrap(), volume(), run(1), Phase::Serving);
     for (i, (exit, label)) in exits.iter().enumerate() {
         assert_eq!(Ended::from(exit), *label);
@@ -787,10 +793,17 @@ fn a_version_11_status_decodes_the_end_labels_of_schema_10_and_refuses_an_ended_
     carrying.extend(&sealed[sealed.len() - 8..]);
     assert_eq!(decode(&carrying), Err(LinkError::Field));
     assert_eq!(decode(&sealed), Ok(Message::Status(Box::new(status))));
+    let carried = Status {
+        entry: Some(kept),
+        ..status
+    };
+    let mut out = vec![0; STATUS_LEN];
+    assert_eq!(encode_status(&carried, &mut out), Err(LinkError::Field));
+    assert_eq!(out, vec![0; STATUS_LEN]);
 }
 
 #[test]
-fn a_message_for_a_process_is_written_under_the_version_of_its_last_status() {
+fn an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_other() {
     use super::{READS, version_of};
     use crate::failover::report::{ENTRY_9, ENTRY_10, ENTRY_11};
     let status = full(Phase::Standby, None);
@@ -869,5 +882,46 @@ fn the_link_s_label_tables_and_status_length_change_only_with_its_version() {
         (12, 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 7 * 8 + 548, pinned),
         "a label table or the status length of the link changed: the link's version moves with it, and this pin \
          moves with the version"
+    );
+}
+
+const FORMER_STATUS: &str = include_str!("../failover/fixtures/link-version-10-status.hex");
+
+#[test]
+fn the_version_10_writer_s_status_frame_decodes_to_the_status_that_writer_encoded() {
+    let stated = Status {
+        tenure: Some((
+            ShardGeneration::new(0x0102).unwrap(),
+            ActivatedEpoch::new(0x0304).unwrap(),
+        )),
+        target: Some(target(0x0506, 0x0708, 0x090a)),
+        report_age_us: Some(0x0b0c),
+        read_age_us: Some(0x0d0e),
+        io: 0x0f10,
+        completions: 0x1112,
+        pending: 0x1314,
+        entry: Some(crate::failover::report::VolumeEntry {
+            read_defects: Some(0x21),
+            served: Some(0x22),
+            ..bare("vol-0b", RecordedRole::Owner)
+        }),
+        sampled_us: Some(0x1516),
+        ended: Some(Ended::Rerun),
+        ..Status::idle(
+            Shard::new(0x1718).unwrap(),
+            volume(),
+            (0x191a, Incarnation::new(0x1b1c).unwrap()),
+            Phase::Serving,
+        )
+    };
+    let frame = crate::failover::report::tests::unhex(FORMER_STATUS.trim());
+    assert_eq!(frame[..3], [0, 10, 1]);
+    assert_eq!(super::version_of(&frame), Ok(10));
+    assert_eq!(decode(&frame), Ok(Message::Status(Box::new(stated))));
+    let again = encoded(&Message::Status(Box::new(stated)));
+    assert_eq!(again[..3], [0, 12, 1]);
+    assert_eq!(
+        again.len() - frame.len(),
+        crate::failover::report::ENTRY_11 - crate::failover::report::ENTRY_9 + 8
     );
 }
