@@ -33,9 +33,11 @@
 //!   since it writes at no name of another process. A stale entry gives no refusal of its own; one at this
 //!   process's own name still refuses this process's removals (REMOVES-ITS-FILE). The listing stands first,
 //!   so an entry that a removal returns to the mark's name between the two reads is read at that name. The
-//!   order leaves one window: an entry that a removal sets aside behind the listing and returns behind the
-//!   look is read at neither. That takes a removal by a process that holds no owner lock of the directory,
-//!   and an owner's own removals hold it.
+//!   two reads are no state of the whole directory: an entry that a removal sets aside behind the listing,
+//!   and that is not back at the mark's name at the look, is read at neither, whether the removal returns it
+//!   later, fails to return it or ends between its two renames, and a mark that reaches the mark's name
+//!   behind the look is not read. Each takes a writer that holds no owner lock of the directory, and an
+//!   owner's own acts hold it; an entry that stays aside is judged by the next admission.
 //! - CREATE-ONLY: [`OwnerLock::lay_boot_mark`] writes and syncs a file that has no name and links it at the
 //!   mark's name, so the lay replaces no entry and stages none: an entry that stands at the name stays as it
 //!   stood, and the lay refuses. Behind the directory's sync the lay looks at the name once more and answers
@@ -346,7 +348,8 @@ impl OwnerLock {
     pub fn admit_boot(&self, boot: Option<&str>) -> Result<(), BootMarkRefusal> {
         let directory = self.directory();
         // The listing stands ahead of the look at the mark's name: an entry that a removal returns to the
-        // mark's name behind the listing is read there.
+        // mark's name behind the listing is read there. One that a removal sets aside behind the listing,
+        // and that is not back at the look, is read at neither.
         let asides = directory.names_where(set_aside).map_err(at("listing"))?;
         for aside in asides {
             if let Err(refusal) = judged(directory, &aside, boot) {
