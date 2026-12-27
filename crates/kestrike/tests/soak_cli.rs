@@ -1685,6 +1685,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
             stated: &[
                 "For format-set, the executable could not be read, and standard output holds no set, or the set could not be written",
                 "one line on standard error, `kestrike-soak: format-set: ` and the cause, says which",
+                "where it cannot be set, the program ends with this status ahead of any word and of any read of its executable, and the line on standard error is `kestrike-soak: SIGXFSZ: ` and the error",
             ],
         },
     ];
