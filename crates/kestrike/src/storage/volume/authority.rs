@@ -567,6 +567,14 @@ impl ServingAuthority {
         self.label
     }
 
+    pub(crate) fn generation_wait_us(&self) -> u64 {
+        let unlabeled = self.label == crate::storage::recovery::Labeled::Unlabeled;
+        match unlabeled && self.session.generation().get() > 1 {
+            true => crate::failover::single_reach::GENERATION_WAIT_US,
+            false => 0,
+        }
+    }
+
     /// Takes the warm source a restart or takeover named, so the attach starts cold.
     #[cfg(test)]
     pub(crate) fn take_warm(&mut self) -> Option<Box<super::warm::WarmSource>> {

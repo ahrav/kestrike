@@ -24,7 +24,7 @@ use super::super::device::{
 };
 use super::super::os::Platform;
 use super::super::readiness::Event;
-use super::super::recovery::{Labeled, MetadataOutcome};
+use super::super::recovery::MetadataOutcome;
 use super::attach::Volume;
 use super::authority::Unsent;
 use super::metadata::Phase;
@@ -375,7 +375,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     /// Returns whether the crossing records a close ahead of the clock (GENERATION-WAIT).
     fn waits_out_predecessor(&self) -> bool {
-        self.authority.label == Labeled::Unlabeled && self.authority.session.generation().get() > 1
+        self.authority.generation_wait_us() > 0
     }
 
     fn single_reach_arm(&self) -> ReachArm {
