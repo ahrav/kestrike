@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The operator knows what the deploy alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `deploy`. |
@@ -104,11 +104,13 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   tenure's roll published. The same checkpoint shows a restart that published nothing, as the
   owner's roll does after a capture start with no free checkpoint slot or a stage refused for placement
   (`bound_refused` in `host/duties_capture.rs`, `publish` in `roll_start` of `host/duties_roll.rs`); that is no
-  failed roll and by itself no bound left standing. A roll also publishes nothing where an earlier try of it
-  resumed at its cap after its capture pass started and the shard record names that pass's checkpoint: the roll
-  takes that checkpoint (`late_pass` in `roll_start` of `host/duties_roll.rs`), and a checkpoint that the pass
-  published after the recorded report reads later, as above. Either way the condition ended for the tenure the
-  alarm fired for: record both reports, then read the new tenure's `entries.roll_due` on its next reports and the
+  failed roll and by itself no bound left standing. A roll also publishes nothing where the shard record names a
+  checkpoint of the tenure and the log's head lies at most twice the suffix margin above that record's cut, 64
+  blocks under the plan's values: the roll takes that checkpoint (`publication_stands` in
+  `host/duties_roll.rs`). A try of the roll that resumed at its cap after its capture pass started leaves such a
+  checkpoint, and a checkpoint that the pass published after the recorded report reads later, as above. Either way
+  the condition ended for the tenure the alarm fired for: record both reports, then read the new tenure's
+  `entries.roll_due` on its next reports and the
   `publication-stuck` row of [RB-route-recovery](RB-route-recovery.md) for what that tenure owes.
   `entries.captures.refused` a count at the same `entries.tenure`: read the next report.
 - **Retry or reconcile:** read the next report.
