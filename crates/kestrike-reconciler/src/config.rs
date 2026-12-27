@@ -132,7 +132,7 @@ impl Service {
             attach_window_us,
             zone: _,
             name: _,
-            directory: _,
+            directory,
             controller: _,
             fresh_periods: _,
             silent_periods: _,
@@ -175,9 +175,21 @@ impl Service {
             ("silent", self.bounds.silent_us()),
             ("fence", self.bounds.fence_us()),
         ]);
+        // The start window admits its starts at once and again each time it has passed, so the starts it
+        // admits inside the target are its count times the windows that begin inside the target.
+        let windows_inside = standby_target_us.div_ceil(*attach_window_us);
+        let admitted = u64::from(*attach_starts_per_window).saturating_mul(windows_inside);
+        let serves = match crate::directory::read(directory) {
+            Ok(listed) => {
+                let shards = listed.shards().len() as u64;
+                format!("{} of {shards}", admitted.min(shards))
+            }
+            Err(_) => format!("{admitted} of unread"),
+        };
         format!(
             "times in force, in microseconds and in seconds: {fields}; windows: {windows}; limits: \
-             enroll_inflight_max={enroll_inflight_max}, attach_starts_per_window={attach_starts_per_window}; \
+             enroll_inflight_max={enroll_inflight_max}, attach_starts_per_window={attach_starts_per_window}, \
+             serves={serves} shards inside standby_target_us; \
              owner, in the owners' \
              unit: window={}, report_deadline={}, report_period={}, clock_error={}",
             owner.window, owner.report_deadline, owner.report_period, owner.clock_error
