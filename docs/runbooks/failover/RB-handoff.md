@@ -499,8 +499,10 @@
   kind, or the `restart` or `lineage` of a restart the target ran after its takeover, the grade halts nothing and
   releases nothing: no entry of this history gives step 4's condition 6, so the action still ends by the approved
   `Abandon`.
-  `overtaken`: the first answer to the owner's transfer write was a refusal, and the owner then read a later
-  tenure of the shard, which another writer recorded. Record the transfer write as refused. The label reads in
+  `overtaken`: the owner read a later tenure of the shard, which another writer recorded, behind a first answer
+  to its transfer write that was a refusal or in a view it sent ahead of that write and adopted while the write
+  had no answer (Expected invariant). The label shows neither which of the two it was nor the write's own
+  outcome: record the exit as `overtaken` and the later tenure as another writer's. The label reads in
   `entries.exit` or, in schema 10, in `entries.ended_exit`, each under its own operation and tenure. The gate
   halts `takeover` once for the action and keeps its slot, whatever the target's entry reports; under a halt
   that already stands it halts `takeover` behind the `Resume` that ends that halt. The action never verifies
@@ -775,7 +777,9 @@
   schema 9 shows the exit only where a seal read the exiting process's last status, so a handoff with no fault
   can leave none: the action then never verifies (condition 2) until an approved `Abandon`
   ([RB-wave](RB-wave.md) step 7), which the paragraph below condition 6 reads as blocked while the former
-  owner's host is live. The same holds under a former owner whose agent seals schema 10 where the gate's reading
+  owner's host is live. That gap stands for a former owner whose agent seals schema 9. An agent that seals
+  schema 10 closes it, since it seals the exit as `entries.ended_exit` in each entry of a later process of the
+  volume (condition 2), except where the gate's reading
   of the target (condition 6) came from a report of schema 9: beside that reading the gate counts
   `entries.exit` alone. Step C1 was taken for the shard's clients, or a second client process stood ready for
   each.
@@ -887,9 +891,10 @@
   record names the takeover's write there, as in the Deviation below (`took_over` in `failover/rollout/grade.rs`).
   A takeover read above `E + 1` names the write of the tenure it is read at and no earlier one: which write
   first moved the record out of step 2's `(g, E)` then stays "write not attributable" unless another read
-  shows it. An exit that read `overtaken` under the operation id shows that the first answer to the transfer
-  write was a refusal: this step's record reads the transfer write refused, and it names no writer of the
-  later tenure on that label.
+  shows it. An exit that read `overtaken` under the operation id shows that the later tenure the owner read is
+  another writer's, behind a refused first answer to the transfer write or in a view adopted ahead of every
+  answer (step 3's Expected invariant): this step's record reads that the transfer write did not write that
+  tenure, and it names no writer of the later tenure on that label.
 
   Four readings of the target's entry end the grade before these conditions are read, and halt the gate while the
   action stands unreleased (`took_over` and `unhealthy` in `failover/rollout/grade.rs`, `Gate::action_halt` in
