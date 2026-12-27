@@ -4936,7 +4936,8 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
     assert_eq!(hosts::DUTY_EXIT, unscripted);
     let unwound = crate::host::Exit::Rerun(crate::host::Rerun::Unwound);
     let own = |tenure: Tenure| (tenure.g, tenure.a);
-    // No row of this test is a bound roll, whose clause alone reads the store version of the exit's turn.
+    // No row of this test is a bound roll, whose clause alone reads the store version of the exit's turn, and none
+    // is a deposition's `Rerun(Withdrawn)`, whose arm alone reads the authority's cause and its successor.
     let seen = |named: (u64, u64), other: bool, closed: (u64, u64)| super::ExitRecords {
         named: Some(named),
         held_by_other: other,
@@ -5095,9 +5096,12 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
 /// was not taken. A committed handoff scripts `Stopped` of its outgoing tenure; the row fails with another exit, on
 /// another shard, under another tenure, with the handoff not committed and with the handoff's own exit unnamed. A
 /// `Rerun(RecordedHolder)` is superseded only where a duties turn named it and the record at the tenure's close
-/// names a later tenure.
+/// names a later tenure. A deposition's `Rerun(Withdrawn)` is scripted only where its turn's record named a later
+/// tenure, another pair then held the reservation, the authority's cause at the close is a deposing command status
+/// and the authority named no later tenure; the row fails with any one of the four short.
 #[test]
 fn control_an_exit_one_clause_short_of_its_script_fails_the_duty_exit_rule() {
+    use crate::failover::serving::{Cause, Deposing};
     use crate::host::{Exit, Rerun};
     let rule = "a tenure's serving duties ended at an exit its scenario does not script";
     assert_eq!(hosts::DUTY_EXIT, rule);
@@ -5275,6 +5279,61 @@ fn control_an_exit_one_clause_short_of_its_script_fails_the_duty_exit_rule() {
         held(Some(own), own),
         Some(rule),
         "a close that names the tenure"
+    );
+
+    // A deposition's `Rerun(Withdrawn)`: scripted where the exit's turn met a record that names a later tenure and a
+    // reservation another pair holds, and the authority's cause at the close is a deposing command status with no
+    // later tenure named. Each clause short fails the rule. The two record clauses alone script nothing: the row
+    // of an authority that withdrew under the recorded holder, which `serve::ended` keeps polling, and the row of
+    // one that named its successor, which `serve::ended` ends `Deposed`, both stand under the same records.
+    let status = Some(Cause::Status(Deposing::Conflict));
+    let deposed =
+        |named: Option<(u64, u64)>, other: bool, cause: Option<Cause>, successor: bool| {
+            let records = ExitRecords {
+                named,
+                held_by_other: other,
+                version: None,
+                closed: later,
+                roll_due: false,
+                fenced: false,
+                cause,
+                successor,
+            };
+            let mut report = host_loss.clone();
+            let exit = Exit::Rerun(Rerun::Withdrawn);
+            report.duties.exits.push((1, earlier, exit, records));
+            hosts::unscripted_exit(&report).and_then(|verdict| verdict.rule())
+        };
+    assert_eq!(deposed(Some(later), true, status, false), None);
+    assert_eq!(
+        deposed(Some(own), true, status, false),
+        Some(rule),
+        "a record that names the tenure itself"
+    );
+    assert_eq!(
+        deposed(None, true, status, false),
+        Some(rule),
+        "an exit no duties turn named"
+    );
+    assert_eq!(
+        deposed(Some(later), false, status, false),
+        Some(rule),
+        "a reservation no other pair held"
+    );
+    assert_eq!(
+        deposed(Some(later), true, Some(Cause::RecordedHolder), false),
+        Some(rule),
+        "a cause that is no deposing status"
+    );
+    assert_eq!(
+        deposed(Some(later), true, None, false),
+        Some(rule),
+        "an authority that had not withdrawn"
+    );
+    assert_eq!(
+        deposed(Some(later), true, status, true),
+        Some(rule),
+        "an authority that named a later tenure"
     );
 }
 

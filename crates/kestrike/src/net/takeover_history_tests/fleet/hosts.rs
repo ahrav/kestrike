@@ -2278,8 +2278,18 @@ pub(crate) const COLD_PUBLISHED: &str = "witness cold-published missing";
 /// The first exit a tenure's serving duties named that its scenario does not script, as a failed verdict. A
 /// deposition's exit is scripted on the evidence of the duties turn that named it ([`super::ExitRecords`]): a
 /// `Deposed` whose shard record then named a later tenure, and a `Rerun(RecordedHolder)` whose shard reservation
-/// another pair then held, the successor's preempt, while the record at the tenure's close names a later tenure. So
-/// are
+/// another pair then held, the successor's preempt, while the record at the tenure's close names a later tenure.
+/// A deposition's `Rerun(Withdrawn)` is scripted where four clauses hold together. The shard record then named a
+/// later tenure. Another pair then held the shard's reservation. The cause the tenure's authority held when the
+/// tenure closed is a deposing command status (`Cause::Status`). No cause of that authority had named a later
+/// tenure. The first two are the harness's reading of the store and of the reservation table, and the last two are
+/// the readings `serve::ended` takes of a withdrawn authority (`Owner::authority_withdrawal` and
+/// `Owner::has_successor`), so the arm answers that function's last row: an authority that named a later tenure
+/// ends `Deposed` whatever withdrew it, one withdrawn under a recorded holder names no exit while it is open and
+/// `Rerun(RecordedHolder)` once it closed, and one that a deposing status withdrew, with no later tenure named and
+/// no flip requested, ends `Rerun(Withdrawn)`. The authority's reading scripts nothing by itself: without the two
+/// records it credits no exit, and under them it withholds the credit from a `Rerun(Withdrawn)` of any other cause
+/// and from one whose authority had named its successor. Scripted as well are
 /// `Rerun(Withdrawn)` of a regression or store-instance scenario's faulted boot tenure of [`DUTY_CELL`], the `Retire` of s0's
 /// tenure when the foreign registrant's Report or the foreign attachment's listing triggers its retirement, and `Stopped` of the outgoing tenure whose
 /// planned handoff committed and whose `serve::ended` named `Stopped`. In a scenario whose duties take planned
@@ -2351,6 +2361,16 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                     crate::host::Exit::Deposed => records.named.is_some_and(|named| own < named),
                     crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder) => {
                         records.named.is_some() && records.held_by_other && own < records.closed
+                    }
+                    crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn) => {
+                        let status = matches!(
+                            records.cause,
+                            Some(crate::failover::serving::Cause::Status(_))
+                        );
+                        records.named.is_some_and(|named| own < named)
+                            && records.held_by_other
+                            && status
+                            && !records.successor
                     }
                     _ => false,
                 };
