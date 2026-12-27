@@ -3503,7 +3503,7 @@ kestrike-reconciler: tick 4: store: GetItem of shard#7 returned Transport; 5 rea
 The source is `store`, `instances` or `volumes`, the words of the status
 line's `complete=`. The line names the source's first failed read of the
 tick, and a count follows where more than one read of the source failed
-in it. A tick with no failed send of a read of the source prints no such
+in it. A tick with no failed read of the source prints no such
 line. A store read
 that failed at its first send and answered at its second
 ([Store reads](#store-reads)) counts as one failed read, so a tick that
@@ -4017,10 +4017,11 @@ again.
    manager whose reply printed it: `systemctl show -p ExecStart <unit>`,
    with `--user` as that manager's user for a user's manager. The reply
    holds an `ExecStart=` line. One whose `argv[]` names the program
-   `kestrike-reconciler` with its word `run` is a service that can start a
-   run, and its zone is read from the file its `--config` names, as a
-   process's of row 6 is. A service that row 4 printed whose `argv[]`
-   does not name the program has no zone shown and holds the takeover:
+   `kestrike-reconciler` with its word `run`, or ends with
+   `run --config <file>` under another program's name, is a service that
+   can start a run, and its zone is read from the file its `--config`
+   names, as a process's of row 6 is. A service that row 4 printed whose
+   `argv[]` is neither has no zone shown and holds the takeover:
    its `ExecStart=` can run a wrapper, and another of its `Exec` lines can
    start the program. A reply with no `ExecStart=` line shows nothing
    of the service: a manager that does not hold the unit answers so, with
@@ -4028,10 +4029,12 @@ again.
 6. The processes, last: `ps -ww -eo pid,user,lstart,unit,uunit,args`. It
    exits 0, and each row whose arguments name the program
    `kestrike-reconciler` with its word `run`, and each row whose
-   arguments hold the words `run --config` under another program's name,
+   arguments end with `run --config <file>` under another program's name,
    as a run started from a kept file under its digest has them, is a run,
    with its units, its
-   start time and its command line.
+   start time and its command line. A row of another program that holds
+   further words behind the file, as each incarnation of `kestrike-owner`
+   holds `--incarnation`, is a process of that program and no run.
 
 The jobs stand ahead of the services, and the processes last, so that a
 start which leaves the queue behind row 2 shows in row 3 or in row 6.
