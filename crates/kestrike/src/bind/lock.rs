@@ -21,6 +21,11 @@
 //!   file with no open for data, and opens a regular file for writing
 //!   alone through the pin, by the pin's `/proc/thread-self/fd` path, so
 //!   with procfs mounted at `/proc`.
+//!   An unprivileged owner needs the owner write bit for that open, so
+//!   `acquire` sets the directory owner's lock file to `0o600` before the
+//!   open when its mode lacks that bit. The change goes through the pin's
+//!   path when the pinned file has a link count of one and resides on the
+//!   directory's mount.
 //!   Where none stands, a caller that is the directory's owner makes the
 //!   file, with that mode and by a create that fails where an entry
 //!   stands by then; any other caller is refused with nothing made, so
@@ -447,6 +452,10 @@ impl OwnerLock {
     ///   each of its retries, and `InvalidData` that carries the held directory's `Misplaced::Unread` where
     ///   the opened file is another than the pin's or stands on another mount, or where a read of either's
     ///   identity fails, or of either's mount with another error than `Unsupported`.
+    ///   Before opening the pinned regular file for writing, if the file and directory have the same owner
+    ///   and the file's owner write bit is clear, `acquire` returns the `statx` error of the file's mount
+    ///   read or of the directory's, `PermissionDenied` if the file's link count differs from one or the
+    ///   file and directory are on different mounts, or any error from changing the file's mode through the pin.
     ///   Then the error of the entry's metadata read, then,
     ///   for an opened lock file, `PermissionDenied` that carries [`LockOwnerRefusal`] where its owner is
     ///   another user than the opened directory's, then the `statx` error of its mount's read or of the
@@ -541,7 +550,11 @@ impl OwnerLock {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
                 Self::made(&directory, owner)?
             }
-            pinned => standing(name, &pinned?)?,
+            pinned => {
+                let pinned = pinned?;
+                Self::owner_writable(&directory, &pinned, owner)?;
+                standing(name, &pinned)?
+            }
         };
         // LOCK-FILE: the owner is read from the descriptor the lock is taken on, ahead of the lock.
         let found = file.metadata()?;
@@ -630,6 +643,24 @@ impl OwnerLock {
             ));
         }
         Ok(())
+    }
+
+    /// LOCK-FILE: An unprivileged owner needs the owner write bit to open the lock file for writing.
+    /// `owner_writable` grants owner write access through the pin before the open. `owner_writable` uses the
+    /// pin's `/proc/thread-self/fd` path because `fchmod` rejects `O_PATH` descriptors. `owner_writable`
+    /// requires [`sole`](Self::sole) before the mode change.
+    ///
+    /// # Errors
+    ///
+    /// The mode change returns `EPERM` to a caller that is neither the file's owner nor privileged.
+    fn owner_writable(directory: &HeldDirectory, pinned: &File, owner: u32) -> io::Result<()> {
+        let found = pinned.metadata()?;
+        if !found.is_file() || found.uid() != owner || found.mode() & 0o200 != 0 {
+            return Ok(());
+        }
+        Self::sole(found.nlink(), directory.shares_mount(pinned)?)?;
+        let through = format!("/proc/thread-self/fd/{}", pinned.as_raw_fd());
+        fs::set_permissions(through, fs::Permissions::from_mode(LOCK_MODE))
     }
 
     /// LOCK-FILE: sets the mode of `file`, a lock file of the expected owner that the caller opened and whose
