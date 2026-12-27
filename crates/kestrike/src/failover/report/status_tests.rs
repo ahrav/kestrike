@@ -504,7 +504,15 @@ fn a_sealed_status_of_each_earlier_schema_refuses_by_schema() {
     reader.accept(&first, key_of).unwrap();
     let kept = format!("{reader:?}");
     // Each fixture has two zone parts and 35 rows total. `part` gives the fixed byte count per zone for that schema.
-    for (found, part) in [(3u8, 587), (4, 595), (5, 599), (6, 619), (7, 627), (8, 631), (9, 639)] {
+    for (found, part) in [
+        (3u8, 587),
+        (4, 595),
+        (5, 599),
+        (6, 619),
+        (7, 627),
+        (8, 631),
+        (9, 639),
+    ] {
         let fixture = &contract["refusals"][format!("schema-{found}")];
         let bytes = unhex(fixture["bytes"].as_str().unwrap());
         assert_eq!(
