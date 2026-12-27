@@ -445,7 +445,7 @@ version word is answered ahead of the parse.
   is of the file the command was started from: it does not
   say which build a running service runs. `kestrike-inspect format-compare`
   reads two such sets from files, and `kestrike-inspect formats compare`
-  a file of several.
+  reads two files of such sets, a listed file and then a printed file.
 
 `init`, `run` and `verdict` check the configuration file, then the
 directory file, then
