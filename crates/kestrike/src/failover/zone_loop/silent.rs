@@ -40,7 +40,10 @@ pub(crate) type Named = BTreeMap<Shard, Run>;
 
 /// RETURN-ONCE: for each shard, the owner, standby, active volume and enrollment under which an owner's return
 /// last started the shard's run anew, with the loop time of that return.
-pub(crate) type Returns = BTreeMap<Shard, ((Host, Host, VolumeId, (u32, Pair)), u64)>;
+pub(crate) type Returns = BTreeMap<Shard, (Standing, u64)>;
+
+/// The owner, the standby, the active volume and the standby's enrollment that a run stands under.
+pub(crate) type Standing = (Host, Host, VolumeId, (u32, Pair));
 
 pub(crate) const UNHEALTHY_REPORTS: u32 = 3;
 
@@ -226,9 +229,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn forget_runs(&mut self, host: Host) {
         let names = |run: &Run| run.owner == host || run.standby == host;
         self.survey.named.retain(|_, run| !names(run));
-        let stands = |((owner, standby, ..), _): &((Host, Host, VolumeId, (u32, Pair)), u64)| {
-            *owner != host && *standby != host
-        };
+        let stands =
+            |((owner, standby, ..), _): &(Standing, u64)| *owner != host && *standby != host;
         self.survey.returned.retain(|_, mark| stands(mark));
     }
 }
