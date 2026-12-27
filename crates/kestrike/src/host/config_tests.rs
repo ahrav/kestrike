@@ -698,9 +698,11 @@ fn a_load_creates_nothing_at_the_paths_its_file_names() {
     }
 }
 
-/// A configuration names at most the clients one key file holds keys for, whatever their principals: 862
-/// clients of ten-digit principals load, from a text inside the file bound, and a client line at or past that
-/// number is refused as `Clients` with its key, at the first such line, whatever its value holds.
+/// A configuration names at most the clients one key file holds keys for, whatever their principals, in the
+/// spelling [`CLIENTS_MAX`] states: 862 clients of ten-digit principals load, from a text inside the file
+/// bound, and a client line at or past that number is refused as `Clients` with its key, at the first such
+/// line, whatever its value holds and whatever number of 32 bits its key holds. A `client.<n>` whose number
+/// does not fit 32 bits is no key of the format and is refused as `Unknown` by its line.
 #[test]
 fn a_client_past_the_most_one_key_file_holds_keys_for_is_refused_with_its_key() {
     // The ceiling is 862, stated here apart from the constant the loader reads.

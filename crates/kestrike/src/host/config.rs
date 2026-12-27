@@ -519,10 +519,11 @@ impl Config {
     ///
     /// In order: `File` for a file the file rules refuse; `Missing` for a file whose first line is no `format`
     /// line and `Format` for one whose first line names another format; at the first offending line behind it
-    /// `Line`, `Unknown`, `Clients` for a client at or past [`CLIENTS_MAX`], `Value` for a value that is no text,
-    /// or `Repeated`; `Missing` or `Value` for the first field in the table's order that is absent or outside
-    /// its type, the clients behind `port`; then `Limits`, `Bounds` and `Periods` from the constructors, each
-    /// with the keys it was handed. No file returns `Disagree`.
+    /// `Line`, `Unknown`, `Clients` for a client at or past [`CLIENTS_MAX`] whose number fits 32 bits (a wider
+    /// number names no client, and its line is `Unknown`), `Value` for a value that is no text, or `Repeated`;
+    /// `Missing` or `Value` for the first field in the table's order that is absent or outside its type, the
+    /// clients behind `port`; then `Limits`, `Bounds` and `Periods` from the constructors, each with the keys
+    /// it was handed. No file returns `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::parse(&read(path).map_err(ConfigError::File)?)
     }
