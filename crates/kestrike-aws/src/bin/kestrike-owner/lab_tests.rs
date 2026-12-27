@@ -531,11 +531,11 @@ fn fixture_rules() {
     );
 }
 
-/// The bound soak's refusal of a mapping of `kind` whose single reach is `reach`, with its code.
+/// The lab client test uses this string as the expected refusal for a single-reach mapping.
 fn single(kind: &str, reach: Reach) -> String {
     let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
     format!(
-        "the mappings record kind {kind} on single reach, whose store the soak does not open: {code}"
+        "the mappings record kind {kind} on reach {reach:?}, which a lab owner does not open since it fences through reservations: {code}"
     )
 }
 
@@ -1416,6 +1416,8 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         "1",
         "--ended",
         "none",
+        "--takeover",
+        "unsettled",
     ];
     let lines: [&[&str]; 3] = [&run, &[], &["status"]];
     for line in lines {

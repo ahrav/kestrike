@@ -10,7 +10,9 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::bind::{HeldDirectory, Host, Mappings, OtherDirectory, OwnerLock, PathFault, Trusted};
+use crate::bind::{
+    HeldDirectory, Host, Mappings, MappingsError, OtherDirectory, OwnerLock, PathFault, Trusted,
+};
 
 /// The rule of trust one step holds its directories, its records and the
 /// mappings file to: root and the step's user, each only where it differs
@@ -24,7 +26,7 @@ use crate::bind::{HeldDirectory, Host, Mappings, OtherDirectory, OwnerLock, Path
 /// # Errors
 ///
 /// The line of a user or an overflow user ID that cannot be read.
-pub(super) fn trust() -> Result<Trusted, String> {
+pub(crate) fn trust() -> Result<Trusted, String> {
     let own = std::fs::metadata("/proc/thread-self");
     let own = own.map_err(|error| format!("this thread's user: {error}"))?;
     Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
@@ -82,11 +84,19 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
     WALKED.with_borrow_mut(|walked| walked.iter_mut().for_each(|walked| walked(directory)));
     admitted.map_err(|refused| {
         let entry = refused.path;
+        let unexamined = |line: String| match &refused.cause {
+            Some(error) => format!("{line}: {error}"),
+            None => line,
+        };
+        let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
         match refused.fault {
             PathFault::Proc => format!(
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"
             ),
-            PathFault::Unread => no_entry(&entry).unwrap_or_else(|| unread(&entry)),
+            PathFault::Unread if refused.cause.as_ref().is_some_and(absent) => {
+                format!("{entry:?} names no entry")
+            }
+            PathFault::Unread => unexamined(unread(&entry)),
             PathFault::FileSystem(kind) => format!(
                 "{entry:?} is to stand on a local file system type: its file system's type reads {kind:#x}"
             ),
@@ -99,9 +109,9 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
             PathFault::Writable(mode) => format!(
                 "{entry:?} is to be writable by root and this user alone: its mode reads {mode:04o}"
             ),
-            PathFault::Unresolved => format!(
+            PathFault::Unresolved => unexamined(format!(
                 "{entry:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows"
-            ),
+            )),
         }
     })
 }
@@ -128,12 +138,6 @@ pub(super) fn pinned(lock: &OwnerLock, entry: &Path) -> Result<std::io::Result<F
         Ok(_) => Ok(Ok(pin)),
         Err(_) => Err(unread(entry)),
     }
-}
-
-fn no_entry(entry: &Path) -> Option<String> {
-    let absent = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
-    let absent = std::fs::symlink_metadata(entry).is_err_and(absent);
-    absent.then(|| format!("{entry:?} names no entry"))
 }
 
 pub(super) fn two_mounts(state: &Path, state_mount: u64, bound: &Path, bound_mount: u64) -> String {
@@ -208,4 +212,30 @@ pub(super) fn client_inventory(mappings: &Mappings) -> Result<(), String> {
         return Ok(());
     }
     Err(met.join("; "))
+}
+
+/// `ruled_mappings` checks the trust rule on the same file it reads from `lock`'s directory.
+///
+/// # Errors
+///
+/// `ruled_mappings` returns an outer `Err` when the file fails the trust rule.
+pub(crate) fn ruled_mappings(
+    lock: &OwnerLock,
+    named: &Path,
+    trusted: Trusted,
+) -> Result<Result<Mappings, MappingsError>, String> {
+    let mut ruled = None;
+    let mappings = lock.mappings_where(|entry| {
+        #[cfg(test)]
+        super::JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
+        let admits = owned(entry, trusted);
+        ruled = (!admits).then(|| held_by(entry));
+        admits
+    });
+    match ruled {
+        Some(held_by) => Err(format!(
+            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {held_by}"
+        )),
+        None => Ok(mappings),
+    }
 }

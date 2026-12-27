@@ -14,6 +14,7 @@ use crate::host::lane::tests::bounds;
 use crate::host::recover_tests::own_holds;
 use crate::host::serve::loop_tests::staged_over;
 use crate::host::serve::tests::warm_volume_at;
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::net::Outcome as Fetched;
 use crate::storage::checkpoint::WriteRefused;
@@ -554,7 +555,7 @@ fn restart_settled(
     let settled = inline(|| {
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
         let brought = crate::host::serve::bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attached,
             ended,
@@ -1072,6 +1073,7 @@ fn ended_behind_the_last_lsn(trigger: super::roll_tests::Trigger, left: u64, see
     let mut held = warm_objects();
     let (mut choices, mut reached) = (Choices::of(seed), Reached::default());
     super::roll_tests::reset();
+    super::step_tests::CYCLE_PERIOD_ONLY.with(|periodic| periodic.set(true));
     let cycled = crate::host::serve::tests::inline(|| {
         run_cycle_as(
             (
@@ -1083,6 +1085,7 @@ fn ended_behind_the_last_lsn(trigger: super::roll_tests::Trigger, left: u64, see
             Some(trigger),
         )
     });
+    super::step_tests::CYCLE_PERIOD_ONLY.with(|periodic| periodic.set(false));
     let (volume, _, _) = cycled.unwrap_or_else(|failure| panic!("{trigger:?}: {failure}"));
     let ended = shard_record(&volume.0);
     let kind = super::roll_tests::started_kind();

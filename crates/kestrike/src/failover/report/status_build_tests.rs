@@ -76,6 +76,7 @@ fn row(number: u32, state: ShardState, exposure_us: Option<u64>) -> ShardStatus 
         exposure_us,
         overdue: false,
         unserved: None,
+        moved: None,
     }
 }
 
@@ -107,6 +108,7 @@ fn reported(number: u64, entries: Vec<VolumeEntry>) -> HostReport {
 /// the record's tenure.
 fn records(number: u32, active: VolumeRecord, entries: Vec<(Host, VolumeEntry)>) -> ShardRecords {
     ShardRecords {
+        receipt_version: None,
         record: ShardRecord {
             shard: shard(number),
             owner: host(11),
@@ -119,6 +121,7 @@ fn records(number: u32, active: VolumeRecord, entries: Vec<(Host, VolumeEntry)>)
         spare: None,
         receipt: None::<Receipt>,
         replacement: None,
+        page_zero: None,
         entries,
         held: false,
         unsent: false,
@@ -612,6 +615,40 @@ fn each_survey_state_fixes_its_class_or_defers_to_the_entry() {
     }
 }
 
+#[test]
+fn a_replacement_that_no_disk_fits_reads_blocked_and_every_other_one_cold() {
+    use crate::failover::loss::Phase as ReceiptPhase;
+    let hosts = [host_view(11, HostEvidence::Lost, None)];
+    let replacing = |phase| ShardState::Replacing { phase };
+    let (open, issued) = (
+        replacing(ReceiptPhase::Open),
+        replacing(ReceiptPhase::Issued),
+    );
+    let fits_none = Some(Blocker::NoEligibleHost);
+    for (state, blocker, class) in [
+        (open, fits_none, Class::Blocked),
+        (issued, fits_none, Class::Blocked),
+        (open, None, Class::Cold),
+        (issued, Some(Blocker::ForeignVolume), Class::Cold),
+        (ShardState::ReplacementHeld, fits_none, Class::Cold),
+        (ShardState::NoCandidate, fits_none, Class::Fresh),
+    ] {
+        let status = ShardStatus {
+            blocker,
+            ..row(1, state, None)
+        };
+        let shards = [(status, Some(records(1, v3(), vec![])))];
+        let part = build(&hosts, &shards, &mut Memory::default(), &wide(), 5);
+        let mut counted = [0; CLASSES.len()];
+        counted[at_code(CLASSES, class)] = 1;
+        assert_eq!(part.classes, counted, "{state:?} {blocker:?}");
+        let rows: Vec<(Shard, Class)> = (part.rows.iter())
+            .map(|row| (row.shard, row.class))
+            .collect();
+        assert_eq!(rows, [(shard(1), class)], "{state:?} {blocker:?}");
+    }
+}
+
 fn silent_shards(
     numbers: core::ops::RangeInclusive<u32>,
 ) -> Vec<(ShardStatus, Option<ShardRecords>)> {
@@ -875,9 +912,10 @@ fn a_serving_entry_below_the_record_s_tenure_reads_stale() {
 }
 
 /// A shard the tick could not read reads `silent` and keeps the class and first-observed time it held when last read,
-/// so its row's age resumes when a later tick reads it in that class; its stale entry stays uncounted on the unread
-/// tick and keeps its first-observed time.
-/// The stale entry keeps that time whether the unread tick feeds the builder both hosts or no host.
+/// so its row's age resumes when a later tick reads it in that class. Its stale entry keeps its first-observed time.
+/// A tick fed the entry's host and its fresh claim extends the entry's dwell to that tick. A tick fed zero hosts
+/// keeps the dwell of the last tick that saw the claim: an entry below the fresh window stays uncounted, and a
+/// counted entry stays counted.
 #[test]
 fn an_unread_shard_keeps_its_class_age_and_stale_entry() {
     let (_, stale_entry) = owner_entry(1, |_| {});
@@ -898,17 +936,30 @@ fn an_unread_shard_keeps_its_class_age_and_stale_entry() {
     let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
     let gap = [(row(1, unread, None), None)];
     for viewed in [&fed[..], &[]] {
+        let fed_hosts = viewed.len();
         let mut memory = Memory::default();
         let first = build_fed(&fed, &read, &mut memory, &wide(), 1_000);
         assert_eq!(
             (first.rows[0].class, first.rows[0].age_us),
             (Class::Blocked, 0)
         );
+        let early = build_fed(viewed, &gap, &mut memory, &wide(), 1_000 + FRESH_US);
+        assert_eq!(
+            (early.stale_serving, early.stale_oldest_us),
+            (0, None),
+            "an unread shard's stale entry at the fresh window"
+        );
         let missed = build_fed(viewed, &gap, &mut memory, &wide(), 2_500);
         assert_eq!(missed.rows[0].class, Class::Silent);
+        let dwelled = if fed_hosts > 0 {
+            (1, Some(1_500))
+        } else {
+            (0, None)
+        };
         assert_eq!(
-            missed.stale_serving, 0,
-            "an unread shard counts no stale entry"
+            (missed.stale_serving, missed.stale_oldest_us),
+            dwelled,
+            "an unread shard's stale entry past the fresh window, {fed_hosts} hosts fed"
         );
         let back = build_fed(&fed, &read, &mut memory, &wide(), 4_000);
         assert_eq!(
@@ -918,8 +969,14 @@ fn an_unread_shard_keeps_its_class_age_and_stale_entry() {
         assert_eq!(
             (back.stale_serving, back.stale_oldest_us),
             (1, Some(3_000)),
-            "{} hosts fed on the unread tick",
-            viewed.len()
+            "{fed_hosts} hosts fed on the unread tick"
+        );
+        let kept = build_fed(viewed, &gap, &mut memory, &wide(), 5_000);
+        let carried = if fed_hosts > 0 { 4_000 } else { 3_000 };
+        assert_eq!(
+            (kept.stale_serving, kept.stale_oldest_us),
+            (1, Some(carried)),
+            "a counted entry on an unread tick, {fed_hosts} hosts fed"
         );
     }
 }
@@ -1389,6 +1446,61 @@ fn a_served_shard_past_its_standby_target_takes_a_row() {
         (0, 0),
         "an enrollment that holds the census slot reads enrolling past the target"
     );
+}
+
+#[test]
+fn a_standby_that_the_shard_s_own_running_attempt_ended_counts_as_no_need() {
+    use crate::failover::loss::Phase;
+    use crate::failover::records::VolumeId;
+    let live = |number| host_view(number, HostEvidence::Live, Some(reported(number, vec![])));
+    let hosts = [live(12), live(13), live(15)];
+    let made = || VolumeId::new("vol-0c").unwrap();
+    let needs = |change: &dyn Fn(&mut ShardRecords)| {
+        let active = VolumeRecord {
+            volume: record().active,
+            ..v3()
+        };
+        let mut held = records(1, active, vec![]);
+        (held.record.owner, held.record.standby) = (host(12), Some(host(13)));
+        held.record.spare = Some((made(), host(12)));
+        held.receipt = Some(Receipt {
+            phase: Phase::Created(made()),
+            ..crate::failover::loss::tests::receipt()
+        });
+        held.judgement.health = Some(Health::Lost);
+        change(&mut held);
+        let shards = [(row(1, ShardState::Protected, None), Some(held))];
+        build(&hosts, &shards, &mut Memory::default(), &wide(), 5).needs
+    };
+    let phase = |held: &mut ShardRecords, phase, attempt| {
+        held.record.spare = None;
+        let receipt = held.receipt.as_mut().unwrap();
+        (receipt.phase, receipt.attempt) = (phase, attempt);
+    };
+    assert_eq!(needs(&|_| {}), [0, 0], "the attempt's flip serves the need");
+    let next = needs(&|held| phase(held, Phase::Open, 2));
+    assert_eq!(next, [0, 0], "the attempt behind one that detached");
+    for first in [Phase::Open, Phase::Issued] {
+        let counted = needs(&|held| phase(held, first, 1));
+        assert_eq!(counted, [1, 0], "no attempt has detached: {first:?}");
+    }
+    let held = needs(&|held| held.receipt.as_mut().unwrap().held = true);
+    assert_eq!(held, [1, 0], "a held attempt flips nothing");
+    let ended = needs(&|held| held.receipt = None);
+    assert_eq!(ended, [1, 0], "no attempt runs");
+    let healthy = needs(&|held| {
+        phase(held, Phase::Open, 2);
+        held.judgement.health = Some(Health::Available);
+    });
+    assert_eq!(healthy, [1, 0], "the shard enrolls beside the receipt");
+    let live = needs(&|held| {
+        let owner = held.record.owner;
+        let mut events = held.active.events.iter_mut();
+        let entry = events.find(|event| event.host == owner).unwrap();
+        entry.kind = EventKind::Ended;
+        held.record.standby = Some(host(16));
+    });
+    assert_eq!(live, [0, 1], "a need that no ended standby left");
 }
 
 /// A replacement receipt counts under its phase, open, issued or created, and as held while an operator hold stands,
@@ -2624,7 +2736,7 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_whole_ones
     let available = Some(Some(Health::Available));
     let unjudged = Some(None);
     let (failed, error, other) = ((false, false), (true, true), (true, false));
-    let histories: [&[Step]; 9] = [
+    let histories: [&[Step]; 10] = [
         &[
             (error, lost, None, 1),
             (failed, unjudged, None, 1),
@@ -2651,10 +2763,18 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_whole_ones
         ],
         &[
             (error, lost, None, 1),
-            (failed, None, None, 0),
+            (failed, None, None, 1),
             (failed, unjudged, None, 1),
             (error, lost, None, 1),
             (error, unjudged, None, 1),
+        ],
+        &[
+            (error, lost, None, 1),
+            (error, None, None, 1),
+            (failed, None, None, 1),
+            (other, None, None, 0),
+            (error, None, None, 0),
+            (failed, None, None, 0),
         ],
         &[
             (error, lost, None, 1),
@@ -2708,7 +2828,8 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_whole_ones
                 clock,
             );
             let named = fed.as_ref().map(|fed| fed.record.active);
-            builder.errored(named.filter(|_| errored));
+            let kept = records(1, v3(), Vec::new()).record.active;
+            builder.errored(errored.then_some(named.unwrap_or(kept)));
             builder.shard(&status.shards[0], fed.as_ref(), false);
             let part = builder.finish();
             assert_eq!(
@@ -2716,10 +2837,12 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_whole_ones
                 expected,
                 "history {history} step {step}"
             );
+            let counted = if fed.is_some() { 1 } else { expected };
             assert_eq!(
                 part.volumes.iter().sum::<u32>(),
-                u32::from(fed.is_some()),
-                "history {history} step {step}: a read shard's volume counts once"
+                counted,
+                "history {history} step {step}: a read shard's volume counts once, and an unread shard's only \
+                 where it counts lost"
             );
         }
     }
@@ -2997,4 +3120,24 @@ fn several_shards_under_one_lost_owner_count_once_each_and_a_live_owner_s_shard_
         (2, 1),
         "the bumped shard with no reading of its page 0"
     );
+}
+
+#[test]
+fn the_part_counts_each_row_that_holds_moved_once() {
+    let moved = |count| Some(crate::failover::zone_loop::status::Moved { count, last_us: 7 });
+    let held = ShardStatus {
+        moved: moved(2),
+        ..row(1, ShardState::NoCandidate, Some(0))
+    };
+    let expired = ShardStatus {
+        moved: moved(0),
+        ..row(2, ShardState::Protected, None)
+    };
+    let rows = [
+        (held, None),
+        (expired, None),
+        (row(3, ShardState::Protected, None), None),
+    ];
+    let part = build(&[], &rows, &mut Memory::default(), &wide(), 5);
+    assert_eq!(part.moved_unserved, 2);
 }

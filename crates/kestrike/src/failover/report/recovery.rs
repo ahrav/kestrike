@@ -2,6 +2,8 @@
 //! [`RecoveryStatus::recovery`] into the entry's recovery part. The host composition marks each recovery attempt's
 //! start and end on it: [`recover`](crate::host::recover::recover) for the restart or fresh sequence it runs and
 //! [`stand_by`](crate::host::recover::stand_by) for each takeover, so an attempt's kind is the sequence that ran.
+//! [`begin`](crate::host::incarnation::begin) marks its own refusals over a single-reach record: the kind is the
+//! role's sequence, which `begin` refused before it ran.
 
 use super::{
     Carried, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
@@ -351,6 +353,7 @@ fn single_reach_check(
         C::Records(error) => (R::Records, Some(error)),
         C::Deposed => (R::Deposed, None),
         C::Reach(_) | C::PastLimit(_) => (R::Records, None),
+        C::Window(_) => (R::Window, None),
         C::Fresh => (R::Fresh, None),
         C::Restart => (R::Restart, None),
         C::Volume(_) | C::AttachPending => (R::Volume, None),
@@ -451,7 +454,7 @@ fn takeover_check(check: &takeover::Check) -> (RecoveryCheck, Option<&StoreError
         C::Records(error) => (R::Records, Some(error)),
         C::Stale => (R::Stale, None),
         C::Restart => (R::Restart, None),
-        C::PastLimit(_) => (R::Records, None),
+        C::PastLimit(_) | C::Unvetted(_) => (R::Records, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::Volume(_) => (R::Volume, None),
         C::Predecessor => (R::Predecessor, None),

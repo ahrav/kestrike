@@ -202,7 +202,7 @@ fn settle(shared: &Shared<Clock>, asked: &Asked, taken: Taken) -> Outcome {
         panic!("the reader of a request found no terminal: {taken:?}");
     };
     let outcome = own(asked, &done);
-    shared.release(done);
+    shared.release(done).unwrap();
     let again = shared.take(asked.submitted.ticket);
     assert!(
         matches!(again, Taken::Gone),
@@ -314,7 +314,7 @@ fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) -> us
             Report::Admitted {
                 started,
                 admitted_us,
-            } => table.admitted(started, admitted_us),
+            } => refused += usize::from(!table.admitted(started, admitted_us)),
             Report::Ended { started, terminal } => match table.publish(started, terminal, end_us) {
                 Ok(wrote) => {
                     if wrote {
@@ -661,7 +661,7 @@ fn reuse(witnesses: &Witnesses) {
         panic!("the waiter of the first request found no terminal");
     };
     assert_eq!(own(&first, &done), Outcome::Complete);
-    shared.release(done);
+    shared.release(done).unwrap();
     shared.timer.returned.store(true, Relaxed);
     let seen = second.join().unwrap();
     shared.close();

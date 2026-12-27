@@ -429,10 +429,6 @@ fn a_canary_ends_as_lost_at_the_pick_that_reads_the_set_flag_and_holds_its_buffe
     );
 }
 
-/// The cases that attach under `Script::one_controller` hold `ONE_CONTROLLER` from their first attach to their last
-/// detach: the reservation such an attach takes is the process's.
-pub(super) static ONE_CONTROLLER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 pub(super) fn attach_under_one_controller<'l>(
     setup: &'l crate::bind::authority_tests::Setup,
     registration: &mut ArenaRegistration<'_>,
@@ -451,9 +447,13 @@ pub(super) fn attach_under_one_controller<'l>(
 #[test]
 fn a_one_controller_layer_refuses_a_second_address_before_any_native_call_while_the_first_is_attached()
  {
-    let _serial = ONE_CONTROLLER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    isolated(
+        "storage::device::spdk::device_request_tests::a_one_controller_layer_refuses_a_second_address_before_any_native_call_while_the_first_is_attached",
+        refused_until_the_detach,
+    );
+}
+
+fn refused_until_the_detach() {
     assert!(
         <super::native::Spdk as super::native::Native>::one_controller(),
         "the SPDK layer takes one controller address a process at a time"
@@ -521,9 +521,13 @@ fn a_one_controller_layer_refuses_a_second_address_before_any_native_call_while_
 
 #[test]
 fn a_one_controller_layer_connects_another_address_behind_each_release_of_the_first() {
-    let _serial = ONE_CONTROLLER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    isolated(
+        "storage::device::spdk::device_request_tests::a_one_controller_layer_connects_another_address_behind_each_release_of_the_first",
+        connected_behind_each_release,
+    );
+}
+
+fn connected_behind_each_release() {
     let connected =
         || SCRIPT.with_borrow(|script| script.connected.clone().map(|(_, address)| address));
     let marked = |bdf: &str| attached().contains(bdf);

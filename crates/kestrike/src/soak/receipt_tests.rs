@@ -15,6 +15,9 @@ use crate::bind::configfs_pin_tests::{NO_MOUNT, in_a_copy_by};
 use crate::bind::fixture::{not_run, quiet_noting, run_body};
 use crate::bind::held_directory_tests::{OWNER_ALONE, default_acl};
 
+#[path = "receipt_kept_tests.rs"]
+mod kept;
+
 /// Opens the receipt under the owner lock of `state`, as the soak does.
 ///
 /// A child cloned while a case holds an owner lock inherits a descriptor of the lock's open file description. If
@@ -1923,7 +1926,7 @@ fn still_store_refuses_a_file_at_the_store_name_behind_a_scan_that_listed_the_st
     let outside = state.with_extension("receipt");
     fs::write(&outside, b"a receipt").unwrap();
     let lock = OwnerLock::acquire(&state).unwrap();
-    let scanned = alias(&lock, &fs::metadata(&outside).unwrap());
+    let scanned = alias(&lock, &fs::metadata(&outside).unwrap(), &outside);
     let aside = state.with_extension("store-aside");
     fs::rename(&store, &aside).unwrap();
     fs::write(&store, b"no directory").unwrap();
@@ -3258,6 +3261,7 @@ fn a_run_behind_a_stalled_one(name: &str, attempt: Attempt) {
     let open = |lock: &OwnerLock, seed| {
         let given = |value| Given { value, given: true };
         let taken = InForce::soak(
+            None,
             given(60),
             given(seed),
             Given {
@@ -3371,6 +3375,7 @@ fn a_truncation_past_its_time_ends_the_first_record_and_cuts_no_byte_of_the_next
 #[test]
 fn a_receipt_opened_for_a_run_s_inputs_holds_them_whole_ahead_of_its_first_record() {
     use super::super::inputs::{Given, InForce};
+    const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
     let state = state("receipt-run-inputs");
     let path = state.join("receipt");
     fs::write(&path, b"an earlier receipt").unwrap();
@@ -3388,7 +3393,7 @@ fn a_receipt_opened_for_a_run_s_inputs_holds_them_whole_ahead_of_its_first_recor
         given: true,
     };
     let bound = |name: &'static str| (name == "KESTRIKE_N_REG").then(|| "3".to_owned());
-    let taken = InForce::soak(seconds, seed, switch, bound);
+    let taken = InForce::soak(Some(REVISION), seconds, seed, switch, bound);
     let mut file = Locked::under(&lock).open_receipt(&path, &taken).unwrap();
     let opened = fs::read(&path).unwrap();
     put(&mut file, b"record 1\n").unwrap();
@@ -3402,6 +3407,7 @@ fn a_receipt_opened_for_a_run_s_inputs_holds_them_whole_ahead_of_its_first_recor
     assert_eq!(
         written,
         "{\"envelope\": {\"version\": 1, \"section\": \"inputs\"}, \"inputs\": {\"mode\": \"soak\", \
+         \"revision\": \"0123456789abcdef0123456789abcdef01234567\", \
          \"KESTRIKE_SOAK_SECONDS\": {\"value\": 60, \"given\": false}, \
          \"KESTRIKE_SOAK_SEED\": {\"value\": 9, \"given\": true}, \
          \"KESTRIKE_ALLOW_NO_IOMMU\": {\"value\": true, \"given\": true}, \
@@ -3493,6 +3499,7 @@ fn a_receipt_another_run_still_writes_is_refused_to_a_run_on_another_state_direc
     fs::hard_link(&path, &link).unwrap();
     let given = |value| Given { value, given: true };
     let taken = InForce::soak(
+        None,
         given(60),
         given(1),
         Given {

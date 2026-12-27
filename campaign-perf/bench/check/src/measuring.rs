@@ -67,7 +67,11 @@ const MAPPINGS: &str = "mappings";
 
 const HANDOFF: &str = "cell-release";
 
+const DISCARD: &str = "cell-discard";
+
 const HEAD_BYTES: u64 = 4096;
+
+const RECORD_BYTES: u64 = 65_535 * 34 + (1 << 20);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Options {
@@ -383,6 +387,7 @@ impl Run {
         let inputs = Inputs {
             name: &name,
             device: &device,
+            volume: &volume,
             manifest: &manifest,
             commit: contract.named.id(),
             state: &state,
@@ -425,6 +430,7 @@ impl Run {
 pub(crate) struct Inputs<'a> {
     pub(crate) name: &'a str,
     pub(crate) device: &'a str,
+    pub(crate) volume: &'a str,
     pub(crate) manifest: &'a str,
     pub(crate) commit: &'a str,
     pub(crate) state: &'a Path,
@@ -458,6 +464,7 @@ pub(crate) fn cell(
         ("TOP", text(inputs.top)?),
         ("CLASS", "characterization".to_owned()),
         ("SHAPE", text(inputs.shape)?),
+        ("ADMITTED_SERIAL", inputs.volume.to_owned()),
     ];
     Ok(cell
         .into_iter()
@@ -551,6 +558,15 @@ pub(crate) fn pinned(sys: &Path, device: &str, volume: &str) -> Result<(), Strin
 
 /// `quarantined` permits an optional regular file named [`GATE`] alongside run directories.
 pub(crate) fn quarantined(root: &Path, boot: &str, user: u32) -> Result<(), String> {
+    quarantined_by(root, boot, user, &mut |_| {})
+}
+
+pub(crate) fn quarantined_by(
+    root: &Path,
+    boot: &str,
+    user: u32,
+    ahead: &mut dyn FnMut(&Path),
+) -> Result<(), String> {
     let failed =
         |path: &Path, error: std::io::Error| format!("{} cannot be read: {error}", path.display());
     for entry in fs::read_dir(root).map_err(|error| failed(root, error))? {
@@ -573,21 +589,25 @@ pub(crate) fn quarantined(root: &Path, boot: &str, user: u32) -> Result<(), Stri
             ));
         }
         let mark = path.join(UNSTOPPED);
-        if let Some(held) = held(&mark)?
+        if let Some(held) = held(&mark, HEAD_BYTES)?
             && !stale(&held, boot)
         {
             return Err(format!(
-                "{} holds a stop left unproven in this boot, or no boot's id: reboot the host before the next bind",
+                "{} holds a stop left unproven in this boot, or no boot's id: reboot the host before the next bind; \
+                 a mark that states no boot's id holds through the reboot, until the archive and removal of its run directory behind it",
                 mark.display()
             ));
         }
         for record in bound(&path)? {
-            if let Some(held) = held(&record)?
+            ahead(&record);
+            if let Some(held) = held(&record, RECORD_BYTES + 1)?
                 && !stale(&boot_line(&held), boot)
             {
                 return Err(format!(
                     "{} holds a bind of this boot, or of no boot, whose release is unproven: run the \
-                     cell's pass that empties the state directory, or reboot the host, before the next bind",
+                     cell's pass that empties the state directory, or reboot the host, before the next bind; \
+                     an entry that states no single boot's id holds through both, until a reboot and then \
+                     the archive and removal of its run directory",
                     record.display()
                 ));
             }
@@ -596,12 +616,17 @@ pub(crate) fn quarantined(root: &Path, boot: &str, user: u32) -> Result<(), Stri
     Ok(())
 }
 
+/// Reading `mappings` again ensures the scan sees a record even if one rename moves it between `mappings` and `cell-discard` during the scan.
 fn bound(run: &Path) -> Result<Vec<PathBuf>, String> {
     let handoff = run.join(HANDOFF);
+    let mut records = vec![run.join(MAPPINGS), run.join(DISCARD), run.join(MAPPINGS)];
     match fs::symlink_metadata(&handoff) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![run.join(MAPPINGS)]),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(records),
         Err(error) => Err(format!("{} cannot be read: {error}", handoff.display())),
-        Ok(found) if found.is_dir() => Ok(vec![run.join(MAPPINGS), handoff.join(MAPPINGS)]),
+        Ok(found) if found.is_dir() => {
+            records.push(handoff.join(MAPPINGS));
+            Ok(records)
+        }
         Ok(_) => Err(format!(
             "{} is no directory, as the cell's release handoff is",
             handoff.display()
@@ -610,21 +635,23 @@ fn bound(run: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// `held` returns `Ok(None)` for a missing entry and `Ok(Some(Vec::new()))` for a non-regular entry.
-fn held(path: &Path) -> Result<Option<Vec<u8>>, String> {
+fn held(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
-        Ok(found) if found.is_file() => custody::read_held(path, &found, HEAD_BYTES).map(Some),
+        Ok(found) if found.is_file() => custody::read_held(path, &found, limit).map(Some),
         Ok(_) => Ok(Some(Vec::new())),
     }
 }
 
 fn boot_line(record: &[u8]) -> Vec<u8> {
-    record
+    let mut boots = record
         .split(|byte| *byte == b'\n')
-        .find_map(|line| line.strip_prefix(b"boot="))
-        .map(<[u8]>::to_vec)
-        .unwrap_or_default()
+        .filter_map(|line| line.strip_prefix(b"boot="));
+    match (boots.next(), boots.next()) {
+        (Some(only), None) if record.len() as u64 <= RECORD_BYTES => only.to_vec(),
+        _ => Vec::new(),
+    }
 }
 
 fn stale(held: &[u8], boot: &str) -> bool {

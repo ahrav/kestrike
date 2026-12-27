@@ -37,9 +37,11 @@ listed and escalate it.
     probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
     expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
     case $probe in
-      1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
-      0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+      1) [ "$refusal" = "$expected: Length" ] || probe='no decoder';;
+      0|2) probe='key refused';; *) probe='no decoder';;
     esac
+    [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
+      printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
     echo "pk: $pk"
     reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
         get-item --profile <profile> --region <region> --table-name <table> \
@@ -63,16 +65,38 @@ listed and escalate it.
   )
 
 `key refused` leaves the record unread, and no read is made: the commands
-read no whole key, or the command takes no such key. They read no whole key
+read no whole key, or the command's key check ended with status 0 or 2. They
+read no whole key
 where the key's line ends without its newline, or where the shell holds one
 of their names, LC_ALL among them, read-only, which the shell's message on
 standard error names: enter the key again on one whole line, in a new shell
-for a read-only name.
+for a read-only name. Status 2 is the command's status for a key it takes as
+no key of a store record, and the command ends with 2 as well where it
+cannot set up its process or read standard input, so behind that status the
+word can name a fault of the host and none of the key. Where the key check
+ran, the commands print on standard error, ahead of the word and ahead of
+`no decoder`, the first line that the check wrote. A line that quotes the
+key, as
+`kestrike-record: "shard#7 " is no key of a store record` does for a key
+with a space behind it, is the command's refusal of the key as the commands
+read it: correct the key. An empty line is a check that wrote nothing, as a
+process whose setup fails does. One check that reads
+no store tells the two apart: `printf x | kestrike-record 'shard#1'` gives
+the command one byte under a key it takes. Where that ends with status 1 and
+the line `kestrike-record: the 1 bytes do not decode as the record of
+shard#1: Length`, the command runs on this host now, and the key's line is at
+fault or the shell is: enter the key again on one whole line in a new shell.
+Where the check ends with another status or another line, the fault is the
+host's or the build's.
 `no decoder` leaves the record unread too: the command did not run, or its
-key check ended with another status, and no read is made. The key check runs
+key check ended with a status other than 0, 1 and 2, or with status 1 and
+another message than its refusal of the one byte it is given, and no read is
+made. The key check runs
 the command on one byte and reads on only where it exits 1 with the refusal
 of that byte for the key, so a check that the shell could not run prints
-`no decoder` whatever status it gives. `read failed` leaves the record
+`no decoder` whatever status it gives, behind the first line it wrote: the
+shell's line for a name it does not find, or the loader's line for a shared
+library the host lacks. `read failed` leaves the record
 unread. `no item:` and the key the read asked for is a reading of that
 key as written: the strongly consistent read shows that no item stands
 under it. `item unreadable` leaves the record unread as well: the reply
@@ -132,9 +156,13 @@ Compound values can share a line. Collections print a count and item lines:
   tenure whose device was judged lost, at the shard and the generation
   before the receipt's: its owner, its attempt counter and its label,
   committed, or uncommitted for a pending label and for no label; none
-  stands for no judged tenure) and `token`, the create request's token.
-  Format 1 carries neither mark, format 2 carries the fence's mark and
-  format 3 carries the judged tenure.
+  stands for no judged tenure), `cause` (loss, or owner-lost-unfenced
+  with the owner the loop read lost, its attempt counter and the run of
+  generations in a row so replaced) and `token`, the create request's
+  token. Format 1 carries neither mark and the cause loss, format 2
+  carries the fence's mark, format 3 carries the judged tenure, and
+  format 4 carries the cause owner-lost-unfenced with the fence's mark
+  where one stands.
 
 Hosts print by their fleet number, volumes and instances by their IDs. A
 session prints as the number g * 2^32 + a of its generation g and epoch a,
@@ -155,7 +183,7 @@ Exit status:
      and the message names the decoder's refusal. No field is printed.
   2  a missing, second or malformed key, an empty standard input or one
      longer than the limit, or a read or write error; the message gives the
-     usage.
+     usage. A process whose setup fails ends with 2 and no message.
 
 The decoder's refusal is one of five words. Length: the value is shorter or
 longer than its layout, or holds more events, pairs or suffixes than its

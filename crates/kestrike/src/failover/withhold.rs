@@ -1,12 +1,12 @@
 //! The availability withhold of the serving gate: a tenure answers every GET as a miss while its own shard-record
 //! read is older than [`W_US`] and an admitted peer in its availability zone reports a successful shard-record read
-//! more than [`M_US`] after this tenure's first failed shard-record read since its last success.
+//! that is more than [`M_US`] after this tenure's first failed shard-record read since its last success and at most
+//! [`P_US`] old.
 //!
 //! - AVAILABILITY-ONLY: the rule withholds hits and nothing else; it adds or removes no coverage, validates no
 //!   candidate and licenses no step, so its timing carries no safety.
 //! - ABSENT-INPUT-WITHHOLDS-NOTHING: an absent own freshness clock, an unset first-failure mark and an absent peer
-//!   read time each keep hits serving, which is the store-wide outage behavior: no peer read follows the tenure's
-//!   first failed read, except one sent within [`M_US`] before it.
+//!   read time each keep hits serving.
 //!
 //! All times are microseconds on the suspend-aware serving clock. A failed read counts at its send time; a peer
 //! refresh counts at the send time of the observer heartbeat the peer's heartbeat acknowledges minus the
@@ -18,6 +18,11 @@ pub const W_US: u64 = 5_000_000;
 /// `M`: one store-read latency plus heartbeat transit, so a peer read sent just before the tenure's failed read
 /// withholds nothing.
 pub const M_US: u64 = 1_000_000;
+
+/// `P`: the greatest age at which a peer read withholds hits, twice [`W_US`]: one `W_US` for the peer's own
+/// refresh interval and one for the delay from that refresh to this tenure's decision, through the peer's status,
+/// its heartbeat and the observer heartbeat that dates the read.
+pub const P_US: u64 = 2 * W_US;
 
 /// The withhold's inputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -99,8 +104,8 @@ impl Withhold {
     }
 }
 
-/// Withholding requires the own freshness clock's refresh at `refreshed` to be older than [`W_US`] at `now` and the
-/// peer refresh to follow `anchor` by more than [`M_US`].
+/// `anchor` marks the tenure's first failed shard-record read since its last success; `peer` timestamps an admitted
+/// zone peer's successful shard-record read.
 pub(crate) fn exceeds(
     now: u64,
     refreshed: Option<u64>,
@@ -109,7 +114,9 @@ pub(crate) fn exceeds(
 ) -> bool {
     match (refreshed, anchor, peer) {
         (Some(refreshed), Some(anchor), Some(peer)) => {
-            now.saturating_sub(refreshed) > W_US && peer > anchor.saturating_add(M_US)
+            now.saturating_sub(refreshed) > W_US
+                && peer > anchor.saturating_add(M_US)
+                && now.saturating_sub(peer) <= P_US
         }
         _ => false,
     }

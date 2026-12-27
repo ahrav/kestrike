@@ -112,7 +112,7 @@ fn encoded(message: &Message) -> Vec<u8> {
     let mut out = vec![0; STATUS_LEN];
     let len = match message {
         Message::Status(status) => encode_status(status, &mut out),
-        Message::Inbound(inbound) => encode(inbound, &mut out),
+        Message::Inbound(inbound) => encode(inbound, VERSION, &mut out),
     }
     .unwrap();
     out.truncate(len);
@@ -150,11 +150,11 @@ fn codec_rows() -> Result<(), String> {
             return Err(format!("one byte long of {message:?}"));
         }
         let mut version = bytes.clone();
-        version[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
+        version[..2].copy_from_slice(&(super::READS.1 + 1).to_be_bytes());
         if decode(&version) != Err(LinkError::Version) {
             return Err(format!("wrong version of {message:?}"));
         }
-        version[..2].copy_from_slice(&(VERSION - 1).to_be_bytes());
+        version[..2].copy_from_slice(&(super::READS.0 - 1).to_be_bytes());
         if decode(&version) != Err(LinkError::Version) {
             return Err(format!("the previous version of {message:?}"));
         }
@@ -208,7 +208,7 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
     assert_eq!(with(&status, 2, 0), Err(LinkError::Kind));
     assert_eq!(with(&status, 3, 0), Err(LinkError::Field), "phase 0");
     assert_eq!(with(&status, 3, 9), Err(LinkError::Field), "phase 9");
-    assert_eq!(with(&status, 5, 9), Err(LinkError::Field), "exit 9");
+    assert_eq!(with(&status, 5, 11), Err(LinkError::Field), "exit 11");
     assert_eq!(with(&status, 4, 0xff), Err(LinkError::Field), "presence");
     let mut zero_shard = status.clone();
     zero_shard[6..10].fill(0);
@@ -532,7 +532,11 @@ fn each_message_kind_writes_its_kind_byte_after_the_version() {
             (bytes[..2].to_vec(), bytes[2])
         })
         .collect();
-    assert!(kinds.iter().all(|(version, _)| version == &[0, 9]));
+    assert!(
+        kinds
+            .iter()
+            .all(|(version, _)| version == &VERSION.to_be_bytes())
+    );
     let mut seen: Vec<u8> = kinds.iter().map(|(_, kind)| *kind).collect();
     seen.sort_unstable();
     seen.dedup();
@@ -612,7 +616,7 @@ fn each_message_encodes_its_stored_bytes() {
         until_us: 0x4142_4344_4546_4748,
     }));
     let stored = [
-        &[0, 9, 2][..],
+        &[0, 11, 2][..],
         &[0x01, 0x02, 0x03, 0x04],
         &target_bytes,
         &[0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48],
@@ -626,7 +630,7 @@ fn each_message_encodes_its_stored_bytes() {
         read_at: Some(0x5152_5354_5556_5758),
     });
     let stored = [
-        &[0, 9, 3, 1][..],
+        &[0, 11, 3, 1][..],
         &[0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58],
     ]
     .concat();
@@ -658,7 +662,7 @@ fn each_message_encodes_its_stored_bytes() {
         )
     }));
     let stored = [
-        &[0, 9, 1][..],
+        &[0, 11, 1][..],
         &[5, 0x2f, 2],
         &[0x01, 0x02, 0x03, 0x04],
         &[0x0a, 0x0b, 0x0c, 0x0d],
@@ -710,4 +714,124 @@ fn a_retried_older_nomination_leaves_the_newer_witness_queued() {
     let mut drained = Vec::new();
     link.inbox.drain(|message| drained.push(message));
     assert_eq!(drained, [newer], "the witness with the later expiry stays");
+}
+
+#[test]
+fn a_version_11_status_decodes_the_end_labels_of_schema_10_and_refuses_an_ended_exit() {
+    use crate::failover::report::{
+        ENTRY_9, ENTRY_10, EndedExit, Exit, ExitOperation, ExitStatus, VolumeEntry,
+    };
+    let status = full(Phase::Serving, Some(Ended::Rerun));
+    let entry = status.entry.unwrap();
+    let sealed = encoded(&Message::Status(Box::new(status)));
+    assert_eq!(sealed[..2], 11_u16.to_be_bytes());
+    let mut former = sealed[..sealed.len() - ENTRY_10].to_vec();
+    former[..2].copy_from_slice(&10_u16.to_be_bytes());
+    former.extend(entry.encode_as::<ENTRY_9>().unwrap());
+    let same = Message::Status(Box::new(status));
+    assert_eq!(decode(&former), Ok(same.clone()));
+    let ending = super::HEADER + 2;
+    for (code, label) in [(9, Ended::RoleChanged), (10, Ended::Takeover)] {
+        let labelled = Status {
+            ended: Some(label),
+            ..status
+        };
+        let bytes = encoded(&Message::Status(Box::new(labelled)));
+        assert_eq!(bytes[ending], code, "{label:?}");
+        assert_eq!(decode(&bytes), Ok(Message::Status(Box::new(labelled))));
+        let mut refused = former.clone();
+        refused[ending] = code;
+        assert_eq!(decode(&refused), Err(LinkError::Field), "{label:?}");
+    }
+    let mut past = sealed.clone();
+    past[ending] = 11;
+    assert_eq!(decode(&past), Err(LinkError::Field));
+    let kept = VolumeEntry {
+        ended_exit: Some(EndedExit {
+            exit: Exit {
+                operation: ExitOperation::new([7; 16]).unwrap(),
+                status: ExitStatus::Exited,
+            },
+            tenure: entry.tenure.unwrap_or(status.tenure.unwrap()),
+            withdrawal: None,
+        }),
+        ..entry
+    };
+    let mut carrying = sealed[..sealed.len() - ENTRY_10].to_vec();
+    carrying.extend(kept.encode_as::<ENTRY_10>().unwrap());
+    assert_eq!(decode(&carrying), Err(LinkError::Field));
+    assert_eq!(decode(&sealed), Ok(same));
+}
+
+#[test]
+fn a_message_for_a_process_is_written_under_the_version_of_its_last_status() {
+    use super::{READS, version_of};
+    use crate::failover::report::{ENTRY_9, ENTRY_10};
+    let status = full(Phase::Standby, None);
+    let sealed = encoded(&Message::Status(Box::new(status)));
+    let mut earlier = sealed[..sealed.len() - ENTRY_10].to_vec();
+    earlier[..2].copy_from_slice(&10_u16.to_be_bytes());
+    earlier.extend(status.entry.unwrap().encode_as::<ENTRY_9>().unwrap());
+    assert_eq!(decode(&earlier), Ok(Message::Status(Box::new(status))));
+    assert_eq!(
+        (version_of(&earlier), version_of(&sealed)),
+        (Ok(10), Ok(11))
+    );
+    let witness = Revalidated {
+        shard: Shard::new(7).unwrap(),
+        target: target(3, 2, 4),
+        until_us: 0x0102_0304_0506_0708,
+    };
+    let request = Request::new(&[0xAB, 0xCD, 0xEF]).unwrap();
+    for version in [10_u16, 11] {
+        let low = version.to_be_bytes()[1];
+        let mut nominate = vec![0, low, 2];
+        nominate.extend(7_u32.to_be_bytes());
+        nominate.extend(3_u64.to_be_bytes());
+        nominate.extend(2_u64.to_be_bytes());
+        nominate.extend(4_u32.to_be_bytes());
+        nominate.extend(0x0102_0304_0506_0708_u64.to_be_bytes());
+        let rows = [
+            (Inbound::Nominate(witness), nominate),
+            (
+                Inbound::Request(request),
+                vec![0, low, 4, 0, 3, 0xAB, 0xCD, 0xEF],
+            ),
+        ];
+        for (message, expected) in rows {
+            let mut out = [0; NOMINATE_LEN];
+            let len = encode(&message, version, &mut out).unwrap();
+            assert_eq!(out[..len], expected[..], "{message:?} at {version}");
+            assert_eq!(decode(&out[..len]), Ok(Message::Inbound(message)));
+        }
+    }
+    let mut out = [0; PEER_LEN];
+    let peer = Inbound::Peer { read_at: Some(9) };
+    for version in [READS.0 - 1, READS.1 + 1] {
+        assert_eq!(
+            encode(&peer, version, &mut out),
+            Err(LinkError::Version),
+            "{version}"
+        );
+        assert_eq!(out, [0; PEER_LEN], "{version}");
+        let mut unread = earlier.clone();
+        unread[..2].copy_from_slice(&version.to_be_bytes());
+        assert_eq!(version_of(&unread), Err(LinkError::Version), "{version}");
+    }
+    assert_eq!(version_of(&[0]), Err(LinkError::Length));
+}
+
+#[test]
+fn the_link_s_label_tables_and_status_length_change_only_with_its_version() {
+    let labels: Vec<String> = (super::PHASES.iter().map(|phase| format!("{phase:?}")))
+        .chain(super::ENDINGS.iter().map(|ended| format!("{ended:?}")))
+        .collect();
+    let pinned = "Starting Recovering Held Standby Serving Withdrawn Closing Parked \
+                  Stopped Rerun Held Deposed Retire Refused Retired Fault RoleChanged Takeover";
+    assert_eq!(
+        (VERSION, STATUS_LEN, labels.join(" ").as_str()),
+        (11, 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 6 * 8 + 544, pinned),
+        "a label table or the status length of the link changed: the link's version moves with it, and this pin \
+         moves with the version"
+    );
 }

@@ -139,6 +139,10 @@ fn the_view_gives_the_argv_the_input_texts_and_the_constants_of_a_case_of_each_k
         assert!(view.inputs(case).unwrap() == inputs, "{name}: its inputs");
         let constants = json::Value::Object(view.constants(case).unwrap());
         assert_eq!(json::line(&constants), object(row.constants), "{name}");
+        let (member, stated) = view.stated(case).unwrap();
+        assert_eq!(member, "constants", "{name}");
+        let stated = json::Value::Object(stated);
+        assert_eq!(json::line(&stated), object(row.constants), "{name}");
         assert_eq!(view.replays(case).unwrap(), row.replays, "{name}");
     }
 }
