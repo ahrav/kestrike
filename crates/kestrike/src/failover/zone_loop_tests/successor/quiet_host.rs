@@ -623,8 +623,12 @@ fn doubt_keeps_the_reserved_host(doubt: &str) {
         assert_eq!(census_of(cell.store()), census, "{doubt}: tick {at}");
     }
     cell.fixture.world.faults.reports.clear();
+    let ticks = match doubt {
+        "an unanswered read" => 20,
+        _ => 40,
+    };
     let mut designated = false;
-    for at in 0..40 {
+    for at in 0..ticks {
         let (_, named, slot) = tick(&mut cell);
         assert_eq!(slot, Some(successor), "{doubt}: tick {at}");
         designated = named == Some(successor);

@@ -130,6 +130,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (mut silent, mut stalled) = (BTreeSet::new(), BTreeSet::new());
         let bound_us = self.bounds.standby_silent_us();
         let reports = &self.reports;
+        // A wait for the mark's standby, shard, and volume clears the return mark when `at_us >= since_us`.
         let unmet =
             |&shard: &Shard, &mut ((_, standby, volume, _), since_us): &mut (Standing, u64)| {
                 let waited = reports.waited(standby, shard, volume);
@@ -383,6 +384,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             })
         };
         self.reports.retain_waits(named);
+        // Pausing a slot excludes the preceding survey interval from both the slot's elapsed time and the age of its
+        // host's attach request.
         for shard in paused {
             self.survey.slots.pause(shard);
         }
