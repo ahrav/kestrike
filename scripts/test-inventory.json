@@ -9654,6 +9654,7 @@
           "tests": [
             "interface::the_header_alone_compiles_as_c11_and_as_cpp17_with_warnings_as_errors",
             "interface::a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back",
+            "interface::a_first_program_of_two_endpoints_in_one_slot_passes_each_check_ahead_of_a_native_step",
             "interface::the_root_holds_one_guarded_call_for_each_call_the_header_declares",
             "interface::the_header_s_fetch_ladder_numbers_are_the_engine_s_own",
             "interface::each_member_of_a_put_is_named_in_the_comment_ahead_of_its_record",
