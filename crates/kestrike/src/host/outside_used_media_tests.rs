@@ -23,14 +23,15 @@ fn lab() -> Config {
     }
 }
 
-/// `filled` cuts power after the journal reaches rest following the final published PUT.
+/// `filled` cuts power after the journal reaches rest following the final published PUT. It expects the tenure to load a checkpoint exactly when `loads` is true. PUTs begin after the shard record names a checkpoint and its last ancestry suffix names a session that differs from the pre-tenure `earlier` value.
 fn filled(
     plan: &Plan,
     bytes: u64,
     (role, volume): (Role, &Volume),
     (tag, version): (u8, u64),
-    keys: &[u8],
+    (keys, loads): (&[u8], bool),
 ) -> Volume {
+    let earlier = last_suffix(volume).map(|suffix| suffix.session);
     let (mut upload, mut done, mut open) = (None, 0_usize, false);
     let (mut rounds, mut cut) = (0_u64, None::<Volume>);
     let script = &mut |round: &mut Round<'_, '_>| {
@@ -39,8 +40,8 @@ fn filled(
         }
         rounds += 1;
         if !open {
-            let record = volume.shard();
-            open = record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty();
+            let own = last_suffix(volume).map(|suffix| suffix.session);
+            open = volume.shard().checkpoint.is_some() && own.is_some() && own != earlier;
             assert!(rounds <= CEILING_ROUNDS + 1_000, "the suffix did not open");
             return;
         }
@@ -61,11 +62,15 @@ fn filled(
         }
     };
     let (_, warm) = tenure(plan, bytes, (role, volume), (1, true), script);
-    assert!(
-        !warm,
-        "a tenure of a record that names no checkpoint loads none"
+    assert_eq!(
+        warm, loads,
+        "a tenure loads a checkpoint exactly when its record names one"
     );
     cut.expect("the power was cut behind the last PUT")
+}
+
+fn last_suffix(volume: &Volume) -> Option<Suffix> {
+    volume.shard().ancestry.as_slice().last().copied()
 }
 
 fn read_back(plan: &Plan, bytes: u64, volume: &Volume, keys: &[u8]) -> Vec<(Fetched, Vec<u8>)> {
@@ -102,12 +107,12 @@ struct Served {
 
 fn history(clear: impl FnOnce(&Plan, &Volume)) -> Served {
     let second: Vec<u8> = (31..=40).rev().collect();
-    history_of(40, &second, clear, false)
+    history_of((40, 0), &second, clear, false)
 }
 
-/// `history_of` returns what the second record serves after restart for keys `1..=first`. The first record publishes those keys at version 0. Between power cuts, `clear` modifies the shared media and the second record publishes `second` at [`LATER`]. When `refused` is true, the second record's first start ends in `Held` and preserves the metadata prefix; its restart performs the writes.
+/// `history_of` returns what the second record serves after restart for keys `1..=first + warm`. The first record publishes keys `1..=first` at version 0 during cold tenure. If `warm > 0`, it publishes the next `warm` keys at version 0 after restart. Between power cuts, `clear` modifies the shared media and the second record publishes `second` at [`LATER`]. If `refused` is true, the second record's first start ends in `Held` and preserves the metadata prefix; its restart performs the writes.
 fn history_of(
-    first: u8,
+    (first, warm): (u8, u8),
     second: &[u8],
     clear: impl FnOnce(&Plan, &Volume),
     refused: bool,
@@ -115,9 +120,23 @@ fn history_of(
     let config = lab();
     let plan = planned(&config).expect("the lab configuration plans");
     let bytes = config.volume_bytes;
-    let first: Vec<u8> = (1..=first).collect();
+    let cold: Vec<u8> = (1..=first).collect();
+    let later: Vec<u8> = (first + 1..=first + warm).collect();
+    let first: Vec<u8> = (1..=first + warm).collect();
     let fresh = Volume::fresh(&plan, bytes);
-    let written = filled(&plan, bytes, (Role::Fresh, &fresh), (FIRST, 0), &first);
+    let mut written = filled(
+        &plan,
+        bytes,
+        (Role::Fresh, &fresh),
+        (FIRST, 0),
+        (&cold, false),
+    );
+    let mut warm_tenure = None;
+    if !later.is_empty() {
+        let restart = (Role::Restart, &written);
+        written = filled(&plan, bytes, restart, (FIRST, 0), (&later, true));
+        warm_tenure = last_suffix(&written);
+    }
     clear(&plan, &written);
     let again = Volume {
         media: Rc::clone(&written.media),
@@ -141,7 +160,20 @@ fn history_of(
     } else {
         Role::Fresh
     };
-    let cut = filled(&plan, bytes, (role, &again), (SECOND, LATER), second);
+    let cut = filled(
+        &plan,
+        bytes,
+        (role, &again),
+        (SECOND, LATER),
+        (second, false),
+    );
+    if let Some(earlier) = warm_tenure {
+        let own = last_suffix(&cut).expect("the second record names its suffix");
+        assert!(
+            own.session == earlier.session && own.start < earlier.start && earlier.start < own.end,
+            "the second record's suffix {own:?} runs over the first record's blocks of {earlier:?}"
+        );
+    }
     let served = read_back(&plan, bytes, &cut, &first);
     assert_eq!(served.len(), first.len());
     let mut counts = Served {
@@ -211,7 +243,7 @@ fn a_second_record_over_media_whose_first_megabyte_was_zeroed_serves_its_own_obj
         );
         zero(volume, 0..256);
     };
-    let served = history_of(60, &second, megabyte, false);
+    let served = history_of((60, 0), &second, megabyte, false);
     let own = Served {
         own: 50,
         earlier: 0,
@@ -220,10 +252,20 @@ fn a_second_record_over_media_whose_first_megabyte_was_zeroed_serves_its_own_obj
     assert_eq!(served, own);
 }
 
-/// On untouched media, the second record's first start ends in `Held` and preserves the metadata prefix. Its restart publishes ten keys, and replay serves only those keys.
+/// On untouched media, the second record's first start ends in `Held` and preserves the metadata prefix. Its restart publishes ten keys, and replay serves only those keys. The first record has one tenure, so its delta blocks carry the session its roots record.
 #[test]
-fn a_second_record_over_untouched_media_is_held_once_and_then_serves_its_own_objects_alone() {
+fn a_second_record_over_untouched_media_of_a_one_tenure_record_is_held_once_and_then_serves_its_own_objects_alone()
+ {
     let second: Vec<u8> = (31..=40).rev().collect();
-    let served = history_of(40, &second, |_, _| {}, true);
+    let served = history_of((40, 0), &second, |_, _| {}, true);
+    assert_eq!(served, OWN_ALONE);
+}
+
+/// After `Held`, the second record's restart reuses the first record's warm-tenure session. Clearing the delta region before RESET prevents replay from treating a first-record block with a matching shard, session, and LSN as the second record's own.
+#[test]
+fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_its_own_objects_alone()
+ {
+    let second: Vec<u8> = (11..=74).rev().collect();
+    let served = history_of((10, 10), &second, |_, _| {}, true);
     assert_eq!(served, OWN_ALONE);
 }

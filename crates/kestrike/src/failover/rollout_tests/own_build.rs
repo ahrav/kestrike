@@ -459,7 +459,7 @@ fn a_successor_whose_build_cannot_read_the_installed_target_holds_every_admissio
     };
     let commands = vec![
         renewal(A, unread(1), 1),
-        Command::Resume,
+        resumption(),
         handoff(&world, 2, 9),
         moved,
     ];
@@ -545,10 +545,10 @@ fn the_progress_bound_runs_under_the_hold_and_a_resume_ends_the_halt_alone() {
     let halted = (State::Halted, Some(Reason::ProgressUnverified));
     assert_eq!(read(&late), halted);
     world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(read(&resumed), halted);
     world.later(1);
-    let commands = vec![Command::Abandon { id: action.id }, Command::Resume];
+    let commands = vec![Command::Abandon { id: action.id }, resumption()];
     let cleared = tick(&mut gate, &mut world, commands);
     assert_eq!(cleared.decisions, [Decision::Accepted, Decision::Accepted]);
     assert_eq!((read(&cleared), admitted_pairs(&cleared)), (HELD, vec![]));
