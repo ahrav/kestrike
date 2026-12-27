@@ -3792,6 +3792,12 @@ fn a_record_whose_owner_reads_as_the_overflow_user_is_no_record() {
 /// start admits a state directory and a mappings' directory only where no
 /// other user can write them or a directory above them, which a shared
 /// temporary directory does not give.
+///
+/// # Panics
+///
+/// Where the rule of a state directory refuses the parent or a directory
+/// above it, with the parent's path, the variable that places it and the
+/// rule's refusal, which names the refused directory.
 pub(super) fn private_scratch(name: &str) -> PathBuf {
     let base = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -3799,7 +3805,13 @@ pub(super) fn private_scratch(name: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
         .join(".tmp/kestrike-hosted-tests");
     let user = std::fs::metadata("/proc/self").unwrap().uid();
-    crate::bind::prepare_state_dir(&base, user).unwrap();
+    crate::bind::prepare_state_dir(&base, user).unwrap_or_else(|refusal| {
+        panic!(
+            "the hosted cases keep their state directories at {}, below HOME where HOME is absolute: \
+             {refusal}",
+            base.display()
+        )
+    });
     crate::scratch::own_dir(&base, &format!("hosted-{name}"), 0o700)
 }
 

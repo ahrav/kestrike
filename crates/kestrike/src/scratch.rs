@@ -305,12 +305,24 @@ fn admitted(level: &File, owner: u32, read_type: ReadType<'_>) -> Option<Arm> {
 ///
 /// # Panics
 ///
-/// `temp_base` panics with the error message from [`select`] if selection fails.
+/// `temp_base` panics with the error message from [`select`] if selection fails,
+/// and behind it with the place of each base and [`RULE`]: the panic ends the
+/// caller's test, and its reader moves a base through one of the two variables.
 pub(crate) fn temp_base(owner: u32) -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    select(&std::env::temp_dir(), home.as_deref(), owner)
-        .unwrap_or_else(|refusal| panic!("{refusal}"))
+    select(&std::env::temp_dir(), home.as_deref(), owner).unwrap_or_else(|refusal| {
+        panic!(
+            "{refusal}: the bases are the temporary directory, which TMPDIR names, and {HOME_BASE} under \
+             HOME; {RULE}"
+        )
+    })
 }
+
+/// The rule [`select`] holds a base to, as [`walked`] judges the temporary
+/// directory and [`made_on`] the fallback.
+const RULE: &str = "each directory from / down to a base is to stand on a local file system and be root's \
+     or this user's with no write access for its group or others, or, for the temporary directory and the \
+     directories above it, sticky and root's with the directory below it on the same mount";
 
 /// After [`distinct_owner`] accepts `owner`, `select` returns the base from
 /// [`checked_on`] if the check of `temp` succeeds. Otherwise, where `home`
