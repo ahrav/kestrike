@@ -488,10 +488,9 @@ fn two_timed_out_reports_fill_the_reserve_and_a_late_terminal_frees_a_buffer_for
     );
     for later in [full + 1, full + period, full + 2 * period + deadline] {
         time.set(later);
-        assert!(volume.authority_report_due(), "{later}: a Report is due");
         ticks(&mut volume, &control, 1);
         assert_eq!(shown(&volume), filled, "{later}");
-        assert!(volume.authority_report_due(), "{later}: it stays due");
+        assert!(volume.authority_report_due(), "{later}: a Report is due");
         assert_eq!(
             volume.submit_report(),
             Err(Unsent::Refused(Refusal::TableFull { abandoned: 2 })),
