@@ -17,8 +17,8 @@ use super::super::ena::PortError;
 use super::super::hosted::runtime::HELD_IN_REACH;
 use super::super::hosted::{Given, HEARD, Kind, Start, Streams};
 use super::{
-    Client, DEADLINE, Kept, Scene, credential, files, held, lines_of, reader, record, scripted,
-    served_counts, staged_record, value,
+    Client, DEADLINE, Kept, Scene, credential, files, held, kept_files, lines_of, reader, record,
+    scripted, served_counts, staged_record, value,
 };
 use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted as Outcome};
 use crate::bind::{Host, OwnerLock};
@@ -206,8 +206,7 @@ fn refused(
     assert_eq!(ran.said, [""; 0], "no line behind an end record");
     assert_eq!(ran.marks, [], "no count is read");
     assert_eq!(ran.stages, (0, 0), "no stage is called");
-    let mut kept = files(&words.state);
-    kept.retain(|(name, _)| name != "bind.lock");
+    let kept = kept_files(&words.state);
     assert_eq!(kept, stood, "the state directory's records");
     let held = Some(mark.as_bytes().to_vec());
     assert_eq!(held_at(&site.entry()), held, "the mark stands");
