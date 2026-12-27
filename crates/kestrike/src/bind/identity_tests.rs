@@ -4440,26 +4440,31 @@ fn a_sysfs_listing_another_mount_covers_is_not_read_as_an_empty_listing() {
     };
     let plain = "ffffffff81000000 T _stext\n";
     let loaded = "ffffffff81000000 T _stext\nffffffffc0000000 t bl_alloc_deviceid_node\t[blocklayoutdriver]\n";
-    let mut admitted = Vec::new();
-    for (covering, kallsyms) in [
-        ("tmpfs /sys/bus/xen-backend tmpfs rw 0 0\n", plain),
-        ("tmpfs /sys/bus tmpfs rw 0 0\n", plain),
-        ("tmpfs /sys/class/rnbd-server tmpfs rw 0 0\n", plain),
-        ("tmpfs /sys/module/blocklayoutdriver tmpfs rw 0 0\n", loaded),
+    for (covering, kallsyms, label) in [
+        (
+            "tmpfs /sys/bus/xen-backend tmpfs rw 0 0\n",
+            plain,
+            "xen-backends",
+        ),
+        ("tmpfs /sys/bus tmpfs rw 0 0\n", plain, "xen-backends"),
+        ("tmpfs /sys/class/rnbd-server tmpfs rw 0 0\n", plain, "rnbd"),
+        (
+            "tmpfs /sys/module/blocklayoutdriver tmpfs rw 0 0\n",
+            loaded,
+            "layouts",
+        ),
     ] {
         assert_eq!(
             checked("", kallsyms),
             Ok(()),
             "premise: uncovered, {kallsyms:?} leaves the namespace unused"
         );
-        if checked(covering, kallsyms).is_ok() {
-            admitted.push(covering);
-        }
+        assert_eq!(
+            checked(covering, kallsyms),
+            Err(IdentityError::Unverifiable(label)),
+            "the reader that refuses under {covering:?}"
+        );
     }
-    assert!(
-        admitted.is_empty(),
-        "admitted under covering mounts: {admitted:?}"
-    );
 }
 
 /// `sys/class/rnbd-server/ctl` is a link into
@@ -5866,7 +5871,11 @@ fn a_legacy_gadget_lun_under_a_covered_udc_listing_is_not_read_as_no_lun() {
         Err(IdentityError::InUse("nvme1n1".into())),
         "premise"
     );
-    assert_ne!(covered, Ok(()), "a LUN under a covered class/udc admitted");
+    assert_eq!(
+        covered,
+        Err(IdentityError::Unverifiable("gadgets")),
+        "a LUN under a covered class/udc"
+    );
 }
 
 /// A mount the mount table lists below `class/udc` covers part of the legacy LUN listing: one at a controller, its
@@ -6060,10 +6069,10 @@ fn a_generic_node_under_a_covered_controller_directory_is_not_read_as_unregister
         Err(IdentityError::InUse("nvme1n1".into())),
         "premise"
     );
-    assert_ne!(
+    assert_eq!(
         checked(true),
-        Ok(()),
-        "an open generic node under a covered controller directory admitted"
+        Err(IdentityError::Unverifiable("devices")),
+        "an open generic node under a covered controller directory"
     );
 }
 
