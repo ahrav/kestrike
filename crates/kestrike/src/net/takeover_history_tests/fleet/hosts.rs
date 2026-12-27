@@ -1487,6 +1487,10 @@ pub(crate) struct HostActor {
     /// The shards whose entry the host's last accepted report carried in phase `Held`.
     pub(super) held: Vec<u32>,
     pub(super) held_volumes: Vec<(u32, VolumeId)>,
+    /// The round since the hosts started and the recovery gauge of the last report the fleet accepted from the
+    /// host's present boot ([`Fleet::sealed_headroom`]). `None` from a boot until the fleet accepts that boot's
+    /// first report.
+    pub(super) slot: Option<(u64, Gauge)>,
     pub(super) log: MemLog,
 }
 
@@ -1604,6 +1608,8 @@ pub(crate) struct HostLog {
     /// Each change of a host's accepted report in its attachments, workers and recovery gauges: the round since the
     /// hosts started, the host and the three gauges, the host's first accepted report included.
     pub(crate) headrooms: Vec<(u64, u64, [Gauge; 3])>,
+    /// For each hold, the first report the fleet accepted during the hold, in acceptance order ([`HeldSlot`]).
+    pub(crate) held_slots: Vec<HeldSlot>,
     /// Each start of a host's held entry: the round since the hosts started, the host and the shard, at each accepted
     /// report of the host's boot that carries the shard's entry in phase `Held` when the boot's previous accepted
     /// report did not, the boot's first accepted report included.
@@ -1679,6 +1685,7 @@ impl core::fmt::Debug for HostLog {
             stale_hits,
             stores,
             headrooms,
+            held_slots,
             held,
             held_recovery,
             handoffs,
@@ -1730,6 +1737,7 @@ impl core::fmt::Debug for HostLog {
             .field("stale_hits", stale_hits)
             .field("stores", stores)
             .field("headrooms", headrooms)
+            .field("held_slots", held_slots)
             .field("held", held)
             .field("held_recovery", held_recovery)
             .field("held_volume", held_volume)
@@ -1761,6 +1769,22 @@ pub(crate) struct SealedStore {
     pub(crate) shard: u32,
     pub(crate) watermark: report::Watermark,
     pub(crate) unknown: Option<u64>,
+}
+
+/// One entry of [`HostLog::held_slots`]: the first report the fleet accepted from a holding host's boot at or after
+/// the round a hold began ([`Fleet::held`]), with the hold still standing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeldSlot {
+    /// The round since the hosts started in which the hold began.
+    pub(crate) since: u64,
+    pub(crate) host: u64,
+    pub(crate) shard: u32,
+    /// The round since the hosts started in which the fleet accepted the report.
+    pub(crate) round: u64,
+    /// The report's recovery gauge.
+    pub(crate) gauge: Gauge,
+    /// Whether the hold was the host's only recovery at the report: the host held one cell and loaded none.
+    pub(crate) alone: bool,
 }
 
 impl HostLog {
@@ -4230,6 +4254,7 @@ impl<'c> Fleet<'c> {
         host.probes.clear();
         host.held.clear();
         host.held_volumes.clear();
+        host.slot = None;
         let period = NonZeroU64::new(REPORT_ROUNDS * ROUND_US).expect("a report period");
         let writer =
             report::tests::writer_for(host.host, &host_key(host.host), host.nonce(), period);
@@ -4279,6 +4304,7 @@ impl<'c> Fleet<'c> {
                 watched: Vec::new(),
                 held: Vec::new(),
                 held_volumes: Vec::new(),
+                slot: None,
                 log: MemLog::default(),
             })
             .collect();
@@ -4579,11 +4605,7 @@ impl<'c> Fleet<'c> {
                     let h = accepted.host.headroom;
                     let gauges = [h.attachments, h.workers, h.recovery];
                     let host = self.hosts[member].host.get();
-                    let last = (self.log.headrooms.iter()).rfind(|(_, of, _)| *of == host);
-                    if last.is_none_or(|(_, _, before)| *before != gauges) {
-                        let round = self.round - self.host_start;
-                        self.log.headrooms.push((round, host, gauges));
-                    }
+                    self.sealed_headroom(live, member, gauges);
                     let held: Vec<&report::VolumeEntry> = (accepted.entries.iter())
                         .filter(|entry| entry.phase == Some(OwnerPhase::Held))
                         .collect();
@@ -5149,6 +5171,42 @@ impl<'c> Fleet<'c> {
                 phase,
             )
         }
+    }
+
+    /// Records the attachments, workers and recovery gauges of a report the fleet accepted from `member`'s host in
+    /// this round. [`HostLog::headrooms`] records the host's first gauge triple and each subsequent change.
+    /// [`HostLog::held_slots`] records a row for each standing hold on the host's first accepted report of the
+    /// boot. On later reports, it records a row for each standing hold whose `since` exceeds the previous accepted
+    /// report's round. [`HostActor::slot`] stores the round and recovery gauge of the latest report the fleet
+    /// accepted from the host's present boot.
+    pub(super) fn sealed_headroom(&mut self, live: &Live<'_>, member: usize, gauges: [Gauge; 3]) {
+        let round = self.round - self.host_start;
+        let host = self.hosts[member].host.get();
+        let last = (self.log.headrooms.iter()).rfind(|(_, of, _)| *of == host);
+        if last.is_none_or(|(_, _, before)| *before != gauges) {
+            self.log.headrooms.push((round, host, gauges));
+        }
+        let kept = self.hosts[member].slot.map(|(round, _)| round);
+        let holds: Vec<(usize, super::volumes::Held)> = self.holds(live, member).collect();
+        let loads = (0..self.cells.len()).filter(|&at| {
+            self.cells[at].holder == member
+                && (live[at].as_ref())
+                    .is_some_and(|serving| serving.client.state() != SessionState::Active)
+        });
+        let alone = holds.len() == 1 && loads.count() == 0;
+        for (at, held) in holds {
+            if kept.is_none_or(|kept| kept < held.since) {
+                self.log.held_slots.push(HeldSlot {
+                    since: held.since,
+                    host,
+                    shard: self.cells[at].placement.shard.get(),
+                    round,
+                    gauge: gauges[2],
+                    alone,
+                });
+            }
+        }
+        self.hosts[member].slot = Some((round, gauges[2]));
     }
 
     /// Each entry pairs a cell with its restart or takeover hold on `member`. Serving the cell on `member` excludes

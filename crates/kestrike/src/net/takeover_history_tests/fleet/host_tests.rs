@@ -1948,7 +1948,7 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
-    let edits: [(&str, Edit); 48] = [
+    let edits: [(&str, Edit); 49] = [
         ("nominations", |log| log.nominations += 1),
         ("addressed", |log| log.addressed += 1),
         ("unmatched probes", |log| log.unmatched_probes += 1),
@@ -2038,6 +2038,16 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         ("a held entry's volume", |log| {
             let volume = crate::failover::records::VolumeId::new("vol-0f000000000000bbb");
             log.held_volume.push(volume.expect("a volume ID"))
+        }),
+        ("a hold's first report", |log| {
+            log.held_slots.push(hosts::HeldSlot {
+                since: 1,
+                host: H0,
+                shard: 1,
+                round: 1,
+                gauge: Gauge::known(1, 1),
+                alone: true,
+            })
         }),
     ];
     let before = printed(&report.hosts);
@@ -5806,9 +5816,8 @@ fn held_on(
     .collect()
 }
 
-/// Whether s3's owner H0 holds a fresh activation of s3 and H0's last accepted report reads its recovery slot held.
-/// The hold is an activation's by its mark (`Held::activation`), whichever kind it reports, and it is member 0's
-/// own: another member's activation hold of s3 does not count.
+/// Whether s3's owner H0 holds a fresh activation of s3 and [`reports_its_slot_held`] holds for that hold.
+/// `Held::activation` identifies an activation hold across reported kinds.
 fn s3_fresh_held_by_h0(fleet: &Fleet<'_>) -> bool {
     s3_fresh_held_by(fleet, 0)
 }
@@ -5818,19 +5827,35 @@ fn s3_fresh_held_by_h1(fleet: &Fleet<'_>) -> bool {
 }
 
 fn s3_fresh_held_by(fleet: &Fleet<'_>, member: usize) -> bool {
-    let fresh = |(of, held): &(usize, super::volumes::Held)| *of == member && held.activation;
-    fleet.cells[hosts::FAULTED].held.iter().any(fresh) && reports_its_slot_held(fleet, member)
+    let held = fleet.cells[hosts::FAULTED].held.iter();
+    let mut fresh = held.filter(|(of, held)| *of == member && held.activation);
+    fresh.any(|(_, hold)| reports_its_slot_held(fleet, member, hold))
 }
 
-fn reports_its_slot_held(fleet: &Fleet<'_>, member: usize) -> bool {
-    let host = fleet.topology.members[member].host.get();
-    let last = (fleet.log.headrooms.iter()).rfind(|(_, of, _)| *of == host);
-    last.is_some_and(|(.., gauges)| gauges[2] == Gauge::known(1, 1))
+fn held_in_its_report(fleet: &Fleet<'_>, at: usize, member: usize) -> bool {
+    let mut held = fleet.cells[at].held.iter().filter(|(of, _)| *of == member);
+    held.any(|(_, hold)| reports_its_slot_held(fleet, member, hold))
 }
 
-fn slot_held(report: &Report, host: u64) -> bool {
-    let held = Gauge::known(1, 1);
-    (report.hosts.headrooms.iter()).any(|&(_, of, gauges)| of == host && gauges[2] == held)
+/// Whether the last report the fleet accepted from `member`'s present boot came at or after the round `hold`
+/// began and reads one recovery slot of one taken (`HostActor::slot`).
+fn reports_its_slot_held(fleet: &Fleet<'_>, member: usize, hold: &super::volumes::Held) -> bool {
+    let busy = Gauge::known(1, 1);
+    (fleet.hosts[member].slot).is_some_and(|(round, gauge)| round >= hold.since && gauge == busy)
+}
+
+/// The first report of each hold of `shard` on `host` (`HostLog::held_slots`) in acceptance order: the report's
+/// recovery gauge and whether the hold was the host's only recovery at that report.
+fn held_slots(report: &Report, (host, shard): (u64, u32)) -> Vec<(Gauge, bool)> {
+    (report.hosts.held_slots.iter())
+        .filter(|slot| (slot.host, slot.shard) == (host, shard))
+        .map(|slot| (slot.gauge, slot.alone))
+        .collect()
+}
+
+/// The [`held_slots`] reading of a hold that alone takes its host's one recovery slot in its first report.
+fn slot_held() -> (Gauge, bool) {
+    (Gauge::known(1, 1), true)
 }
 
 fn held_entries(report: &Report) -> Vec<(u64, u32)> {
@@ -5839,7 +5864,8 @@ fn held_entries(report: &Report) -> Vec<(u64, u32)> {
         .collect()
 }
 
-/// [`s3_fresh_held_by_h0`] requires H0's activation-marked hold on s3 and a held recovery slot in H0's report.
+/// [`s3_fresh_held_by_h0`] requires H0's activation-marked hold on s3 and a report of H0's present boot, sealed at
+/// or after the hold began, that reads its recovery slot held.
 #[test]
 fn the_fresh_hold_trigger_fires_only_on_h0_s_own_fresh_hold_of_s3_in_its_report() {
     use super::volumes::Held;
@@ -5891,16 +5917,79 @@ fn the_fresh_hold_trigger_fires_only_on_h0_s_own_fresh_hold_of_s3_in_its_report(
         ),
     ];
     let config = Config::host_loss(1);
+    let unread = Gauge::Unavailable;
     for (case, holds, slot, fires) in cases {
         let (mut fleet, _draws) = hosted(&config);
+        let live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
         for (member, hold) in holds {
             fleet.held(hosts::FAULTED, member, hold);
         }
-        let unread = Gauge::Unavailable;
-        let row = slot.map(|recovery| (0, H0, [unread, unread, recovery]));
-        fleet.log.headrooms.extend(row);
+        if let Some(recovery) = slot {
+            fleet.sealed_headroom(&live, 0, [unread, unread, recovery]);
+        }
         assert_eq!(s3_fresh_held_by_h0(&fleet), fires, "{case}");
     }
+    let (busy, free) = (Gauge::known(1, 1), Gauge::known(0, 1));
+    let (mut fleet, _draws) = hosted(&config);
+    let mut live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
+    fleet.sealed_headroom(&live, 0, [unread, unread, busy]);
+    fleet.round += 1;
+    fleet.held(hosts::FAULTED, 0, fresh);
+    assert!(
+        !s3_fresh_held_by_h0(&fleet),
+        "a busy report ahead of H0's hold"
+    );
+    assert_eq!(fleet.log.held_slots, []);
+    fleet.sealed_headroom(&live, 0, [unread, unread, busy]);
+    assert!(
+        s3_fresh_held_by_h0(&fleet),
+        "a report under H0's hold whose gauges equal those of the report ahead of it"
+    );
+    assert_eq!(fleet.log.headrooms.len(), 1, "{:?}", fleet.log.headrooms);
+    let first = hosts::HeldSlot {
+        since: 1,
+        host: H0,
+        shard: hosts::FAULTED as u32 + 1,
+        round: 1,
+        gauge: busy,
+        alone: true,
+    };
+    assert_eq!(fleet.log.held_slots, [first]);
+    fleet.round += 1;
+    fleet.sealed_headroom(&live, 0, [unread, unread, free]);
+    assert!(!s3_fresh_held_by_h0(&fleet), "a later report that is free");
+    fleet.sealed_headroom(&live, 0, [unread, unread, busy]);
+    assert!(s3_fresh_held_by_h0(&fleet));
+    assert_eq!(fleet.log.held_slots, [first], "one row for the hold");
+    fleet.round += 1;
+    let lost = fleet.lose_host(&mut live, 0, hosts::Up::Down);
+    lost.expect("H0's crash");
+    assert_eq!(fleet.cells[hosts::FAULTED].held, []);
+    fleet.boot_host(0);
+    assert_eq!(fleet.hosts[0].slot, None);
+    fleet.held(hosts::FAULTED, 0, retry);
+    assert!(
+        !s3_fresh_held_by_h0(&fleet),
+        "the busy report of H0's boot ahead of its crash"
+    );
+    fleet.sealed_headroom(&live, 0, [unread, unread, busy]);
+    assert!(s3_fresh_held_by_h0(&fleet), "the returned H0's report");
+    let second = hosts::HeldSlot {
+        since: 3,
+        round: 3,
+        ..first
+    };
+    assert_eq!(fleet.log.held_slots, [first, second]);
+    let (mut fleet, _draws) = hosted(&config);
+    let live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
+    fleet.held(hosts::FAULTED, 0, fresh);
+    fleet.held(hosts::BESIDE, 0, restart);
+    fleet.sealed_headroom(&live, 0, [unread, unread, Gauge::known(2, 1)]);
+    assert!(!s3_fresh_held_by_h0(&fleet), "two recoveries on H0");
+    let alone: Vec<bool> = (fleet.log.held_slots.iter())
+        .map(|slot| slot.alone)
+        .collect();
+    assert_eq!(alone, [false, false], "two holds on H0 at one report");
 }
 
 /// A hold reports the kind of the sequence its incarnation's role read chose (`Held::of_role`): `Fresh` for the fresh
@@ -5993,9 +6082,11 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
     let report = scripted(&Config::lost_alone(1), script);
     assert_eq!(report.recon.restarts, 1);
     assert_eq!(replacement_held(&report, H1, 4), []);
-    assert!(
-        slot_held(&report, H1),
-        "the held activation holds the recovery slot"
+    assert_eq!(
+        held_slots(&report, (H1, 4)),
+        [slot_held()],
+        "the held activation holds the recovery slot: {:?}",
+        report.hosts.held_slots
     );
     let s3 = &report.shards[hosts::FAULTED];
     assert!(
@@ -6425,7 +6516,8 @@ fn h0_held_kinds(report: &Report) -> Vec<Option<crate::failover::report::Recover
 fn a_held_fresh_activation_whose_host_crashes_retries_on_the_host_s_return_and_serves_cold() {
     let report = scripted(&Config::lost_alone(1), fresh_hold_then_crash());
     assert_eq!(h0_held_kinds(&report), []);
-    assert!(slot_held(&report, H1), "{:?}", report.hosts.headrooms);
+    let slots = &report.hosts.held_slots;
+    assert_eq!(held_slots(&report, (H1, 4)), [slot_held()], "{slots:?}");
     let shard = hosts::FAULTED as u32 + 1;
     let volumes = &report.volumes;
     assert_eq!(
@@ -6443,8 +6535,8 @@ fn a_held_fresh_activation_whose_host_crashes_retries_on_the_host_s_return_and_s
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
-/// Whether H0 has crashed and runs again, holds a fresh activation of s3, and its last accepted report reads its
-/// recovery slot held.
+/// Whether H0 has crashed and runs again, holds a fresh activation of s3, and a report of its present boot reads its
+/// recovery slot held under that hold.
 fn s3_fresh_held_by_the_returned_h0(fleet: &Fleet<'_>) -> bool {
     fleet.log.host_losses > 0
         && fleet.hosts[1].up == hosts::Up::Running
@@ -6474,7 +6566,22 @@ fn a_held_fresh_activation_that_holds_again_after_its_host_s_return_reruns_as_th
     });
     let report = scripted(&Config::lost_alone(1), script);
     assert_eq!(h0_held_kinds(&report), []);
-    assert!(slot_held(&report, H1), "{:?}", report.hosts.headrooms);
+    let slots: Vec<&hosts::HeldSlot> = (report.hosts.held_slots.iter())
+        .filter(|slot| (slot.host, slot.shard) == (H1, 4))
+        .collect();
+    let [first, second] = slots[..] else {
+        panic!("one report for each of H1's two holds of s3: {slots:?}")
+    };
+    let fired = &report.hosts.fired;
+    let crashed = fired[fired.len() - 3].expect("the crash fired");
+    let rerun = fired[fired.len() - 1].expect("the rerun fired");
+    assert!(
+        first.round < crashed && crashed < second.since && second.round < rerun,
+        "{slots:?} around the crash at {crashed} and the rerun at {rerun}"
+    );
+    for slot in slots {
+        assert_eq!((slot.gauge, slot.alone), slot_held(), "{slot:?}");
+    }
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
@@ -6518,7 +6625,8 @@ fn a_held_retry_whose_host_crashes_retries_again_on_the_host_s_return_and_serves
     });
     let report = scripted(&Config::lost_alone(1), script);
     assert_eq!(h0_held_kinds(&report), []);
-    assert!(slot_held(&report, H1), "{:?}", report.hosts.headrooms);
+    let slots = &report.hosts.held_slots;
+    assert_eq!(held_slots(&report, (H1, 4)), [slot_held()], "{slots:?}");
     let shard = hosts::FAULTED as u32 + 1;
     let restarted = (report.zones.restarts.iter()).any(|&(of, ..)| of == shard);
     assert!(!restarted, "{:?}", report.zones.restarts);
@@ -11000,9 +11108,9 @@ fn the_dropped_rerun_plant_marks_a_run_only_where_it_drops_a_rerun_the_fleet_wou
     assert_eq!(marked, only_idle);
 }
 
-/// Whether H3 holds s3 and H3's last accepted report reads its recovery slot held.
+/// Whether H3 holds s3 and a report of H3's present boot reads its recovery slot held under that hold.
 fn s3_published_held(fleet: &Fleet<'_>) -> bool {
-    fleet.cells[3].held.iter().any(|(of, _)| *of == 3) && reports_its_slot_held(fleet, 3)
+    held_in_its_report(fleet, 3, 3)
 }
 
 /// H3's crash and return with s3's volume keeping one command of H3's restart fencer, and the held process's rerun
@@ -11036,8 +11144,8 @@ fn unrefused_hold_judged(report: &Report) -> Result<(), String> {
     if !held.is_empty() {
         return Err(format!("held entries {held:?}"));
     }
-    if !slot_held(report, H3) {
-        return Err(format!("H3's recovery gauge {:?}", report.hosts.headrooms));
+    if held_slots(report, (H3, 4)) != [slot_held()] {
+        return Err(format!("H3's hold {:?}", report.hosts.held_slots));
     }
     let last = s3.recoveries.last().ok_or("no recovery of s3")?;
     let returned: Vec<_> = (report.zones.restarts.iter())
@@ -11078,9 +11186,9 @@ fn a_restart_that_succeeds_with_a_kept_command_holds_with_no_check_and_its_rerun
     assert_eq!(kept_command_holds(&planted), (false, true));
 }
 
-/// Whether H0 holds s3 and H0's last accepted report reads its recovery slot held.
+/// Whether H0 holds s3 and a report of H0's present boot reads its recovery slot held under that hold.
 fn s3_published_held_by_h0(fleet: &Fleet<'_>) -> bool {
-    fleet.cells[3].held.iter().any(|(of, _)| *of == 0) && reports_its_slot_held(fleet, 0)
+    held_in_its_report(fleet, 3, 0)
 }
 
 /// DEVICE-FAILURE-HOLD with no refusal on a takeover: H3 crashes, and s3's volume keeps one command of the fencer of
@@ -11113,7 +11221,8 @@ fn a_takeover_that_succeeds_with_a_kept_command_holds_and_its_rerun_serves_the_s
         "{refused:?}"
     );
     assert_eq!(held_entries(&report), []);
-    assert!(slot_held(&report, H0), "{:?}", report.hosts.headrooms);
+    let slots = &report.hosts.held_slots;
+    assert_eq!(held_slots(&report, (H0, 4)), [slot_held()], "{slots:?}");
     let s3 = &report.shards[3];
     assert_eq!(
         s3.recoveries.len(),
@@ -11221,7 +11330,8 @@ fn a_held_takeover_s_taker_that_crashes_and_returns_restarts_the_shard() {
     });
     let report = scripted(&Config::host_loss(1), script);
     assert_eq!(held_entries(&report), []);
-    assert!(slot_held(&report, H0), "{:?}", report.hosts.headrooms);
+    let slots = &report.hosts.held_slots;
+    assert_eq!(held_slots(&report, (H0, 4)), [slot_held()], "{slots:?}");
     let (_, records) = &report.evidence.histories[3];
     let taken = (records.iter()).position(|record| record.owner.get() == H0);
     let taken = taken.expect("H0's committed takeover of s3");
@@ -11433,7 +11543,7 @@ pub(super) fn an_unrefused_hold_the_fleet_drops_stalls_the_settle_on(root: u64) 
             fleet.planted,
             cell.blockers.last().cloned(),
             cell.held.iter().any(|(of, _)| *of == 3),
-            reports_its_slot_held(fleet, 3),
+            fleet.hosts[3].slot.map(|(_, gauge)| gauge),
         ));
     });
     match ran {
@@ -11442,7 +11552,7 @@ pub(super) fn an_unrefused_hold_the_fleet_drops_stalls_the_settle_on(root: u64) 
         }
         other => panic!("{:?}", other.map(|report| unrefused_hold_judged(&report))),
     }
-    let (planted, blocker, held, slotted) = dropped.expect("the stalled fleet");
+    let (planted, blocker, held, slot) = dropped.expect("the stalled fleet");
     assert!(planted, "the plant fired");
     assert!(
         blocker
@@ -11451,7 +11561,11 @@ pub(super) fn an_unrefused_hold_the_fleet_drops_stalls_the_settle_on(root: u64) 
         "s3's last blocker is the unrefused held exit: {blocker:?}"
     );
     assert!(!held, "the fleet kept no hold of s3 for H3");
-    assert!(!slotted, "H3's last report reads its recovery slot free");
+    assert_eq!(
+        slot,
+        Some(Gauge::known(0, 1)),
+        "H3's last report reads its recovery slot free"
+    );
 }
 
 /// [`h3_unrefused_hold`]'s run of `config` under a horizon of [`UNREFUSED_HORIZON`] rounds.

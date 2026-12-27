@@ -201,6 +201,8 @@ pub(crate) struct Held {
     /// member's host leaves the activation due and no tenure to restart ([`Fleet::lose_host`]).
     pub(crate) activation: bool,
     pub(crate) target: Option<Target>,
+    /// The round since the hosts started in which [`Fleet::held`] recorded the hold, and zero until then.
+    pub(crate) since: u64,
 }
 
 impl Held {
@@ -214,6 +216,7 @@ impl Held {
             attempts: 1,
             activation: false,
             target: None,
+            since: 0,
         }
     }
 
@@ -798,6 +801,7 @@ impl Fleet<'_> {
             started_us,
             attempts,
             target: Some(target),
+            since: self.round - self.host_start,
             ..recovery
         };
         cell.held.push((member, recovery));
