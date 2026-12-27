@@ -6,7 +6,7 @@ use std::path::Path;
 use super::super::{BUDGET, GUARD_LIMIT, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
 use super::{Sizing, configured, rest};
 use crate::failover::fresh::tests as fresh_tests;
-use crate::failover::records::Layout;
+use crate::failover::records::{Layout, UNIT_ENTRIES};
 use crate::failover::zone_loop::config::{
     ATTACH_STARTS_PER_WINDOW, ATTACH_WINDOW_US, HOST_ROLES_MAX, REPLACEMENTS_INFLIGHT_MAX,
     STANDBY_TARGET_US, STANDBYS_PER_HOST_MAX,
@@ -477,6 +477,29 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "there it starts {} seconds or more behind the tenure's open",
         ROLL_LEAST_US / 1_000_000
+    ));
+    let residents = [4_096_u64, 131_072, 917_504];
+    let commands = residents.map(|residents| 2 * (1 + residents.div_ceil(UNIT_ENTRIES)));
+    page.states(&format!(
+        "A pass writes one unit and one more for each {UNIT_ENTRIES} residents, two device commands a unit, one \
+         at a time: {} commands for {} residents, {} for {} and {} for {}, which at 1 ms a command are 0.2, \
+         6.4 and 44.8 seconds.",
+        grouped(commands[0]),
+        grouped(residents[0]),
+        grouped(commands[1]),
+        grouped(residents[1]),
+        grouped(commands[2]),
+        grouped(residents[2])
+    ));
+    assert_eq!(
+        commands.map(|commands| (commands + 50) / 100),
+        [2, 64, 448],
+        "tenths of a second at 1 ms a command"
+    );
+    page.states(&format!(
+        "A roll that finds no checkpoint of its tenure within half the delta blocks of the journal's head, {} \
+         at 4,096 keys or more, runs the pass itself",
+        grouped(delta / 2)
     ));
 
     page.states(&format!("an entry of {ENTRY_LEN} bytes (`ENTRY_LEN`"));
