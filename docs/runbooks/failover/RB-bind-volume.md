@@ -2263,7 +2263,7 @@ What the read does not see:
     environment's start, the drivers' probe report, on the error stream, as a best effort of at most two
     seconds: the journal can hold that log whole, in part or not at all, and the park follows in each
     case, with its one attempt at that line. The client begins no line of the log past those two seconds;
-    the one line the stream was taking then can stand behind the park's line. The second,
+    the one line the stream was taking then can stand behind the park's line or inside it. The second,
     `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`,
     is the line of a client that ended with no stop of its port proven and could not show its network
     function's bus mastering off. `kestrike-client` attempts its `end` record ahead of this park where its

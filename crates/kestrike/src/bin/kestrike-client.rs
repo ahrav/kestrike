@@ -529,7 +529,7 @@
 //! effort: a log the error stream did not take in that time, or refused,
 //! is cut or lost, and the park follows either way. The helper begins no
 //! line past those two seconds; the one line the stream was taking then
-//! can go out behind the park's line. Under the unit the service manager's stop timeout
+//! can go out behind the park's line or inside it. Under the unit the service manager's stop timeout
 //! can end that park with no further act, and neither that timeout's
 //! settings nor the process's exit shows a contained device; a
 //! `start-fail`, which runs under no unit, parks until it is killed.

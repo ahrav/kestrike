@@ -254,7 +254,8 @@
 //!   out whole, cut or not at all inside that bound, and the park, the
 //!   missing end record and the held locks are the same in each case. The
 //!   helper begins no line past the bound; the one line it was inside at
-//!   the bound can go out behind the park's notice where the stream takes
+//!   the bound can go out behind the park's notice, or between two parts
+//!   of that notice, where the stream takes
 //!   it later. The
 //!   log goes out once: the stages and the supervisor share its one slot,
 //!   and the one that takes it first writes it. A start that ends at or
@@ -1698,7 +1699,9 @@ impl Logged {
     /// line past it, by its own clock. A helper still inside a line's
     /// write or its flush at the bound is left running, with its handle kept and never
     /// joined inside its write, so that one line can go out behind the
-    /// park's notice where the stream takes it later, and no line follows
+    /// park's notice where the stream takes it later, or between two
+    /// parts of that notice, which the park writes through the process's
+    /// standard error and not in one write; no line follows
     /// it.
     ///
     /// The log goes out once. The slot's lock gives it to one taker, this
