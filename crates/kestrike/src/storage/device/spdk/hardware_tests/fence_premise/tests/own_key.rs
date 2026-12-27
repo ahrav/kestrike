@@ -1835,7 +1835,8 @@ fn a_local_record_the_mappings_admit_starts_the_environment_once() {
 
 /// The own key's case and the restart's case start their environment through their check alone. No device
 /// runs either body here, so their text is read: neither file calls `bound`, which starts the environment
-/// ahead of any check; each calls `start_behind` once, the check of the recorded pair once and the
+/// ahead of any check, or starts one by another name, `bound_to` or `Environment::initialize`; each calls
+/// `start_behind` once, the check of the recorded pair once and the
 /// environment's start once; and each file's one call of `start_behind` reads whole, white space apart, as
 /// the call held here for it. The own key's call takes the check of the recorded pair and the environment's
 /// start. The restart's takes a check that hands on the recorded pair's refusal by its `?` and then enrolls
@@ -1845,10 +1846,10 @@ fn a_local_record_the_mappings_admit_starts_the_environment_once() {
 /// environment's start, would each pass the two cases above and are refused here.
 ///
 /// The standing restart case of `hardware_tests.rs` is held as the restart's case is. Its body, read from its
-/// signature to the line that closes it, calls no `bound`, calls `start_behind`, `recorded_pair` and `started`
-/// once each, and its one call of `start_behind` is the restart's call. A body that read and enrolled its
-/// record and then started its environment, with the owner lock's restart admission left to the connect
-/// behind that start, calls no `start_behind` and is refused here.
+/// signature to the line that closes it, holds none of those three names, calls `start_behind`, `recorded_pair`
+/// and `started` once each, and its one call of `start_behind` is the restart's call. A body that read and
+/// enrolled its record and then started its environment, with the owner lock's restart admission left to the
+/// connect behind that start, calls no `start_behind` and is refused here.
 #[test]
 fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check_alone() {
     let restart = "start_behind(|| { let recorded = recorded_pair(&lock, &host)?; \
@@ -1886,6 +1887,9 @@ fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check
     };
     for (file, text, call) in cases {
         assert_eq!(text.matches("bound(").count(), 0, "{file} calls `bound`");
+        for word in ["bound_to(", "Environment::initialize"] {
+            assert_eq!(text.matches(word).count(), 0, "{file} names `{word}`");
+        }
         for word in ["start_behind(", "recorded_pair(", "started("] {
             assert_eq!(text.matches(word).count(), 1, "{file}: {word}");
         }
