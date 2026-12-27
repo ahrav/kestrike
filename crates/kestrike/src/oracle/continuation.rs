@@ -178,7 +178,7 @@ fn named_at_judgment(
             .is_some_and(|&hit| constrain(&[hit])[0].published_later);
     if later {
         Violation {
-            rule: LATER_PUBLISHED_HIT,
+            rule: rule!(LATER_PUBLISHED_HIT),
             ..violation
         }
     } else {

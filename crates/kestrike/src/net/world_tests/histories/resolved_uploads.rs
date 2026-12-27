@@ -93,7 +93,7 @@ fn left_unknown(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// The judgment: an upload whose RESULT the client accepted is `Published`.
 fn judge_settled(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>) -> u64 {
     if outcome != Some(UploadOutcome::Published) {
-        return fail(world, Obligation::History, UNRESOLVED);
+        return fail(world, Obligation::History, rule!(UNRESOLVED));
     }
     world.history.allowed = vec![version_b()];
     mark(world, RESOLVED)

@@ -3153,6 +3153,10 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     };
     match step {
         Step::Start(kind, words) => {
+            // CORE: a successful `setrlimit` call sets both `RLIMIT_CORE` limits to 1 byte.
+            if let Err(error) = crate::soak::core_bounded() {
+                return failed(format_args!("the core limit: {error}"));
+            }
             // SIGNAL: a write at the process's file size limit comes back to the start as that write's error, so the start ends by its record and status. Set ahead of the streams and of every lock.
             if let Err(error) = crate::soak::limits_as_errors() {
                 return failed(format_args!("the file size limit's signal: {error}"));
