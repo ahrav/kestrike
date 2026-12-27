@@ -48,7 +48,9 @@ use crate::net::{
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
+mod boot_mark;
 mod further_counts;
+mod peer_turns;
 mod port_counts;
 mod slot_of_two;
 
@@ -1216,6 +1218,8 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
         assert_eq!((steps.read(), steps.clears()), (released, 1));
         assert_eq!(steps.function(), Some(QUIET), "the clear read back");
         assert!(!stopped.held(), "a stopped function gives the lock back");
+        let lifted = boot_mark::mark(&stopped);
+        assert_eq!(lifted, None, "a stopped function's start lifts its mark");
 
         let unshown = Bound::new("in-reach-unshown");
         let scene = Arc::new(Scripted {
@@ -1255,6 +1259,8 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
             unshown.held(),
             "the parked thread keeps the lock behind a release that ran to its end"
         );
+        let kept = boot_mark::mark(&unshown);
+        assert_eq!(kept, boot_mark::laid(), "and the mark of the boot");
         // The start's thread waits on the parked polling thread for the life of this process.
         std::mem::forget(start);
 
@@ -1290,6 +1296,17 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
         // The stop's thread waits on the parked polling thread for the life of this process.
         std::mem::forget(stop);
     });
+}
+
+/// A park of the hosted client makes one attempt at its notice, however long it stands. The supervisor's park runs over a scripted stream that keeps every write and a wait that ends the case at its third call: the stream then holds the supervisor's line once, and each wait was given no period. A hosted park that goes through the storage side's entry writes the line three times and waits 60 seconds a call.
+#[test]
+fn a_hosted_client_s_park_makes_one_attempt_at_its_notice_however_long_it_stands() {
+    const NOTICE: &str = "kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
+    let (kept, waits) = crate::storage::device::scripted_park(false, None, || {
+        crate::native::Supervisor::contain(&super::Parked);
+    });
+    assert_eq!(kept, NOTICE);
+    assert_eq!(waits, [(None, NOTICE.len()); 3]);
 }
 
 /// A refusal the start makes ahead of any native step names its field, spawns no polling thread, so no stage is acquired, and the corrected value starts in the same process: every bound of the configuration's own cases, refused here by the start.
@@ -2162,6 +2179,7 @@ fn one_row(handle: &Handle) -> PeerRow {
             activations: u64::MAX,
             active: None,
         },
+        other_version: None,
     };
     let mut rows = [stood; 2];
     assert_eq!(

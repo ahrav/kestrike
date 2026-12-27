@@ -5423,6 +5423,58 @@ fn a_replacement_that_names_a_standby_this_tick_refuses_a_handoff() {
     assert_eq!(zone.requests().len(), 0);
 }
 
+#[test]
+fn a_marked_single_reach_replacement_that_names_a_host_refuses_a_handoff() {
+    use crate::failover::loss::{JudgedTenure, Phase, Receipt, Request};
+    use crate::failover::records::Reach;
+    use crate::failover::retire::Target;
+    for marked in [true, false] {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.step();
+        let record = zone.record();
+        let stale = ShardRecord {
+            attempts: record.attempts - 1,
+            ..record
+        };
+        zone.fixture.zone.command(zone.handoff(7)).unwrap();
+        zone.publish();
+        let directory = Ok(zone.fixture.directory());
+        let world = &mut zone.fixture.world;
+        let mut survey = zone.fixture.zone.survey(directory, world, zone.now_us);
+        let edit = survey.edit();
+        edit.plan.steps.push(Step::Replace {
+            shard: record.shard,
+            target: Target::of(&stale),
+            host: Some(host(1)),
+        });
+        let view = edit.observation.zone.as_mut().unwrap();
+        let read = view.shards[0].records.as_mut().unwrap().as_mut().unwrap();
+        read.record.reach = Reach::Instance;
+        read.record.standby = None;
+        let mark = match marked {
+            true => read.record,
+            false => stale,
+        };
+        let next = record.generation.get() + 1;
+        read.receipt = Some(Receipt {
+            request: Request {
+                namespace: record.namespace,
+                shard: record.shard,
+                generation: crate::net::ownership::ShardGeneration::new(next).unwrap(),
+            },
+            phase: Phase::Issued,
+            judged: Some(JudgedTenure::of(&mark)),
+            ..crate::failover::loss::tests::receipt()
+        });
+        zone.actuated(survey);
+        let decisions = &zone.fixture.zone.deployed().unwrap().decisions;
+        let refused = decisions[..] == [Decision::Refused(Reason::Enrolling)];
+        assert_eq!(refused, marked, "{decisions:?}");
+    }
+}
+
 /// A `Replace` step that names no host is no designation, as the plan gives a created receipt whose listing
 /// refuses its layout: the survey that carries it admits the handoff, and the loop delivers the request.
 #[test]

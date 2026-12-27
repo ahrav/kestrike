@@ -103,6 +103,7 @@ fn rows(handle: &Handle) -> (usize, [PeerRow; 2]) {
         slot: u32::MAX,
         admitted: false,
         fault: None,
+        other_version: None,
         session: SessionObserved {
             state: SessionState::Idle,
             activations: 0,

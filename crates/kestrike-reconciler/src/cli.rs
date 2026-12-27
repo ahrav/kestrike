@@ -36,7 +36,7 @@ pub const EXIT_DIGEST: u8 = 7;
 pub const EXIT_UNPLACED: u8 = 9;
 pub const EXIT_UNCONFIRMED: u8 = 10;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n";
 
 /// `GUIDE` is relative to the repository root.
 pub const GUIDE: &str = "docs/agents/reconciler.md";
@@ -83,6 +83,10 @@ pub enum Command {
     /// neither the state directory nor the store table.
     Verdict {
         config: PathBuf,
+    },
+    /// `marks` prints the format version and each mark from the watermark file at `file`.
+    Marks {
+        file: PathBuf,
     },
     Check {
         config: PathBuf,
@@ -225,6 +229,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "verdict" => |config| Command::Verdict { config },
         "check" => return check(&args[1..]),
         "install" => return install(&args[1..]),
+        "marks" => {
+            return match &args[1..] {
+                [file] => Ok(Command::Marks {
+                    file: PathBuf::from(file),
+                }),
+                _ => Err("expected `<file>` after marks".to_owned()),
+            };
+        }
         "--help" | "-h" => {
             return match &args[1..] {
                 [] => Ok(Command::Help),

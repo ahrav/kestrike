@@ -672,7 +672,9 @@ impl<'c> Fleet<'c> {
         if !self.config.scenario.plans() {
             return;
         }
-        let now_ns = (self.round * ROUND_US).saturating_mul(1_000);
+        let now_ns = (self.round * ROUND_US)
+            .saturating_mul(1_000)
+            .saturating_add(self.clock_ahead_ns);
         for serving in live.iter().flatten() {
             crate::storage::owner_fixture::set_clock(serving.storage, &[Some(now_ns)]);
         }
@@ -906,8 +908,8 @@ impl<'c> Fleet<'c> {
         if schema == crate::failover::report::READS.1 {
             let writer = (host, &super::hosts::host_key(host), report.writer.boot);
             let slot = (report.sequence, report.sealed_at_us);
-            use crate::failover::report::{ENTRY_10, form_tests::sealed_as};
-            return sealed_as::<ENTRY_10>(10, writer, &report.host, &report.entries, slot);
+            use crate::failover::report::{ENTRY_11, form_tests::sealed_as};
+            return sealed_as::<ENTRY_11>(11, writer, &report.host, &report.entries, slot);
         }
         bytes[4..6].copy_from_slice(&schema.to_be_bytes());
         bytes

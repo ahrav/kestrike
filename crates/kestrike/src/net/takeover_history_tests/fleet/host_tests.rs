@@ -6112,8 +6112,7 @@ fn loop_crash_at_h1_s_hold() -> Episode {
     }
 }
 
-#[test]
-fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serves_cold() {
+fn a_kept_command_and_its_rerun() -> Vec<Episode> {
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
@@ -6127,6 +6126,28 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
+    script
+}
+
+#[test]
+fn a_first_format_that_outlasts_the_loop_s_unhealthy_bound_hands_the_replacement_to_its_standby() {
+    let report = scripted(&Config::lost_alone(1), a_kept_command_and_its_rerun());
+    assert_eq!(report.recon.restarts, 0);
+    let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
+    let s3 = &report.shards[hosts::FAULTED];
+    let served = s3.recoveries.last().map(|served| served.host);
+    assert_eq!(
+        (last.owner.get(), last.attempts, served, report.credit()),
+        (H0, 3, Some(last.owner), Verdict::Pass),
+        "{:?} {}",
+        report.volumes.cold,
+        report.summary()
+    );
+}
+
+#[test]
+fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serves_cold() {
+    let mut script = a_kept_command_and_its_rerun();
     script.push(loop_crash_at_h1_s_hold());
     let report = scripted(&Config::lost_alone(1), script);
     assert_eq!(report.recon.restarts, 1);

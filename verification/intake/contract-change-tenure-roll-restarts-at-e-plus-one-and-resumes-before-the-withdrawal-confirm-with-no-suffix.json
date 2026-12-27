@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal-confirm-with-no-suffix",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal, on the roll that follows a roll of the tenure ended at its deadline. Before: \"it starts with no capture, stops fills and mutations, seals and certifies the suffix and ends the tenure Rerun::Planned\". Now: \"it starts with no capture, stops fills and mutations, seals the log, certifies the tenure's suffix where the record holds one and confirms the record where that pass's Publish dropped it, and ends the tenure Rerun::Planned\". Every other clause stands.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal",
+    "reason": "The case of the clause has an arm in which the earlier pass's Publish cut at the bound and dropped the tenure's suffix from the record. The second roll then starts over a record with no suffix of the tenure, so it has none to certify, and its last job confirms the record. The clause named the certify alone. The code and the case are as they were."
+  }
+}
