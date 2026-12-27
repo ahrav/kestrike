@@ -407,8 +407,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The result of the last unit command, once it ended, with a read-back of `staged`'s slot recorded in `staged`.
-    /// The stage also takes whether the result is the device's successful completion of a write to its slot, which
-    /// alone shows that its outstanding unit write ended (`QuarantineUntilBarrier`).
+    /// The stage also takes whether the result is the device's successful completion of a write to its slot, the
+    /// fact its LANDED mark counts (`QuarantineUntilBarrier`).
     pub(crate) fn take_unit_for(&mut self, staged: &mut StagedCheckpoint) -> Option<UnitDone> {
         let done = self.metadata.unit.take()?;
         staged.took(matches!(done, UnitDone::Written { slot, .. } if slot == staged.slot()));

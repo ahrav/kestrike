@@ -10,12 +10,16 @@
 //!   exact-version compare-and-swap, so no earlier write can commit after that success.
 //! - `QuarantineUntilBarrier`: a slot this tenure wrote that leaves the set, and the slot of a staged checkpoint
 //!   abandoned after a unit write, is quarantined for the rest of the tenure: an earlier attempt may still land on it,
-//!   and no in-tenure barrier ends such attempts. One slot leaves the set free, since no attempt is left on it: the
-//!   slot that a settling success of the tenure named until a later settling success dropped it, where its stage was
-//!   LANDED at its Publish. A stage is LANDED when the device completed every unit write the stage staged with
-//!   success and the stage took each result: such a write is on the medium and lands nothing later, the journal cell
-//!   holds one unit command at a time, and a Publish follows every unit's read-back, so no attempt of the stage is
-//!   left. Under the preservation model's END premise the next tenure's fence is the barrier of every other attempt,
+//!   and no in-tenure barrier ends such attempts. One slot leaves the set free: the slot that a settling success of
+//!   the tenure named until a later settling success dropped it, where its stage was LANDED at its Publish. A stage
+//!   is LANDED when the device completed every unit write the stage staged with success and the stage took each
+//!   result; the journal cell holds one unit command at a time, and a Publish follows every unit's read-back. That
+//!   exception holds no slot safe under the preservation model: it rests on COMPLETED-ENDS-ATTEMPT, that a unit
+//!   write the device completed with success lands nothing later, and the model's fault model grants no such
+//!   premise, since there an attempt may land again behind its completion until END. Under the model a slot reserved
+//!   again behind a LANDED stage can take a stale unit of that stage beneath a later capture's name, which a warm
+//!   load then refuses at the unit's identity check. Under the preservation model's END premise the next tenure's
+//!   fence is the barrier of every attempt,
 //!   so [`PossiblyNamed::new`] starts with an empty quarantine, and the slot named at the tenure's start, which no
 //!   attempt of this tenure reached, leaves the set free. A slot takes a second exposed reservation in a tenure only
 //!   behind a LANDED stage that the store named, so a tenure of `K` slots publishes more than `K` captures only
@@ -706,17 +710,17 @@ impl StagedCheckpoint {
     }
 
     /// Takes the result of the stage's outstanding unit write, the one unit command the journal cell held: `written`
-    /// holds for the device's successful completion of that write, and any other result leaves the stage unlanded,
-    /// since nothing shows that its attempt ended. A result taken while no unit write is outstanding, a read-back's,
-    /// changes nothing.
+    /// holds for the device's successful completion of that write, and any other result leaves the stage unlanded.
+    /// A result taken while no unit write is outstanding, a read-back's, changes nothing.
     pub(crate) fn took(&mut self, written: bool) {
         if std::mem::take(&mut self.outstanding) {
             self.unlanded |= !written;
         }
     }
 
-    /// LANDED: the device completed every unit write the stage staged with success and the stage took each result,
-    /// so no attempt of the stage can still land on its slot.
+    /// LANDED: the device completed every unit write the stage staged with success and the stage took each result.
+    /// No attempt of the stage can still land on its slot only under COMPLETED-ENDS-ATTEMPT, a premise the
+    /// preservation model does not grant (`QuarantineUntilBarrier`).
     fn landed(&self) -> bool {
         !self.outstanding && !self.unlanded
     }
