@@ -4,11 +4,12 @@
 
 use std::net::Ipv4Addr;
 
+use super::super::super::bringup_tests;
 use super::super::config::{Config, Slot};
 use super::super::handle::{Completion, Handle, PeerRow, Shell, Taken, Ticket};
 use super::super::lock::SCRIPTED_US;
 use super::super::runtime::{OnLoan, Parts, serve};
-use super::{FAR_US, SEED, link_config};
+use super::{FAR_US, KEY, RELEASE, SEED, Scripted, config_tests, done, link_config};
 use crate::net::driver::Outcome;
 use crate::net::driver_tests::{LinkedOwners, OwnersSide, linked_owners};
 use crate::net::{SessionObserved, SessionState};
@@ -40,8 +41,11 @@ fn pair_config() -> Config {
     config
 }
 
-/// Runs the runtime's body on this thread over one simulated link for each client of `config`, with no owner launched. `step` runs once ahead of the first turn, with a count of zero, and then behind each turn with the owners' side, the handle and the count of the turns finished; behind it the owners' side takes its turn at the runtime's clock, which then moves one round on. The body ends behind the step that answers false.
-fn over_links(config: Config, mut step: impl FnMut(&mut OwnersSide<'_>, &Handle, u64) -> bool) {
+/// Runs the runtime's body on this thread over one simulated link for each client of `config`, with no owner launched. `step` runs once ahead of the first turn, with a count of zero, and then behind each turn with the owners' side, the handle and the count of the turns finished; behind it the owners' side takes its turn at the runtime's clock, which then moves one round on. The body ends behind the step that answers false. Returns the `ReadResponse` buffers that stood free in the arena's pool behind the first turn, with the driver built and every client's source slots taken.
+fn over_links(
+    config: Config,
+    mut step: impl FnMut(&mut OwnersSide<'_>, &Handle, u64) -> bool,
+) -> u32 {
     let valid = (config.validate())
         .expect("one slot that lists an owner and its standby, a client and a peer for each");
     let (table, charged) = valid.table();
@@ -50,6 +54,7 @@ fn over_links(config: Config, mut step: impl FnMut(&mut OwnersSide<'_>, &Handle,
     let handle = shell.handle();
     let pools = charged.config.dataplane.pools.clone();
     let reserve = charged.config.dataplane.reserve;
+    let mut free = None;
     SCRIPTED_US.set(Some(0));
     linked_owners(SEED, &pools, reserve, endpoints, |linked| {
         let LinkedOwners {
@@ -75,6 +80,7 @@ fn over_links(config: Config, mut step: impl FnMut(&mut OwnersSide<'_>, &Handle,
         let (mut budget, mut turns, mut closed) = (charged.budget, 0, false);
         let between = |_| {
             turns += 1;
+            free.get_or_insert_with(|| arena.pools().pool(PoolKind::ReadResponse).free_count());
             let more = step(&mut owners, &handle, turns);
             owners.turn(handle.now_us());
             SCRIPTED_US.set(Some(turns * ROUND_US));
@@ -101,10 +107,11 @@ fn over_links(config: Config, mut step: impl FnMut(&mut OwnersSide<'_>, &Handle,
         );
     });
     SCRIPTED_US.set(None);
+    free.expect("the body took a turn")
 }
 
-/// The rows of a runtime of two endpoints, or `None` until a turn has finished.
-fn rows(handle: &Handle) -> Option<[PeerRow; 2]> {
+/// The count of rows the runtime holds, and what its read wrote into a slice of two: nothing until a turn has finished, and a place past the count stays as it stands here, under a slot no configuration lists and with no session.
+fn rows(handle: &Handle) -> (usize, [PeerRow; 2]) {
     let stood = PeerRow {
         slot: u32::MAX,
         admitted: false,
@@ -116,18 +123,13 @@ fn rows(handle: &Handle) -> Option<[PeerRow; 2]> {
         },
     };
     let mut rows = [stood; 2];
-    match handle.peers(&mut rows) {
-        0 => None,
-        count => {
-            assert_eq!(count, 2, "one row for each endpoint the slot lists");
-            Some(rows)
-        }
-    }
+    let count = handle.peers(&mut rows);
+    (count, rows)
 }
 
 /// The shard generation of the session that `endpoint`'s last activating READY declared, where that READY named the slot's declared shard and the session is active.
 fn serving(handle: &Handle, endpoint: usize) -> Option<u64> {
-    let row = rows(handle)?[endpoint];
+    let row = rows(handle).1[endpoint];
     let active = row.session.active.filter(|_| row.admitted)?;
     Some(active.tenure.generation.get())
 }
@@ -243,4 +245,90 @@ fn a_slot_of_an_owner_and_its_standby_answers_a_put_and_a_get_behind_the_takeove
         };
         true
     });
+}
+
+/// The rows of a slot of two read each endpoint's own session, and no datagram of a listed endpoint is a stranger's. Behind the first turn the read gives two rows, each under slot 0, with no admission and no session, and a slice of one row is written none and answered the count. An owner then stands at endpoint 0 under the slot's shard at generation 1 and a standby at endpoint 1 at generation 2, each from a boot nonce of its own. Behind both READYs each row reads admitted, under no fault, behind one activation, with its own endpoint's boot nonce, the declared shard and its own tenure, and the snapshot counts no stranger, since each datagram came from an endpoint the slot lists. A runtime that holds one row, or that files the standby's datagrams under no endpoint, fails here. The arena's pool of 9 `ReadResponse` buffers stands with one buffer free behind the first turn: each of the two clients took 4 of them as its source slots.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_rows_of_a_slot_of_two_read_each_endpoint_s_session_and_count_no_stranger() {
+    let mut config = pair_config();
+    let sources = |pool: &&mut PoolSpec| pool.kind == PoolKind::ReadResponse;
+    (config.dataplane.pools.iter_mut().find(sources))
+        .expect("the link's configuration has a read-response pool")
+        .count = 9;
+    let shard = config.slots[0].shard;
+    let free = over_links(config, |owners, handle, turn| {
+        assert!(
+            turn < ROUNDS,
+            "both endpoints serve within the case's rounds"
+        );
+        if turn == 0 {
+            return true;
+        }
+        let (count, read) = rows(handle);
+        assert_eq!(count, 2, "one row for each endpoint the slot lists");
+        if turn == 1 {
+            for row in read {
+                assert_eq!((row.slot, row.admitted, row.fault), (0, false, None));
+                assert_eq!((row.session.activations, row.session.active), (0, None));
+            }
+            let mut one = [read[1]; 1];
+            assert_eq!(handle.peers(&mut one), 2, "the count, for a slice of one");
+            assert_eq!(one, [read[1]], "a slice short of the count is written none");
+            owners.launch(0, (shard, 1, 0));
+            owners.launch(1, (shard, 2, 0));
+            return true;
+        }
+        if serving(handle, 0).is_none() || serving(handle, 1).is_none() {
+            return true;
+        }
+        for (row, (nonce, generation)) in read.iter().zip([(0xA0, 1), (0xA1, 2)]) {
+            assert_eq!((row.slot, row.admitted, row.fault), (0, true, None));
+            assert_eq!(row.session.activations, 1, "{row:?}");
+            let active = row.session.active.expect("an active session");
+            assert_eq!(active.owner_nonce, [nonce; 16], "{row:?}");
+            assert_eq!(active.shard.get(), shard, "{row:?}");
+            assert_eq!(active.tenure.generation.get(), generation, "{row:?}");
+        }
+        assert_eq!(handle.counters().strangers, 0);
+        false
+    });
+    assert_eq!(free, 1, "each client took 4 of the pool's 9 buffers");
+}
+
+/// The start itself, over the bring-up's scripted stages, builds a slot of an owner and its standby. The standby stands at the owner's address on the next source ports, since the stages' inventory records one next hop, and its client's request-slot cap, 3, is above the owner's 2. The start returns behind the sixteen stages with no owner reachable, as a start of one endpoint does: the polling thread made a release board for each client, each of the three request slots every client's table has, shared the source slots out, drew a boot nonce for each client and built the driver over both. The handle then reads two rows, each under slot 0 with no session, a get ends `OwnerUnavailable` with nothing sent, and the stop releases every stage in order behind the port's proven stop. A start that makes one board, or boards of the first client's two request slots, is refused at its driver's stage.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_of_a_slot_of_an_owner_and_its_standby_stands_over_the_scripted_stages() {
+    let mut config = config_tests::config();
+    config_tests::paired_at_one_address(&mut config);
+    config.clients[1].caps.slots = 3;
+    let scene = Scripted::new();
+    let started = scene.start(config, None, None);
+    let runtime = started.expect("the start returned with no owner reachable");
+    let stages: Vec<_> = runtime.stages().iter().map(|(stage, _)| *stage).collect();
+    assert_eq!(stages, bringup_tests::UP);
+    let handle = runtime.handle();
+    let submitted = handle.get(KEY, 0, handle.now_us() + FAR_US);
+    let completion = done(handle.wait(submitted.expect("the table takes the get").ticket));
+    assert_eq!(completion.outcome(), Outcome::OwnerUnavailable);
+    assert_eq!((completion.status(), completion.endpoint()), (None, None));
+    drop(completion);
+    let (count, read) = rows(&handle);
+    assert_eq!(count, 2, "one row for each endpoint the slot lists");
+    for row in read {
+        assert_eq!((row.slot, row.admitted, row.fault), (0, false, None));
+        assert_eq!((row.session.activations, row.session.active), (0, None));
+    }
+    assert_eq!(handle.counters().strangers, 0);
+    let report = runtime.stop();
+    assert_eq!(report.outcome, Some(Outcome::Stopped));
+    let release = report.release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
 }
