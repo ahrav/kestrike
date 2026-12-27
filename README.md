@@ -72,6 +72,29 @@ a record stands, the command ends by recording the install's lineage in it, a
 tracked file; where none does, the command exits 1 at that last step with the
 install already under `PREFIX`.
 
+This checkout holds six records. On AArch64 one is of the core `neoverse-v1`
+and one of `neoverse-v2`, which a Graviton5 build takes as well. On x86-64
+one is of `x86-64-v2`, the install the command builds with
+`--target-arch=x86-64-v2` behind `PREFIX`, one is of the `-march=native`
+build of one host's CPU, and an address-sanitized record stands beside each
+of the two. The digest is of the bytes of the headers the bindings include.
+One of them, DPDK's `rte_build_config.h`, holds what DPDK's configuration
+found on the build host: the core, a line for OpenSSL's development files,
+and a line for each of `libarchive`, `libbsd`, `jansson`, `libpcap` and
+`libfdt` whose development files stand there. The headers of the
+`neoverse-v2` record hold the line for OpenSSL and none of the five. So the
+command builds the whole install and then exits 1 at that last step, with a
+line that names the record, on a core with no record, as
+Graviton2's `neoverse-n1` is; on x86-64 without the option, unless the host's
+CPU is the native record's; and on a host whose development files differ
+from the record's host in one of those six. From there
+`crates/spdk-sys/regenerate.sh` writes the record of the install that
+`SPDK_PKG_CONFIG_PATH` names, in the place of the tracked record of that
+core, and `crates/spdk-sys/native/install.sh record PREFIX` then records the
+install's lineage in it. `regenerate.sh` needs the programs its head comment
+names, at the versions it names, and its check of clang passes the version
+line of Amazon Linux 2023's package alone.
+
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
 cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-inspect, kestrike-record, kestrike-soak
