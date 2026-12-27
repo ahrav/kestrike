@@ -64,7 +64,7 @@ The agent takes its syncs from its caller, which hands it the records of one rea
 for and no sync for a read that failed, also for one record (`Inputs::sync`); a caller that hands a short or an old
 slice ends the gap. No program of this tree builds an agent, so the change that ships one states its sync period
 (`WatchBounds::sync`) and keeps that rule.
-The hold has five limits.
+The hold has six limits.
 An owner whose recovery ends later than 60 s behind the standby's first accepted sync can still lose its shard.
 Behind a store that fails again and again the hold ends 120 s behind the first sync that the standby accepted behind
 its first gap, and the standby then takes the shard over.
@@ -73,6 +73,9 @@ failed for as long as its own reads fail, and it still takes over a host that fa
 An agent whose own reads fail for 37 minutes or more beside a process that can write makes a second change that the
 loop counts as a first: the loop's count of a shard's moves returns to zero 3,600 s behind the last one
 (`MOVE_WINDOW_US`).
+A nomination that the standby's report stated ahead of the gap can still move the shard: the loop acts on that
+report's refusal while it is no older than the loop's silent window, and a takeover behind the loop's end of the
+owner's attach asks for no further witness.
 The restarting host reports itself unhealthy with the hold as without it, so the loop can name another standby for
 each shard that host stands by for (the state `StandbyUnhealthy`).
 

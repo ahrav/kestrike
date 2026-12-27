@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-holds-a-declared-nomination-behind-a-gap-of-its-own-syncs",
+  "kind": "contract-change",
+  "changed": "One new record of verification/obligations.json, standby-holds-a-declared-nomination-behind-a-gap-of-its-own-syncs, with the host agent's hold in crates/kestrike/src/host/agent.rs and crates/kestrike/src/failover/detect/host.rs. A standby's agent that is built with a sync period holds each nomination on a declared reading while its own accepted syncs have a gap and for one restart grace behind the sync that ends it, for two restart graces at the most behind the first such sync of a run of gaps. No invariant of another record changes: the records on the declared reading and on the host health bit describe agents built with no sync period, which hold nothing.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-holds-a-declared-nomination-behind-a-gap-of-its-own-syncs",
+    "reason": "The record states when a gap stands, what the hold refuses, where a run of gaps ends and what the bounds of a sync refuse, lists the cases of the store out for all, of an owner process alone, of a silent owner, of a start with no sync, of a store that fails again and again and of the four forms of a read a caller can hand in, each with its control, and states the hold's limits."
+  }
+}

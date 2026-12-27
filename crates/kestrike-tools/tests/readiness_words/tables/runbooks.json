@@ -5944,6 +5944,7 @@
           "Behind a store that fails again and again the hold ends 120 s behind the first sync that the standby accepted behind its first gap, and the standby then takes the shard over.",
           "While the standby's syncs fail the hold has no bound of its own: that standby takes over no host that declares itself failed for as long as its own reads fail, and it still takes over a host that falls silent.",
           "An agent whose own reads fail for 37 minutes or more beside a process that can write makes a second change that the loop counts as a first:",
+          "A nomination that the standby's report stated ahead of the gap can still move the shard: the loop acts on that report's refusal while it is no older than the loop's silent window, and a takeover behind the loop's end of the owner's attach asks for no further witness.",
           "For a shard that was down at the stop, the page comes no sooner than one bound behind the new run's first survey that reads it down, whatever the ended run had counted, and a loop whose every run ends inside one bound pages for no shard.",
           "says which rows to read behind a start.",
           "and by one more for each hour a shard stays past it, on a survey that reads the shard.",

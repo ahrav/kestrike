@@ -734,6 +734,12 @@ fn the_bounds_refuse_a_sync_period_of_zero_a_late_below_the_jitter_and_a_gap_pas
         Some(Unbuilt::Watch(WatchRefusal::Sync))
     );
     assert_eq!(built(with(TURN, h / 2)), None);
+    let grace = RESTART_GRACE_US;
+    assert_eq!(
+        built(with(grace - h / 2, h / 2)),
+        Some(Unbuilt::Watch(WatchRefusal::Sync))
+    );
+    assert_eq!(built(with(grace - h / 2 - 1, h / 2)), None);
 }
 
 #[test]
@@ -914,7 +920,7 @@ fn the_control_that_starts_no_gap_ahead_of_a_first_sync_moves_the_shard_inside_t
     let moved = zone.moved(1);
     assert!(
         moved.is_some_and(|at| at < BACK + RESTART_GRACE_US),
-        "{moved:?}"
+        "the shard moves inside the grace behind the first sync: {moved:?}"
     );
 }
 
@@ -957,6 +963,32 @@ fn a_store_that_fails_four_seconds_in_ten_or_in_fifty_holds_a_declared_owner_for
         );
         assert_eq!(quiet_tens(&zone, 170, 600), [0; 0], "every {every}");
     }
+    let beat = cut_off(syncing(h), Process::Silent, 64 * SECOND, until);
+    assert_eq!(sent_in(&beat, 0..CLOSED + RESTART_GRACE_US), 0);
+    assert_eq!(sent_in(&beat, 105 * SECOND..bound), 0);
+    let first = first_at(&beat, bound);
+    assert!(first.is_some_and(|at| at <= bound + 5 * h), "{first:?}");
+    assert_eq!(quiet_tens(&beat, 170, 600), [0; 0]);
+    let apart = cut_off(syncing(h), Process::Silent, 100 * SECOND, until);
+    assert_eq!(sent_in(&apart, 142 * SECOND..bound), 0);
+    let first = first_at(&apart, bound);
+    assert!(first.is_some_and(|at| at <= bound + 5 * h), "{first:?}");
+    assert_eq!(quiet_tens(&apart, 170, 600), [0; 0]);
+}
+
+#[test]
+fn the_control_whose_run_ends_with_its_hold_holds_a_declared_owner_past_two_graces_at_a_beat_of_64_s()
+ {
+    for every in [64 * SECOND, 100 * SECOND] {
+        let zone = agent_planted("run-ends-with-its-hold", || {
+            cut_off(syncing(SECOND), Process::Silent, every, 334 * SECOND)
+        });
+        let quiet = quiet_tens(&zone, 170, 330);
+        assert!(
+            quiet.len() >= 3,
+            "each gap starts a run of its own, every {every}: {quiet:?}"
+        );
+    }
 }
 
 #[test]
@@ -966,16 +998,19 @@ fn the_control_that_ends_a_spent_run_at_its_next_sync_holds_the_owner_again_at_a
             cut_off(syncing(SECOND), Process::Silent, every, 334 * SECOND)
         });
         let quiet = quiet_tens(&zone, 170, 330);
-        assert!(quiet.len() >= 5, "every {every}: {quiet:?}");
+        assert!(
+            quiet.len() >= 5,
+            "a later gap holds the owner again, every {every}: {quiet:?}"
+        );
     }
 }
 
 #[test]
-fn gaps_more_than_one_grace_apart_each_hold_a_declared_owner_for_one_grace_behind_their_first_sync()
-{
+fn gaps_two_graces_apart_each_hold_a_declared_owner_for_one_grace_behind_their_first_sync() {
     let h = SECOND;
-    let zone = cut_off(syncing(h), Process::Silent, 100 * SECOND, 334 * SECOND);
-    for closed in [CLOSED, CLOSED + 100 * SECOND, CLOSED + 200 * SECOND] {
+    let every = 130 * SECOND;
+    let zone = cut_off(syncing(h), Process::Silent, every, 334 * SECOND);
+    for closed in [CLOSED, CLOSED + every, CLOSED + 2 * every] {
         let end = closed + RESTART_GRACE_US;
         assert_eq!(sent_in(&zone, closed - 2 * SECOND..end), 0, "{closed}");
         let first = first_at(&zone, end);

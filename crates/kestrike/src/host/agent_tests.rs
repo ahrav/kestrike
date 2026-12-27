@@ -65,6 +65,11 @@ thread_local! {
     static REARMED: Cell<bool> = const { Cell::new(false) };
     static SPENT_KEPT: Cell<bool> = const { Cell::new(false) };
     static UNHELD: Cell<bool> = const { Cell::new(false) };
+    static RUN_ENDS_WITH_ITS_HOLD: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn run_ends_with_its_hold() -> bool {
+    RUN_ENDS_WITH_ITS_HOLD.with(Cell::get)
 }
 
 pub(super) fn unheld() -> bool {
@@ -192,6 +197,7 @@ pub(crate) fn armed() -> bool {
         &REARMED,
         &SPENT_KEPT,
         &UNHELD,
+        &RUN_ENDS_WITH_ITS_HOLD,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -228,6 +234,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "rearmed" => &REARMED,
         "spent-kept" => &SPENT_KEPT,
         "unheld" => &UNHELD,
+        "run-ends-with-its-hold" => &RUN_ENDS_WITH_ITS_HOLD,
         _ => panic!("no plant {plant}"),
     }
 }

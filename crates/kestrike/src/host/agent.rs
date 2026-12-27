@@ -345,7 +345,14 @@ impl Gaps {
     }
 
     fn run_at(&self, opened: Option<u64>, grace: u64) -> Option<Run> {
-        let ended = |last: u64| opened.is_some_and(|at| at >= last.saturating_add(grace));
+        let free = grace.saturating_mul(2);
+        #[cfg(test)]
+        let free = if tests::run_ends_with_its_hold() {
+            grace
+        } else {
+            free
+        };
+        let ended = |last: u64| opened.is_some_and(|at| at >= last.saturating_add(free));
         self.run.filter(|run| !ended(run.last))
     }
 
@@ -596,6 +603,9 @@ impl Agent {
             ..watch
         };
         let gap_us = bounds.sync.as_ref().map(SyncBounds::gap);
+        if gap_us.is_some_and(|gap_us| gap_us >= RESTART_GRACE_US) {
+            return Err(Unbuilt::Watch(WatchRefusal::Sync));
+        }
         #[cfg(test)]
         let gap_us = gap_us.map(|gap_us| match tests::short_gap() {
             true => 3 * bounds.detect.h,

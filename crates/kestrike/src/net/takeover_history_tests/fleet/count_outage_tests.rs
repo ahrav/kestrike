@@ -133,7 +133,10 @@ fn the_control_that_holds_no_nomination_moves_those_shards_behind_the_whole_stor
     for (cells, moved) in KILLED {
         for rounds in [100, 160] {
             let taken = killed_through(cells, rounds, Some("unheld"));
-            assert_eq!(taken, moved, "{cells:?}, {rounds}");
+            assert_eq!(
+                taken, moved,
+                "the shards move with the hold off: {cells:?}, {rounds}"
+            );
         }
     }
     assert_eq!(killed_through(&[3], 50, Some("unheld")), []);
