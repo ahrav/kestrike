@@ -337,7 +337,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     if record.reach == Reach::Shared {
                         owner.admit_reserving(&start)?;
                     } else {
-                        crate::failover::single_reach::admits(record, start.reservation)?;
+                        crate::failover::single_reach::admits(
+                            record,
+                            &start.bounds,
+                            start.reservation,
+                        )?;
                     }
                     owner.admit_restart(&start, record)
                 })
