@@ -8981,7 +8981,7 @@
             "storage::volume::warm::read_tests::grids::a_warm_attach_under_a_pending_label_and_under_none_ends_every_pair_of_slots_as_its_grid_states",
             "storage::volume::warm::read_tests::lost_unit_tests::a_data_unit_the_device_cannot_read_costs_its_rows_alone_and_no_restored_slot_grants_until_the_slot_is_replaced",
             "storage::volume::warm::read_tests::lost_unit_tests::a_failed_read_of_several_units_whose_units_each_read_alone_loads_the_whole_slot",
-            "storage::volume::warm::read_tests::lost_unit_tests::a_load_loses_at_most_the_units_of_one_read_window_and_holds_above_that",
+            "storage::volume::warm::read_tests::lost_unit_tests::a_load_loses_at_most_the_lesser_of_four_units_and_one_read_window_and_holds_above_that",
             "storage::volume::warm::read_tests::lost_unit_tests::a_lost_unit_beside_a_misread_one_in_one_read_window_costs_its_rows_and_no_start",
             "storage::volume::warm::read_tests::lost_unit_tests::a_lost_unit_beside_an_unread_suffix_block_holds_the_load",
             "storage::volume::warm::read_tests::lost_unit_tests::a_slot_whose_one_data_unit_the_device_cannot_read_holds_the_load",

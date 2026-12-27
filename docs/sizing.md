@@ -240,10 +240,9 @@ holds the commands' count, the two outstanding and the read's time for
 10 ms. No run on a device stands behind these figures, and the stages behind
 the read, which convert, install and publish the entries, are not in them.
 
-A command of that length also sets what one unreadable unit can cost. A
-load opens without the units the device cannot read up to one command's
-units, 64 on an EBS volume and 32 on an NVMe device, and holds the start
-above that
+Where the device cannot read a command, the load reads the command's units
+one at a time. It opens without the units that stay unreadable, up to 4 in a
+load on either device, and holds the start above that
 ([the durability record](durability-guarantees.md) states the rule).
 
 ## Invalidated keys

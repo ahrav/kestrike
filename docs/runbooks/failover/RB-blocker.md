@@ -1586,13 +1586,13 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
 - A data unit of the named slot is lost, and holds no start, where each of these stands (row `unit-unread`): the
   tenure runs capture passes; the slot read that covered the unit
   ended in the NVMe status Unrecovered Read Error; one read of the unit alone and each of `metadata_retries`
-  further ones ended in that status; the load has classed fewer units lost than one read window holds; and the
+  further ones ended in that status; the load has classed fewer units lost than the lesser of 4 and the units of one read window; and the
   slot's decoded units hold a whole entry. A second read of the unit's window that ends in that status is followed
   by one read alone of each of the window's units that is not lost, which the load compares with the window's
   first read; a unit that fails that read stays unread, so a lost unit holds no start beside a unit of its window
-  that fails a check. One read window's units may be lost in a load; above that the units
+  that fails a check. Four units may be lost in a load, and no more than one read window holds; above that the units
   stay unread and the start holds. A device that fails many units at once is no device with a bad unit. The
-  number is assumed (`LOST_WINDOWS` in `storage/checkpoint.rs`), and behind the first read that leaves a unit unread, or the loss of
+  number is assumed (`LOST_UNITS` in `storage/checkpoint.rs`), and behind the first read that leaves a unit unread, or the loss of
   unit 0, the load reads no further unit alone. The load installs the other
   entries. The owner's entry reads `serving`, `entries.retention` counts the unit in `unread_units` and names an
   unread unit as its first damage where no unit of the slot failed a check, and the row `retention-damage` fires. A GET of a restored entry answers

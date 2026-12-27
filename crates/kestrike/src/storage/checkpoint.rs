@@ -1668,7 +1668,7 @@ fn planted_unknown() -> bool {
 /// applied its facts, and a suffix read from its issue until the read completes.
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
-const LOST_WINDOWS: u64 = 1;
+const LOST_UNITS: usize = 4;
 
 #[derive(Debug)]
 #[must_use]
@@ -2038,7 +2038,7 @@ impl SlotReader {
     }
 
     fn settled(&mut self, at: usize) -> Taken {
-        let cap = (LOST_WINDOWS * (self.read_len / IO_UNIT as u64)) as usize;
+        let cap = LOST_UNITS.min(self.read_len as usize / IO_UNIT);
         let split = &mut self.splits[at];
         // An earlier read returned bytes for each due unit of a second read's split. When `self.budget` is `Some`, the
         // first failed read of each due unit marks that unit `UnitRead::Unread`.

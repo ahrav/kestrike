@@ -595,8 +595,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "The delta blocks add at most {} bytes in 17 commands of the same kind",
         grouped(delta * unit)
     ));
-    assert_eq!((long / unit, short / unit), (64, 32));
-    page.states("up to one command's units, 64 on an EBS volume and 32 on an NVMe device");
+    page.states("up to 4 in a load on either device");
 
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))

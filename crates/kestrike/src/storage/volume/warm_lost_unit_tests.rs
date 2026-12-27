@@ -311,7 +311,7 @@ fn each_of(units: &[u64], fault: Fault) -> impl FnMut(u64, u32) -> Option<Fault>
 }
 
 #[test]
-fn a_load_loses_at_most_the_units_of_one_read_window_and_holds_above_that() {
+fn a_load_loses_at_most_the_lesser_of_four_units_and_one_read_window_and_holds_above_that() {
     let (store, _, named, layout) = wide_checkpoint();
     let before = store.borrow().clone();
     let slot = slot_start(named, &layout);
@@ -338,11 +338,22 @@ fn a_load_loses_at_most_the_units_of_one_read_window_and_holds_above_that() {
         ((WIDE - 2 * ROWS) as u64, 2)
     );
     assert_eq!(two.warm.first_damage, Some(UnitDamage::Unread { unit: 3 }));
+    let four = open(32_768, &[1, 2, 3, 5]);
+    assert_eq!(
+        (four.outcome, four.resident, four.writes, four.replacing),
+        (MetadataOutcome::Open, WIDE - 4 * ROWS, 0, true),
+        "reads of eight units: four lost units cost their 164 rows alone"
+    );
     for (buffer_len, units, what) in [
         (
             16_384,
             &[1, 2, 3, 5, 6][..],
             "reads of four units, five units",
+        ),
+        (
+            32_768,
+            &[1, 2, 3, 5, 6][..],
+            "reads of eight units, five units",
         ),
         (4096, &[3, 7][..], "reads of one unit, two units"),
     ] {
@@ -354,7 +365,7 @@ fn a_load_loses_at_most_the_units_of_one_read_window_and_holds_above_that() {
                 State::Withheld,
                 0
             ),
-            "{what}: more units than one read window holds end unreadable, and the load holds"
+            "{what}: more units than the lesser of four and one read window end unreadable, and the load holds"
         );
         assert_eq!(
             (

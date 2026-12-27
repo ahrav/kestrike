@@ -81,8 +81,8 @@ use crate::storage::warm_sim::{carrying, object_key};
 use crate::storage::{
     AttachError, AttachFacts, AttachShape, BufferArena, BufferConfig, CacheVersion, CaptureEntry,
     CapturePolicy, CpuSet, Crc32c, Disk, EngineBudget, ExtentLocator, IO_UNIT, LoadLimits,
-    MetadataOutcome, PoolKind, Readiness, ReservationLimits, ServingAuthority, ShapeMember,
-    ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks, WarmSource,
+    LoadRefusal, MetadataOutcome, PoolKind, Readiness, ReservationLimits, ServingAuthority,
+    ShapeMember, ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks, WarmSource,
 };
 
 /// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls, with the
@@ -4282,6 +4282,7 @@ fn the_recovery_s_two_bounds_fund_the_same_read_windows_at_each_window_length() 
 
 #[derive(Debug)]
 struct WarmOpen {
+    outcome: MetadataOutcome,
     held: (usize, u32),
     reads: u64,
     installed: u64,
@@ -4444,8 +4445,8 @@ fn warm_open(
             held = held.max(control.outstanding());
         }
         let report = volume.recovery_report();
-        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
         WarmOpen {
+            outcome: volume.metadata_outcome(),
             held: (held, report.warm_reads_peak),
             reads,
             installed: report.warm.installed,
@@ -4465,14 +4466,26 @@ fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two
     let plan = planned(&config).expect("the sizing plans");
     let sized = (config.volume_bytes, 131_072);
     let open = warm_open(&plan, &arena_of(&plan), sized, (1_000, 0..0));
-    assert_eq!((open.reads, open.installed), (53, 131_072), "{open:?}");
+    assert_eq!(
+        (open.outcome, open.reads, open.installed),
+        (MetadataOutcome::Open, 53, 131_072),
+        "{open:?}"
+    );
     assert!(open.micros <= 300_000, "{open:?}");
     let slow = warm_open(&plan, &arena_of(&plan), sized, (10_000, 0..0));
-    assert_eq!((slow.reads, slow.installed), (53, 131_072), "{slow:?}");
+    assert_eq!(
+        (slow.outcome, slow.reads, slow.installed),
+        (MetadataOutcome::Open, 53, 131_072),
+        "{slow:?}"
+    );
     assert_eq!(slow.held, (2, 2), "{slow:?}");
     assert!(slow.micros <= 300_000, "{slow:?}");
     let one = warm_open(&plan, &one_maintenance_buffer(&plan), sized, (10_000, 0..0));
-    assert_eq!((one.reads, one.installed), (53, 131_072), "{one:?}");
+    assert_eq!(
+        (one.outcome, one.reads, one.installed),
+        (MetadataOutcome::Open, 53, 131_072),
+        "{one:?}"
+    );
     assert_eq!(one.held, (1, 1), "{one:?}");
     assert!(one.micros > 500_000, "{one:?}");
 }
@@ -4510,6 +4523,7 @@ fn a_unit_the_device_cannot_read_costs_its_rows_alone_in_a_command_of_64_units()
     assert_eq!(lost.held, (2, 2), "{lost:?}");
     assert_eq!(lost.reads, 2 + 4 + 64 + 4, "{lost:?}");
     assert_eq!(lost.installed, 8_200 - 41, "{lost:?}");
+    assert_eq!(lost.outcome, MetadataOutcome::Open, "{lost:?}");
     assert_eq!(lost.unread, (1, Some(100)), "{lost:?}");
     let one = warm_open(
         &plan,
@@ -4522,10 +4536,24 @@ fn a_unit_the_device_cannot_read_costs_its_rows_alone_in_a_command_of_64_units()
         (one.reads, one.installed, one.unread),
         (lost.reads, lost.installed, lost.unread)
     );
-    let whole = warm_open(&plan, &arena_of(&plan), sized, (1_000, 55..119));
-    assert_eq!(whole.reads, 2 + 4 + 64 + 64 * 4, "{whole:?}");
-    assert_eq!(whole.installed, 8_200 - 64 * 41, "{whole:?}");
-    assert_eq!(whole.unread, (64, Some(55)), "{whole:?}");
+    let four = warm_open(&plan, &arena_of(&plan), sized, (1_000, 100..104));
+    assert_eq!(
+        (four.outcome, four.installed, four.unread),
+        (MetadataOutcome::Open, 8_200 - 4 * 41, (4, Some(100))),
+        "{four:?}"
+    );
+    for above in [100..105, 55..119] {
+        let held = warm_open(&plan, &arena_of(&plan), sized, (1_000, above.clone()));
+        assert_eq!(
+            (held.outcome, held.installed, held.unread.1),
+            (
+                MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+                0,
+                Some(above.start)
+            ),
+            "units {above:?}: {held:?}"
+        );
+    }
 }
 
 fn of_keys(keys: u64) -> (Config, Plan) {
