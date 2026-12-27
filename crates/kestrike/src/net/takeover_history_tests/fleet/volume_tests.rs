@@ -1079,7 +1079,7 @@ fn a_stall_on_a_host_that_owns_other_shards_keeps_each_shard_with_its_owner_on(r
 #[test]
 fn control_an_extra_read_beside_a_stall_on_a_host_that_owns_other_shards_fails_the_untouched_rule()
 {
-    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
     let config = Config::shared_stall(1).hostile(Plant::ExtraRead, BESIDE as u32);
     let report = run(&config).expect("a run inside the limits");
     assert!(report.planted);

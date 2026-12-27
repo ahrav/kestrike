@@ -568,7 +568,7 @@ fn an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_rea
     assert_eq!(views, [1, 0, 1, 1, 1]);
     let rounds = oracles::VIEW_ROUNDS;
     let at = format!("{shard} reads volume 0 shard 0 other 0 over {rounds} rounds");
-    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
     assert_eq!(untouched, Verdict::Fail(reads, at));
     let (views, _, untouched) = watched(false);
     assert_eq!(views, [1; 5]);

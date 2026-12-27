@@ -503,6 +503,30 @@ fn a_removed_slot_returns_only_after_its_remove_block_persisted_and_a_failed_wri
 #[test]
 fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_over_it() {
     replayed_by_the_takeover(false);
+
+    let session = predecessor_session().get();
+    let storage = super::sim_tests::storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = cold(&storage, &buffers);
+    for n in 1..=2 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    storage.start_capture(1024, true, 1024).unwrap();
+    let counter = storage.pool().capture_lock().unwrap().counter();
+    let mut budget = WorkBudget::new(1 << 20);
+    assert!(
+        storage
+            .invalidate(&key(2), 4, &mut budget)
+            .unwrap()
+            .removed
+            .is_some()
+    );
+    let _ = drain(&storage);
+    assert_eq!(
+        storage.cut_intact((shard(), session), counter).err(),
+        Some(super::super::super::recovery::CaptureError::Released),
+        "with a suffix the tenure never required, the invalidation of a snapshot member makes the pass unpublishable"
+    );
 }
 
 #[test]
@@ -833,33 +857,6 @@ fn replayed_by_the_takeover(lost: bool) {
                 "the log's reserved end is the store's"
             );
         },
-    );
-    if lost {
-        return;
-    }
-
-    // The control: the same pass with a suffix the tenure never required is unpublishable.
-    let storage = super::sim_tests::storage(1);
-    let buffers = arena_with(4, 9);
-    let mut dev = cold(&storage, &buffers);
-    for n in 1..=2 {
-        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
-    }
-    storage.start_capture(1024, true, 1024).unwrap();
-    let counter = storage.pool().capture_lock().unwrap().counter();
-    let mut budget = WorkBudget::new(1 << 20);
-    assert!(
-        storage
-            .invalidate(&key(2), 4, &mut budget)
-            .unwrap()
-            .removed
-            .is_some()
-    );
-    let _ = drain(&storage);
-    assert_eq!(
-        storage.cut_intact((shard(), session), counter).err(),
-        Some(super::super::super::recovery::CaptureError::Released),
-        "with a suffix the tenure never required, the invalidation of a snapshot member makes the pass unpublishable"
     );
 }
 
