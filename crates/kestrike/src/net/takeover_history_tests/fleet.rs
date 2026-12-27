@@ -2513,6 +2513,11 @@ fn refuse_armed_cases(entry: &str) {
         seeded.is_none(),
         "the replacement media are seeded, and {entry} stands for zeroed media: {seeded:?}"
     );
+    let no_retry = crate::host::recover::NO_RETRY.with(std::cell::Cell::get);
+    assert!(
+        !no_retry,
+        "NO_RETRY is armed, and {entry} stands for a run whose recoveries retry"
+    );
 }
 
 /// Runs `config` with the decisions of `recording`.
@@ -2525,13 +2530,13 @@ fn refuse_armed_cases(entry: &str) {
 ///
 /// As `play_within` states.
 pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, Stopped> {
-    #[cfg(test)]
-    refuse_armed_cases("a replay");
     let replayed = config.identity();
     if replayed != recording.identity {
         let recorded = recording.identity.clone();
         return Err(Stopped::Identity { recorded, replayed });
     }
+    #[cfg(test)]
+    refuse_armed_cases("a replay");
     #[cfg(test)]
     REPLAYS.with(|count| count.set(count.get() + 1));
     play(config, || Draws::replay(recording.tape.clone()))
