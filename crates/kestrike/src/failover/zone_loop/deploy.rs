@@ -118,7 +118,7 @@ use std::num::NonZeroU32;
 
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Host, VolumeId};
+use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::report::{HostReport, VolumeEntry};
 use crate::failover::rollout::grade::{in_progress, target, transfer_entries};
 use crate::failover::rollout::{
@@ -133,7 +133,7 @@ use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, complete_loss, created, displaced, inert, need_of, next_generation,
+    Moves, Plan, Step, Survey, admitted, created, displaced, inert, need_of, next_generation,
     owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
@@ -772,8 +772,9 @@ fn designating(survey: &Survey, needed: u32) -> bool {
         let kept = survey.plan().kept.contains(&shard) && records.judgement.complete;
         let waits = pending(records).is_some_and(|receipt| {
             !next_generation(&records.record, receipt)
-                || !(complete_loss(&records.judgement, needed) || kept)
-                || admits(view, &records.record, host).is_some()
+                || !(admitted(records, needed) || kept)
+                || (records.record.reach == Reach::Shared
+                    && admits(view, &records.record, host).is_some())
         });
         let made = pending(records).and_then(|receipt| receipt.phase.volume());
         let fenced = made.is_some_and(|made| {

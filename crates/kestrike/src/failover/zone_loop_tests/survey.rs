@@ -322,6 +322,8 @@ impl Scene {
                 census: Ok(self.census.clone()),
                 shards,
                 unnamed: Some(0),
+                proved: BTreeMap::new(),
+                disks: BTreeMap::new(),
             }),
             dropped: 0,
             refused: Vec::new(),
