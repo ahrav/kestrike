@@ -551,11 +551,7 @@ impl OwnerLock {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
                 Self::made(&directory, owner)?
             }
-            pinned => {
-                let pinned = pinned?;
-                Self::owner_writable(&directory, &pinned, owner)?;
-                standing(name, &pinned)?
-            }
+            pinned => Self::stood(&directory, &pinned?, owner)?,
         };
         // LOCK-FILE: the owner is read from the descriptor the lock is taken on, ahead of the lock.
         let found = file.metadata()?;
@@ -597,13 +593,14 @@ impl OwnerLock {
 
     /// LOCK-FILE: makes the lock file of `directory`, where the caller's pin found no entry, for a caller that
     /// is `owner`, the user the directory's lock file is held to. The create fails where an entry stands by
-    /// then, and the entry another acquisition made in between is pinned and opened as [`standing`] opens it.
+    /// then. [`stood`](Self::stood) applies the same [`owner_writable`](Self::owner_writable) step to the
+    /// initial pin and the pin obtained after `AlreadyExists`.
     ///
     /// # Errors
     ///
     /// The error of the read of `/proc/thread-self`, whose owner is the calling thread's effective user;
     /// `PermissionDenied`, with no file made, for a caller that is another user than `owner`; the create's
-    /// error; and, for an entry that stood at the create, the error of its pin and the errors of [`standing`].
+    /// error. On `AlreadyExists`, `made` propagates errors from pinning the entry or from [`stood`](Self::stood).
     fn made(directory: &HeldDirectory, owner: u32) -> io::Result<File> {
         let caller = fs::metadata("/proc/thread-self")?.uid();
         if caller != owner {
@@ -618,10 +615,17 @@ impl OwnerLock {
         super::replay_control::act_ahead_of("ownerLockMade");
         match directory.entry(name, create, LOCK_MODE) {
             Err(stands) if stands.kind() == io::ErrorKind::AlreadyExists => {
-                standing(name, &directory.entry(name, LOCK_PIN, 0)?)
+                Self::stood(directory, &directory.entry(name, LOCK_PIN, 0)?, owner)
             }
             made => made,
         }
+    }
+
+    /// LOCK-FILE: `stood` gives the initial pin and the pin obtained after `AlreadyExists` the same
+    /// [`owner_writable`](Self::owner_writable) step before the open.
+    fn stood(directory: &HeldDirectory, pinned: &File, owner: u32) -> io::Result<File> {
+        Self::owner_writable(directory, pinned, owner)?;
+        standing(OsStr::new(LOCK_NAME), pinned)
     }
 
     /// LOCK-FILE: holds a lock file to an inode of its own, from what the descriptor the caller opened reads:
