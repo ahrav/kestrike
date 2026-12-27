@@ -100,15 +100,16 @@
 //! refuses beside listings of every table, as a namespace does whose only
 //! IPv6 addresses hold no local-table entry and whose listings hold no
 //! other route that lists its table. The capture drops what the kernel derives: the `secondary` and `dynamic`
-//! flags, the `valid_lft` and `preferred_lft` lifetimes, which replay renews
+//! flags, the lifetimes of the members `valid_life_time` and
+//! `preferred_life_time`, which replay renews
 //! to forever, the `linkdown` and `dead` route flags, the local table's
 //! `proto kernel` entries of the device's local and broadcast addresses, and
 //! the kernel's own IPv6 entries: `fe80::/64` and the `local` entry of its
 //! one link-local address, and `multicast ff00::/8`, which a device whose
 //! link is up and ready with IPv6 enabled holds with or without an
-//! address. It refuses every other address
-//! word, including another scope, any label other than the device's name,
-//! `peer` and `deprecated`, any other route of the device in either family,
+//! address. It refuses every other member of an
+//! address, including another scope, any label other than the device's name,
+//! a peer's `address` and `deprecated`, any other route of the device in either family,
 //! an IPv4 rule naming the device by its name or an altname, or one of its
 //! IPv4 addresses, an IPv6 rule naming the device by its name or an altname,
 //! or its link-local address, and any IPv6 address beyond one link-local

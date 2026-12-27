@@ -740,7 +740,7 @@ fn assigned_macs_and_ipv6_state_refuse() {
 }
 
 /// The capture keeps a supported address's represented words, drops the
-/// derived flags and lifetimes, and refuses each address word outside the
+/// derived flags and lifetimes, and refuses each member of an address outside the
 /// restoration domain with the detail that names it.
 #[test]
 fn the_capture_refuses_each_unrepresented_address_word() {
@@ -3762,7 +3762,7 @@ fn captured(word: &str) -> Result<Vec<String>, EniError> {
 
 /// Release replays each address through `ip -batch`, where `#` starts a
 /// comment, a NUL ends the line `ip` reads and an opening quote starts a
-/// quoted word, so the capture refuses an address whose address word holds
+/// quoted word, so the capture refuses an address whose member `local` holds
 /// a `#` or a NUL or opens with a quote.
 #[test]
 fn an_unreplayable_captured_address_word_refuses() {
