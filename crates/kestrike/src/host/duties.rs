@@ -523,6 +523,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     capture: Option<capture::Capture>,
     /// The last view read a shard record that names this tenure.
     viewed_tenure: bool,
+    /// The tenure's last adopted view returned both records.
+    viewed_whole: bool,
     /// The layout the set was built under.
     layout: Option<Layout>,
     /// `unsettled` holds the checkpoints of Publishes with an unknown outcome until an acknowledged own write
@@ -538,6 +540,7 @@ pub struct Duties<'l, S, L, P: Platform> {
     step_at: u64,
     /// `need_at` sets the earliest turn time for a step ahead of `step_at`.
     need_at: u64,
+    step_retried: bool,
     suffix_seen: u64,
     step_from: Option<(Version, bool)>,
     #[cfg(test)]
@@ -663,12 +666,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             acknowledged: Vec::new(),
             capture: None,
             viewed_tenure: false,
+            viewed_whole: false,
             layout: None,
             unsettled: None,
             wrote: Vec::new(),
             quarantine: Gauge::Unavailable,
             step_at: 0,
             need_at: 0,
+            step_retried: false,
             suffix_seen: 0,
             step_from: None,
             #[cfg(test)]
@@ -956,6 +961,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             volume: self.records.holder.volume,
             shard: owner.tenure().shard(),
             sent_at: owner.serving_sample(),
+            paired: self.viewed_whole,
         };
         if self.lane.submit(job).is_ok() {
             self.stamp = stamp;
@@ -1194,6 +1200,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             false => (polled, listed, stamp),
         });
         let errors = [volume.as_ref().err(), shard.as_ref().err()];
+        self.viewed_whole = errors == [None, None];
         let refused = (errors.into_iter().flatten())
             .any(|e| matches!(e, StoreError::Codec(_) | StoreError::Absent));
         let ended = client_withdrawn(owner, errors.into_iter().flatten(), now) || refused;
@@ -1797,11 +1804,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             (due.handoff && !before.handoff) || (due.publication && !before.publication)
         });
         let idle = early == Some(true) && !wrote && !signalled;
-        let held = !outpaced && (stepped.is_err() || idle);
+        let failed = !outpaced && matches!(&stepped, Err(WriteRefused::Store(_)));
+        let again = failed && !self.step_retried;
+        self.step_retried = failed || (self.step_retried && !wrote);
+        let held = !outpaced && !again && (stepped.is_err() || idle);
         self.need_at = match held {
             true => self.step_at,
             false => 0,
         };
+        if again {
+            self.view_at = 0;
+        }
         #[cfg(test)]
         {
             self.step_refusal = stepped.as_ref().err().copied();

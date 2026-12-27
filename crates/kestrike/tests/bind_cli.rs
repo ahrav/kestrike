@@ -81,7 +81,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
     let synopsis = [
         "kestrike-bind --wc-manifest <file> <devices>",
         "[--allow-no-iommu] [--earlier-boot] [--state-dir /run/kestrike]",
-        "kestrike-bind --release [--state-dir /run/kestrike]",
+        "kestrike-bind --release [--volume vol-0123456789abcdef0] [--state-dir /run/kestrike]",
         "kestrike-bind --move-kept --state-dir <dir>\n",
         "moved the staging entry \"<name>\" to \"<new name>\" in \"<directory>\": <type>, user <uid>, names <count>, bytes <size>, device <number>, inode <number>, sha256 <hex>\n",
         "kestrike-bind --help\n",
@@ -160,6 +160,8 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "The same holds behind a power cut on XFS and on ext4 with its journal and its write barriers, where a rename replaces an entry whole; on another file system the tool states nothing for a power cut.",
         "The cases behind these sentences end a run by an unwind in the test's process on a running host, and no run cut a host's power.",
         "A bind that completes prints `cleared the record of the earlier boot <boot>` and then its `bound` line on standard output.",
+        "Behind its checks of the record's instance and boot and ahead of every device lock, the release compares that ID, in its `vol-` form, with the volume the record names.",
+        "Where the record names another volume, or none, as the record of an ENI alone does, the release refuses with `OtherVolume { expected: .., recorded: .. }`, which prints the expected ID in the `vol-` form and the recorded volume as the record holds it, or `None`, keeps the record byte for byte, takes no device lock, reads no record of an `--other-state-dir`, writes no driver file and runs no command.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
@@ -471,7 +473,7 @@ fn assert_usage_lines(stderr: &str) {
 fn choose_one_action_names_the_condition_the_request_meets() {
     let dir = scratch("choose-one");
     let state = dir.join("state");
-    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
     let cases: [(&[&str], &str); 5] = [
         (
             &["--release", "--peer", "10.0.0.1"],
@@ -922,7 +924,8 @@ fn release_accepts_other_owners_state_directories() {
 /// Every invalid request exits 2 with the usage line before the privilege
 /// check, so the isolated state directory it names stays absent and the
 /// process exits ahead of every kernel and metadata step: a bind with a
-/// volume or an ENI but no manifest, a release with a volume, an ENI, a
+/// volume or an ENI but no manifest, a release with a volume outside its
+/// grammar, an ENI, a
 /// manifest, `--allow-no-iommu` or a peer, a missing
 /// action, an ENI without peers or peers without an ENI, a missing value
 /// for a path or textual option, an unknown option, a non-UTF-8 option name,
@@ -947,7 +950,7 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
         vec![
             "--release".as_ref(),
             "--volume".as_ref(),
-            "vol-0123456789abcdef0".as_ref(),
+            "volume-0123456789abcdef0".as_ref(),
         ],
         vec![
             "--release".as_ref(),
@@ -1250,7 +1253,8 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
 }
 
 /// A non-UTF-8 path value passes argument validation as a path: a release
-/// whose state directory names bytes that are not UTF-8, and a bind whose
+/// whose state directory names bytes that are not UTF-8, with the volume
+/// it expects named in either form of the ID or with none, and a bind whose
 /// manifest and state directory do, each stop at a later check with status
 /// 1, with the privilege check's message when the test runs unprivileged.
 #[test]
@@ -1263,6 +1267,20 @@ fn non_utf8_paths_and_valid_requests_pass_argument_validation() {
             "--release".as_ref(),
             "--state-dir".as_ref(),
             state.as_os_str(),
+        ],
+        vec![
+            "--release".as_ref(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
+        vec![
+            "--release".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+            "--volume".as_ref(),
+            "vol0123456789abcdef0".as_ref(),
         ],
         vec![
             "--wc-manifest".as_ref(),
@@ -1441,7 +1459,7 @@ fn move_kept_takes_the_state_directory_alone() {
     let state = dir.join("state");
     state_dir(&state);
     fs::write(state.join("mappings.tmp"), b"abc").unwrap();
-    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
     let with: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     let cases: [(Vec<&OsStr>, &str); 4] = [
         (vec![], "--move-kept came with no --state-dir"),

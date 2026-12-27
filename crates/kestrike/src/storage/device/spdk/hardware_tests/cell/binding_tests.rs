@@ -15336,6 +15336,14 @@ impl Kernel for &Settled<'_> {
         SysfsKernel.start(program, args)
     }
 
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        SysfsKernel.start_settled_listing(program, args)
+    }
+
     fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> io::Result<()> {
         SysfsKernel.solicit(netdev, hop)
     }

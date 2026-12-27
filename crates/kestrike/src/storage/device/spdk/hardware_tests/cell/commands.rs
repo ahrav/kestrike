@@ -1034,8 +1034,17 @@ fn took_cleared(dir: &Path, ordinal: u64) -> bool {
     }
 }
 
+/// `unentered` is `Ok` where no owner of start `ordinal` has run: no entry stands at the name of the start's
+/// tenure record or of a record that only an owner writes behind it, which are the open, ready, took and end
+/// records and a gated owner's endings record. An entry of any type at such a name counts by its presence,
+/// whatever it holds.
+///
+/// # Errors
+///
+/// `unentered` returns an error where such an entry stands, and where the lookup of one of the names fails for
+/// another cause than that no entry stands.
 pub(crate) fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
-    for kind in ["tenure", "open", "ready", "took", "end"] {
+    for kind in ["tenure", "open", "ready", "took", "end", "endings"] {
         match std::fs::symlink_metadata(dir.join(record_name(kind, ordinal))) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             _ => return Err(format!("an owner of start {ordinal} has run")),

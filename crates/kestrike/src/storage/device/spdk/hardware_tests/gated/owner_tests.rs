@@ -189,8 +189,9 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
     fn wrap(&mut self, capped: Capped<SimDisk>, pair: Pair) -> Capped<Reserving> {
         let bytes = capped.geometry().capacity;
         let issued = self.pinned.unwrap_or(pair);
-        let doubled =
-            reserving_as(capped.into_inner(), &self.registry, issued, 1).with_limits(self.limits);
+        let doubled = reserving_as(capped.into_inner(), &self.registry, issued, 1)
+            .with_limits(self.limits)
+            .with_medium_open();
         Capped::new(doubled, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"))
     }
 

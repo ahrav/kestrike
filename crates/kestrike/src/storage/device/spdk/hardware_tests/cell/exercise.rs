@@ -190,7 +190,7 @@ or behind the record's ordinal left an accepted open at the successor generation
 open of that code, the first pattern stands whole in the ledger under the session of the last
 accepted open ahead of that ordinal, at generation g, and the second pattern stands whole behind it under the
 session of the successor's open. A start is passed over in these readings where its start record reads whole
-and it left no tenure, open, ready, took or end record, as a start refused at its bind does. RESULT then
+and it left no tenure, open, ready, took, end or endings record, as a start refused at its bind does. RESULT then
 reads order shown. Every other check of a return behind a generation change reads check:5, whatever rule
 fails: an accepted open of the former disk, a hit beside its refusal and a pass under StaleSession among them.
 That arm exits 2 where no pattern record stands behind a generation change. An open refused by that code with no
@@ -535,7 +535,7 @@ act (a cycle's pattern is written once, and a cut fill leaves its cycle to check
 refuses, answers under another session than its open record's, the channel ends, or a ledger or a pattern
 record that fill finds behind its connect refuses it. fill
 and check exit 2 where a record of the cycle that they read is refused: an
-open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready
+open, end, tenure, took, ready or endings record above the last start; the last start's start, open, tenure or ready
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
@@ -589,7 +589,7 @@ id of another boot, is removed ahead of an owner's install and ahead of the writ
 whoever wrote it. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
 names of the start, open, end,
-tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
+tenure, took, ready and endings records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's
 end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1.
@@ -1572,7 +1572,8 @@ pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
 ///
 /// # Errors
 ///
-/// `clean` returns an error if a visited open, tenure or end record has no start record of its ordinal, or if a
+/// `clean` returns an error if a visited start has no start record of its ordinal, if an entry stands at the name
+/// of a visited start's open, ready, took, end or endings record while its tenure record does not, or if a
 /// visited end record reads status 0 while the open record of its ordinal is refused or missing.
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
     if open.owner_file {
@@ -1583,7 +1584,11 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
 
 /// `preceding` returns the tenure before `ordinal` with the status of its end record: the latest earlier start
 /// whose open record reads warm or cold. The search passes a start with a refused open and a start with neither
-/// an open record nor a tenure record, and ends with `None` at a start with a tenure record alone.
+/// an open record nor a tenure record, and ends with `None` at a start with a tenure record alone. It visits each
+/// earlier start that a start record, a tenure record or a record that only an owner writes behind its tenure
+/// record names: the open, ready, took and end records and a gated owner's endings record. Such a record with no
+/// tenure record of its start is what stands of a tenure whose own record is gone, so the search refuses it and
+/// passes no start it names.
 ///
 /// # Errors
 ///
@@ -1597,7 +1602,7 @@ pub(crate) fn preceding(
         ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
     };
     let mut before = listed("open")?;
-    for kind in ["start", "tenure", "end", "ready", "took"] {
+    for kind in ["start", "tenure", "end", "ready", "took", "endings"] {
         before.extend(listed(kind)?);
     }
     before.retain(|&before| before < ordinal);
@@ -1606,7 +1611,8 @@ pub(crate) fn preceding(
     for before in before {
         started(dir, before, base)?;
         let tenured = entered(dir, before, base)?;
-        let owned = ["open", "ready", "took", "end"].into_iter().find(|kind| {
+        let owned = ["open", "ready", "took", "end", "endings"];
+        let owned = owned.into_iter().find(|kind| {
             let record = std::fs::symlink_metadata(dir.join(record_name(kind, before)));
             !matches!(record, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         });

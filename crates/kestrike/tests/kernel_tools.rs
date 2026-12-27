@@ -338,9 +338,71 @@ fn a_listing_run_whose_output_is_no_valid_utf8_fails_and_every_other_run_decodes
     assert_eq!(children(), before, "each tool is reaped");
 }
 
-/// A kernel that forwards its two starts to the real runner, with every
+/// A settled listing run judges each of its runs as a listing run and
+/// tries no run again. The tool here, `sh`, notes each of its runs in a
+/// file and prints the same listing on every run. On the one run a case
+/// numbers it also writes the sentence `ip` prints for a listing the
+/// kernel flagged, or ends with a status that is not 0, or prints a byte
+/// that is no UTF-8. With the first run numbered the read fails behind one
+/// run, and with the second behind two: as `InvalidData` for the sentence
+/// and for the byte, and as `Other` for the status. A tool that fails on
+/// no run settles behind two. A read whose further run were no listing run
+/// would take the flagged second run, whose output equals the first's, as
+/// the listing, and one that tried a failed run again would start a third.
+#[test]
+fn a_settled_listing_run_ends_at_its_first_run_that_fails_and_starts_no_further_run() {
+    const COUNTED: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
+         cat; [ \"$runs\" = \"$2\" ] || exit 0; \
+         case \"$3\" in \
+         flagged) echo 'Dump was interrupted and may be inconsistent.' >&2 ;; \
+         status) exit 3 ;; \
+         bytes) printf '\\377\\n' ;; \
+         esac";
+    let scratch = std::env::temp_dir().join(format!("settled-runs-{}", std::process::id()));
+    fs::create_dir_all(&scratch).expect("premise: the scratch directory is made");
+    let before = children();
+    let read = |failing: &str, run: &str| {
+        let noted = scratch.join(format!("{failing}-{run}"));
+        let path = noted.to_str().expect("premise: the scratch path is UTF-8");
+        let args = ["-c", COUNTED, "ip", path, run, failing];
+        let answer = (SysfsKernel.start_settled_listing("sh", &args))
+            .and_then(|started| started.feed("route show\n").finish())
+            .map_err(|error| error.kind());
+        let runs = fs::read_to_string(&noted).map_or(0, |noted| noted.lines().count());
+        (answer, runs)
+    };
+    let seen = [
+        read("flagged", "0"),
+        read("flagged", "1"),
+        read("status", "0"),
+        read("status", "1"),
+        read("bytes", "0"),
+        read("bytes", "1"),
+        read("never", "0"),
+    ];
+    let invalid = |runs| (Err(io::ErrorKind::InvalidData), runs);
+    let other = |runs| (Err(io::ErrorKind::Other), runs);
+    assert_eq!(
+        seen,
+        [
+            invalid(1),
+            invalid(2),
+            other(1),
+            other(2),
+            invalid(1),
+            invalid(2),
+            (Ok("route show\n".to_owned()), 2)
+        ],
+        "(the answer, the tool's runs) for the sentence, the status and the byte on the first and \
+         on the second run, and for a tool that fails on none"
+    );
+    assert_eq!(children(), before, "each tool is reaped");
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
+/// A kernel that forwards its three starts to the real runner, with every
 /// listing form the trait's own: what an implementation holds that wraps
-/// a kernel and overrides the listing primitive alone.
+/// a kernel and hands on the two listing starts alone.
 struct Forwarding;
 
 impl Kernel for Forwarding {
@@ -359,6 +421,14 @@ impl Kernel for Forwarding {
         stdout: Option<usize>,
     ) -> io::Result<Box<dyn Started + 'k>> {
         SysfsKernel.start_listing(program, args, stdout)
+    }
+
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        SysfsKernel.start_settled_listing(program, args)
     }
 
     fn solicit(&self, _: &str, _: Ipv4Addr) -> io::Result<()> {
@@ -402,8 +472,8 @@ impl Kernel for Forwarding {
     }
 }
 
-/// The three listing forms of a kernel are built on its one listing
-/// primitive, so a kernel that forwards that primitive alone to the real
+/// The three listing forms of a kernel are built on its plain listing
+/// primitive, so a kernel that forwards that primitive to the real
 /// runner has each form judged as a listing run, with the form's bound and
 /// its instant. Through such a kernel each form fails as `InvalidData` on
 /// the sentence `ip` prints for a listing the kernel flagged and on
