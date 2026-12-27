@@ -841,6 +841,59 @@ fn a_takeover_s_record_whose_two_reports_show_one_holder_is_refused() {
     );
 }
 
+#[test]
+fn a_report_of_reservation_type_zero_in_an_accepted_record_shows_nobody_holding() {
+    let untyped = |value: &serde_json::Value, report: usize| {
+        let mut zero = value.clone();
+        let bytes = value["reports"][report]["bytes"].as_str().unwrap();
+        assert_eq!(
+            &bytes[8..10],
+            "02",
+            "premise: Report {report} states Exclusive Access in byte 4"
+        );
+        zero["reports"][report]["bytes"] = format!("{}00{}", &bytes[..8], &bytes[10..]).into();
+        format!("{zero}\n")
+    };
+    let (former, mut doubled, took, record) = taken_over();
+    let dir = &took.setup.state;
+    let (value, _) = successor_record(&took.setup, 1);
+    let open = opening(dir, 1);
+    assert_eq!(
+        successor::recorded(dir, true, 0),
+        0,
+        "premise: the start's read passes the record as the owner wrote it"
+    );
+    let holder =
+        "the Reports show another holder than the former owner first and the successor alone last";
+    for report in [0, 1] {
+        let line = untyped(&value, report);
+        assert_eq!(
+            Record::parse(&line).unwrap().held_to(&open),
+            Err(holder.to_owned()),
+            "type zero in Report {report} alone"
+        );
+        std::fs::write(dir.join("cell-successor.1"), line).unwrap();
+        assert_eq!(successor::recorded(dir, true, 0), 1, "Report {report}");
+    }
+    std::fs::write(dir.join("cell-successor.1"), format!("{value}\n")).unwrap();
+
+    let again = restarted((&former, &mut doubled, took, &record));
+    let dir = &again.setup.state;
+    let (value, _) = successor_record(&again.setup, 2);
+    assert_eq!(
+        successor::recorded(dir, false, 1),
+        0,
+        "premise: the start's read passes the restart's record as the owner wrote it"
+    );
+    let line = untyped(&value, 0);
+    assert_eq!(
+        Record::parse(&line).unwrap().held_to(&opening(dir, 2)),
+        Err("the restart's first Report shows the successor's pair holding nothing".to_owned())
+    );
+    std::fs::write(dir.join("cell-successor.2"), line).unwrap();
+    assert_eq!(successor::recorded(dir, false, 1), 1, "the restart");
+}
+
 fn restarted(taken: (&Former, &mut Doubled, Succeeded, &LocalRecord)) -> Succeeded {
     restarted_at(taken, 2)
 }

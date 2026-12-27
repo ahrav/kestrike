@@ -2314,7 +2314,9 @@ publishes the record ahead of the refused open. A store read that fails ahead of
 its first Report shows B's pair holding; a takeover's where A's pair and B's pair differ, its first Report
 shows A's pair holding and its second B's pair alone, where each Report's rows are what its bytes hold, and
 where the mark's reading stands at or behind the second listing's by 900 seconds at most and at or ahead of
-the first Report's.
+the first Report's. A Report shows a pair holding where the product's parser reads its bytes, under the
+gated owner's limits, as a Report of the reservation type Exclusive Access. Under type zero, and under
+bytes that the parser refuses, a row's `holder` names no holder.
 
 A cycle on a volume begins with no registration of an earlier cycle on it. On B the first `check` runs
 ahead of any `fill` of B: it is the one that shows what A had acknowledged.
