@@ -61,8 +61,8 @@ use super::geometry::EXTENT_PAYLOAD;
 use super::held::Held;
 use super::slot::Record;
 use super::tables::{
-    PoolAccess, RetainCounters, SEQUENCE_REFUSED, SlotIndex, SlotState, TableInventory, Tables,
-    Telemetry,
+    Generations, PoolAccess, RetainCounters, SEQUENCE_REFUSED, SlotIndex, SlotState,
+    TableInventory, Tables, Telemetry,
 };
 use super::word;
 
@@ -891,7 +891,7 @@ impl Pool {
 
     /// Generations appear in slot order; each identifies the session that wrote the slot's record. Gate holders store generations; reads load them regardless of gate ownership.
     #[inline(always)]
-    pub(super) fn generations(&self) -> &[AtomicU64] {
+    pub(super) fn generations(&self) -> Generations<'_> {
         // SAFETY: as for `try_lock`; the table holds only atomics.
         unsafe { self.image.tables.generations(&self.control) }
     }
@@ -1156,7 +1156,7 @@ impl Pool {
 
     #[inline(always)]
     pub(super) fn prefetch_columns_read(&self, slot: usize) {
-        hint_read(self.generations().as_ptr().wrapping_add(slot).cast());
+        self.generations().hint_read(slot);
         hint_read(self.versions().as_ptr().wrapping_add(slot).cast());
     }
 

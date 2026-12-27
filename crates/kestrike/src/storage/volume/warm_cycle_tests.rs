@@ -927,8 +927,7 @@ impl<'a> Rig<'a> for Simulated<'a> {
                     vec![self.media.borrow()[at + HEADER_BYTE] ^ 0xFF],
                 ),
                 Damage::Body(_) => {
-                    let session =
-                        pool.generations()[slot].load(std::sync::atomic::Ordering::Relaxed);
+                    let session = pool.generations().session(slot);
                     let bytes = payload(n);
                     (
                         at,

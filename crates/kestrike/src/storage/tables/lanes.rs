@@ -1,15 +1,18 @@
 //! Range-split installs of restored bindings: one pool-gate hold splits the slot tables into lanes of disjoint,
-//! aligned slot ranges, each lane installs its bindings with no write outside its range, and the holder then folds
-//! the lanes' shared effects into the tables before it releases the gate.
+//! aligned slot ranges, each lane installs its bindings with no write outside its range but a session's name, and
+//! the holder then folds the lanes' shared effects into the tables before it releases the gate.
 //!
 //! Invariants owned by this module:
 //!
 //! - DISJOINT-LANES: lane boundaries are multiples of 64 slots, so each lane's tails, keys, portable pairs, policy
 //!   links and level-0 free words are `&mut` slices no other lane holds; each lane also borrows only its own range of
-//!   the records and the atomic per-slot words, and refuses a slot outside its range by panic before a write.
-//! - CHECK-BEFORE-WRITE: a binding writes nothing unless the writer's session admits its record, its slot is free and
-//!   its incarnation lies above the one the slot's `Free` word last issued, so a refusal leaves the tables as the
-//!   lane found them.
+//!   the records and the atomic per-slot words, and refuses a slot outside its range by panic before a write. The
+//!   session names are the one table every lane shares: a lane writes a name by one compare-exchange from zero, as
+//!   the `names` module states.
+//! - CHECK-BEFORE-WRITE: a binding writes nothing unless the writer's session admits its record, its slot is free,
+//!   its incarnation lies above the one the slot's `Free` word last issued and its session has a name or takes one,
+//!   so a refusal leaves the tables as the lane found them. A binding's first write is the session's name, where
+//!   no name holds it yet.
 //! - FOLD-ONCE: [`Tables::fold_lanes`] applies every effect a lane leaves pending exactly once: the summary bits of
 //!   each level-0 word a lane emptied, the lane's policy sublist spliced at the domain head in lane order, the slot
 //!   ledger, the capture membership count, the insertion clock at the last step a lane gave, the earliest
@@ -35,7 +38,7 @@ use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::slot::Record;
 use super::super::tables::SlotState;
 use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY};
-use super::Tables;
+use super::{Generations, Tables};
 
 /// One lane's share of the slot tables for slots `[start, end)`.
 pub(crate) struct Lane<'t> {
@@ -48,7 +51,9 @@ pub(crate) struct Lane<'t> {
     lifetimes: &'t mut [u32],
     next: &'t mut [u32],
     free: &'t mut [u64],
-    generations: &'t [AtomicU64],
+    generations: Generations<'t>,
+    /// The code the lane named last, its memo for [`Generations::name`].
+    named: u16,
     versions: &'t [AtomicU64],
     steps: &'t [AtomicU64],
     /// The lane's insertion steps: the last it gave, or the clock it started from, and the last reserved for it.
@@ -143,7 +148,8 @@ impl<'t> Tables<'t> {
                 lifetimes: cut(&mut lifetimes, n),
                 next: cut(&mut next, n),
                 free: cut(&mut free, words),
-                generations: &generations[shared.clone()],
+                generations: generations.part(shared.clone()),
+                named: 0,
                 versions: &versions[shared.clone()],
                 steps: &steps_of[shared],
                 step: (step, last),
@@ -245,8 +251,9 @@ impl Lane<'_> {
     ///
     /// # Errors
     ///
-    /// `Session` when [`admits`] refuses the record and `NotFree` for a slot outside the free set or an incarnation at
-    /// or below the last issued; each leaves the lane unchanged.
+    /// `Session` when [`admits`] refuses the record, `NotFree` for a slot outside the free set or an incarnation at
+    /// or below the last issued, and `Names` for a session that finds every session name taken; each leaves the lane
+    /// unchanged.
     ///
     /// # Panics
     ///
@@ -301,6 +308,9 @@ impl Lane<'_> {
                 && self.next[local] == POLICY_NONE,
             "a resident slot linked twice or linked with stale state"
         );
+        let Some(code) = self.generations.name(restored.session, &mut self.named) else {
+            return Err(RestoreRefusal::Names);
+        };
         let word = &mut self.free[local / 64];
         *word &= !(1 << (local % 64));
         if *word == 0 {
@@ -315,7 +325,7 @@ impl Lane<'_> {
         record.set_fingerprint(restored.fingerprint);
         record.set_expires_at_s(restored.expires_at_s);
         self.tails[local] = restored.tail;
-        self.generations[local].store(restored.session, Ordering::Relaxed);
+        self.generations.set(local, code);
         self.versions[local].store(restored.version, Ordering::Relaxed);
         assert_eq!(
             self.steps[local].load(Ordering::Relaxed),

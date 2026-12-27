@@ -264,7 +264,7 @@ fn column(
     storage: &crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
     slot: usize,
 ) -> u64 {
-    storage.live_pool().unwrap().generations()[slot].load(Ordering::Relaxed)
+    storage.live_pool().unwrap().generations().session(slot)
 }
 
 /// A fresh bind writes the writer generation into the column; a marked slot's return clears its marker, column,

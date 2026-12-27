@@ -1334,7 +1334,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             locator: pool.records()[slot].locator(),
             key: *key,
             allocation: id.record_tag(),
-            session: pool.generations()[slot].load(Ordering::Relaxed),
+            session: pool.generations().session(slot),
             version: pool.versions()[slot].load(Ordering::Relaxed),
         }
     }

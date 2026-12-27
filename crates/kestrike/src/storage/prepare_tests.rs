@@ -599,7 +599,7 @@ pub(super) fn slot_lines(storage: &Storage<TestPlatform>, slot: usize) -> [Hinte
     let pool = storage.live_pool().unwrap();
     [
         read_at(&pool.records()[slot]),
-        read_at(&pool.generations()[slot]),
+        read_at(pool.generations().code(slot)),
         read_at(&pool.versions()[slot]),
     ]
 }

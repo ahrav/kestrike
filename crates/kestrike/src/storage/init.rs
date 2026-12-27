@@ -878,11 +878,14 @@ mod tests {
             // One position word per slot and their shared words.
             place(8, 8, slots);
             place(size_of::<JournalWords>(), align_of::<JournalWords>(), 1);
-            // Every slot's full key, portable pair, record generation, cache version and insert step.
+            // Every slot's full key, portable pair, the 2-byte code of its record generation with the code named
+            // last and the session names, cache version and insert step.
             place(32, 1, slots);
             place(8, 8, slots);
             place(4, 4, slots);
-            place(8, 8, slots);
+            place(2, 2, slots);
+            place(2, 2, 1);
+            place(8, 8, (slots + 2).min(4096));
             place(8, 8, slots);
             place(8, 8, slots);
             place(

@@ -11,7 +11,7 @@ use super::super::super::owner::{Pool, Storage};
 use super::super::super::owner_fixture::{Shape, storage_shaped_as};
 use super::super::super::policy::{POLICY_NONE, PolicySlot};
 use super::super::super::portable::PortableExpiry;
-use super::super::super::reserve::Restored;
+use super::super::super::reserve::{RestoreRefusal, Restored};
 use super::super::super::seeded::SplitMix64;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::word::{self, INCARNATION, MARKER};
@@ -233,7 +233,9 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
             .iter()
             .map(|&lifetime| u64::from(lifetime))
             .collect(),
-        atomics(tables.generations),
+        (0..records.len())
+            .map(|slot| tables.generation(slot))
+            .collect(),
         atomics(tables.versions),
         atomics(tables.steps),
         vec![
@@ -518,5 +520,73 @@ fn a_fold_raises_the_kept_run_to_the_longest_extent_its_lanes_installed() {
             kept,
             "a fold of extents of {units:?} units"
         );
+    }
+}
+
+/// The snapshot's vector of the slots' record generations.
+const GENERATIONS: usize = 11;
+
+/// Bindings of every slot under two sessions, by the slot's number, install over 1, 3, 4 and 16 lanes to the tables
+/// the one-at-a-time install leaves, and each slot's record generation is its binding's session: a lane names a
+/// session whichever lane named it first, and a slot reads it under whichever code that left.
+#[test]
+fn a_range_split_install_under_two_sessions_equals_the_one_at_a_time_install() {
+    let mut restored = bindings(&mut SplitMix64::new(0x880), SLOTS, SLOTS);
+    let mut sessions = vec![0; SLOTS];
+    for binding in &mut restored {
+        let slot = binding.id.slot_index();
+        binding.session = (1 << 32) | [2, 4, 4][slot % 3];
+        sessions[slot] = binding.session;
+    }
+    for lanes in [1, 3, 4, 16] {
+        let (split, one) = both(SLOTS, &restored, lanes, Plant::None);
+        assert_eq!(split, one, "{lanes} lanes");
+        assert_eq!(split[GENERATIONS], sessions, "{lanes} lanes");
+    }
+}
+
+/// A storage of 4,096 slots holds 4,096 session names, the absent one among them, so its slots name 4,095
+/// sessions. One lane installs 4,095 bindings under a session each. A binding under one session more is refused
+/// `Names` and leaves its slot's word as it was, and the same slot then takes its binding under a session the lane
+/// named. Every slot reads the session its binding installed under.
+#[test]
+fn a_binding_under_a_session_past_the_storage_s_names_is_refused_and_writes_nothing() {
+    const SLOTS: usize = 4096;
+    let writer = (1 << 32) | (2 * SLOTS as u64);
+    let mut restored = bindings(&mut SplitMix64::new(0x881), SLOTS, SLOTS);
+    restored.sort_by_key(|binding| binding.id.slot_index());
+    for (slot, binding) in restored.iter_mut().enumerate() {
+        binding.session = (1 << 32) | (2 * (slot as u64 + 1));
+    }
+    let (past, named) = restored.split_last().unwrap();
+    let again = Restored {
+        session: named[0].session,
+        ..*past
+    };
+    let storage = storage(SLOTS);
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    let capture = live.capture_lock().unwrap();
+    let mut lanes = tables.lanes(live, &capture, SLOTS, &[SLOTS as u64]);
+    let mut lane = lanes.next().unwrap();
+    for binding in named {
+        assert_eq!(lane.install(binding, writer), Ok(()));
+    }
+    let word = &live.records()[SLOTS - 1].ident;
+    let free = word.load(Ordering::Relaxed);
+    assert_eq!(lane.install(past, writer), Err(RestoreRefusal::Names));
+    assert_eq!(word.load(Ordering::Relaxed), free);
+    assert_eq!(lane.install(&again, writer), Ok(()));
+    let folded = lane.done();
+    assert_eq!(folded.installed, SLOTS);
+    drop(lanes);
+    tables.fold_lanes(live, &capture, vec![folded], None);
+    drop(capture);
+    access.release();
+    let generations = live.generations();
+    for binding in named.iter().chain([&again]) {
+        let slot = binding.id.slot_index();
+        assert_eq!(generations.session(slot), binding.session, "slot {slot}");
     }
 }

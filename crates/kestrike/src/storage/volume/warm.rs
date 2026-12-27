@@ -2175,6 +2175,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some(refusal) = refusals.into_iter().next() {
             return match refusal {
                 RestoreRefusal::NotFree => self.refuse(LoadRefusal::Slot, None, None),
+                RestoreRefusal::Names => self.refuse(LoadRefusal::Limits, None, None),
                 RestoreRefusal::Session => self.end(MetadataOutcome::MetadataFailed),
             };
         }

@@ -83,7 +83,7 @@ pub(super) fn place_record(
     let pool = storage.live_pool().unwrap();
     let locator = pool.records()[id.slot_index()].locator();
     // The header carries the session the slot completed under, the one a read of the slot expects.
-    let session = pool.generations()[id.slot_index()].load(std::sync::atomic::Ordering::Relaxed);
+    let session = pool.generations().session(id.slot_index());
     let bytes = record_bytes(storage, key, id, session, &[0; 4], body);
     place(storage, &dev.control, locator, &bytes);
     [&[0; 4][..], body].concat()

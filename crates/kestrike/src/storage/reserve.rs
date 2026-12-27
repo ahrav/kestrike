@@ -586,6 +586,8 @@ pub(crate) enum RestoreRefusal {
     NotFree,
     /// The read predicate refuses the record session for the attaching writer's session.
     Session,
+    /// The record's session finds every session name of the storage holding another session.
+    Names,
 }
 
 /// Steps one slot take needs affordable before it runs: the take and the give-back that restores the slot when its extent is refused.

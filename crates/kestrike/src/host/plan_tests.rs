@@ -225,8 +225,8 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
         charges.index,
         charges.startup,
     );
-    assert_eq!(charged, (4096, 325_472, 94_632, 1024));
-    assert_eq!(charges.total(), Some(425_224));
+    assert_eq!(charged, (4096, 329_600, 94_632, 1024));
+    assert_eq!(charges.total(), Some(429_352));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
@@ -878,7 +878,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         ..configured()
     };
     assert!(planned(&wide_volume(1 << 30)).is_ok());
-    let (keys, words) = refusal(&wide_volume(1 << 36));
+    let (keys, words) = refusal(&wide_volume(1 << 40));
     assert_eq!(keys, sizing);
     assert!(
         words.starts_with(over) && words.ends_with(lowered),
@@ -5016,9 +5016,9 @@ const TIB: u64 = 1 << 40;
 const ENGINE: &str = "storage: EngineBudgetExceeded { limit: 268435456, ";
 const GUARD: &str = "the warm load's guard for ";
 const OWNER_KEYS_AT_ONE_TIB: [(u64, u64); 3] = [
-    (4 * KIB, 1_533_858),
-    (64 * KIB, 1_533_858),
-    (super::OBJECT_LIMIT, 1_533_858),
+    (4 * KIB, 1_609_841),
+    (64 * KIB, 1_609_841),
+    (super::OBJECT_LIMIT, 1_609_841),
 ];
 const OWNERS_OF_TEN_MILLION_KEYS: [u64; 3] = [7; 3];
 const GUARD_PAYLOAD_UNITS: usize = (1 << 29) - 64;
@@ -5072,8 +5072,8 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
  {
     let largest = [
         (1 << 30, KIB, 1_834_944),
-        (TIB, 4 * KIB, 1_533_858),
-        (TIB, super::OBJECT_LIMIT, 1_533_858),
+        (TIB, 4 * KIB, 1_609_841),
+        (TIB, super::OBJECT_LIMIT, 1_609_841),
     ];
     let empty = crate::storage::volume_fixture::fenced(&[]);
     let copy = |entries| empty.successor_bytes(entries, false);

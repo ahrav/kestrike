@@ -104,25 +104,22 @@ impl<P: Platform> Storage<P> {
         out.clear();
         let pool = self.live_pool().ok_or(NotLive)?;
         let metadata_units = pool.descriptor().geometry.metadata_units();
-        let columns = pool.generations().iter().zip(pool.versions());
-        out.extend(
-            pool.records()
-                .iter()
-                .zip(columns)
-                .map(|(record, (session, version))| {
-                    let ident = record.ident.load(Ordering::Acquire);
-                    let locator = record.locator();
-                    SlotFact {
-                        incarnation: word::incarnation(ident),
-                        resident: live_resident(ident),
-                        fingerprint: record.fingerprint(),
-                        session: session.load(Ordering::Relaxed),
-                        version: version.load(Ordering::Relaxed),
-                        device_unit: metadata_units + locator.start_unit(),
-                        len_units: locator.len_units(),
-                    }
-                }),
-        );
+        let (generations, versions) = (pool.generations(), pool.versions());
+        out.extend(pool.records().iter().zip(versions).enumerate().map(
+            |(slot, (record, version))| {
+                let ident = record.ident.load(Ordering::Acquire);
+                let locator = record.locator();
+                SlotFact {
+                    incarnation: word::incarnation(ident),
+                    resident: live_resident(ident),
+                    fingerprint: record.fingerprint(),
+                    session: generations.session(slot),
+                    version: version.load(Ordering::Relaxed),
+                    device_unit: metadata_units + locator.start_unit(),
+                    len_units: locator.len_units(),
+                }
+            },
+        ));
         Ok(())
     }
 

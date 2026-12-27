@@ -3086,7 +3086,7 @@ mod plan_word {
 
     #[test]
     fn plan_ends_1_with_the_plan_s_own_refusal_of_a_sizing() {
-        let (ended, printed, said) = plan("21474836480", "1830691", "20000");
+        let (ended, printed, said) = plan("21474836480", "1834945", "20000");
         assert_eq!((ended, said.as_str()), (Some(1), ""));
         let lines: Vec<&str> = printed.lines().collect();
         let [asked, refusal] = lines[..] else {
@@ -3094,7 +3094,7 @@ mod plan_word {
         };
         assert_eq!(
             asked,
-            "sizing volume_bytes=21474836480 keys_max=1830691 object_bytes=20000"
+            "sizing volume_bytes=21474836480 keys_max=1834945 object_bytes=20000"
         );
         let opens = "the values of volume_bytes, keys_max, object_bytes are refused: storage: \
             EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";

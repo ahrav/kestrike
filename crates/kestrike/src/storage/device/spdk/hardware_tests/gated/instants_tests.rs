@@ -2104,7 +2104,7 @@ fn a_tenure_behind_an_earlier_start_counts_the_recorded_ranges_under_its_own_res
     let sessions = storage.live_pool().expect("a live pool").generations();
     let own = first + (1 << 32);
     let moved = |extent: &HeldExtent, session: u64| {
-        sessions[extent.holder.slot_index()].store(session, Ordering::Relaxed);
+        sessions.plant(extent.holder.slot_index(), session);
     };
     // The two ranges distinguish coverage of a single extent from coverage spanning two adjacent extents.
     let ranges = vec![

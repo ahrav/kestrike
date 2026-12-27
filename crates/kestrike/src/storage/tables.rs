@@ -46,7 +46,7 @@
 //! stale copied identity, a zero count and a malformed word before reading
 //! the slot's other record fields.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 
 use super::allocation::AllocationId;
 use super::blocks::Block;
@@ -72,8 +72,10 @@ use super::volume::VolumeWatermarks;
 use super::word;
 
 mod lanes;
+mod names;
 pub use super::word::SlotState;
 pub(crate) use lanes::{Folded, Lane, lane_len};
+pub(crate) use names::{Generations, NAMES_SPENT, session_names};
 
 /// Panic message for a sequence block that refuses its slot's own
 /// incarnation, which only a corrupt record produces: the block's owner is
@@ -368,8 +370,12 @@ pub(crate) struct TableImage {
     deadlines: Field<u64>,
     /// One portable lifetime per slot in milliseconds, written and cleared with the deadline, gate-held.
     lifetimes: Field<u32>,
-    /// One record generation per slot: the session `g·2^32 + a` that wrote the slot's record. Reads load it without the gate.
-    generations: Field<AtomicU64>,
+    /// One 2-byte code per slot, which names the slot's record generation: the session `g·2^32 + a` that wrote the slot's record. Reads load it without the gate.
+    generations: Field<AtomicU16>,
+    /// The sessions the codes name, [`session_names`] of them with name 0 the absent one, as the `names` module states them.
+    names: Field<AtomicU64>,
+    /// The code the last bind named, the memo its next call of [`Generations::name`] reads first; gate-held.
+    named: Field<AtomicU16>,
     /// One cache version per slot: the version the slot's record header carries, written beside the record generation and cleared with it, and loaded without the gate by reads.
     versions: Field<AtomicU64>,
     /// Membership steps remain shared across views because `Pool` also exposes them without the gate.
@@ -434,8 +440,10 @@ pub struct TableInventory {
     pub deadlines: (usize, usize),
     /// Offset and count of the `O` 4-byte portable lifetimes.
     pub lifetimes: (usize, usize),
-    /// Offset and count of the `O` 8-byte record generations.
+    /// Offset and count of the `O` 2-byte codes of the record generations.
     pub generations: (usize, usize),
+    /// Offset and count of the 8-byte session names the codes index.
+    pub names: (usize, usize),
     /// Offset and count of the `O` 8-byte cache versions.
     pub versions: (usize, usize),
     /// Offset and count of the `O` 8-byte insert steps.
@@ -487,8 +495,10 @@ pub(crate) struct Tables<'a> {
     deadlines: &'a mut [u64],
     /// Every slot's portable lifetime.
     lifetimes: &'a mut [u32],
-    /// Every slot's record generation, shared: reads load it without the gate.
-    generations: &'a [AtomicU64],
+    /// Every slot's record generation, its codes and their names shared: reads load it without the gate.
+    generations: Generations<'a>,
+    /// The code the last bind named.
+    named: &'a AtomicU16,
     /// Every slot's cache version, shared as the generations are.
     versions: &'a [AtomicU64],
     /// Every view keeps atomic accesses shared with gate-free membership bookkeeping.
@@ -500,13 +510,15 @@ pub(crate) struct Tables<'a> {
 }
 
 impl Tables<'_> {
-    /// Stores `slot`'s record generation, cache version, full key and portable pair.
+    /// Stores `slot`'s record generation, cache version, full key and portable pair. The generation is stored as the
+    /// code of the naming's session, which takes a session name where none holds it yet.
     /// `Lane::install` and `Tables::fold_lanes` write the same facts for a range-split restore; a fact added here is added
     /// there, and the lane equivalence test compares both. The caller binds naming before publishing slot rights, whose release orders read validation after these stores.
     ///
     /// # Panics
     ///
     /// Panics when `slot`'s step is nonzero: a slot is bound only while it is outside the capture membership, which the caller's `capture_insert` enters after this call.
+    /// Panics ahead of every store when the session finds every session name holding another session: a bind names its storage's one attached tenure.
     #[inline(always)]
     pub(crate) fn bind_naming(
         &mut self,
@@ -515,7 +527,15 @@ impl Tables<'_> {
         expiry: PortableExpiry,
         naming: Naming,
     ) {
-        self.generations[slot].store(naming.session, Ordering::Relaxed);
+        let last = self.named.load(Ordering::Relaxed);
+        let mut named = last;
+        let Some(code) = self.generations.name(naming.session, &mut named) else {
+            panic!("{NAMES_SPENT}");
+        };
+        if named != last {
+            self.named.store(named, Ordering::Relaxed);
+        }
+        self.generations.set(slot, code);
         self.versions[slot].store(naming.version, Ordering::Relaxed);
         assert_eq!(
             self.steps[slot].load(Ordering::Relaxed),
@@ -529,7 +549,7 @@ impl Tables<'_> {
 
     #[inline(always)]
     pub(crate) fn clear_naming(&mut self, slot: usize) {
-        self.generations[slot].store(0, Ordering::Relaxed);
+        self.generations.set(slot, 0);
         self.versions[slot].store(0, Ordering::Relaxed);
         self.keys[slot] = [0; 32];
         self.deadlines[slot] = 0;
@@ -548,7 +568,7 @@ impl Tables<'_> {
     /// `slot`'s record generation: the session that wrote its record.
     #[inline(always)]
     pub(crate) fn generation(&self, slot: usize) -> u64 {
-        self.generations[slot].load(Ordering::Relaxed)
+        self.generations.session(slot)
     }
 
     /// `slot`'s cache version.
@@ -946,7 +966,9 @@ impl TableImage {
         let keys = layout.field::<[u8; 32]>(slot_count)?;
         let deadlines = layout.field::<u64>(slot_count)?;
         let lifetimes = layout.field::<u32>(slot_count)?;
-        let generations = layout.field::<AtomicU64>(slot_count)?;
+        let generations = layout.field::<AtomicU16>(slot_count)?;
+        let named = layout.field::<AtomicU16>(1)?;
+        let names = layout.field::<AtomicU64>(session_names(slot_count))?;
         let versions = layout.field::<AtomicU64>(slot_count)?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
         let watermarks = layout.field::<Option<VolumeWatermarks>>(1)?;
@@ -981,6 +1003,8 @@ impl TableImage {
             deadlines,
             lifetimes,
             generations,
+            names,
+            named,
             versions,
             steps,
             watermarks,
@@ -1024,6 +1048,7 @@ impl TableImage {
             deadlines: entry(self.deadlines),
             lifetimes: entry(self.lifetimes),
             generations: entry(self.generations),
+            names: entry(self.names),
             versions: entry(self.versions),
             steps: entry(self.steps),
             watermarks: entry(self.watermarks),
@@ -1121,7 +1146,9 @@ impl TableImage {
             self.keys.init(control, |_| [0; 32]);
             self.deadlines.init(control, |_| 0);
             self.lifetimes.init(control, |_| 0);
-            self.generations.init(control, |_| AtomicU64::new(0));
+            self.generations.init(control, |_| AtomicU16::new(0));
+            self.names.init(control, |_| AtomicU64::new(0));
+            self.named.init(control, |_| AtomicU16::new(0));
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
             self.watermarks.init(control, |_| volume.maintenance);
@@ -1219,15 +1246,20 @@ impl TableImage {
         unsafe { self.positions.as_slice(control) }
     }
 
-    /// Every slot's record generation, readable without the gate.
+    /// Every slot's record generation, its codes and their names, readable without the gate.
     ///
     /// # Safety
     ///
     /// As for [`try_lock`](Self::try_lock).
     #[inline(always)]
-    pub(crate) unsafe fn generations<'a>(&self, control: &'a Mapping) -> &'a [AtomicU64] {
-        // SAFETY: as for `try_lock`; the table holds only atomics.
-        unsafe { self.generations.as_slice(control) }
+    pub(crate) unsafe fn generations<'a>(&self, control: &'a Mapping) -> Generations<'a> {
+        // SAFETY: as for `try_lock`; both tables hold only atomics.
+        unsafe {
+            Generations::over(
+                self.generations.as_slice(control),
+                self.names.as_slice(control),
+            )
+        }
     }
 
     /// Every slot's cache version, readable without the gate.
@@ -1389,8 +1421,8 @@ impl TableImage {
         unsafe { hint(self.records.element_address(control, slot)) }
     }
 
-    /// The read hint requests the cache line containing `slot`'s 8-byte record
-    /// generation.
+    /// The read hint requests the cache line containing the 2-byte code of
+    /// `slot`'s record generation.
     ///
     /// # Safety
     ///
@@ -1469,7 +1501,8 @@ impl PoolAccess<'_> {
                 keys: &mut *image.keys.slice_ptr(control).as_ptr(),
                 deadlines: &mut *image.deadlines.slice_ptr(control).as_ptr(),
                 lifetimes: &mut *image.lifetimes.slice_ptr(control).as_ptr(),
-                generations: image.generations.as_slice(control),
+                generations: image.generations(control),
+                named: &image.named.as_slice(control)[0],
                 versions: image.versions.as_slice(control),
                 steps: image.steps.as_slice(control),
                 image,

@@ -78,9 +78,9 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
 
 #[test]
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
-    let past_budget = Sizing::of(20 * GIB, 1_830_629, 20_000).unwrap_err();
+    let past_budget = Sizing::of(20 * GIB, 1_834_945, 20_000).unwrap_err();
     assert_eq!(past_budget.keys, SIZING);
-    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438792 }; \
+    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 293661992 }; \
         the engine budget is the plan's and no key sets it";
     assert!(past_budget.refusal.starts_with(opens), "{past_budget}");
     for (volume, keys, object, named, words) in [
@@ -235,9 +235,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         }
     }
     let keys: Vec<u64> = volumes.iter().map(|(_, counts)| counts[0]).collect();
-    assert!(keys[0] < 2_000_000 && keys.is_sorted_by(|small, large| small > large));
+    assert!(keys[0] < 2_000_000 && keys.is_sorted_by(|small, large| small >= large));
+    assert!(keys[0] > keys[keys.len() - 1]);
     page.states(
-        "The plan admits a `keys_max` under two million, and a lower one on a larger volume.",
+        "The plan admits a `keys_max` under two million, and a lower one on the largest volume.",
     );
     let column = objects.iter().position(|object| *object == 20_000).unwrap() + 1;
     let binding = |units: bool| {

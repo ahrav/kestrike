@@ -134,7 +134,7 @@ fn stale_attempt_over_named_unit_misses() {
         reader & !0xFFFF_FFFF,
     ];
     for session in foreign {
-        pool.generations()[slot].store(session, Ordering::Relaxed);
+        pool.generations().plant(slot, session);
         let read = TestVolume::request(pool, lease.id(), &object);
         let written = RecordIdentity { session, ..named };
         place(
@@ -156,7 +156,7 @@ fn stale_attempt_over_named_unit_misses() {
         assert!(delivered.bytes.is_empty(), "session {session:#x}");
     }
     let earlier = reader - 2;
-    pool.generations()[slot].store(earlier, Ordering::Relaxed);
+    pool.generations().plant(slot, earlier);
     let read = TestVolume::request(pool, lease.id(), &object);
     let written = RecordIdentity {
         session: earlier,
@@ -170,7 +170,7 @@ fn stale_attempt_over_named_unit_misses() {
     );
     let op = dev.volume.read_raw(&read, u64::MAX).expect("a read");
     assert_eq!(drive(&mut dev.volume, &dev.control, op).bytes, payload);
-    pool.generations()[slot].store(reader, Ordering::Relaxed);
+    pool.generations().plant(slot, reader);
 }
 
 #[test]
@@ -223,7 +223,7 @@ fn the_observer_lens_expects_the_slot_s_session_and_cache_version() {
     assert_eq!(lens(&media), None);
     pool.versions()[slot].store(VERSION, Ordering::Relaxed);
     let earlier = reader - 2;
-    pool.generations()[slot].store(earlier, Ordering::Relaxed);
+    pool.generations().plant(slot, earlier);
     assert_eq!(lens(&media), None);
     let written = RecordIdentity {
         key: object,
@@ -234,5 +234,5 @@ fn the_observer_lens_expects_the_slot_s_session_and_cache_version() {
     let restored = identity_bytes(&storage, &written, &METADATA, &body);
     assert_eq!(restored.len(), media.len());
     assert_eq!(lens(&restored), served);
-    pool.generations()[slot].store(reader, Ordering::Relaxed);
+    pool.generations().plant(slot, reader);
 }
