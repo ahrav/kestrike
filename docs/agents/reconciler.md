@@ -1344,18 +1344,23 @@ Failures with one cause cluster, so the same rate can give another share,
 and a second send that follows its first within a read's time meets the
 same cause more often than an independent chance gives.
 
-A lone loss is decided on a tick that reads every shard and follows such a
-tick, so it waits for two of them in a row. Where `q` is the share of a
-zone's ticks that read every shard, the wait is `(1 + q) / q^2` ticks on
-average: 3 ticks at `q` 0.74, and 420 ticks, 70 minutes at the default
-`tick_us`, at `q` 0.05, the zone of 1,000 shards above. A tick's status line
+At the default `loss_ticks` of 2 a lone loss is decided on a tick that reads
+every shard and follows such a tick, so it waits for two of them in a row.
+Where `q` is the share of a zone's ticks that read every shard, and a tick
+reads them with that chance whatever the tick before it read, the wait is
+`(1 + q) / q^2` ticks on average, counted from the first tick whose listing
+shows the volume in `error`, that tick included: 2 ticks at `q` 0.997, the
+zone of 1,000 shards above, a wait that ends on the tick behind that first
+one, and 2.5 ticks at `q` 0.87, the zone of 4,096. The wait is 420 ticks,
+70 minutes at the default `tick_us`, at `q` 0.05, which the zone of 1,000
+shards meets where one send in 125 is lost. A tick's status line
 prints `store` in `complete=` where the tick read every shard, so a zone's
 journal gives its `q`. This service writes no receipt, so the decision lasts
 for its tick alone: the shard's row reads `Replacing` at `Open` on each tick
 that is the second or a later one of such a run, and `LossUnconfirmed` on
 every other tick that reads the shard, for as long as the volume stays lost.
-In the example the row reads `Replacing` on five documents in nine at 100
-shards and on one in 400 at 1,000. `volume-lost` and `shard-blocked`
+In the example the row reads `Replacing` on 994 documents in 1,000 at 1,000
+shards and on three in four at 4,096. `volume-lost` and `shard-blocked`
 keep one firing each through those changes.
 
 The store table has to give a tick's reads inside each tick period: for
