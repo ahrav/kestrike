@@ -250,9 +250,9 @@ const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; 
     smaller `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner; on \
     one device a `volume_bytes` below the device's size is admitted, and the rest of the device then stays \
     unused";
+/// The length of a packet receive buffer, a multiple of the record's chunk length.
 const BUFFER_BYTES: u32 = 16_384;
-/// `WARM_READS` sets both the arena's maintenance-buffer count and the window count used by [`windows`].
-const WARM_READS: u32 = 2;
+const WARM_READS: u64 = 2;
 const CHUNK: u32 = 8192;
 /// Request slots of the owner's table: a session's four for each of two peers. Two limits of the storage's
 /// configuration follow the count: its lease credits, twice the slots and 16 more, 32, and the rights one
@@ -433,18 +433,24 @@ fn capture(slots: usize) -> CaptureConfig {
     }
 }
 
-/// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the warm
-/// load's windows and for its guard, which holds a bit for each slot and each payload unit in words of 64.
+/// Each maintenance buffer in the plan's arena holds `buffer_bytes` bytes, the attach shape's command length.
+fn warm_windows(buffer_bytes: u32) -> usize {
+    (READ_LEN / u64::from(buffer_bytes)).max(WARM_READS) as usize
+}
+
+/// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
+/// of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its guard, which holds a bit for each slot and
+/// each payload unit in words of 64.
 ///
 /// # Errors
 ///
 /// The plan's words for a guard above [`GUARD_LIMIT`], with the two counts and the keys that lower each.
 fn recovery(
     cpus: CpuSet,
-    (slots, payload): (usize, usize),
-    buffer: u32,
+    slots: usize,
+    payload: usize,
+    buffer_bytes: u32,
 ) -> Result<RecoveryLimits, String> {
-    let window = (buffer as usize).min(READ_LEN as usize);
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
         .and_then(|words| words.checked_mul(8))
         .filter(|&guard| guard <= GUARD_LIMIT);
@@ -458,7 +464,7 @@ fn recovery(
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
-    let (funded, output_bytes) = windows(window);
+    let (funded, output_bytes) = windows(buffer_bytes);
     Ok(RecoveryLimits {
         cpus,
         helpers: 2,
@@ -474,10 +480,11 @@ fn recovery(
     })
 }
 
-/// Returns the input bytes beyond the guard and the output bytes that fund the warm load's read windows of
-/// `window` bytes.
-fn windows(window: usize) -> (usize, usize) {
-    let funded = (WARM_READS as usize).saturating_mul(window);
+/// Returns the input bytes beyond the guard and the output bytes that fund the warm load's [`warm_windows`] of
+/// `buffer_bytes` each.
+fn windows(buffer_bytes: u32) -> (usize, usize) {
+    let window = (buffer_bytes as usize).min(READ_LEN as usize);
+    let funded = warm_windows(buffer_bytes) * window;
     (funded, funded.saturating_mul(24))
 }
 
@@ -752,7 +759,7 @@ impl Plan {
             nodes: node_zero(),
             // `watermarked` sets the watermarks, from figures the validated configuration states.
             maintenance: None,
-            recovery: self::recovery(recovery, (slots, payload), shape.buffer_bytes)
+            recovery: self::recovery(recovery, slots, payload, shape.buffer_bytes)
                 .map_err(&sizing)?,
         };
         let storage = StorageConfig {
@@ -1059,6 +1066,9 @@ fn node_zero() -> NodeMask {
     nodes
 }
 
+/// The arena's pools: the volume's read and receive-write buffers and its maintenance buffers, one for each of
+/// the warm load's [`warm_windows`], each of the attach shape's length, `commands` buffers for the reservation
+/// commands, each long enough for a report of `report` bytes, and the two packet kinds.
 fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
@@ -1069,7 +1079,11 @@ fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     vec![
         pool(PoolKind::ReadResponse, 64, buffer_bytes),
         pool(PoolKind::ReceiveWrite, 8, buffer_bytes),
-        pool(PoolKind::Maintenance, WARM_READS, buffer_bytes),
+        pool(
+            PoolKind::Maintenance,
+            warm_windows(buffer_bytes) as u32,
+            buffer_bytes,
+        ),
         pool(PoolKind::PacketReceive, RECEIVE.0, BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),
         pool(PoolKind::PacketHeader, 512, 4096),

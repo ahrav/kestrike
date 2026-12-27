@@ -2703,12 +2703,20 @@ fn a_replay_from_a_cut_past_a_closed_end_applies_no_record_of_the_suffix() {
 ///
 /// When `case` returns.
 pub(crate) fn open_tail(case: impl FnOnce()) -> String {
-    let ended = crate::sim::unwind::caught(|| {
-        PLANT.with(|cell| cell.set(Some(Plant::OpenTail)));
-        case();
-    });
-    PLANT.with(|cell| cell.set(None));
+    let ended = crate::sim::unwind::caught(|| with_open_tail(case));
     ended.expect_err("the case passes under a replay that reads a followed suffix over its range")
+}
+
+pub(crate) fn with_open_tail<R>(history: impl FnOnce() -> R) -> R {
+    struct Clears;
+    impl Drop for Clears {
+        fn drop(&mut self) {
+            PLANT.with(|cell| cell.set(None));
+        }
+    }
+    let _clears = Clears;
+    PLANT.with(|cell| cell.set(Some(Plant::OpenTail)));
+    history()
 }
 
 fn stopped_at_the_certified_end() -> (SuffixLoad, Vec<u64>) {

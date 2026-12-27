@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -39,7 +39,9 @@ deploy gate, or the loop reads every host as under a move ([RB-wave](RB-wave.md)
 withholds that end and gives the entry to no other host: the entry host takes no step of its enrollment until
 the move ends, so the shard stays `Closed` with its attaches as they stand. The plan withholds that end as well
 where that entry host's last report holds the device-failure hold on the shard's active volume, since the
-enrollment gives a host under that hold no step. It withholds that end while that entry host's last accepted
+enrollment gives a host under that hold no step. A held restart's diagnostic entry whose
+`entries.recovery.check` reads `bump` or `coverage` is no such hold and withholds no end (`holds_at_device` in
+`failover/zone_loop/plan.rs`). It withholds that end while that entry host's last accepted
 report holds an entry for the shard and its active volume whose `entries.serving` reads `pre-boundary`,
 `recovering` or `serving` (DEPOSED-WAITS in `failover/zone_loop/plan.rs`), since the enrollment gives a host
 that shows such a serving machine no step: the shard record names another owner, and the plan holds the end

@@ -34,7 +34,7 @@ fn lost_hosts(part: &ZonePart) -> u32 {
     part.hosts.verdicts[verdict_at(HostEvidence::Lost)]
 }
 
-fn surveyed(cell: &mut Cell) -> Tick {
+pub(super) fn surveyed(cell: &mut Cell) -> Tick {
     crate::failover::zone_loop::plan::FRESH_FIRST.set(cell.withholds);
     part_tick(cell)
 }

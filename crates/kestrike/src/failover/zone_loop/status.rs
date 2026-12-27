@@ -484,6 +484,7 @@ pub struct Exposure {
 #[derive(Debug, Clone, Copy)]
 struct Served {
     target: Target,
+    /// The `read_us` of the `serve` call that opened this entry.
     since_us: u64,
     waits: bool,
 }
