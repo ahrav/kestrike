@@ -1060,9 +1060,12 @@ prints one line on standard output:
 moved the staging entry "<name>" to "<new name>" in "<directory>": <type>, user <uid>, names <count>, bytes <size>, device <number>, inode <number>, sha256 <hex>
 ```
 
-Both names and the directory print as a kept line prints a name: inside
+Both names print as a kept line prints a name: inside
 quotation marks, with a byte outside UTF-8 as `\x` and two hexadecimal
-digits and a control character as its escape. `<type>` is `regular file`,
+digits and a control character as its escape. The directory prints
+inside quotation marks with each byte outside printable ASCII as `\x`
+and two hexadecimal digits, as every line of the tool that names a
+state directory prints it, here and in each other line of the run. `<type>` is `regular file`,
 also for an empty one, `directory`, `symbolic link`, `FIFO`, `socket`,
 `block device` or `character device`. The line holds no `sha256` for an
 entry that is no regular file, and `sha256 unread (<why>)` for a regular
@@ -1166,7 +1169,9 @@ each name's bytes, so it takes a `.legacy` name that keeps a byte outside
 UTF-8.
 
 The first line of a bind or a release that refused or failed names one of
-these codes:
+these codes. Behind the code of `Lock(<error>)` and of
+`Mappings(Io(<error>))` the line carries a colon and the error's own
+text, as in `Lock(Kind(WouldBlock)): operation would block`:
 
 - `Lock(<error>)`: the state directory's lock or a device's lock was not
   taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner

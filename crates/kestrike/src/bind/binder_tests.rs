@@ -7514,7 +7514,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
     let cases: Vec<(BindError, String)> = vec![
         (
             BindError::Lock(io::ErrorKind::WouldBlock.into()),
-            "Lock(Kind(WouldBlock))".to_owned(),
+            "Lock(Kind(WouldBlock)): operation would block".to_owned(),
         ),
         (
             BindError::OtherOwner {
@@ -7561,7 +7561,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
         (BindError::Host, "Host".to_owned()),
         (
             BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into())),
-            "Mappings(Io(Kind(NotFound)))".to_owned(),
+            "Mappings(Io(Kind(NotFound))): entity not found".to_owned(),
         ),
         (
             BindError::Mappings(MappingsError::Format("state directory")),

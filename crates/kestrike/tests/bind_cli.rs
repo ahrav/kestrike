@@ -1497,7 +1497,7 @@ fn move_kept_prints_each_name_escaped_on_one_line_for_a_directory_named_with_a_l
     let cases: [(&[u8], &str); 3] = [
         (b"sta\nte", r#"/sta\nte""#),
         (b"-state", r#""-state""#),
-        (b"st\xffate", r#"/st\xFFate""#),
+        (b"st\xffate", r#"/st\xffate""#),
     ];
     for (name, shown) in cases {
         let name = OsString::from_vec(name.to_vec());
@@ -1639,7 +1639,7 @@ fn move_kept_beside_a_process_that_holds_the_lock_exits_1_with_the_lock_s_code_a
         let (freed, _, _) = move_kept(&dir, state.as_os_str());
         let _ = fs::remove_dir_all(&dir);
         let held = format!(
-            "kestrike-bind: Lock(Kind(WouldBlock))\nkestrike-bind: a bind, a release, a client, a soak or an owner holds the lock of {state:?}; run the command again once that process has ended\nkestrike-bind: move-kept: refused, nothing moved\n"
+            "kestrike-bind: Lock(Kind(WouldBlock)): operation would block\nkestrike-bind: a bind, a release, a client, a soak or an owner holds the lock of {state:?}; run the command again once that process has ended\nkestrike-bind: move-kept: refused, nothing moved\n"
         );
         assert_eq!(
             (status, out.as_str(), err),

@@ -2319,7 +2319,7 @@ fn moved_kept(state_dir: &Path) -> u8 {
         Ok(moved) => {
             said(
                 Stream::Output,
-                format!("move-kept: {moved} moved; {state_dir:?} synced\n"),
+                format!("move-kept: {moved} moved; {} synced\n", escaped(state_dir)),
             );
             0
         }
@@ -2940,7 +2940,7 @@ mod tests {
     #[test]
     fn an_absent_record_carries_its_cause_under_earlier_boot_and_none_under_a_plain_bind() {
         let absent = || BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into()));
-        let first = "kestrike-bind: Mappings(Io(Kind(NotFound)))";
+        let first = "kestrike-bind: Mappings(Io(Kind(NotFound))): entity not found";
         assert_slip(
             &bind_lines(&absent(), &bind_request(&["--earlier-boot"]), None),
             first,
@@ -4177,7 +4177,7 @@ mod tests {
         let lines = bind_lines(&absent, &release_request(&["--other-state-dir", ""]), None);
         assert_slip(
             &lines,
-            "kestrike-bind: Mappings(Io(Kind(NotFound)))",
+            "kestrike-bind: Mappings(Io(Kind(NotFound))): entity not found",
             &["or an --other-state-dir names no directory"],
             &["each --other-state-dir"],
         );
@@ -4605,7 +4605,7 @@ mod tests {
     #[test]
     fn an_absent_record_or_directory_names_the_state_directory_and_the_others() {
         let absent = || BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into()));
-        let first = "kestrike-bind: Mappings(Io(Kind(NotFound)))";
+        let first = "kestrike-bind: Mappings(Io(Kind(NotFound))): entity not found";
         let others = ["--other-state-dir", "/run/b", "--other-state-dir", "/run/c"];
         assert_slip(
             &bind_lines(&absent(), &release_request(&[]), None),
@@ -5675,7 +5675,7 @@ mod tests {
             (BindError::VfioInUse, "kestrike-bind: VfioInUse".into()),
             (
                 BindError::Lock(io::ErrorKind::PermissionDenied.into()),
-                "kestrike-bind: Lock(Kind(PermissionDenied))".into(),
+                "kestrike-bind: Lock(Kind(PermissionDenied)): permission denied".into(),
             ),
             (
                 BindError::RecordChanged {
@@ -5700,7 +5700,7 @@ mod tests {
     #[test]
     fn a_held_lock_names_the_lock_file_its_holders_and_an_act_for_its_action() {
         let held = || BindError::Lock(io::ErrorKind::WouldBlock.into());
-        let first = "kestrike-bind: Lock(Kind(WouldBlock))";
+        let first = "kestrike-bind: Lock(Kind(WouldBlock)): operation would block";
         let cause: [&str; 3] = [
             "the lock file /run/kb/bind.lock of the state directory",
             "a bind or a release of that directory, a kestrike-client started with its mappings \
@@ -6145,7 +6145,7 @@ mod tests {
         ),
         (
             "`move-kept: <count> moved; \"<dir>\" synced`",
-            "format!(\"move-kept: {moved} moved; {state_dir:?} synced\\n\")",
+            "format!(\"move-kept: {moved} moved; {} synced\\n\", escaped(state_dir))",
         ),
         (
             "`move-kept: refused, nothing moved`",
@@ -7545,11 +7545,11 @@ mod tests {
             [
                 (
                     Some(75),
-                    Some("kestrike-bind: Lock(Kind(WouldBlock))".to_owned())
+                    Some("kestrike-bind: Lock(Kind(WouldBlock)): operation would block".to_owned())
                 ),
                 (
                     Some(1),
-                    Some("kestrike-bind: Lock(Kind(WouldBlock))".to_owned())
+                    Some("kestrike-bind: Lock(Kind(WouldBlock)): operation would block".to_owned())
                 ),
                 (Some(1), Some("kestrike-bind: Changed".to_owned())),
             ],

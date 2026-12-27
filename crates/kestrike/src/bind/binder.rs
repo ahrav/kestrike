@@ -347,7 +347,7 @@ impl fmt::Display for BindError {
                  partitions that the check's readings did not show"
             ),
             Self::Identity(error) => write!(f, "identity: {error}"),
-            Self::Lock(error) => write!(f, "Lock({error:?})"),
+            Self::Lock(error) => write!(f, "Lock({error:?}): {error}"),
             Self::OtherOwner { bdf, state_dir } => {
                 let state_dir = escaped_path(state_dir);
                 write!(
@@ -380,6 +380,9 @@ impl fmt::Display for BindError {
             Self::Posture => f.write_str("Posture"),
             Self::Group => f.write_str("Group"),
             Self::Host => f.write_str("Host"),
+            Self::Mappings(MappingsError::Io(error)) => {
+                write!(f, "Mappings(Io({error:?})): {error}")
+            }
             Self::Mappings(error) => write!(f, "Mappings({error:?})"),
             Self::NotRecorded(state) => write!(f, "NotRecorded({state:?})"),
             Self::EarlierBoot(_) => f.write_str("Mappings(Boot)"),
