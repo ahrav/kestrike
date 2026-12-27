@@ -198,7 +198,12 @@ const READ: [(&str, &str, &str, &[&str]); 32] = [
     ("RB-wave", ROLL, "anchor", &["document", "anchor"]),
     ("RB-wave", STEPS, "RB-wave", &["document", "words"]),
     ("RB-wave", STEPS, "RB-rollback", &["document", "words"]),
-    ("RB-wave", STEPS, "RB-emergency-stop", &["document", "words"]),
+    (
+        "RB-wave",
+        STEPS,
+        "RB-emergency-stop",
+        &["document", "words"],
+    ),
     ("runbooks", EFFECTS, "effects", &["index", "counts"]),
     (
         "runbooks",
