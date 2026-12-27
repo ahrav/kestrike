@@ -11,7 +11,7 @@ out_of_scope:
 fault_model:
   - a kernel command that is refused
   - a kill of a binder between two of its steps
-freeze: the lander's merge to main of a change that adds or changes a row or changes a path of frozen_paths, by its full commit id, with every status open at it
+freeze: the merge to main of a change that adds or changes a row or changes a path of frozen_paths, by its full commit id, with every status open at it
 tools:
   - quint 0.33.0
 trusted_base:
