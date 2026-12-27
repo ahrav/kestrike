@@ -366,10 +366,7 @@ fn a_reservation_submit_that_reads_below_a_report_s_reading_and_above_the_last_s
                 matches!(volume.metadata.phase, Phase::Gate { step: at, pending: Some(_) } if at == step),
                 "{submit:?}: control: the gate holds the submitted command"
             );
-            assert_eq!(
-                volume.metadata.gate_since, taken,
-                "{submit:?}: control"
-            );
+            assert_eq!(volume.metadata.gate_since, taken, "{submit:?}: control");
         }
     }
 }

@@ -2692,11 +2692,9 @@ fn a_cut_entry_whose_unit_the_suffix_reuses_leaves_the_final_set_within_the_capa
     }
     let load = fed.finish();
     kept.pop();
-    let final_units: u64 = (kept.iter())
-        .map(|entry| entry.extents.len() as u64)
-        .sum();
+    let final_units: u64 = (kept.iter()).map(|entry| entry.extents.len() as u64).sum();
     assert_eq!(
-        (final_units + 1, final_units <= decoded - 1),
+        (final_units + 1, final_units < decoded),
         (decoded, true),
         "premise: the intact entries hold one unit less than the decoded rows and fit the capacity"
     );
