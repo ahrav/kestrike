@@ -919,6 +919,7 @@ impl Plan {
     pub fn spdk(&self) -> SpdkConfig {
         SpdkConfig {
             queue_depth: u32::from(self.depth()),
+            queue_pairs: 1,
             timeout_io_us: 30_000_000,
             timeout_admin_us: 30_000_000,
         }

@@ -6,6 +6,8 @@ use super::super::config::IO_UNIT;
 /// Largest command the driver issues.
 pub(crate) const MAX_COMMAND: u32 = 256 << 10;
 
+pub(crate) const NVME_QUEUE_ENTRIES: u32 = 1024;
+
 /// The completion headroom of a PCIe qpair of `entries` entries.
 #[inline]
 pub(crate) fn completion_cap(entries: u32) -> u32 {
@@ -47,6 +49,7 @@ pub(crate) struct Limits {
     pub(crate) transfer: u32,
     /// Commands the driver keeps accepted at once.
     pub(crate) depth: u32,
+    pub(crate) commands: u32,
     pub(crate) io_queue_size: u32,
     pub(crate) io_queue_requests: u32,
 }
@@ -69,6 +72,13 @@ pub enum LimitsError {
     Transfer(u32),
     /// The qpair cannot hold one command's trackers, or the requested depth is zero.
     Depth,
+}
+
+impl Limits {
+    pub(crate) fn over(mut self, requested: u32, pairs: u32) -> Self {
+        self.depth = requested.min(self.commands.saturating_mul(pairs));
+        self
+    }
 }
 
 impl NamespaceFacts {
@@ -125,7 +135,8 @@ impl NamespaceFacts {
             };
         let trackers =
             self.max_queue_size - completion_cap(self.max_queue_size).min(self.max_queue_size);
-        let depth = requested.min(trackers / trackers_per);
+        let commands = trackers / trackers_per;
+        let depth = requested.min(commands);
         if depth == 0 {
             return Err(LimitsError::Depth);
         }
@@ -135,6 +146,7 @@ impl NamespaceFacts {
             capacity: capacity / u64::from(unit) * u64::from(unit),
             transfer,
             depth,
+            commands,
             io_queue_size: self.max_queue_size,
             io_queue_requests: depth.saturating_mul(requests_per),
         })

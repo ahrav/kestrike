@@ -1,0 +1,386 @@
+use std::ptr::NonNull;
+
+use super::super::disk::{
+    CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
+};
+use super::super::geometry::DeviceRange;
+use super::super::identify_tests::SERIAL;
+use super::attach_tests::{CONFIG, configure_with, script, stop};
+use super::disk::{SCRIPTED_QPAIR, SpdkAttachError, SpdkConfig, SpdkDisk};
+use super::disk_tests::{Call, Kind, SCRIPT, Scripted, calls, count, facts, register};
+use super::limits::{Limits, NamespaceFacts};
+use crate::native::{Environment, registration_tests};
+use crate::storage::{ControllerEvent, QueueGrant, ReservationLimits};
+
+const PAGE: usize = 4096;
+
+fn limits_of(entries: u32, requested: u32, pairs: u32) -> Limits {
+    let facts = NamespaceFacts {
+        max_queue_size: entries,
+        ..facts()
+    };
+    facts.limits(requested).unwrap().over(requested, pairs)
+}
+
+fn driver(
+    address: &str,
+    limits: Limits,
+    pairs: u32,
+    pages: &mut [u8],
+) -> SpdkDisk<'static, Scripted> {
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted_pairs(address, limits, pairs);
+    disk.set_reservation_limits(ReservationLimits::new(3, 2, 10, 20).unwrap());
+    let len = u32::try_from(pages.len()).unwrap();
+    disk.mark_verified(DmaRange::new(NonNull::from(pages).cast(), 0, len));
+    disk
+}
+
+fn submit(
+    disk: &mut SpdkDisk<'_, Scripted>,
+    kind: Kind,
+    token: u64,
+    pages: &mut [u8],
+) -> Result<(), RefusalReason> {
+    let at = usize::try_from(token).unwrap() * PAGE;
+    let page = &mut pages[at..at + PAGE];
+    let len = if kind == Kind::Register {
+        register().encode(&mut page[..16]);
+        16
+    } else {
+        PAGE as u32
+    };
+    let memory = DmaRange::new(NonNull::from(page).cast(), at, len);
+    let (token, device) = (
+        CommandToken::from_raw(token),
+        DeviceRange::new(0, PAGE as u32).unwrap(),
+    );
+    unsafe {
+        match kind {
+            Kind::Read => disk.submit_read(token, device, memory),
+            Kind::Write => disk.submit_write(token, device, memory),
+            Kind::Register => disk.submit_reservation(token, register(), memory),
+        }
+    }
+    .map_err(|refusal| refusal.reason)
+}
+
+fn placed() -> Vec<usize> {
+    SCRIPT.with_borrow(|script| {
+        (script.submits.iter())
+            .map(|submitted| submitted.qpair - SCRIPTED_QPAIR)
+            .collect()
+    })
+}
+
+fn polled_from(call: usize) -> Vec<usize> {
+    named_from(Call::Poll, call)
+}
+
+fn named_from(named: Call, call: usize) -> Vec<usize> {
+    let made = calls();
+    SCRIPT.with_borrow(|script| {
+        (made.iter().zip(&script.handles).skip(call))
+            .filter(|(made, _)| **made == named)
+            .map(|(_, handle)| handle - SCRIPTED_QPAIR)
+            .collect()
+    })
+}
+
+fn pick(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> Vec<u64> {
+    let mut out: Vec<Completion> = Vec::with_capacity(room);
+    disk.pick_completions(&mut CompletionSink::new(&mut out, room));
+    out.iter()
+        .map(|completion| completion.token.raw())
+        .collect()
+}
+
+#[test]
+fn a_read_goes_to_the_pair_with_the_fewest_commands_out_and_a_write_or_a_register_to_the_first() {
+    use Kind::{Read, Register, Write};
+    let mut pages = vec![0u8; 10 * PAGE];
+    let limits = limits_of(8, 10, 2);
+    assert_eq!(
+        (limits.commands, limits.depth),
+        (6, 10),
+        "premise: 8 entries keep 2 of headroom, and two pairs of 6 hold the 10 asked"
+    );
+    let mut disk = driver("scripted:pairs-placed", limits, 2, &mut pages);
+    let order = [
+        (Read, 0, "both pairs hold none: the lower index"),
+        (Read, 1, "the first holds 1 and the second none"),
+        (Read, 0, "1 and 1: the lower index"),
+        (Write, 0, "a write, with 2 of 6 on the first"),
+        (Read, 1, "3 and 1"),
+        (Write, 0, "a write, with 3 of 6 on the first"),
+        (
+            Register,
+            0,
+            "a reservation command, with 4 of 6 on the first",
+        ),
+        (Read, 1, "5 and 2"),
+        (Read, 1, "5 and 3"),
+    ];
+    for (token, (kind, _, why)) in order.iter().enumerate() {
+        assert_eq!(
+            submit(&mut disk, *kind, token as u64, &mut pages),
+            Ok(()),
+            "{why}"
+        );
+    }
+    let expected: Vec<usize> = order.iter().map(|(_, pair, _)| *pair).collect();
+    assert_eq!(placed(), expected, "{order:?}");
+}
+
+#[test]
+fn a_write_leaves_the_first_pair_only_once_it_is_full_and_the_depth_is_both_pairs_commands() {
+    let mut pages = vec![0u8; 13 * PAGE];
+    let limits = limits_of(8, 100, 2);
+    let mut disk = driver("scripted:pairs-full", limits, 2, &mut pages);
+    assert_eq!(disk.geometry().queue_depth, 12, "two pairs of 6 commands");
+    for token in 0..7 {
+        assert_eq!(submit(&mut disk, Kind::Write, token, &mut pages), Ok(()));
+    }
+    for token in 7..12 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(
+        placed(),
+        [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1],
+        "six writes fill the first pair, the seventh and the five reads take the second"
+    );
+    for kind in [Kind::Read, Kind::Write] {
+        assert_eq!(
+            submit(&mut disk, kind, 12, &mut pages),
+            Err(RefusalReason::QueueFull),
+            "{kind:?}: the thirteenth command"
+        );
+    }
+    assert_eq!(
+        count(Call::Submit),
+        12,
+        "a full driver makes no native submit"
+    );
+    let mut picked = pick(&mut disk, 12);
+    picked.sort_unstable();
+    assert_eq!(picked, (0..12).collect::<Vec<_>>());
+    for token in 0..6 {
+        assert_eq!(submit(&mut disk, Kind::Write, token, &mut pages), Ok(()));
+    }
+    assert_eq!(
+        placed()[12..],
+        [0; 6],
+        "each delivered command gave its place on its pair back"
+    );
+}
+
+#[test]
+fn a_pick_polls_each_pair_that_has_a_command_out_from_a_start_that_turns_and_no_other_pair() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-polled", limits_of(8, 10, 2), 2, &mut pages);
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 5]));
+    assert!(pick(&mut disk, 8).is_empty(), "no command is out");
+    assert_eq!(
+        count(Call::Poll),
+        0,
+        "a pick with no command out polls no pair"
+    );
+    assert_eq!(submit(&mut disk, Kind::Read, 0, &mut pages), Ok(()));
+    let mark = calls().len();
+    assert!(pick(&mut disk, 8).is_empty());
+    assert_eq!(polled_from(mark), [0], "the second pair holds no command");
+    assert_eq!(submit(&mut disk, Kind::Read, 1, &mut pages), Ok(()));
+    assert_eq!(placed(), [0, 1]);
+    let mark = calls().len();
+    assert!(pick(&mut disk, 8).is_empty());
+    assert!(pick(&mut disk, 8).is_empty());
+    let turned = polled_from(mark);
+    assert_eq!(turned.len(), 4, "two picks poll both pairs");
+    assert_ne!(
+        turned[0], turned[2],
+        "the next pick starts at the other pair"
+    );
+    assert_ne!(turned[0], turned[1]);
+    assert_ne!(turned[2], turned[3]);
+    assert!(disk.drained(), "each polled pair reaped nothing");
+    let mut picked = pick(&mut disk, 8);
+    picked.sort_unstable();
+    assert_eq!(picked, [0, 1], "the device finished both");
+    let limits = SCRIPT.with_borrow(|script| script.poll_limits.clone());
+    assert!(limits.iter().all(|&limit| limit > 0), "{limits:?}");
+}
+
+#[test]
+fn a_pick_with_room_for_one_polls_one_pair_and_the_next_pick_starts_at_the_other() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-room", limits_of(8, 10, 2), 2, &mut pages);
+    for token in 0..2 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(placed(), [0, 1]);
+    let mark = calls().len();
+    let first = pick(&mut disk, 1);
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        polled_from(mark).len(),
+        1,
+        "the sink took one, so the other pair waits"
+    );
+    assert!(!disk.drained(), "a pair with a command out went unpolled");
+    let second = pick(&mut disk, 1);
+    assert_eq!(second.len(), 1);
+    let polled = polled_from(mark);
+    assert_eq!(polled.len(), 2);
+    assert_ne!(polled[0], polled[1], "each pair was polled once");
+    assert_ne!(first, second, "each token is reported once");
+    let limits = SCRIPT.with_borrow(|script| script.poll_limits.clone());
+    assert_eq!(limits, [1, 1], "a poll's limit is the sink's room");
+    assert!(pick(&mut disk, 1).is_empty(), "nothing is left");
+}
+
+#[test]
+fn a_failed_poll_of_the_second_pair_turns_the_driver_gone_behind_the_first_pair_s_delivery() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-failed", limits_of(8, 10, 2), 2, &mut pages);
+    for token in 0..2 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(placed(), [0, 1]);
+    SCRIPT.with_borrow_mut(|script| script.poll.extend([(1, true), (-libc::ENXIO, true)]));
+    let mark = calls().len();
+    assert_eq!(
+        pick(&mut disk, 8),
+        [0],
+        "the healthy poll's terminal is delivered, and the failed poll's is held"
+    );
+    assert_eq!(polled_from(mark), [0, 1]);
+    assert!(disk.lost());
+    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+    assert!(!disk.drained());
+    let mark = calls().len();
+    assert!(
+        pick(&mut disk, 8).is_empty(),
+        "the held terminal stays with the driver"
+    );
+    assert!(polled_from(mark).is_empty(), "a gone driver polls no pair");
+    assert_eq!(
+        submit(&mut disk, Kind::Read, 2, &mut pages),
+        Err(RefusalReason::DeviceGone)
+    );
+}
+
+#[test]
+fn a_proven_stop_frees_every_pair_and_ends_the_commands_of_each() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-stopped", limits_of(8, 10, 2), 2, &mut pages);
+    for token in 0..3 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(placed(), [0, 1, 0]);
+    let mark = calls().len();
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    let freed = named_from(Call::Free, mark);
+    assert!(freed.is_empty(), "no pair is freed ahead of the proof");
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(named_from(Call::Free, mark), [0, 1]);
+    let aborted = SCRIPT.with_borrow(|script| script.origins.len());
+    assert_eq!(
+        aborted, 3,
+        "the frees ran the callback of each command once"
+    );
+    assert!(
+        pick(&mut disk, 8).is_empty(),
+        "a proven stop reports no command"
+    );
+    assert_eq!(
+        submit(&mut disk, Kind::Read, 3, &mut pages),
+        Err(RefusalReason::DeviceGone)
+    );
+}
+
+#[test]
+fn an_attach_takes_the_pairs_it_asks_while_the_controller_grants_them_and_states_them() {
+    let rows = [
+        (
+            1,
+            None,
+            10,
+            Some((1, 6)),
+            1,
+            "one pair of 6 commands, as an attach that asks none more",
+        ),
+        (2, None, 10, Some((2, 10)), 2, "two pairs hold the 10 asked"),
+        (
+            2,
+            None,
+            100,
+            Some((2, 12)),
+            2,
+            "two pairs of 6 bound the depth",
+        ),
+        (
+            4,
+            Some(2),
+            100,
+            Some((2, 12)),
+            3,
+            "the controller grants two of the four",
+        ),
+        (
+            2,
+            Some(1),
+            10,
+            Some((1, 6)),
+            2,
+            "the controller grants one of the two",
+        ),
+        (2, Some(0), 10, None, 1, "the controller grants none"),
+    ];
+    let first = NonNull::<spdk_sys::spdk_nvme_qpair>::dangling()
+        .as_ptr()
+        .addr();
+    for (row, (asked, granted, depth, taken, allocations, why)) in rows.into_iter().enumerate() {
+        SCRIPT.take();
+        let bdf = format!("scripted:pairs-asked-{row}");
+        script(&bdf, SERIAL, 9);
+        SCRIPT.with_borrow_mut(|script| {
+            script.facts = Some(NamespaceFacts {
+                max_queue_size: 8,
+                ..facts()
+            });
+            script.granted_pairs = granted;
+        });
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let config = SpdkConfig {
+            queue_depth: depth,
+            queue_pairs: asked,
+            ..CONFIG
+        };
+        let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let attached = configure_with(&bdf, &mut registration, config, limits);
+        assert_eq!(count(Call::AllocQpair), allocations, "{why}");
+        let Some((pairs, depth)) = taken else {
+            assert!(matches!(attached, Err(SpdkAttachError::Qpair(_))), "{why}");
+            continue;
+        };
+        let disk = attached.unwrap_or_else(|error| panic!("{why}: {error}"));
+        let granted = QueueGrant {
+            entries: 8,
+            commands: 6,
+            pairs,
+        };
+        let stated = disk.attach_facts().unwrap().identify.queue();
+        assert_eq!(stated, Some(granted), "{why}");
+        assert_eq!(disk.geometry().queue_depth, depth, "{why}");
+        let held = SCRIPT.with_borrow(|script| script.live_pairs.clone());
+        let lowest: Vec<usize> = (first..).take(pairs as usize).collect();
+        assert_eq!(
+            held, lowest,
+            "{why}: the controller's lowest free queues, in order"
+        );
+        stop(disk, registration);
+        let left = SCRIPT.with_borrow(|script| script.live_pairs.clone());
+        assert!(left.is_empty(), "{why}: the stop freed each pair");
+    }
+}
