@@ -90,13 +90,15 @@
       "surface": "net/serving signal word",
       "path": "crates/kestrike/src/net/serving.rs",
       "operations": [
-        "REQUESTED.store(true, Ordering::Relaxed);",
+        "let _ = ASKED.compare_exchange(0, signal, Ordering::Relaxed, Ordering::Relaxed);",
+        "REQUESTED.store(true, Ordering::Release);",
         "if ACTIVE.swap(true, Ordering::Relaxed) {",
         "REQUESTED.store(false, Ordering::Relaxed);",
+        "ASKED.store(0, Ordering::Relaxed);",
         "ACTIVE.store(false, Ordering::Relaxed);"
       ],
       "writers": [
-        {"fn": "request_close", "actor": "the SIGTERM handler, on whichever thread the signal interrupts", "evidence": "action.sa_sigaction = request_close as extern \"C\" fn(libc::c_int) as libc::sighandler_t;"},
+        {"fn": "request_close", "actor": "the close handler of SIGTERM, and of SIGINT and SIGHUP where a guard took them, on whichever thread the signal interrupts", "evidence": "action.sa_sigaction = request_close as extern \"C\" fn(libc::c_int) as libc::sighandler_t;"},
         {"fn": "installed_on", "actor": "the thread that starts a serving loop or the acceptance mode's SIGTERM guard", "evidence": "pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {"},
         {"fn": "drop", "actor": "the thread that drops the serving loop", "evidence": "impl Drop for Serving {"},
         {"fn": "claimed", "actor": "the thread that sets SIGTERM's action for a hosted start, ahead of that start's serving guard", "evidence": "pub(crate) fn claimed() -> std::io::Result<Claim> {"},
@@ -108,7 +110,7 @@
         "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains"
       ],
       "witness": {"check": "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains", "test": "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains", "kind": "fault", "observes": "assert_eq!( served, 8, \"the loop stops at the first check after the signal\" );"},
-      "argument": "REQUESTED is one word the handler raises with an async-signal-safe store and the loop polls; it publishes no payload. ACTIVE's Relaxed swap elects the one serving loop that owns the SIGTERM disposition and orders only ACTIVE itself: a handoff from one loop's restore in drop to the next loop's install across threads rests on sigaction being a kernel-serialized system call, a platform assumption outside the language model. A claim takes ACTIVE by the same swap and installs no handler: while it lives no serving loop stands and none installs, so its holder sets SIGTERM's action and takes no live guard's handler away, and its drop gives the word back. An earlier loop's handler still running when drop restores the action can store REQUESTED after the next start clears it, so the next loop may see that earlier SIGTERM; that epoch residual stays with the signal lifecycle owner."
+      "argument": "REQUESTED is one word the handler raises with an async-signal-safe store and the loop polls; it publishes ASKED and no other payload. ASKED is one word the handler sets from 0 to its signal's number by a compare-exchange ahead of that store, so the first number set stays until the next install clears it. The handler's store of REQUESTED is Release, and the reader of the name loads REQUESTED with Acquire ahead of ASKED, so a reader that finds the request a handler of the live install set then reads that handler's number in ASKED or an earlier one's; it takes that number for a signal's name alone and for no decision. The loop's own poll of REQUESTED stays Relaxed. ACTIVE's Relaxed swap elects the one serving loop that owns the SIGTERM disposition and orders only ACTIVE itself: a handoff from one loop's restore in drop to the next loop's install across threads rests on sigaction being a kernel-serialized system call, a platform assumption outside the language model. A claim takes ACTIVE by the same swap and installs no handler: while it lives no serving loop stands and none installs, so its holder sets SIGTERM's action and takes no live guard's handler away, and its drop gives the word back. An earlier loop's handler still running when drop restores the action can store ASKED and REQUESTED after the next start clears them, so the next loop may see that earlier signal under its name, and a handler that made its exchange ahead of that clear and its store of REQUESTED behind it leaves the request set over a 0 in ASKED, which the reader names SIGTERM; that epoch residual stays with the signal lifecycle owner."
     },
     {
       "surface": "net/client shard route binding",
@@ -268,12 +270,15 @@
       "path": "crates/kestrike/src/storage/evict.rs",
       "operations": [
         "self.slot.store(slot as u64, Ordering::Release);",
+        "self.slot.fetch_or(MARK_EXPIRED, Ordering::Release);",
         "self.slot.store(MARK_NONE, Ordering::Relaxed);"
       ],
       "writers": [
         {"fn": "set", "actor": "commit", "evidence": "pub(crate) fn set(&self, slot: usize, incarnation: u32) {", "via": "pending_mark"},
+        {"fn": "name_expiry", "actor": "commit", "evidence": "pub(crate) fn name_expiry(&self) {", "via": "pending_mark"},
         {"fn": "take", "actor": "apply_mark", "evidence": "pub(crate) fn take(&self) -> Option<(usize, u32)> {", "via": "pending_mark"},
         {"fn": "commit", "actor": "framed_step, after the selection hold", "evidence": "live.pending_mark() .set(victim.slot().0, victim.incarnation());"},
+        {"fn": "commit", "actor": "framed_step, after the selection hold", "evidence": "live.pending_mark().name_expiry();"},
         {"fn": "apply_mark", "actor": "framed_step, under the pool gate", "evidence": "let Some((slot, incarnation)) = live.pending_mark().take() else {"},
         {"fn": "framed_step", "actor": "evict_step and expire_step", "evidence": "pub(super) fn framed_step("},
         {"fn": "evict_step", "actor": "headroom_stage", "evidence": "pub(crate) fn evict_step("},
@@ -285,12 +290,12 @@
       "exclusion": {"fn": "maintain_open", "path": "crates/kestrike/src/storage/maintain.rs", "text": "let guard = self.maintain.gate.try_lock()"},
       "disposition": "serialized",
       "checks": ["storage::evict_tests::a_pending_mark_applies_first_and_a_reused_slot_counts_it_stale"],
-      "argument": "After table initialization, which builds the mark before the mapping is shared, the mark's words are written only in PendingMark's set and take. The census follows every call it can name from there, through the pending_mark accessor: set from commit and take from apply_mark, both inside framed_step; framed_step from evict_step and expire_step; those from the headroom and expiry stages alone across the crate; and the stages from maintain_open after its root-gate try_lock. So the mark has one writer at a time. The Release store publishes the incarnation and the Acquire take consumes it. A new crate caller of either step outside the stages refuses the census.",
+      "argument": "After table initialization, which builds the mark before the mapping is shared, the mark's words are written only in PendingMark's set, name_expiry and take. The census follows every call it can name from there, through the pending_mark accessor: set and name_expiry from commit and take from apply_mark, all inside framed_step; framed_step from evict_step and expire_step; those from the headroom and expiry stages alone across the crate; and the stages from maintain_open after its root-gate try_lock. So the mark has one writer at a time. The Release store publishes the incarnation and the Acquire take consumes it. A new crate caller of either step outside the stages refuses the census.",
       "words": [{"struct": "PendingMark", "path": "crates/kestrike/src/storage/policy.rs"}],
       "foreign": [
         {"path": "crates/kestrike/src/storage/device/pool.rs", "fn": "fmt", "word": "incarnation", "receiver": "&self", "reason": "a buffer handle's plain incarnation field, borrowed for Debug output"}
       ],
-      "reads": ["is_pending"]
+      "reads": ["is_pending", "names_expiry"]
     },
     {
       "surface": "storage/volume/attach election",

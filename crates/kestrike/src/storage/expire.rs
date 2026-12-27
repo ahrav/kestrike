@@ -10,9 +10,7 @@
 //! publication apply ([`expired`]), so the sweep never removes an object a
 //! lookup could still serve. Rounding the deadline down lets removal precede
 //! a deadline within `u32::MAX` seconds by less than one second on this
-//! thread's timeline, never
-//! follow it by more than the delay of how often a funded caller runs the
-//! sweep. A `None` sample
+//! thread's timeline. A `None` sample
 //! skips the stage: nothing is examined, the cursor stays and the report
 //! says `clock_unavailable`. The sweep decides no validity: lookup refuses
 //! an expired resident as `Expired` whether or not the sweep has reached it.
@@ -102,6 +100,7 @@ pub(crate) struct ExpiryReport {
     pub budget_exhausted: bool,
     /// The clock gave no sample; the stage was skipped.
     pub clock_unavailable: bool,
+    pub at_bound: bool,
 }
 
 impl<P: Platform> Storage<P> {
@@ -146,6 +145,10 @@ impl<P: Platform> Storage<P> {
         let refuse_replacing = false;
         let mut next = None;
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
+            if !tables.apart_fits(live.image.largest_units, live.image.apart_limit) {
+                report.at_bound = true;
+                return None;
+            }
             let visits = funded_visits(budget, reserve);
             let chosen = sweep(tables, live, sample, visits, &mut report, &mut next);
             pay_visits(budget, report.visited);

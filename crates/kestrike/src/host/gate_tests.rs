@@ -17,6 +17,7 @@ use crate::host::serve::tests::{Wire, endpoint, inline, release, turns, unread};
 use crate::host::serve::{
     Attachment, Custody, Endpoint, Served, bring_up, serve, start_up, start_up_with_nonce,
 };
+use crate::host::time_namespace::Source;
 use crate::net::owner_tests::{Mux, OWNER, WIDE_OWNER};
 use crate::net::{DatagramError, Datagrams, Outgoing, Owner, PacketLease, PacketPool, Received};
 use crate::storage::device::sim::{
@@ -118,6 +119,14 @@ fn attachment(storage: &Storage<TestPlatform>, depth: u16) -> Attachment<'_, Tes
     }
 }
 
+fn label_store() -> crate::storage::store::sim::Shared {
+    fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record())
+}
+
+fn issued(control: &SimControl) -> usize {
+    control.accepted(Operation::Read) + control.accepted(Operation::Write)
+}
+
 fn acquired<'a>(
     gate: &HostGate,
     disk: Reserving,
@@ -142,7 +151,7 @@ fn acquired_on<'a>(
     let fencer = Fencer::new(gate, connected(disk, fresh_own()), limits, arena, clock);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     tenure(recover(
-        gate,
+        (gate, &Source::INITIAL),
         (Role::Fresh, reached_over(&store)),
         (&inputs(), &[]),
         Sources {
@@ -170,7 +179,7 @@ fn brought_up<'s, 'a, 'm>(
     let link = crate::host::link::Link::default();
     let brought = inline(|| {
         bring_up(
-            gate,
+            (gate, &Source::INITIAL),
             tenure,
             attachment,
             endpoint,
@@ -363,21 +372,21 @@ fn refused_before_the_attach(
     let (disk, control) = device(&registry, queue_depth, max_transfer);
     let clock = Driving::new(&control, []);
     let tenure = acquired(&gate, disk, arena, &clock);
-    let issued = |control: &SimControl| {
-        control.accepted(Operation::Read) + control.accepted(Operation::Write)
-    };
     let (sequence, medium) = (commands(&registry), issued(&control));
+    let labels = label_store();
+    let (mut held, asked) = (client(&labels), labels.0.borrow().asked());
     let started = start_up(
         &gate,
         tenure,
         attachment(storage, depth),
         endpoint(&wire, &receive),
         &mut budget,
-        None,
+        Some(&mut crate::host::renewal::Renewal::new(&mut held)),
     );
     let Err(unbrought) = started else {
         panic!("the start-up passed the shape's admission");
     };
+    assert_eq!(labels.0.borrow().asked(), asked, "no label request");
     assert_eq!(
         unbrought.exit,
         Exit::Fault(format!("attach shape: {refusal:?}"))
@@ -534,17 +543,22 @@ fn a_device_whose_atomic_unit_exceeds_its_command_is_refused_at_the_volume_attac
     let (disk, control) = device(&registry, u32::from(shape.table_depth), 8192);
     let clock = Driving::new(&control, []);
     let tenure = acquired(&gate, disk, &arena, &clock);
+    let medium = issued(&control);
+    let labels = label_store();
+    let (mut held, asked) = (client(&labels), labels.0.borrow().asked());
     let started = start_up(
         &gate,
         tenure,
         attachment(&storage, shape.table_depth),
         endpoint(&wire, &receive),
         &mut EngineBudget::new(1 << 26),
-        None,
+        Some(&mut crate::host::renewal::Renewal::new(&mut held)),
     );
     let Err(unbrought) = started else {
         panic!("a unit of 16,384 bytes attached over commands of 8,192");
     };
+    assert_eq!(issued(&control), medium, "no medium command");
+    assert_eq!(labels.0.borrow().asked(), asked, "no label request");
     assert_eq!(
         unbrought.exit,
         Exit::Fault(format!(
@@ -819,7 +833,7 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
         let brought = catch_unwind(AssertUnwindSafe(|| {
             inline(|| {
                 bring_up(
-                    &gate,
+                    (&gate, &Source::INITIAL),
                     tenure,
                     attachment(&storage, EBS.table_depth),
                     endpoint(&wire, &receive),
@@ -868,8 +882,8 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
     }
 }
 
-/// The volume's attach reads the driver's reservation limits six times in its checks, ahead of its claim of the
-/// storage, and four times in its command table's build, behind the claim; the shape's admission reads none.
+/// Volume attach reads the driver's reservation limits twice during pre-claim checks and four times during
+/// post-claim command-table construction.
 /// A read that unwinds is no refusal: the caller of the start-up receives the read's own payload, and the
 /// authority's serving clock drops once, while its thread is not panicking, under a clock whose drop unwinds and
 /// under one that drops in quiet. Ahead of the claim the authority stayed with the start-up, which dropped it
@@ -881,9 +895,9 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
 /// recovery reads the limits too, so the case sets the driver's plant behind the recovery.
 #[test]
 fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_authority_s_drop() {
-    // The reads of the limits the attach answers ahead of the one that unwinds, and whether that one stands
-    // behind the claim: none to five of the checks' six, then none to three of the build's four.
-    let reads = (0..10).map(|passes| (passes, passes >= 6));
+    // `passes` counts successful reservation-limit reads before the next read unwinds. `claimed` distinguishes a
+    // command-table build unwind from a pre-claim check unwind.
+    let reads = (0..6).map(|passes| (passes, passes >= 2));
     for ((passes, claimed), unwinds) in reads.flat_map(|read| [(read, true), (read, false)]) {
         let gate = HostGate::serving();
         let registry = shared_table(Vec::new());
@@ -901,6 +915,9 @@ fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_
         let wire = Wire::new();
         let receive = wire.pool();
         let mut budget = EngineBudget::new(1 << 26);
+        let medium = issued(&control);
+        let labels = label_store();
+        let (mut held, asked) = (client(&labels), labels.0.borrow().asked());
         LIMITS_UNWIND_BEHIND.set(Some(passes));
         let started = catch_unwind(AssertUnwindSafe(|| {
             start_up(
@@ -909,12 +926,14 @@ fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_
                 attachment(&storage, EBS.table_depth),
                 endpoint(&wire, &receive),
                 &mut budget,
-                None,
+                Some(&mut crate::host::renewal::Renewal::new(&mut held)),
             )
             .is_ok()
         }));
         let left = LIMITS_UNWIND_BEHIND.replace(None);
         let at = format!("{passes} {unwinds}");
+        assert_eq!(issued(&control), medium, "{at}: no medium command");
+        assert_eq!(labels.0.borrow().asked(), asked, "{at}: no label request");
         assert_eq!(
             left,
             Some(0),
@@ -1049,6 +1068,10 @@ impl<'a> Datagrams<'a> for RingUnwinds<'a> {
 
     fn rx_ring(&self) -> u32 {
         std::panic::resume_unwind(Box::new("the transport's ring read unwound"))
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.0.rx_drawn()
     }
 
     fn reclaim(&mut self) {

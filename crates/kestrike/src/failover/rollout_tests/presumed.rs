@@ -13,7 +13,7 @@ fn a_presumed_halt_refuses_each_admission_until_a_resume_or_a_rollback_that_inst
     for rollback in [false, true] {
         let mut world = ownerless();
         let mut gate = Gate::new(bounds());
-        gate.presume();
+        gate.presume(Order::of(RUN_S, 0));
         let waiting = tick(&mut gate, &mut world, Vec::new());
         let wait = (State::Held, Some(Reason::Rebuilding));
         assert_eq!((waiting.state, waiting.reason), wait);
@@ -25,18 +25,25 @@ fn a_presumed_halt_refuses_each_admission_until_a_resume_or_a_rollback_that_inst
             host: host(4),
             id: MoveId::new([4; 16]),
         };
-        let commands = vec![start(A, release(1, NEW)), handoff(&world, 3, 7), moved];
+        let started = start(A, release(1, NEW));
+        let clearing = match rollback {
+            true => rollback_of(release(1, NEW)),
+            false => resumption(),
+        };
+        let commands = vec![started, handoff(&world, 3, 7), moved, clearing.clone()];
         let held = tick(&mut gate, &mut world, commands);
-        assert_eq!(held.decisions, [refused; 3], "rollback {rollback}");
+        let early = Decision::Refused(Reason::Rebuilding);
+        let decided = [refused, refused, refused, early];
+        assert_eq!(held.decisions, decided, "rollback {rollback}");
         assert_eq!((held.state, held.reason), halted);
         assert_eq!(held.admitted, []);
         assert_eq!(gate.unreleased().count(), 0);
         world.later(1);
-        let clearing = match rollback {
-            true => rollback_of(release(1, NEW)),
-            false => Command::Resume,
-        };
-        let cleared = tick(&mut gate, &mut world, vec![clearing]);
+        let copied = tick(&mut gate, &mut world, vec![clearing.clone()]);
+        assert_eq!(copied.decisions, [early], "rollback {rollback}");
+        assert_eq!(gate.halt(), Some(Reason::Halted), "rollback {rollback}");
+        world.later(1);
+        let cleared = tick(&mut gate, &mut world, vec![anew(clearing)]);
         assert_eq!(cleared.decisions, [Decision::Accepted]);
         assert_eq!(gate.halt(), None, "rollback {rollback}");
         let started = match rollback {
@@ -57,10 +64,14 @@ fn a_resume_of_a_presumed_halt_reads_no_standing_cause_ahead_of_the_next_install
     let mut world = World::new();
     world.inputs.store_alarm = true;
     let mut gate = Gate::new(bounds());
-    gate.presume();
+    gate.presume(Order::of(RUN_S, 0));
     gate.rebuild([], [], None, world.now_us).unwrap();
     assert_eq!(gate.halt(), Some(Reason::Halted));
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let early = tick(&mut gate, &mut world, vec![resumption()]);
+    assert_eq!(early.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    assert_eq!(gate.halt(), Some(Reason::Halted));
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     let idle = (State::Idle, Some(Reason::NoWave));
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     assert_eq!((resumed.state, resumed.reason), idle);
@@ -77,8 +88,8 @@ fn a_resume_ahead_of_the_first_rebuild_leaves_the_presumed_halt_over_a_restored_
     let mut world = World::new();
     let row = logged_transfer(&world, 7, 3);
     let mut gate = Gate::new(bounds());
-    gate.presume();
-    let early = tick(&mut gate, &mut world, vec![Command::Resume]);
+    gate.presume(Order::of(RUN_S, 0));
+    let early = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(early.decisions, [Decision::Refused(Reason::Rebuilding)]);
     assert_eq!(gate.halt(), Some(Reason::Halted));
     gate.rebuild([row], [], None, world.now_us).unwrap();
@@ -89,7 +100,7 @@ fn a_resume_ahead_of_the_first_rebuild_leaves_the_presumed_halt_over_a_restored_
     let withheld = gate.deliverable(row.id, &world.observation());
     assert_eq!(withheld, Err(Reason::Halted));
     world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     assert_eq!(gate.deliverable(row.id, &world.observation()), Ok(()));
 }
@@ -99,7 +110,7 @@ fn a_reopen_over_a_presumed_gate_with_no_rebuild_gives_a_new_gate_that_holds_the
     let mut world = World::new();
     let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
     let mut first = Gate::new(wide);
-    first.presume();
+    first.presume(Order::of(RUN_S, 0));
     tick(&mut first, &mut world, Vec::new());
     assert!(first.kept().count() > 0);
     assert_eq!(first.fits(&bounds()), Ok(()));
@@ -115,7 +126,7 @@ fn halt_behind_a_change_read_ahead_of_the_first_rebuild(logged: bool) -> Option<
     let mut world = World::new();
     let row = logged_transfer(&world, 7, 3);
     let mut gate = Gate::new(bounds());
-    gate.presume();
+    gate.presume(Order::of(RUN_S, 0));
     tick(&mut gate, &mut world, Vec::new());
     world.later(1);
     world.omitted.push(shard(3));
@@ -130,7 +141,11 @@ fn halt_behind_a_change_read_ahead_of_the_first_rebuild(logged: bool) -> Option<
     };
     gate.rebuild(log, [], None, world.now_us).unwrap();
     world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let early = tick(&mut gate, &mut world, vec![resumption()]);
+    let rebuilding = [Decision::Refused(Reason::Rebuilding)];
+    assert_eq!(early.decisions, rebuilding, "logged {logged}");
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(resumed.decisions, [Decision::Accepted], "logged {logged}");
     gate.halt()
 }
@@ -157,6 +172,7 @@ fn granted(until_us: u64) -> Authorization {
 
 fn start_until(until_us: u64) -> Command {
     Command::Start {
+        order: mint(),
         release: release(1, NEW),
         authorization: granted(until_us),
     }
@@ -164,6 +180,7 @@ fn start_until(until_us: u64) -> Command {
 
 fn rollback_until(until_us: u64) -> Command {
     Command::Rollback {
+        order: mint(),
         release: release(1, NEW),
         authorization: granted(until_us),
     }
@@ -179,12 +196,13 @@ fn a_start_that_would_renew_a_lapsed_wave_reads_halted_behind_a_presumed_halt_un
     let mut first = Gate::new(lived(7_200));
     first.rebuild([], [], None, world.now_us).unwrap();
     let held_us = world.now_us + 3_600;
-    let installed = tick(&mut first, &mut world, vec![start_until(held_us)]);
+    let held = start_until(held_us);
+    let installed = tick(&mut first, &mut world, vec![held.clone()]);
     assert_eq!(installed.decisions, [Decision::Accepted]);
     let canary = installed.admitted[0].id;
     world.later(20);
     let mut gate = Gate::new(lived(7_200));
-    gate.presume();
+    gate.presume(Order::of(RUN_S, 0));
     let record = first.handover();
     gate.rebuild(first.logged(), [], record, world.now_us)
         .unwrap();
@@ -193,22 +211,22 @@ fn a_start_that_would_renew_a_lapsed_wave_reads_halted_behind_a_presumed_halt_un
     let halted = (Some(Reason::Halted), Some(held_us), Err(Reason::Halted));
     let rows = [
         (
+            "a copy of the held start, which reads its first answer",
+            held,
+            Decision::Accepted,
+        ),
+        (
             "a start that renews",
             start_until(near_us),
             Decision::Refused(Reason::Halted),
         ),
         (
-            "the held start again, which a lapsed wave decides as a new command",
+            "the held start under a new order",
             start_until(held_us),
             Decision::Refused(Reason::Halted),
         ),
-        (
-            "a rollback below the record's expiry",
-            rollback_until(near_us),
-            Decision::Accepted,
-        ),
     ];
-    let read = |gate: &Gate, world: &mut World| {
+    let read = |gate: &mut Gate, world: &mut World| {
         let end = gate.installed().map(|(_, granted)| granted.until_us);
         (
             gate.halt(),
@@ -222,19 +240,19 @@ fn a_start_that_would_renew_a_lapsed_wave_reads_halted_behind_a_presumed_halt_un
         assert_eq!(outcome.decisions, [decision], "{row}");
         let state = (outcome.state, outcome.reason, outcome.admitted.len());
         assert_eq!(state, (State::Halted, Some(Reason::Halted), 0), "{row}");
-        assert_eq!(read(&gate, &mut world), halted, "{row}");
+        assert_eq!(read(&mut gate, &mut world), halted, "{row}");
     }
     world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     let lapsed = (State::Held, Some(Reason::Authorization));
     assert_eq!((resumed.state, resumed.reason), lapsed);
     let unrenewed = (None, Some(held_us), Err(Reason::Authorization));
-    assert_eq!(read(&gate, &mut world), unrenewed);
+    assert_eq!(read(&mut gate, &mut world), unrenewed);
     world.later(1);
     let renewed = tick(&mut gate, &mut world, vec![start_until(near_us)]);
     assert_eq!(renewed.decisions, [Decision::Accepted]);
-    assert_eq!(read(&gate, &mut world), (None, Some(near_us), Ok(())));
+    assert_eq!(read(&mut gate, &mut world), (None, Some(near_us), Ok(())));
 }
 
 #[test]
@@ -243,23 +261,29 @@ fn a_presumed_halt_reads_ahead_of_the_operator_s_hold_and_a_resume_under_the_hol
     let mut world = World::new();
     let row = logged_transfer(&world, 7, 3);
     let mut gate = Gate::new(bounds());
-    gate.presume();
+    gate.presume(Order::of(RUN_S, 0));
     gate.rebuild([row], [], None, world.now_us).unwrap();
     world.inputs.operator = true;
     let mut read = |world: &mut World, resume: bool| {
         world.later(1);
         let mut commands = vec![handoff(world, 2, 8)];
-        commands.extend(resume.then_some(Command::Resume));
+        commands.extend(resume.then_some(resumption()));
         commands.reverse();
         let outcome = gate.tick(&world.observation(), commands);
         let delivery = gate.deliverable(row.id, &world.observation());
-        let last = *outcome.decisions.last().unwrap();
-        (last, outcome.state, outcome.reason, delivery, gate.halt())
+        let decided = outcome.decisions;
+        (
+            decided,
+            outcome.state,
+            outcome.reason,
+            delivery,
+            gate.halt(),
+        )
     };
     let refused = |reason: Reason| Decision::Refused(reason);
     let halt = Reason::Halted;
     let halted = (
-        refused(halt),
+        vec![refused(halt)],
         State::Halted,
         Some(halt),
         Err(halt),
@@ -267,9 +291,10 @@ fn a_presumed_halt_reads_ahead_of_the_operator_s_hold_and_a_resume_under_the_hol
     );
     assert_eq!(read(&mut world, false), halted);
     let hold = Reason::OperatorHold;
-    let held = (refused(hold), State::Held, Some(hold), Err(hold), None);
-    assert_eq!(read(&mut world, true), held);
-    assert_eq!(read(&mut world, false), held);
+    let held = |decided| (decided, State::Held, Some(hold), Err(hold), None);
+    let resumed = vec![Decision::Accepted, refused(hold)];
+    assert_eq!(read(&mut world, true), held(resumed));
+    assert_eq!(read(&mut world, false), held(vec![refused(hold)]));
     world.inputs.operator = false;
     let (.., delivery, _) = read(&mut world, false);
     assert_eq!(delivery, Ok(()));
@@ -280,13 +305,15 @@ fn a_reopen_over_a_presumed_halt_holds_a_rollback_to_the_longest_life_of_its_own
     for rebuilt in [false, true] {
         let mut world = World::new();
         let mut first = Gate::new(lived(7_200));
-        first.presume();
+        first.presume(Order::of(RUN_S, 0));
         if rebuilt {
             first.rebuild([], [], None, world.now_us).unwrap();
         }
         assert_eq!(first.fits(&lived(3_600)), Ok(()), "rebuilt {rebuilt}");
         let mut gate = Gate::succeeding(lived(3_600), &first);
         gate.rebuild([], [], None, world.now_us).unwrap();
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
         world.later(1);
         let far = rollback_until(world.now_us + 3_601);
         let refused = tick(&mut gate, &mut world, vec![far]);
@@ -320,7 +347,7 @@ fn a_former_owner_that_never_ends_its_planned_exit_holds_no_host_under_a_presume
             world.records.get_mut(&shard(5)).unwrap().standby = Some(host(2));
             world.departed.last_mut().unwrap().1.exit = exit(operation(7), status);
             let mut gate = Gate::new(bounds());
-            gate.presume();
+            gate.presume(Order::of(RUN_S, 0));
             let log = logged.then_some(row);
             gate.rebuild(log, [], None, world.now_us).unwrap();
             for _ in 0..30 {
@@ -336,7 +363,7 @@ fn a_former_owner_that_never_ends_its_planned_exit_holds_no_host_under_a_presume
             }
             assert_eq!(gate.unreleased().count(), 0, "{name}");
             world.later(20);
-            let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+            let resumed = tick(&mut gate, &mut world, vec![resumption()]);
             assert_eq!(resumed.decisions, [Decision::Accepted], "{name}");
             assert_eq!(gate.halt(), None, "{name}");
             world.later(20);

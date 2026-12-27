@@ -5,19 +5,21 @@
 //! again, so that no other case's drop waits for that thread.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
 use std::panic;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use ureq::Timeout;
-use ureq::unversioned::transport::{NextTimeout, time};
+use ureq::unversioned::transport::{Buffers, LazyBuffers, NextTimeout, Transport, time};
 
-use super::{KEPT, LOOKUPS, Lookup, RENEW, lock, mark, unsent_step};
+use super::{Drained, KEPT, LOOKUPS, Lookup, RENEW, Whole, keep, lock, mark, unsent_step};
 use crate::loopback::Hand;
 use crate::wire::Step;
 use kept_threads::Workers;
@@ -500,6 +502,266 @@ fn a_failed_renewal_starts_again_no_sooner_than_5_s_after_its_start() {
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
     assert_eq!(send(started + RENEW), Ok(vec![local()]));
     assert_eq!(RAN.load(Ordering::SeqCst), 3);
+}
+
+fn refusing(ran: &AtomicUsize) -> io::Result<Vec<SocketAddr>> {
+    ran.fetch_add(1, Ordering::SeqCst);
+    Err(io::ErrorKind::ConnectionRefused.into())
+}
+
+/// The start of the renewing helper's thread moves the clock from 5 s to
+/// 9 s, so the lookup reserved at 5 s starts at 9 s, and the next renewal
+/// starts `RENEW` after 9 s.
+#[test]
+fn a_renewal_whose_helper_starts_late_spaces_the_next_from_its_lookups_start() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    const LATE: Duration = Duration::from_secs(9);
+    let lookup = Lookup::timed(|_| refusing(&RAN), || CLOCK.now());
+    let kept_at = CLOCK.now();
+    keep(
+        &lookup.kept,
+        "late.invalid:80",
+        &[local()],
+        kept_at,
+        kept_at,
+    );
+    let send = |age: Duration| {
+        CLOCK.set(age);
+        let timeout = within(Duration::from_secs(1));
+        let found = outcome(lookup.found("late.invalid:80".to_owned(), timeout));
+        assert!(eventually(|| !lock(&lookup.kept).renewing));
+        found
+    };
+    before_next_start(|| CLOCK.set(LATE));
+    assert_eq!(send(RENEW), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    assert_eq!(lock(&lookup.kept).started, Some(kept_at + LATE));
+    assert_eq!(send(LATE + RENEW - MS), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    assert_eq!(send(LATE + RENEW), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_renewal_that_no_helper_takes_records_no_start() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    const S: Duration = Duration::from_secs(1);
+    let lookup = Lookup::timed(|_| refusing(&RAN), || CLOCK.now());
+    let kept_at = CLOCK.now();
+    keep(
+        &lookup.kept,
+        "busy.invalid:80",
+        &[local()],
+        kept_at,
+        kept_at,
+    );
+    let send = |age: Duration| {
+        CLOCK.set(age);
+        let timeout = within(Duration::from_secs(1));
+        let found = outcome(lookup.found("busy.invalid:80".to_owned(), timeout));
+        assert!(eventually(|| !lock(&lookup.kept).renewing));
+        found
+    };
+    for _ in 0..LOOKUPS {
+        let held = || assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+        lookup.helpers.run(held).unwrap();
+    }
+    assert_eq!(send(6 * S), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 0);
+    assert_eq!(lock(&lookup.kept).started, None);
+    RELEASED.store(true, Ordering::SeqCst);
+    assert!(eventually(|| lookup.helpers.busy() == 0));
+    assert_eq!(send(7 * S), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    assert_eq!(send(7 * S + RENEW - MS), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    assert_eq!(send(7 * S + RENEW), Ok(vec![local()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn an_answer_of_an_earlier_lookup_leaves_a_later_lookups_answer_kept() {
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        if RAN.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Ok(vec![other()]);
+        }
+        assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+        Ok(vec![local()])
+    }
+    let lookup = Lookup::new(resolve);
+    let send = |wait| outcome(lookup.found("raced.invalid:80".to_owned(), within(wait)));
+    assert_eq!(
+        send(Duration::from_millis(50)),
+        Err(io::ErrorKind::TimedOut)
+    );
+    assert_eq!(send(WAIT), Ok(vec![other()]));
+    RELEASED.store(true, Ordering::SeqCst);
+    assert!(eventually(|| lookup.helpers.busy() == 0));
+    assert_eq!(send(WAIT), Ok(vec![other()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn an_answer_of_a_renewal_held_past_30_s_leaves_the_next_lookups_answer_kept() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        match RAN.fetch_add(1, Ordering::SeqCst) {
+            0 => Ok(vec![local()]),
+            1 => {
+                assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+                Ok(vec![local()])
+            }
+            _ => Ok(vec![other()]),
+        }
+    }
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let send = || {
+        let timeout = within(Duration::from_secs(1));
+        outcome(lookup.found("held.invalid:80".to_owned(), timeout))
+    };
+    assert_eq!(send(), Ok(vec![local()]));
+    CLOCK.set(RENEW);
+    assert_eq!(send(), Ok(vec![local()]));
+    assert!(eventually(|| RAN.load(Ordering::SeqCst) == 2));
+    CLOCK.set(KEPT);
+    assert_eq!(send(), Ok(vec![other()]));
+    RELEASED.store(true, Ordering::SeqCst);
+    assert!(eventually(|| !lock(&lookup.kept).renewing));
+    assert_eq!(send(), Ok(vec![other()]));
+    assert_eq!(RAN.load(Ordering::SeqCst), 3);
+}
+
+#[derive(Debug)]
+struct Scripted {
+    buffers: LazyBuffers,
+    reads: VecDeque<Vec<u8>>,
+    open: bool,
+}
+
+impl Scripted {
+    fn new<const N: usize>(input: usize, reads: [&[u8]; N], open: bool) -> Self {
+        Self {
+            buffers: LazyBuffers::new(input, 1),
+            reads: reads.into_iter().map(<[u8]>::to_vec).collect(),
+            open,
+        }
+    }
+}
+
+impl Transport for Scripted {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        &mut self.buffers
+    }
+
+    fn transmit_output(&mut self, _: usize, _: NextTimeout) -> Result<(), ureq::Error> {
+        Ok(())
+    }
+
+    fn await_input(&mut self, _: NextTimeout) -> Result<bool, ureq::Error> {
+        let read = self.reads.pop_front().unwrap_or_default();
+        self.buffers.input_append_buf()[..read.len()].copy_from_slice(&read);
+        self.buffers.input_appended(read.len());
+        Ok(!read.is_empty())
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.open
+    }
+}
+
+fn drained(scripted: Scripted, probing: &Arc<AtomicBool>) -> Drained<Scripted> {
+    Drained {
+        transport: scripted,
+        probing: Arc::clone(probing),
+    }
+}
+
+#[test]
+fn a_tcp_buffer_that_holds_bytes_reads_as_closed_over_an_open_socket() {
+    let probing = Arc::default();
+    let mut drained = drained(Scripted::new(64, [b"behind"], true), &probing);
+    assert!(drained.is_open());
+    assert!(drained.await_input(within(WAIT)).unwrap());
+    assert_eq!(drained.buffers().input(), b"behind");
+    assert!(!drained.is_open());
+    drained.buffers().input_consume(6);
+    assert!(drained.is_open());
+    assert!(!self::drained(Scripted::new(64, [], false), &probing).is_open());
+}
+
+#[test]
+fn a_probe_reads_nothing_from_the_socket_and_ends_at_the_tcp_transport() {
+    let probing = Arc::new(AtomicBool::new(false));
+    let mut whole = Whole {
+        transport: drained(Scripted::new(64, [b"reply"], true), &probing),
+        probing,
+    };
+    assert!(whole.is_open());
+    assert!(!whole.probing.load(Ordering::SeqCst));
+    assert!(whole.buffers().input().is_empty());
+    assert!(whole.await_input(within(WAIT)).unwrap());
+    assert_eq!(whole.buffers().input(), b"reply");
+    assert!(!whole.is_open());
+    whole.buffers().input_consume(5);
+    assert!(whole.is_open());
+}
+
+#[derive(Debug)]
+struct Holding {
+    below: Drained<Scripted>,
+    answer: Option<Result<Vec<u8>, io::ErrorKind>>,
+}
+
+impl Transport for Holding {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.below.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.below.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        let held = match self.answer.take() {
+            None => return self.below.await_input(timeout),
+            Some(Err(kind)) => return Err(ureq::Error::Io(kind.into())),
+            Some(Ok(held)) => held,
+        };
+        let buffers = self.below.buffers();
+        buffers.input_append_buf()[..held.len()].copy_from_slice(&held);
+        buffers.input_appended(held.len());
+        Ok(!held.is_empty())
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.below.is_open()
+    }
+}
+
+#[test]
+fn a_layer_that_answers_a_probe_from_what_it_holds_reads_as_closed() {
+    let owed_write_timed_out = Err(io::ErrorKind::TimedOut);
+    for answer in [Ok(&b"unasked"[..]), Ok(&b""[..]), owed_write_timed_out] {
+        let probing = Arc::new(AtomicBool::new(false));
+        let transport = Holding {
+            below: drained(Scripted::new(64, [], true), &probing),
+            answer: Some(answer.map(<[u8]>::to_vec)),
+        };
+        let mut whole = Whole { transport, probing };
+        assert!(!whole.is_open(), "{answer:?}");
+        assert!(!whole.probing.load(Ordering::SeqCst));
+        let held = answer.unwrap_or_default();
+        assert_eq!(whole.buffers().input(), held);
+        whole.buffers().input_consume(held.len());
+        assert!(whole.is_open(), "{answer:?}");
+    }
 }
 
 #[test]

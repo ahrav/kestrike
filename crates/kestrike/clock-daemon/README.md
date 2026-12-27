@@ -412,7 +412,7 @@ every other check passes. The readings stay untrusted until a record of an admit
 process has written an update behind its admission. Publications in that time carry no expiry pair. Nothing
 is deleted.
 
-A start through `SegmentV2::open_waiting`, which the soak's start takes and no other start, waits for its first trusted reading inside its clock contract's width, for at most 30 s and
+A start through `SegmentV2::open_waiting` waits for its first trusted reading inside its clock contract's width, for at most 30 s and
 only while the daemon shows that it lives. The wait ends once a second has passed in which the segment was
 not written or in which, on AArch64, no admitted process stood. A daemon that is
 stopped and whose file still stands therefore costs a start about one second, and where no record could be
@@ -421,6 +421,13 @@ segment did not open,
 where its layout is another, where disruption support is off, where the table is empty or a living daemon
 stands outside it, the start goes on at once; on x86-64, where the reader opens no path again, it also goes
 on at once where the marker device did not open. The soak's start ends its wait at a SIGTERM as well.
+
+In this tree the soak's start is the one start that opens its reader this way (`soak/bound.rs`). A start
+behind an owner whose duties hold the composition of its next start (`Composes`, module `host::duties`)
+opens its reader this way as well, with the segment path, marker path, scale, attempt count, bracket limit,
+bound and width that the composer gave its `StartClock`: the check that such an owner runs before a planned
+restart waits through this wait and judges by it. A start that opens its reader through `SegmentV2::open`
+makes no wait, so that check's answer does not hold for it.
 
 A start that held for the clock is started again. An owner whose warm load is refused for the clock ends
 `Held` and ends its process, and the supervisor's rule of `RB-activation` step 1 starts it again behind its

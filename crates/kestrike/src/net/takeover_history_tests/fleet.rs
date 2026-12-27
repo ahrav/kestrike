@@ -99,7 +99,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use crate::failover::evidence::Pair;
-use crate::failover::records::{Host, Record, RecordedPair, ShardRecord, VolumeRecord};
+use crate::failover::records::{self, Host, Record, RecordedPair, ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{self as restart_tests, Stored};
 use crate::failover::route::HighWater;
 use crate::failover::serving::State;
@@ -168,6 +168,8 @@ mod driven;
 #[cfg(test)]
 mod ended_tests;
 #[cfg(test)]
+mod exit_end_loss_tests;
+#[cfg(test)]
 mod fallback_tests;
 #[cfg(test)]
 mod handoff_tests;
@@ -180,11 +182,19 @@ mod hold_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod lost_owner_tests;
+#[cfg(test)]
+mod own_build_tests;
+#[cfg(test)]
 mod owner_tests;
 #[cfg(test)]
 mod park_tests;
 #[cfg(test)]
 mod planned_handoff_tests;
+#[cfg(test)]
+mod queue_tests;
+#[cfg(test)]
+mod reaches_tests;
 #[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
@@ -239,6 +249,9 @@ const SHARE_INTERVAL_US: u64 = 10 * ROUND_US;
 const REPAIR_SLOTS: usize = 6;
 /// The rounds `serve::teardown` drains an ended tenure's owner before it gives up and keeps the owner.
 const TEARDOWN_ROUNDS: u64 = 64;
+/// When every GET still in flight at an exited tenure's cell is a watch GET, [`Fleet::tear_down_ended`] interrupts
+/// them after this many rounds, counted from the first round a GET delays that teardown.
+const EXIT_GET_ROUNDS: u64 = 8;
 /// The static bound on a host's roles, owned shards and census entries together, in every fleet shape.
 pub(crate) const ROLES_MAX: u32 = 6;
 
@@ -293,6 +306,7 @@ pub(crate) enum Plant {
     /// device call precedes the takeover's compare-and-swap, and the period's CAS-BEFORE-DEVICE assertion over the
     /// record the fencer's connect met panics.
     EarlyDevice,
+    EnrollBack,
     /// The log of the first admitted operation of the first returning tenure of the shard at the index reads zero
     /// commits on every coverage page, so the operation precedes the tenure's fence commits.
     EarlyAdmission,
@@ -555,10 +569,12 @@ pub(crate) enum Plant {
     /// In [`Scenario::SupervisedKill`], each rerun of the owner process of the cell at the index publishes as its
     /// predecessor did, with the incarnation the core gave the run ahead of it.
     ReusedIncarnation,
+    /// `Fleet::rise` withholds the renewal handle at the start of each tenure of the single-reach shard at the index.
+    RenewalWithheld,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 90] = [
+    pub(crate) const ALL: [Self; 92] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -575,6 +591,7 @@ impl Plant {
         Self::UnbackedBlocker,
         Self::UncoveredEntry,
         Self::EarlyDevice,
+        Self::EnrollBack,
         Self::EarlyAdmission,
         Self::SettledWrite,
         Self::LoopsDown,
@@ -649,6 +666,7 @@ impl Plant {
         Self::BlockerKept,
         Self::EarlyStart,
         Self::ReusedIncarnation,
+        Self::RenewalWithheld,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -670,6 +688,7 @@ impl Plant {
             Self::UnbackedBlocker => 24,
             Self::UncoveredEntry => 25,
             Self::EarlyDevice => 26,
+            Self::EnrollBack => 40,
             Self::EarlyAdmission => 45,
             Self::SettledWrite => 50,
             Self::LoopsDown => 68,
@@ -744,6 +763,7 @@ impl Plant {
             Self::BlockerKept => 90,
             Self::EarlyStart => 107,
             Self::ReusedIncarnation => 108,
+            Self::RenewalWithheld => 120,
         }
     }
 }
@@ -801,6 +821,13 @@ impl Config {
             profile: Profile::Legal,
             scenario: Scenario::Restarts,
             drawn: cycles::Kinds::DRAWN,
+        }
+    }
+
+    pub(crate) fn reaches(root: u64) -> Self {
+        Self {
+            scenario: Scenario::Reaches,
+            ..Self::six(root)
         }
     }
 
@@ -1025,6 +1052,10 @@ impl Config {
 
     pub(crate) fn standby_silent(root: u64) -> Self {
         Self::repair(root, Scenario::StandbySilent)
+    }
+
+    pub(crate) fn held_ring(root: u64) -> Self {
+        Self::repair(root, Scenario::HeldRing)
     }
 
     pub(crate) fn double_loss(root: u64) -> Self {
@@ -1560,7 +1591,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v116-each-hold-publishes-the-status-the-product-builds-and-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place";
+    b"fleet-v118-each-look-that-ends-a-bring-up-names-the-store-version-of-its-volume-s-record";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1639,6 +1670,8 @@ pub(crate) struct ShardReport {
     pub(crate) reports: usize,
     /// The reads and the writes of each view period of the shard's standby wait, in period order.
     pub(crate) waits: Vec<(u64, u64)>,
+    /// The index in `waits` of each view period in which a process that started again owed its shard write-back.
+    pub(crate) starts: Vec<usize>,
     /// Each view period of the shard's standby wait that ended other than `Exit::Stopped`, in period order.
     pub(crate) wait_exits: Vec<owners::WaitExit>,
     /// Each standby period of the shard that ended at an exit the fleet does not model ([`owners::Wait::models`]),
@@ -1866,6 +1899,7 @@ pub(crate) struct Evidence {
     /// the stranded scan, `Fleet::volume_record` or `Fleet::volume_read` are not logged.
     pub(crate) pair_reads: Vec<oracles::PairRead>,
     pub(crate) activations: Vec<Activation>,
+    pub(crate) looks: Vec<(crate::net::ownership::Shard, Tenure, u64)>,
     pub(crate) volumes: Volumes,
     /// Each committed census version's entry count, zone by zone, and the entries the zones' censuses list when the
     /// run ends.
@@ -2472,12 +2506,7 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 #[cfg(test)]
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
-    held_attach::refuse_armed("a shared run");
-    let seeded = volumes::SEEDED.get();
-    assert!(
-        seeded.is_none(),
-        "the replacement media are seeded, and a shared run stands for zeroed media: {seeded:?}"
-    );
+    refuse_armed_cases("a shared run");
     static RUNS: std::sync::Mutex<SharedRuns> = std::sync::Mutex::new(Vec::new());
     let once = {
         let mut runs = RUNS
@@ -2495,6 +2524,24 @@ pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     once.get_or_init(|| run(config)).clone()
 }
 
+#[cfg(test)]
+fn refuse_armed_cases(entry: &str) {
+    held_attach::refuse_armed(entry);
+    ended::refuse_armed(entry);
+    owners::refuse_armed(entry);
+    handoff_faults::refuse_armed(entry);
+    let seeded = volumes::SEEDED.get();
+    assert!(
+        seeded.is_none(),
+        "the replacement media are seeded, and {entry} stands for zeroed media: {seeded:?}"
+    );
+    let no_retry = crate::host::recover::NO_RETRY.with(std::cell::Cell::get);
+    assert!(
+        !no_retry,
+        "NO_RETRY is armed, and {entry} stands for a run whose recoveries retry"
+    );
+}
+
 /// Runs `config` with the decisions of `recording`.
 ///
 /// # Errors
@@ -2505,13 +2552,13 @@ pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
 ///
 /// As `play_within` states.
 pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, Stopped> {
-    #[cfg(test)]
-    held_attach::refuse_armed("a replay");
     let replayed = config.identity();
     if replayed != recording.identity {
         let recorded = recording.identity.clone();
         return Err(Stopped::Identity { recorded, replayed });
     }
+    #[cfg(test)]
+    refuse_armed_cases("a replay");
     #[cfg(test)]
     REPLAYS.with(|count| count.set(count.get() + 1));
     play(config, || Draws::replay(recording.tape.clone()))
@@ -2603,8 +2650,9 @@ fn play_within(
 }
 
 /// The guards a run of `config`'s fleet holds while it takes its turns, each released when the value drops: the
-/// host agent mutant `config` plants, inline recovery, and the three plants a control arms for the whole run,
-/// [`Plant::IgnoredShare`], [`Plant::AckOnUnknown`] and [`Plant::LostProbersCounted`]. `Fleet::report` reads those
+/// host agent mutant `config` plants, inline recovery, and the four plants a control arms for the whole run,
+/// [`Plant::IgnoredShare`], [`Plant::AckOnUnknown`], [`Plant::LostProbersCounted`] and the zone loop's part of
+/// [`Plant::EnrollBack`]. `Fleet::report` reads the first
 /// three plants from the configuration, the duty writes' unknown replies and the thread's bypass record, so a test
 /// that plays a caller's configuration by hand (`Fleet::play_script`) holds these guards as `play_within` does.
 ///
@@ -2619,6 +2667,7 @@ fn guards(
     IgnoredShare,
     AckOnUnknown,
     LostProbersCounted,
+    Unshown,
 ) {
     // The agent guard refuses the armed controls, so it is set ahead of the guards that arm this run's own plants.
     let agent = AgentPlant::set(config);
@@ -2628,10 +2677,12 @@ fn guards(
         IgnoredShare::set(config.planted(Plant::IgnoredShare)),
         AckOnUnknown::set(config.planted(Plant::AckOnUnknown)),
         LostProbersCounted::set(config.planted(Plant::LostProbersCounted)),
+        Unshown::set(config.planted(Plant::EnrollBack)),
     )
 }
 
-/// Arms the host agent mutant a run's plant names (`Plant::EmitOnce`, `Plant::UnhealthyOnAnyHold`) on the calling
+/// Arms the host agent mutant a run's plant names (`Plant::EmitOnce`, `Plant::UnhealthyOnAnyHold`,
+/// `Plant::EnrollBack`) on the calling
 /// thread for the life of the value, and disarms it when dropped, an unwound run included. One guard at a time holds
 /// a thread's agent plants: [`AgentPlant::set`] refuses a thread that already arms one, with every other control
 /// `refuse_armed_controls` names, and [`AgentPlant::fired`] reads the agent's flag only while one is armed.
@@ -2643,6 +2694,8 @@ impl AgentPlant {
             Some("published-only")
         } else if config.planted(Plant::UnhealthyOnAnyHold) {
             Some("any-hold")
+        } else if config.planted(Plant::EnrollBack) {
+            Some("unmarked")
         } else {
             None
         }
@@ -2714,6 +2767,25 @@ impl Drop for LostProbersCounted {
     fn drop(&mut self) {
         if self.0 {
             crate::failover::zone_loop::plan::LOST_PROBERS_COUNTED.with(|plant| plant.set(false));
+        }
+    }
+}
+
+/// Sets `zone_loop::UNSHOWN` on the calling thread for the life of the value when the run plants
+/// [`Plant::EnrollBack`], and clears it when dropped, an unwound run included.
+struct Unshown(bool);
+
+impl Unshown {
+    fn set(planted: bool) -> Self {
+        crate::failover::zone_loop::UNSHOWN.set(planted);
+        Self(planted)
+    }
+}
+
+impl Drop for Unshown {
+    fn drop(&mut self) {
+        if self.0 {
+            crate::failover::zone_loop::UNSHOWN.set(false);
         }
     }
 }
@@ -2798,6 +2870,8 @@ fn refuse_armed_controls() {
         !counted,
         "the zone loop's LOST_PROBERS_COUNTED is armed: {counted}"
     );
+    let unshown = crate::failover::zone_loop::UNSHOWN.get();
+    assert!(!unshown, "the zone loop's UNSHOWN is armed: {unshown}");
     let kept = crate::host::fencer::KEEPS_COMMAND.with(std::cell::Cell::get);
     assert!(!kept, "the fencer's KEEPS_COMMAND is armed: {kept}");
     let guarded = crate::storage::write_guard::armed();
@@ -2864,6 +2938,7 @@ struct Charge {
 struct Cell {
     world: World,
     placement: Placement,
+    reach: records::Reach,
     owner: Host,
     standby: Host,
     local: Stored,
@@ -2886,6 +2961,7 @@ struct Cell {
     recoveries: Vec<Recovered>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
+    looks: Vec<(Tenure, u64)>,
     /// Each tenure that attached, a load that did not open included.
     charges: Vec<Charge>,
     blockers: Vec<String>,
@@ -2908,6 +2984,7 @@ struct Cell {
     waited: std::collections::BTreeMap<Key, u64>,
     /// The reads and the writes of each view period of the shard's standby wait, in period order.
     waits: Vec<(u64, u64)>,
+    starts: Vec<usize>,
     /// Each view period of the shard's standby wait that ended other than `Exit::Stopped`, in period order.
     wait_exits: Vec<owners::WaitExit>,
     /// Each standby period of the shard that ended at an exit the fleet does not model, with its period's kind.
@@ -2961,7 +3038,7 @@ struct Cell {
     /// `host::recover::standing` built from that period's role read. A named standby's wait and an unnamed host's
     /// wait of one cell each keep their own.
     published: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
-    /// Whether the last view period of a wait of the cell (`owners::stand_by`, `owners::unnamed`) published a
+    /// Whether the last view period of a wait of the cell (`owners::stand_by`) published a
     /// status to its period's status cell.
     period_published: std::cell::Cell<bool>,
     /// What the cell's supervisors and the incarnations of its owner processes did, in order
@@ -2988,6 +3065,7 @@ struct Cell {
     planned: Vec<(Host, bool)>,
     /// Each member whose restart or takeover of the shard holds, with the recovery its reports state.
     held: Vec<(usize, volumes::Held)>,
+    handed: Vec<(usize, volumes::Held)>,
     /// Each member's recovery attempts on the cell's volume since the member's host booted ([`Cell::attempt`]).
     attempts: Vec<(usize, u32)>,
     /// The recovery status of each host's owner process on the cell's volume since that host booted, as
@@ -3011,6 +3089,7 @@ pub(crate) struct Seed {
     /// [`seeded_suffix`] writes one removal block and returns a suffix for the capturing session with
     /// `certified = start + 1`.
     pub(crate) suffix: Option<bool>,
+    pub(crate) reach: records::Reach,
 }
 
 /// `seeded_suffix` writes a delta block for `a.named.session` to `a`'s media at `block_unit(region())`: the removal
@@ -3107,6 +3186,9 @@ impl Cell {
             cut,
             ancestry,
             standby: seed.standby.then_some(standby),
+            reach: seed.reach,
+            label: (seed.reach != records::Reach::Shared)
+                .then(|| crate::storage::volume_fixture::committed_label(&a.media)),
             ..unsuffixed
         };
         let mut successors = Vec::new();
@@ -3118,6 +3200,7 @@ impl Cell {
         }
         let mut volume = VolumeRecord {
             layout: layout(),
+            shard: Some(placement.shard),
             ..lineage_on(placement.volume, (owner, own.pair()), &successors)
         };
         // Each seeded attach binds its host's instance, as `Reconciler::record_standby` writes an entry
@@ -3171,6 +3254,7 @@ impl Cell {
         Self {
             world,
             placement,
+            reach: seed.reach,
             owner,
             standby,
             pair: own.pair(),
@@ -3186,6 +3270,7 @@ impl Cell {
             pages: record.pages.get(),
             recoveries: Vec::new(),
             unserved: Vec::new(),
+            looks: Vec::new(),
             charges: Vec::new(),
             blockers: Vec::new(),
             blocked: false,
@@ -3197,6 +3282,7 @@ impl Cell {
             lines: Vec::new(),
             waited: std::collections::BTreeMap::new(),
             waits: Vec::new(),
+            starts: Vec::new(),
             wait_exits: Vec::new(),
             unmodeled_waits: Vec::new(),
             waiting: None,
@@ -3222,6 +3308,7 @@ impl Cell {
             fresh_unread: None,
             planned: Vec::new(),
             held: Vec::new(),
+            handed: Vec::new(),
             attempts: Vec::new(),
             recovery: std::cell::RefCell::default(),
             unheld: std::cell::RefCell::default(),
@@ -3293,6 +3380,25 @@ impl Cell {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT,
             |kept| kept.1,
         )
+    }
+
+    /// Returns `true` while the cell retains a recovery status that [`Cell::mark`] recorded for `host`'s owner
+    /// process.
+    fn started(&self, host: Host) -> bool {
+        self.recovery.borrow().iter().any(|(of, _)| *of == host)
+    }
+
+    /// Each pair gives the read and write counts for one standby-wait view period, starting at `from`. A period
+    /// whose index appears in `starts` contributes one fewer read if its read count is positive and one fewer
+    /// write if its write count is positive.
+    fn judged_waits(&self, from: usize) -> Vec<(u64, u64)> {
+        let periods = self.waits.iter().enumerate().skip(from);
+        periods
+            .map(|(at, &(reads, writes))| match self.starts.contains(&at) {
+                true => (reads.saturating_sub(1), writes.saturating_sub(1)),
+                false => (reads, writes),
+            })
+            .collect()
     }
 
     /// Keeps `status` as the recovery status of `host`'s owner process: the value [`Cell::marked`] returned, after
@@ -3426,6 +3532,15 @@ impl Cell {
         let item = store.current(&Key::Volume(record.active));
         let volume = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
         own && volume.is_some_and(|volume| volume.marked(record.owner).is_some())
+    }
+
+    pub(super) fn look(&mut self, tenure: Tenure) {
+        let active = self.record_read().active;
+        let store = self.world.records.0.borrow();
+        let stored = store.current(&Key::Volume(active));
+        let version = stored.map_or(0, |item| item.version.get());
+        drop(store);
+        self.looks.push((tenure, version));
     }
 
     /// The shard's current record, read with no store request.
@@ -3994,12 +4109,20 @@ struct Fleet<'c> {
         u64,
     )>,
     retries: std::collections::BTreeSet<(usize, usize)>,
+    roleless: std::collections::BTreeSet<(usize, usize)>,
     /// Per probe request, by requester, suspect and issue time, whether a reply read ALIVE and whether one read DEAD.
     readings: std::collections::BTreeMap<(u64, u64, u64), (bool, bool)>,
     /// Each host's prepared probe key, by host, which the fleet opens probe replies under.
     probe_keys: std::collections::BTreeMap<u64, crate::failover::detect::probe::Keyed>,
     /// Each host's heartbeat key, by host, which the fleet authenticates heartbeats under.
     beat_keys: std::collections::BTreeMap<u64, crate::failover::detect::beat::BeatKey>,
+    /// Zone numbers key the host projections.
+    directories: std::collections::BTreeMap<
+        u16,
+        crate::failover::zone_loop::directory::Directory<
+            crate::failover::zone_loop::directory::HostProjection,
+        >,
+    >,
     losses: Vec<Loss>,
     host_start: u64,
     reader: crate::failover::report::Reader,
@@ -4221,6 +4344,7 @@ struct Fleet<'c> {
     draining: Vec<u64>,
     /// `Some((start, Some(end)))` holds for rounds `start..end`; `Some((start, None))` holds for rounds `start..`.
     zone_hold: Option<(u64, Option<u64>)>,
+    sealing: Option<u16>,
     /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
     /// host has: such a tenure publishes no checkpoint and starts no roll at its bound.
     plain: Vec<usize>,
@@ -4241,8 +4365,15 @@ struct Fleet<'c> {
     /// The kept-owner case's knob: every teardown after a `Rerun` or `Held` exit reads as one whose owner kept its
     /// custody, as a teardown that ran past its patience does.
     kept_owner: bool,
+    /// For each cell whose tenure named an exit with a GET in flight at the cell: that tenure, and the round at which
+    /// [`Fleet::tear_down_ended`] first held its teardown for the GET.
+    exit_waits: std::collections::BTreeMap<usize, (Tenure, u64)>,
     /// The retired-park control's knob: a retired serving tenure's parked process publishes no status.
     park_unpublished: bool,
+    /// When true, [`Fleet::control_wave`] sends the apart case's restart on the first tick at which
+    /// [`Fleet::rising_at`] lists zero bring-ups for [`waves::APART`]. A GET of the cell's recovery sweep can be in
+    /// flight on that tick.
+    restart_in_sweep: bool,
     /// The held witness: the entry the standby's period read out of its inbox, and the round of that read. The
     /// inbox holds no entry for its member and volume from then on, so `Fleet::deliver` queues a later witness
     /// behind it and replaces nothing. The witness stays held until its period ends (`Fleet::run_hosts`). The host
@@ -4258,6 +4389,8 @@ struct Fleet<'c> {
         ),
         u64,
     )>,
+    /// If the period holding `held_witness` reads its clock before stalling, `held_read` stores that reading.
+    held_read: Option<u64>,
     /// The runnable-actor decisions [`Fleet::runnable`] recorded. A decision the replay refused is not among them.
     actor_turns: u64,
     /// Whether [`Fleet::runnable`] records the round's runnable actors: true in every run but the replay control's
@@ -4408,9 +4541,11 @@ impl<'c> Fleet<'c> {
             takeover_blockers: Vec::new(),
             nominated: VecDeque::new(),
             retries: std::collections::BTreeSet::new(),
+            roleless: std::collections::BTreeSet::new(),
             readings: std::collections::BTreeMap::new(),
             probe_keys: std::collections::BTreeMap::new(),
             beat_keys: std::collections::BTreeMap::new(),
+            directories: std::collections::BTreeMap::new(),
             losses: Vec::new(),
             host_start: 0,
             reader: crate::failover::report::Reader::default(),
@@ -4483,13 +4618,17 @@ impl<'c> Fleet<'c> {
             capturing: Vec::new(),
             draining: Vec::new(),
             zone_hold: None,
+            sealing: None,
             plain,
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,
             witness_hold: None,
             kept_owner: false,
+            exit_waits: std::collections::BTreeMap::new(),
             park_unpublished: false,
+            restart_in_sweep: false,
             held_witness: None,
+            held_read: None,
             actor_turns: 0,
             record_actors: true,
             parks: Vec::new(),
@@ -5257,7 +5396,9 @@ impl<'c> Fleet<'c> {
     }
 
     /// Ends each shard's current tenure whose serving turn named a `Rerun`, a `Deposed` or a `Retire` exit, as `serve`
-    /// does ([`Fleet::tear_down`]). A tenure with a GET in flight waits for the GET's outcome. A `Stopped` exit keeps
+    /// does ([`Fleet::tear_down`]). A tenure with a GET in flight waits for the GET's outcome. Where every GET in
+    /// flight at its cell is a loss's watch GET, the tenure waits [`EXIT_GET_ROUNDS`] rounds, and each watch GET
+    /// still in flight then settles as interrupted ([`Fleet::interrupt`]). A `Stopped` exit keeps
     /// the tenure in its slot. After a `Retire` exit whose owner shut down, the process parks with the tenure's last
     /// status (`Fleet::park_retired`), which carries the flip request. After a `Rerun` exit, when the owner shut down
     /// and the shard record still names the tenure's host owner, the process's next incarnation is queued
@@ -5277,13 +5418,34 @@ impl<'c> Fleet<'c> {
         let ended: Vec<usize> = (0..self.cells.len())
             .filter(|&at| live[at].as_ref().is_some_and(awaits_teardown) && self.stepping(at))
             .collect();
+        // A wait belongs to the tenure that opened it, for as long as that tenure holds its slot under its exit.
+        self.exit_waits.retain(|at, (tenure, _)| {
+            let holds = |serving: &Serving<'_>| serving.tenure == *tenure;
+            ended.contains(at) && live[*at].as_ref().is_some_and(holds)
+        });
         for at in ended {
-            if self.flights.iter().any(|flight| flight.at == at)
-                || self.recovering == Some(at)
-                || self.rising_at(at)
-            {
+            if self.recovering == Some(at) || self.rising_at(at) {
                 continue;
             }
+            if self.flights.iter().any(|flight| flight.at == at) {
+                let tenure = live[at].as_ref().expect("the ended tenure").tenure;
+                let (_, since) = *(self.exit_waits.entry(at)).or_insert((tenure, self.round));
+                let watch = |flight: &Flight| {
+                    matches!(flight.purpose, Purpose::Neighbour | Purpose::Beside)
+                };
+                let mut here = self.flights.iter().filter(|flight| flight.at == at);
+                if !here.all(watch) || self.round < since.saturating_add(EXIT_GET_ROUNDS) {
+                    continue;
+                }
+                let (cut, kept): (Vec<Flight>, Vec<Flight>) = std::mem::take(&mut self.flights)
+                    .into_iter()
+                    .partition(|flight| flight.at == at);
+                self.flights = kept;
+                for flight in cut {
+                    self.interrupt(flight);
+                }
+            }
+            self.exit_waits.remove(&at);
             let serving = live[at].take().expect("the ended tenure");
             let rerun = (serving.duty_exit.clone())
                 .filter(|exit| matches!(exit, crate::host::Exit::Rerun(_)));
@@ -6063,10 +6225,11 @@ impl<'c> Fleet<'c> {
     ///
     /// The duties are built as a deployed owner's are, through `Duties::capturing` and `Duties::rolling` under
     /// [`roll_cap`]. The capture policy follows the tenure's source. A tenure that attached cold, over a record that
-    /// named no checkpoint, takes [`open_policy`]: its first pass is due at its open, so the record names a
-    /// checkpoint of that tenure and a later restart or takeover of the shard loads warm. A tenure that loaded a
-    /// named checkpoint takes [`standing_policy`], whose time ceiling no run reaches, so it publishes only when its
-    /// suffix makes a publication due. A cell of [`Fleet::capturing`] takes [`open_policy`] for every tenure. With
+    /// named no checkpoint, owes its first publication from its open under any capture policy (`Duties::settle`),
+    /// so the record names a checkpoint of that tenure and a later restart or takeover of the shard loads warm; it
+    /// takes [`open_policy`], whose time ceiling places its later passes. A tenure that loaded a named checkpoint
+    /// takes [`standing_policy`], whose time ceiling no run reaches, so it publishes only when its suffix makes a
+    /// publication due. A cell of [`Fleet::capturing`] takes [`open_policy`] for every tenure. With
     /// the roll cap, a tenure whose capture start finds no free checkpoint slot rolls: its duties end
     /// `Rerun(Planned)` and its process's next incarnation restarts the shard in place. A cell of [`Fleet::plain`]
     /// gets the duties with neither builder. In a scenario whose duties take planned requests,
@@ -6133,7 +6296,7 @@ impl<'c> Fleet<'c> {
             false => standing_policy(now_us),
         };
         match duties.capturing(policy, crate::storage::EngineBudget::unlimited()) {
-            Ok(duties) => duties.rolling(roll_cap()),
+            Ok(duties) => duties.rolling(roll_cap(), 0),
             Err(refused) => panic!("cell {at}'s duties refused the capture policy: {refused:?}"),
         }
     }
@@ -6319,7 +6482,7 @@ impl<'c> Fleet<'c> {
                     splits,
                 },
                 waits: (!self.hosts.is_empty())
-                    .then(|| oracles::Waits::of(&cell.waits[neighbor.waits..])),
+                    .then(|| oracles::Waits::of(&cell.judged_waits(neighbor.waits))),
             });
         }
     }
@@ -6455,6 +6618,10 @@ impl<'c> Fleet<'c> {
     fn report(&self, live: &Live<'_>, decisions: u64, tape: Vec<u8>) -> Report {
         for cell in &self.cells {
             let (world, shard) = (&cell.world, cell.placement.shard);
+            assert!(
+                cell.reach == records::Reach::Shared || world.reservation.borrow().log.is_empty(),
+                "the single-reach device of shard {shard:?} took a reservation command"
+            );
             let rows = world.events.iter().filter_map(|event| match event {
                 super::Event::Dropped { tenure, cut, cause } => Some((*tenure, *cut, *cause)),
                 _ => None,
@@ -6472,6 +6639,12 @@ impl<'c> Fleet<'c> {
         let volume_histories = self.volume_histories();
         let attached = self.attached(&volume_histories);
         let standby_local = self.standby_local();
+        let looks: Vec<_> = (self.cells.iter())
+            .flat_map(|cell| {
+                let shard = cell.placement.shard;
+                (cell.looks.iter()).map(move |&(tenure, version)| (shard, tenure, version))
+            })
+            .collect();
         let activations: Vec<_> = (self.activations.iter())
             .map(|&(at, tenure, host, ended)| (self.cells[at].placement.shard, tenure, host, ended))
             .collect();
@@ -6497,7 +6670,7 @@ impl<'c> Fleet<'c> {
                     shard: cell.placement.shard,
                     serving: (serving.as_ref())
                         .is_some_and(|serving| serves(cell, serving, record)),
-                    standby: record.standby.is_some(),
+                    standby: cell.reach != records::Reach::Shared || record.standby.is_some(),
                     blockers: usize::from(cell.blocked),
                     withdrawals: cell.withdrawals,
                     rounds: (cell.recoveries.iter())
@@ -6562,6 +6735,7 @@ impl<'c> Fleet<'c> {
             volume_histories,
             pair_reads: Vec::new(),
             activations,
+            looks,
             volumes: self.volumes(),
             censuses,
             census_entries: (1..=self.config.shape.zones)
@@ -6634,6 +6808,7 @@ impl<'c> Fleet<'c> {
                     unserved: cell.unserved.clone(),
                     reports: cell.reports,
                     waits: cell.waits.clone(),
+                    starts: cell.starts.clone(),
                     wait_exits: cell.wait_exits.clone(),
                     unmodeled_waits: cell.unmodeled_waits.clone(),
                     supervised: cell.supervised.borrow().clone(),
@@ -6918,10 +7093,14 @@ fn serves(cell: &Cell, serving: &Serving<'_>, record: &ShardRecord) -> bool {
     };
     let route = cell.world.routes.route(cell.placement.shard);
     let authority = serving.owner.authority_report();
+    let windowed = match authority.basis {
+        Some(crate::storage::Basis::Record) => authority.refusal.is_none(),
+        _ => authority.report_age_us.is_some_and(|age| age < WINDOW),
+    };
     serving.tenure == named
         && serving.duty_exit.is_none()
         && authority.state == State::Serving
-        && authority.report_age_us.is_some_and(|age| age < WINDOW)
+        && windowed
         && serving.owner.readiness() == Readiness::Live
         && serving.client.state() == SessionState::Active
         && matches!(route, Some(HighWater::Bound(_)))
@@ -7044,10 +7223,12 @@ fn capture_policy(ceiling_ns: u64, start_ns: u64) -> crate::storage::CapturePoli
         .expect("the fleet's capture policy")
 }
 
-/// The capture policy of a tenure that opens at `now_us` and whose first pass is due at its open: a time ceiling of
-/// `now_us` from a start of zero, and so due again once the tenure has served as long as the run had run when it
-/// opened. The volume's layout holds three checkpoint slots and a tenure writes each slot at most once, so the
-/// tenure's fourth start finds no free slot and makes its roll due.
+/// The capture policy of a tenure that opens at `now_us`: a time ceiling of `now_us` from a start of zero, due at
+/// the open, which places the first pass of a tenure that loaded a named checkpoint, and due again once the tenure
+/// has served as long as the run had run when it opened. A cold tenure's first pass is due at its open whatever the
+/// ceiling (`Duties::settle`), and the ceiling places its later passes. The volume's layout holds three checkpoint
+/// slots and a tenure writes each slot at most once, so the tenure's fourth start finds no free slot and makes its
+/// roll due.
 fn open_policy(now_us: u64) -> crate::storage::CapturePolicy {
     capture_policy(now_us.saturating_mul(1_000).max(1), 0)
 }

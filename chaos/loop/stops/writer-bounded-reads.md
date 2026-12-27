@@ -82,8 +82,10 @@ starts from the changed tree before the sitting has approved.
 ## Options
 
 1. **The change lands behind its sitting, and the twelve runs are made again once.**
-   The twelve runs are made again under new run ids on one archive built at the
-   remake's head, in the one make that also serves the other two changes of the sitting
+   The twelve runs are made again under new run ids on one base archive built at the
+   remake's head, beside the ordering control's separately modified archive and the
+   reach control's separately modified `campaign` binary, in the one make that also
+   serves the other two changes of the sitting
    and the freeze of cells-start-scan-parses, and the twelve pairs above leave the tree
    in the commit that adds their replacements. Each remade receipt is read against the
    verdict of the receipt it replaces. Undo: revert the merge. The revert is itself an

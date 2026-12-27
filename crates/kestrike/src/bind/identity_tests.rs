@@ -37,7 +37,7 @@ use crate::exact_child;
 #[test]
 fn the_check_s_result_is_no_wider_for_the_claimed_node_s_path() {
     type Asked = RefCell<Vec<&'static str>>;
-    type Pause<'p> = &'p dyn Fn(Duration);
+    type Pause<'p> = &'p dyn Fn(Duration) -> bool;
     fn width_of<T>(_: fn(&Host, &str, bool, &Asked, Pause<'_>) -> T) -> usize {
         size_of::<T>()
     }
@@ -213,6 +213,56 @@ fn ambiguous_foreign_and_malformed_identities_refuse() {
         none.host.resolve(&DeviceRequest::ebs(VOLUME)),
         Err(IdentityError::Namespaces(0))
     );
+}
+
+#[test]
+fn a_namespace_name_with_a_leading_zero_is_refused_alone_and_beside_the_kernel_s_own() {
+    let fixture = Fixture::new(4096);
+    let class = fixture.host.sys.join("class/nvme");
+    let resolved = || {
+        let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+        found.map(|controller| controller.namespace)
+    };
+    let renamed = |from: &str, to: &str| fs::rename(class.join(from), class.join(to)).unwrap();
+    fs::create_dir(class.join("nvme1/nvme1n01")).unwrap();
+    assert_eq!(resolved(), Err(IdentityError::Namespaces(2)));
+    fs::remove_dir(class.join("nvme1/nvme1n01")).unwrap();
+    assert_eq!(resolved().as_deref(), Ok("nvme1n1"));
+
+    let unnamed = Err(IdentityError::Attribute("namespace"));
+    renamed("nvme1/nvme1n1", "nvme1/nvme1n01");
+    assert_eq!(resolved(), unnamed);
+    renamed("nvme1/nvme1n01", "nvme1/nvme1n10");
+    assert_eq!(resolved().as_deref(), Ok("nvme1n10"));
+    renamed("nvme1/nvme1n10", "nvme1/nvme01n1");
+    renamed("nvme1", "nvme01");
+    assert_eq!(resolved(), unnamed);
+}
+
+#[test]
+fn a_namespace_with_a_number_the_kernel_does_not_print_names_no_character_node() {
+    let checked = |controller: &str, namespace: &str| {
+        let fixture = Fixture::new(4096);
+        fixture.controller(controller, "0000:00:1d.0", "vol0123456789abcdef1", 4096);
+        let class = format!("sys/class/nvme/{controller}");
+        for entry in [&*class, "sys/block", "sys/class/block", "dev"] {
+            let entry = fixture.root.join(entry);
+            let made = entry.join(format!("{controller}n1"));
+            fs::rename(made, entry.join(namespace)).unwrap();
+        }
+        fixture.host.check_unused(namespace).map(drop)
+    };
+    assert_eq!(checked("nvme90", "nvme90n10"), Ok(()));
+    for (controller, namespace) in [
+        ("nvme090", "nvme090n1"),
+        ("nvme90", "nvme90n01"),
+        ("nvme90", "nvme90n00"),
+        ("nvme90", "nvme90n"),
+        ("nvme90", "nvme90n1x"),
+    ] {
+        let unnamed = Err(IdentityError::Unverifiable("devices"));
+        assert_eq!(checked(controller, namespace), unnamed, "{namespace}");
+    }
 }
 
 #[test]
@@ -540,6 +590,19 @@ fn refuses_open_character_node(node: &str, sysfs: &str) {
         Err(IdentityError::InUse("nvme1n1".into())),
         "{node} open in process 4242"
     );
+}
+
+#[test]
+fn a_namespace_that_its_named_controller_does_not_list_is_unverifiable() {
+    let fixture = Fixture::new(4096);
+    let checked = || fixture.host.check_unused("nvme1n1").map(drop);
+    assert_eq!(checked(), Ok(()));
+    let controller = fixture.host.sys.join("class/nvme/nvme1");
+    fs::rename(controller.join("nvme1n1"), controller.join("nvme1c1n1")).unwrap();
+    let generic = fixture.host.dev.join("ng1n1");
+    fs::write(&generic, "").unwrap();
+    fixture.open(4242, &generic);
+    assert_eq!(checked(), Err(IdentityError::Unverifiable("devices")));
 }
 
 /// A process that holds the namespace's generic node `ng<c>n<n>` open is a
@@ -995,7 +1058,7 @@ fn a_caller_the_walk_would_refuse_reads_the_capability_label_ahead_of_the_first_
     // caller the same way.
     assert_eq!(
         (capability.host)
-            .check_unused_through("nvme1n1", false, &RefCell::default(), &|_| ())
+            .check_unused_through("nvme1n1", false, &RefCell::default(), &|_| true)
             .map(drop),
         Err(IdentityError::Unverifiable("processes-capability")),
         "a caller without the capability, in the check without closing passes"
@@ -1585,6 +1648,12 @@ fn a_walker_that_panics_fails_the_walk() {
     );
 }
 
+/// `refuse_new_threads` makes each later start of a thread by the calling thread fail with `EAGAIN`.
+fn refuse_new_threads() {
+    super::tool_tests::refuse(libc::SYS_clone3, libc::EAGAIN);
+    super::tool_tests::refuse(libc::SYS_clone, libc::EAGAIN);
+}
+
 /// A walker thread that cannot start fails the walk as a failed walker. A
 /// filter answers this thread's calls that start a thread with `EAGAIN`,
 /// as a host at its limit of threads does, so no walker starts and the
@@ -1608,8 +1677,7 @@ fn a_walker_that_cannot_start_fails_the_walk_under_the_walker_label() {
                 Ok(vec![held]),
                 "premise: a walk whose walkers start names the device"
             );
-            super::tool_tests::refuse(libc::SYS_clone3, libc::EAGAIN);
-            super::tool_tests::refuse(libc::SYS_clone, libc::EAGAIN);
+            refuse_new_threads();
             let refused = (fixture.host).opened_through(|node| node == held, false);
             assert_eq!(refused, Err(Unanswered::Walker));
             assert_eq!(
@@ -4638,7 +4706,7 @@ struct BackstoreCheck {
 fn check_beside_a_moving_backstore(moves: bool) -> BackstoreCheck {
     const PADDING: u32 = 20_000;
     const PROCESSES: u32 = 2_000;
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     let core = fixture.host.sys.join("kernel/config/target/core");
     for adapter in 0..3 {
         fs::create_dir_all(core.join(format!("fileio_{adapter}"))).unwrap();
@@ -4947,7 +5015,7 @@ fn check_beside_a_use_handed_over(
 ) -> Result<(), IdentityError> {
     use std::io::Write;
     use std::os::unix::fs::symlink;
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     for (entry, text) in idle {
         match text {
             Some(text) => fixture.file(entry, text),
@@ -5211,7 +5279,7 @@ fn checked_across_lun_moves(every_pass: bool) -> ([Result<(), IdentityError>; 3]
     use std::sync::atomic::{AtomicBool, Ordering};
     const FUNCTION: &str = "sys/kernel/config/usb_gadget/g1/functions/mass_storage.usb0";
     const USED: &str = "/dev/nvme1n1\n";
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     let function = fixture.root.join(FUNCTION);
     for lun in ["lun.0", "lun.1", "lun.2"] {
         fixture.file(&format!("{FUNCTION}/{lun}/file"), "\n");
@@ -5329,7 +5397,7 @@ fn checked_across_target_moves(every_pass: bool) -> ([Result<(), IdentityError>;
     const NAMESPACES: &str =
         "sys/kernel/config/nvmet/subsystems/nqn.2026-11.test:export/namespaces";
     const USED: &str = "/dev/nvme1n1\n";
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     let namespaces = fixture.root.join(NAMESPACES);
     for nsid in ["1", "2", "3"] {
         fixture.file(&format!("{NAMESPACES}/{nsid}/enable"), "0\n");
@@ -5452,7 +5520,7 @@ fn checked_across_heartbeat_moves(every_pass: bool) -> ([Result<(), IdentityErro
     use std::sync::atomic::{AtomicBool, Ordering};
     const HEARTBEAT: &str = "sys/kernel/config/cluster/c1/heartbeat";
     const USED: &str = "nvme1n1\n";
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     let heartbeat = fixture.root.join(HEARTBEAT);
     for region in ["0123ABCD", "4567EF01", "89AB2345"] {
         fixture.file(&format!("{HEARTBEAT}/{region}/dev"), "");
@@ -5627,7 +5695,12 @@ fn checked_with_paused_backend(
                 // then a second open would add its answer to the same read.
                 // The next read waits in its open with no descriptor, so
                 // this wait does not open the FIFO and end that read empty.
+                // `done` signals that `check_unused` has completed its FIFO
+                // reads.
                 while held_open(pause) {
+                    if done.load(Ordering::SeqCst) {
+                        return;
+                    }
                     thread::sleep(Duration::from_millis(1));
                 }
             }
@@ -6284,7 +6357,7 @@ fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
     };
     let asked = RefCell::default();
     let checked = (fixture.host)
-        .check_unused_through("nvme1n1", true, &asked, &|_| ())
+        .check_unused_through("nvme1n1", true, &asked, &|_| true)
         .map(drop);
     // A check that never read a FIFO releases the writer here.
     while !writer.is_finished() {
@@ -6935,7 +7008,7 @@ fn check_beside_a_moving_export(base: &Path, moves: bool) -> Option<ExportCheck>
     })
 }
 
-/// The base directories the export fixture is tried under, in their order: the temporary directory, then `/dev/shm` where that is a tmpfs.
+/// The export fixture tries the scratch base first, then `/dev/shm` if it is a distinct tmpfs base.
 fn export_bases() -> Vec<PathBuf> {
     let temp = temp_base();
     let shm = tmpfs_or_temp_dir();
@@ -6947,7 +7020,7 @@ fn export_bases() -> Vec<PathBuf> {
 }
 
 /// What a case of the export fixture reports where no base holds the fixture.
-const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "not run: neither the temporary directory nor `/dev/shm` lists its entries in an order the export fixture can be built on";
+const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "not run: neither the scratch base nor `/dev/shm` lists its entries in an order the export fixture can be built on";
 
 /// Runs `check` under the first of `bases` that holds its fixture, up to five times there, and returns the first run that `placed` what the case needs placed. A run answers `None` where the file system under its base cannot hold the fixture, which is fixed for the base, so the first run under a base decides: the next base is then taken, and the answer is `None` where no base holds the fixture.
 ///
@@ -7295,6 +7368,34 @@ fn the_binder_s_and_the_attach_s_id_reads_share_one_bound_and_one_trim() {
     }
 }
 
+#[test]
+fn the_report_s_instance_is_the_binder_s_shown_id_where_that_is_an_instance_id() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::report::shown_instance;
+    let fixture = Fixture::new(512);
+    let shown = fixture.host.shown_instance_and_boot();
+    assert_eq!(shown, Some((INSTANCE.to_owned(), BOOT.to_owned())));
+    let stated = shown_instance(&fixture.host);
+    assert_eq!(
+        stated.map(|id| id.as_str().to_owned()),
+        Some(INSTANCE.to_owned())
+    );
+    assert_eq!(stated, InstanceId::new(INSTANCE));
+    for text in [
+        "i".repeat(4097),
+        "i-0123".to_owned(),
+        "I-0123456789ABCDEF0".to_owned(),
+        String::new(),
+    ] {
+        fixture.file("sys/devices/virtual/dmi/id/board_asset_tag", &text);
+        assert_eq!(shown_instance(&fixture.host), None, "{text:?}");
+    }
+    fixture.file("sys/devices/virtual/dmi/id/board_asset_tag", INSTANCE);
+    fs::remove_file(fixture.host.proc.join("sys/kernel/random/boot_id")).unwrap();
+    assert_eq!(fixture.host.shown_instance_and_boot(), None);
+    assert_eq!(shown_instance(&fixture.host), InstanceId::new(INSTANCE));
+}
+
 /// On a five-second timeout, the helper tries to unblock the reader before joining it and failing the test.
 fn within_five_seconds<T: Send + 'static>(
     fifo: &Path,
@@ -7436,12 +7537,65 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
         cut,
         Err("the mount table exceeds 67108864 bytes".to_owned())
     );
-    fs::remove_file(fixture.host.proc.join("thread-self/mountinfo")).unwrap();
+    let table = fixture.host.proc.join("thread-self/mountinfo");
+    fs::remove_file(&table).unwrap();
     let absent = fixture
         .host
         .mount_table()
-        .map_err(|error| error.to_string());
-    assert_eq!(absent, Err("the mount table is unreadable".to_owned()));
+        .map_err(|error| (error.kind(), error.to_string()));
+    let cause = io::Error::from_raw_os_error(libc::ENOENT);
+    let line = format!(
+        "the mount table is unreadable: {}: {cause}",
+        table.display()
+    );
+    assert_eq!(absent, Err((io::ErrorKind::Other, line)));
+}
+
+#[test]
+fn a_mount_table_whose_open_meets_the_descriptor_limit_reads_as_that_limit() {
+    exact_child::run(
+        "bind::identity_tests::a_mount_table_whose_open_meets_the_descriptor_limit_reads_as_that_limit",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(512);
+            let read = fixture.host.mount_table().is_ok();
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `limit` is writable for one record.
+            assert_eq!(
+                unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+                0
+            );
+            let zero = libc::rlimit {
+                rlim_cur: 0,
+                ..limit
+            };
+            // SAFETY: `zero` is one initialized record; the lowered limit stays inside this one-case child.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &zero) }, 0);
+            let refused = fixture.host.mount_table();
+            // SAFETY: `limit` is one initialized record.
+            let restored = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+            assert_eq!(restored, 0, "{}", io::Error::last_os_error());
+            let cause = refused.as_ref().err().and_then(|error| {
+                let source = std::error::Error::source(error.get_ref()?)?;
+                source.downcast_ref::<io::Error>()?.raw_os_error()
+            });
+            let said = refused.map_err(|error| (error.kind(), error.to_string()));
+            let line = format!(
+                "the mount table is unreadable: {}: Too many open files (os error 24)",
+                fixture.host.proc.join("thread-self/mountinfo").display()
+            );
+            drop(fixture);
+            assert_eq!(
+                (read, said, cause),
+                (true, Err((io::ErrorKind::Other, line)), Some(libc::EMFILE)),
+                "(the table reads ahead of the limit, the read at a soft limit of no descriptor, the error \
+                 number of its cause)"
+            );
+        },
+    );
 }
 
 fn own_thread_status(fixture: &Fixture) {
@@ -11269,6 +11423,19 @@ fn a_held_configfs_directory_counts_only_as_the_root_of_its_listed_mount() {
 
 #[test]
 fn a_table_case_s_body_outside_a_one_case_child_panics_ahead_of_its_threads() {
+    const ID: &str = "bind::identity_tests::a_table_case_s_body_outside_a_one_case_child_panics_ahead_of_its_threads";
+    const UNMARKED: &str = "KESTRIKE_IDENTITY_TESTS_UNMARKED";
+    const BOUND: Duration = Duration::from_secs(20);
+    static OUTLASTED: kept_threads::Kept<()> = kept_threads::Kept::new();
+    if std::env::var_os(UNMARKED).is_none() {
+        let env = [(UNMARKED, OsStr::new("1"))];
+        let child = exact_child::ExactChild::spawn_under("env", &["-u", "EXACT_CHILD"], ID, &env);
+        let child = child.expect("the unmarked process starts");
+        let outcome = child.finish(std::time::Instant::now() + CHILD_DEADLINE);
+        assert!(exact_child::credited(ID, &outcome), "{outcome:?}");
+        return;
+    }
+    exact_child::report(&exact_child::entered(ID));
     let bodies: [(&str, fn()); 2] = [
         (
             "the shared table",
@@ -11280,8 +11447,9 @@ fn a_table_case_s_body_outside_a_one_case_child_panics_ahead_of_its_threads() {
         ),
     ];
     for (named, body) in bodies {
-        let (told, ended) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let (told, ended) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            refuse_new_threads();
             let refused = std::panic::catch_unwind(body).err();
             let text = refused.and_then(|refused| {
                 let text = refused
@@ -11291,8 +11459,19 @@ fn a_table_case_s_body_outside_a_one_case_child_panics_ahead_of_its_threads() {
             });
             let _ = told.send(text);
         });
-        let text = ended.recv_timeout(std::time::Duration::from_secs(20));
-        let text = text.unwrap_or_else(|_| panic!("{named}: the body stayed past 20 seconds"));
+        let text = match ended.recv_timeout(BOUND) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                OUTLASTED.keep([worker]);
+                panic!("{named}: the body stayed past {BOUND:?}");
+            }
+            // A message means the worker reached its final send; a disconnect means the worker dropped the
+            // sole sender.
+            told => {
+                let ended = worker.join();
+                ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                told.unwrap_or_else(|_| panic!("{named}: the worker ended with no report"))
+            }
+        };
         let refused = text.is_some_and(|text| text.contains("belongs in a one-case child"));
         assert!(refused, "{named}");
     }

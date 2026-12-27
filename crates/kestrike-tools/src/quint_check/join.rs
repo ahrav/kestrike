@@ -139,6 +139,18 @@ const PROJECTIONS: &[Row] = &[
                     "action fallback = all { joint(",
                 )],
             ),
+            (
+                "acknowledged-entry-stays-live",
+                "InvalidationNotReinstated",
+                "witnessAckedExcludedRetained",
+                &[(
+                    "P::drop(r.k - 1, \"invalidate\")",
+                    concat!(
+                        "P::issuing, P::tick(\"invalidate\"), ",
+                        "P::st' = { ...P::st, acked: P::st.acked.union(Set(P::st.live.get(r.k - 1))) }"
+                    ),
+                )],
+            ),
         ],
     },
     Row {

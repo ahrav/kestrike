@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -610,7 +610,23 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     // paths' numbers. The answer holds the files and not their names: a file that takes the key file's name
     // behind it is another file, and the held one reads as it did.
     let numbers = |path: &Path| identity(path).unwrap();
+    crate::bind::CALLS.set(0);
     let held = provision.kept().unwrap();
+    let opens = crate::bind::CALLS.replace(0);
+    let pins = [&config, &keys].map(|path| {
+        let flags = crate::bind::fixture::flags_at(path);
+        flags
+            .iter()
+            .map(|flags| flags & libc::O_PATH != 0)
+            .collect()
+    });
+    assert_eq!(
+        (opens, pins),
+        (2, [vec![true], vec![true]]),
+        "(the bind module's bounded opens the answer made, whether each descriptor that names [the \
+         configuration, the key file] holds `O_PATH`): an open through the standard library's options counts \
+         nothing there"
+    );
     let named: Vec<_> = (held.iter())
         .map(|(_, numbers, what)| (*numbers, *what))
         .collect();
@@ -676,6 +692,79 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     fs::remove_file(&keys).unwrap();
     assert_eq!(provision.kept().map(|held| held.len()), Ok(1));
     assert_eq!(reset(&mut lock), Ok(0));
+}
+
+/// A reset empties the supervisor's record and the open file in place and counts neither as removed: each
+/// keeps its name and its inode, so a supervisor that holds the record appends on from its new end, and a
+/// state directory that holds neither gains neither. Ahead of the first removal each of the two names is held
+/// to a regular file with one link that is no kept file: under the key file's own file at the open file's
+/// name, under a record that has a second name, and under a directory at the record's name, the reset ends
+/// with its line, the store's entry stands and no file is emptied, the file behind the second name among
+/// them. A reset that removed the two files would leave the supervisor's later lines in a file no name
+/// links, and one that emptied a file with a second name would lose the bytes that name holds.
+#[test]
+fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept_or_linked_file_under_either_name()
+ {
+    use std::io::Write;
+    let rig = Rig::new();
+    let keys = rig.files.path("principals.1");
+    fs::write(&keys, b"a key file").unwrap();
+    let (provision, _) = rig.provision();
+    let store = rig.state.path("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    let (record, open) = (rig.state.path("supervisor"), rig.state.path("open"));
+    let mut lock = rig.lock();
+    assert_eq!(provision.reset(&mut lock), Ok(0));
+    let stand = |path: &Path| fs::exists(path).unwrap();
+    assert_eq!((stand(&record), stand(&open)), (false, false));
+
+    let mut supervisor = fs::OpenOptions::new();
+    let mut supervisor = supervisor.append(true).create(true).open(&record).unwrap();
+    supervisor.write_all(b"start volume=vol-0a\n").unwrap();
+    fs::write(&open, b"open volume=vol-0a\n").unwrap();
+    fs::write(store.join("watermark"), b"a record").unwrap();
+    let numbers = [identity(&record).unwrap(), identity(&open).unwrap()];
+    assert_eq!(
+        provision.reset(&mut lock),
+        Ok(1),
+        "the store's entry alone is removed"
+    );
+    assert_eq!(fs::read(&record).unwrap(), b"");
+    assert_eq!(fs::read(&open).unwrap(), b"");
+    assert_eq!(
+        [identity(&record).unwrap(), identity(&open).unwrap()],
+        numbers
+    );
+    supervisor.write_all(b"end volume=vol-0a\n").unwrap();
+    assert_eq!(fs::read(&record).unwrap(), b"end volume=vol-0a\n");
+
+    fs::write(store.join("watermark"), b"a record").unwrap();
+    fs::remove_file(&open).unwrap();
+    fs::hard_link(&keys, &open).unwrap();
+    let before = rig.entries();
+    let refused = "supervisor's records: the entry \"open\" of the state directory is the principal key \
+                   file under another name, which a reset keeps; nothing is removed";
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(rig.entries(), before, "nothing is removed or emptied");
+    assert_eq!(fs::read(store.join("watermark")).unwrap(), b"a record");
+
+    fs::remove_file(&open).unwrap();
+    let copy = rig.files.path("supervisor.kept");
+    fs::hard_link(&record, &copy).unwrap();
+    let before = rig.entries();
+    let refused = "supervisor's records: the entry \"supervisor\" of the state directory has more than one \
+                   link, and a reset empties it in place; nothing is removed";
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(rig.entries(), before, "nothing is removed or emptied");
+    assert_eq!(fs::read(&copy).unwrap(), b"end volume=vol-0a\n");
+    fs::remove_file(&copy).unwrap();
+
+    fs::remove_file(&record).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&record).unwrap();
+    let refused = "supervisor's records: the entry \"supervisor\" of the state directory is no regular \
+                   file, and a reset empties records alone; nothing is removed";
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(fs::read(store.join("watermark")).unwrap(), b"a record");
 }
 
 /// A reset refuses where the configuration no longer stands at its path. The loader read it there ahead of
@@ -811,6 +900,16 @@ fn a_provision_that_exits_behind_a_staging_link_under_a_mask_that_clears_the_own
         let lock = OwnerLock::acquire(Path::new(&env(CUT_STATE))).expect("the state lock");
         // SAFETY: `umask` reads no memory, and this child runs this one case.
         unsafe { libc::umask(0o400) };
+        let witness = Path::new(&env(CUT_STATE)).join("mask-witness");
+        let mut create = fs::OpenOptions::new();
+        create.write(true).create_new(true).mode(0o600);
+        let made = create.open(&witness).expect("the witness is created");
+        let narrowed = made.metadata().expect("the witness's mode").mode() & 0o7777;
+        fs::remove_file(&witness).expect("the witness is removed");
+        assert_eq!(
+            narrowed, 0o200,
+            "a create at mode 0600 in the state directory under the mask, with no change of mode behind it"
+        );
         let mut renames = 0;
         let observe = move |step| {
             renames += usize::from(step == RecordStep::Rename);
@@ -1361,6 +1460,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "authority",
         "mappings",
         "soak-store",
+        "supervisor",
+        "open",
         "cell-unstopped",
         "CELL-UNSTOPPED.4242.aside",
         "Cell-UnstoppedBackup",

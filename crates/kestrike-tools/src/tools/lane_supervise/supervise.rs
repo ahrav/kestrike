@@ -32,6 +32,9 @@ use crate::process::{self, Environment, Held, INTERRUPT, Interrupt, POLL};
 
 pub const USAGE: &str = "usage: lane-supervise [--drain] [--end FILE] LIMIT COMMAND [ARGUMENT ...]";
 
+/// The tool's exit code for a command that it stopped at its limit. A caller reads a stop by the
+/// limit from this code, which no write can lose. The limit line can be absent beside it: the
+/// tool waits one second at most for the write of a line.
 pub const TIMED_OUT: u8 = 124;
 
 pub const UNREAD: u8 = 125;
@@ -54,6 +57,11 @@ const PAUSE: Duration = Duration::from_millis(100);
 
 const SLACK: Duration = Duration::from_secs(86_400);
 
+/// The bound on the wait for the write of one line, so that a standard error that takes no byte
+/// holds no stop. A line is promised inside this second and no longer: the tool goes on without
+/// a write that the bound finds unfinished, and the tool's exit ends the thread that holds it.
+/// The wait cannot tell a late write from a blocked one, so a write that is only late can leave
+/// no line.
 const SAID: Duration = Duration::from_secs(1);
 
 /// `READS` caps `waitid` attempts per state read.
@@ -139,7 +147,12 @@ fn read_of(kind: libc::idtype_t, id: libc::id_t) -> io::Result<Held> {
     ))
 }
 
-/// `say` writes `line` to standard error through [`said`].
+/// `say` writes `line` to standard error through [`said`]. A reader can count on the line within
+/// [`SAID`] or not at all: where the write is still unfinished at that bound, the tool goes on
+/// and can exit with the line unwritten. Every line of the tool is written so. The limit line,
+/// `deadline: <command> passed <limit>; stopping it`, is such a line, so a run that stops its
+/// command at the limit can leave none, and a caller reads that stop from the exit code
+/// [`TIMED_OUT`], 124.
 fn say(line: String) {
     said(move || {
         let _ = io::stderr().write_all(format!("{line}\n").as_bytes());

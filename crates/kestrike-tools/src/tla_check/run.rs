@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Case, Error, configuration, ends_in_lasso, ends_with, exit_status, kill_basis, killing,
-    needs_lasso, outcomes, parsed, state_counts, takes_step, uncovered,
+    needs_lasso, outcomes, parsed, state_counts, takes_step, tlc_words, uncovered,
 };
 use crate::environ::Environ;
 use crate::fixtures::close;
@@ -60,6 +60,7 @@ pub enum RunFailure {
     Invalid(String),
     Runtime(String),
     Limit(String),
+    Expired(String),
     Sigchld(String),
     Interrupted(i32),
     Stream(io::Error),
@@ -79,7 +80,7 @@ impl RunFailure {
             Self::Case(Error::Type(_)) => "TypeError",
             Self::Decode { .. } => "UnicodeDecodeError",
             Self::Runtime(_) => "RuntimeError",
-            Self::Limit(_) => "Limit",
+            Self::Limit(_) | Self::Expired(_) => "Limit",
             Self::Sigchld(_) => "Sigchld",
             Self::Interrupted(_) => "Interrupted",
         }
@@ -95,9 +96,11 @@ impl fmt::Display for RunFailure {
             Self::Case(error) => error.fmt(out),
             Self::Decode { name, error } => write!(out, "{name} is not UTF-8: {error}"),
             Self::Interrupted(signal) => write!(out, "interrupted by signal {signal}"),
-            Self::Invalid(text) | Self::Runtime(text) | Self::Limit(text) | Self::Sigchld(text) => {
-                out.write_str(text)
-            }
+            Self::Invalid(text)
+            | Self::Runtime(text)
+            | Self::Limit(text)
+            | Self::Expired(text)
+            | Self::Sigchld(text) => out.write_str(text),
         }
     }
 }
@@ -816,7 +819,7 @@ impl Java<'_> {
         if let (Some((exit, _)), Some(bytes)) = (*status, bytes) {
             return Ok((exit, Some(bytes)));
         }
-        Err(RunFailure::Limit(self.expiry.to_owned()))
+        Err(RunFailure::Expired(self.expiry.to_owned()))
     }
 
     fn capture_bytes(
@@ -833,7 +836,7 @@ impl Java<'_> {
 
     fn completed_by(&self, started: Instant, observed: Instant) -> Result<(), RunFailure> {
         if observed.saturating_duration_since(started) > self.limit {
-            return Err(RunFailure::Limit(self.expiry.to_owned()));
+            return Err(RunFailure::Expired(self.expiry.to_owned()));
         }
         Ok(())
     }
@@ -882,7 +885,7 @@ impl Java<'_> {
             Ok((status, bytes)) => Ok((status, bytes.expect("a completed capture has bytes"))),
             Err(mut error) => {
                 let joined = capture.cancel();
-                if !joined && let RunFailure::Limit(text) = &mut error {
+                if !joined && let RunFailure::Limit(text) | RunFailure::Expired(text) = &mut error {
                     text.push_str("; Java capture reader did not stop after cancellation");
                 }
                 Err(error)
@@ -1066,29 +1069,7 @@ pub(super) fn run_with(
     let sany_digest = python::hexdigest(sany.as_bytes());
     drop(sany);
     let workers = workers.to_string();
-    let tail = [
-        "tlc2.TLC",
-        "-workers",
-        workers.as_str(),
-        "-fp",
-        "0",
-        "-seed",
-        "1",
-        "-coverage",
-        "1",
-    ]
-    .into_iter()
-    .chain(
-        case.liveness
-            .then_some(["-lncheck", "final"])
-            .into_iter()
-            .flatten(),
-    )
-    .chain(["-config", "model.cfg", module.as_str()]);
-    let tlc = base
-        .into_iter()
-        .chain(tail.map(OsStr::new))
-        .collect::<Vec<_>>();
+    let tlc = tlc_words(case.liveness, paths.jar.as_os_str(), &workers, &module);
     let started = Instant::now();
     progress(out, &format!("RUN  {}", case.name))?;
     let path = directory.join("tlc.log");

@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike::failover::report::status::SCHEMA;
-use kestrike::failover::rollout::Family;
+use kestrike::failover::rollout::{Family, Versions};
 use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
 use kestrike_reconciler::check::{self, Refused, Words};
@@ -39,10 +39,18 @@ const FORMATS: [Format; 10] = [
     Format::Family(Family::Receipt, Access::Reads),
     Format::Family(Family::Watermark, Access::Both),
     Format::Family(Family::AttachmentEra, Access::Reads),
-    Format::Own("configuration", config::FORMAT, Access::Reads),
-    Format::Own("directory", directory::FORMAT, Access::Reads),
-    Format::Own(status::JSON, status::FORMAT, Access::Writes),
-    Format::Own(status::SEALED, SCHEMA as u32, Access::Writes),
+    Format::Own(
+        "configuration",
+        Versions::one(config::FORMAT),
+        Access::Reads,
+    ),
+    Format::Own(
+        "directory",
+        Versions::both(directory::READS.0, directory::READS.1),
+        Access::Reads,
+    ),
+    Format::Own(status::JSON, Versions::one(status::FORMAT), Access::Writes),
+    Format::Own(status::SEALED, Versions::one(SCHEMA as u32), Access::Writes),
 ];
 
 fn main() -> ExitCode {
@@ -190,10 +198,14 @@ fn init(service: &Service) -> u8 {
             return cli::EXIT_STATE;
         }
     }
-    match locked
-        .and_then(LockedState::swept)
-        .and_then(|state| state.init())
-    {
+    let mut removed = Vec::new();
+    let ended = locked
+        .and_then(|locked| locked.swept_into(&mut removed))
+        .and_then(|state| state.init());
+    for line in &removed {
+        cli::report(format_args!("{}", line.located(service.state(), "")));
+    }
+    match ended {
         Ok(()) => {
             let _ = writeln!(
                 std::io::stdout(),
@@ -223,7 +235,14 @@ fn run(service: &Service) -> u8 {
     let (instances, volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
     let table = || aws::table(service).map(|(table, faults)| (table, move || faults.take()));
-    let exit = run::serve(service, table, instances, volumes, signal::boot_us);
+    let exit = run::serve(
+        service,
+        table,
+        instances,
+        volumes,
+        signal::boot_us,
+        run::wall_us,
+    );
     match &exit {
         Exit::Stopped => {}
         Exit::State(error) => refused_state(service, error),

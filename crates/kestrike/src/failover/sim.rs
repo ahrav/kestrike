@@ -88,6 +88,7 @@ pub(crate) fn binding(host: Host) -> crate::failover::reconcile::Binding<'static
         instance: instance_of_host(host),
         unbound: test_peers(),
         listing: None,
+        stated: &[],
     }
 }
 
@@ -362,7 +363,7 @@ impl World {
                 era: ERA,
                 instance: None,
             }],
-            shard: None,
+            shard: Some(shard()),
         };
         self.reconciler.create(Key::Volume(volume), record).unwrap();
         self.plane

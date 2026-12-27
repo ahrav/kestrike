@@ -2,13 +2,14 @@
 
 use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::{
-    Exit, ExitStatus, Hold, HostReport, Metadata, Phase, RecordedRole, RecoveryKind,
-    RecoveryOutcome, VolumeEntry, Withdrawal,
+    Ended, EndedExit, Exit, ExitStatus, Hold, HostReport, Metadata, Phase, RecordedRole,
+    RecoveryKind, RecoveryOutcome, VolumeEntry, Withdrawal,
 };
 use crate::failover::rollout::gate::{Action, ActionKind, Bounds, Observation, Reason, ShardFact};
 use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
+use crate::storage::Readiness;
 
 /// The grade of one admitted action on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,7 +18,8 @@ pub enum Grade {
     Healthy { full: bool },
     /// A takeover by the serving host, a refused restart, a hold, a withdrawal other than the planned one, or a warm
     /// load that ended refused or reports slot damage, a damaged suffix or omitted entries; `grade` tests these before
-    /// basic evidence.
+    /// basic evidence, behind the final entry of a hold on a `collided` or `metadata-failed` load, which grades
+    /// [`Grade::Inconclusive`] whatever its account reports.
     Unhealthy(Reason),
     /// Evidence is missing, stale or short of basic evidence.
     Inconclusive,
@@ -27,15 +29,17 @@ pub enum Grade {
 /// recovery at the record's tenure, above the admitted one, grades [`Reason::Takeover`] before any evidence is read:
 /// a restart's host and a planned transfer's target each reach their tenure by a restart of their own. So does a
 /// transfer's target that serves at the tenure one above the admitted one: the planned transfer writes that tenure
-/// unactivated and its target serves only from its own bump.
+/// unactivated and its target serves only from its own bump. The final entry of a hold on a `collided` or
+/// `metadata-failed` load ([`VolumeEntry::held_unrefused_load`]) grades [`Grade::Inconclusive`] ahead of both, as a
+/// report with no entry of the shard does.
 ///
 /// Basic evidence requires the record to match the admitted generation, reach the admitted attempt count plus one for
 /// a restart and plus two for a transfer (its write and its target's own bump), and name
 /// the serving host as owner and a standby that `standby_of` accepts; the serving host's fresh report to name the
-/// target digest and hold the owner entry at the record's tenure, serving with nothing withheld, no refusal, no
-/// withdrawal and a nonzero served count; that report to carry another boot or a higher sequence than `action.seen`;
-/// and the observation window since admission to have passed. Full evidence adds a checkpoint in the
-/// record whose session matches `tenure(record)`.
+/// target digest and hold the owner entry at the record's tenure, in present service ([`VolumeEntry::in_service`])
+/// with nothing withheld, no refusal, no withdrawal and a nonzero served count; that report to carry another boot or
+/// a higher sequence than `action.seen`; and the observation window since admission to have passed. Full evidence
+/// adds a checkpoint in the record whose session matches `tenure(record)`.
 ///
 /// A healthy grade releases a restart. It releases a transfer only beside two readings the gate keeps across ticks:
 /// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which tell the transfer from
@@ -44,9 +48,18 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
     graded(action, observation, bounds, false).0
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lineage {
+    Unread,
+    Unlabeled,
+    Transfer,
+    Takeover,
+}
+
 /// [`grade`], and whether the same tick shows a transfer's target at the tenure of its own bump by a completed
 /// lineage recovery (`recovered`). One reading of the record and of the serving host's entry gives both, and a
-/// tick without that reading shows no such recovery. It is inlined into its two callers, so [`grade`] computes
+/// tick without that reading, or whose entry is the final entry of a hold on a `collided` or `metadata-failed`
+/// load, shows no such recovery. It is inlined into its three callers, so [`grade`] computes
 /// the grade alone.
 #[inline(always)]
 pub(crate) fn graded(
@@ -54,7 +67,7 @@ pub(crate) fn graded(
     observation: &Observation<'_>,
     bounds: &Bounds,
     open: bool,
-) -> (Grade, bool) {
+) -> (Grade, Lineage) {
     let windowed =
         open || observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
     let (shard, generation, attempts) = action.shard;
@@ -63,19 +76,19 @@ pub(crate) fn graded(
         ActionKind::Transfer { target } => target,
     };
     let Some(fact) = observation.shard(shard) else {
-        return (Grade::Inconclusive, false);
+        return (Grade::Inconclusive, Lineage::Unread);
     };
     #[cfg(test)]
     if super::tests::replaces(super::tests::Plant::UnrestartedIsHealthy, || {
         grade(action, observation, bounds) != Grade::Healthy { full: true }
     }) {
-        return (Grade::Healthy { full: true }, false);
+        return (Grade::Healthy { full: true }, Lineage::Unread);
     }
     #[cfg(test)]
     if super::tests::planted(super::tests::Plant::MissingReportIsHealthy)
         && observation.report(serving).is_none()
     {
-        return (Grade::Healthy { full: true }, false);
+        return (Grade::Healthy { full: true }, Lineage::Unread);
     }
     #[cfg(test)]
     if (fact.record).is_some_and(|record| record.owner == serving && record.attempts > attempts)
@@ -83,15 +96,25 @@ pub(crate) fn graded(
             grade(action, observation, bounds) != Grade::Healthy { full: true }
         })
     {
-        return (Grade::Healthy { full: true }, false);
+        return (Grade::Healthy { full: true }, Lineage::Unread);
     }
     let (Some(record), Some(report)) = (fact.record, observation.report(serving)) else {
-        return (Grade::Inconclusive, false);
+        return (Grade::Inconclusive, Lineage::Unread);
     };
     let Some(entry) = entry_of(report, record) else {
-        return (Grade::Inconclusive, false);
+        return (Grade::Inconclusive, Lineage::Unread);
     };
-    let lineage = recovered(action, record, entry);
+    // The final entry of a hold on a collided or metadata-failed load grades as a report with no entry of the shard
+    // does: it shows no recovery of a transfer's target, no takeover and no load damage.
+    if entry.held_unrefused_load() {
+        return (Grade::Inconclusive, Lineage::Unread);
+    }
+    let lineage = match (report.schema, entry.ended) {
+        (10.., Some(Ended::Takeover)) if completed(action, record, entry) => Lineage::Takeover,
+        (..=9, _) if recovered(action, record, entry) => Lineage::Unlabeled,
+        (10.., Some(Ended::RoleChanged)) if recovered(action, record, entry) => Lineage::Transfer,
+        _ => Lineage::Unread,
+    };
     if took_over(action, serving, record, entry) {
         return (Grade::Unhealthy(Reason::Takeover), lineage);
     }
@@ -114,7 +137,7 @@ pub(crate) fn graded(
         && record.owner == serving
         && built(report, action)
         && entry.role == Some(RecordedRole::Owner)
-        && entry.serving == Some(Serving::Serving)
+        && entry.in_service()
         && !entry.withheld
         && entry.refusal.is_none()
         && entry.withdrawal.is_none()
@@ -148,7 +171,9 @@ pub(crate) fn graded(
 /// - It is a transfer's target and serves while the record stands one attempt above the admitted count. The planned
 ///   transfer writes that tenure unactivated and the target serves from its own bump one higher, so service there
 ///   is the standby's takeover whatever kind the entry reports. A restart's own bump ends on that count, so service
-///   there names no takeover by a restart's host.
+///   there names no takeover by a restart's host. The state is read whatever phase the entry reports: on that
+///   tenure it is a witness of past service, which a park behind it keeps, and present service
+///   ([`VolumeEntry::in_service`]) is not what this reading asks.
 ///
 /// Elsewhere the kind is the only reading: an entry that reports no kind, or the kind of a restart the serving host
 /// ran after its takeover, grades as the action's serving host does.
@@ -184,12 +209,18 @@ fn took_over(action: &Action, serving: Host, record: &ShardRecord, entry: &Volum
 /// count says the target's pair held the device one attempt below, an entry without a kind names no sequence, and a
 /// record first read above this count may have passed through a takeover.
 fn recovered(action: &Action, record: &ShardRecord, entry: &VolumeEntry) -> bool {
+    let (_, _, attempts) = action.shard;
+    completed(action, record, entry) && Some(record.attempts) == attempts.checked_add(2)
+}
+
+fn completed(action: &Action, record: &ShardRecord, entry: &VolumeEntry) -> bool {
     let ActionKind::Transfer { target } = action.kind else {
         return false;
     };
     let (_, generation, attempts) = action.shard;
     record.owner == target
-        && (record.generation, Some(record.attempts)) == (generation, attempts.checked_add(2))
+        && record.generation == generation
+        && record.attempts > attempts
         && at_record(entry, record)
         && entry.recovery.kind == Some(RecoveryKind::Lineage)
         && entry.recovery.outcome == Some(RecoveryOutcome::Completed)
@@ -269,6 +300,7 @@ pub(crate) fn standby_of<'a>(
             && entry.volume == record.active
             && entry.role == Some(RecordedRole::Standby)
             && entry.named == Some(true)
+            && entry.readiness != Some(Readiness::Detached)
     });
     if !(fact.enrolled && listed) {
         return Err(Reason::Enrolling);
@@ -293,7 +325,7 @@ fn at_record(entry: &VolumeEntry, record: &ShardRecord) -> bool {
     at_tenure(entry, record.generation, record.attempts)
 }
 
-fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) -> bool {
+pub(crate) fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) -> bool {
     entry
         .tenure
         .is_some_and(|(at, epoch)| at == generation && Some(epoch.get()) == attempts.checked_mul(2))
@@ -331,7 +363,9 @@ fn unhealthy(entry: &VolumeEntry, renewed: bool, saved: bool) -> Option<Reason> 
     let cold = saved && entry.metadata == Some(Metadata::Open) && entry.retention.is_none();
     let damaged = renewed
         && ((entry.retention).is_some_and(|kept| {
-            kept.first_damage.is_some() || kept.suffix_damage > 0 || kept.omitted > 0
+            kept.first_damage.is_some()
+                || kept.suffix_damage > 0
+                || kept.omitted.is_none_or(|omitted| omitted > 0)
         }) || entry.load_refusal.is_some()
             || entry.read_defects.is_some_and(|defects| defects > 0)
             || cold);
@@ -342,7 +376,23 @@ fn unhealthy(entry: &VolumeEntry, renewed: bool, saved: bool) -> Option<Reason> 
 }
 
 fn active(exit: &Exit) -> bool {
-    !matches!(exit.status, ExitStatus::Exited | ExitStatus::Resumed(_))
+    !matches!(
+        exit.status,
+        ExitStatus::Exited | ExitStatus::Overtaken | ExitStatus::Resumed(_)
+    )
+}
+
+pub(crate) fn ended_exit(entry: &VolumeEntry, action: &Action) -> Option<EndedExit> {
+    let (_, generation, attempts) = action.shard;
+    (entry.ended_exit).filter(|ended| {
+        let (at, epoch) = ended.tenure;
+        at == generation && Some(epoch.get()) == attempts.checked_mul(2)
+    })
+}
+
+pub(crate) fn ended_in_progress(entry: &VolumeEntry, action: &Action) -> Option<Exit> {
+    let ended = ended_exit(entry, action).map(|ended| ended.exit);
+    ended.filter(active)
 }
 
 fn moved(entry: &VolumeEntry, host: Host, record: Option<&ShardRecord>) -> bool {
@@ -353,7 +403,7 @@ fn moved(entry: &VolumeEntry, host: Host, record: Option<&ShardRecord>) -> bool 
         let above = (record.attempts.checked_mul(2))
             .and_then(ActivatedEpoch::new)
             .is_some_and(|reached| (record.generation, reached.get()) > (generation, epoch.get()));
-        record.owner != host && above
+        record.shard == entry.shard && record.owner != host && above
     };
     let passed = (record.zip(entry.tenure)).is_some_and(|(record, tenure)| later(record, tenure));
     waits && planned && passed

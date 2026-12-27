@@ -380,6 +380,10 @@ fn the_command_writes_json_or_reports_its_refusal() {
     let row = named_row("asan");
     plant(&scratch.0, row);
     let mut argv = argv(row, &scratch.0);
+    for (option, minutes) in [("--build-minutes", "83"), ("--run-minutes", "531")] {
+        let at = argv.iter().position(|a| a == option).unwrap();
+        argv[at + 1] = minutes.into();
+    }
     let (code, out, err) = captured(&argv, &top);
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(
@@ -426,6 +430,7 @@ fn the_minutes_command_prints_the_committed_record_s_figure_times_its_factor_or_
     for (step, field) in [
         ("build-failover", "build_failover_seconds"),
         ("build-storage", "build_storage_seconds"),
+        ("build-cell", "build_cell_seconds"),
     ] {
         let result = minutes("asan", step);
         if let Some(figure) = object(&measure).get(field) {

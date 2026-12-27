@@ -4,10 +4,12 @@
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::metadata::{Imds, LIMITS, Limits, Metadata};
+use super::metadata::{Answered, Imds, LIMITS, Limits, Metadata};
 
 /// How the loopback server answers one request.
 #[derive(Clone)]
@@ -497,4 +499,92 @@ fn ib_http_framing_agrees_with_the_byte_grammar_over_generated_responses() {
         }
     }
     assert!(admitted > 0);
+}
+
+fn sessions(refused: usize) -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let tokens = Arc::new(AtomicUsize::new(0));
+    let asked = Arc::clone(&tokens);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                let Ok(1) = stream.read(&mut byte) else {
+                    break;
+                };
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8(request).unwrap();
+            let response = if request.starts_with("PUT /latest/api/token ") {
+                let token = asked.fetch_add(1, Ordering::SeqCst) + 1;
+                if token >= refused {
+                    b"HTTP/1.1 500 Internal Server Error\r\n\r\n".to_vec()
+                } else {
+                    ok(format!("token-{token}").as_bytes())
+                }
+            } else {
+                let carried = request
+                    .lines()
+                    .find_map(|line| line.strip_prefix("X-aws-ec2-metadata-token: "))
+                    .unwrap();
+                ok(carried.as_bytes())
+            };
+            let _ = stream.write_all(&response);
+        }
+    });
+    (address, tokens)
+}
+
+#[test]
+fn cover_opens_a_new_session_only_where_the_one_in_hand_ends_before_the_instant() {
+    let carried = |imds: &Imds| imds.get("placement/region").unwrap();
+    let (address, tokens) = sessions(usize::MAX);
+    let long = Imds::open(address, LIMITS, 3600).unwrap();
+    long.cover(Instant::now() + Duration::from_secs(60))
+        .unwrap();
+    assert_eq!(
+        (carried(&long), tokens.load(Ordering::SeqCst)),
+        ("token-1".to_owned(), 1),
+        "a session that ends behind the instant: (the token a request carries, token requests)"
+    );
+    let short = Imds::open(address, LIMITS, 1).unwrap();
+    assert_eq!(carried(&short), "token-2", "premise");
+    // A one-second session that is at least 200 ms old ends before an
+    // instant 900 ms ahead, and a new one-second session ends after it.
+    thread::sleep(Duration::from_millis(200));
+    short
+        .cover(Instant::now() + Duration::from_millis(900))
+        .unwrap();
+    assert_eq!(
+        (carried(&short), tokens.load(Ordering::SeqCst)),
+        ("token-3".to_owned(), 3),
+        "a session that ends ahead of the instant: (the token a request carries, token requests)"
+    );
+    let far = short
+        .cover(Instant::now() + Duration::from_secs(10))
+        .unwrap_err();
+    assert_eq!(
+        (far.kind(), carried(&short), tokens.load(Ordering::SeqCst)),
+        (io::ErrorKind::InvalidInput, "token-3".to_owned(), 4),
+        "a new session that ends ahead of the instant: (the error, the token a request carries, \
+         token requests)"
+    );
+    let (address, tokens) = sessions(2);
+    let refused = Imds::open(address, LIMITS, 1).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    let error = refused
+        .cover(Instant::now() + Duration::from_millis(900))
+        .unwrap_err();
+    assert_eq!(
+        (
+            Answered::of(&error),
+            carried(&refused),
+            tokens.load(Ordering::SeqCst)
+        ),
+        (Some(500), "token-1".to_owned(), 2),
+        "a refused token request: (the status, the token a request carries, token requests)"
+    );
 }

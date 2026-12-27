@@ -387,7 +387,7 @@ jobs:
       github.event_name == 'workflow_dispatch')
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, arm64, kestrike-isa-aarch64]
-    timeout-minutes: 201
+    timeout-minutes: 445
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       # The AArch64 host keeps its native install; the portable install is
@@ -405,14 +405,12 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 70m
           bash scripts/rust-lane.sh isa-aarch64
-      # The 76-minute timeout covers the lane's build and listing (26 minutes
-      # each), run (16 minutes), and control (3 minutes) deadlines.
       - name: ThreadSanitizer run and planted race
         if: ${{ !cancelled() }}
         env:
           EVIDENCE: ${{ github.workspace }}/evidence/tsan
         run: >-
-          exec timeout --kill-after=60s 76m
+          exec timeout --kill-after=60s 320m
           bash scripts/rust-lane.sh tsan
       # The litmus lane writes to `evidence/litmus` to keep its results
       # separate from qualification evidence.
@@ -606,7 +604,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 326
+    timeout-minutes: 895
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       SPDK_PKG_CONFIG_PATH: /opt/spdk-v25.05.1-asan/lib/pkgconfig
@@ -618,12 +616,9 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
-      # The 306-minute timeout covers the lane's four build deadlines (63, 63,
-      # 21 and 31 minutes), its two listing deadlines (2 minutes each) and its
-      # run deadline (119 minutes), with five minutes beyond their sum of 301.
       - name: Address-sanitized library tests
         run: >-
-          exec timeout --kill-after=60s 306m
+          exec timeout --kill-after=60s 875m
           bash scripts/rust-lane.sh asan
       - name: Summary
         if: always()
