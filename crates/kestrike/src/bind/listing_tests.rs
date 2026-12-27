@@ -220,7 +220,7 @@ fn a_string_takes_the_tool_s_seven_escapes_and_no_raw_control_byte() {
 /// A number is JSON's: an unsigned whole number that fits 64 bits reads as
 /// its value, and a number with a minus, a fraction or an exponent, or
 /// past 64 bits, as a number of another form, which a member the binder
-/// does not read may hold. A leading zero, a plus sign, a fraction or an
+/// does not read may hold. A leading zero, a leading plus sign, a fraction or an
 /// exponent with no digit and a bare hexadecimal word leave the form.
 #[test]
 fn a_number_is_json_s_and_reads_as_a_value_only_unsigned_and_whole() {

@@ -192,7 +192,13 @@ const IP_SHOW6: [&str; 4] = ["-6", "-o", "-batch", "-"];
 /// standard input, each on a line of its own, which a neighbor read takes
 /// in the closed form of [`listing`]. `-4` holds each listing to the IPv4
 /// entries, and under `-N` the tool prints an entry's protocol as its
-/// number and reads no names file of the host.
+/// number and reads no names file of the host. The two arrays of a read
+/// share the 1 MiB a tool's run may print, entries of addresses no peer
+/// routes through and proxy entries of other devices among them. A
+/// reachable entry with its hardware address takes 69 to 77 bytes of it
+/// by the length of its address, so a table of about 13,600 to 15,000
+/// such entries fits one read and a larger one refuses each bind with
+/// `neighbors`.
 const IP_NEIGHBORS: [&str; 5] = ["-4", "-json", "-N", "-batch", "-"];
 const IFF_UP: u32 = 1;
 /// Listings of one table [`settled_table`] takes before it refuses.
@@ -1716,9 +1722,13 @@ impl Host {
     ///
     /// `NextHop` naming the hop of the first peer without a MAC after the
     /// rounds; `Neighbor` for a hop whose entry the bind refuses as it is;
-    /// `Unverifiable("neighbors")` when a listing cannot be read, when its
-    /// output or one of its entries stands outside the closed form of
-    /// [`listing`], as an entry whose address is no IPv4 address does, or
+    /// `Unverifiable("neighbors")` when the calling thread's network
+    /// namespace is not the process's or cannot be shown to be, which is
+    /// checked once ahead of the first listing, when a listing cannot be
+    /// read, when its
+    /// output or one entry of either listing, of any address, stands
+    /// outside the closed form that `bind/listing.rs` states, as an entry
+    /// whose `dst` is no IPv4 address does, or
     /// when the device's name is one `batch`
     /// cannot pass to `ip -batch` as one word.
     pub fn next_hops(
@@ -1809,10 +1819,14 @@ impl Host {
 /// unresolved, as does one whose
 /// entry is `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or in the
 /// kernel's state zero, `NONE`, for which `ip` prints no `state` member. A
-/// refused entry returns `Neighbor`: one with the member `proxy`, with a
+/// proxy entry returns `Neighbor` for its hop whether or not the hop holds
+/// a MAC. An ordinary entry of a hop that holds a MAC from an earlier read
+/// is passed over as it is, and one of a hop without a MAC returns
+/// `Neighbor` where the bind refuses it: one with a
 /// `state` of another count of words than one, or of a word outside the
 /// two that resolve and the five that do not, with a `lladdr` that is no
-/// MAC, or resolved to a MAC that names no one station. The
+/// MAC, `REACHABLE` or `PERMANENT` with no `lladdr`, or resolved to a MAC
+/// that names no one station. The
 /// whole output is held to the form ahead of any entry's judgment: an
 /// unreadable listing, one `ip` flags as
 /// interrupted among them (the read is a listing run, [`Kernel::list_at`]),

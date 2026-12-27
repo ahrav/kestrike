@@ -624,7 +624,8 @@ fn a_proxy_entry_refuses_a_hop_that_an_earlier_read_resolved() {
 /// An address stands once in each listing of a read. Two entries of one
 /// address in one array refuse the whole read with `neighbors`, ahead of
 /// any hop's judgment and with nothing flushed or solicited: two reachable
-/// entries with different MACs and a reachable entry beside a `NOARP` one,
+/// entries with different MACs and a reachable entry beside a `NOARP` one
+/// or beside one with the member `proxy`,
 /// each in both orders, the same entry twice, an address no peer routes
 /// through twice, and a proxy entry twice in the proxy listing. The two
 /// listings are held apart: a proxy entry and an ordinary entry of one
@@ -643,6 +644,8 @@ fn an_address_twice_in_one_listing_refuses_the_read() {
         ("[]\n".to_owned(), pair(&other, &own)),
         ("[]\n".to_owned(), pair(&own, &noarp)),
         ("[]\n".to_owned(), pair(&noarp, &own)),
+        ("[]\n".to_owned(), pair(&own, &proxied)),
+        ("[]\n".to_owned(), pair(&proxied, &own)),
         ("[]\n".to_owned(), pair(&own, &own)),
         ("[]\n".to_owned(), pair(&elsewhere, &elsewhere)),
         (pair(&proxied, &proxied), json(&own)),

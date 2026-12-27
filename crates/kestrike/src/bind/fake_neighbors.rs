@@ -24,8 +24,8 @@ pub(super) const READ: [&str; 2] = [
 ];
 
 /// The file of a fixture's root that holds the proxy entries of no device,
-/// one entry's object a line, beside the directory `proxy` of the files of
-/// each device's.
+/// one entry's object a line. The proxy entries of a device stand in the
+/// file of its name under the directory `proxy`.
 pub(super) const PROXIES_OF_NO_DEVICE: &str = "proxy-of-no-device";
 
 /// What iproute2 6.1.0 and 6.10.0 print for the two listings of one

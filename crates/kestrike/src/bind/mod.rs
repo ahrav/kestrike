@@ -120,8 +120,10 @@
 //!   tools with a cleared environment and a fixed search path.
 //!   A bind and a release that name an ENI run under an `ip` of iproute2
 //!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
-//!   other `ip` process and a release ahead of its first driver write, and
-//!   a release reads each of its two link listings in the closed form of the
+//!   other `ip` process and a release ahead of its first driver write. A
+//!   bind reads the two listings of each neighbor read, the proxy entries
+//!   of every device and the ordinary entries of the ENI's, and
+//!   a release reads each of its two link listings, in the closed form of the
 //!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
 //!   once `vfio-pci` holds the ENA and the poll-mode driver has probed it:
