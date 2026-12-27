@@ -15,8 +15,8 @@ use super::binding::OwnerLock;
 use super::inputs::Workload;
 use super::measure::published;
 use super::measure_tests::{
-    Quoted, WORKLOAD, clock, counts_of_no_get, inputs, provenance, released, sh, shell_word,
-    stand_in,
+    Quoted, WORKLOAD, clock, counts_of_no_get, inputs, provenance, released, sh, shell_in,
+    shell_word, stand_in,
 };
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
@@ -2776,6 +2776,8 @@ fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let held = sh();
+    let aside = Scratch::new();
+    let shell = shell_in(aside.path());
     stand_in(&inputs, "head -c 1000000 /dev/zero");
     let limit = libc::rlimit {
         rlim_cur: 4096,
@@ -2793,7 +2795,7 @@ fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
     );
     let named = "cell-out: its output: FileTooLarge".to_owned();
     assert_eq!(staged, Err(named));
-    let copied = Tools::pinned(std::path::Path::new("/bin/sh")).err();
+    let copied = Tools::pinned(&shell).err();
     let named = "the tools image: copy: FileTooLarge".to_owned();
     assert_eq!(copied, Some(Unpinned::Image(named)));
     let text = "0".repeat(1 << 16);
@@ -3356,7 +3358,7 @@ fn a_bounded_hash_reads_one_byte_past_its_bound_and_asks_the_clock_ahead_of_each
 /// The image refuses a write, a truncation and a growth through the descriptor the run holds and through a second descriptor opened on it for writing, and reads the same digest behind every attempt.
 #[test]
 fn the_tools_image_refuses_a_write_through_every_descriptor_the_run_holds() {
-    let held = Tools::pinned(std::path::Path::new("/bin/sh")).unwrap();
+    let held = sh();
     let shell = digest_of("/bin/sh");
     let len = held.image().metadata().unwrap().len();
     assert_eq!(len, std::fs::metadata("/bin/sh").unwrap().len());
