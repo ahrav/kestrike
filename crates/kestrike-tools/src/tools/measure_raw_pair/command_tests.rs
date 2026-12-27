@@ -291,6 +291,7 @@ mod on_files {
     use std::process::Command;
 
     use super::words;
+    use crate::heap::limited;
     use crate::measure::sha256;
     use crate::measure::workload::Workload;
     use crate::paths::tests::Scratch;
@@ -1866,5 +1867,42 @@ mod on_files {
             );
             assert!(absent(&record), "no record for a refused file");
         }
+    }
+
+    /// `lines` ends at status 1 at a schedule whose room the allocator refuses, with the tape's seed and the
+    /// sentence of what found no memory on standard error, standard output unwritten and no record made,
+    /// where an allocation that cannot fail would end the run. The fixture's schedule asks for the 48,000
+    /// bytes of its 3,000 open rows and for the 105,800 bytes that bound its tape's text. Under an allocator
+    /// that refuses a request of the rows' bytes, and under one that takes them and refuses the text's, the
+    /// run ends with that reservation's sentence. Under no limit the pair gives the seven lines and the
+    /// record.
+    #[test]
+    fn lines_ends_at_a_schedule_whose_room_the_allocator_refuses() {
+        let (scratch, paths) = planted("raw-pair-roomless");
+        let record = scratch.0.join("record.json");
+        for (limit, what) in [
+            (
+                47_999,
+                "the schedule's open section finds no memory for its 48000 bytes",
+            ),
+            (
+                105_799,
+                "the tape's text finds no memory for its 105800 bytes",
+            ),
+        ] {
+            let (status, out, err) = limited(limit, || recorded_run(&paths, &record));
+            assert_eq!((status, out.as_str()), (1, ""), "{what}");
+            assert_eq!(
+                err,
+                format!("measure-raw-pair: the tape of the seed 3: {what}\n")
+            );
+            assert!(
+                absent(&record),
+                "no record for a schedule that is not built"
+            );
+        }
+        let (status, out, _) = recorded_run(&paths, &record);
+        assert_eq!((status, out), (0, printed()));
+        assert!(record.exists(), "the record of the pair that is taken");
     }
 }
