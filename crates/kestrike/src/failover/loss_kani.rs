@@ -54,14 +54,15 @@ mod verification {
     use super::super::reconcile::{ReconcileError, belongs, nameable};
     use super::super::records::{
         AttachmentEvent, CreationSource, EventKind, Host, Label, LabelState, Layout, Lineage,
-        Reach, Record, ShardRecord, SuccessorRule, VolumeId, VolumeRecord, VolumeState,
+        Reach, Record, ShardRecord, SuccessorRule, VolumeRecord, VolumeState,
     };
     use super::super::report::{
         Ended, Metadata, Phase as OwnerPhase, RecordedRole, VolumeEntry, held_tenure,
     };
     use super::super::retire::Target;
+    use super::super::serving;
     use super::super::symbolic_kani::values::{
-        binding_of_either_instance, generation, host, namespace, shard, shard_record, volume,
+        binding_of_either_instance, generation, host, namespace, reach, shard, shard_record, volume,
     };
     use super::super::zone_loop::evidence::{HostEvidence, VolumeJudgement};
     use super::super::zone_loop::observe::ShardRecords;
@@ -283,6 +284,8 @@ mod verification {
                 1 => OwnerPhase::Held,
                 _ => OwnerPhase::Serving,
             }),
+            serving: kani::any::<bool>().then_some(serving::State::Serving),
+            readiness: kani::any::<bool>().then_some(crate::storage::Readiness::ALL_STATES[0]),
             ended: match kani::any::<u8>() % 3 {
                 0 => Some(Ended::Refused),
                 1 => Some(Ended::Retire),
@@ -360,7 +363,7 @@ mod verification {
         let rows = Rows {
             records: &held,
             owner: verdict(),
-            known_us: kani::any(),
+            parked_us: kani::any(),
             dwell_us: kani::any(),
             terminated: &[ended],
             error_views: kani::any::<bool>().then(kani::any),
@@ -384,7 +387,8 @@ mod verification {
         });
         let refused = own.phase == Some(OwnerPhase::Parked) && own.ended == Some(Ended::Refused);
         let device = own.metadata == Some(Metadata::OtherDevice)
-            || own.metadata == Some(Metadata::BlankDevice);
+            || (committed && own.metadata == Some(Metadata::BlankDevice));
+        let stopped = own.serving.is_none() && own.readiness.is_none();
         let of_owner = *host == record.owner && own.role == Some(RecordedRole::Owner);
         let of_shard = own.volume == record.active && own.shard == record.shard;
         let unfailed = rows.error_views.is_some() && views == 0;
@@ -396,8 +400,9 @@ mod verification {
             && at_tenure
             && refused
             && device
+            && stopped
             && rows.owner == Some(HostEvidence::Live)
-            && (!committed || rows.known_us >= rows.dwell_us);
+            && (!committed || rows.parked_us >= rows.dwell_us);
         assert_eq!(opened.is_some(), parked);
 
         let bound = match record.binding {
@@ -418,7 +423,7 @@ mod verification {
         kani::cover!(opened.is_some() && record.reach == Reach::Instance && committed);
         kani::cover!(opened.is_some() && record.reach == Reach::Attached && !committed);
         kani::cover!(opened.is_none() && own.metadata == Some(Metadata::SlotUnreadable));
-        kani::cover!(opened.is_none() && committed && rows.known_us < rows.dwell_us);
+        kani::cover!(opened.is_none() && committed && rows.parked_us < rows.dwell_us);
         kani::cover!(instance.is_some() && record.reach == Reach::Instance);
         kani::cover!(instance.is_some() && record.attempts == 0 && record.binding.is_none());
         kani::cover!(instance.is_some() && record.reach == Reach::Attached);
@@ -427,7 +432,12 @@ mod verification {
         kani::cover!(opened.is_some() && failed);
         kani::cover!(opened.is_none() && views == 1 && record.reach == Reach::Attached);
 
-        let Some(evidence) = opened.or(instance) else {
+        let either = if kani::any() {
+            opened.or(instance)
+        } else {
+            instance.or(opened)
+        };
+        let Some(evidence) = either else {
             return;
         };
         let mark = JudgedTenure {
@@ -450,20 +460,21 @@ mod verification {
             attempts: if kani::any() {
                 record.attempts
             } else {
-                drawn.attempts
+                kani::any()
             },
+            reach: if kani::any() { record.reach } else { reach() },
             label: if kani::any() { record.label } else { label() },
             active: if kani::any() { record.active } else { volume() },
             shard: if kani::any() { record.shard } else { shard() },
             ..record
         };
         let recommitted = matches!(now.label, Some(label) if label.state == LabelState::Committed);
-        let stands = now.generation == record.generation
-            && now.owner == record.owner
-            && now.attempts == record.attempts
-            && recommitted == committed
-            && now.active == record.active
-            && now.shard == record.shard;
+        let moved = now.generation != record.generation
+            || now.owner != record.owner
+            || recommitted != committed
+            || now.active != record.active
+            || now.shard != record.shard;
+        let stands = !moved && now.attempts == record.attempts && now.reach != Reach::Shared;
         let next = now.generation.get() + 1;
         let alone = !failed || held.judgement.others == 0;
         let reference = if !stands {
@@ -488,7 +499,10 @@ mod verification {
         kani::cover!(matches!(decision, Decision::Provision(_)) && !failed);
         kani::cover!(matches!(decision, Decision::Hold(Some(_))));
         kani::cover!(decision == Decision::Hold(None));
-        kani::cover!(decision == Decision::Retain && now.attempts != record.attempts);
+        let raised = record.attempts > 0 && now.attempts != record.attempts;
+        kani::cover!(decision == Decision::Retain && !moved && raised && now.reach == record.reach);
+        let shared = now.reach == Reach::Shared && now.attempts == record.attempts;
+        kani::cover!(decision == Decision::Retain && !moved && shared);
         kani::cover!(decision == Decision::Retain && recommitted != committed);
     }
 
