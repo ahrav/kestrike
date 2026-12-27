@@ -489,7 +489,7 @@
             "host::agent::tests::a_kept_exit_outlives_a_process_that_ends_with_no_exit_of_its_own_and_seals_in_a_held_restart",
             "host::agent::tests::a_refused_transfer_tickets_once_behind_its_successor_s_status_and_again_behind_its_next_exit",
             "host::agent::tests::a_failed_transfer_whose_record_passes_its_next_tenure_ahead_of_a_report_tickets_at_the_first_report",
-            "host::agent::tests::a_status_whose_entry_names_an_ended_exit_seals_no_entry_and_counts_as_refused",
+            "host::agent::tests::a_later_sample_of_a_kept_exit_behind_a_record_past_its_next_tenure_reaches_the_first_report",
             "host::link::tests::an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_other",
             "failover::report::form_tests::the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them",
             "host::link::tests::the_version_10_writer_s_status_frame_decodes_to_the_status_that_writer_encoded",

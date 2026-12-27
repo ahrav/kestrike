@@ -1698,6 +1698,7 @@ impl VolumeEntry {
             retention: self.retention,
             recovery: self.recovery,
             served: Some(0),
+            ended_exit: self.ended_exit,
             ..Self::unobserved(self.volume, self.shard)
         };
         let bump = self.recovery.unknown_bump_hold() || self.recovery.refused_bump_hold();

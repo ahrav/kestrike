@@ -968,7 +968,7 @@ impl Agent {
     }
 
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
-        let entry = status.entry.filter(|entry| entry.ended_exit.is_none())?;
+        let entry = status.entry?;
         let tenure = match status.tenure {
             Some(tenure) => entry.tenure == Some(tenure),
             None if status.phase == Phase::Held && entry.tenure.is_some() => {
@@ -1234,7 +1234,8 @@ impl Agent {
         };
         let at = (self.left.iter()).position(|kept| kept.volume == status.volume);
         let kept = at.map(|at| self.left[at]).filter(|kept| {
-            kept.incarnation == status.incarnation
+            kept.shard == status.shard
+                && kept.incarnation == status.incarnation
                 && Some(kept.exit.tenure) == entry.tenure
                 && kept.exit.exit.operation == exit.operation
         });
@@ -1255,7 +1256,8 @@ impl Agent {
                 sealed: false,
             });
         let view = self.synced.as_deref().unwrap_or_default();
-        let left = left.filter(|left| !view.iter().any(|listed| Self::passed(left, listed)));
+        let admitted = |left: &Left| !view.iter().any(|listed| Self::passed(left, listed));
+        let left = left.filter(|left| kept.is_some() || admitted(left));
         match (left, at) {
             (Some(left), Some(at)) => self.left[at] = left,
             (Some(left), None) => self.left.push(left),

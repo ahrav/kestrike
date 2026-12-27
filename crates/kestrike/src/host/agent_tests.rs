@@ -9081,33 +9081,6 @@ fn a_refused_transfer_tickets_once_behind_its_successor_s_status_and_again_behin
 }
 
 #[test]
-fn a_status_whose_entry_names_an_ended_exit_seals_no_entry_and_counts_as_refused() {
-    use crate::failover::report::ExitStatus;
-    let records = [record(1, OWN, Some(11))];
-    let (_, left) = leaving(1, ExitStatus::Exited);
-    let plain = successor(1, 1);
-    let supplied = Status {
-        entry: plain.entry.map(|entry| VolumeEntry {
-            ended_exit: Some(left),
-            ..entry
-        }),
-        ..plain
-    };
-    assert!(supplied.entry.unwrap().encode().is_ok());
-    for (status, sealed, refused) in [(plain, 1, 0), (supplied, 0, 1)] {
-        let mut agent = synced(&records, &[status]);
-        let out = at(&mut agent, REPORT_US, &[]);
-        let report = Reader::default()
-            .accept(out.report.as_ref().unwrap(), reader_key)
-            .unwrap();
-        assert_eq!(
-            (report.entries.len(), out.entries_refused),
-            (sealed, refused)
-        );
-    }
-}
-
-#[test]
 fn a_failed_transfer_whose_record_passes_its_next_tenure_ahead_of_a_report_tickets_at_the_first_report()
  {
     use crate::failover::report::alarm_tests::fired_on_entries;
@@ -9132,6 +9105,72 @@ fn a_failed_transfer_whose_record_passes_its_next_tenure_ahead_of_a_report_ticke
             assert_eq!(fired, 1, "{failed:?}: report {round}");
         }
         assert_eq!(carried, [Some(left), None, None], "{failed:?}");
+    }
+}
+
+#[test]
+fn a_held_load_s_final_entry_keeps_its_form_beside_a_kept_exit() {
+    use crate::failover::report::{ExitStatus, Metadata};
+    let records = [record(1, OWN, Some(11))];
+    let (leaving, left) = leaving(1, ExitStatus::Exited);
+    let finals = [
+        unrefused_load_final(&records[0], run(9), Metadata::Collided),
+        unrefused_load_final(&records[0], run(9), Metadata::MetadataFailed),
+        held_load_final(&records[0], run(9)),
+    ];
+    for last in finals {
+        let plain = last.entry.unwrap();
+        assert!(plain.held_load(), "{plain:?}");
+        let mut agent = synced(&records, &[leaving]);
+        let entries = sealed_entries(&mut agent, 2 * REPORT_US, &[last], None);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        let entry = entries[0];
+        assert_eq!(entry.ended_exit, Some(left));
+        assert!(entry.held_load(), "{entry:?}");
+        assert_eq!(entry.held_unrefused_load(), plain.held_unrefused_load());
+        assert_eq!(entry.held_shape(), plain.held_shape());
+    }
+}
+
+#[test]
+fn a_later_sample_of_a_kept_exit_behind_a_record_past_its_next_tenure_reaches_the_first_report() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::failover::report::{ExitStatus, Restart};
+    let records = [record(1, OWN, Some(11))];
+    let later = [ShardRecord {
+        attempts: records[0].attempts + 2,
+        ..record(1, OWN, Some(11))
+    }];
+    let refused = ExitStatus::Restarting(Restart::TransferRefused);
+    for (kept, in_one_turn) in [
+        (ExitStatus::Withdrawn, true),
+        (ExitStatus::Waiting, true),
+        (ExitStatus::Withdrawn, false),
+    ] {
+        let (waiting, _) = leaving(1, kept);
+        let (ended, left) = leaving(1, refused);
+        let mut agent = synced(&records, &[waiting]);
+        let out = match in_one_turn {
+            true => sync_at(&mut agent, REPORT_US / 2, &later, &[ended]),
+            false => {
+                sync_at(&mut agent, REPORT_US / 4, &later, &[]);
+                sync_at(&mut agent, REPORT_US / 2, &later, &[ended])
+            }
+        };
+        assert_eq!(out.report, None, "{kept:?}: no report is sealed yet");
+        let next = successor(1, 1);
+        let first = sealed_entries(&mut agent, REPORT_US, &[next], Some(&later));
+        let carried: Vec<_> = first.iter().map(|entry| entry.ended_exit).collect();
+        assert_eq!(carried, [Some(left)], "{kept:?} {in_one_turn}");
+        let mut history = first;
+        history.extend(sealed_entries(
+            &mut agent,
+            2 * REPORT_US,
+            &[next],
+            Some(&later),
+        ));
+        assert_eq!(history[1].ended_exit, None, "{kept:?} {in_one_turn}");
+        assert_eq!(fired_on_entries("exit-restarting", &history), 1, "{kept:?}");
     }
 }
 
