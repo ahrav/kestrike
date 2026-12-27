@@ -657,8 +657,9 @@ fn a_ring_reading_refuses_a_table_whose_slot_is_a_root_alone_as_unread() {
 /// carriage return, cut into two pieces at each of their bytes, read
 /// whole each time with the one name: the carriage return alone, and the
 /// mark with the carriage return behind it. A table of empty slots alone,
-/// which shows its count and no slot line, reads whole where the kernel
-/// counts under the ring's lock and short where it does not.
+/// which shows its count and no slot line, reads whole where the kernel's
+/// release reads as one that prints the count only under the ring's lock
+/// and short where it does not.
 #[test]
 fn a_table_with_no_slot_that_is_a_root_alone_reads_as_it_did() {
     let kept = vec!["nvme1n1".to_owned()];
@@ -712,7 +713,7 @@ fn a_table_with_no_slot_that_is_a_root_alone_reads_as_it_did() {
     assert_eq!(
         table(&empty, "6.15.1"),
         (Table::Whole, Vec::new()),
-        "a table of empty slots where the kernel counts under the ring's lock"
+        "a table of empty slots where the release reads as one that counts under the ring's lock"
     );
     assert_eq!(
         table(&empty, RELEASE),

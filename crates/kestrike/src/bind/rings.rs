@@ -1028,8 +1028,9 @@ enum At {
 /// release text, as [`counts_under_lock`] states, and where it is set the
 /// count alone shows the listing whole. A released 6.15.0 prints the count
 /// under the lock while the field is false for it, since a candidate's
-/// build can print the same release: its count alone reads as
-/// [`Table::Short`].
+/// build can print the same release: there a count above zero with no
+/// slot-shaped line behind it reads as [`Table::Short`]. A count of zero
+/// is a whole, empty table on every release.
 ///
 /// The kernel prints a registered name raw, so a name that holds a line
 /// break can supply slot-shaped lines of its own and any line that would
