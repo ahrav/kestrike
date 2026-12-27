@@ -9738,9 +9738,16 @@ fn an_open_that_follows_no_magic_link_answers_eloop_through_a_link_to_a_held_pla
             ..=0 => return Err(None),
             _ => {}
         }
+        let opened = i32::try_from(opened).unwrap();
+        // A positive answer is owned only where a descriptor stands at its number, as the rule's own open
+        // has it: a number at which none stands reads as an answer with no error number as well.
+        // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
+        if unsafe { libc::fcntl(opened, libc::F_GETFD) } < 0 {
+            return Err(None);
+        }
         // SAFETY: the premise is that the kernel gave this positive answer. It is then a descriptor the kernel
         // opened for this call alone.
-        drop(unsafe { File::from_raw_fd(i32::try_from(opened).unwrap()) });
+        drop(unsafe { File::from_raw_fd(opened) });
         Ok(())
     };
     let boot = File::open("/proc/sys/kernel/random/boot_id").unwrap();
