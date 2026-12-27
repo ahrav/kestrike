@@ -172,8 +172,11 @@ pub fn entries(text: &str) -> Result<Vec<Entry>, RowRefusal> {
 /// [`set_text`](crate::version::set_text) writes it under the digest of this process's executable
 /// ([`BuildIdentity::running`]), on the process's standard output, and the word's status. It returns 0 where
 /// it printed the set whole. It returns 2 and prints no set where the executable could not be read, and 2
-/// where the set could not be written; a line on standard error, `<program>: format-set: ` and the cause,
-/// says which, as the inspector's own word says it.
+/// where the set could not be written. The status stands in each case. A line on standard error,
+/// `<program>: format-set: ` and the cause, says which where it goes out, as the inspector's own word says
+/// it, and it is attempted, not owed: it goes through [`complain`](crate::soak::complain), whose writer is a
+/// thread of its own under a bound, so a process that cannot prepare that writer, or whose standard error
+/// does not take the line within the bound, prints none. The inspector writes its own line directly.
 ///
 /// The set goes out through a duplicate of the descriptor, whose write returns the error that the process's
 /// own handle hides for a descriptor open for reading alone, and behind

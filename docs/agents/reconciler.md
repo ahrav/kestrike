@@ -388,7 +388,10 @@ version word is answered ahead of the parse.
   service and on a host with no configuration. It exits 0, or 2 where it
   could not read its executable, and then prints no set, or could not
   write its set; one line on standard error,
-  `kestrike-reconciler: format-set: ` and the cause, says which. A word
+  `kestrike-reconciler: format-set: ` and the cause, says which. The
+  status stands whether or not that line went out, and the line is a best
+  effort: a process that cannot prepare the writer of its line, or whose
+  standard error does not take it, prints none. A word
   behind `format-set` is a refused command line: exit 2 with the usage and
   no set, except `--version` and `-V`, which answer the version. The set
   is of the file the command was started from: it does not
