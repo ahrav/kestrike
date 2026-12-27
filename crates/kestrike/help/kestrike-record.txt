@@ -17,7 +17,9 @@ most 409600 bytes, the store's item limit. The command reads no store, no
 file and no credential. In bash, a strongly consistent read of the store,
 under the operator file's store-read profile, Region and table, gives the
 table's name, in the reply's consumed capacity, and the item's pk, ver, val
-and wid from one reply, as in the commands below. Enter the
+and wid from one reply, as in the commands below. The commands hold the
+table's name at one place, their line `table=`, which the request and the
+check of the reply's first field both read. Enter the
 commands whole, then type or paste the key, as shard#7, on one line where
 they wait. The commands read the key in their own subshell, into a name they
 unset there first, as a name reference and then as a variable, so no value,
@@ -32,8 +34,8 @@ listed and escalate it.
 
   (
     shopt -u nocasematch
-    unset -n LC_ALL pk probe refusal expected reply row ver val fields s &&
-    unset -v LC_ALL pk probe refusal expected reply row ver val fields s &&
+    unset -n LC_ALL pk probe refusal expected table reply row ver val fields s &&
+    unset -v LC_ALL pk probe refusal expected table reply row ver val fields s &&
       export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
     probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
     expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
@@ -44,13 +46,14 @@ listed and escalate it.
     [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
       printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
     echo "pk: $pk"
+    table='<table>'
     reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
-        get-item --profile <profile> --region <region> --table-name <table> \
+        get-item --profile <profile> --region <region> --table-name "$table" \
         --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
         --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
         --output text && echo .) ||
       { echo 'read failed'; exit 2; }
-    [ "${reply%%$'\t'*}" = '<table>' ] || { echo 'item unreadable'; exit 2; }
+    [ "${reply%%$'\t'*}" = "$table" ] || { echo 'item unreadable'; exit 2; }
     reply=${reply#*$'\t'}
     [ "$reply" != $'None\tNone\tNone\tNone\n.' ] || { echo "no item: $pk"; exit 2; }
     [ "${reply%%$'\t'*}" = "$pk" ] || { echo 'item unreadable'; exit 2; }

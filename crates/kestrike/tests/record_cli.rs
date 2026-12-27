@@ -1335,6 +1335,7 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         ("pk='shard#9'", "", 0),
         ("readonly val=AAAA", "shard#7\n", 0),
         ("readonly LC_ALL=en_US.UTF-8", "shard#7\n", 0),
+        ("readonly table=kept", "shard#7\n", 0),
         ("declare -rn pk=other", "shard#7\n", 0),
         ("declare -l pk", "volume#vol-0A\n", 1),
         ("pk='shard#9'", "shard#7\n", 2),
@@ -1346,6 +1347,8 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         (aliased, "shard#7\n", 2),
         ("pk=('shard#9' 'shard#8')", "shard#7\n", 2),
         ("declare -u val; declare -i ver=9", "shard#7\n", 2),
+        ("declare -u table", "shard#7\n", 2),
+        ("declare -n table=pk", "shard#7\n", 2),
         ("", "shard#7\nshard#9\n", 2),
     ] {
         let output = run_entered(&dir, prefix, entered.as_bytes(), &versioned(ver));
@@ -1366,6 +1369,28 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         let wanted: &[String] = if runs == 1 { &said } else { &[] };
         assert_eq!(refusals, wanted, "{case}");
     }
+}
+
+/// The example holds the table's name at one place, which the request and the check of the reply's first field
+/// both read. The case enters the name at the first place the example gives for it and nowhere else, as an
+/// operator who overlooks a second place does, and requires the decoded record. An example that holds the name
+/// at a second place prints `item unreadable` for this item, which stands under its key.
+#[test]
+fn the_help_s_example_takes_the_table_s_name_at_one_place() {
+    let dir = example_dir("one-place");
+    let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
+    let entered = example_text()
+        .replace("<profile>", "read")
+        .replace("<region>", "r")
+        .replacen("<table>", "t", 1);
+    let output = run_script(&dir, "", &entered, b"shard#7\n", VALID);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        text(&output.stdout),
+        format!("pk: shard#7\nver: 5\n{fields}")
+    );
+    assert_eq!(asked(&stderr), request("shard#7"));
 }
 
 fn store_read_section(readme: &str) -> &str {

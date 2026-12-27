@@ -761,7 +761,9 @@ entered: an item that stands under the key holds its `pk` whatever else it
 holds, so a reply with none of the four is an absent item, and a reply with
 the `pk` and none of the three is an item that cannot be read. The request
 names the table by `{store_table}`, the table's name, and the reply carries
-the name as the request gave it. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
+the name as the request gave it. The commands hold that name at one place,
+their line `table=`, which the request and the check of the reply's first
+field both read. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
 decodes the `val` that `base64 -d` gives it on standard input, in bash. A read
 has three parts, in this order: the decoder's build, one decode of a record
 this tree tracks, and the commands, the bash block that reads the store.
@@ -895,8 +897,8 @@ escalation owner.
 ```bash
 (
   shopt -u nocasematch
-  unset -n LC_ALL pk probe refusal expected reply row ver val fields s &&
-  unset -v LC_ALL pk probe refusal expected reply row ver val fields s &&
+  unset -n LC_ALL pk probe refusal expected table reply row ver val fields s &&
+  unset -v LC_ALL pk probe refusal expected table reply row ver val fields s &&
     export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
@@ -907,13 +909,14 @@ escalation owner.
   [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
     printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
   echo "pk: $pk"
+  table='{store_table}'
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
-      get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
+      get-item --profile {store_read_profile} --region {region} --table-name "$table" \
       --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
       --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
       --output text && echo .) ||
     { echo 'read failed'; exit 2; }
-  [ "${reply%%$'\t'*}" = '{store_table}' ] || { echo 'item unreadable'; exit 2; }
+  [ "${reply%%$'\t'*}" = "$table" ] || { echo 'item unreadable'; exit 2; }
   reply=${reply#*$'\t'}
   [ "$reply" != $'None\tNone\tNone\tNone\n.' ] || { echo "no item: $pk"; exit 2; }
   [ "${reply%%$'\t'*}" = "$pk" ] || { echo 'item unreadable'; exit 2; }
