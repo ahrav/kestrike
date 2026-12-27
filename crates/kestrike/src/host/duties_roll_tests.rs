@@ -2564,6 +2564,7 @@ fn a_restart_request_at_the_bound_over_a_shared_record_that_names_no_standby_res
         "premise"
     );
     reset();
+    crate::net::owner_drain_tests::reset_drains();
     let (exit, after, refused) = staged_over(volume, |mut stage| {
         let store = stage.store.clone();
         let storage = stage.storage;
@@ -2608,6 +2609,8 @@ fn a_restart_request_at_the_bound_over_a_shared_record_that_names_no_standby_res
         (Exit::Stopped, Some(Resume::Standby))
     );
     assert_eq!(started_kind(), Some(ExitKind::Restart));
+    let drains = crate::net::owner_drain_tests::drains_begun();
+    assert_eq!(drains, 0, "a drain stage ahead of the resume");
     assert_eq!(
         (after.attempts, after.standby),
         (before.attempts + 1, None),
