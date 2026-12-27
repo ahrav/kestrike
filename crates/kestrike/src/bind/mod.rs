@@ -533,7 +533,7 @@ pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use group::{GroupError, vfio_request};
 pub(crate) use held_directory::{
     Alias, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,

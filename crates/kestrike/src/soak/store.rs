@@ -56,6 +56,7 @@
 //! and is no check of a wipe: the sessions start again behind a reset and rise with each run, so they can
 //! come to pass the roots' of a volume that was not wiped, which then passes that refusal; runs alone pass
 //! no roots of a higher generation than the new store's.
+//! Before each cycle, the operator wipes the volume's entire metadata prefix.
 //!
 //! HELD-DIRECTORY: [`Hold::take`] retains the store directory descriptor when the open succeeds, as a
 //! [`HeldDir`]. The store client and its watermark log name every record, staging file and the watermark through
