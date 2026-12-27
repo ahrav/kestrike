@@ -48,6 +48,7 @@ pub(crate) fn zone_status(shards: Vec<ShardStatus>) -> ZoneStatus {
         cap: 64,
         cap_below: None,
         inflight: Some(0),
+        holders: Some(Vec::new()),
         holds: Holds::default(),
         verdicts: Some(VerdictCounts::default()),
         complete: Completeness {
@@ -69,6 +70,7 @@ fn row(number: u32, state: ShardState, exposure_us: Option<u64>) -> ShardStatus 
         shard: shard(number),
         state,
         blocker: None,
+        limit: None,
         target: None,
         closed: None,
         exposure_us,
@@ -85,10 +87,13 @@ fn host_view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> 
         report: report.map(std::sync::Arc::new),
         advanced_us: None,
         preceded_us: None,
+        unhealthy: 0,
         down: verdict == HostEvidence::Lost,
         held_us: 0,
         gap_us: None,
         over_us: 0,
+        stated: None,
+        last_stated: None,
     }
 }
 
@@ -102,6 +107,7 @@ fn reported(number: u64, entries: Vec<VolumeEntry>) -> HostReport {
 /// the record's tenure.
 fn records(number: u32, active: VolumeRecord, entries: Vec<(Host, VolumeEntry)>) -> ShardRecords {
     ShardRecords {
+        receipt_version: None,
         record: ShardRecord {
             shard: shard(number),
             owner: host(11),
@@ -588,6 +594,7 @@ fn each_survey_state_fixes_its_class_or_defers_to_the_entry() {
         (ShardState::Closed, None),
         (ShardState::StandbyUnknown, None),
         (ShardState::StandbySilent, None),
+        (ShardState::StandbyUnhealthy, None),
         (ShardState::OwnerUnknown, None),
         (ShardState::VolumeImpaired, Some(Class::Blocked)),
         (ShardState::LossUnconfirmed, Some(Class::Blocked)),
@@ -603,6 +610,40 @@ fn each_survey_state_fixes_its_class_or_defers_to_the_entry() {
         (unread, Some(Class::Silent)),
     ] {
         assert_eq!(state.class(), class, "{state:?}");
+    }
+}
+
+#[test]
+fn a_replacement_that_no_disk_fits_reads_blocked_and_every_other_one_cold() {
+    use crate::failover::loss::Phase as ReceiptPhase;
+    let hosts = [host_view(11, HostEvidence::Lost, None)];
+    let replacing = |phase| ShardState::Replacing { phase };
+    let (open, issued) = (
+        replacing(ReceiptPhase::Open),
+        replacing(ReceiptPhase::Issued),
+    );
+    let fits_none = Some(Blocker::NoEligibleHost);
+    for (state, blocker, class) in [
+        (open, fits_none, Class::Blocked),
+        (issued, fits_none, Class::Blocked),
+        (open, None, Class::Cold),
+        (issued, Some(Blocker::ForeignVolume), Class::Cold),
+        (ShardState::ReplacementHeld, fits_none, Class::Cold),
+        (ShardState::NoCandidate, fits_none, Class::Fresh),
+    ] {
+        let status = ShardStatus {
+            blocker,
+            ..row(1, state, None)
+        };
+        let shards = [(status, Some(records(1, v3(), vec![])))];
+        let part = build(&hosts, &shards, &mut Memory::default(), &wide(), 5);
+        let mut counted = [0; CLASSES.len()];
+        counted[at_code(CLASSES, class)] = 1;
+        assert_eq!(part.classes, counted, "{state:?} {blocker:?}");
+        let rows: Vec<(Shard, Class)> = (part.rows.iter())
+            .map(|row| (row.shard, row.class))
+            .collect();
+        assert_eq!(rows, [(shard(1), class)], "{state:?} {blocker:?}");
     }
 }
 
@@ -1383,6 +1424,61 @@ fn a_served_shard_past_its_standby_target_takes_a_row() {
         (0, 0),
         "an enrollment that holds the census slot reads enrolling past the target"
     );
+}
+
+#[test]
+fn a_standby_that_the_shard_s_own_running_attempt_ended_counts_as_no_need() {
+    use crate::failover::loss::Phase;
+    use crate::failover::records::VolumeId;
+    let live = |number| host_view(number, HostEvidence::Live, Some(reported(number, vec![])));
+    let hosts = [live(12), live(13), live(15)];
+    let made = || VolumeId::new("vol-0c").unwrap();
+    let needs = |change: &dyn Fn(&mut ShardRecords)| {
+        let active = VolumeRecord {
+            volume: record().active,
+            ..v3()
+        };
+        let mut held = records(1, active, vec![]);
+        (held.record.owner, held.record.standby) = (host(12), Some(host(13)));
+        held.record.spare = Some((made(), host(12)));
+        held.receipt = Some(Receipt {
+            phase: Phase::Created(made()),
+            ..crate::failover::loss::tests::receipt()
+        });
+        held.judgement.health = Some(Health::Lost);
+        change(&mut held);
+        let shards = [(row(1, ShardState::Protected, None), Some(held))];
+        build(&hosts, &shards, &mut Memory::default(), &wide(), 5).needs
+    };
+    let phase = |held: &mut ShardRecords, phase, attempt| {
+        held.record.spare = None;
+        let receipt = held.receipt.as_mut().unwrap();
+        (receipt.phase, receipt.attempt) = (phase, attempt);
+    };
+    assert_eq!(needs(&|_| {}), [0, 0], "the attempt's flip serves the need");
+    let next = needs(&|held| phase(held, Phase::Open, 2));
+    assert_eq!(next, [0, 0], "the attempt behind one that detached");
+    for first in [Phase::Open, Phase::Issued] {
+        let counted = needs(&|held| phase(held, first, 1));
+        assert_eq!(counted, [1, 0], "no attempt has detached: {first:?}");
+    }
+    let held = needs(&|held| held.receipt.as_mut().unwrap().held = true);
+    assert_eq!(held, [1, 0], "a held attempt flips nothing");
+    let ended = needs(&|held| held.receipt = None);
+    assert_eq!(ended, [1, 0], "no attempt runs");
+    let healthy = needs(&|held| {
+        phase(held, Phase::Open, 2);
+        held.judgement.health = Some(Health::Available);
+    });
+    assert_eq!(healthy, [1, 0], "the shard enrolls beside the receipt");
+    let live = needs(&|held| {
+        let owner = held.record.owner;
+        let mut events = held.active.events.iter_mut();
+        let entry = events.find(|event| event.host == owner).unwrap();
+        entry.kind = EventKind::Ended;
+        held.record.standby = Some(host(16));
+    });
+    assert_eq!(live, [0, 1], "a need that no ended standby left");
 }
 
 /// A replacement receipt counts under its phase, open, issued or created, and as held while an operator hold stands,

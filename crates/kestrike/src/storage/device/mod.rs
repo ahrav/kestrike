@@ -116,6 +116,8 @@ mod reservation;
 mod reserved_completion_tests;
 mod shape;
 #[cfg(test)]
+mod shape_tests;
+#[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
 mod sim_tests;
@@ -155,6 +157,7 @@ pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::hdd_on_ebs;
 pub(crate) use acceptance::mechanism;
 pub(crate) use acceptance::serves_kind;
+pub(crate) use acceptance::soaks_kind;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
     LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,

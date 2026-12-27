@@ -90,46 +90,72 @@ fn no_shared_spdk_or_dpdk_library_is_mapped() {
 /// glibc's tunable that backs malloc arenas with transparent huge pages.
 const HUGE_PAGE_MALLOC: &str = "glibc.malloc.hugetlb=1";
 
-/// Links `object`, a program the build script compiled to `OUT_DIR`, with
-/// this crate's link plan into the directory `dir` of `OUT_DIR`, linking
-/// `plain` (when given) without `+whole-archive`, and returns the binary.
+/// Links the probe program with this crate's link plan, linking `plain`
+/// (when given) without `+whole-archive`, runs it and returns its registry
+/// digits. The probe, `native/probe.c`, initializes the environment as
+/// [`environment`] does and prints the registry query's four answers as
+/// `0`/`1` digits.
 ///
-/// The rustc that builds this crate links the program from a `#![no_main]`
+/// The rustc that builds this crate links the probe from a `#![no_main]`
 /// stub, with the build's target and sanitizer flags, and gives each SPDK
 /// and DPDK archive the `+whole-archive` modifier the build script emits, so
-/// the program goes through rustc's native-library handling and default
-/// linker. The program's object is the first library, so a
+/// the probe goes through rustc's native-library handling and default
+/// linker. The probe object is the first library, so a
 /// linker that resolves archives in command-line order, such as GNU ld, sees
-/// its references before the shim archive. The program links the standard
+/// its references before the shim archive. The probe links the standard
 /// library dynamically, which `-Crpath` lets it find at run time, strips debug
 /// information, and runs the linker with huge-page malloc arenas; each of the
 /// three shortens a GNU ld link.
-pub(crate) fn linked(object: &str, dir: &str, plain: Option<&str>) -> PathBuf {
+fn probe(plain: Option<&str>) -> String {
     let out = Path::new(env!("OUT_DIR"));
-    let dir = out.join(dir);
+    let dir = out.join(format!("probe-{}", plain.unwrap_or("whole")));
     fs::create_dir_all(&dir).unwrap();
-    let stub = dir.join("stub.rs");
-    fs::write(&stub, "#![no_main]\n").unwrap();
     let binary = dir.join("probe");
+    link(out, "probe.o", &binary, plain, &[]);
+    let run = Command::new(&binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "the probe failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    String::from_utf8(run.stdout).unwrap().trim().into()
+}
+
+pub(crate) fn link(
+    objects: &Path,
+    object: &str,
+    binary: &Path,
+    plain: Option<&str>,
+    wrapped: &[&str],
+) {
+    let out = Path::new(env!("OUT_DIR"));
+    let stub = binary.with_file_name("stub.rs");
+    fs::write(&stub, "#![no_main]\n").unwrap();
     // The linker inherits the tunable through rustc's environment.
     let tunables = env::var("GLIBC_TUNABLES").map_or_else(
         |_| HUGE_PAGE_MALLOC.into(),
         |t| format!("{t}:{HUGE_PAGE_MALLOC}"),
     );
     let mut rustc = Command::new(env!("SPDK_SYS_RUSTC"));
-    // The build script's target and sanitizer flags, so the program links the
+    // The build script's target and sanitizer flags, so the probe links the
     // configuration the archives were built for.
     rustc.args(env!("SPDK_SYS_PROBE_FLAGS").split('\x1f'));
     rustc
         .env("GLIBC_TUNABLES", tunables)
         .arg(&stub)
         .arg("-o")
-        .arg(&binary)
+        .arg(binary)
         .arg("-Cstrip=debuginfo")
         .args(["-Cprefer-dynamic", "-Crpath"])
+        .arg(format!("-Lnative={}", objects.display()))
         .arg(format!("-Lnative={}", out.display()))
         .arg(format!("-Lnative={}", out.join("archives").display()))
-        .arg(format!("-lstatic:+verbatim={object}"));
+        .arg(format!("-lstatic:+verbatim={object}"))
+        .args(
+            wrapped
+                .iter()
+                .map(|symbol| format!("-Clink-arg=-Wl,--wrap={symbol}")),
+        );
     let plan = fs::read_to_string(out.join("link-plan.txt")).unwrap();
     let mut plain_archives = 0;
     for line in plan.lines() {
@@ -176,24 +202,39 @@ pub(crate) fn linked(object: &str, dir: &str, plain: Option<&str>) -> PathBuf {
     );
     let linked = rustc.arg("-lstatic=spdk_sys_shim").status().unwrap();
     assert!(linked.success(), "linking {object} failed");
-    binary
 }
 
-/// Links the probe program, linking `plain` (when given) without
-/// `+whole-archive`, runs it and returns its registry digits. The probe,
-/// `native/probe.c`, initializes the environment as [`environment`] does and
-/// prints the registry query's four answers as `0`/`1` digits.
-fn probe(plain: Option<&str>) -> String {
-    let dir = format!("probe-{}", plain.unwrap_or("whole"));
-    let run = Command::new(linked("probe.o", &dir, plain))
+/// The probe compiler inherits only `PATH`, `HOME`, and `TMPDIR` when set, isolating header
+/// lookup from the caller's `CPATH`.
+pub(crate) fn compiled_probe(
+    dir: &Path,
+    stem: &str,
+    source: &str,
+    flags: &[String],
+    wrapped: &[&str],
+) -> PathBuf {
+    let file = |extension: &str| dir.join(stem).with_extension(extension);
+    fs::write(file("c"), source).unwrap();
+    let kept = ["PATH", "HOME", "TMPDIR"]
+        .into_iter()
+        .filter_map(|name| env::var_os(name).map(|value| (name, value)));
+    let compiled = Command::new("cc")
+        .env_clear()
+        .envs(kept)
+        .args(["-c", "-fPIC"])
+        .args(flags)
+        .arg("-o")
+        .args([file("o"), file("c")])
         .output()
         .unwrap();
     assert!(
-        run.status.success(),
-        "the probe failed: {}",
-        String::from_utf8_lossy(&run.stderr)
+        compiled.status.success(),
+        "compiling {stem}.c: {}",
+        String::from_utf8_lossy(&compiled.stderr)
     );
-    String::from_utf8(run.stdout).unwrap().trim().into()
+    let binary = dir.join(stem);
+    link(dir, &format!("{stem}.o"), &binary, None, wrapped);
+    binary
 }
 
 #[test]

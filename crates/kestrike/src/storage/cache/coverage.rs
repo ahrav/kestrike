@@ -19,6 +19,8 @@
 //!   the acknowledged success of its own compare-and-swap with the page's fence equal to the tenure's session.
 //!   [`Fencing::cover_begin`] and [`Fencing::cover_end`] split that step at its store request, and `cover_end`
 //!   returns [`Cover::Done`] under the same rule; `cover_page` runs the two halves.
+//! - COMMITTED-REPEAT: [`Fencing::acknowledged_blocks`] answers `true` for an entry only when the page's known value
+//!   comes from the tenure's acknowledged coverage write and blocks the entry.
 //! - PAGE-CAP: a merge whose page would exceed `C_page` is written saturated, and a size rejection re-reads the page
 //!   and writes it saturated. A read page above `C_page` is refused: the fence checks each page as its read returns,
 //!   with the length compare ahead of the pass over the page's keys, and reads no later page behind a refusal; a
@@ -99,6 +101,41 @@ pub const fn fence_calls(pages: NonZeroU16) -> u64 {
 /// [`FENCE_SPAN_US`].
 pub const fn fence_fits(pages: NonZeroU16) -> bool {
     fence_calls(pages) * FENCE_CALL_US <= FENCE_SPAN_US
+}
+
+pub fn capacity(record: &ShardRecord) -> u64 {
+    let cap = u64::from(record.page_cap.get());
+    let page = cap.saturating_sub(page_len(0) as u64) / ENTRY_LEN as u64;
+    u64::from(record.pages.get()) * page
+}
+
+/// The table for `entries` fits when its group count times `GROUP_BYTES` fits in `usize` and is at most `room`.
+const fn table_within(entries: usize, room: usize) -> bool {
+    match groups_for(entries).checked_mul(GROUP_BYTES) {
+        Some(table) => table <= room,
+        None => false,
+    }
+}
+
+/// Returns the largest entry count that fits in `bytes` after budgeting for the per-page vectors of `u16::MAX`
+/// pages, or 0 when no count fits.
+pub const fn loaded_within(bytes: usize) -> usize {
+    let pages = u16::MAX as usize * (size_of::<usize>() + size_of::<bool>());
+    let room = bytes.saturating_sub(pages);
+    if !table_within(0, room) {
+        return 0;
+    }
+    let (mut within, mut past) = (0, room / size_of::<Entry>() + 1);
+    assert!(!table_within(past, room));
+    while past - within > 1 {
+        let entries = within + (past - within) / 2;
+        if table_within(entries, room) {
+            within = entries;
+        } else {
+            past = entries;
+        }
+    }
+    within
 }
 
 /// An inclusive interval of one key's versions, with `low <= high`.
@@ -280,6 +317,31 @@ fn covered(replaced: &[Entry], by: &[[u8; ENTRY_LEN]]) -> bool {
 pub struct Limits {
     pub intervals: usize,
     pub page_bytes: usize,
+}
+
+pub(crate) fn well_formed(
+    value: &CoveragePage,
+    page: u16,
+    pages: NonZeroU16,
+    limits: Limits,
+) -> bool {
+    // The length compare stands ahead of the pass over the page's keys, so the check allocates for no page above
+    // the bound.
+    if value.encoded_len() > limits.page_bytes {
+        return false;
+    }
+    // A page holding more intervals of one key than this tenure's bound would adopt as their hull, covering gaps.
+    // A writer with an interval bound of 0 retains one hull interval per key, so fencing uses a minimum bound of 1.
+    let mut keys: Vec<_> = (value.entries.as_chunks().0.iter())
+        .map(entry_key)
+        .collect();
+    keys.sort_unstable();
+    let bound = limits.intervals.max(1);
+    // A saturated page excludes every version of every key on it and holds no entry. A page that reads saturated
+    // beside entries is damaged, so its flag is no evidence for the versions it would exclude.
+    entries_on(&value.entries, page, pages)
+        && !keys.chunk_by(|a, b| a == b).any(|run| run.len() > bound)
+        && !(value.saturated && !value.entries.is_empty())
 }
 
 /// The value a coverage write of `entry` puts over `page`: `page` itself when it is saturated or already blocks
@@ -676,11 +738,14 @@ const DELETED: u8 = 0x80;
 const LANES: u64 = 0x0101_0101_0101_0101;
 const HIGH: u64 = 0x8080_8080_8080_8080;
 const REMOVAL_SHARE: usize = 16;
+/// The heap bytes of one table group: one control word and eight slots.
+const GROUP_BYTES: usize = size_of::<u64>() + 8 * size_of::<Entry>();
 
 /// `groups_for` returns the group count, a power of two of at least 2, whose slots hold `entries` entries within
 /// seven eighths.
-fn groups_for(entries: usize) -> usize {
-    (entries * 8 / 7 + 1).div_ceil(8).next_power_of_two().max(2)
+const fn groups_for(entries: usize) -> usize {
+    let groups = (entries * 8 / 7 + 1).div_ceil(8).next_power_of_two();
+    if groups < 2 { 2 } else { groups }
 }
 
 /// The 64-bit keyed hash of a key: its top 32 bits choose the key's first group and bits 24 to 30 are its control
@@ -1470,7 +1535,8 @@ pub enum Withdraw {
     Store(StoreError),
     /// Page `page` holds entry bytes that do not decode, an entry whose key lies on another page, an encoding longer
     /// than `C_page`, more intervals of one key than the tenure's interval bound, or a set saturation flag beside
-    /// entries.
+    /// entries; or the fence step read it under a fence below the tenure's session whose epoch is not zero and that
+    /// is no activated session ([`Session::is_activated`]): neither a tenure's fence nor a seal.
     Malformed { page: u16 },
     /// The caller named page `page`, at or past the shard's page count `B`.
     NoPage { page: u16 },
@@ -1738,6 +1804,9 @@ pub struct Fencing {
     shard: Shard,
     own: u64,
     known: Vec<Option<Arc<Read<CoveragePage>>>>,
+    /// `acknowledged[p]` is true when `known[p]` comes from the tenure's acknowledged coverage write, and false when
+    /// it comes from a fence write or a read.
+    acknowledged: Vec<bool>,
     marks: Vec<Marks>,
     index: Vec<Option<Box<KeyIndex>>>,
     fenced: usize,
@@ -1823,6 +1892,7 @@ impl Fencing {
             shard: record.shard,
             own: session.get(),
             known: vec![None; usize::from(record.pages.get())],
+            acknowledged: vec![false; usize::from(record.pages.get())],
             marks: vec![Marks::default(); usize::from(record.pages.get())],
             index: vec![None; usize::from(record.pages.get())],
             fenced: 0,
@@ -1983,24 +2053,12 @@ impl Fencing {
         if fence > self.own {
             return Err(Withdraw::NewerFence { page, fence });
         }
-        // The length compare stands ahead of the pass over the page's keys, so the check allocates for no page above
-        // the bound.
-        if read.value().encoded_len() > self.coverage.limits.page_bytes {
-            return Err(Withdraw::Malformed { page });
-        }
-        // A page holding more intervals of one key than this tenure's bound would adopt as their hull, covering gaps.
-        // A writer with an interval bound of 0 retains one hull interval per key, so fencing uses a minimum bound of 1.
-        let mut keys: Vec<_> = (read.value().entries.as_chunks().0.iter())
-            .map(entry_key)
-            .collect();
-        keys.sort_unstable();
-        let bound = self.interval_bound();
-        // A saturated page excludes every version of every key on it and holds no entry. A page that reads saturated
-        // beside entries is damaged, so its flag is no evidence for the versions it would exclude.
-        if !entries_on(&read.value().entries, page, self.coverage.pages)
-            || keys.chunk_by(|a, b| a == b).any(|run| run.len() > bound)
-            || (read.value().saturated && !read.value().entries.is_empty())
-        {
+        if !well_formed(
+            read.value(),
+            page,
+            self.coverage.pages,
+            self.coverage.limits,
+        ) {
             return Err(Withdraw::Malformed { page });
         }
         Ok(Some(read))
@@ -2012,8 +2070,10 @@ impl Fencing {
     /// page's length can fall, as when a merge replaces a key's intervals with their hull or the page is written
     /// saturated, so each ancestor is recomputed from both children. Debug builds compare the kept figures with
     /// [`Fencing::recounted`] for a shard of at most [`RECOUNTED_PAGES`] pages, where that pass is cheap. The caller
-    /// keeps `marks[page]` holding the mark of every key of `read`.
-    fn install(&mut self, page: u16, read: Read<CoveragePage>) {
+    /// keeps `marks[page]` holding the mark of every key of `read`. `acknowledged` states whether `read` comes from
+    /// the tenure's acknowledged coverage write.
+    fn install(&mut self, page: u16, read: Read<CoveragePage>, acknowledged: bool) {
+        self.acknowledged[usize::from(page)] = acknowledged;
         let value = read.value();
         let (saturated, pairs, length) = (
             usize::from(value.saturated),
@@ -2050,7 +2110,7 @@ impl Fencing {
     /// Takes `read`, a value the store returned for page `page`, as the page's known value, and marks its keys.
     fn set_known(&mut self, page: u16, read: Read<CoveragePage>) {
         self.marks[usize::from(page)] = Marks::of(read.value(), &self.coverage);
-        self.install(page, read);
+        self.install(page, read, false);
     }
 
     /// Page `page`'s [`KeyIndex`] for a request of the page: the one the fencing holds, or a new one that names no
@@ -2081,13 +2141,21 @@ impl Fencing {
     /// Fences page `page`: reads it and writes it back with the tenure's session as its fence by an exact-version
     /// compare-and-swap on the read version, which confirms the fence when the read already shows it. The page's
     /// blocked set enters the coverage only on that write's acknowledged success. A fenced page returns
-    /// [`Progress::Done`] with no request.
+    /// [`Progress::Done`] with no request. The step fences a read page whose fence holds epoch zero or is an
+    /// activated session at or below the tenure's ([`Session::is_activated`]): a predecessor's or the tenure's own.
+    /// Epoch zero is the fence of an empty page, which is zero, and of a seal: a generation at epoch zero, the value
+    /// by which the replacement of a generation that no session fenced orders its read of page 0 ahead of the new
+    /// generation's first fence (`quint/unfenced.qnt`). Every tenure writes its activated session as its fence, so
+    /// any other fence below the tenure's session is neither a tenure's fence nor a seal, and the step refuses that
+    /// page before its write.
     ///
     /// # Errors
     ///
     /// [`Fencing::fence`] returns a latched withdrawal before issuing any request. Otherwise, it returns
-    /// [`Withdraw::NoPage`] when `page` is at or past `B`, and [`Fencing::checked`]'s errors before issuing a write;
-    /// where the client's log write for the mark the read raised fails, [`Withdraw::Store`] answers ahead of them.
+    /// [`Withdraw::NoPage`] when `page` is at or past `B`, and, before issuing a write, [`Fencing::checked`]'s errors
+    /// and then [`Withdraw::Malformed`] for a read page whose fence holds an epoch other than zero and is no
+    /// activated session ([`Session::is_activated`]); where the client's log write for the mark the read raised fails,
+    /// [`Withdraw::Store`] answers ahead of them.
     /// A failed condition, an unknown outcome and [`Refusal::Unsent`] leave the page unresolved; [`Fencing`]
     /// latches and returns every other write error as [`Withdraw::Store`].
     pub fn fence<S: Store, L: WatermarkLog>(
@@ -2115,10 +2183,12 @@ impl Fencing {
     /// # Errors
     ///
     /// A latched withdrawal returns before requests begin. Otherwise, [`Fencing`] latches and returns the first
-    /// withdrawal in page order: [`Fencing::checked`]'s errors, before any write is issued, then [`Withdraw::Store`]
-    /// for any other write error. No page is read behind one whose check withdraws. Where the client's log write for
-    /// the marks the reads raised fails, [`Withdraw::Store`] answers for the first page whose mark rose, ahead of
-    /// the withdrawal of the check that ended the reads, and no page write is issued.
+    /// withdrawal in page order: [`Fencing::checked`]'s errors and, behind them, [`Withdraw::Malformed`] for a read
+    /// page whose fence holds an epoch other than zero and is no activated session, before any write is issued, then
+    /// [`Withdraw::Store`] for any other write error. The reads go out a group of pages at a time, and no group is
+    /// read behind the one that held a page whose check withdraws. Where the
+    /// client's log write for the marks the reads raised fails, [`Withdraw::Store`] answers for the first page whose
+    /// mark rose, ahead of the withdrawal of the check that ended the reads, and no page write is issued.
     pub fn fence_all<S: Store, L: WatermarkLog>(
         &mut self,
         client: &mut Client<S, L>,
@@ -2131,9 +2201,17 @@ impl Fencing {
     }
 
     /// Each page in `pages` must index `self.known`. Reads the unfenced ones in page order and checks each as its
-    /// read returns ([`Fencing::checked`]), so the first page that withdraws ends the reads and no later page is
-    /// read; then writes each read page back with the tenure's session as its fence by an exact-version
-    /// compare-and-swap on its read version. Returns [`Progress::Done`] when every page in `pages` is fenced.
+    /// read returns: [`Fencing::checked`] first, and then the fence of a page that passed, which must hold epoch
+    /// zero, as an empty page's fence and a seal do, or be an activated session ([`Session::is_activated`]); any
+    /// other fence refuses the page as [`Withdraw::Malformed`].
+    /// The first page that withdraws ends the reads: [`Client::read_until`] reads a group of pages at a time, and no
+    /// group is read behind the one that held that page. The step then writes each read page back with
+    /// the tenure's session as its fence by an exact-version compare-and-swap on its read version. Returns
+    /// [`Progress::Done`] when every page in `pages` is fenced.
+    ///
+    /// The fence step alone takes a page under a fence below the tenure's session, so the test of that fence stands
+    /// here: a re-read answers every such fence as a store regression ([`Fencing::reread`]) before it calls
+    /// [`Fencing::checked`].
     ///
     /// The client's log write for the marks the reads raised follows the last read. Where it fails, the log's error
     /// stands in place of each read whose mark rose and answers in page order, ahead of the withdrawal that ended
@@ -2158,7 +2236,16 @@ impl Fencing {
             let page = *shown
                 .next()
                 .expect("the client shows one read for each key");
-            refusal = self.checked(page, read).err();
+            refusal = match self.checked(page, read) {
+                // A fence that passed the check is at or below the tenure's session. Every tenure writes its
+                // activated session, an empty page holds zero and a seal holds a generation at epoch zero, so a
+                // fence of another epoch that is no activated session is none of the three: the page is refused
+                // before its write, and nothing of it is adopted.
+                Ok(Some(read)) if read.fence as u32 != 0 && !Session::is_activated(read.fence) => {
+                    Some(Withdraw::Malformed { page })
+                }
+                checked => checked.err(),
+            };
             refusal.is_some()
         });
         // A read whose mark the client's log write failed to record returns the log's error, which answers here as
@@ -2443,6 +2530,44 @@ impl Fencing {
         self.coverage().is_some() && self.known(page).is_some_and(|read| read.value().saturated)
     }
 
+    /// `acknowledged_blocks` returns `true` only when [`Fencing::coverage`] returns `Some` and the known value for
+    /// `key`'s page comes from the tenure's acknowledged coverage write. That value must be saturated or hold one
+    /// interval of `key` that contains `interval`, the condition ACK-ON-COMMIT sets for an acknowledgment of
+    /// `(key, interval)`. In-memory coverage includes an entry before its write (COVER-BEFORE-SUBMIT), so
+    /// `acknowledged_blocks` tests the known page value. An interval that two or more of the key's intervals
+    /// contain only together yields `false`.
+    pub fn acknowledged_blocks(&self, (key, interval): Entry) -> bool {
+        if self.coverage().is_none() {
+            return false;
+        }
+        let page = usize::from(page_of(&key, self.coverage.pages));
+        let Some(known) = self.known[page]
+            .as_deref()
+            .filter(|_| self.acknowledged[page])
+        else {
+            return false;
+        };
+        let value = known.value();
+        if value.saturated {
+            return true;
+        }
+        let hash = self.coverage.hash(&key);
+        let inside = |held: Interval| interval.within(held);
+        if !self.coverage.saturated[page] && self.coverage.find(&key, hash, inside).is_none() {
+            return false;
+        }
+        let asked = [(key, interval)];
+        let mut held = vec![Some(Vec::new())];
+        let indexed = (self.index[page].as_deref())
+            .map(|index| index.found(&value.entries, known.version(), &asked, &[false], &mut held));
+        match indexed {
+            Some(Ok(())) => {}
+            Some(Err(Unindexed::Miss)) => return false,
+            _ => held = keyed(&value.entries, &asked, &[false], None),
+        }
+        (held[0].iter().flatten()).any(|&(_, held)| inside(held))
+    }
+
     /// Settles a coverage write of page `page`, whose value the caller covered before submitting it: adopts the
     /// committed value on an acknowledged success, requests a re-read after a failed condition, and keeps the basis
     /// after an unknown outcome, which leaves the write's commit status unresolved, and after [`Refusal::Unsent`].
@@ -2462,7 +2587,7 @@ impl Fencing {
                 if written.value().saturated {
                     self.marks[usize::from(page)] = Marks::default();
                 }
-                self.install(page, written);
+                self.install(page, written, true);
                 Ok(Cover::Done)
             }
             Err(StoreError::Refused(Refusal::Condition)) => Ok(Cover::Next(

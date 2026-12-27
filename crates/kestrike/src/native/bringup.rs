@@ -70,9 +70,11 @@
 //!   function by a port of the environment's ENA driver at its recorded
 //!   address, the volume's controller by the caller's stage, which says
 //!   that it holds its device claim of it ([`CallerStage::holds`]). Such a
-//!   function is cleared, and the clear's read-back is the proof. A
+//!   function is cleared, and the clear's read-back is the proof once the
+//!   function shows no request pending behind it. A
 //!   function with no control shown takes no write and counts as stopped
-//!   only where its bus mastering reads off. The
+//!   only where its bus mastering reads off and it then shows no request
+//!   pending. The
 //!   dataplane's stop ([`stop_allowed`]) says which recorded function
 //!   is opened at all. A stop that gives no proof holds the release there
 //!   as unproven, so nothing is undone,
@@ -233,9 +235,11 @@ pub enum ReleaseStage {
     /// the environment was
     /// allowed that stands on `vfio-pci` or on no driver: it
     /// clears the bus mastering of each that the start is shown to control,
-    /// and each clear's read-back is that function's proof; one with no
+    /// and each clear's read-back is that function's proof once the function
+    /// shows no request pending behind it; one with no
     /// control shown takes no write and passes only where its bus mastering
-    /// reads off. A function on a UIO driver makes the stop unproven, with
+    /// reads off and it then shows no request pending. A function on a UIO
+    /// driver makes the stop unproven, with
     /// nothing opened.
     PortStop,
     ReceivePool,
@@ -375,9 +379,10 @@ pub enum Cause<E> {
     /// was allowed gave no proof: its clear failed or did not read back, it
     /// did not open, its driver could not be read, it stands on a UIO
     /// driver, which the stop does not open, the bind module
-    /// refused its recorded address or its `config` path, or the start was
+    /// refused its recorded address or its `config` path, the start was
     /// not shown to control it and its bus mastering read on or could not
-    /// be read. It may
+    /// be read, or its bus mastering read off and its Transactions Pending
+    /// stayed set through the stop's wait or could not be read. It may
     /// still reach memory, and nothing was asked.
     Unproven,
     /// A pool came back from its release with this report. `outstanding` is
@@ -766,7 +771,7 @@ pub(crate) trait Stages<P: Platform> {
     fn shown(&mut self, env: &Environment);
     /// Keeps what `reading`, the attach's own reading of its port, shows of the start's control of the function its caller claimed, as the two readings of [`shown`](Self::shown) are kept. The bring-up calls this behind the port's attach, whatever the attach answered.
     fn attached(&mut self, reading: PortReading);
-    /// Shows the claimed function's bus mastering off for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering and reads the clear back. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off. The bring-up calls this nowhere. Its release clears a function's bus mastering through an attached port's stop, and for a start that claimed nothing, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
+    /// Shows the claimed function stopped, its bus mastering off and no request of its own pending, for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering, reads the clear back and waits until the function has no request pending. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off and the function then shows no request pending. The bring-up calls this nowhere. Its release clears a function's bus mastering through an attached port's stop, and for a start that claimed nothing, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
     ///
     /// # Errors
     ///
@@ -1197,12 +1202,14 @@ impl<P: Platform> Stages<P> for Native {
 /// life of the process, as behind a held release.
 ///
 /// THE DIRECT CALLER'S RULE: a caller of this function lets its process
-/// end only with the network function's bus mastering shown off, or on a
-/// host whose IOMMU contains the function. Shown off is one of two
-/// readings: a clear with its read-back, where a port of the start's own
+/// end only with the network function shown stopped, or on a
+/// host whose IOMMU contains the function. Shown stopped is bus mastering
+/// shown off by one of two
+/// readings, a clear with its read-back, where a port of the start's own
 /// environment shows the start to control the function, and one read of
 /// the command register that finds bus mastering off, with nothing
-/// written, where none does. The rule binds a
+/// written, where none does, and, read behind either, the function
+/// showing no request of its own pending. The rule binds a
 /// start that entered its environment's native initialization: the probe
 /// there turns the function's bus mastering on, and the release clears it
 /// through an attached port's stop, or, for a start whose caller claimed
@@ -1214,7 +1221,7 @@ impl<P: Platform> Stages<P> for Native {
 /// that holds ahead of that proof, and an unwind out of this call can each
 /// leave the function's bus mastering on, and neither the call's return
 /// nor the process's exit shows the device's writes stopped. The caller
-/// then shows the function's bus mastering off itself, and where it
+/// then shows the function stopped itself, and where it
 /// cannot, it keeps its process until the device is contained from
 /// outside. A hosted start ([`hosted`](super::hosted)) is the example for
 /// a call that returns: it reads the function's stop behind the return,

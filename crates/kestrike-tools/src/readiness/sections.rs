@@ -59,11 +59,26 @@ static FRAGMENT_ANGLED: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(concat!(lead!(), r"((?:[^<>\n\\]|", escaped!(), r")*)")));
 static FRAGMENT_BARE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"README\.md[^\s\x1c-\x1f<>#]*#([^\s\x1c-\x1f]*)"));
-static LIFTED: LazyLock<Regex> = LazyLock::new(|| {
-    classes::compiled(r"\A[ \t]*(?:(?:>|[\-+*]|[0-9]{1,9}[.)])[ \t]*)*#{1,6}(?:[ \t]|\n?\z)")
-});
+macro_rules! markers {
+    () => {
+        r"\A[ \t]*(?:(?:>|[\-+*]|[0-9]{1,9}[.)])[ \t]*)*"
+    };
+}
+
+static MARKERS: LazyLock<Regex> = LazyLock::new(|| classes::compiled(markers!()));
+static LIFTED: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(concat!(markers!(), r"#{1,6}(?:[ \t]|\n?\z)")));
 static UNDERLINE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:(?:[ \t]*>)*[ \t]*(?:=+|-+)[ \t]*)\z"));
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\A(?: {0,3}> ?)*"));
+static FENCED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\A[ \t>]*(?:`{3,}|~{3,})"));
+static ITEM: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(r"\A[ \t>]*(?:[\-+*]|[0-9]{1,9}[.)])[ \t]"));
+/// For a `LIFTED` line, `OPENS` checks whether the marker after the `QUOTED` prefix can interrupt
+/// the preceding paragraph.
+static OPENS: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled(r"\A {0,3}(?:[\-+*][ \t]|0{0,8}1[.)][ \t]|#{1,6}(?:[ \t]|\n?\z))")
+});
 static WORDED: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(concat!(
         r"\A {0,3}#{1,6}(?:[ \t]+",
@@ -331,6 +346,41 @@ fn formed(readme: &str, joined: bool) -> bool {
         }
     }
     true
+}
+
+pub(super) fn raised<'a>(parts: &[&'a str]) -> Vec<(usize, &'a str)> {
+    let ends = |line: &str| {
+        let quoted = QUOTED.find(line).map_or(0, |marks| marks.end());
+        line.trim_matches([' ', '\t', '>']).is_empty()
+            || UNDERLINE.is_match(line)
+            || LIFTED.is_match(line) && OPENS.is_match(&line[quoted..])
+            || FENCED.is_match(line)
+            || line.trim_end_matches([' ', '\t']).ends_with("-->")
+    };
+    let depth = |line: &str| {
+        let lead = line.len() - line.trim_start_matches([' ', '\t', '>']).len();
+        line[..lead].matches('>').count()
+    };
+    let mut found = Vec::new();
+    for (at, line) in parts.iter().enumerate() {
+        if let Some(lead) = LIFTED.find(line) {
+            found.push((at, &line[lead.end()..]));
+        }
+        if UNDERLINE.is_match(line) {
+            let run = (parts[..at].iter().rev())
+                .take_while(|text| !ends(text))
+                .count();
+            for above in at - run..at {
+                let text = parts[above];
+                let deeper = above > at - run && depth(text) > depth(parts[above - 1]);
+                if above == at - run || deeper || ITEM.is_match(text) {
+                    let lead = MARKERS.find(text).map_or(0, |lead| lead.end());
+                    found.push((above, &text[lead..]));
+                }
+            }
+        }
+    }
+    found
 }
 
 /// `section_spans` returns each anchor of `readme` that [`marks`] gives with its span, the lines

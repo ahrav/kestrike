@@ -712,13 +712,66 @@ fn judged(
 
 fn assert_expiry(text: &str, bound: Duration) {
     let words = format!(
-        " memberships live after {bound:?}: a fixture or a test that holds a membership stays live"
+        "memberships live after {bound:?}: a fixture or a test that holds a membership stays live"
     );
-    let count = text.strip_suffix(&words).map(str::parse::<u32>);
     assert!(
-        matches!(count, Some(Ok(1..))),
+        names_its_count(text, &words),
         "{text:?} is the failure of a wait past {bound:?}"
     );
+}
+
+/// Callers supply `threads` in membership entry order, oldest first.
+fn entered_on(threads: &[&str]) -> String {
+    format!(
+        "; the threads that entered them, oldest first: {}",
+        threads.join(", ")
+    )
+}
+
+fn names_its_count(text: &str, words: &str) -> bool {
+    let tail = format!(" {words}; the threads that entered them, oldest first: ");
+    text.split_once(&tail).is_some_and(|(count, threads)| {
+        matches!(count.parse::<usize>(), Ok(count @ 1..) if count == threads.split(", ").count())
+    })
+}
+
+fn entered_by(name: Option<&str>) -> Live {
+    let builder = thread::Builder::new();
+    let builder = match name {
+        Some(name) => builder.name(name.to_owned()),
+        None => builder,
+    };
+    builder.spawn(Live::enter).unwrap().join().unwrap()
+}
+
+#[test]
+fn a_failed_wait_names_the_threads_that_entered_its_live_memberships_oldest_first() {
+    let id = "bind::fixture_tests::a_failed_wait_names_the_threads_that_entered_its_live_memberships_oldest_first";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let failed = |latched: bool| {
+            verdict_of(move || drop(quiet_within(BRIEF, &AtomicBool::new(latched))))
+                .expect("the wait gave no verdict within its limit")
+                .text
+        };
+        let expiry =
+            "memberships live after 50ms: a fixture or a test that holds a membership stays live";
+        let latch =
+            "memberships live and an earlier wait of this process expired: this call did not wait";
+        let shut = entered_by(Some("holds-the-guard-shut"));
+        let unnamed = entered_by(None);
+        let own = Live::enter();
+        let three = entered_on(&["holds-the-guard-shut", "an unnamed thread", id]);
+        assert_eq!(failed(false), Some(format!("3 {expiry}{three}")));
+        assert_eq!(failed(true), Some(format!("3 {latch}{three}")));
+        drop(unnamed);
+        let two = entered_on(&["holds-the-guard-shut", id]);
+        assert_eq!(failed(false), Some(format!("2 {expiry}{two}")));
+        drop(shut);
+        let one = entered_on(&[id]);
+        assert_eq!(failed(true), Some(format!("1 {latch}{one}")));
+        drop(own);
+        assert_eq!(failed(true), None, "a wait failed with no membership live");
+    });
 }
 
 /// A membership keeps the count above zero across wakes throughout a [`BRIEF`] wait. The wait fails with
@@ -777,7 +830,8 @@ fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
         let early = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
         let two =
             "2 memberships live after 50ms: a fixture or a test that holds a membership stays live";
-        assert_eq!(early.unwrap().text.as_deref(), Some(two));
+        let two = format!("{two}{}", entered_on(&[id, id]));
+        assert_eq!(early.unwrap().text.as_deref(), Some(two.as_str()));
         let (calling, called) = mpsc::channel();
         let wait = move |waiter: usize| {
             move || {
@@ -848,10 +902,9 @@ fn a_later_wait_under_an_expired_latch_fails_at_once() {
         "the latched call cleared the latch while a membership lived"
     );
     let latched =
-        " memberships live and an earlier wait of this process expired: this call did not wait";
-    let count = later.strip_suffix(latched).map(str::parse::<u32>);
+        "memberships live and an earlier wait of this process expired: this call did not wait";
     assert!(
-        matches!(count, Some(Ok(1..))),
+        names_its_count(&later, latched),
         "{later:?} is the failure of a latched call"
     );
     assert!(took < LET_IN / 10, "the later wait failed after {took:?}");
@@ -939,7 +992,11 @@ fn spawn_quiet_waits_quiet_under_the_latch_of_the_process() {
         let latched = latched
             .expect("the latched call gave no verdict within its limit")
             .text;
-        assert_eq!(latched, Some(format!("1 memberships live and {words}")));
+        let named = entered_on(&[id]);
+        assert_eq!(
+            latched,
+            Some(format!("1 memberships live and {words}{named}"))
+        );
         assert!(
             kept,
             "the latched call cleared the latch while a membership lived"
@@ -995,7 +1052,11 @@ fn a_latched_wait_whose_only_membership_ends_in_flight_fails_latched() {
         assert!(held, "the ender found the lock free at the note");
         assert_eq!(notes.load(Ordering::Relaxed), 1, "the latched call's notes");
         let words = "an earlier wait of this process expired: this call did not wait";
-        assert_eq!(latched, Some(format!("1 memberships live and {words}")));
+        let named = entered_on(&[id]);
+        assert_eq!(
+            latched,
+            Some(format!("1 memberships live and {words}{named}"))
+        );
         assert!(
             expired.load(Ordering::Relaxed),
             "the latched call cleared the latch"
@@ -1128,7 +1189,10 @@ fn the_inotify_premise_names_the_error_of_an_instance_limit_it_cannot_read() {
 const OWN: &str = "the case's own panic; ";
 
 fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd, text: &str) -> (PathBuf, Box<dyn Any + Send>) {
-    let [fixture, quiet] = [(); 2].map(|()| super::fixture::Fixture::new(512));
+    let [mut fixture, mut quiet] = [(); 2].map(|()| super::fixture::Fixture::new(512));
+    fixture.host.unwatched = false;
+    quiet.host.unwatched = false;
+    let stand_in = super::fixture::Fixture::new(512);
     let root = fixture.root.clone();
     super::tool_tests::refuse(libc::SYS_inotify_init1, libc::EMFILE);
     // SAFETY: each call takes descriptors this process holds.
@@ -1139,7 +1203,7 @@ fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd, text: &str) -> (PathBuf, Bo
     };
     drop(quiet);
     let caught = std::panic::catch_unwind(AssertUnwindSafe(move || {
-        let _fixture = fixture;
+        let _fixtures = (stand_in, fixture);
         panic!("{text}")
     }));
     // SAFETY: `saved` is open.

@@ -9,8 +9,9 @@ use crate::failover::records::{Label, LabelState, ShardRecord};
 use crate::host::renewal::Renewal;
 use crate::host::serve::Rising;
 use crate::host::serve::tests::{Wire, attachment, endpoint, inline};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
-use crate::storage::device::sim::{Media, SimControl, media, sim_attached, substitute};
+use crate::storage::device::sim::{Fault, Media, SimControl, media, sim_attached, substitute};
 use crate::storage::gate_fixture::arena_with;
 use crate::storage::store::{Outcome, Refusal};
 use crate::storage::volume_fixture::{MEDIA, config_for, facts};
@@ -48,6 +49,28 @@ const STEPPED: Stepping = Stepping {
     outage: 0,
     moved: false,
 };
+
+thread_local! {
+    static READS: std::cell::RefCell<Vec<(usize, Fault)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static STOP: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+struct Scripted;
+
+impl Scripted {
+    fn new(reads: &[(usize, Fault)], stop: Option<usize>) -> Self {
+        READS.set(reads.to_vec());
+        STOP.set(stop);
+        Self
+    }
+}
+
+impl Drop for Scripted {
+    fn drop(&mut self) {
+        READS.take();
+        STOP.set(None);
+    }
+}
 
 fn label(state: LabelState, id: FormatId) -> Option<Label> {
     Some(Label { state, id })
@@ -154,9 +177,24 @@ fn rise_moving(
         label.is_some_and(|label| label.state == LabelState::Pending)
     };
     let mut moved_at = None;
-    for _ in 0..4_000 {
+    let (base, mut planted, mut wrote) = (world.timed.writes.get(), 0, None);
+    for turned in 0..4_000 {
+        let reads = crate::storage::owner_fixture::read_tokens(control);
+        for (nth, &token) in reads.iter().enumerate().skip(planted) {
+            let fault =
+                READS.with_borrow(|faults| faults.iter().find(|fault| fault.0 == nth).copied());
+            if let Some((_, fault)) = fault {
+                control.fault(token, fault);
+            }
+        }
+        planted = reads.len();
         let (before, counted, requested) = (committed(), commits(), world.timed.writes.get());
         let rising = turn(owner, control, gate, Some(&mut *renewal), world);
+        wrote = wrote.or((world.timed.writes.get() > base).then_some(turned));
+        let stopped = STOP
+            .get()
+            .zip(wrote)
+            .is_some_and(|(behind, at)| turned >= at + behind);
         if moved && moved_at.is_none() && pending() {
             crate::failover::takeover::tests::rewrite(&world.store, |record| record);
             moved_at = Some((commits(), world.timed.writes.get()));
@@ -174,7 +212,7 @@ fn rise_moving(
         }
         let live_on_commit =
             rising == Rising::Live && sent_at_commit.is_some_and(|sent| renewal.sent_at() <= sent);
-        if rising != Rising::Initializing {
+        if rising != Rising::Initializing || stopped {
             return Run {
                 rising,
                 outcome: owner.volume_metadata_outcome(),
@@ -241,12 +279,20 @@ fn other_device_refused(held: Option<Label>) {
     let other = other_device();
     let run = unchanged(&other, || bring_up_over(&other, held, &[]));
     assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{held:?}");
-    assert!(held_short(&run), "{held:?}: {run:?}");
+    assert!(device_refused(&run), "{held:?}: {run:?}");
     assert_eq!(run.label, held, "a refusal writes no label");
 }
 
 pub(super) fn held_short(run: &Run) -> bool {
     held(run) && run.readiness != Readiness::Live
+}
+
+pub(super) fn device_refused(run: &Run) -> bool {
+    let Rising::Short(Exit::Refused(crate::host::Refusal::Device { outcome, .. })) = &run.rising
+    else {
+        return false;
+    };
+    *outcome == run.outcome && run.readiness != Readiness::Live
 }
 
 #[test]
@@ -459,7 +505,7 @@ fn handed_over(device: &Media, held: Option<Label>, handed: Handed) -> HandedOve
     let before = device.borrow().clone();
     let ended = inline(|| {
         crate::host::serve::bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attachment(&storage),
             endpoint(&wire, &receive),
@@ -1075,6 +1121,63 @@ fn cut_with(own: &Media, substituted: Option<Media>) -> Media {
     device
 }
 
+#[test]
+fn a_start_that_misreads_both_roots_under_a_pending_label_and_stops_leaves_the_enrollment_to_finish_under_its_first_id()
+ {
+    use crate::storage::Slot;
+    let (both, own) = formatted();
+    let pending = label(LabelState::Pending, own);
+    let committed = label(LabelState::Committed, own);
+    let device = cut_with(&both, None);
+    let before = device.borrow().clone();
+    let misread = [(0, Fault::CorruptSuccess), (1, Fault::CorruptSuccess)];
+    let stopped = {
+        let _scripted = Scripted::new(&misread, Some(0));
+        bring_up_after(&device, (pending, 1), &[])
+    };
+    let cut = (
+        stopped.outcome,
+        stopped.label,
+        stopped.write_requests,
+        (stopped.writes, *device.borrow() == before),
+    );
+    let first = bring_up_after(&device, (stopped.label, 2), &[]);
+    let second = bring_up_after(&device, (first.label, 3), &[]);
+    let clean = [first, second].map(|run| (run.rising, run.outcome, run.label, run.format));
+    let live = (Rising::Live, MetadataOutcome::Open, committed, Some(own));
+    assert_eq!(
+        (cut, clean),
+        (
+            (
+                MetadataOutcome::SlotUnreadable { slot: Slot::A },
+                pending,
+                0,
+                (0, true)
+            ),
+            [live.clone(), live]
+        ),
+        "the misreading start ends by itself and writes neither the record nor the device, and each clean start reaches Live under the first ID"
+    );
+}
+
+#[test]
+fn a_second_root_read_that_fails_holds_the_bring_up_with_no_label_write_and_no_device_write() {
+    use crate::storage::{DeviceStatus, Slot};
+    let pending = label(LabelState::Pending, FormatId([0x37; 16]));
+    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+    for (nth, slot) in [(8, Slot::A), (9, Slot::B)] {
+        let device = media(MEDIA);
+        let _scripted = Scripted::new(&[(nth, failed)], None);
+        let run = unchanged(&device, || bring_up_over(&device, pending, &[]));
+        assert_eq!(
+            (run.outcome, run.label, run.write_requests),
+            (MetadataOutcome::SlotUnreadable { slot }, pending, 0),
+            "{slot:?}, the read at index {nth}: {run:?}"
+        );
+        assert!(held_short(&run), "{slot:?}: {run:?}");
+    }
+}
+
 fn each_device_at_the_cut(own: &Media, held: Option<Label>, own_ends: impl Fn(&Run)) {
     let pending = held.map(|label| label.id);
     let run = bring_up_after(&cut_with(own, None), (held, 1), &[]);
@@ -1087,7 +1190,7 @@ fn each_device_at_the_cut(own: &Media, held: Option<Label>, own_ends: impl Fn(&R
                 blank.writes, 0,
                 "a blank device under a committed label is refused unwritten"
             );
-            assert!(held_short(&blank), "{blank:?}");
+            assert!(device_refused(&blank), "{blank:?}");
         }
         _ => {
             let id = enrolled(&blank);
@@ -1097,7 +1200,7 @@ fn each_device_at_the_cut(own: &Media, held: Option<Label>, own_ends: impl Fn(&R
     let other = cut_with(own, Some(other_device()));
     let run = unchanged(&other, || bring_up_after(&other, (held, 1), &[]));
     assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{held:?}");
-    assert!(held_short(&run), "{run:?}");
+    assert!(device_refused(&run), "{run:?}");
     assert_eq!(run.label, held, "a refusal writes no label");
 }
 
@@ -1305,7 +1408,9 @@ fn a_root_at_another_layout_s_position_holds_the_bring_up_short_of_live_with_no_
     ] {
         let run = unchanged(&device, || bring_up_over(&device, held, &[]));
         assert_eq!(run.outcome, ended, "{held:?}");
-        assert!(held_short(&run), "{held:?}: {run:?}");
+        let (holds, parks) = (held_short(&run), device_refused(&run));
+        let other = ended == MetadataOutcome::OtherDevice;
+        assert_eq!((holds, parks), (!other, other), "{held:?}: {run:?}");
         assert_eq!(run.label, held, "the label stays as it stood");
         assert_eq!(run.write_requests, 0, "{held:?}: no label write is issued");
     }
@@ -1333,6 +1438,20 @@ fn live_then<T>(
     store: &crate::storage::store::sim::Shared,
     held: impl FnOnce(&Run) -> T,
 ) -> (Run, T) {
+    live_moving(tenure, control, store, false, held)
+}
+
+fn live_moving<T>(
+    tenure: Tenure<
+        '_,
+        crate::storage::test_platform::TestPlatform,
+        crate::storage::device::sim::SimDisk,
+    >,
+    control: &SimControl,
+    store: &crate::storage::store::sim::Shared,
+    moved: bool,
+    held: impl FnOnce(&Run) -> T,
+) -> (Run, T) {
     let world = World::over(store.clone());
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
@@ -1351,7 +1470,8 @@ fn live_then<T>(
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let run = inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, &world));
+    let moving = (&world, 0, moved);
+    let run = inline(|| rise_moving(&mut owner, control, &gate, &mut renewal, moving));
     let then = held(&run);
     drop(owner);
     (run, then)
@@ -1394,7 +1514,7 @@ fn a_recovered_tenure_s_label_writes_condition_on_its_sequence_s_read_and_on_the
         let gate = HostGate::qualified();
         let owner = inline(|| {
             crate::host::serve::bring_up(
-                &gate,
+                (&gate, &Source::INITIAL),
                 tenure,
                 attachment(&storage),
                 endpoint(&wire, &receive),
@@ -1484,7 +1604,7 @@ fn a_version_advance_behind_the_sequence_s_read_holds_the_pending_write_with_no_
     let before = device.borrow().clone();
     let ended = inline(|| {
         crate::host::serve::bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attachment(&storage),
             endpoint(&wire, &receive),
@@ -1681,10 +1801,8 @@ fn a_warm_open_beside_a_root_at_another_layout_s_position_is_refused_with_nothin
         clean.label, stored,
         "premise: the shard record stores the committed label"
     );
-    for (format, ended) in [
-        (FormatId([0x5c; 16]), MetadataOutcome::OtherDevice),
-        (own, MetadataOutcome::FormatMismatch),
-    ] {
+    let ended = MetadataOutcome::FormatMismatch;
+    for format in [FormatId([0x5c; 16]), own] {
         let (run, restored, kept) = warm_run_over(Labeled::Committed(own), |bytes| {
             let root = root_of_unit(16_384, format, 3, crate::storage::Slot::B);
             bytes[16_384..32_768].copy_from_slice(&root);
@@ -1723,7 +1841,7 @@ fn a_warm_open_under_a_committed_label_loads_its_entries_and_a_device_of_another
     assert_eq!(refused.outcome, MetadataOutcome::OtherDevice, "{refused:?}");
     assert_eq!(refused.writes, 0);
     assert_eq!(resident, 0, "a refused device loads nothing");
-    assert!(held_short(&refused));
+    assert!(device_refused(&refused));
     for label in [Labeled::Unlabeled, Labeled::Pending(own)] {
         let (run, resident) = warm_run(label);
         assert_eq!(
@@ -1800,7 +1918,7 @@ fn a_single_reach_tenure_over_a_foreign_format_ends_as_a_fault_and_requests_no_f
         };
         let ended = inline(|| {
             crate::host::serve::bring_up(
-                &gate,
+                (&gate, &Source::INITIAL),
                 tenure,
                 attachment(&storage),
                 endpoint(&wire, &receive),
@@ -2021,7 +2139,7 @@ fn opened(store: &crate::storage::store::sim::Shared, device: &Media, stepped: b
     } else {
         inline(|| {
             crate::host::serve::bring_up(
-                &gate,
+                (&gate, &Source::INITIAL),
                 tenure,
                 attachment(&storage),
                 endpoint(&wire, &receive),
@@ -2192,7 +2310,7 @@ fn an_earlier_session_s_write_landing_in_a_restored_extent_under_a_stored_commit
     };
     let mut owner = inline(|| {
         crate::host::serve::bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attachment(&storage),
             endpoint_on(&wire, &receive, owner_end),
@@ -2355,7 +2473,7 @@ fn enroll_through(
     let gate = HostGate::qualified();
     let brought = inline(|| {
         crate::host::serve::bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attachment(&storage),
             endpoint(&wire, &receive),
@@ -2480,7 +2598,7 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
         let other = other_device();
         let run = unchanged(&other, || rerun(&store, &other));
         assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{commit}");
-        assert!(held_short(&run), "{commit}: {run:?}");
+        assert!(device_refused(&run), "{commit}: {run:?}");
     }
     for commit in [true, false] {
         let store = single_store();
@@ -2505,14 +2623,14 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
         if commit {
             let run = unchanged(&blank, || rerun(&store, &blank));
             assert_eq!(run.outcome, MetadataOutcome::BlankDevice, "{run:?}");
-            assert!(held_short(&run), "{run:?}");
+            assert!(device_refused(&run), "{run:?}");
         } else {
             assert_ne!(enrolled(&rerun(&store, &blank)), label.id);
         }
         let other = other_device();
         let run = unchanged(&other, || rerun(&store, &other));
         assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{commit}");
-        assert!(held_short(&run), "{commit}: {run:?}");
+        assert!(device_refused(&run), "{commit}: {run:?}");
     }
     for write in [1, 2] {
         use crate::host::recover_reach_tests::{recovered, tenure};

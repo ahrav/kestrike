@@ -29,11 +29,12 @@
 //! still comes inside them. The driver's wait for a register read's answer
 //! is its own 200 ms, which no capability states.
 
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::string::String;
 
-use crate::registry_tests::linked;
+use crate::registry_tests::link;
 
 /// What the program read of one probe.
 #[derive(Debug, PartialEq, Eq)]
@@ -230,7 +231,11 @@ const ROWS: [Row; 5] = [
 /// ends the program on this way.
 #[test]
 fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
-    let binary = linked("ena_probe.o", "ena-probe", None);
+    let out = Path::new(env!("OUT_DIR"));
+    let dir = out.join("ena-probe");
+    fs::create_dir_all(&dir).unwrap();
+    let binary = dir.join("probe");
+    link(out, "ena_probe.o", &binary, None, &[]);
     for row in ROWS {
         for (answer, seen, taken, held, reserved) in [
             (&["2"][..], 2, 2, row.held, row.held),

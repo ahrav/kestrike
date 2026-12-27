@@ -66,7 +66,8 @@ use serde_json::{Value, json};
 /// Names the scratch directory of the case that runs this binary as its child.
 const CHILD: &str = "KESTRIKE_RECONCILER_CHILD";
 /// The child's scenario: `steady`, `regression`, `directory`, `unpublished`, `withdrawn-unpublished`, `clock`,
-/// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped` or `relisted`.
+/// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped`, `relisted`, `relisted-unpublished`,
+/// `relisted-clock` or `late`.
 const SCENARIO: &str = "KESTRIKE_RECONCILER_SCENARIO";
 /// The volume listing the `verdicts::child` case injects: `complete`, `failed`, `between` or `one-form`.
 const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
@@ -259,11 +260,12 @@ struct FakeVolumes {
     block: Option<usize>,
     relist: bool,
     unlisted: bool,
+    uncaused: bool,
 }
 
 impl Refused for FakeVolumes {
     fn refused(&self) -> Option<String> {
-        self.unlisted.then(|| UNLISTED[1].to_owned())
+        (self.unlisted && !self.uncaused).then(|| UNLISTED[1].to_owned())
     }
 }
 
@@ -993,7 +995,7 @@ mod init {
         use std::os::unix::ffi::OsStrExt;
 
         use kestrike::failover::rollout::Family;
-        use kestrike_reconciler::{directory, status};
+        use kestrike_reconciler::status;
         let formats = [
             version::reads(Family::ShardRecord),
             version::reads(Family::VolumeRecord),
@@ -1002,7 +1004,7 @@ mod init {
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
-            format!("family=directory reads={0}-{0}", directory::FORMAT),
+            "family=directory reads=2-3".to_owned(),
             format!("family=status.json writes={0}-{0}", status::FORMAT),
             format!("family=status.sealed writes={SCHEMA}-{SCHEMA}"),
         ];
@@ -1131,6 +1133,50 @@ mod check {
             "an entry of the scratch directory changed"
         );
         assert!(!scratch.path().join("state").exists());
+    }
+
+    #[test]
+    fn check_counts_the_disks_of_format_3_and_exits_2_for_a_list_under_format_2() {
+        let scratch = Scratch::new("check-disks");
+        let config = scratch.config(|_| {});
+        let listed = |format: u64| {
+            move |directory: &mut Value| {
+                directory["format"] = json!(format);
+                directory["version"] = json!(2);
+                directory["disks"] = json!([
+                    { "host": 11, "volume": "vol-0a", "reach": "instance", "units": 8 },
+                    { "host": 12, "volume": "vol-0b", "reach": "attached", "units": 9 },
+                ]);
+            }
+        };
+        let next = written(&scratch, "candidate.json", listed(3));
+        let admitted = check(&config, &next, None);
+        assert_eq!(admitted.status.code(), Some(0), "{}", stderr(&admitted));
+        assert_eq!(
+            String::from_utf8_lossy(&admitted.stdout),
+            format!(
+                "kestrike-reconciler: candidate {}: disks listed: 2; a loop that last admitted directory file {} \
+                 admits it: version 1 -> 2; disk vol-0a added, host 11, reach instance, units 8; disk vol-0b \
+                 added, host 12, reach attached, units 9; 2 of at most 4096 hosts listed\n\
+                 kestrike-reconciler: candidate {}: SHA-256 of its bytes {}\n",
+                next.display(),
+                scratch.path().join("directory.json").display(),
+                next.display(),
+                sha256sum(&next)
+            )
+        );
+        let next = written(&scratch, "candidate.json", listed(2));
+        let refused = check(&config, &next, None);
+        assert_eq!(refused.status.code(), Some(2));
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert_eq!(
+            stderr(&refused),
+            format!(
+                "kestrike-reconciler: candidate {}: failed a check of the directory file: `disks` in a file of \
+                 format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3\n",
+                next.display()
+            )
+        );
     }
 
     #[test]
@@ -1807,6 +1853,33 @@ mod install {
         );
     }
 
+    /// The first line of `check` identifies the file that serves as the baseline for its reported changes.
+    #[test]
+    fn check_names_the_file_it_compared_where_install_judges_the_configured_one() {
+        let mut site = site("compared-path");
+        let other = site.scratch.write("other.json", &text(&|_| {}));
+        let next = site.scratch.write(NEW, &text(&raised));
+        let line = |compared: &Path, phrases: &str| {
+            format!(
+                "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: version \
+                 1 -> 2; zone_hold false -> true; {phrases}2 of at most 4096 hosts listed\n",
+                next.display(),
+                compared.display()
+            )
+        };
+        site.config = (site.scratch).config(|config| config["directory"] = json!(other));
+        let checked = site.check(&next, &[]);
+        assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+        assert!(out(&checked).starts_with(&line(&other, "")), "{checked:?}");
+        site.config = site.scratch.config(|_| {});
+        site.scratch
+            .directory(|directory| directory["hosts"][0]["state"] = json!("draining"));
+        let undone = line(&site.configured, "host 11 state draining -> active; ");
+        let installed = site.install(&next, &sha256sum(&next));
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        assert!(out(&installed).starts_with(&undone), "{installed:?}");
+    }
+
     #[test]
     fn the_loop_admits_what_install_put_in_place_under_the_phrases_check_and_install_printed() {
         let scratch = Scratch::new("install-loop");
@@ -1879,6 +1952,13 @@ mod runs {
             "{}",
             stderr(&empty)
         );
+        assert!(
+            stderr(&empty).contains("run `init` only for the first reconciler the zone has had")
+                && stderr(&empty).contains("on this host or another")
+                && !stderr(&empty).contains("for a new state directory"),
+            "the line sends a host that takes a zone over to `init`: {}",
+            stderr(&empty)
+        );
         // The exit-4 line names the state directory by its configured path, as `init`'s does, and a watermark
         // that does not decode by its file and the condition.
         let state = scratch.path().join("state");
@@ -1907,6 +1987,16 @@ mod runs {
         assert_eq!(
             stderr(&undecoded),
             format!("{named}the file `watermark` does not decode as a watermark\n")
+        );
+        fs::remove_file(state.join("watermark")).unwrap();
+        std::os::unix::fs::symlink(scratch.path().join("elsewhere"), state.join("watermark"))
+            .unwrap();
+        let linked = command("run", &config);
+        assert_eq!(linked.status.code(), Some(4));
+        let refused = std::io::Error::from_raw_os_error(libc::ELOOP);
+        assert_eq!(
+            stderr(&linked),
+            format!("{named}the file `watermark`: {refused}\n")
         );
     }
 
@@ -2037,7 +2127,7 @@ mod runs {
                 table.once.push("shard#1".to_owned());
                 None
             }
-            "directory" | "stamped" | "clock" => None,
+            "directory" | "stamped" | "clock" | "late" => None,
             "absent" => {
                 table.items.clear();
                 Some(2)
@@ -2085,7 +2175,30 @@ mod runs {
                 table.faults.push(("shard#", Fault::Transport));
                 None
             }
-            "unopened" | "stopped" | "relisted" | "unlisted" => None,
+            "transport" => {
+                table.faults.push(("", Fault::Transport));
+                None
+            }
+            "escaped" => {
+                let code = "com.amazonaws.dynamodb.v20120810#Throttled\nBy\u{1b}[2K";
+                table.faults.push(("", Fault::Error(code.to_owned())));
+                None
+            }
+            "clash-shards" => {
+                let code = "com.amazonaws.dynamodb.v20120810#Transport";
+                table
+                    .faults
+                    .push(("shard#1", Fault::Error(code.to_owned())));
+                table.faults.push(("shard#", Fault::Transport));
+                None
+            }
+            "unlisted-denied" => {
+                let code = "com.amazonaws.dynamodb.v20120810#AccessDeniedException";
+                table.faults.push(("", Fault::Error(code.to_owned())));
+                None
+            }
+            "unopened" | "stopped" | "unlisted" | "uncaused" => None,
+            "relisted" | "relisted-unpublished" | "relisted-clock" => None,
             other => panic!("unknown scenario {other}"),
         };
         let volumes = FakeVolumes {
@@ -2093,10 +2206,11 @@ mod runs {
             scratch: scratch.clone(),
             pause,
             block,
-            relist: scenario == "relisted",
-            unlisted: scenario == "unlisted",
+            relist: scenario.starts_with("relisted"),
+            unlisted: scenario.starts_with("unlisted") || scenario == "uncaused",
+            uncaused: scenario == "uncaused",
         };
-        let instances = FakeInstances(log.clone(), scenario == "unlisted");
+        let instances = FakeInstances(log.clone(), scenario.starts_with("unlisted"));
         let mut asked = 0;
         let faulted = scenario.starts_with("faulted");
         let faults = move || {
@@ -2129,8 +2243,11 @@ mod runs {
             }
         };
         // The `clock` and `withdrawn-clock` scenarios fail each clock read after the second read of shard 1's
-        // record, so the first failed read is the one that ends the second tick. The `directory` scenario keeps
-        // each published document aside at each clock read.
+        // record, so the first failed read ends the second tick. `relisted-clock` counts the wall clock's stamps,
+        // one per tick, because a succession refusal skips the store read. The `directory` scenario saves a copy of
+        // each published document at each clock read. The `late` scenario moves the clock one hour on inside the second
+        // tick, so the third starts past the gap.
+        let stamps = std::cell::Cell::new(0);
         let clock = || {
             if matches!(scenario.as_str(), "directory" | "stamped") {
                 keep_by_tick(&scratch);
@@ -2138,18 +2255,27 @@ mod runs {
             let reads = (log.borrow().iter())
                 .filter(|call| *call == "GetItem shard#1")
                 .count();
-            if scenario.ends_with("clock") && reads >= 2 {
+            let ticks = if scenario == "relisted-clock" {
+                stamps.get()
+            } else {
+                reads
+            };
+            if scenario.ends_with("clock") && ticks >= 2 {
                 return Err(std::io::Error::other("no clock reading"));
             }
-            signal::boot_us()
+            let late_us = u64::from(scenario == "late" && stamps.get() >= 2) * 3_600_000_000;
+            signal::boot_us().map(|now_us| now_us + late_us)
         };
-        let mut stamps = 0;
         let wall = || {
             let stamp = run::wall_us();
-            stamps += 1;
-            if scenario == "stamped" && stamps == 2 {
+            stamps.set(stamps.get() + 1);
+            if scenario == "stamped" && stamps.get() == 2 {
                 replace_directory(&scratch, 2);
                 fs::write(scratch.join("stamp"), stamp.to_string()).unwrap();
+            }
+            if scenario == "relisted-unpublished" && stamps.get() == 2 {
+                fs::remove_file(state.join("status.json")).unwrap();
+                fs::create_dir(state.join("status.json")).unwrap();
             }
             stamp
         };
@@ -2165,10 +2291,12 @@ mod runs {
     /// READ-FAULT: each tick names each source whose reads failed in it on one line of standard error, and no other
     /// source. Under a store that refuses every read with a code the line holds the census key, the first read of
     /// a tick, and the code behind its namespace; under one whose shard reads end before a request byte it holds
-    /// the first shard's key, the fault and the count of both shards' reads; and under zone listings that fail it
+    /// the first shard's key, the fault and the count of both shards' sends; and under zone listings that fail it
     /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
-    /// census read, then one record read a shard, which tick `n` starts at the shard of index `(n - 1) % 2`
-    /// (READ-ROTATION), so the first failed shard read alternates between the two shards.
+    /// census read, then one record read per shard. When the first send returns `ReadFailure::Lost` and
+    /// `*resends > 0`, the client decrements `*resends` and retries the census or record read once. Tick `n`
+    /// starts at the shard of index `(n - 1) % 2` (READ-ROTATION), so the first failed shard read alternates
+    /// between the two shards.
     ///
     /// The last document's rows that read `Unavailable` name the fault where every failed store read of the tick
     /// returned one, and read `Unavailable` alone where the two shards' reads returned two faults; failed
@@ -2177,31 +2305,58 @@ mod runs {
     fn a_tick_names_each_source_whose_reads_failed_on_one_line_with_its_first_failure() {
         let instances = format!("instances: {}", UNLISTED[0]);
         let volumes = format!("volumes: {}", UNLISTED[1]);
-        let both = |faults: [&str; 2]| {
+        let both = |faults: [&str; 2], sends: u8| {
             [1, 2].map(|shard| {
                 let fault = faults[shard - 1];
                 format!(
-                    "store: GetItem of shard#{shard} returned {fault}; 2 reads of this source failed in the tick"
+                    "store: GetItem of shard#{shard} returned {fault}; {sends} reads of this source failed in the tick"
                 )
             })
         };
         let denied = "store: GetItem of standbys#1 returned AccessDeniedException".to_owned();
         /// A scenario, its lines of an odd tick and of an even one, and the errors of its `Unavailable` rows.
         type Case = (&'static str, [Vec<String>; 2], &'static [&'static str]);
-        let cases: [Case; 4] = [
+        let census = |fault: &str| format!("store: GetItem of standbys#1 returned {fault}");
+        let lost = format!(
+            "{}; 2 reads of this source failed in the tick",
+            census("Transport")
+        );
+        let uncaused = "volumes: the listing failed and names no cause".to_owned();
+        let cases: [Case; 9] = [
             (
                 "denied",
-                [vec![denied.clone()], vec![denied]],
+                [vec![denied.clone()], vec![denied.clone()]],
+                &["Unavailable(AccessDeniedException)"],
+            ),
+            (
+                "transport",
+                [0, 1].map(|_| vec![lost.clone()]),
+                &["Unavailable(Transport)"],
+            ),
+            (
+                "escaped",
+                [0, 1].map(|_| vec![census(r"Throttled\nBy\u{1b}[2K")]),
+                &[r"Unavailable(Throttled\nBy\u{1b}[2K)"],
+            ),
+            (
+                "clash-shards",
+                both(["#Transport", "Transport"], 3).map(|line| vec![line]),
+                &["Unavailable"],
+            ),
+            ("uncaused", [0, 1].map(|_| vec![uncaused.clone()]), &[]),
+            (
+                "unlisted-denied",
+                [0, 1].map(|_| vec![instances.clone(), volumes.clone(), denied.clone()]),
                 &["Unavailable(AccessDeniedException)"],
             ),
             (
                 "unsent-shards",
-                both(["Unsent", "Unsent"]).map(|line| vec![line]),
+                both(["Unsent", "Unsent"], 4).map(|line| vec![line]),
                 &["Unavailable(Unsent)"],
             ),
             (
                 "mixed-shards",
-                both(["Unsent", "Transport"]).map(|line| vec![line]),
+                both(["Unsent", "Transport"], 4).map(|line| vec![line]),
                 &["Unavailable"],
             ),
             (
@@ -2397,7 +2552,7 @@ mod runs {
         let failed = |tick: usize| {
             let shard = 2 - tick % 2;
             format!(
-                "kestrike-reconciler: tick {tick}: store: GetItem of shard#{shard} returned Unsent; 2 reads of this \
+                "kestrike-reconciler: tick {tick}: store: GetItem of shard#{shard} returned Unsent; 4 reads of this \
                  source failed in the tick"
             )
         };
@@ -2492,6 +2647,7 @@ mod runs {
             );
             assert!(line.ends_with("client=Admitted"), "{line}");
             assert!(line.contains(" owed=0 "), "{line}");
+            assert!(line.contains(" limits=- "), "{line}");
         }
         let state = scratch.path().join("state");
         let key = StatusKey::derive(&[0x99; 32]);
@@ -2509,7 +2665,15 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(8));
+            assert_eq!(document["format"], json!(9));
+            assert_eq!(
+                document["unit_holders"].as_array().map(Vec::len),
+                document["inflight"].as_u64().map(|_| 0),
+                "neither shard holds a unit or takes a reservation: {document}"
+            );
+            let rows = document["shards"].as_array().unwrap();
+            let unlimited = |row: &Value| row.get("limit") == Some(&Value::Null);
+            assert!(rows.iter().all(unlimited), "{document}");
             assert_eq!(
                 document["owed"],
                 json!(0),
@@ -2742,6 +2906,13 @@ mod runs {
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
         line_of(&document, "zone 2, the configuration's zone is 1");
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
+        let document = behind_change();
+        let shared = json!({ "outcome": "refused", "check": "Shared" });
+        assert_eq!(document["directory_read"], shared, "{document}");
+        let private =
+            "a key file must belong to this process's user and grant no group or other permission";
+        line_of(&document, private);
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
@@ -2755,6 +2926,77 @@ mod runs {
             calls.iter().all(|call| !call.starts_with("PutItem")),
             "{calls:?}"
         );
+    }
+
+    /// The shared file preserves the relative order of status lines and diagnostics for `ahead_of`.
+    #[test]
+    fn a_late_start_and_a_failed_check_print_ahead_of_the_status_line_and_a_refusal_behind_it() {
+        let scratch = Scratch::new("one-sink");
+        let config = configure(&scratch);
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let mut command = child_command(&scratch, "late", Stdio::null());
+        let sink = fs::File::create(scratch.path().join("stdout")).unwrap();
+        command.stdout(sink.try_clone().unwrap()).stderr(sink);
+        let mut child = ServiceChild(command.spawn().unwrap());
+        let first = await_line(&scratch, 0, |_| true);
+        scratch.write("directory.json", "{}");
+        let broken = await_line(&scratch, first + 1, |line| {
+            line.contains("states=Unobserved:2")
+        });
+        await_line(&scratch, broken + 1, |_| true);
+        scratch.directory(|directory| directory["version"] = json!(2));
+        let admitted = await_line(&scratch, broken + 1, |line| {
+            line.contains("states=Initial:1,Unobserved:1")
+        });
+        scratch.directory(|directory| {
+            directory["version"] = json!(2);
+            directory["zone_hold"] = json!(true);
+        });
+        let refused = await_line(&scratch, admitted + 1, |line| {
+            line.contains("states=Unobserved:2")
+        });
+        await_line(&scratch, refused + 2, |_| true);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let printed = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        let lines: Vec<&str> = printed.lines().collect();
+        let statuses: Vec<usize> = (0..lines.len())
+            .filter(|&at| lines[at].contains("tick="))
+            .collect();
+        let file = scratch.path().join("directory.json");
+        let ahead_of = |status: usize, tick_of: usize, text: &str| {
+            let (_, number) = lines[statuses[tick_of]].split_once("tick=").unwrap();
+            let number = number.split_once(' ').unwrap().0;
+            let line = format!(
+                "kestrike-reconciler: tick {number}: directory file {}: {text}",
+                file.display()
+            );
+            lines[statuses[status - 1] + 1..statuses[status]]
+                .iter()
+                .any(|printed| printed.starts_with(&line))
+        };
+        let mut ahead_of_third = lines[statuses[1]..statuses[2]].iter();
+        let gap = "kestrike-reconciler: tick started ";
+        assert!(
+            ahead_of_third.any(|line| line.starts_with(gap)),
+            "{printed}"
+        );
+        let check = "missing field `format` at line 1 column 2";
+        assert!(ahead_of(broken, broken, check), "{printed}");
+        assert!(ahead_of(broken + 1, broken + 1, check), "{printed}");
+        assert!(!ahead_of(admitted, admitted, check), "{printed}");
+        let refusal = "refused by succession (Version) over the directory last admitted";
+        assert!(!ahead_of(refused, refused, refusal), "{printed}");
+        assert!(ahead_of(refused + 1, refused, refusal), "{printed}");
+        assert!(ahead_of(refused + 2, refused + 1, refusal), "{printed}");
+        let admission = format!(
+            "kestrike-reconciler: directory file {}: admitted: version 1 -> 2",
+            file.display()
+        );
+        let place = (lines.iter()).position(|line| line.starts_with(&admission));
+        let behind = statuses[admitted]..statuses[admitted + 1];
+        assert!(place.is_some_and(|at| behind.contains(&at)), "{printed}");
     }
 
     #[test]
@@ -2928,6 +3170,29 @@ mod runs {
         assert_eq!(status_lines(&scratch).len(), 1);
         let document = read_json(&scratch.path().join("state").join("status.json"));
         assert_eq!(document["tick"], json!(1));
+    }
+
+    /// Tick 2 logs its succession refusal once and exits before printing its status line: publication fails at the
+    /// rename of `status.json`, after the rename of `status.sealed`, or the closing clock read fails before both.
+    #[test]
+    fn a_refusal_by_succession_is_named_once_on_a_tick_that_prints_no_status_line() {
+        for (scenario, code, sealed) in [("relisted-unpublished", 4, 2), ("relisted-clock", 1, 1)] {
+            let scratch = Scratch::new(scenario);
+            let mut child = spawn(&scratch, scenario);
+            let exit = exit_code(&mut child);
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            assert_eq!(exit, Some(code), "{scenario}: {log}");
+            assert_eq!(status_lines(&scratch).len(), 1, "{scenario}: {log}");
+            let refusal = format!(
+                "kestrike-reconciler: tick 2: directory file {}: refused by succession (Version) over ",
+                scratch.path().join("directory.json").display()
+            );
+            assert_eq!(log.matches(&refusal).count(), 1, "{scenario}: {log}");
+            let bytes = fs::read(scratch.path().join("state").join("status.sealed")).unwrap();
+            let key = StatusKey::derive(&[0x99; 32]);
+            let status = StatusReader::default().accept(&bytes, |_| Some(key));
+            assert_eq!(status.unwrap().zones[0].tick, sealed, "{scenario}");
+        }
     }
 
     #[test]
@@ -3665,37 +3930,21 @@ mod long_ticks {
     const LAST_TICK: usize = 4;
 
     /// What the child's loop clock counts: `read_us` a store read, `publish_us` a publish, `line_us` each line
-    /// on a slow publish, `pause_us` once at the third store read, and a first read of shard 2's record that
-    /// fails at `DEADLINE_US` where `fail` is set.
+    /// on a slow publish, `pause_us` once at the third store read, and the first `fails` reads of shard 2's
+    /// record, each of which fails at `DEADLINE_US`.
     #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
     struct Shape {
         read_us: u64,
         publish_us: u64,
+        print_us: u64,
         line_us: u64,
         pause_us: u64,
-        listing_us: u64,
         instances_us: u64,
+        instance_wait_us: u64,
+        listing_us: u64,
         wait_us: u64,
-        fail: bool,
-    }
-
-    struct Waited {
-        listing: FakeInstances,
-        extra: Rc<Cell<u64>>,
-        wait_us: u64,
-    }
-
-    impl Refused for Waited {
-        fn refused(&self) -> Option<String> {
-            self.listing.refused()
-        }
-    }
-
-    impl InstanceSource for Waited {
-        fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted> {
-            self.extra.set(self.extra.get() + self.wait_us);
-            self.listing.instances(zone)
-        }
+        fails: u8,
+        unread: bool,
     }
 
     fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
@@ -3734,8 +3983,8 @@ mod long_ticks {
             if self.reads.get() == 3 {
                 self.extra.set(self.extra.get() + self.shape.pause_us);
             }
-            if self.shape.fail && key == "shard#2" {
-                self.shape.fail = false;
+            if self.shape.fails > 0 && key == "shard#2" {
+                self.shape.fails -= 1;
                 let waited = DEADLINE_US - self.shape.read_us;
                 self.extra.set(self.extra.get() + waited);
                 return Err(Fault::Transport);
@@ -3757,6 +4006,30 @@ mod long_ticks {
         listings: usize,
         extra: Rc<Cell<u64>>,
         shape: Shape,
+    }
+
+    struct Listed {
+        listings: usize,
+        extra: Rc<Cell<u64>>,
+        shape: Shape,
+    }
+
+    impl Refused for Listed {
+        fn refused(&self) -> Option<String> {
+            None
+        }
+    }
+
+    impl InstanceSource for Listed {
+        fn instances(&mut self, _: Zone) -> Result<Vec<Instance>, Unlisted> {
+            self.listings += 1;
+            let wait_us = match self.listings {
+                2 => self.shape.instance_wait_us,
+                _ => 0,
+            };
+            (self.extra).set(self.extra.get() + self.shape.instances_us + wait_us);
+            Ok(Vec::new())
+        }
     }
 
     impl Refused for Erring {
@@ -3837,10 +4110,10 @@ mod long_ticks {
             extra: extra.clone(),
             shape,
         };
-        let instances = Waited {
-            listing: FakeInstances(Log::default(), false),
+        let instances = Listed {
+            listings: 0,
             extra: extra.clone(),
-            wait_us: shape.instances_us,
+            shape,
         };
         let published = || {
             let document = fs::read(scratch.join("state").join("status.json")).ok()?;
@@ -3850,10 +4123,21 @@ mod long_ticks {
             let log = fs::read_to_string(scratch.join("stderr")).unwrap();
             log.matches("published and printed").count() as u64
         };
+        let printed = || {
+            let log = fs::read_to_string(scratch.join("stdout")).unwrap();
+            log.lines().filter(|line| line.starts_with("tick=")).count() as u64
+        };
+        let tripped = Cell::new(false);
         let clock = || {
+            if shape.unread && reads.get() == 3 && !tripped.replace(true) {
+                return Err(std::io::Error::other("no reading"));
+            }
             let mut now = reads.get() * shape.read_us + extra.get();
             if shape.publish_us > 0 {
                 now += published().unwrap_or(0) * shape.publish_us + lines() * shape.line_us;
+            }
+            if shape.print_us > 0 {
+                now += printed() * shape.print_us;
             }
             Ok(now)
         };
@@ -3870,8 +4154,8 @@ mod long_ticks {
     }
 
     /// Runs the child over `shards` shards under `shape` and returns its exit code, its standard error and
-    /// shard 1's state in each tick's `status.json`.
-    fn run(
+    /// each tick's `status.json`.
+    fn documents(
         name: &str,
         shards: u32,
         tick_us: u64,
@@ -3887,6 +4171,7 @@ mod long_ticks {
         let init = command("init", &config);
         assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
         let stderr = fs::File::create(scratch.path().join("stderr")).unwrap();
+        let stdout = fs::File::create(scratch.path().join("stdout")).unwrap();
         let mut command = Command::new("/proc/self/exe");
         command
             .args([
@@ -3898,12 +4183,12 @@ mod long_ticks {
             ])
             .env(CHILD, scratch.path())
             .env(SHAPE, serde_json::to_string(&shape).unwrap())
-            .stdout(Stdio::null())
+            .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr));
         let mut child = ServiceChild(command.spawn().unwrap());
         let code = exit_code(&mut child);
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
-        let states = (1..=LAST_TICK).map(|tick| {
+        let documents = (1..=LAST_TICK).map(|tick| {
             let document = match tick {
                 LAST_TICK => read_json(&scratch.path().join("state").join("status.json")),
                 _ => read_json(&scratch.path().join(format!("status-{tick}.json"))),
@@ -3911,11 +4196,26 @@ mod long_ticks {
             assert_eq!(document["tick"], json!(tick), "{name}: {document}");
             assert_eq!(document["overran"], json!(true), "{name}: {document}");
             assert_eq!(document["complete"]["volumes"], json!(true), "{name}");
-            let rows = document["shards"].as_array().unwrap();
-            let first = rows.iter().find(|row| row["shard"] == json!(1)).unwrap();
-            first["state"].clone()
+            document
         });
-        (code, log, states.collect())
+        (code, log, documents.collect())
+    }
+
+    fn state(document: &Value) -> Value {
+        let rows = document["shards"].as_array().unwrap();
+        let first = rows.iter().find(|row| row["shard"] == json!(1)).unwrap();
+        first["state"].clone()
+    }
+
+    /// `run` returns the child's exit code, standard error, and shard 1's state for each tick.
+    fn run(
+        name: &str,
+        shards: u32,
+        tick_us: u64,
+        shape: Shape,
+    ) -> (Option<i32>, String, Vec<Value>) {
+        let (code, log, documents) = documents(name, shards, tick_us, shape);
+        (code, log, documents.iter().map(state).collect())
     }
 
     const CONTINUED: [&str; LAST_TICK] = ["VolumeImpaired", "Replacing", "Replacing", "Replacing"];
@@ -3946,11 +4246,19 @@ mod long_ticks {
             ),
         ];
         for (name, shape) in shapes {
-            let (code, log, states) = run(name, 2, TICK_US, shape);
+            let (code, log, documents) = documents(name, 2, TICK_US, shape);
             assert_eq!(code, Some(0), "{name}: {log}");
+            let states: Vec<Value> = documents.iter().map(state).collect();
             assert_eq!(states, CONTINUED, "{name}: {log}");
+            let seven = "the census and three reads a shard";
+            for document in &documents {
+                let took = |field: &str| document[field].as_u64().unwrap();
+                let length_us = took("ended_us") - took("observed_us");
+                assert_eq!(length_us, 7 * READ_US, "{name}, {seven}: {document}");
+                let store = &document["complete"]["store"];
+                assert_eq!(store, &json!(true), "{name}: {document}");
+            }
             for tick in 1..=LAST_TICK {
-                let seven = "the census and three reads a shard";
                 let overrun =
                     format!("tick {tick} took 2800000 us, longer than tick_us (1000000 us)");
                 assert!(log.contains(&overrun), "{name}, {seven}: {log}");
@@ -3990,12 +4298,14 @@ mod long_ticks {
         };
         let bound_us = 2 * DEADLINE_US + TICK_US - READ_US;
         let stood = |pause_us| Shape { pause_us, ..base };
+        let lost = |fails| Shape { fails, ..base };
         let failed = ["VolumeImpaired", UNDECIDED, "Replacing", "Replacing"];
         let shapes = [
             ("still-hour", stood(3_600_000_000), Err(3_600_400_000_u64)),
             ("still-past", stood(bound_us + 1), Err(21_000_001)),
             ("still-bound", stood(bound_us), Ok(CONTINUED)),
-            ("still-deadline", Shape { fail: true, ..base }, Ok(failed)),
+            ("still-deadline", lost(2), Ok(failed)),
+            ("still-deadline-once", lost(1), Ok(CONTINUED)),
         ];
         for (name, shape, read) in shapes {
             let (code, log, states) = run(name, 2, TICK_US, shape);
@@ -4006,6 +4316,25 @@ mod long_ticks {
                     assert_eq!(states, continued, "{name}: {log}");
                     assert!(!log.contains("made no progress"), "{name}: {log}");
                     assert!(!log.contains("tick started"), "{name}: {log}");
+                    let seconds = log.matches("second sends").count();
+                    let (sends, failures) = match shape.fails {
+                        0 => {
+                            assert_eq!(seconds, 0, "{name}: {log}");
+                            continue;
+                        }
+                        1 => (8, ""),
+                        _ => (6, "; 2 reads of this source failed in the tick"),
+                    };
+                    let took = sends * READ_US + u64::from(shape.fails) * (DEADLINE_US - READ_US);
+                    let overrun = format!(
+                        "tick 1 took {took} us, longer than tick_us ({TICK_US} us): instances 0 us, volumes 0 us, \
+                         store {took} us in {sends} reads, second sends: 1\n"
+                    );
+                    assert!(log.contains(&overrun), "{name}: {log}");
+                    assert_eq!(seconds, 1, "{name}: {log}");
+                    let fault =
+                        format!("tick 1: store: GetItem of shard#2 returned Transport{failures}\n");
+                    assert!(log.contains(&fault), "{name}: {log}");
                     continue;
                 }
             };
@@ -4028,6 +4357,10 @@ mod long_ticks {
         };
         let bound_us = 2 * DEADLINE_US + TICK_US;
         let waited = |wait_us| Shape { wait_us, ..base };
+        let ahead = Shape {
+            instance_wait_us: bound_us + 1,
+            ..base
+        };
         let late = [
             "VolumeImpaired",
             "VolumeImpaired",
@@ -4037,6 +4370,7 @@ mod long_ticks {
         let shapes = [
             ("wait-hour", waited(3_600_000_000), Some(late)),
             ("wait-past", waited(bound_us + 1), Some(late)),
+            ("wait-instances-past", ahead, Some(late)),
             ("wait-bound", waited(bound_us), None),
             ("wait-9900-ms", waited(9_900_000), None),
         ];
@@ -4050,14 +4384,99 @@ mod long_ticks {
                 continue;
             };
             assert_eq!(states, restarted, "{name}: {log}");
-            let line = format!("tick 2 made no progress for {} {STILL}", shape.wait_us);
+            let wait_us = shape.wait_us + shape.instance_wait_us;
+            let line = format!("tick 2 made no progress for {wait_us} {STILL}");
             assert_eq!(log.matches("made no progress").count(), 1, "{name}: {log}");
             assert!(log.contains(&line), "{name}: {log}");
-            let started_us = 7 * READ_US + shape.wait_us;
+            let started_us = 7 * READ_US + wait_us;
             let gap = format!("tick started {started_us} us after the previous one");
             assert_eq!(log.matches("tick started").count(), 1, "{name}: {log}");
             assert!(log.contains(&gap), "{name}: {log}");
         }
+    }
+
+    #[test]
+    fn two_listings_and_a_publish_and_its_print_each_end_the_time_a_standstill_counts() {
+        let base = Shape {
+            read_us: READ_US,
+            ..Shape::default()
+        };
+        let bound_us = 2 * DEADLINE_US + TICK_US;
+        let half_us = bound_us / 2 + 1;
+        let listings = Shape {
+            instances_us: half_us,
+            listing_us: half_us,
+            ..base
+        };
+        let published = Shape {
+            publish_us: half_us,
+            print_us: half_us,
+            ..base
+        };
+        for (name, shape) in [("marks-listings", listings), ("marks-print", published)] {
+            let (code, log, states) = run(name, 2, TICK_US, shape);
+            assert_eq!(code, Some(0), "{name}: {log}");
+            assert_eq!(states, CONTINUED, "{name}: {log}");
+            assert!(!log.contains("made no progress"), "{name}: {log}");
+            assert!(!log.contains("tick started"), "{name}: {log}");
+        }
+        let print_us = bound_us + 1;
+        let still = Shape { print_us, ..base };
+        let (code, log, states) = run("marks-print-still", 2, TICK_US, still);
+        assert_eq!(code, Some(0), "{log}");
+        assert_eq!(states, ["VolumeImpaired"; LAST_TICK], "{log}");
+        for tick in 1..=LAST_TICK {
+            let line = format!("tick {tick} made no progress for {print_us} {STILL}");
+            assert!(log.contains(&line), "{log}");
+        }
+        let gap = format!(
+            "tick started {} us after the previous one",
+            7 * READ_US + print_us
+        );
+        assert_eq!(log.matches(&gap).count(), LAST_TICK - 1, "{log}");
+    }
+
+    #[test]
+    fn a_line_on_a_slow_publish_that_blocks_past_the_bound_restarts_the_error_run() {
+        let (publish_us, line_us) = (1_500_000, 2 * DEADLINE_US + TICK_US + 1);
+        let shape = Shape {
+            read_us: READ_US,
+            publish_us,
+            line_us,
+            ..Shape::default()
+        };
+        let (code, log, states) = run("line-still", 2, TICK_US, shape);
+        assert_eq!(code, Some(0), "{log}");
+        assert_eq!(states, ["VolumeImpaired"; LAST_TICK], "{log}");
+        let slow = "published and printed its status for 1500000 us, longer than tick_us";
+        assert_eq!(log.matches(slow).count(), LAST_TICK, "{log}");
+        for tick in 1..=LAST_TICK {
+            let line = format!("tick {tick} made no progress for {line_us} {STILL}");
+            assert!(log.contains(&line), "{log}");
+        }
+        let started_us = 7 * READ_US + publish_us + line_us;
+        let gap = format!("tick started {started_us} us after the previous one");
+        assert_eq!(log.matches(&gap).count(), LAST_TICK - 1, "{log}");
+    }
+
+    #[test]
+    fn a_clock_reading_that_fails_at_a_mark_is_named_and_restarts_the_error_run() {
+        let shape = Shape {
+            read_us: READ_US,
+            unread: true,
+            ..Shape::default()
+        };
+        let (code, log, states) = run("mark-unread", 2, TICK_US, shape);
+        assert_eq!(code, Some(0), "{log}");
+        assert_eq!(states, RESTARTED, "{log}");
+        let line = "tick 1: a reading of the boot clock failed at a mark of the tick's progress (no reading), \
+                    so its listings count from its start";
+        assert_eq!(log.matches(line).count(), 1, "{log}");
+        assert!(!log.contains("made no progress"), "{log}");
+        assert!(!log.contains(&u64::MAX.to_string()), "{log}");
+        let gap = format!("tick started {} us after the previous one", 7 * READ_US);
+        assert_eq!(log.matches("tick started").count(), 1, "{log}");
+        assert!(log.contains(&gap), "{log}");
     }
 
     #[test]

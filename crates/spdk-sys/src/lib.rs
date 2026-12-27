@@ -254,6 +254,8 @@ mod bindings {
 pub use bindings::*;
 
 unsafe extern "C" {
+    pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
+
     /// # Safety
     ///
     /// The caller must keep `dev` valid for the duration of the call.
@@ -381,8 +383,14 @@ mod layout_table {
     include!(concat!(env!("SPDK_SYS_GENERATED"), "/layout_table.rs"));
 }
 
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod doorbell_tests;
+
 #[cfg(all(test, spdk_sys_ena_probe_marked))]
 mod ena_probe_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod kept_tests;
 
 #[cfg(test)]
 mod generated_tests;
@@ -426,3 +434,6 @@ mod select_tests;
 
 #[cfg(test)]
 mod shim_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod sigbus_tests;
