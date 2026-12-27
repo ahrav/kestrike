@@ -2512,7 +2512,11 @@ fn start_under(
 }
 
 /// Value validation precedes stage execution and memory mapping. A value error preserves the process's single start for a valid configuration.
-fn refused_by_its_value(refused: ValueError, change: fn(&mut DataplaneConfig<'_>)) {
+fn refused_by_its_value(
+    process: &mut Process,
+    refused: ValueError,
+    change: fn(&mut DataplaneConfig<'_>),
+) {
     let arena = BufferConfig {
         pools: &RECEIVE_32,
         ..config().arena
@@ -2524,8 +2528,7 @@ fn refused_by_its_value(refused: ValueError, change: fn(&mut DataplaneConfig<'_>
     };
     let mut bad = good;
     change(&mut bad);
-    let mut process = Process::new();
-    let (ended, log) = start_under(&mut process, &bad);
+    let (ended, log) = start_under(process, &bad);
     let refused = StartError::Value(refused);
     assert_eq!(refused.stage(), None);
     assert_eq!(
@@ -2538,7 +2541,11 @@ fn refused_by_its_value(refused: ValueError, change: fn(&mut DataplaneConfig<'_>
     let memory = process.memory.as_ref().expect("the start ran");
     assert!(memory.all().is_empty(), "nothing was mapped");
     assert!(!process.latched(), "the process's one start is unspent");
-    let (corrected, log) = start_under(&mut process, &good);
+    assert!(
+        process.caller.claimed.is_none(),
+        "the caller's stage holds no claim"
+    );
+    let (corrected, log) = start_under(process, &good);
     let body = corrected.body;
     body.expect("the corrected value starts in the same process");
     assert_eq!(ups(&log), UP, "every stage ran");
@@ -2551,7 +2558,26 @@ fn refused_by_its_value(refused: ValueError, change: fn(&mut DataplaneConfig<'_>
 )]
 #[test]
 fn a_reserve_at_the_receive_count_is_refused_by_its_field_ahead_of_every_stage() {
-    refused_by_its_value(ValueError::Reserve, |config| config.reserve = 32);
+    let mut process = Process::new();
+    let inventory = mappings(true);
+    let nvme = inventory
+        .nvme
+        .clone()
+        .expect("the inventory records the volume");
+    let owner = crate::bind::authority_tests::Setup::new();
+    let function = owner.host().pci(&nvme.bdf);
+    std::fs::write(function.join("vendor"), format!("{:#06x}\n", nvme.pci.0)).unwrap();
+    std::fs::write(function.join("device"), format!("{:#06x}\n", nvme.pci.1)).unwrap();
+    process.script.volume.set(true);
+    process.inventory = inventory;
+    process.caller.claiming = Some((owner.host().clone(), nvme));
+    refused_by_its_value(&mut process, ValueError::Reserve, |config| {
+        config.reserve = 32;
+    });
+    assert!(
+        process.caller.claimed.is_some(),
+        "premise: the corrected start's stage claimed its controller"
+    );
 }
 
 #[cfg_attr(
@@ -2560,7 +2586,9 @@ fn a_reserve_at_the_receive_count_is_refused_by_its_field_ahead_of_every_stage()
 )]
 #[test]
 fn a_payload_pool_of_no_descriptor_is_refused_by_its_field_ahead_of_every_stage() {
-    refused_by_its_value(ValueError::Descriptors, |config| config.descriptors = 0);
+    refused_by_its_value(&mut Process::new(), ValueError::Descriptors, |config| {
+        config.descriptors = 0;
+    });
 }
 
 #[cfg_attr(
@@ -2569,7 +2597,9 @@ fn a_payload_pool_of_no_descriptor_is_refused_by_its_field_ahead_of_every_stage(
 )]
 #[test]
 fn a_batch_of_zero_is_refused_by_its_field_ahead_of_every_stage() {
-    refused_by_its_value(ValueError::Batch, |config| config.batch = 0);
+    refused_by_its_value(&mut Process::new(), ValueError::Batch, |config| {
+        config.batch = 0;
+    });
 }
 
 /// Each refused release stage ends the release there with the stage, its

@@ -1304,6 +1304,10 @@ where
     if let Err(error) = stages.current(mappings) {
         return unstarted(StartError::Inventory(error));
     }
+    // Value validation preserves the caller's unclaimed state on failure.
+    if let Err(error) = config.check_values() {
+        return unstarted(StartError::Value(error));
+    }
     // The caller's claim stands ahead of the reservation, the arena and the environment, whose initialization is
     // given the inventory's addresses. What that initialization does to an allowed NVMe function is the pinned
     // library's and is not read here, so the claim precedes it whatever it does. For a start whose caller
@@ -1312,9 +1316,6 @@ where
     // it to the ENA's IDs.
     if let Err(error) = caller.claim() {
         return unstarted(StartError::CallerClaim(error));
-    }
-    if let Err(error) = config.check_values() {
-        return unstarted(StartError::Value(error));
     }
     // The slot keeps the process's one start, and gives it back only where this start returns with nothing mapped: at each return ahead of the arena's stage, at a failed arena stage whose rollback unmapped, and behind an arena's release that ran to its end where the environment's stage refused its configuration.
     let Some(reservation) = reserved.or_else(|| stages.reserve()) else {
