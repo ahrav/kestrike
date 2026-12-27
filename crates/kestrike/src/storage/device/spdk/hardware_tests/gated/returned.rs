@@ -1863,9 +1863,17 @@ pub(crate) fn ahead(
     let lock = OwnerLock::acquire(&base.state);
     let lock = lock.map_err(|error| super::authority::unlocked(error.kind()))?;
     let size = measure::device(base, binder, &lock)?.size;
-    last_block(byte, size)?;
-    stood(&lock.0)?;
+    admitted_ahead(byte, size, &lock.0)?;
     Ok(last)
+}
+
+pub(crate) fn admitted_ahead(
+    byte: u64,
+    size: u64,
+    lock: &crate::bind::OwnerLock,
+) -> Result<(), String> {
+    last_block(byte, size)?;
+    stood(lock).map(drop)
 }
 
 pub(crate) fn last_block(byte: u64, size: u64) -> Result<(), String> {

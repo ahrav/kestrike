@@ -947,9 +947,14 @@ fn a_store_that_names_the_successor_s_pair_is_refused_and_its_lineage_arm_meets_
 
 #[test]
 fn the_owner_s_admission_refuses_a_store_that_names_another_pair_with_its_own_code() {
-    use super::returned::{STORE, store_admitted};
+    use std::os::unix::fs::DirBuilderExt;
+
+    use super::super::cell::binding::{Binder, Host as DeviceHost, OwnerLock};
+    use super::super::cell::commands::Owner;
+    use super::returned::{Launched, STORE, admitted_ahead, store_admitted};
+    let size = shape().bytes + 4096;
     for (store, refused) in [(enrolled_peer as fn(&Setup), true), (|_| {}, false)] {
-        let case = returned(Planted {
+        let mut case = returned(Planted {
             store,
             ..Planted::default()
         });
@@ -958,6 +963,31 @@ fn the_owner_s_admission_refuses_a_store_that_names_another_pair_with_its_own_co
             .map(|refusal| refusal.code);
         assert_eq!(code.as_deref() == Some(STORE), refused, "{code:?}");
         assert_eq!(STORE, "returned-store");
+        let ahead = admitted_ahead(size - 4096, size, &case.setup.lock);
+        assert_eq!(
+            ahead.is_err(),
+            refused,
+            "the start ahead of its launch: {ahead:?}"
+        );
+        let off = admitted_ahead(size - 8192, size, &case.setup.lock).unwrap_err();
+        assert!(off.starts_with("KESTRIKE_CELL_RETURNED_AT: "), "{off}");
+        let spare = case.setup.state.with_file_name("spare");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&spare)
+            .unwrap();
+        let spare = crate::bind::OwnerLock::acquire(&spare).unwrap();
+        let lock = OwnerLock(std::mem::replace(&mut case.setup.lock, spare));
+        let binder = Binder::new(DeviceHost::system(), case.setup.state.clone());
+        let cased = super::commands::Cased(binder, super::instants::Given::default());
+        let launched = Launched(cased, size - 4096, "/a/record".to_owned());
+        let admitted = Owner::admitted(&launched, &lock, ("", ""), "", None);
+        let code = admitted.err().map(|refusal| refusal.code);
+        assert_eq!(
+            code.as_deref() == Some(STORE),
+            refused,
+            "the launch's owner: {code:?}"
+        );
     }
 }
 
