@@ -2696,22 +2696,24 @@ fn stop_holds_the_end_record_to_the_two_counts_of_the_ready_record_it_found() {
     let (ten, six) = ("2048kB:10,1048576kB:0", "2048kB:6,1048576kB:0");
     let (seven, five) = ("2048kB:7,1048576kB:0", "2048kB:5,1048576kB:0");
     end_record(&planted, ("serve", A), [ten, six, ten], "none", true);
-    let stopped = |first: &str, second: &str| {
-        written(&ready, &ready_text(A, first, second));
-        let output = client(&[
+    let stop = |words: &[&OsStr]| {
+        let head = [
             "stop".as_ref(),
             "--state".as_ref(),
             dir.as_os_str(),
             "--".as_ref(),
-            "cp".as_ref(),
-            planted.as_os_str(),
-            end.as_os_str(),
-        ]);
+        ];
+        let line: Vec<&OsStr> = head.into_iter().chain(words.iter().copied()).collect();
+        let output = client(&line);
         assert!(output.stdout.is_empty());
         assert!(end.exists(), "the stop command ran");
         fs::remove_file(&end).unwrap();
         let said = String::from_utf8_lossy(&output.stderr).into_owned();
         (output.status.code(), said)
+    };
+    let stopped = |first: &str, second: &str| {
+        written(&ready, &ready_text(A, first, second));
+        stop(&["cp".as_ref(), planted.as_os_str(), end.as_os_str()])
     };
     let (status, said) = stopped(ten, six);
     assert_eq!(status, Some(0), "the control: {said}");
@@ -2723,6 +2725,29 @@ fn stop_holds_the_end_record_to_the_two_counts_of_the_ready_record_it_found() {
         );
         assert_eq!(said, other, "first={first} second={second}");
     }
+    let shell = |script: &'static str, files: &[&Path]| {
+        let words = ["sh", "-c", script, "sh"].into_iter().map(OsStr::new);
+        let files = files.iter().map(|file| file.as_os_str());
+        stop(&words.chain(files).collect::<Vec<_>>())
+    };
+    // `stop` reports the original `first` mismatch even though the same-run replacement matches `end`.
+    let (replacement, replaced) = (root.join("replacement"), ready_text(A, ten, six));
+    written(&replacement, &replaced);
+    written(&ready, &ready_text(A, seven, six));
+    let replace = "cp \"$1\" \"$2\" && cp \"$3\" \"$4\"";
+    let (status, said) = shell(replace, &[&replacement, &ready, &planted, &end]);
+    assert_eq!(fs::read_to_string(&ready).unwrap(), replaced);
+    assert_eq!(status, Some(1), "a replaced ready record: {said}");
+    let original = format!(
+        "kestrike-client: the ready and end records of run={A} disagree on their counts: the end record holds first={ten} second={six}, and the ready record held first={seven} second={six}\n"
+    );
+    assert_eq!(said, original, "a replaced ready record");
+    // `stop` exits 0 for an `end` that matches the `ready` record its command removed.
+    written(&ready, &replaced);
+    let remove = "rm \"$1\" && cp \"$2\" \"$3\"";
+    let (status, said) = shell(remove, &[&ready, &planted, &end]);
+    assert!(!ready.exists(), "the stop command removed the ready record");
+    assert_eq!(status, Some(0), "a removed ready record: {said}");
     let _ = fs::remove_dir_all(&root);
 }
 
