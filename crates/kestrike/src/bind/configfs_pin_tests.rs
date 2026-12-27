@@ -441,16 +441,20 @@ fn live_pins(fixture: &Fixture) -> i32 {
     }
     let held = fs::File::open(&config).unwrap();
     let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).unwrap();
-    let id = (info.lines())
+    let id: u64 = (info.lines())
         .find_map(|line| line.strip_prefix("mnt_id:\t"))
+        .and_then(|id| id.trim().parse().ok())
         .expect("premise: procfs reports the descriptor's mount ID");
     drop(held);
-    let free = id.parse::<u64>().map_or(23, |id| id.max(22) + 1);
+    // The other records take the IDs from 20 on that the kernel's ID for the configfs mount leaves
+    // free.
+    let mut free = (20_u64..).filter(|&candidate| candidate != id);
+    let [root, sys, conventional, proc] = std::array::from_fn(|_| free.next().unwrap());
     let table = format!(
-        "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 21 0:21 / /sys rw - sysfs sysfs rw\n\
-         22 22 0:22 / /sys/kernel/config rw - tmpfs tmpfs rw\n\
+        "{root} {root} 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n{sys} {sys} 0:21 / /sys rw - sysfs sysfs rw\n\
+         {conventional} {conventional} 0:22 / /sys/kernel/config rw - tmpfs tmpfs rw\n\
          {id} {id} 0:23 / /config rw - configfs configfs rw\n\
-         {free} {free} 0:24 / /proc rw - proc proc rw\n"
+         {proc} {proc} 0:24 / /proc rw - proc proc rw\n"
     );
     fs::write(fixture.host.proc.join("thread-self/mountinfo"), table).unwrap();
     let live = Host {
