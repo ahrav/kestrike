@@ -1024,7 +1024,7 @@ impl Agent {
     }
 
     pub(super) fn follows(status: &Status) -> bool {
-        Self::diagnostic(status) || Self::unrefused_hold(status)
+        status.phase == Phase::Held && (Self::diagnostic(status) || Self::unrefused_hold(status))
     }
 
     /// HELD-RESTART-LATCH for one received status that passed INCARNATION-ORDER and the replay checks: a final held

@@ -653,6 +653,33 @@ fn behind_a_takeover_a_successor_that_shows_a_hold_or_a_short_start_gets_no_stan
 }
 
 #[test]
+fn behind_a_takeover_a_successor_s_sealed_store_refusal_withholds_no_standby() {
+    use crate::failover::restart::{Check, Failed};
+    use crate::storage::page_coverage::FenceRefused;
+    use crate::storage::store::StoreError;
+    let shown_by = |check: Check| {
+        let (mut cell, _) = zone(1);
+        let second = hand_over(&mut cell);
+        let record = cell.shard(1);
+        let run = crate::host::link::tests::run(7);
+        let last = crate::host::agent::tests::refused_final(&record, run, check);
+        let sealed = last.entry.expect("the refusal's entry");
+        let round = publishing_tick(&mut cell, Some((second, &[sealed])));
+        (row(&round.survey).0, enrolls(&round.survey))
+    };
+    let store = [
+        Check::Bump(StoreError::Unavailable),
+        Check::Coverage(FenceRefused::Unresolved { page: 0 }),
+    ];
+    for check in store {
+        let (state, enrolls) = shown_by(check.clone());
+        assert!(state != BOUND && enrolls, "{check:?}: {state:?}");
+    }
+    let device = shown_by(Check::FirstReport(Failed(None)));
+    assert_eq!(device, (BOUND, false), "a refusal at a device step");
+}
+
+#[test]
 fn a_successor_in_its_first_load_gets_its_standby_and_a_later_hold_reads_move_bound_beside_it() {
     let (mut cell, _) = zone(1);
     let second = hand_over(&mut cell);

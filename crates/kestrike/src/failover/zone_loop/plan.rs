@@ -856,7 +856,7 @@ pub(super) fn short_of_service(entry: &VolumeEntry) -> bool {
         Some(OwnerPhase::Starting | OwnerPhase::Recovering)
     );
     let unobserved = entry.tenure.is_none() && entry.role.is_none() && entry.serving.is_none();
-    device_hold(entry) || (early && unobserved)
+    holds_at_device(entry) || (early && unobserved)
 }
 
 /// The hold an owner's entry shows: its recorded-holder hold, else its device hold.
@@ -873,12 +873,12 @@ fn entry_hold(entry: &VolumeEntry) -> Option<Blocker> {
 /// [`device_hold`] entry whose process can hold a device command. A held restart's refusal at `Bump` or `Coverage`
 /// returns false because both checks are store steps.
 fn holds_at_device(entry: &VolumeEntry) -> bool {
-    let store_step = entry.held_shape() == Some(HeldShape::Refusal)
-        && matches!(
-            entry.recovery.check,
-            Some(RecoveryCheck::Bump | RecoveryCheck::Coverage)
-        );
-    device_hold(entry) && !store_step
+    let store_step = || {
+        let check = entry.recovery.check;
+        entry.held_shape() == Some(HeldShape::Refusal)
+            && matches!(check, Some(RecoveryCheck::Bump | RecoveryCheck::Coverage))
+    };
+    device_hold(entry) && !store_step()
 }
 
 /// The owner's hold on `records`' shard, given the owner's entry: `RestartHeld` for a HELD-RESTART-MATCH, then the

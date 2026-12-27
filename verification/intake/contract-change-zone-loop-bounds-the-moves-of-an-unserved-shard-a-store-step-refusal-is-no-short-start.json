@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-bounds-the-moves-of-an-unserved-shard-a-store-step-refusal-is-no-short-start",
+  "kind": "contract-change",
+  "changed": "zone-loop-bounds-the-moves-of-an-unserved-shard changes one clause of its invariant with plan::short_of_service of crates/kestrike/src/failover/zone_loop/plan.rs. The clause read that the loop reads the new owner short of service where its report holds a device hold. short_of_service read that hold through device_hold, which counts a held restart's sealed refusal at the bump or at the coverage check, while DEVICE-HOLD-GUARD and the candidate filter read a hold through holds_at_device, which leaves that refusal out as a store step. Behind one takeover the guard let such a successor's shard through and MOVE-BOUND then withheld its standby for the window. short_of_service reads the hold through holds_at_device, and the clause names that predicate and the refusal it leaves out. The record's cases gain failover::zone_loop::tests::moves::behind_a_takeover_a_successor_s_sealed_store_refusal_withholds_no_standby. The entry of a start short of a tenure, the two-move bound, the window and the page are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-bounds-the-moves-of-an-unserved-shard",
+    "reason": "The new case runs the loop's own takeover and then one report of the successor's host: with a sealed refusal at the bump or at the coverage check the row reads no MoveBound and the plan enrolls a standby, and with a sealed refusal at the first Report the row reads MoveBound and the plan enrolls none. Ahead of the rule the case failed on the bump refusal, which read MoveBound. One run on an aarch64 host at the dev profile with opt-level 1. LIMITS: the case reads one tick behind the takeover; it runs no second move and no heal of the store."
+  }
+}
