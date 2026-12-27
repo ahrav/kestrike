@@ -954,9 +954,10 @@ fn a_last_component_above_the_carry_is_passed_over_and_the_scan_reads_on() {
 
 /// The kernel ends each line it prints, so a record that ends inside a
 /// line ahead of its count is a part of a record, and no table is read
-/// from a part: it reads as unread, and the reading refuses under the
-/// rings' unread label, on either kind of kernel, where a table listed
-/// short refuses under the reads' label.
+/// from a part: it reads as unread, and the reading refuses for the
+/// cause of an unread record, which prints the rings' unread label, on
+/// either kind of kernel, where a table listed short refuses for the
+/// cause of its reads, under the reads' label.
 /// Here each cut stands inside a line ahead of the count: in the record's
 /// first line, in a later one, behind a line's text with no line end, in
 /// the count's own word and behind that word with no colon. Controls: the
@@ -973,8 +974,7 @@ fn a_record_that_ends_inside_a_line_ahead_of_its_count_reads_as_unread() {
         fixture.file("proc/sys/kernel/osrelease", &format!("{release}\n"));
         hold_ring(&fixture, "4242", 5, record);
         let reading = (fixture.host).registered_through(|name| name == "nvme1n1", false);
-        let label = reading.map_err(|cause| printed(ring_label(cause)));
-        (table(record, release), label)
+        (table(record, release), reading)
     };
     for cut in [
         "po",
@@ -991,10 +991,7 @@ fn a_record_that_ends_inside_a_line_ahead_of_its_count_reads_as_unread() {
         for release in RELEASES {
             assert_eq!(
                 answers(&whole[..end], release),
-                (
-                    (Table::Unread, Vec::new()),
-                    Err("kestrike-bind: identity: unverifiable what=rings-unread".to_owned())
-                ),
+                ((Table::Unread, Vec::new()), Err(Unanswered::Unread)),
                 "the record cut behind {cut:?}, release {release}"
             );
         }
@@ -1004,14 +1001,19 @@ fn a_record_that_ends_inside_a_line_ahead_of_its_count_reads_as_unread() {
         for release in RELEASES {
             assert_eq!(
                 answers(&whole[..end], release),
-                (
-                    (Table::Short, Vec::new()),
-                    Err("kestrike-bind: identity: unverifiable what=rings-reads".to_owned())
-                ),
+                ((Table::Short, Vec::new()), Err(Unanswered::Reads)),
                 "control: the record cut at a line's end, behind byte {end}, release {release}"
             );
         }
     }
+    assert_eq!(
+        [Unanswered::Unread, Unanswered::Reads].map(|cause| printed(ring_label(cause))),
+        [
+            "kestrike-bind: identity: unverifiable what=rings-unread",
+            "kestrike-bind: identity: unverifiable what=rings-reads"
+        ],
+        "the labels of the two causes"
+    );
 }
 
 /// The eighth interrupt in a row is the error of the read itself. One
