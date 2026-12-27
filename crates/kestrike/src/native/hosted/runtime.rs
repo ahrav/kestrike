@@ -89,7 +89,7 @@ pub enum Stage {
     Dataplane(bringup::Stage),
     /// The client's memory over the lent arena and receive view: the polling side's own records and vectors, its release board, its source slots and its shard routes.
     Memory,
-    /// The request driver with its engine client, whose construction checks the receive view against the live transport and the fetch boxes: a control reserve below the transport's effective receive ring plus the client's batch is refused here, and so are fetch boxes below the clamped fetch window or above the receive pool's data capacity. The slot list, the client's batch, its session caps' ranges and the session policy's two values are refused ahead of every stage, by the configuration's checks.
+    /// The request driver with its engine client, whose construction checks the receive view against the live transport and the fetch boxes: a control reserve that holds the client's batch and lies below the transport's effective receive ring plus that batch is refused here, and so are fetch boxes below the clamped fetch window or above the receive pool's data capacity. The slot list, the client's batch, a reserve below that batch, its session caps' ranges and the session policy's two values are refused ahead of every stage, by the configuration's checks.
     Driver,
 }
 
@@ -597,9 +597,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         ],
 ///         page: HugepageSize::TwoMiB,
 ///         nodes: NodeMask::from_nodes(&[0]).expect("node 0 is a node"),
-///         // Below the receive pool's count, which the configuration's checks judge, and at least
-///         // the started port's receive ring plus the client's batch, which the start's driver
-///         // stage judges.
+///         // Validation requires the client's batch <= reserve < the receive pool's count.
+///         // The driver stage requires the started port's receive ring + that batch <= reserve.
 ///         reserve: 600,
 ///         descriptors: 256,
 ///         batch: 8,
