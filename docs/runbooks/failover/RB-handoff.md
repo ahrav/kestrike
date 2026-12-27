@@ -218,7 +218,7 @@
   the capture pass that runs already, or starts one, and the floor is the pass that is left: behind a walk of the
   pool's slots, two device commands, one at a time, for one unit and one more for each 41 residents of the shard,
   `2 * (1 + ceil(residents / 41))` commands, 44,760 for a shard of 917,504 residents. A tenure publishes ahead of
-  its journal's bound while fills go on (`publish_ahead` in `host/duties_capture.rs`), so behind its first
+  its journal's bound while fills go on (`Duties::publish_ahead`), so behind its first
   publication a shard stands in the first case; a tenure that restarted warm stands in the second until that
   publication. A request sent again behind a `resumed-deadline` takes the pass the earlier try left running, or
   its checkpoint once it stands, and starts no second pass.
