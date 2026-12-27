@@ -388,3 +388,38 @@ no run and no probe, and lets no session push a tip that holds a stale receipt.
 
 **What left the tree.** Nothing. No run, probe or sweep was made for this section, and no
 pair was retired.
+
+## Answer on the join, added on 2026-12-27
+
+Both requests of the section above are answered. The answer of 2026-12-27 was given in the
+owner's place, under the authority that this note's first answer names. The session that
+wrote this section read the answer as it was given to it, at 15:20Z, and no record of a
+vote. Its words:
+
+> The fifteen pairs of the main branch's make that end `-1227` leave in the commit that
+> adds the fifteen pairs that end `-1227b`, each replacing the pair of its own name; the
+> five fence receipts are probed again at the merge commit ahead of the first run.
+
+That is option 1. The pairs are the fifteen `-1227` pairs of the table under "What the
+join makes stale", with their 34 receipts and 75 evidence files, and the answer names no
+other pair. The make that the answer calls the main branch's is the other change's, whose
+head `aa42625beef4df62741ebdbc17226b0a3c2f5e4c` the merge commit joins: that change stands
+ahead of this one for `main`, and `main` did not hold that head when this section was
+written.
+
+**The order.** The answer was given ahead of the push of the section on the join. That
+section was pushed alone at 15:37Z on the same day, at
+`c39544fa013f8821d836fd4aee60f850e4f37472`, from a tip on which the contract check with
+`--check-claim` and the receipt replay exit 0. The commit that holds this section is the
+first behind it and changes this note and the log alone. The merge commit follows it, and
+no tip that holds a stale receipt is pushed: the merge commit and what stands on it stay
+unpushed until the make's commit passes the contract check.
+
+**The fences.** The answer has each of the five fences probed again at the merge commit,
+ahead of the first run. Those probes are the campaign driver's to start. The dated note of
+`chaos/loop/log.md` on the make records each probe, its time and the commit that holds its
+receipt.
+
+**What the answer does not cover.** It retires pairs and orders probes. It approves no
+diff: the remaining piece of the fourth change stands before the judges, as the section
+above states, and the join lands only behind their answer.
