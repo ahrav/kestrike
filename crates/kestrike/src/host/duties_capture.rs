@@ -23,8 +23,10 @@
 //!   checkpoint is current while the duties' read names a checkpoint of this tenure and the open suffix log holds
 //!   its head at that read's cut with an empty open block ([`SuffixLog::empty_from`]). The deferred start restarts
 //!   the policy's ceiling ([`CapturePolicy::unchanged`]) and the owner's age of that checkpoint
-//!   ([`Owner::checkpoint_current`]), and leaves the pass idle, so the age a report carries counts no span in which
-//!   the tenure had nothing to publish.
+//!   ([`Owner::checkpoint_current`]), and leaves the pass idle. So between deferrals the age a report carries counts
+//!   up to one ceiling over a tenure with nothing to publish. While the duty reaches no deferral, because it is not
+//!   ready for a start (its last view did not read the tenure's record, as in a store outage), the age of an
+//!   unchanged tenure counts on.
 //! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
 //!   changed membership waits until a record view submitted after the start's first read of the log completes. A
 //!   view that reads a later tenure ends this tenure before the start stages a unit. A start with a publication

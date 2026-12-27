@@ -5259,9 +5259,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// The capture duty found `named` current on the turn at `now_us` and deferred a start. Where the last accepted
-    /// shard read names that checkpoint, the checkpoint age of [`Self::report_entry`] counts from `now_us`, so the
-    /// age of a tenure with nothing to publish stays below one deferral's distance and the age of a tenure whose
-    /// pass waits keeps counting.
+    /// shard read names that checkpoint, the checkpoint age of [`Self::report_entry`] counts from `now_us`. While
+    /// the duty reaches its deferrals, the age of a tenure with nothing to publish stays below one deferral's
+    /// distance and the age of a tenure whose pass waits keeps counting. While the duty reaches none, because it is
+    /// not ready for a start (its last view did not read the tenure's record, as in a store outage), the age of an
+    /// unchanged tenure keeps counting too.
     pub(crate) fn checkpoint_current(
         &mut self,
         named: crate::failover::records::NamedCheckpoint,
