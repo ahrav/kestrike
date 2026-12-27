@@ -47,9 +47,11 @@ pub struct Dataplane {
     pub nodes: NodeMask,
     /// Receive buffers the view keeps from data use: below the receive pool's count, which is refused ahead of any native step, and at least the transport's effective receive ring plus the client's batch, which the engine's client alone refuses, at the start's driver stage.
     pub reserve: u32,
-    /// Payload pool descriptor count.
+    /// Payload pool descriptor count. [`DataplaneConfig::check_values`] refuses a count of zero on the polling thread: the hosted start gives its reservation back unspent and reports its `Thread` stage, ahead of the first native stage.
     pub descriptors: u32,
     /// Datagrams one transport call carries at most.
+    ///
+    /// At load, validation returns [`ConfigError::DataplaneBatch`] where `Burst::charge` returns `None` for the `ReadResponse` pool count, the peer count and the batch. On the polling thread, [`DataplaneConfig::check_values`] refuses a batch of zero ahead of the first native stage; the hosted start then releases its reservation unspent and reports its `Thread` stage.
     pub batch: usize,
     /// This host's base UDP port.
     pub port: u16,
