@@ -194,6 +194,7 @@ fn the_set_text_names_the_form_the_digest_and_each_family_once_and_reads_back_to
         "family=AttachmentEra",
         "family=TakeoverFence",
         "family=WaveGrade",
+        "family=GenerationWait",
     ];
     assert_eq!(named, families);
     assert_eq!(families.len(), Family::COUNT);
@@ -268,7 +269,7 @@ fn a_text_outside_the_form_is_refused_with_the_line_or_the_family_it_fails_on() 
         line("family=Census reads=1-1 writes=1-1\r\n"),
         line("Census reads=1-1 writes=1-1\n"),
         line("\n"),
-        (format!("{whole}\n"), SetRefusal::Line(26)),
+        (format!("{whole}\n"), SetRefusal::Line(27)),
         (
             census("family=Status reads=1-1 writes=1-1\n"),
             SetRefusal::Unknown("Status".to_owned()),

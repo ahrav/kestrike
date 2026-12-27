@@ -2774,10 +2774,70 @@ mod format_words {
             .replace(&"ab".repeat(32), &"cd".repeat(32));
         let mut lines: Vec<&str> = both.lines().collect();
         lines[2..].reverse();
-        assert_eq!(lines[2], "family=WaveGrade reads=1-1 writes=1-1");
-        assert_eq!(lines[5], "family=Probe reads=2-2 writes=2-2");
+        assert_eq!(lines[2], "family=GenerationWait reads=1-1 writes=1-1");
+        assert_eq!(lines[6], "family=Probe reads=2-2 writes=2-2");
         let reversed = format!("{}\n", lines.join("\n"));
         assert_eq!(compared(&dir, &old, &reversed), said("PresentReads"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_compare_refuses_a_set_with_no_generation_wait_row_and_one_whose_window_this_build_s_wait_does_not_cover()
+     {
+        let family = Family::GenerationWait;
+        let wait = format!("{}\n", version::both(family));
+        let (low, high) = FormatSet::current().versions(family).reads;
+        let above = high + 1;
+        let dir = scratch("format-wait");
+        let own = String::from_utf8(inspect(&["format-set".as_ref()]).stdout).unwrap();
+        assert_eq!(own.matches(&wait).count(), 1, "this build's own row");
+        let rowless = own.replace(&wait, "");
+        let later = format!("family=GenerationWait reads={low}-{above} writes={above}-{above}\n");
+        let ahead = own.replace(&wait, &later);
+        let written = FormatSet::current().versions(family).writes;
+        let wider = own.replace(
+            &wait,
+            &format!(
+                "family=GenerationWait reads={low}-{above} writes={}-{}\n",
+                written.0, written.1
+            ),
+        );
+        for (present, target) in [(&wider, &ahead), (&ahead, &wider)] {
+            assert_eq!(
+                compared(&dir, present, target),
+                (Some(0), "compatible\n".to_owned(), String::new())
+            );
+        }
+        let (old, new) = (dir.join("present.set"), dir.join("target.set"));
+        let missing = "the family GenerationWait is missing";
+        let unread = |side: &str| {
+            let answer = format!("incompatible refusal={side}(GenerationWait)\n");
+            (Some(1), answer, String::new())
+        };
+        let unset =
+            |name: &str, path: &Path| (Some(2), String::new(), refusal(name, path, missing));
+        for command in [None, Some("start"), Some("rollback")] {
+            for (present, target, expected) in [
+                (&own, &rowless, unset("--target", &new)),
+                (&rowless, &own, unset("--present", &old)),
+                (&own, &ahead, unread("PresentReads")),
+                (&ahead, &own, unread("TargetReads")),
+            ] {
+                fs::write(&old, present).unwrap();
+                fs::write(&new, target).unwrap();
+                let mut args = words(&old, &new).to_vec();
+                if let Some(command) = command {
+                    args.extend(["--command".as_ref(), OsStr::new(command)]);
+                }
+                let output = inspect(&args);
+                let read = (
+                    status(&output),
+                    String::from_utf8(output.stdout).unwrap(),
+                    String::from_utf8(output.stderr).unwrap(),
+                );
+                assert_eq!(read, expected, "{command:?}");
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
