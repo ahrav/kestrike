@@ -1018,6 +1018,197 @@ fn a_rolled_back_shard_record_refuses() {
     remove(&state);
 }
 
+fn store_files(state: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    fs::read_dir(state.join(STORE_DIR))
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
+fn restore_store(state: &Path, copy: &[(PathBuf, Vec<u8>)]) {
+    use std::io::Write as _;
+    let store = state.join(STORE_DIR);
+    for (path, _) in store_files(state) {
+        fs::remove_file(path).unwrap();
+    }
+    fs::remove_dir(&store).unwrap();
+    DirBuilder::new().mode(0o700).create(&store).unwrap();
+    for (path, bytes) in copy {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap();
+        file.write_all(bytes).unwrap();
+    }
+}
+
+fn run_over(
+    media: &crate::storage::device::sim::Media,
+    session: Session,
+    unread: bool,
+) -> (
+    Option<crate::soak::SoakFailure>,
+    crate::storage::MetadataOutcome,
+    usize,
+) {
+    use crate::storage::owner_fixture::{self, Fault, TestPlatform};
+    use crate::storage::{DeviceStatus, MetadataOutcome};
+    let config = crate::soak::SoakConfig {
+        seed: 0x5EED,
+        keys: std::num::NonZeroU8::new(16).unwrap(),
+        body_cap: 40_000,
+        capacity: 8,
+        pressure: 2,
+        cut_every: 8,
+        patience: Duration::from_secs(10),
+    };
+    let storage = owner_fixture::heap_storage_on(512 << 10, 64 << 10);
+    let arena = owner_fixture::arena_on(TestPlatform::heap(4096), 16, 8);
+    let device = crate::storage::device::sim::SimConfig {
+        max_transfer: 16384,
+        ..crate::storage::volume_fixture::config_for(7)
+    };
+    let facts = crate::storage::volume_fixture::facts_for(device.capacity, device.max_transfer);
+    let (disk, control) =
+        crate::storage::device::sim::sim_attached(device, std::rc::Rc::clone(media), facts);
+    let volume = crate::storage::Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture_under(session),
+        owner_fixture::DEPTH,
+        owner_fixture::TICK,
+        &mut crate::storage::EngineBudget::new(1 << 24),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    let reader = storage.register().unwrap();
+    let mut soak = crate::soak::Soak::new(&storage, volume, reader, config, Vec::new());
+    soak.device = Some(control.clone());
+    let mut failed = !unread;
+    for _ in 0..400 {
+        if !failed && let Some(&slot_a) = owner_fixture::read_tokens(&control).first() {
+            control.fault(slot_a, Fault::Status(DeviceStatus::Kernel(-5)));
+            failed = true;
+        }
+        let _ = soak.step();
+        if soak.metadata_outcome() != MetadataOutcome::Bootstrapping {
+            break;
+        }
+    }
+    assert!(failed, "the run read root slot A");
+    (
+        soak.failure(),
+        soak.metadata_outcome(),
+        owner_fixture::writes(&control),
+    )
+}
+
+#[test]
+fn a_run_an_unread_root_slot_ended_is_told_to_start_no_run_since_the_next_run_of_a_store_one_attempt_behind_rewrites_both_roots()
+ {
+    use crate::soak::SoakFailure;
+    use crate::storage::{MetadataOutcome, Slot};
+    const ROOTS: std::ops::Range<usize> = 0..8192;
+    let state = state("one-attempt-behind");
+    let mut lock = lock(&state);
+    let media = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(
+        run_over(&media, first, false).1,
+        MetadataOutcome::Open,
+        "premise: the first run formats the volume"
+    );
+    let behind = store_files(&state);
+    let last = volume_session(&mut lock, "vol-0a").unwrap();
+    let roots = last.get();
+    assert_eq!(
+        run_over(&media, last, false).1,
+        MetadataOutcome::Open,
+        "premise: the volume's last run opens it under its session"
+    );
+    let held = media.borrow()[ROOTS].to_vec();
+
+    restore_store(&state, &behind);
+    let compared = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(
+        compared.get(),
+        roots,
+        "the restored store issues the session of the volume's roots a second time"
+    );
+    let stale = SoakFailure::Metadata {
+        outcome: MetadataOutcome::StaleSession,
+    };
+    assert_eq!(
+        run_over(&media, compared, false),
+        (Some(stale), MetadataOutcome::StaleSession, 0),
+        "over two roots it read, the run compares them with its session and refuses"
+    );
+    restore_store(&state, &behind);
+    let refused = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(refused.get(), roots);
+    let unread = SoakFailure::Metadata {
+        outcome: MetadataOutcome::SlotUnreadable { slot: Slot::A },
+    };
+    assert_eq!(
+        run_over(&media, refused, true),
+        (
+            Some(unread),
+            MetadataOutcome::SlotUnreadable { slot: Slot::A },
+            0
+        ),
+        "a failed read of slot A ends the same run ahead of that comparison"
+    );
+    assert!(media.borrow()[ROOTS] == held[..], "and it writes no root");
+
+    let blank = SoakFailure::Metadata {
+        outcome: MetadataOutcome::BlankDevice,
+    };
+    for (failure, reach) in [
+        (unread, Reach::Shared),
+        (unread, Reach::Instance),
+        (unread, Reach::Attached),
+        (blank, Reach::Instance),
+        (blank, Reach::Attached),
+    ] {
+        let act = failure.remedy(reach);
+        for run in ["run the soak", "run again", "once more", "second run"] {
+            assert!(
+                !act.contains(run),
+                "{failure:?} under {reach:?} compared no root with its session, so its act names no run: {act}"
+            );
+        }
+    }
+    assert!(
+        unread.remedy(Reach::Shared).contains("start no run"),
+        "the act of an unread slot says so"
+    );
+
+    let next = volume_session(&mut lock, "vol-0a").unwrap();
+    assert!(next.get() > roots);
+    let (failure, outcome, writes) = run_over(&media, next, false);
+    assert_eq!(
+        (failure, outcome),
+        (None, MetadataOutcome::Open),
+        "the run behind the refused one passes the comparison under the restored store"
+    );
+    assert!(writes >= 2, "it wrote its RESET roots");
+    let now = media.borrow()[ROOTS].to_vec();
+    assert!(
+        now[..4096] != held[..4096] && now[4096..] != held[4096..],
+        "and both root slots hold other bytes than the volume's last run left"
+    );
+    drop(lock);
+    remove(&state);
+}
+
 /// A FIFO, a symbolic link or an oversized file at the shard record's path refuses the run, the FIFO without
 /// blocking, and a store directory open to its group or replaced by a symbolic link refuses.
 #[test]
@@ -3321,11 +3512,16 @@ fn the_bounded_reader_admits_regular_files_up_to_its_bound() {
     remove(&state);
 }
 
-fn second_single_reach_create(state: &Path, reach: Reach) -> Result<(), StoreError> {
+fn second_single_reach_create(
+    state: &Path,
+    reach: Reach,
+    generation: u64,
+) -> Result<(), StoreError> {
     let mut lock = lock(state);
     let Opened { mut client, .. } = volume_open(&mut lock, "vol-0a", reach).unwrap();
     let second = ShardRecord {
         shard: Shard::new(SHARD + 1).unwrap(),
+        generation: ShardGeneration::new(generation).unwrap(),
         reach: Reach::Instance,
         ..shard_record(state)
     };
@@ -3333,23 +3529,33 @@ fn second_single_reach_create(state: &Path, reach: Reach) -> Result<(), StoreErr
 }
 
 #[test]
-fn a_store_opened_on_shared_reach_refuses_a_single_reach_create_and_one_on_single_reach_admits_it()
-{
-    let shared = state("create-shared");
+fn a_store_opened_on_either_reach_creates_a_single_reach_record_at_generation_1_and_refuses_one_at_generation_2()
+ {
     let refused = StoreError::Codec(crate::failover::records::CodecError::Version);
-    assert_eq!(
-        second_single_reach_create(&shared, Reach::Shared),
-        Err(refused)
-    );
-    assert_eq!(shard_record(&shared).reach, Reach::Shared);
-    let second = shared.join(STORE_DIR).join(format!("shard-{}", SHARD + 1));
-    assert!(!second.exists(), "the refused create writes no record");
-    remove(&shared);
-
-    let single = state("create-single");
-    assert_eq!(second_single_reach_create(&single, Reach::Instance), Ok(()));
-    assert_eq!(shard_record(&single).reach, Reach::Instance);
-    remove(&single);
+    for (name, reach) in [
+        ("create-shared", Reach::Shared),
+        ("create-single", Reach::Instance),
+    ] {
+        let state = state(name);
+        let second = state.join(STORE_DIR).join(format!("shard-{}", SHARD + 1));
+        assert_eq!(
+            second_single_reach_create(&state, reach, 2),
+            Err(refused),
+            "{reach:?}"
+        );
+        assert!(
+            !second.exists(),
+            "{reach:?}: the refused create writes no record"
+        );
+        assert_eq!(
+            second_single_reach_create(&state, reach, 1),
+            Ok(()),
+            "{reach:?}"
+        );
+        assert!(second.exists(), "{reach:?}: the create wrote its record");
+        assert_eq!(shard_record(&state).reach, reach, "the store's own record");
+        remove(&state);
+    }
 }
 
 /// The opens, reads and changes of one directory and of its immediate entries, from an inotify watch. The watch
@@ -7353,6 +7559,49 @@ fn a_reset_goes_on_over_a_copy_of_the_watermark_at_its_displaced_name_which_the_
         "(the reset, which removes the copy, the local record and the log; the store directory behind it; a \
          first run's session epoch behind the reset)"
     );
+}
+
+/// When `watermark` is absent, the reset refuses the plan before removing any entry if `watermark.displaced`
+/// contains a mark. If `watermark.displaced` encodes `Watermark::default()`, the reset removes it along with
+/// the local record.
+#[test]
+fn a_reset_over_a_store_with_no_watermark_keeps_a_marked_log_at_the_displaced_name_and_removes_an_unmarked_one()
+ {
+    let (state, mut lock) = shardless("reset-plan-displaced-alone");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    let marked = include_bytes!("../storage/store/fixtures/watermark-v2.marks");
+    assert_ne!(Watermark::decode(marked), Ok(Watermark::default()));
+    fs::remove_file(store.join("watermark")).unwrap();
+    let displaced = store.join("watermark.displaced");
+    staged(&displaced, marked);
+    let stood = [names(&store), names(&state)];
+    let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+    let line = ended.unwrap_err();
+    assert!(
+        line.contains("the displaced name \"watermark.displaced\" of its watermark")
+            && line.contains(
+                "move that entry out of the store directory, to a place this reset does not empty,"
+            ),
+        "{line}"
+    );
+    assert!(!removal, "the refused plan reached no removal");
+    assert_eq!([names(&store), names(&state)], stood, "every entry stands");
+    assert_eq!(
+        fs::read(&displaced).ok().as_deref(),
+        Some(&marked[..]),
+        "the marked log holds its bytes"
+    );
+    fs::remove_file(&displaced).unwrap();
+    staged(&displaced, &Watermark::default().encode().unwrap());
+    assert_eq!(
+        emptied(&mut lock, &[]),
+        Ok(2),
+        "over a log with no mark at the displaced name: that log and the local record"
+    );
+    assert_eq!(names(&store), [""; 0]);
+    drop(lock);
+    remove(&state);
 }
 
 /// A retained staging entry prevents the create from linking its staging name. The reset refuses a plan that removes

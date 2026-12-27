@@ -20,7 +20,7 @@ use std::cell::Cell;
 
 use crate::storage::{EngineBudget, EngineBudgetExceeded};
 
-use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure};
+use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left};
 use super::datagram::{HEADER_LEN, MAX_PACKED_GETS, PeerId};
 use super::frame::{Header, Kind, MAX_WINDOW, RETRY_DOUBLINGS, Status, retry_wait};
 use super::geometry::FRAGMENT_LEN;
@@ -192,7 +192,7 @@ const CLOSED: u64 = u64::MAX;
 impl Releases {
     /// Bytes a board of `slots` request slots charges: each slot's count and its mark bit.
     pub fn charge(slots: u32) -> usize {
-        slots as usize * size_of::<Cell<(u64, u32)>>() + Marks::charge(slots)
+        slots as usize * size_of::<Cell<(u64, u32)>>() + Marks::charge(slots.saturating_add(1))
     }
 
     /// A board for `slots` request slots issuing wire generations below [`GENERATION_LIMIT`], charging [`charge`](Self::charge) bytes.
@@ -213,7 +213,7 @@ impl Releases {
         budget.charge(Self::charge(slots))?;
         Ok(Self {
             counts: (0..slots).map(|_| Cell::new((CLOSED, 0))).collect(),
-            marks: Marks::new(slots),
+            marks: Marks::new(slots.saturating_add(1)),
             orphans: Cell::new(0),
             core: Cell::new(0),
             in_use: Cell::new(false),
@@ -252,6 +252,10 @@ impl Releases {
 
     pub(super) fn detach(&self) {
         self.in_use.set(false);
+    }
+
+    pub(super) fn mark_left(&self, slots: u32) {
+        self.marks.set_at(slots);
     }
 
     /// The number of the [`ClientRequests`] attached now, which a core records to pair with it.
@@ -759,7 +763,7 @@ impl<'p> FetchCore<'p> {
         (config.window.clamp(1, MAX_WINDOW) as usize)
             .checked_mul(slots as usize)?
             .checked_mul(size_of::<Option<Held<'p>>>())?
-            .checked_add(Marks::charge(slots))?
+            .checked_add(Marks::charge(slots.saturating_add(1)))?
             .checked_add(Timers::charge(slots))?
             .checked_add(slots as usize * size_of::<u16>())
     }
@@ -797,7 +801,7 @@ impl<'p> FetchCore<'p> {
                 .collect(),
             releases,
             board: releases.board(),
-            marked: Marks::new(slots),
+            marked: Marks::new(slots + 1),
             promised: 0,
             timers: Timers::new(slots),
             cursor: 0,
@@ -944,10 +948,14 @@ impl<'p> FetchCore<'p> {
         self.check_pair(requests);
         self.begin(now_us);
         let Some((id, fetch)) = named(requests, session, header) else {
+            requests.answer(session, header);
             return;
         };
         let manifest = manifest_of(header);
         if fetch.outcome.is_some() {
+            if fetch.cancel_due.is_none() {
+                requests.answer(session, header);
+            }
             return;
         }
         #[cfg(test)]
@@ -1057,6 +1065,7 @@ impl<'p> FetchCore<'p> {
         };
         let Some((id, fetch)) = routed else {
             self.report.dropped += 1;
+            requests.answer(session, header);
             return;
         };
         #[cfg(test)]
@@ -1079,6 +1088,8 @@ impl<'p> FetchCore<'p> {
                 if header.index < fetch.base && fetch.outcome.is_none() {
                     fetch.ack_due = true;
                     self.marked.set(id.slot());
+                } else if fetch.outcome.is_some() && fetch.cancel_due.is_none() {
+                    requests.answer(session, header);
                 }
                 return;
             }
@@ -1209,6 +1220,15 @@ impl<'p> FetchCore<'p> {
             if cancel.is_some() {
                 self.marked.set(id.slot());
             }
+            let left = cancel.map(|status| Left {
+                peer: fetch.peer,
+                epoch: fetch.epoch,
+                wire: fetch.wire,
+                key: fetch.key,
+                serial: 0,
+                status,
+                operation: Operation::Get,
+            });
             fetch.get_due = false;
             fetch.ack_due = false;
             if fetch.filled > fetch.handed {
@@ -1217,6 +1237,9 @@ impl<'p> FetchCore<'p> {
             }
             // A decided request waits on no timer.
             self.timers.set(usize::from(id.slot()), None);
+            if let Some(left) = left {
+                requests.leave(left);
+            }
         }
     }
 
@@ -1432,7 +1455,7 @@ impl<'p> FetchCore<'p> {
     /// Whether the request in table slot `slot` has a frame for the next `poll`: a decided request its CANCEL, an undecided one its GET or ACK, or a grant above the advertised one while fragments remain owed and the advertised credit is within a burst of the highest fragment received.
     fn has_frame(&self, requests: &ClientRequests<'_>, slot: u32) -> bool {
         let Some(id) = requests.table().live_id(slot) else {
-            return false;
+            return slot == requests.table().slots() && requests.left_due();
         };
         let Some(fetch) = requests.fetch(id) else {
             return false;
@@ -1458,6 +1481,7 @@ impl<'p> FetchCore<'p> {
             }
         }
         requests.forget_refused();
+        requests.forget_left();
     }
 
     /// Ends every undecided request with `Cancelled` and queues its CANCEL `Cancelled`; a decided request keeps its outcome and any CANCEL it queued.
@@ -1493,6 +1517,9 @@ impl<'p> FetchCore<'p> {
     pub(super) fn unsend(&mut self, requests: &mut ClientRequests<'p>, frame: Asked) {
         self.check_pair(requests);
         let Some(fetch) = frame.fetch_mut(requests) else {
+            if matches!(frame.kind, Kind::Cancel | Kind::PutCancel) {
+                requests.unsend_left(frame.request);
+            }
             return;
         };
         match frame.kind {
@@ -1509,6 +1536,7 @@ impl<'p> FetchCore<'p> {
     }
 
     /// Sends up to `budget` frames at `now_us` through `send`, which returns false once the transport takes no more: each request's CANCEL, GET or ACK, after folding in the grant its released leases add.
+    /// The CANCELs due for requests the client ended reach `send` ahead of the scan, so each leaves ahead of a GET the same poll sends on its wire slot.
     /// The scan selects frames in request-table slot order from the cursor, wrapping. A frame reaches `send` when the scan selects it, except an ACK or CANCEL selected after a GET reached `send`: its slot waits in `behind`, and its frame is built and reaches `send` once the scan has ended, in selection order. The GET frames of one poll therefore reach `send` with no other frame between them. A lease that `send` releases for a request whose frame waits marks the slot on the release board. A scan that reaches the slot again folds the release and keeps the slot's one entry in `behind`, so a waiting ACK carries the raised grant and each waiting frame counts once in `budget`.
     /// Returns how many were sent.
     pub fn poll(
@@ -1520,6 +1548,15 @@ impl<'p> FetchCore<'p> {
     ) -> usize {
         self.check_pair(requests);
         let slots = requests.table().slots();
+        let span = slots + 1;
+        let mut sent = 0;
+        if requests.left_due() {
+            let (left, open) = send_left(requests, budget, &mut send);
+            if !open {
+                return left;
+            }
+            sent = left;
+        }
         let Self {
             config,
             held,
@@ -1532,7 +1569,7 @@ impl<'p> FetchCore<'p> {
         } = self;
         let marked = &*marked;
         debug_assert!(behind.is_empty());
-        let (mut sent, mut idle, mut slot) = (0, 0, *cursor);
+        let (mut idle, mut slot) = (0, *cursor);
         let mut get_sent = false;
         // While `scanning`, each turn of the loop takes the next frame the scan selects; afterwards, the frame of the slot at `behind[waiting]`.
         let (mut scanning, mut waiting) = (true, 0);
@@ -1550,17 +1587,17 @@ impl<'p> FetchCore<'p> {
                 idle += if next >= slot {
                     next - slot
                 } else {
-                    next + slots - slot
+                    next + span - slot
                 };
-                if idle >= slots {
+                if idle >= span {
                     scanning = false;
                     continue;
                 }
                 idle += 1;
-                slot = if next + 1 < slots { next + 1 } else { 0 };
-                let was_marked = marked.remove(next as u16);
+                slot = if next + 1 < span { next + 1 } else { 0 };
+                let was_marked = marked.remove_at(next);
                 // Only a release sets the board's mark, so an unmarked slot has no release to fold.
-                let folds = releases.marks.remove(next as u16);
+                let folds = releases.marks.remove_at(next);
                 let Some((id, fetch)) = requests.live_fetch_mut(next) else {
                     continue;
                 };
@@ -1695,6 +1732,7 @@ impl FetchCore<'_> {
                     && fetch.grant(self.releases.released(id)) > fetch.advertised);
             earliest = Some(earliest.map_or(at, |earliest: u64| earliest.min(at)));
         }
+        due |= requests.left_due();
         assert_eq!(
             self.wake(requests),
             Wake {
@@ -1739,6 +1777,40 @@ fn named<'t>(
     let id = requests.route(session.peer, header.request, Operation::Get)?;
     let fetch = requests.fetch_mut(id)?;
     fetch.names(session, header).then_some((id, fetch))
+}
+
+#[cold]
+#[inline(never)]
+fn send_left(
+    requests: &mut ClientRequests<'_>,
+    room: usize,
+    send: &mut impl FnMut(Ask) -> bool,
+) -> (usize, bool) {
+    let mut sent = 0;
+    while sent < room
+        && let Some(left) = requests.take_left()
+    {
+        let kind = match left.operation {
+            Operation::Get => Kind::Cancel,
+            Operation::Put => Kind::PutCancel,
+        };
+        let ask = Ask {
+            peer: left.peer,
+            slot: 0,
+            epoch: left.epoch,
+            header: Header {
+                allocation: left.serial,
+                status: left.status as u16,
+                ..header(kind, left.wire, left.key)
+            },
+        };
+        if !send(ask) {
+            requests.unsend_left(left.wire);
+            return (sent, false);
+        }
+        sent += 1;
+    }
+    (sent, true)
 }
 
 /// The planted reader's rule: a PARKED frame restarts the count of every undecided request of `session` with no manifest bound, whichever request it names.

@@ -2,6 +2,8 @@
 //! [`RecoveryStatus::recovery`] into the entry's recovery part. The host composition marks each recovery attempt's
 //! start and end on it: [`recover`](crate::host::recover::recover) for the restart or fresh sequence it runs and
 //! [`stand_by`](crate::host::recover::stand_by) for each takeover, so an attempt's kind is the sequence that ran.
+//! [`begin`](crate::host::incarnation::begin) marks its own refusals over a single-reach record: the kind is the
+//! role's sequence, which `begin` refused before it ran.
 
 use super::{
     Carried, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
