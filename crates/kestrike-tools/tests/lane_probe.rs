@@ -93,7 +93,9 @@ fn a_command_that_ends_with_the_status_and_states_the_line_first_passes_with_its
 /// fault: another status, a signal's end, another first line, a first line that holds the line
 /// and more, an error ahead of the given one, a line that would match the given one as a pattern
 /// and does not by its bytes, and no line at all. A status that a deadline's stop gives a command
-/// is another status and nothing more.
+/// is another status and nothing more. The tool's line stands on a line of its own: behind a last
+/// line that the command left without a line feed the tool writes one, the last byte of that row's
+/// third text, and behind every other standard error, an empty one among them, it writes none.
 #[test]
 fn every_other_ending_exits_1_with_one_line_that_names_each_fault() {
     let rows = [
@@ -183,14 +185,20 @@ fn every_other_ending_exits_1_with_one_line_that_names_each_fault() {
             "",
             format!("its standard error holds no line, where the first is '{LAB}'"),
         ),
+        (
+            "a last line with no line feed and another status",
+            script("2", "", LAB, "printf 'owner: a lab build' >&2"),
+            "owner: a lab build\n",
+            "the command exited 0, where it exits 2".to_owned(),
+        ),
     ];
-    for (row, words, copied, fault) in rows {
+    for (row, words, ahead, fault) in rows {
         let ran = probed(&words);
         let (out, err) = (text(&ran.stdout), text(&ran.stderr));
         assert_eq!(ran.status.code(), Some(1), "{row}: {out}{err}");
         assert_eq!(
             (out.as_str(), err),
-            ("", format!("{copied}lane-probe: {fault}\n")),
+            ("", format!("{ahead}lane-probe: {fault}\n")),
             "{row}"
         );
     }
