@@ -355,6 +355,34 @@ fn an_open_whose_second_call_ends_at_the_credential_wait_ends_there() {
 }
 
 #[test]
+fn an_open_s_second_call_runs_under_a_deadline_of_its_own() {
+    let ms = Duration::from_millis;
+    let metadata = crate::loopback::slow_metadata([ms(200); 3]);
+    let body = described(&json!({}));
+    let table = serve(move |_| {
+        thread::sleep(ms(600));
+        Answer::Reply(reply("200 OK", body.as_bytes()))
+    });
+    let config = Config::new(service(DEADLINE), "us-east-1")
+        .unwrap()
+        .at(table.host());
+    let role = Role::at(metadata.address);
+    let client = crate::Client::new(config, Https::plain(), role, Manual::at(origin()));
+    let start = Instant::now();
+    let opened = Table::open(client, NAME);
+    let elapsed = start.elapsed();
+    assert!(
+        opened.is_ok(),
+        "{:?} after {elapsed:?}",
+        opened.as_ref().err()
+    );
+    // Credential retrieval takes at least 600 ms, and the table delays its reply by another 600 ms.
+    assert!(elapsed >= ms(1200), "{elapsed:?}");
+    assert_eq!(table.served.requests(), 1);
+    assert_eq!(metadata.served.requests(), 3);
+}
+
+#[test]
 fn open_refuses_an_unusable_reply_or_a_table_keyed_otherwise() {
     let valid = described(&json!({}));
     let tagged =
