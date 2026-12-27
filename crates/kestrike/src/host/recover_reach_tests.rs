@@ -60,10 +60,28 @@ fn spdk_config() -> crate::storage::SpdkConfig {
     }
 }
 
+pub(crate) fn parked_on_device(
+    key: (
+        &crate::failover::poll::Holder,
+        crate::net::ownership::Shard,
+        super::link::Run,
+    ),
+    exit: &super::Exit,
+) -> Option<super::link::Status> {
+    super::recover::device_status(key, exit)
+}
+
 pub(super) fn admission_of(
     entry: crate::bind::NvmeBinding,
 ) -> crate::storage::device::connect::FreshAdmission {
-    let authority = crate::bind::AttachAuthority::of(fresh_tests::local_record(), entry);
+    admission_on(fresh_tests::local_record(), entry)
+}
+
+pub(crate) fn admission_on(
+    record: crate::failover::record::LocalRecord,
+    entry: crate::bind::NvmeBinding,
+) -> crate::storage::device::connect::FreshAdmission {
+    let authority = crate::bind::AttachAuthority::of(record, entry);
     crate::storage::device::connect::FreshAdmission::of(authority, spdk_config())
 }
 
@@ -150,6 +168,16 @@ impl crate::storage::ServingClock for PastWait {
         let waited = u64::from(crossed) * (crate::failover::single_reach::GENERATION_WAIT_US + 1);
         self.inner.now_us().map(|now| now + waited)
     }
+}
+
+pub(crate) fn past_the_wait(
+    inner: Box<dyn crate::storage::ServingClock>,
+    disk: SimControl,
+) -> Box<dyn crate::storage::ServingClock> {
+    Box::new(PastWait {
+        inner,
+        disk: Rc::new(std::cell::OnceCell::from(disk)),
+    })
 }
 
 pub(crate) fn recovered_past_the_wait<'a, R>(
@@ -3353,8 +3381,12 @@ fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fire
             .collect();
         assert_eq!(
             timed,
-            [("store-unknown-rate", "entries.store.unknown")],
-            "{reach:?}: the one timed entry-scoped row reads a store count, which the entry holds unchanged"
+            [
+                ("store-unknown-rate", "entries.store.unknown"),
+                ("store-refused-rate", "entries.store.refused"),
+                ("store-unavailable-rate", "entries.store.unavailable"),
+            ],
+            "{reach:?}: each timed entry-scoped row reads a store count, which the entry holds unchanged"
         );
         assert_eq!(
             row(&catalog(), "fresh-refused")["runbook"],

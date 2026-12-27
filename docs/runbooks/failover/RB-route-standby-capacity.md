@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 59 |
+| Revision | 60 |
 | Status | DRAFT |
 | Outcome | The operator knows why a shard lacks a standby and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `standby-capacity` and whose `runbook` is this guide. The census rows and `attach-closed` name their procedures directly ([RB-census](RB-census.md), [RB-attach-slots](RB-attach-slots.md)). |
@@ -103,9 +103,10 @@ guide's reads name no recovery for it: escalate to `{escalation_owner}` with the
 The records do not show whether a planned transfer or a takeover named the owner
 ([RB-route-recovery](RB-route-recovery.md#reading-owner-attach-ended-beside-need-fresh)); for a handoff the
 operator is running, [RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target) states the case. A shard whose
-record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby need by `need_of`, is
-retained by the volume-loss decision and is refused by the flip with `SingleReach`: it counts in
-`owner-attach-ended` and never in `need-fresh`, and no fresh host or takeover is planned for it.
+record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby need by `need_of` and is
+refused by the flip with `SingleReach`: it counts in
+`owner-attach-ended` and never in `need-fresh`, and no fresh host or takeover is planned for it. The zone loop
+replaces its disk on the evidence that [RB-retirement](RB-retirement.md#a-single-reach-shard) names alone.
 
 On the reconciler service of this tree the report source answers `Unreachable` for every host, so every active or
 draining host reads `Unknown`. The zone host hold (`holds.zone_host`) then reads on whenever the zone's hosts that the

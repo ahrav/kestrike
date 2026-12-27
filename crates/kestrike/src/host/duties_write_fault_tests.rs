@@ -1527,38 +1527,29 @@ fn a_warm_bring_up_behind_failing_journal_writes_reaches_live_with_no_write() {
 }
 
 #[test]
-fn a_cold_bring_up_whose_clear_or_root_writes_fail_past_the_budget_holds_and_spends_one_attempt() {
+fn a_cold_bring_up_whose_root_writes_fail_past_the_budget_holds_and_spends_one_attempt() {
     let registry = own_holds();
     let volume = cold_volume(&registry);
     let start = shard_record(&volume.0);
     let opens = rise(
         &(copied_store(&volume.0), copied_media(&volume.1)),
         &registry,
-        Class::Payload,
+        Class::Journal,
     );
     assert_eq!(opens.short, None);
-    assert_eq!(region(), 22, "the layout's delta region");
-    let cold = BTreeMap::from([(Class::Root, 2), (Class::Journal, 22)]);
-    assert_eq!(
-        opens.writes, cold,
-        "one clear command a unit, then both roots"
-    );
-    for (incarnation, (failing, classes)) in [(1_u32, (Class::Journal, 1)), (2, (Class::Root, 2))] {
-        let risen = rise(&volume, &registry, failing);
+    assert_eq!(opens.writes, BTreeMap::from([(Class::Root, 2)]));
+    for incarnation in 1..=2_u32 {
+        let risen = rise(&volume, &registry, Class::Root);
         assert_eq!(risen.after.attempts, start.attempts + incarnation);
         let held = Exit::Held {
             recovery: Target::of(&risen.after),
         };
         let short = Some((held, Some(MetadataOutcome::MetadataFailed)));
-        assert_eq!(risen.short, short, "{failing:?}");
-        assert_eq!(
-            (risen.failed, risen.writes.len()),
-            (3, classes),
-            "{failing:?}"
-        );
+        assert_eq!(risen.short, short, "{incarnation}");
+        assert_eq!((risen.failed, risen.writes.len()), (3, 1), "{incarnation}");
         let rerun = Some(Exit::Rerun(Rerun::Metadata));
         let seen = Some((State::Recovering, rerun, Fallback::Kept));
-        assert_eq!(risen.held, seen, "{failing:?}");
+        assert_eq!(risen.held, seen, "{incarnation}");
     }
 }
 

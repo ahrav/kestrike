@@ -67,6 +67,11 @@ pub trait Exchange {
             .collect()
     }
 
+    /// [`Dynamo`] delegates [`Store::pause`] to this method.
+    fn pause(&mut self, _us: u64) -> Option<u64> {
+        None
+    }
+
     /// The store-instance identity of the table the exchange read when it was built, with the contract of
     /// `Store::namespace` for that instance. An exchange that addresses its table by name keeps this value after the
     /// name is bound to a restored or repointed table, so its holder builds a new exchange before using the
@@ -122,6 +127,10 @@ impl<X: Exchange> Store for Dynamo<X> {
             .iter()
             .map(|_| results.next().map_or(Outcome::Unknown, outcome))
             .collect()
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.0.pause(us)
     }
 
     fn namespace(&self) -> Namespace {

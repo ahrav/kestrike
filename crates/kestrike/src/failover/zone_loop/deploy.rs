@@ -130,7 +130,7 @@ use std::num::NonZeroU32;
 use crate::failover::loss::Cause;
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::{PageZero, StandbyGate};
-use crate::failover::records::{Host, VolumeId};
+use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::report::{HostReport, VolumeEntry};
 use crate::failover::rollout::grade::{
     admitted_entries, ended_exit, ended_in_progress, in_progress, target, transfer_entries,
@@ -148,7 +148,7 @@ use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, complete_loss, created, displaced, exit_admits, inert, need_of,
+    Moves, Plan, Step, Survey, admitted, created, displaced, exit_admits, inert, need_of,
     next_generation, owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
@@ -719,6 +719,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|host| host.entry.state == DirectoryState::Retired)
             .map(|host| host.entry.host)
             .collect();
+        let terminated = (view.hosts.iter())
+            .filter(|host| host.entry.state != DirectoryState::Retired)
+            .filter(|host| host.verdict == HostEvidence::Lost)
+            .filter(|host| view.terminated.contains(&host.entry.instance))
+            .filter(|host| {
+                host.last_stated
+                    .is_none_or(|stated| stated == host.entry.instance)
+            })
+            .map(|host| host.entry.host)
+            .collect();
         let rows = &survey.status().shards;
         let shards = (view.shards.iter())
             .filter_map(|seen| {
@@ -776,6 +786,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             volumes: view.volumes.as_deref().ok(),
             retired,
             retirees,
+            terminated,
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,
@@ -895,8 +906,9 @@ fn designating(survey: &Survey, bounds: &ZoneBounds) -> bool {
         let exit = caused && exit_admits(bounds, view, records);
         let waits = pending(records).is_some_and(|receipt| {
             !next_generation(&records.record, receipt)
-                || !(complete_loss(&records.judgement, needed) || kept || exit)
-                || admits(view, &records.record, host).is_some()
+                || !(admitted(records, needed) || kept || exit)
+                || (records.record.reach == Reach::Shared
+                    && admits(view, &records.record, host).is_some())
         });
         let made = pending(records).and_then(|receipt| receipt.phase.volume());
         let fenced = made.is_some_and(|made| {

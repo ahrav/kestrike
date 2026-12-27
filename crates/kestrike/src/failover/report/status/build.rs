@@ -527,7 +527,9 @@ impl<'a> Builder<'a> {
         };
         let record = &records.record;
         let lost = |host| self.verdict(host) == HostEvidence::Lost;
+        let replacing = matches!(status.state, ShardState::Replacing { .. });
         let unfenced = matches!(class, Class::Fresh | Class::Blocked)
+            && !replacing
             && lost(record.owner)
             && self.unfenced(status.shard, record);
         if let Some(need) = need_of(records, lost).filter(|_| !attempt_serves(records)) {
