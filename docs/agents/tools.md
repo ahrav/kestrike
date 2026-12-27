@@ -3243,11 +3243,11 @@ line feed behind it. When BINARY has ended, by an exit or a signal, `run` copies
 removes `log` with the directory. Every other BINARY starts with ARGS alone and leaves no record: a
 documentation test's executable, which rustdoc names `rust_out`, and a target with a harness of its
 own, to which the option would be a filter or an unknown flag. A BINARY that wrote no `log`, a
-temporary directory that takes no file, a basename outside UTF-8, a record's name that is taken and a
-copy that fails, behind which `run` removes the record it created,
-each leave no record; `run` then says
+record's name that is taken and a copy that fails, behind which `run` removes the record it created,
+each leave no record, and `run` then says
 `peak-rss: no outcome record of <basename> in PEAK_RSS_OUTCOMES=<directory>: <cause>` on standard
-error where the copy failed, and ends as BINARY ended. A manifest that cannot be read or parsed ends
+error. A temporary directory that takes no file and a basename outside UTF-8 leave no record without
+that line. Each of the five leaves the tool's end as stated above. A manifest that cannot be read or parsed ends
 `run` with exit 1 ahead of the start. The cases stand in
 `crates/kestrike-tools/tests/peak_rss/outcomes.rs` and in
 `crates/kestrike-tools/src/peak_rss/peak_rss_tests.rs`.
@@ -3306,7 +3306,10 @@ controls from `verification/obligations.json`.
   tied to a `Running` line: a `doc:` target, whose cases rustdoc runs through executables it names
   itself under a `Doc-tests` line, and a target whose `[[test]]` table in `crates/<crate>/Cargo.toml`
   holds `harness = false`. A case of such a target that writes to its descriptors can still break its
-  line. A call without `--outcomes` judges every target on the text.
+  line. The headers, the summary lines and the markers of a canceled or timed-out run still come from
+  the text, so bytes that a case writes to the program's streams refuse a run whose records are whole
+  where they are no UTF-8, or stand on a line that reads as such a marker or as a summary line of
+  another form. A call without `--outcomes` judges every target on the text.
 - `check` holds the inventory, the registry and the catalog to each other and to the crates' sources,
   and the qualified rows to their sample lines. It writes `select-tests: <problem>` on standard error
   for each problem and exits 2, and exits 0 where every rule holds. Behind the problems it writes
