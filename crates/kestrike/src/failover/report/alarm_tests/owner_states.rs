@@ -317,6 +317,32 @@ fn the_fault_row_fires_once_a_run_of_labelled_reports_across_tenures() {
     assert_eq!(on, [at[0], at[2]], "another label ends the run");
 }
 
+/// `withdrawn-regression` keys a series by host, shard and volume, so a second tenure withdrawn for a regression in the
+/// report behind the first continues the run and fires nothing. The entry of a serving tenure between the two ends the
+/// run. A row that keyed its series by the tenure would page twice for one fault of the store.
+#[test]
+fn the_regression_row_fires_once_a_run_of_withdrawn_reports_across_tenures() {
+    let regression = row(&catalog(), "withdrawn-regression");
+    let tenure = |epoch: u32, serving, withdrawal| {
+        report(VolumeEntry {
+            serving: Some(serving),
+            withdrawal,
+            tenure: Some((
+                ShardGeneration::new(1).unwrap(),
+                ActivatedEpoch::new(epoch).unwrap(),
+            )),
+            ..controls::owner()
+        })
+    };
+    let twin = controls::withdrawn_regression();
+    let withdrawn = |epoch: u32| tenure(epoch, State::Withdrawn, twin.fault);
+    let (on, at) = firing_times(&regression, &[withdrawn(2), withdrawn(4)]);
+    assert_eq!(on, [at[0]], "a second tenure continues the run");
+    let apart = [withdrawn(2), tenure(4, State::Serving, None), withdrawn(6)];
+    let (on, at) = firing_times(&regression, &apart);
+    assert_eq!(on, [at[0], at[2]], "a serving tenure ends the run");
+}
+
 #[test]
 fn the_side_list_row_fires_once_a_run_of_flagged_reports_across_tenures() {
     let side = row(&catalog(), "capture-side-list");
