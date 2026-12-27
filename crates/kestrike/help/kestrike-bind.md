@@ -33,9 +33,9 @@ single station: the unspecified address `0.0.0.0`, a loopback address
 (127.0.0.0/8), a multicast address (224.0.0.0/4) or the limited
 broadcast address `255.255.255.255`. Either refusal stands ahead of the
 bind's checks of its devices: the bind then publishes no record, writes
-no driver file, changes no neighbor entry and moves no device. A peer
-outside the ENI's subnet is none of those: the bind admits it, with the
-subnet's router as its next hop.
+no driver file, changes no neighbor entry and moves no device. A peer of
+none of these classes may lie outside the ENI's subnet: the bind admits
+it, with the subnet's router as its next hop.
 
 `--help` or `-h`, read where an option's name stands, prints this text on
 standard output and exits 0 ahead of the privilege check, the PID-namespace

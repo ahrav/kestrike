@@ -715,6 +715,13 @@ route:
     new serial are that escalation's to rule.
   - `identity: in-use device=<name>`: a process held the namespace, and the run wrote no driver attribute.
     Step 3's Deviation states the line, and step 2's read, by an operator, names the holder.
+  - `Request`: the cause line names the `--peer` addresses of `KESTRIKE_BIND_ENI` that name no single station,
+    each being the unspecified address, a loopback address, a multicast address or the limited broadcast
+    address, or it gives their count where they number more than 65535. The run left the record of the
+    earlier boot and the devices as they stood. Correct the `--peer` values of `KESTRIKE_BIND_ENI` in
+    `/etc/kestrike/bind.env` to the ones the operator file gives, and start the unit by hand as below. Where
+    the operator file itself gives an address the cause names, or more than 65535 peers, drop no peer and
+    change none, and escalate to `{escalation_owner}` with the journal.
   - Any other refusal line: step 3's Deviation states it for a volume of kind `ebs`, and `kestrike-bind --help`
     for each kind. Where that item's act is to run step 2 and step 3 again, the act here is step 2's read and a
     start of the unit by hand.
