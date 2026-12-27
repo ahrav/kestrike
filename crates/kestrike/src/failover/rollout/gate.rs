@@ -153,9 +153,9 @@
 //! - DELIVERY-ONCE: a [`Delivery`] is one gate's reading of one observation for the delivery of every unreleased
 //!   action. The refusals that no action enters (the rebuild wait, the latched halt, KEPT, a zone hold and a
 //!   standing halt input on the graded rows) are one answer for the gate and the observation, and the reading
-//!   takes it at the first action that asks and keeps it for the rest, as it keeps the observation's record
-//!   pairs and the part of the flight that is the same whichever action a flight leaves out
-//!   ([`Gate::ambient`]). Each action's answer is the one [`Gate::deliverable`] gives it alone, and
+//!   takes it at the first action that asks and keeps it for the rest, as it keeps the record pairs that can
+//!   hold an owner in flight with its standby, the part of the flight that is the same whichever action a
+//!   flight leaves out ([`Gate::ambient`]) and the gate's names on the observation. Each action's answer is the one [`Gate::deliverable`] gives it alone, and
 //!   `deliverable` is that reading asked once. A pass over a gate's rows therefore reads the rows and the zone's
 //!   shards for the shared refusals once, where a `deliverable` for each row reads them once a row. The checks
 //!   that read the action ([`Gate::delivers`]) run once for each action asked.
@@ -1545,10 +1545,15 @@ pub struct Delivery<'a> {
 /// ([`Gate::delivers`]). Each member is unset until an action reaches its checks.
 #[derive(Debug, Default)]
 struct Shared {
-    /// The observation's record pairs.
+    /// The observation's record pairs whose owner and standby both stand in the gate's whole flight
+    /// ([`Gate::flight`]), in the observation's order. An unreleased action is checked against the flight without
+    /// it and joins that flight by its own host, which makes the whole flight again, so [`room`] can read an
+    /// owner in flight with its standby in these pairs alone, and its first such pair is the first of these.
     pairs: OnceCell<Vec<(Host, Option<Host>)>>,
     /// The part of the flight that is the same whichever action a flight leaves out ([`Gate::ambient`]).
     ambient: OnceCell<Flight>,
+    /// The gate's names on the observation ([`Gate::names`]), which [`Gate::check`] fills.
+    names: OnceCell<Vec<(Shard, VolumeId)>>,
 }
 
 impl Delivery<'_> {
@@ -3707,7 +3712,8 @@ impl Gate {
             saved: true,
         };
         let flight = self.flight(observation);
-        match self.check(&action, observation, &flight, &observation.pairs()) {
+        let (pairs, names) = (observation.pairs(), OnceCell::new());
+        match self.check(&action, observation, &flight, &pairs, &names) {
             Ok(()) => Ok(action),
             Err(reason @ Reason::Busy) => {
                 let owner = observation.host(action.host);
@@ -3797,10 +3803,11 @@ impl Gate {
         Cow::Owned(gate)
     }
 
-    /// The refusals of a delivery that read `action`: the record's tenure, a restart's release and the builds the
-    /// zone hosts report, then the admission checks against the flight without `action` and the observation's
-    /// record pairs. `shared` holds what those checks read alike for every action of `observation`, so a caller
-    /// hands each action of one observation the same value and a value of its own to each other observation.
+    /// The refusals of a delivery that read `action`, an unreleased action of this gate: the record's tenure, a
+    /// restart's release and the builds the zone hosts report, then the admission checks against the flight
+    /// without `action` and the observation's record pairs. `shared` holds what those checks read alike for every
+    /// unreleased action on `observation`, so a caller hands each action of one observation the same value and a
+    /// value of its own to each other observation.
     fn delivers(
         &self,
         action: &Action,
@@ -3831,8 +3838,15 @@ impl Gate {
         }
         let ambient = shared.ambient.get_or_init(|| self.ambient(observation));
         let flight = self.flight_over(ambient, Some(action.id));
-        let pairs = shared.pairs.get_or_init(|| observation.pairs());
-        self.check(action, observation, &flight, pairs)
+        let pairs = shared.pairs.get_or_init(|| {
+            let whole = self.flight_over(ambient, None);
+            let flying = |at: Host| whole.hosts.binary_search(&at).is_ok();
+            let both = |&(owner, standby): &(Host, Option<Host>)| {
+                flying(owner) && standby.is_some_and(flying)
+            };
+            observation.pairs().into_iter().filter(both).collect()
+        });
+        self.check(action, observation, &flight, pairs, &shared.names)
     }
 
     /// [`Reason::Stale`] when a zone host's build is unknown: the host has no fresh report that names a build and
@@ -3976,10 +3990,10 @@ impl Gate {
         if let Some(reason) = self.unknown_build(observation, None) {
             return (State::Held, Some(reason));
         }
-        let pairs = observation.pairs();
+        let (pairs, names) = (observation.pairs(), OnceCell::new());
         let mut first = None;
         for action in self.candidates(observation) {
-            match self.check(&action, observation, &flight, &pairs) {
+            match self.check(&action, observation, &flight, &pairs, &names) {
                 Ok(()) => {
                     self.admit(action, out);
                     return (State::Admitting, None);
@@ -4080,7 +4094,8 @@ impl Gate {
         let checked = match unknown {
             Some(reason) => Err(reason),
             None => {
-                self.check_in_place(&retry, Some(at), observation, &flight, &observation.pairs())
+                let (pairs, names) = (observation.pairs(), OnceCell::new());
+                self.check_in_place(&retry, Some(at), observation, &flight, &pairs, &names)
             }
         };
         if let Err(reason) = checked {
@@ -4421,14 +4436,18 @@ impl Gate {
     /// role on shards the view omits, then the listing's rows of each volume named under such a shard, then the
     /// gate's own names (NAMED): each of the three refuses [`Reason::Inventory`].
     /// Beside a standing move, every earlier refusal takes precedence over [`Reason::Store`] (APART).
+    /// `names` holds the gate's names on `observation` ([`Gate::names`]) once a check reached them: the first
+    /// such check fills it, so a caller that checks several actions against one gate state and one observation
+    /// hands them one cell.
     fn check(
         &self,
         action: &Action,
         observation: &Observation<'_>,
         flight: &Flight,
         pairs: &[(Host, Option<Host>)],
+        names: &OnceCell<Vec<(Shard, VolumeId)>>,
     ) -> Result<(), Reason> {
-        self.check_in_place(action, None, observation, flight, pairs)
+        self.check_in_place(action, None, observation, flight, pairs, names)
     }
 
     /// [`Gate::check`] for an action that takes the place of the row at `replaces`: the retry that
@@ -4440,6 +4459,7 @@ impl Gate {
         observation: &Observation<'_>,
         flight: &Flight,
         pairs: &[(Host, Option<Host>)],
+        names: &OnceCell<Vec<(Shard, VolumeId)>>,
     ) -> Result<(), Reason> {
         let host = action.host;
         let mut first = false;
@@ -4574,10 +4594,10 @@ impl Gate {
         };
         let sides = [Some((fact.instance, report)), target_side];
         let reported = (sides.iter().flatten()).any(|(_, report)| reports_omitted(report));
-        let names = self.names(observation);
+        let names = names.get_or_init(|| self.names(observation));
         let listed = || {
             (sides.iter().flatten())
-                .any(|&(instance, report)| attached(observation.volumes, &names, instance, report))
+                .any(|&(instance, report)| attached(observation.volumes, names, instance, report))
         };
         // With `Plant::ListingUnread`, the gate uses only reports to detect omitted shards on either side of the
         // action.
@@ -4591,7 +4611,7 @@ impl Gate {
         if omitted {
             return Err(Reason::Inventory);
         }
-        if self.unkept || names.len() > MAX_HOSTS || self.unnamed(observation, &names) {
+        if self.unkept || names.len() > MAX_HOSTS || self.unnamed(observation, names) {
             return Err(Reason::Inventory);
         }
         if self.unpaired(observation) {
