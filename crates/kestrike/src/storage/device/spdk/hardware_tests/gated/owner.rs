@@ -1068,13 +1068,15 @@ fn seed<S: Store, L: WatermarkLog>(
     client: Client<S, L>,
     record: ShardRecord,
     layout: Layout,
+    holder: &Holder,
 ) -> Result<Vec<String>, Ending> {
     let shard = record.shard.get();
     let pages = (0..record.pages.get()).map(|page| format!("page-{shard}-{page}"));
     let seeded = (pages.chain([format!("shard-{shard}")]))
         .chain([format!("volume-{}", record.active.as_str())])
         .collect();
-    match Reconciler::new(client).create_first(record, layout, ERA) {
+    let named = (record.reach != Reach::Shared).then_some(holder.instance);
+    match Reconciler::new(client).create_first(record, layout, ERA, named) {
         Ok(_) => Ok(seeded),
         Err(ReconcileError::Store(error)) => Err(Ending::clean(store_code(&error))),
         Err(error) => Err(Ending::clean(format!(
@@ -1084,7 +1086,8 @@ fn seed<S: Store, L: WatermarkLog>(
     }
 }
 
-/// Binds the volume record's first attach to the holder's instance. `expected` is the volume record the caller
+/// Binds the volume record's first attach to the holder's instance; the seed of a disk that one host reaches
+/// has named it already. `expected` is the volume record the caller
 /// holds the write to: the one the seed wrote, as [`records`] states it, for the seeding start, and the one the
 /// survey read and [`unbound`] judged for a later start. The read that the write is conditioned on is held to
 /// its shard and its events: a record that names another shard or holds other events was replaced behind the
@@ -1461,10 +1464,17 @@ fn prepared(
             let storage = carried(&sized.layout)?;
             pooled(arena, &storage)?;
             let (record, provisioned) = records((shard, &holder, namespace), sized);
-            let seeded = seed(client, ShardRecord { reach, ..record }, sized.layout)?;
+            let seeded = seed(
+                client,
+                ShardRecord { reach, ..record },
+                sized.layout,
+                &holder,
+            )?;
             started(&seeded, false)?;
             client = (crate::soak::gated_client(lock).map_err(Ending::named("store"))?).0;
-            bind(&mut client, &holder, &provisioned)?;
+            if reach == Reach::Shared {
+                bind(&mut client, &holder, &provisioned)?;
+            }
             (false, seeded, Some(storage))
         }
         Err(error) => return Err(Ending::clean(store_code(&error))),

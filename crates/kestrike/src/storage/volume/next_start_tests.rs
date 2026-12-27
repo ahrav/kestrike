@@ -900,6 +900,19 @@ fn a_slot_count_one_above_the_bound_layout_s_entry_cap_is_refused_and_the_cap_it
     };
     assert_eq!(admitted(&plan(cap + 1), &written), Err(refused));
     assert_eq!(refused.stage(), "plan");
+
+    let past = plan(cap + 1);
+    let (storage, arena) = (
+        past.storage_built(),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (volume, _control) = serving(&storage, &arena, &written);
+    let layout = layout();
+    let source = Some(sourced(&written, &layout));
+    let unchanged = volume.admit_start(&past.start(), source);
+    assert_eq!(unchanged, Ok(()), "a serving slot count past the cap");
+    let more = volume.admit_start(&plan(cap + 2).start(), source);
+    assert_eq!(more, Ok(()), "one slot above a serving count past the cap");
 }
 
 #[test]
@@ -941,6 +954,20 @@ fn a_lower_shard_limit_or_another_enabled_shard_count_is_refused_under_an_unchan
             (c.shards, c.fills) = (vec![limit], vec![4]);
         })
     };
+    let third = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        let slots = c.storage.volume.slot_count;
+        (c.shards, c.fills) = (vec![crate::index::shard_room(slots, 3); 3], vec![3, 3, 2]);
+        c.storage.volume.recovery.jobs += 1;
+        c.storage.volume.recovery.adopt += 1;
+    });
+    assert_eq!(
+        started(&third, &written),
+        Ok(()),
+        "a job for the third shard"
+    );
+    let more = short(PlanMember::Shards, 2, 3);
+    assert_eq!(admitted(&third, &written), more, "a third shard");
+
     let (storage, arena) = (
         one(64).storage_built(),
         super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
@@ -1137,6 +1164,9 @@ fn a_warm_start_whose_index_routes_no_shard_is_refused_by_the_load_s_own_outcome
     let limits = StartRefusal::Load(MetadataOutcome::Unloadable(LoadRefusal::Limits));
     assert_eq!(volume.admit_start(&disabled.start(), source), Err(limits));
     assert_eq!(limits.stage(), "load");
+    let load = loaded(&disabled, &written, TRUSTED);
+    let unrouted = MetadataOutcome::Unloadable(LoadRefusal::Limits);
+    assert_eq!((load.outcome, load.installed), (unrouted, 0), "{load:?}");
 
     let fixture = Composition::fixture(POOLS, BUDGET);
     let unindexed = NextStart {
@@ -1862,6 +1892,41 @@ fn a_restart_over_a_record_that_names_no_checkpoint_yet_is_asked_the_load_s_cloc
         Ok(()),
         "no layout is bound, so no Publish names a checkpoint and no load runs"
     );
+}
+
+#[test]
+fn a_restart_over_a_record_that_names_no_checkpoint_asks_the_clock_of_the_load_behind_its_publish()
+{
+    let written = written();
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (volume, _control) = serving(&storage, &arena, &written);
+    let unnamed = ShardRecord {
+        checkpoint: None,
+        ..written.record
+    };
+    let restart = |next: &Composition| volume.admit_restart(&next.start(), &unnamed, false);
+    let unsynchronized = Reading::untrusted(Untrusted::Unknown);
+    for waits in [true, false] {
+        let refused = StartRefusal::Clock {
+            reason: Some(provider(Untrusted::Unknown)),
+            width_ns: 0,
+            bound_ns: 4_000_000,
+            waits,
+        };
+        let asked = restart(&read_as(unsynchronized, waits));
+        assert_eq!(asked, Err(refused), "an untrusted reading");
+    }
+    let awaited = StartRefusal::Clock {
+        reason: None,
+        width_ns: 2_000_000,
+        bound_ns: 4_000_000,
+        waits: true,
+    };
+    assert_eq!(restart(&read_as(TRUSTED, true)), Err(awaited));
+    assert_eq!(restart(&read_as(TRUSTED, false)), Ok(()));
 }
 
 fn reserve_pools(reservation_len: u32) -> Vec<PoolSpec> {

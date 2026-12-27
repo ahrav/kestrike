@@ -997,6 +997,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                     volume,
                     shard,
                     sent_at,
+                    paired: false,
                 };
                 assert!(lane.submit(view).is_ok(), "the lane takes one view");
                 Ok(lane)
@@ -3308,6 +3309,24 @@ fn the_duties_take_the_next_start_s_composition_only_where_the_caller_gave_one()
     assert_eq!(composes(given), Ok(true));
     assert_eq!(composes(linked()), Ok(false));
     assert_eq!(composes(builder([true; 4])), Ok(true));
+}
+
+#[test]
+fn the_duties_take_the_roll_cap_s_least_period_as_the_caller_gave_it() {
+    let least = |serving: Serving| {
+        build_at(serving, &mut EngineBudget::unlimited(), 0, |duties| {
+            duties.roll_least_us()
+        })
+    };
+    let cap = crate::failover::planned::Deadline::new(1 << 40).expect("a roll cap above zero");
+    for least_us in [0, 50_000_000, u64::MAX] {
+        let given = Serving {
+            roll: Some((cap, least_us)),
+            ..linked()
+        };
+        assert_eq!(least(given), Ok(Some(least_us)));
+    }
+    assert_eq!(least(linked()), Ok(None));
 }
 
 #[test]

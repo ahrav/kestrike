@@ -284,7 +284,16 @@ pub(super) fn isolated_on(root: u64) {
         (Some(Cause::RecordedHolder), false),
         "{first:?}"
     );
-    assert_eq!(first.sent_on(Key::Shard(shard)), (1, 0), "{first:?}");
+    let volume_reads: u64 = (first.requests.iter())
+        .filter(|(key, _)| matches!(key, Key::Volume(_)))
+        .map(|(_, sent)| sent.0)
+        .sum();
+    assert_eq!(
+        (first.sent_on(Key::Shard(shard)), volume_reads),
+        ((2, 0), 1),
+        "the one view over the offer meets the volume record at the version of its successor's enrollment, so it \
+         reads the shard record beside the volume record and once more: {first:?}"
+    );
     for (at, of) in deposed.iter().enumerate() {
         assert_eq!(
             (of.published, of.acknowledged, of.changed()),

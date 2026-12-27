@@ -3811,6 +3811,41 @@ fn a_held_reader_that_read_untrusted_more_than_a_second_ago_is_replaced_by_one_t
     }
 }
 
+#[test]
+fn a_waiting_reader_last_read_one_second_ago_is_kept_and_one_read_a_nanosecond_longer_ago_is_replaced()
+ {
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(MONO));
+        let turns = move |now: &Rc<Cell<u64>>, _: u32| {
+            let mut host = Fake {
+                recorded,
+                ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+            };
+            for (step, at) in [(0, MONO), (1, MONO + NANOS_PER_SECOND)] {
+                let fields = Fields {
+                    status: 0,
+                    ..update(6 + 2 * step, at)
+                };
+                host.then(std::iter::repeat_n(Some(image(fields)), 3));
+            }
+            host
+        };
+        let (mut start, opens) = opening(&now, turns);
+        assert!(start.read().waits, "on {recorded:?}");
+        now.set(MONO + NANOS_PER_SECOND);
+        assert!(start.read().waits, "on {recorded:?}");
+        assert!(start.held_mut().is_some(), "on {recorded:?}");
+        assert_eq!(opens.get(), 1, "on {recorded:?}: read one second ago");
+        now.set(MONO + 2 * NANOS_PER_SECOND + 1);
+        let _ = start.read();
+        assert_eq!(
+            opens.get(),
+            2,
+            "on {recorded:?}: read a nanosecond more than a second ago"
+        );
+    }
+}
+
 fn soak_contract(max_uncertainty_ns: u64) -> super::contract::ClockContract {
     super::contract::ClockContract {
         scale: ClockScale::UtcSmeared,

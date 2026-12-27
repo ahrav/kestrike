@@ -2592,6 +2592,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
             other: 0,
             writes: 0,
             drops: 0,
+            moved: 0,
             rounds: 9,
             faulted: 0,
             splits: 0,
@@ -2706,7 +2707,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         oracles::untouched(&neither, &served, 1),
         Verdict::Unrun(idle)
     );
-    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
     let read_with = |views: oracles::Views| {
         let watch = Watched { views, ..watch };
         oracles::untouched(&[watch], &served, 1)
@@ -2720,6 +2721,45 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         once_more,
         Verdict::Fail(reads, at),
         "one shard-record read past its volume read"
+    );
+    let behind_a_version = read_with(oracles::Views {
+        shard: 4,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        behind_a_version,
+        Verdict::Pass,
+        "one shard-record read more behind one new version of the volume record"
+    );
+    let kept_pair = read_with(oracles::Views {
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        kept_pair.rule(),
+        Some(reads),
+        "a view that kept its pair's shard read behind a new version of the volume record"
+    );
+    let twice_behind = read_with(oracles::Views {
+        shard: 5,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        twice_behind.rule(),
+        Some(reads),
+        "two shard-record reads more behind one new version"
+    );
+    let fewer = read_with(oracles::Views {
+        shard: 2,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        fewer.rule(),
+        Some(reads),
+        "a volume-record read with no shard-record read"
     );
     let another = read_with(oracles::Views {
         other: 1,

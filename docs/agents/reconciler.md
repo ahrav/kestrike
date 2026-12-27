@@ -1325,7 +1325,17 @@ once each view period, the `view_us` of the owner's configuration file
 or in no role makes the same two reads once a view period (`stand_by` in
 `crates/kestrike/src/host/recover.rs`). Each of them reads `2 / view_us`
 times a second whatever its load: 40 at a `view_us` of 50,000 microseconds
-and 0.8 at the longest one the owner's file admits, 2,500,000. At the
+and 0.8 at the longest one the owner's file admits, 2,500,000. An owner's
+view that finds its volume record at another version than the owner last
+read reads the shard record once more (`Client::read_view` in
+`crates/kestrike/src/storage/store/client.rs`), so an owner makes one read
+more for each of its views that meets a commit of its volume record, and at
+most `3 / view_us` a second beside one view for each run of failed step
+writes (below): 60 at a `view_us` of 50,000 microseconds and
+1.2 at 2,500,000. Each of these reads is one strongly consistent `GetItem`
+of an item below 4 KB, which DynamoDB counts as one read capacity unit: a
+volume record encodes to at most 951 bytes and a shard record to at most
+313. At the
 default `tick_us` this service reads 0.3 times a second for each shard, so
 one owner at a `view_us` of 50,000 asks 133 times this service's rate for
 its shard.
@@ -1333,9 +1343,9 @@ its shard.
 An owner also writes the shard record. Once its suffix is open, a step is
 due each view period, and sooner once 32 blocks stand uncertified or the
 head comes within 32 blocks of the reserved end, and a step sends at most
-two writes: one that certifies the suffix's durable prefix, where that prefix
-passed the
-certified end, and one that extends the reserved end, where the head came
+one write, which raises the certified end, the reserved end or both: the
+certified end to the suffix's durable prefix, where that prefix passed it,
+and the reserved end, where the head came
 within the margin of it or the step certifies because 32 blocks stand
 uncertified (`suffix_step` in
 `crates/kestrike/src/storage/checkpoint.rs`). A step is due behind each
@@ -1344,8 +1354,8 @@ to certify or room to reserve. A handoff or a publication that comes due makes
 one step due too. Each checkpoint the owner
 publishes is one write more, beside those of the step behind it. So an owner's writes follow its changes, about
 one for each change while they come further apart than a view period, and
-stay at or below two a view period while the journal grows by fewer than 32
-blocks in it, and come to about two for each 32 blocks under a faster load,
+stay at or below one a view period while the journal grows by fewer than 32
+blocks in it, and come to about one for each 32 blocks under a faster load,
 beside the writes of its checkpoints, its purges, its rolls and its starts.
 A purge that no page the owner committed
 already fences costs a write of its own: the owner acknowledges an invalidate
@@ -1361,11 +1371,19 @@ objects that reach their time to live, and, once the cache is full, the
 evictions that make room for its puts.
 
 A table in the provisioned mode therefore takes a read capacity at or above
-`2 / view_us` for each owner and each waiting host, with this service's rate
+`2 / view_us` for each owner and each waiting host, and one read more for
+each view of an owner that meets a commit of its volume record, with this
+service's rate
 beside it, and a write capacity at or above the owners' writes. The store
 class sends each request once, so a read the table throttles is a failed
 read and a write it throttles is counted as one of unknown outcome
-(`crates/kestrike/src/storage/store/dynamo.rs`). A start whose role read
+(`crates/kestrike/src/storage/store/dynamo.rs`). Behind a step's write that
+ends with a store error, the owner sends one view and one step ahead of
+their periods, and behind a second such write before a step commits it
+waits for the period (`Duties::stepped` in
+`crates/kestrike/src/host/duties.rs`). So each run of failed step writes
+costs one view's reads and one write more, and an owner whose every write
+fails sends one view and one step each view period. A start whose role read
 fails ends `Rerun::Records` and comes up no sooner than its supervisor's
 next run (`crates/kestrike/src/host/incarnation.rs`), so a table below the
 owners' rate costs starts, the planned restarts among them.
