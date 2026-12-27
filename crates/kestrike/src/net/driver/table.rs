@@ -145,8 +145,6 @@ enum Owed {
     Terminal,
     /// The report that the engine's request retired.
     Retirement,
-    /// Nothing more, by a [`Table::discharge`] that found the terminal owed: the buffer the start took went with the polling side, so the entry takes no further request. It leaves the count of entries in use once nothing else of its request stands, and stays so marked.
-    Discharged,
 }
 
 /// The token of an entry that is out, which holds the entry until its own call brings it back.
@@ -775,12 +773,10 @@ impl Table {
     pub fn discharge(&mut self) {
         for at in 0..self.entries() {
             let entry = &mut self.entries[at as usize];
-            entry.owed = match entry.owed {
-                Owed::Nothing | Owed::Discharged => continue,
-                // ONE BUFFER: a start's buffer stands with the polling side until its terminal is published.
-                Owed::Terminal => Owed::Discharged,
-                Owed::Retirement => Owed::Nothing,
-            };
+            // An entry that was owed nothing is settled already, or waits for its caller alone.
+            if replace(&mut entry.owed, Owed::Nothing) == Owed::Nothing {
+                continue;
+            }
             if replace(&mut entry.cancelled, false) {
                 self.cancels.unlink(&mut self.entries, at);
             }
@@ -873,15 +869,14 @@ impl Table {
     /// Frees entry `at`, last among the free ones, once nothing of its last request stands: no request or unread terminal, no [`Lent`] or [`Done`] out, nothing owed by the polling side, and the buffer home. An entry whose buffer a [`discharge`](Self::discharge) left with the polling side leaves the count there instead and is not free. Each caller passes an entry that is in use.
     fn settle(&mut self, at: u32) {
         let entry = &mut self.entries[at as usize];
-        let idle = entry.phase == Phase::Idle && entry.hold == Hold::None;
-        let discharged = idle && entry.owed == Owed::Discharged;
-        let settled = idle && entry.owed == Owed::Nothing && entry.buffer.is_some();
-        if !(settled || discharged) {
+        let settled =
+            entry.phase == Phase::Idle && entry.hold == Hold::None && entry.owed == Owed::Nothing;
+        if !settled {
             return;
         }
         self.in_use -= 1;
-        // ONE BUFFER: a discharged entry has no buffer to take a request with, so it is counted no more and not free. No call settles it a second time: it stands under no hold, no ticket names it, no report is owed for it, and a later discharge passes it over.
-        if discharged {
+        // ONE BUFFER: an entry that holds nothing and is owed nothing has its buffer home, but where a discharge ended the debt of a terminal: that buffer went with the polling side. Such an entry has no buffer to take a request with, so it is counted no more and not free. No call settles it a second time: it stands under no hold, no ticket names it, no report is owed for it, and a later discharge passes it over.
+        if entry.buffer.is_none() {
             return;
         }
         // GENERATIONS: a ticket of the entry's next request differs from every earlier one, so an entry whose last generation a ticket named takes no further request.

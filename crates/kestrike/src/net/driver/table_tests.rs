@@ -2038,7 +2038,7 @@ fn behind_a_close_with_no_stop_a_put_ends_at_its_deadline_by_its_phase() {
     assert_eq!(stamps(&expired), (Outcome::Expired, 101, 101, None));
 }
 
-/// A discharge behind the stop ends what the polling side owes, on the word that this side is gone, and an entry leaves the count of entries in use behind what its request left and no sooner. Five entries stand at the stop: a get the polling side holds, which the stop ends `Stopped`; a get it holds that its caller cancelled; a get whose terminal it published and nobody read; one whose published terminal a take holds; and a loan. The stopped get's terminal is taken ahead of the discharge and held across it. The discharge takes the cancelled get's entry out of the count at once, and behind it the table refuses every report under a start's key. Each other entry leaves as its caller returns what it holds: the stopped get's with the terminal held across the discharge, though its buffer went with the polling side, the two published ones with theirs, and the lent one with its unlend. A second discharge finds nothing owed.
+/// A discharge behind the stop ends what the polling side owes, on the word that this side is gone, and an entry leaves the count of entries in use behind what its request left and no sooner. Five entries stand at the stop: a get the polling side holds, which the stop ends `Stopped`; a get it holds that its caller cancelled; a get whose terminal it published and nobody read; one whose published terminal a take holds; and a loan. The stopped get's terminal is taken ahead of the discharge and held across it. The discharge takes the cancelled get's entry out of the count at once, and behind it the table refuses every report under a start's key. Each other entry leaves as its caller returns what it holds: the stopped get's with the terminal held across the discharge, though its buffer went with the polling side, the two published ones with theirs, and the lent one with its unlend. No call settles a second time the entry whose buffer went with the polling side: behind a second discharge, a cancel and a take of its ticket and a retirement under its start's key the count stays at zero, where a second settle would take it below.
 #[test]
 fn a_discharge_behind_the_stop_counts_an_entry_only_while_something_of_its_request_stands() {
     let mut table = Table::new(5, LIMITS);
@@ -2095,12 +2095,14 @@ fn a_discharge_behind_the_stop_counts_an_entry_only_while_something_of_its_reque
     table.unlend(loan).unwrap();
     assert_eq!(table.counters(), counters(0, 0, 0));
     table.discharge();
+    assert!(!table.cancel(stopped) && !table.retired(held));
+    assert!(matches!(table.take(stopped, 64), Taken::Gone));
     assert_eq!(
         table.counters(),
         counters(0, 0, 0),
-        "a second discharge finds nothing owed"
+        "no call settles the bufferless entry a second time"
     );
-    assert_eq!(table.lend(64).unwrap_err(), Refusal::Stopped);
+    assert_eq!(table.lend(65).unwrap_err(), Refusal::Stopped);
 }
 
 /// A discharge drops each cancel that no turn took, with the request it named, and only an entry whose buffer is home is free behind it. On an open table of two entries the polling side holds two gets that their callers cancelled: it answered the first, whose retirement is still owed, and it holds the second's buffer, with its terminal owed. Behind the discharge the table counts neither entry, holds no work for a turn and hands out no cancel. The first entry, whose buffer is home, takes the next request at the next generation. The second, whose buffer went with the polling side, takes none, so a further get is refused `Busy` with one of the two entries in use.
