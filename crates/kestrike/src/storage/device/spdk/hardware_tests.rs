@@ -3344,19 +3344,28 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
 
 /// The same-host restart reaches the fencing boundary through the host fencer and `connect_restart` on the bound
 /// volume, after `a_production_attach_reaches_live_and_serving_on_the_volume` on the same binding, and its driver or
-/// outstanding table ends through the shared proven stop. The case reads the local record and enrolls it under its
-/// owner lock ahead of its environment's start ([`locked`], then [`started`]), so a record that does not read or
-/// that the fixture refuses ends the case with the mapped function untouched.
+/// outstanding table ends through the shared proven stop. Under its owner lock ([`locked`]) the case takes the
+/// local record through the owner lock's restart admission of it against the host's mappings
+/// ([`fence_premise::recorded_pair`]), enrolls the record that admission gave ([`enrolled`]), and starts its
+/// environment only behind both ([`fence_premise::start_behind`], then [`started`]), so each refusal ends the
+/// case with the mapped function untouched: a local record or a mappings file that does not read, a record that
+/// the admission does not pair with the host's mappings, as one that names another instance or another volume
+/// than the mappings file names, and an admitted record that the fixture refuses to enroll.
 #[test]
 #[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
 fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
+    use fence_premise::{recorded_pair, start_behind};
     let (lock, mappings) = locked();
-    let limits = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
-    let record = crate::failover::restart::LocalSource::local(&lock)
-        .expect("the local record a production attach wrote");
-    let enrolled = enrolled(record, limits).unwrap_or_else(|refusal| panic!("{refusal}"));
-    let env = started(&mappings);
     let host = Host::system();
+    let limits = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
+    let behind = start_behind(
+        || {
+            let recorded = recorded_pair(&lock, &host)?;
+            enrolled(recorded, limits)
+        },
+        || started(&mappings),
+    );
+    let (enrolled, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let policy = DmaPolicy {
         allow_no_iommu: true,
