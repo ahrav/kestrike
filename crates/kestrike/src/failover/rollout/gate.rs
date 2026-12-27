@@ -1137,6 +1137,8 @@ struct Admitted {
     latched: Latched,
     rebooted: bool,
     owes: bool,
+    /// UNSENT: this gate admitted the restart and the phase has attempted no copy of it.
+    unsent: bool,
 }
 
 /// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
@@ -2004,6 +2006,7 @@ impl Gate {
             admitted.begun_us = admitted.begun_us.map(|_| now_us);
             admitted.action.admitted_us = now_us;
             admitted.resumed_us = admitted.resumed_us.map(|_| now_us);
+            admitted.unsent = false;
         }
         if let Some(started) = self.wave.as_mut() {
             started.lapsed = true;
@@ -2271,6 +2274,7 @@ impl Gate {
                 latched: Latched::default(),
                 rebooted: false,
                 owes: self.seeded.is_some(),
+                unsent: false,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -2782,7 +2786,8 @@ impl Gate {
         for admitted in &mut self.actions {
             let pending = omitted.contains(&admitted.action.id.bytes());
             let taken = Grade::Unhealthy(Reason::Takeover);
-            if pending && grade(&admitted.action, observation, bounds) == taken {
+            if pending && admitted.clean() && grade(&admitted.action, observation, bounds) == taken
+            {
                 admitted.latched = Latched::Taken;
                 self.ended_taken = true;
             }
@@ -2793,7 +2798,8 @@ impl Gate {
                 let (record, &before) = (fact.record).zip(self.owners.get(&fact.shard))?;
                 let kept = match self.last_read.get(&fact.shard) {
                     Some(&last) => last == record.owner,
-                    None => before.0 == record.owner || self.stepped(fact.shard, before, record),
+                    None if before.0 == record.owner => return None,
+                    None => self.stepped(fact.shard, before, record),
                 };
                 Some((fact.shard, record.owner, kept))
             })
@@ -3041,6 +3047,9 @@ impl Gate {
         if transfer {
             self.dispatched.insert(id.bytes());
             self.presumed.remove(&id.bytes());
+        }
+        if let Some(row) = self.actions.iter_mut().find(|row| row.action.id == id) {
+            row.unsent = false;
         }
     }
 
@@ -3667,6 +3676,8 @@ impl Gate {
             return (decision, receipt(&command, decision));
         }
         let fault = format_fault(&command, observation);
+        // UNSENT: a `Resume` that the gate accepts over a latched halt renews the bound of each unsent restart.
+        let renews = matches!(command, Command::Resume { .. }) && self.halt.is_some();
         let decision = match command {
             Command::Start {
                 release,
@@ -3744,11 +3755,24 @@ impl Gate {
             Command::HostMoved { host, id } => self.host_moved(host, id),
             Command::Removed { shard, directory } => self.removed(shard, directory, observation),
         };
+        if renews && decision == Decision::Accepted {
+            self.renew();
+        }
         let listed = matches!(
             decision,
             Decision::Refused(Reason::Digest | Reason::Incompatible)
         );
         (decision, fault.filter(|_| listed))
+    }
+
+    /// UNSENT: starts anew the progress bound of each unverified restart that this gate admitted and of which the
+    /// phase attempted no copy. The first tick that can deliver its copy (`Gate::deliverable`) starts the bound,
+    /// and the row's evidence window stands.
+    fn renew(&mut self) {
+        let unsent = |row: &&mut Admitted| row.unsent && row.progress == Progress::Unverified;
+        for row in self.actions.iter_mut().filter(unsent) {
+            (row.begun_us, row.stood_us) = (None, 0);
+        }
     }
 
     fn removed(&mut self, shard: Shard, directory: u64, observation: &Observation<'_>) -> Decision {
@@ -4690,6 +4714,7 @@ impl Gate {
             latched: Latched::default(),
             rebooted: false,
             owes: false,
+            unsent: target(&action).is_none(),
         });
         out.push(action);
     }
