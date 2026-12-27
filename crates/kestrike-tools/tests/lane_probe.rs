@@ -234,7 +234,9 @@ fn pair((install, commit): (Option<&str>, &str)) -> String {
 /// lab module holds its renderer as [`RENDERER`] states it, this file holds the same function once, and that
 /// function writes them here, so a renderer of another text, and a form that no longer takes what that
 /// function writes for an install's digest or for none, fail this case, whatever digest the install of the
-/// lane's host gives. The case feeds one digest's value and two lines outside the form: the table of the
+/// lane's host gives. The case reads both files from the checkout with each line end as a line feed, as
+/// [`RENDERER`] states its lines, so a checkout with other line ends holds the same two texts. The case feeds
+/// one digest's value and two lines outside the form: the table of the
 /// tool's reader holds the sixteen digits, a digest's length and every other line outside the form. The
 /// program's lab cases hold the renderer's two texts. The
 /// word is read in the first place alone: without it the opening alone is the line, and behind the status
@@ -247,7 +249,8 @@ fn behind_the_word_pair_the_first_line_is_the_given_opening_and_a_pair_of_digest
     let compiled = RENDERER
         .strip_prefix("pub(crate) ")
         .expect("the renderer is its crate's own");
-    assert_eq!(include_str!("lane_probe.rs").matches(compiled).count(), 1);
+    let own = read("crates/kestrike-tools/tests/lane_probe.rs");
+    assert_eq!(own.matches(compiled).count(), 1, "{compiled}");
     let digest = "a5".repeat(32);
     let pairs = [pair((Some(&digest), &digest)), pair((None, &digest))];
     for stated in &pairs {
