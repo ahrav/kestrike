@@ -54,7 +54,7 @@ mod verification {
     use super::super::reconcile::{ReconcileError, belongs, nameable};
     use super::super::records::{
         AttachmentEvent, CreationSource, EventKind, Host, Label, LabelState, Layout, Lineage,
-        Reach, Record, ShardRecord, SuccessorRule, VolumeId, VolumeRecord, VolumeState,
+        Reach, Record, ShardRecord, SuccessorRule, VolumeRecord, VolumeState,
     };
     use super::super::report::{
         Ended, Metadata, Phase as OwnerPhase, RecordedRole, VolumeEntry, held_tenure,
@@ -62,7 +62,7 @@ mod verification {
     use super::super::retire::Target;
     use super::super::serving;
     use super::super::symbolic_kani::values::{
-        binding_of_either_instance, generation, host, namespace, shard, shard_record, volume,
+        binding_of_either_instance, generation, host, namespace, reach, shard, shard_record, volume,
     };
     use super::super::zone_loop::evidence::{HostEvidence, VolumeJudgement};
     use super::super::zone_loop::observe::ShardRecords;
@@ -430,7 +430,12 @@ mod verification {
         kani::cover!(opened.is_some() && failed);
         kani::cover!(opened.is_none() && views == 1 && record.reach == Reach::Attached);
 
-        let Some(evidence) = opened.or(instance) else {
+        let either = if kani::any() {
+            opened.or(instance)
+        } else {
+            instance.or(opened)
+        };
+        let Some(evidence) = either else {
             return;
         };
         let mark = JudgedTenure {
@@ -453,20 +458,21 @@ mod verification {
             attempts: if kani::any() {
                 record.attempts
             } else {
-                drawn.attempts
+                kani::any()
             },
+            reach: if kani::any() { record.reach } else { reach() },
             label: if kani::any() { record.label } else { label() },
             active: if kani::any() { record.active } else { volume() },
             shard: if kani::any() { record.shard } else { shard() },
             ..record
         };
         let recommitted = matches!(now.label, Some(label) if label.state == LabelState::Committed);
-        let stands = now.generation == record.generation
-            && now.owner == record.owner
-            && now.attempts == record.attempts
-            && recommitted == committed
-            && now.active == record.active
-            && now.shard == record.shard;
+        let moved = now.generation != record.generation
+            || now.owner != record.owner
+            || recommitted != committed
+            || now.active != record.active
+            || now.shard != record.shard;
+        let stands = !moved && now.attempts == record.attempts && now.reach != Reach::Shared;
         let next = now.generation.get() + 1;
         let alone = !failed || held.judgement.others == 0;
         let reference = if !stands {
@@ -491,7 +497,10 @@ mod verification {
         kani::cover!(matches!(decision, Decision::Provision(_)) && !failed);
         kani::cover!(matches!(decision, Decision::Hold(Some(_))));
         kani::cover!(decision == Decision::Hold(None));
-        kani::cover!(decision == Decision::Retain && now.attempts != record.attempts);
+        let raised = record.attempts > 0 && now.attempts != record.attempts;
+        kani::cover!(decision == Decision::Retain && !moved && raised && now.reach == record.reach);
+        let shared = now.reach == Reach::Shared && now.attempts == record.attempts;
+        kani::cover!(decision == Decision::Retain && !moved && shared);
         kani::cover!(decision == Decision::Retain && recommitted != committed);
     }
 
