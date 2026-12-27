@@ -54,6 +54,7 @@ pub struct Dataplane {
     /// This host's base UDP port.
     pub port: u16,
     pub hugepage_dir: PathBuf,
+    /// Whether this host may run with no IOMMU. No check of this module reads it: the bring-up holds it to the host's posture ahead of its arena, where a posture it does not admit ends the start at its `Thread` stage with the bring-up's error as the cause, and the bring-up's registration holds the environment's address mode to it.
     pub dma: DmaPolicy,
     /// The deadline of each in-place recovery of the port; zero is refused.
     pub recovery: Duration,

@@ -192,6 +192,10 @@ pub struct DataplaneConfig<'a> {
     /// This host's base UDP port.
     pub port: u16,
     pub hugepage_dir: &'a Path,
+    /// The start's DMA policy. The start holds it to the host's posture
+    /// ahead of its arena, where a posture it does not admit ends the start
+    /// with [`StartError::Dma`], and hands it unchanged to the registration's
+    /// stage, which holds the environment's address mode to it.
     pub dma: DmaPolicy,
     /// The deadline of each in-place recovery of the port.
     pub recovery: Duration,
