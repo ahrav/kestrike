@@ -28,8 +28,8 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Reason, Verdict};
 use crate::failover::zone_loop::evidence::{HostEvidence, waits_on};
 use crate::failover::zone_loop::observe::{HostView, Observation, ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::short_of_service;
-use crate::failover::zone_loop::silent::owner_serves;
+use crate::failover::zone_loop::plan::{refuses, short_of_service};
+use crate::failover::zone_loop::silent::{UNHEALTHY_REPORTS, owner_serves};
 use crate::failover::zone_loop::status::Moved;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
@@ -96,12 +96,25 @@ pub struct Slots {
 
 impl Slots {
     pub(super) fn stepped(&mut self, shard: Shard, host: Host, verdict: Verdict) {
-        use Reason::{Budget, Overrun, OwnerNotReady, Settling};
+        use Reason::{Budget, Overrun, Settling};
         if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
             let enrolling = clock.reached < Reached::Enrolled;
             let settles = enrolling && verdict == Verdict::Wait(Settling);
             clock.waited |= settles || matches!(verdict, Verdict::Wait(Budget | Overrun));
-            clock.unready &= verdict == Verdict::Wait(OwnerNotReady);
+        }
+    }
+
+    pub(super) fn owner_ready(&mut self, shard: Shard, host: Host) {
+        if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
+            clock.unready = false;
+        }
+    }
+
+    /// LISTED-STANDBY: an `Attach` step's own read of the volume showed `host`'s instance attached at `now_us`,
+    /// so the clock of `host`'s slot counts from that read.
+    pub(super) fn attached(&mut self, shard: Shard, host: Host, now_us: u64) {
+        if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
+            clock.since_us = clock.since_us.max(now_us);
         }
     }
 
@@ -378,7 +391,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             walks,
             |(shard, host), (.., volume, of)| match read(shard) {
                 Some(Ok(Some(held))) => {
-                    let waits = waits_on(report(host), shard, *volume);
+                    let waits = waits_on(report(host), shard, *volume) && !unjudged(host);
                     *volume == held.record.active
                         && *of == instance(host)
                         && (!waits || shown(&held.active, host) == Some(false))
@@ -398,10 +411,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let (record, volume) = (&records.record, &records.active);
                 let host = census.slot(record.shard)?.host;
                 let named = record.standby == Some(host) && volume.enrolled(host).is_some();
+                // LISTED-STANDBY: an enrolled named standby takes a clock on a survey whose whole listing of the
+                // active volume omits its instance, and keeps it through a survey that holds no listing.
+                let unlisted = match shown(volume, host) {
+                    Some(shown) => !shown,
+                    None => clocks.contains_key(&record.shard),
+                };
                 let open = record.reach == Reach::Shared && volume.volume == record.active;
                 let stands = !(passed.get(&(record.shard, host)))
                     .is_some_and(|passed| passed.timed.is_some());
-                (open && host != record.owner && !named && stands).then_some((records, host))
+                let slot = open && host != record.owner && (!named || unlisted) && stands;
+                slot.then_some((records, host))
             });
             let Some((records, host)) = slot else {
                 clocks.remove(&held.shard);
@@ -426,10 +446,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 })
                 .filter(|clock| reached <= clock.reached);
             let sighted = kept.is_some_and(|clock| clock.reached == Reached::Attached);
-            if record.standby == Some(host) && reached != Reached::Attached && !sighted {
-                clocks.remove(&held.shard);
-                continue;
-            }
+            let enrolled = record.standby == Some(host) && volume.enrolled(host).is_some();
+            let bare = record.standby == Some(host)
+                && reached != Reached::Attached
+                && !sighted
+                && !enrolled;
             let mut clock = kept.unwrap_or(Clock {
                 host,
                 volume: record.active,
@@ -440,6 +461,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 waited: false,
                 withheld: false,
             });
+            if bare {
+                clock.since_us = now_us;
+                clocks.insert(held.shard, clock);
+                continue;
+            }
             let requested = (volume
                 .live(host)
                 .filter(|_| clock.reached < Reached::Attached))
@@ -448,23 +474,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 clock.since_us = clock.since_us.max(requested.last_us);
             }
             let owner = record.owner;
-            if reached == Reached::Waits && shown != Some(false) {
+            if reached == Reached::Waits && shown != Some(false) && !enrolled && !unjudged(host) {
                 clock.since_us = now_us;
             }
-            let short = clock.reached == Reached::Enrolled && record.standby.is_some();
+            let short = clock.reached == Reached::Enrolled && record.standby.is_some() && !enrolled;
             let sick = report(owner).and_then(|report| report.host.health)
                 == Some(Health::Unhealthy)
                 && !owner_serves(records);
             let named = record.standby.and_then(report);
+            let judged = record.standby.is_some_and(|standby| {
+                refuses(named.map(|report| report.as_ref()), record)
+                    || reports.unhealthy(standby) >= UNHEALTHY_REPORTS
+            });
             let stands = match short {
-                true => sick && !waits_on(named, record.shard, record.active),
+                true => sick && !judged && !waits_on(named, record.shard, record.active),
                 false => {
-                    clock.reached != Reached::Enrolled
+                    clock.reached < Reached::Enrolled
                         && volume.live(owner).is_some()
                         && unjudged(owner)
                 }
             };
-            if stands && !stood.contains(&held.shard) {
+            if (stands || (enrolled && shown.is_none())) && !stood.contains(&held.shard) {
                 stand(&mut clock);
             }
             let spoke_us = reports.taken_us(host).unwrap_or(0);

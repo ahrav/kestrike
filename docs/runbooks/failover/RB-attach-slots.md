@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 50 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -64,7 +64,9 @@ the host, the instance is bound, or the volume's listing refuses the directory's
 for the entry and names its host instead
 (`Zone::ends` and `Plan::refused` in `failover/zone_loop/plan.rs`): on every tick outside warm-up the
 outcomes read `Alarm(Binding)` on an `End` of that host (`ZoneLoop::actuate` in
-`failover/zone_loop/actuate.rs`). No step runs for that line, so it takes no store write, and the shard's
+`failover/zone_loop/actuate.rs`). While a planned transfer of the shard to another host is in flight, the
+plan keeps that end back and names it in neither `Plan::refused` nor `Plan::mismatched`, so those ticks read
+no alarm on it. No step runs for that line, so it takes no store write, and the shard's
 other steps run as they do without it. While the plan refuses the end of the host that holds the shard's
 census slot, that slot holds no in-flight unit and takes no attach step. The listing refuses the rows in
 two cases (BIND-LISTED, `end_refused` in `failover/reconcile.rs`): it shows an instance that no attach or
@@ -121,7 +123,10 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
 
 - **Effect:** READ-ONLY
 - **Precondition:** `attach-closed` fired, or a shard row reads `Closed`, or reads `Protected` with the blocker
-  `AttachClosed`.
+  `AttachClosed`, or reads `Protected` with `closed` `EntryCap` under the blocker `SelfSuspect` or
+  `QuorumUnreachable`: where the owner reads lost and its standby's possible probers span fewer partitions than
+  a quorum counts, the row keeps that blocker, `zones.blockers.attach-closed` counts nothing for it and no
+  ticket opens, so the row's `closed` alone brings it here.
 - **Target proof:** the shard row and the shard record's active volume.
 - **Action:** read `closed` of the row ([reading the reconciler status](README.md#reading-the-reconciler-status)),
   the volume record (`volume#<volume id>`, [reading a store record](README.md#reading-a-store-record)) and the
@@ -132,7 +137,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
   reads `zones.flags.store` true does (`run` of the reference evaluator in `failover/report/alarm_tests/mod.rs`).
 - **Expected invariant:** the record's live attaches, entries and pairs match the bound named; a row whose
   `closed` reads null names no bound: go on to step 2, which routes it by its blocker. A row that reads
-  `Protected` with `AttachClosed` and `closed` `EntryCap` says that a standby stands by and that the owner could
+  `Protected` with `closed` `EntryCap`, under `AttachClosed` or under a kept `SelfSuspect` or `QuorumUnreachable`, says that a standby stands by and that the owner could
   not be fenced now, so a loss of the owner waits until the record has room: go on to the last `EntryCap` case of
   step 2, which reads what fills the record.
 - **Timeout:** none.
@@ -307,7 +312,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     `DeviceFailureHold`) and of the standby's `SelfSuspect`, so read the owner's entry for a hold beside it
     ([RB-blocker](RB-blocker.md)), and where the owner reads lost and its standby's possible probers span
     fewer partitions than a quorum counts, the row keeps `SelfSuspect` or `QuorumUnreachable` with `closed`
-    `EntryCap`;
+    `EntryCap`, which `attach-closed` neither counts nor tickets (step 1 takes such a row by its `closed`);
     a survey with no listing of the volume names nothing. So for the first
     `FENCE_PERIODS` (3) detach settle times, 900 s at the default, the stop shows in that row and in the volume
     record,
@@ -352,7 +357,10 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       (`Zone::ends`), on every tick
       outside warm-up the outcomes read `Alarm(Binding)` on an `End` of the host (`Plan::refused`), and the
       attach stays live. Under warm-up the plan withholds every line, this one included, and `status.json`
-      shows `holds.warm_up`. The refusal holds back no other step of the shard: the detach and the release of
+      shows `holds.warm_up`. While a planned transfer of the shard to another host is in flight, the plan
+      names no line for that end, for a `Detach` that a report holds or for a parked first record of a
+      host other than the transfer's target, so the alarm is absent on those ticks and stands again behind
+      the transfer. The refusal holds back no other step of the shard: the detach and the release of
       another host's ended entry, the shard's reservation and the capacity end run as they do without it. No
       field of `status.json` names a refused end or its cause. Tell the three causes apart in this order,
       from the volume record, `{directory_file}` and the volume's attachment listing under
@@ -410,7 +418,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       that reads `Alarm(Binding)` or `Alarm(RowMismatch)` on every tick outside warm-up is a first
       standby record that the plan parks (`Plan::parked`, `Plan::mismatched` in
       `failover/zone_loop/plan.rs`): the shard row reads `Enrolling` in phase `Reserved` with no
-      blocker, and the shard gets no standby while the alarm stands. `Alarm(RowMismatch)` has the
+      blocker, and the shard gets no standby while the alarm stands. The row carries `closed` `EntryCap`
+      where the record that the first record would leave holds no row for the ended owner's mark and no
+      earlier cause parks it (`Parked::Capped`). `Alarm(RowMismatch)` has the
       fourth cause, for the slot host's row or for the row of a live entry that binds no instance.
       A slot whose host's report contradicts its row keeps that host while the alarm stands, so the
       shard gets no other host, and its shard row reads the blocker `NoEligibleHost` beside the
