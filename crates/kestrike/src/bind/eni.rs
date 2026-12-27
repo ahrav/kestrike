@@ -271,7 +271,10 @@ fn settled_table(net: &Path, table: &str) -> io::Result<String> {
 /// Whether `line` of `ipv6_route` under `proc/thread-self/net` reads as the entry the kernel keeps at the root of
 /// an IPv6 table and lists with the table's routes while the table holds no route to `::/0`: the destination
 /// `::/0` from no source at the metric
-/// `ffffffff` with the flags `00200200`, those of a reject route with no next hop. Beside that entry the kernel
+/// `ffffffff` with the flags `00200200`, those of a reject route with no next hop. A line holds ten fields, in
+/// this order: the destination and its prefix length, the source and its prefix length, the next hop, the
+/// metric, the reference count, a word the kernel prints as zero, the flags and the device. Beside that entry
+/// the kernel
 /// gives those flags to a route it holds as a reject route, whose next hop it puts on the loopback device. A
 /// reject route to `::/0` with no source at that metric, which a caller wrote, therefore lists in the root's
 /// words, word for word: it stands on the loopback device, is no route of an ENI, and the capture asks nothing
