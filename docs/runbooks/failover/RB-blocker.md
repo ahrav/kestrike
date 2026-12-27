@@ -2256,7 +2256,7 @@ While the remedy is open, the operator does not:
   `held: false` and stands at `Issued` or `Created`, whatever its shard's row reads. A receipt is pending where
   its request's generation is above its shard record's generation. Beside a shard record of single reach two more
   rules hold: the receipt counts only while its `judged:` line reads as the record's `owner:`, `attempts:` and `label:`
-  lines do, and one at `Issued` whose row reads the blocker `NoEligibleHost` holds no unit. So a
+  lines do, and one at `Issued` whose row reads the blocker `NoEligibleHost` or `StoreUnavailable` holds no unit. So a
   `Replacing` row at `Issued` or `Created` holds a unit, and one at `Open` holds none yet. A `ReplacementHeld`
   row holds none: where a pending receipt stands behind it, that receipt reads `held: true`, and a held receipt
   is a correlated hold of its shard and no unit. In the loop's own plan a

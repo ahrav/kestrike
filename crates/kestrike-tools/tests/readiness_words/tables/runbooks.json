@@ -4555,7 +4555,7 @@
           "refused: SharedDisk(Host(N)): a disk of host N has the reach `shared`, and `disks` takes `instance` or `attached`",
           "refused: EmptyDisk(Host(N)): a disk of host N has 0 `units`",
           "refused: DuplicateDisk(Host(N)): a disk of host N names the volume of an earlier entry of `disks`",
-          "A zone loop that actuates picks the disk of a shard's next generation from the list, so a removal can change a replacement under way. A disk whose volume a receipt records as created, and that is not active yet, is given up: the loop retires its record and takes another listed disk for the shard. A lost disk that leaves the list ahead of its record's retirement leaves that record short of retired.",
+          "A zone loop that actuates picks the disk of a shard's next generation from the list, so a removal can change a replacement under way. A disk whose volume a receipt records as created, and that is not active yet, is given up while the list still holds the shard's own lost disk: the loop retires its record and takes another listed disk for the shard. Where the removal takes both entries, nothing is given up and the shard waits until the list holds them again. A lost disk that leaves the list ahead of its record's retirement leaves that record short of retired.",
           "the volume of a disk of host N: expected `vol-` and 1 to 17 lowercase hexadecimal digits",
           "`disks` in a file of format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3",
           "a file of another format (`format N, expected 2 or 3`",

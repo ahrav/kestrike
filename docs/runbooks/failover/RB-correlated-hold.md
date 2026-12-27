@@ -9,7 +9,7 @@
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last three sections cover a loss observed alone, which provisions without an operator, a lost disk that one host reaches, and an exhausted generation. |
 | Entry conditions | One of the entry points below. |
 | Global abort | At step 4 and at every retry of it: the zone diagnosis is incomplete, the requester is the approver, or the receipt names another replacement than the one diagnosed. The release checks the last of the three only against the request it is given: `Reconciler::release_hold` (`failover/reconcile.rs`) reads the receipt alone, refuses `ReconcileError::Stale` for a request that differs from the receipt's, and reads no diagnosis and no person. So step 4's Precondition and Target proof hold the three before each attempt. At any step: the volume's contents matter to a rehearsal. Steps 1 to 3 run before the diagnosis is complete, since they produce it: they write nothing, and a held receipt stays held under any later decision for its replacement until `release_hold` (`Reconciler::replacement`, same file). The read-only steps of a volume lost alone (step A1) and of an exhausted generation (step X1) run with the zone diagnosis incomplete. |
-| Required access | `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`; for steps L1 and L2, `{report_viewer}`, a read of the journal of the unit `kestrike-reconciler`, `{directory_file}`, with the sudo right to read it as `{reconciler_user}`, and the zone's directory lock `{directory_lock}` on `{reconciler_host}`. The release command's access, and the access of step L2's bind on the disk's host: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`; for steps L1 and L2, `{report_viewer}`, `{directory_file}`, with the sudo right to read it as `{reconciler_user}`, and the zone's directory lock `{directory_lock}` on `{reconciler_host}`. The release command's access, and the access of step L2's bind on the disk's host: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` for the read-only steps of a volume lost alone, a lost disk that one host reaches and an exhausted generation, steps A1, L1 and X1. For step L2, `{oncall}` requests and `{approver}`, a different person, approves. The decision of step X2 reads `TBD - BLOCKS EXECUTION`, as its effect does: no code or owner ruling names an exit for a shard at its last generation or who decides it, and `{oncall}` escalates to `{escalation_owner}`. For the release, `{oncall}` requests and `{approver}`, a different person, approves. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED; the effect of step X2 reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes the release step and step L2. |
@@ -666,11 +666,12 @@ each.
   | The `Replacing` row reads | What holds the replacement | What to do |
   | --- | --- | --- |
   | Blocker `ForeignVolume` | The active volume's record names another shard | [RB-shard-unserved step 3](RB-shard-unserved.md#step-3-read-a-volume-record-that-names-another-shard) |
-  | Blocker `NoEligibleHost`, class `Blocked` | No listed disk without a record holds the shard's layout, or each one that does stands on a host that cannot take the role. The shard takes no unit of `replacements_inflight_max` and holds no other shard back | [Step L2](#step-l2-list-a-disk-that-fits) |
-  | Blocker `StoreUnavailable` | The record of a listed disk did not read, and it could be the one that this shard's create left | Read `kestrike-record 'volume#<volume id>'` of each `volume` that `disks` lists. A read that fails or a value that does not decode goes to [RB-route-store](RB-route-store.md) with its key |
+  | Blocker `NoEligibleHost`, class `Blocked`, at `Open` or `Issued` | No listed disk without a record holds the shard's layout, or each one that does stands on a host that cannot take the role. The shard takes no unit of `replacements_inflight_max` and holds no other shard back | [Step L2](#step-l2-list-a-disk-that-fits) |
+  | Blocker `NoEligibleHost` at `Created` | The list holds neither the created disk nor the shard's own lost one, or it states for the created disk fewer units than the layout needs | [Step L2](#step-l2-list-a-disk-that-fits), which lists the two entries again |
+  | Blocker `StoreUnavailable` | The record of a listed disk did not read, and it could be the one that this shard's create left; at `Created`, the created volume has no record that reads | Read `kestrike-record 'volume#<volume id>'` of each `volume` that `disks` lists. A read that fails or a value that does not decode goes to [RB-route-store](RB-route-store.md) with its key |
   | Blocker `LossUnconfirmed` | The host of the created volume reads unknown or in conflict, a failed instance listing among the causes | Read `complete.instances` and `verdicts` of the same document. `complete.instances` false: [RB-control-plane](RB-control-plane.md). True: the row's `volume` names the disk, the first `event:` line of its record names the host, and that host's silence is [RB-route-telemetry](RB-route-telemetry.md)'s |
   | Blocker `OwnerNotReady` | The host of the created volume reads live at another instance than the volume's attach event names, its report states another one, or a host move or a restart holds it | Hold the instance of the first `event:` line of `kestrike-record 'volume#<volume>'` to the `instance` of that host's row in `{directory_file}`. Equal: wait for the end of the move. Different: the Deviation |
-  | No blocker | Nothing: the receipt goes from `Open` through `Issued` to `Created`, and the shard record then takes the receipt's generation | Read on |
+  | No blocker | Nothing, or at `Open` a free unit of `replacements_inflight_max`: the receipt goes from `Open` through `Issued` to `Created`, and the shard record then takes the receipt's generation | Read on |
 
 - **Expected invariant:** one listed disk per attempt, whose record names this shard. The end is a shard record that
   names the disk in its `active:` line at the receipt's generation, with `attempts: 0` until the new owner's first
@@ -697,13 +698,16 @@ each.
 ### Step L2: List a disk that fits
 
 - **Effect:** REVERSIBLE, TWO-PERSON-REQUIRED
-- **Precondition:** a build whose gate is open; step L1 read `Replacing` with the blocker `NoEligibleHost` on the present
-  document; and `{approver}`,
+- **Precondition:** a build whose gate is open; step L1 read `Replacing` with the blocker
+  `NoEligibleHost` on the present document; and `{approver}`,
   not the requester, checked the size, the host and the disk's reading below.
-- **Target proof:** three things, each read now.
-  - The size. The loop's line for the shard in the journal of the unit `kestrike-reconciler` holds the units that the
-    layout needs and the units of the largest free listed disk. Where no such line stands, take `units` of the `layout:` line of `kestrike-record 'replacement#<shard>'` or, with no receipt, of
-    the active volume's record, and add 2. One unit is 4,096 bytes, and a disk's units are its whole size. The disk also
+- **Target proof:** at `Created`, the two entries as the last directory version that held them states them: the created
+  volume of the receipt's `phase:` line and the volume of the shard record's `active:` line, each with its host and its
+  whole size. At `Open` and `Issued`, three things, each read now.
+  - The size. Take `units` of the `layout:` line of `kestrike-record 'replacement#<shard>'` or, with no receipt, of
+    the active volume's record, and add 2. The step's own verdict holds the same number beside the units of the largest
+    free listed disk, and no output of this tree prints it: read the largest from `disks`, over the entries whose
+    `volume#<volume id>` prints `no item:`. One unit is 4,096 bytes, and a disk's units are its whole size. The disk also
     comes to no less than the `volume_bytes` that the owner process on the disk's own host is configured with, by
     [the edit rules](README.md#editing-the-directory-file).
   - The host. It is a host of this zone that the directory lists `active`, whose report is fresh and shows a free slot
@@ -716,7 +720,8 @@ each.
   - The disk. Its serial, from `/sys/class/nvme/<controller>/serial` on the host, its reading as blank by the fifth premise of
     [RB-activation step 2](RB-activation.md#step-2-the-gone-rules-settle-time-covers-every-detach-in-flight), and a
     volume ID that no record holds: `kestrike-record 'volume#<volume id>'` prints `no item:`.
-- **Action:** bind the disk on its host under that volume ID: `TBD - BLOCKS EXECUTION`. The tool is
+- **Action:** at `Created`, bind nothing and list the two entries again by the edit that ends this Action. At `Open` and
+  `Issued`, bind the disk on its host under that volume ID: `TBD - BLOCKS EXECUTION`. The tool is
   `kestrike-bind --volume <volume id> --kind <nvme|hdd> --serial <serial>`, and
   [RB-bind-volume](RB-bind-volume.md), which excludes these two kinds, holds no step for it. Then add one entry to
   `disks` with the `host`, the `volume`, the `reach` that the shard record prints and the disk's `units`, `version`

@@ -92,11 +92,13 @@ the absence of that record:
 Steps 2 to 4 take no evidence. They run only while the shard record reads as the mark does, so any loop finishes a
 claim, and a claim whose tenure has moved, or a receipt with no mark, drives nothing until a tick's evidence writes
 the mark. The loop sends the provider no create, no attach and no detach, names no spare and flips nothing. It gives a
-created disk up on one of three facts: the disk's host reads `Lost`, the disk has left the list `disks` of the
-directory file, or, on `Instance` reach, this tick's whole listing shows the instance of the disk's attach event
-`terminated`. `retire_created` then retires the disk, and `abandon` opens the next attempt under the same mark. On
-every other reading of the host the replacement waits, and the shard's row names the wait
-([RB-correlated-hold step L1](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk)).
+created disk up on one of four facts: its volume record reads retired; its host reads `Lost`; the list `disks` of the
+directory file holds the shard's own lost disk and no longer the created one on its host; or, on `Instance` reach, this
+tick's whole listing shows the instance of the disk's attach event `terminated`. `retire_created` then retires the disk,
+and `abandon` opens the next attempt under the same mark. A list that holds neither disk gives nothing up. On every
+other reading the replacement waits, and the shard's row names the wait
+([RB-correlated-hold step L1](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk)). The shard's row
+reads the evidence and the marked receipt ahead of a retirement request that the owner's last report still carries.
 
 A displaced volume whose record names the shard retires through `Reconciler::retire`, which writes the shard record
 back at the version it read and then retires the volume. It refuses `Conflict` while the shard's receipt for the next

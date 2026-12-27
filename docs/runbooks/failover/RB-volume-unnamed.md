@@ -31,8 +31,9 @@ volume as created. The loop names a receipt's created volume only while the rece
 record's, at every reach. A receipt at or below its shard record's generation therefore leaves
 its volume unnamed, and that receipt refuses the start of a later replacement of its shard until the volume reads
 retired (SUPERSEDED-RECEIPT in `failover/zone_loop/replace.rs`). A displaced volume that stands in the list `disks`
-of the directory file is the exception to the empty memory: the first survey of a loop that actuates reads the record
-of each listed disk, and the loop takes such a volume up again and retires it with no act of a person.
+of the directory file is the exception to the empty memory: the first survey behind each version of that file that the
+loop admits reads the record of each listed disk, and a loop that actuates takes such a volume up again and retires it
+with no act of a person.
 `zones.unnamed_volumes` counts such volumes on a complete tick
 and reads null when the tick's store reads or volume listing were incomplete (`zone_loop/observe.rs`). A stranded volume that lists healthy is not counted.
 The row `volume-unnamed` fires once, at the third status in a row whose `zones.unnamed_volumes` counts a volume,

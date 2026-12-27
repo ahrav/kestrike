@@ -1098,8 +1098,9 @@
         `format` as it is: format 3 waits until every loop of the zone runs a build that reads it
         ([the zone's local disks](../../agents/reconciler.md#the-zones-local-disks)). A zone loop that actuates
         picks the disk of a shard's next generation from the list, so a removal can change a replacement under way.
-        A disk whose volume a receipt records as created, and that is not active yet, is given up: the loop retires
-        its record and takes another listed disk for the shard. A lost disk that leaves the list ahead of its record's
+        A disk whose volume a receipt records as created, and that is not active yet, is given up while the list
+        still holds the shard's own lost disk: the loop retires its record and takes another listed disk for the shard.
+        Where the removal takes both entries, nothing is given up and the shard waits until the list holds them again. A lost disk that leaves the list ahead of its record's
         retirement leaves that record short of retired. A disk in service, whose shard names it active, loses
         nothing by the removal. So ahead of the removal print the list with no key of the file,
         `sudo -u {reconciler_user} jq -c '(.disks // [])[]' -- {directory_file}`, and keep it with the lines of
