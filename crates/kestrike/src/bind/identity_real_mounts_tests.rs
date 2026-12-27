@@ -166,13 +166,44 @@ fn settled(outcome: i32, layout: &str) {
 }
 
 /// The code of the rule's answer for `entry`, which a layout expects
-/// refused with the error text `why`.
+/// refused with the error text `why`. A refusal with another text is
+/// printed on standard error ahead of its code, which names no text.
 fn refused(host: &Host, entry: &Path, why: &str) -> i32 {
     match host.kernel(entry) {
         Err(refusal) if refusal.to_string() == why => 0,
-        Err(_) => REFUSED_OTHERWISE,
+        Err(refusal) => {
+            eprintln!(
+                "{}: refused with {refusal:?}, where {why:?} is expected",
+                entry.display()
+            );
+            REFUSED_OTHERWISE
+        }
         Ok(shown) if plain(shown).as_deref() == Some(COVER) => READ_COVER,
         Ok(_) => READ_OTHER,
+    }
+}
+
+/// Whether the rule passes `entry` and its read gives `expected`, for an
+/// entry a layout expects read. A refusal by the rule and a read that
+/// gives another text are printed on standard error, each as what it is:
+/// the code a layout returns for either names neither.
+fn reads(host: &Host, entry: &Path, expected: &str) -> bool {
+    match host.kernel(entry).map(Host::read) {
+        Ok(Some(text)) if text == expected => true,
+        Ok(read) => {
+            eprintln!(
+                "{}: passed, and its read gave {read:?}, where {expected:?} is expected",
+                entry.display()
+            );
+            false
+        }
+        Err(refusal) => {
+            eprintln!(
+                "{}: refused with {refusal:?}, where a read is expected",
+                entry.display()
+            );
+            false
+        }
     }
 }
 
@@ -210,7 +241,7 @@ fn through_a_descriptor_link(boot: &str, hidden: Hidden) -> i32 {
         return NO_COVER;
     }
     let host = Host::system();
-    if host.kernel_text(Path::new(BOOT_ID)).as_deref() != Some(boot) {
+    if !reads(&host, Path::new(BOOT_ID), boot) {
         return OWN_PATH_UNREAD;
     }
     // Under the bind the cover rules refuse the link by its absolute text,
@@ -286,7 +317,7 @@ fn below_a_held_lower_base(boot: &str, held: Held) -> i32 {
     if plain(&entry).as_deref() != Some(COVER) || plain(BOOT_ID).as_deref() != Some(boot) {
         return NO_COVER;
     }
-    if Host::system().kernel_text(Path::new(BOOT_ID)).as_deref() != Some(boot) {
+    if !reads(&Host::system(), Path::new(BOOT_ID), boot) {
         return OWN_PATH_UNREAD;
     }
     let host = Host {
@@ -300,7 +331,7 @@ fn below_a_held_lower_base(boot: &str, held: Held) -> i32 {
     if std::env::set_current_dir("/proc").is_err() {
         return NO_LAYOUT;
     }
-    if host.kernel_text(&entry).as_deref() == Some(boot) {
+    if reads(&host, &entry, boot) {
         0
     } else {
         CONTROL_UNREAD
@@ -357,7 +388,7 @@ const STEPPED: &str = "/proc/../proc/sys/kernel/random/boot_id";
 /// ahead of the `tmpfs`, with no mount on the root directory.
 fn through_a_parent_step_to_the_root(boot: &str) -> i32 {
     let host = Host::system();
-    if host.kernel_text(Path::new(STEPPED)).as_deref() != Some(boot) {
+    if !reads(&host, Path::new(STEPPED), boot) {
         return CONTROL_UNREAD;
     }
     let stacked = || -> Result<(), i32> {
@@ -375,7 +406,7 @@ fn through_a_parent_step_to_the_root(boot: &str) -> i32 {
     if plain(STEPPED).as_deref() != Some(COVER) || plain(BOOT_ID).as_deref() != Some(boot) {
         return NO_COVER;
     }
-    if host.kernel_text(Path::new(BOOT_ID)).as_deref() != Some(boot) {
+    if !reads(&host, Path::new(BOOT_ID), boot) {
         return OWN_PATH_UNREAD;
     }
     refused(&host, Path::new(STEPPED), COVERED)
@@ -446,7 +477,7 @@ fn below_a_working_directory(boot: &str, covered: bool) -> i32 {
     };
     if covered {
         refused(&host, &entry, COVERED)
-    } else if host.kernel_text(&entry).as_deref() == Some(boot) {
+    } else if reads(&host, &entry, boot) {
         0
     } else {
         CONTROL_UNREAD
