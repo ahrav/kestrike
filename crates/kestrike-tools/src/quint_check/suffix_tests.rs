@@ -220,7 +220,11 @@ fn each_added_case_holds_a_recorded_case_s_fields_argv_and_texts_but_for_the_par
     let listed = ADDED.iter().filter(|case| case.family == FAMILY);
     let listed: Vec<_> = listed.map(|case| case.name.as_str()).collect();
     let names = wanted.each_ref().map(|row| row.0.name.as_str());
-    assert!(listed.iter().eq(names.iter().chain([&replay.fields().name.as_str()])));
+    assert!(
+        listed
+            .iter()
+            .eq(names.iter().chain([&replay.fields().name.as_str()]))
+    );
     let generated = cases(None).unwrap();
     for (wanted, words, copy, digest) in &wanted {
         let name = &wanted.name;
@@ -633,7 +637,7 @@ fn named<'c>(cases: &'c [Case], name: &str) -> &'c CaseFields {
 
 #[test]
 fn original_mutants_use_their_runs_settings_and_the_selected_recipe() {
-    let generated = generated();
+    let generated = cases(None).unwrap();
     let mut own = 0;
     for &(name, run, property, mutations) in MUTANTS {
         let f = named(&generated, &format!("suffix-mutant-{name}"));
@@ -667,7 +671,7 @@ fn original_mutants_use_their_runs_settings_and_the_selected_recipe() {
 
 #[test]
 fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_states() {
-    let generated = generated();
+    let generated = cases(None).unwrap();
     for case in &generated {
         let f = case.fields();
         if !f.recipe.is_empty() {
