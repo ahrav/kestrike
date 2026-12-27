@@ -768,17 +768,15 @@ fn saturated(fence: u64) -> CoveragePage {
 /// group. A group's byte becomes [`EMPTY`] again only while the group holds another [`EMPTY`] byte, so later
 /// probes continue past every group that an insertion found full. Full and deleted slots occupy at most seven
 /// eighths of the table, plus one slot per [`MOVE_SHARE`] groups of the draining table during a move, so every
-/// probe reaches a group with an [`EMPTY`] byte. A saturation removes its page's
-/// entries in place and rebuilds the table at its capacity once the removals since the last rebuild exceed one slot
-/// in [`REMOVAL_SHARE`], so the other pages' entries are rehashed at most once per batch of removals exceeding
-/// `1 / REMOVAL_SHARE` of the table's capacity.
+/// probe reaches a group with an [`EMPTY`] byte. A saturation leaves its page's entries in their slots and counts
+/// them as deleted slots.
 ///
 /// When a nonempty coverage replaces its table, the old table becomes the draining table. Each entry lies in
 /// exactly one table: a lookup probes the new table, then the draining one; an insertion fills the new table; a
 /// removal clears the slot that holds the entry. [`Coverage::reserve`] moves at most [`MOVE_SHARE`] groups per
 /// reserved entry, so adding one entry moves at most `8 * MOVE_SHARE` entries. The new table has at least as many
-/// groups as the old. A reservation the new table cannot hold, a saturation's rebuild and
-/// [`Coverage::reserve_for`] finish the move in one call.
+/// groups as the old. A reservation the new table cannot hold and [`Coverage::reserve_for`] finish the move in
+/// one call.
 ///
 /// The hash is NH over the key's eight 32-bit words (Black et al., *UMAC: Fast and Secure Message Authentication*,
 /// CRYPTO 1999), whose sums of two distinct keys agree with probability at most `2^-32`, multiplied by an odd
@@ -795,10 +793,9 @@ pub struct Coverage {
     slots: Vec<Slot>,
     /// `old` is the draining table, empty outside a move.
     old: Draining,
-    /// `full` counts entries across the new and draining tables.
+    /// `full` counts held entries across the new and draining tables.
     full: usize,
     deleted: usize,
-    removed: usize,
     /// The number of intervals the table holds for each page's keys.
     on_page: Vec<usize>,
     saturated: Vec<bool>,
@@ -872,7 +869,6 @@ enum Adding {
 const DELETED: u8 = 0x7F;
 const LANES: u64 = 0x0101_0101_0101_0101;
 const HIGH: u64 = 0x8080_8080_8080_8080;
-const REMOVAL_SHARE: usize = 16;
 /// [`Coverage::reserve`] moves at most `MOVE_SHARE` groups per reserved entry. During a move the table holds one
 /// entry past seven eighths of its slots per `MOVE_SHARE` groups of the draining table.
 const MOVE_SHARE: usize = 8;
@@ -1342,7 +1338,6 @@ impl Coverage {
             old: Draining::default(),
             full: 0,
             deleted: 0,
-            removed: 0,
             on_page: vec![0; usize::from(pages.get())],
             saturated: vec![false; usize::from(pages.get())],
             saturated_pages: 0,
@@ -1387,6 +1382,7 @@ impl Coverage {
         let mut entries: Vec<Entry> = (self.full_slots().map(|at| &self.slots[at]))
             .chain(self.old.full_slots().map(|at| &self.old.slots[at]))
             .map(entry_in)
+            .filter(|(key, _)| !self.page_saturated(key))
             .collect();
         entries.sort_unstable();
         entries
@@ -1405,9 +1401,10 @@ impl Coverage {
     /// Whether `(key, version)` is covered: the membership test that FILL admission and residency query.
     #[inline]
     pub fn covers(&self, key: &[u8; 32], version: CacheVersion) -> bool {
-        self.find(key, self.hash(key), |interval| interval.contains(version))
-            .is_some()
-            || self.page_saturated(key)
+        self.page_saturated(key)
+            || self
+                .find(key, self.hash(key), |interval| interval.contains(version))
+                .is_some()
     }
 
     /// Whether the coverage excludes `version` of `key` from FILL admission and from warm recovery, the one rule both
@@ -1415,7 +1412,7 @@ impl Coverage {
     /// interval of `key` is held. A saturated page of `key` excludes every version.
     pub(crate) fn excludes(&self, key: &[u8; 32], version: CacheVersion) -> bool {
         if version == CacheVersion(0) {
-            self.find(key, self.hash(key), |_| true).is_some() || self.page_saturated(key)
+            self.page_saturated(key) || self.find(key, self.hash(key), |_| true).is_some()
         } else {
             self.covers(key, version)
         }
@@ -1485,7 +1482,7 @@ impl Coverage {
     fn begin(&mut self, groups: usize) {
         let control = std::mem::replace(&mut self.control, vec![0; groups]);
         let slots = std::mem::replace(&mut self.slots, vec![[0; 6]; groups * 8]);
-        (self.deleted, self.removed) = (0, 0);
+        self.deleted = 0;
         if self.full != 0 {
             self.old = Draining { control, slots };
         }
@@ -1501,7 +1498,10 @@ impl Coverage {
             while full != 0 {
                 let slot = self.old.slots[group * 8 + (full.trailing_zeros() / 8) as usize];
                 full &= full - 1;
-                self.put(slot, self.hash(&entry_in(&slot).0));
+                let key = entry_in(&slot).0;
+                if !self.page_saturated(&key) {
+                    self.put(slot, self.hash(&key));
+                }
             }
         }
         if rest == 0 {
@@ -1548,7 +1548,6 @@ impl Coverage {
             Found::Draining(at) => mark(&mut self.old.control, at, DELETED),
         }
         self.full -= 1;
-        self.removed += 1;
     }
 
     /// Covers every version of `key` in `interval`.
@@ -1650,31 +1649,9 @@ impl Coverage {
         }
         self.saturated[at] = true;
         self.saturated_pages += 1;
-        let left = std::mem::take(&mut self.on_page[at]);
-        let pages = self.pages;
-        let lies = |slot: &Slot| page_of(&entry_in(slot).0, pages) == page;
-        let own: Vec<usize> = (self.full_slots().filter(|&at| lies(&self.slots[at])))
-            .take(left)
-            .collect();
-        let old: Vec<usize> = (self.old.full_slots())
-            .filter(|&at| lies(&self.old.slots[at]))
-            .take(left - own.len())
-            .collect();
-        debug_assert_eq!(
-            own.len() + old.len(),
-            left,
-            "on_page counts the page's full slots"
-        );
-        for at in own {
-            self.remove(Found::Table(at));
-        }
-        for at in old {
-            self.remove(Found::Draining(at));
-        }
-        if self.removed * REMOVAL_SHARE > self.control.len() * 8 {
-            self.advance(usize::MAX);
-            self.begin(self.control.len().max(groups_for(self.full)));
-        }
+        let dead = std::mem::take(&mut self.on_page[at]);
+        self.full -= dead;
+        self.deleted += dead;
     }
 
     /// Covers the blocked set of `value`, the value of page `page`. Returns `false` and covers nothing when `page` is
