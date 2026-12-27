@@ -181,6 +181,15 @@ fn an_owner_whose_agent_starts_again_sends_no_heartbeat_until_it_syncs() {
     }
 }
 
+#[test]
+fn an_owner_whose_agent_starts_again_without_a_sync_keeps_its_serving_shard() {
+    let (sent, beats) = restarted(false, Some(Phase::Serving));
+    assert_eq!(
+        sent, 0,
+        "nominations of a served shard behind a start with no sync, beside {beats} heartbeats"
+    );
+}
+
 fn beside(first_holds: bool, second: Phase, cut: std::ops::Range<u64>) -> (usize, usize) {
     let owned = Owned {
         second: &|_| Some(status(2, second)),
