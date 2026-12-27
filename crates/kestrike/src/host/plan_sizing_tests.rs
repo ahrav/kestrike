@@ -596,7 +596,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(208 * ceiling)
     ));
     page.states(
-        "Inside a start the coverage stood above them at three of six entry counts of one measure on a \
+        "Inside a start the coverage stood above the 208 bytes at three of six entry counts of one measure on a \
          simulated store, by up to 6 percent: 221 bytes an entry at 458,964 entries.",
     );
 
