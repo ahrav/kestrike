@@ -1,8 +1,7 @@
 //! [`Execution`] carries a prepared role from its registry check through its build and its cases to
 //! its end: the `end` event, `receipt.json` in the run directory, the verdict line and one line for
-//! each group the lane holds. The verdict line goes out through [`say`], which escapes each code
-//! point of U+0000 to U+001F, U+007F to U+009F, U+2028 and U+2029 as Python's `repr` does and writes
-//! each surrogate as `\udXXX`, so it is one line whatever its names and its failure's text hold.
+//! each group the lane holds. The verdict line and each custody line go out through [`answer`],
+//! so each is one line whatever its names, its failure's text and its custody text hold.
 //!
 //! The role's first failure stands in the execution until the lane of its cases exists, and in the
 //! lane from then on. A case starts only while no failure stands.
@@ -395,7 +394,7 @@ impl<'a> Execution<'a> {
     pub(super) fn finish(
         mut self,
         ended: Result<u8, Ending>,
-        mut out: &mut dyn Write,
+        out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<u8> {
         let mut code = match ended {
@@ -449,8 +448,7 @@ impl<'a> Execution<'a> {
                     }
                 };
                 let line = text!(&self.args.profile, "/", &self.args.role, ": ", verdict);
-                say(&mut out, &line)?;
-                out.flush()?;
+                answer(out, &line)?;
                 if let Some(dir) = self.prepared.run.dir() {
                     let mut line = b"receipt: ".to_vec();
                     line.extend_from_slice(dir.join("receipt.json").as_os_str().as_bytes());
@@ -460,7 +458,7 @@ impl<'a> Execution<'a> {
             }
         }
         for (_, custody) in self.held() {
-            write_line(
+            answer(
                 out,
                 &text!(
                     "custody ",
@@ -487,6 +485,15 @@ impl From<Halt> for Ending {
     fn from(Halt(code): Halt) -> Self {
         Self::Halt(code)
     }
+}
+
+/// `answer` writes `line` and a line feed through [`say`] and flushes `out`. `say` escapes each
+/// code point of U+0000 to U+001F, U+007F to U+009F, U+2028 and U+2029 as Python's `repr` does
+/// and writes each surrogate as `\udXXX`, the surrogate that stands for a byte that is no UTF-8
+/// among them, so the answer is one line whatever a name, a path or a text in it holds.
+pub(super) fn answer(mut out: &mut dyn Write, line: &Text) -> io::Result<()> {
+    say(&mut out, line)?;
+    out.flush()
 }
 
 pub(super) fn write_line(out: &mut dyn Write, line: &Text) -> io::Result<()> {

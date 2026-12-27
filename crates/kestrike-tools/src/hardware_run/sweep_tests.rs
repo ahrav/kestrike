@@ -775,6 +775,61 @@ fn a_manifest_that_cannot_be_read_is_refused_with_its_path() {
     assert_eq!((code.unwrap(), place.shown(&text, &[]).as_str()), (2, line));
 }
 
+/// A name that holds a carriage return and a line feed, U+2028 and the no-break space U+00A0, and
+/// the same name as a one-line answer writes it. A sweep that writes a line with [`RAW`] as it
+/// stands writes more than one line. One that replaces a line feed alone leaves the carriage
+/// return and U+2028, at each of which a reader of lines ends a line, and one that writes the line
+/// through `text::escaped` writes U+00A0 as `\xa0`.
+const RAW: &str = "a\r\nb\u{2028}c\u{a0}d";
+const ESCAPED: &str = "a\\r\\nb\\u2028c\u{a0}d";
+
+/// `row` with one edit: the manifest's profile [`RAW`] is the JSON text `profile`.
+fn with_raw_profile(mut row: Value, profile: &str) -> Value {
+    let path = ["profiles", RAW].map(|name| Value::String(name.into()));
+    let edit = vec![Value::Array(path.into()), Value::String(profile.into())];
+    let Value::Object(members) = &mut row else {
+        panic!("a row is an object")
+    };
+    members.insert("edits", Value::Array(vec![Value::Array(edit)]));
+    row
+}
+
+/// The refusal ahead of the first role is one line whatever a name in it holds: the manifest
+/// declares an empty profile under [`RAW`], and the check's refusal names it as the manifest does.
+#[test]
+fn a_name_that_holds_a_line_feed_leaves_the_sweep_s_refusal_on_one_line() {
+    let place = Place::new();
+    let args = r#"{"args": ["--manifest", "{root}/manifest", "--platform", "x"], "env": {}}"#;
+    let row = with_raw_profile(parsed(args), "{}");
+    place.lay(&row);
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    let line = format!("rejected input: malformed hardware manifest: profile {ESCAPED}\n");
+    assert_eq!((code.unwrap(), text), (2, line));
+}
+
+/// A role's `unrun` line is one line whatever the manifest's names hold: the manifest declares a
+/// copy of the profile `clockbound-host` under [`RAW`], which the check admits, and the host is
+/// provisioned for the first profile's role alone.
+#[test]
+fn a_role_whose_name_holds_a_line_feed_leaves_its_unrun_line_whole() {
+    let place = Place::new();
+    let row = local(
+        r#"{"KESTRIKE_HARDWARE_ROLES": "clockbound-host/host", "KESTRIKE_EPISODE": "e1"}"#,
+        r#"["clockbound-host"]"#,
+        r#"{"clockbound-host/host": {"says": "host\n"}}"#,
+    );
+    let copy = json::text(field(field(&manifest(&row), "profiles"), "clockbound-host"));
+    let row = with_raw_profile(row, &copy);
+    place.lay(&row);
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    let lines = format!(
+        "{}- {ESCAPED}/host: unrun; this host is not provisioned for it\n- clockbound-host/host \
+         (episode e1): host\n{CREDITS}",
+        bind()
+    );
+    assert_eq!((code.unwrap(), place.shown(&text, &[])), (0, lines));
+}
+
 #[test]
 fn a_sweep_with_no_named_episode_names_one_for_its_process_and_the_wall_clock() {
     let place = Place::new();

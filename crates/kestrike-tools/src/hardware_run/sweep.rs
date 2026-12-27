@@ -18,6 +18,9 @@
 //! for a role lasts until the role has exited and its pipe has ended: a role ends at its own
 //! deadlines, and its pipe ends once every process that inherited it has closed it.
 //!
+//! The `rejected input: ` line of a check ahead of the first role and each role's `unrun` line go
+//! out through [`answer`], so each is one line whatever a name or a path in it holds.
+//!
 //! The caller supplies directories whose owners it trusts. The sweep makes the custody directory
 //! with its missing parents, opens `fis.lock` and the markers in it, reads each role's environment
 //! file, and reads the receipt a kill role's output names, each with the caller's authority.
@@ -36,7 +39,7 @@ use super::entry::{RoleHost, cases, object, readiness_wait, written};
 use super::environment::assignments;
 use super::lane::seconds_of;
 use super::options::{local_episode, option, seconds as seconds_given};
-use super::role::{CREDITED, REJECTED, write_line};
+use super::role::{CREDITED, REJECTED, answer, write_line};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::{self, Environ};
 use crate::fis_controller::SystemError;
@@ -664,7 +667,7 @@ impl Sweep<'_> {
                 } else {
                     "this host is not provisioned for it"
                 };
-                write_line(out, &text!("- ", &role.label, ": unrun; ", reason))?;
+                answer(out, &text!("- ", &role.label, ": unrun; ", reason))?;
             }
         }
         let mut pending: Vec<usize> = (0..progress.started.len()).collect();
@@ -925,7 +928,7 @@ impl Sweep<'_> {
         };
         match refusal {
             Refusal::Rejected(reason) => {
-                write_line(out, &text!("rejected input: ", reason))?;
+                answer(out, &text!("rejected input: ", reason))?;
                 Ok(REJECTED)
             }
             Refusal::Held(line) => {

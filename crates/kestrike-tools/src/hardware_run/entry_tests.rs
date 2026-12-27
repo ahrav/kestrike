@@ -57,7 +57,7 @@ const FAMILIES: [Family; 14] = [
     family("assignments", 2, &["role", "content", "said"]),
     family("wait", 3, &["profile", "role", "seconds"]),
     family("runtime", 3, RUN),
-    family("encoding", 4, STREAM),
+    family("encoding", 3, STREAM),
     family("nul", 3, RUN),
     family("locale", 2, STREAM),
     family(
@@ -557,6 +557,30 @@ fn a_case_with_both_selectors_of_its_mappings_file_is_rejected_ahead_of_the_run(
     });
 }
 
+/// The refusal ahead of a role is one line whatever a name in it holds. The manifest declares an
+/// empty profile under a name that holds a carriage return and a line feed, U+2028 and the
+/// no-break space U+00A0, and the check's refusal names that profile as the manifest does. A `run`
+/// that writes the refusal as it stands writes more than one line here. One that replaces a line
+/// feed alone leaves the carriage return and U+2028, at each of which a reader of lines ends a
+/// line, and one that writes the line through `text::escaped` writes U+00A0 as `\xa0`.
+#[test]
+fn a_name_that_holds_a_line_feed_leaves_the_refusal_on_one_line() {
+    let name = "a_name_that_holds_a_line_feed_leaves_the_refusal_on_one_line";
+    in_role(name, || {
+        let row = parsed(
+            r#"{"edits": [[["profiles", "a\r\nb\u2028c\u00a0d"], "{}"]],
+                "args": ["--profile", "spdk-volume", "--role", "owner", "--manifest",
+                         "{root}/manifest"],
+                "result": [2, "rejected input: malformed hardware manifest: profile a\\r\\nb\\u2028c\u00a0d\n", ""],
+                "log": [{"episode": "sample", "host": null, "kind": "end", "monotonic_ns": null,
+                         "ordinal": 1, "profile": "spdk-volume", "role": "owner", "status": 2,
+                         "wall_diagnostic": null}],
+                "written": []}"#,
+        );
+        malformed(std::slice::from_ref(&row));
+    });
+}
+
 #[test]
 fn the_wait_counts_every_predecessor_case_deadline_and_its_observer_waits() {
     let rows = document();
@@ -1010,19 +1034,26 @@ fn end_precedes_output_and_the_caller_gets_the_stream_error() {
 }
 
 /// `compare_encoding` holds the status and standard output the tool gave an input of `kind`, and
-/// the log and artifact directory of `p`, to the recorded row of each stream handler. A strict
-/// stream refuses the byte of a path that is no UTF-8, and the tool writes that byte to any stream.
+/// the log and artifact directory of `p`, to each recorded row of that kind. The document records
+/// a path that is no UTF-8 under the strict handler alone: that stream refuses the path's byte and
+/// the tool writes the byte as an escape to any stream, so that row holds the log and the artifact
+/// directory alone.
 fn compare_encoding(p: &Place, kind: &str, code: u8, out: &[u8]) {
     stated("encoding");
     let table = document();
     let hex = out.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    for handler in ["strict", "surrogateescape"] {
+    let handlers: &[&str] = if kind == "path" {
+        &["strict"]
+    } else {
+        &["strict", "surrogateescape"]
+    };
+    for &handler in handlers {
         let mut matching = list(field(&table, "encoding"))
             .iter()
             .filter(|r| string(field(r, "kind")) == kind && string(field(r, "handler")) == handler);
         let row = matching.next().expect("recorded input and handler");
         assert!(matching.next().is_none());
-        if !(kind == "path" && handler == "strict") {
+        if kind != "path" {
             assert_eq!(field(row, "code"), &parsed(&code.to_string()));
             assert_eq!(string(field(row, "stdout_hex")), hex);
         }
@@ -1047,7 +1078,7 @@ fn encoding_faults_and_nul_in_artifacts_follow_the_end_attempt() {
             );
             assert_eq!(
                 out,
-                b"rejected input: role environment \xff is not an absolute path\n"
+                b"rejected input: role environment \\udcff is not an absolute path\n"
             );
             compare_encoding(&p, "path", 2, &out);
             assert!(err.is_empty());
@@ -1156,6 +1187,7 @@ fn each_preflight_process_case_claims_its_own_start() {
         "every_refusal_uses_the_requested_role_for_its_end",
         "a_case_naming_half_a_channel_is_rejected",
         "a_malformed_manifest_is_rejected",
+        "a_name_that_holds_a_line_feed_leaves_the_refusal_on_one_line",
         "a_refused_role_file_still_records_the_role_s_end",
         "recorded_role_files_require_their_own_inputs",
         "prepared_inputs_use_the_recorded_pairs_and_digest",
