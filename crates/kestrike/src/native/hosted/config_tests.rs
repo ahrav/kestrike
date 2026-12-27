@@ -939,7 +939,7 @@ fn a_fetch_ladder_under_a_low_end_is_refused_by_its_field_and_the_low_ends_pass(
     );
 }
 
-/// A product that overflows still names `entries`, under the largest limit a budget can state: no limit holds a count of bytes that cannot be formed, so the refusal is the product's and not the budget's.
+/// A product that overflows still names `entries`, under the largest limit a budget can state: no limit holds a count of bytes that cannot be formed, so the refusal is the product's and not the budget's. Under a stated limit of one byte the checks' refusal carries that limit and the sizing call's carries the largest count, since the call reads no limit of the value.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -957,6 +957,19 @@ fn a_product_that_overflows_names_entries_under_the_largest_limit() {
     };
     assert_eq!(refused, ConfigError::EntryBytes(uncounted));
     assert_eq!(refused.field(), "entries");
+
+    // THE SIZING CALL READS NO LIMIT OF THE VALUE: under a stated limit of one byte the checks carry that limit in the product's refusal, and the sizing call carries the largest count. A sizing call that handed the value's own limit on would read one byte in both.
+    let mut stated = self::config();
+    stated.dataplane.engine_bytes = 1;
+    (stated.entries, stated.metadata_cap, stated.body_cap) = (u32::MAX, u32::MAX, u32::MAX);
+    let sized = stated.engine_bytes_needed();
+    assert_eq!(sized, Err(ConfigError::EntryBytes(uncounted)));
+    let refused = stated.validate().expect_err("the product overflows");
+    let under_one = EngineBudgetExceeded {
+        limit: 1,
+        ..uncounted
+    };
+    assert_eq!(refused, ConfigError::EntryBytes(under_one));
 
     // A product past the largest count whose remainder a budget could hold: the refusal is the product's own check and no later step's. With the first values the sum of a wrapped product and the fixed bytes overflows too, so a product that wraps is refused there by that sum; with these it is not.
     let mut config = self::config();
@@ -1024,7 +1037,7 @@ fn a_payload_pool_of_no_descriptor_is_counted_at_no_byte_and_passes_the_checks()
     );
 }
 
-/// THE TWO OVERFLOWS, the second: entries whose bytes can be formed and are the largest count exactly leave no room for the next part, so the sum of the start's parts passes `usize` at the arena's backing. The refusal names `dataplane.engine_bytes` and that part, with the entries' bytes as the bytes ahead of it and a request that cannot be counted, through the checks and through the public sum alike. The entries' own overflow, of their product or of their sum with the fixed bytes, names `entries`, as `a_product_that_overflows_names_entries_under_the_largest_limit` and `a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed` hold.
+/// THE TWO OVERFLOWS, the second: entries whose bytes can be formed and are the largest count exactly leave no room for the next part, so the sum of the start's parts passes `usize` at the arena's backing. Under the largest limit the refusal names `dataplane.engine_bytes` and that part, with the entries' bytes as the bytes ahead of it and a request that cannot be counted, through the checks and through the public sum alike. Under a stated limit the entries already pass, the checks name the entries, the first part past the limit, with no byte ahead of them, and the public sum still names the arena's backing. The entries' own overflow, of their product or of their sum with the fixed bytes, names `entries`, as `a_product_that_overflows_names_entries_under_the_largest_limit` and `a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed` hold.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1052,6 +1065,25 @@ fn a_sum_of_the_parts_that_overflows_names_engine_bytes_and_the_overflowing_part
     let refused = config.validate().expect_err("the sum cannot be counted");
     assert_eq!(refused, overflow);
     assert_eq!(refused.field(), "dataplane.engine_bytes");
+
+    // AN EARLIER SHORTAGE KEEPS ITS NAME: under a stated limit that the entries already pass, the checks name the entries, the first part past the limit, with no byte held and a count of the bytes needed that cannot be formed. The sizing call reads no limit of the value, so no part is short ahead of the addition that passes the count, and it still names the arena's backing. A sum that let the later overflow take the shortage's place would name the arena's backing under the stated limit, with more bytes held than the limit.
+    for limit in [0, 1] {
+        let mut short = self::config();
+        largest_entries(&mut short);
+        short.dataplane.engine_bytes = limit;
+        assert_eq!(short.engine_bytes_needed(), Err(overflow.clone()));
+        let refused = short.validate().expect_err("the entries pass the limit");
+        let exceeded = EngineBudgetExceeded {
+            limit,
+            used: 0,
+            requested: usize::MAX,
+        };
+        let first = ConfigError::EngineBytes {
+            exceeded,
+            part: "entries",
+        };
+        assert_eq!(refused, first, "a stated limit of {limit}");
+    }
 }
 
 /// The two byte limits are refused at zero together and at no other value: both at zero are refused as the entries' room, naming `body_cap`, and one byte in the body's limit alone or in the metadata's alone passes. The refusal stands in its place among the checks: both limits zero with fewer entries than request slots read the room's refusal, which comes first, and both zero with a packet buffer whose room the native code refuses read that buffer's refusal, which comes ahead of the room's.
