@@ -225,6 +225,9 @@ pub(super) struct MaintainCursor {
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
+    /// `kept_limit` holds `1` until the Headroom stage's first reading, then
+    /// stores each reading's `min_free_slots` capped at `u32::MAX`.
+    pub(super) kept_limit: std::sync::atomic::AtomicU32,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
     pub(super) expired: AtomicU64,
@@ -242,6 +245,7 @@ impl MaintainCursor {
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
+            kept_limit: std::sync::atomic::AtomicU32::new(1),
             evicted: AtomicU64::new(0),
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
@@ -1028,6 +1032,11 @@ impl<P: Platform> Storage<P> {
                     .expect("the stage minimum covered the predicate read");
                 let read = self.read_domain(tables, marks);
                 short = read.short();
+                let limit = u32::try_from(marks.min_free_slots).unwrap_or(u32::MAX);
+                self.maintain.kept_limit.store(limit, Ordering::Relaxed);
+                if !short {
+                    tables.domain.bound_since = 0;
+                }
                 report.domain = Some(read);
                 short
             };

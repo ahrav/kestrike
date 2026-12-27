@@ -3405,73 +3405,233 @@ fn maintenance_reports_the_exact_successor_after_reclaim_and_slot_reuse() {
     drop(retained);
 }
 
-#[test]
-fn of_four_objects_published_ahead_of_one_call_the_hand_takes_the_three_ahead_of_the_newest() {
-    const RESIDENTS: u8 = 8;
-    let history = |call_behind_each: bool| {
-        let slots = usize::from(RESIDENTS) + 4;
-        let storage = storage_arena(32, Some(watermarks(2, 4)), 200, 1, 0, slots);
+struct Burst {
+    storage: Storage<TestPlatform>,
+    residents: u32,
+    published: Cell<u32>,
+}
+
+fn burst_key(n: u32) -> [u8; 32] {
+    let mut name = [0x6b; 32];
+    name[..4].copy_from_slice(&n.to_le_bytes());
+    name
+}
+
+impl Burst {
+    fn at_rest(residents: u32, min_free_slots: usize, premise_call: bool) -> Self {
+        let slots = residents as usize + min_free_slots;
+        let marks = watermarks(2, min_free_slots);
+        let storage = storage_arena(2 * slots + 2, Some(marks), 200, 1, 0, slots);
         storage.platform.ticks(&[Some(1)]);
-        let mut reader = storage.register().unwrap();
-        for n in 1..=RESIDENTS {
-            publish_big(&storage, n);
-            drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+        for n in 0..residents {
+            super::lookup_tests::publish(&storage, burst_key(n), u64::MAX, &[1; 100]);
         }
-        let rest = maintain(&storage);
-        assert_eq!(
-            (rest.evicted, rest.domain.map(|domain| domain.free_slots)),
-            (0, Some(4)),
-            "premise: four free slots meet the watermark and the call evicts nothing: {rest:?}"
-        );
-        let fills: Vec<_> = (0..4)
+        let burst = Self {
+            storage,
+            residents,
+            published: Cell::new(residents),
+        };
+        if premise_call {
+            let rest = maintain(&burst.storage);
+            assert_eq!(
+                (rest.evicted, rest.domain.map(|domain| domain.free_slots)),
+                (0, Some(min_free_slots)),
+                "premise: the free slots meet the watermark and the call evicts nothing: {rest:?}"
+            );
+        }
+        burst
+    }
+
+    fn found(&self, n: u32) -> bool {
+        let mut reader = self.storage.register().unwrap();
+        lookup(&mut reader, &burst_key(n), RETRIES).is_ok()
+    }
+
+    fn publish(&self, fills: usize) -> std::ops::Range<u32> {
+        let claims: Vec<_> = (0..fills)
             .map(|_| {
-                storage
+                self.storage
                     .reserve(Some(4), Some(100), &mut generous())
-                    .unwrap()
+                    .expect("premise: a free slot for each fill in flight")
             })
             .collect();
-        let mut removed = Vec::new();
-        let call = |removed: &mut Vec<u8>| {
-            let mut report = MaintainReport::default();
-            let maintained = storage.maintain_into(&mut generous(), &mut report, |member| {
-                let n = (1..=RESIDENTS + 4)
-                    .find(|&n| storage.route(&key(n)).unwrap().fingerprint() == member.fingerprint);
-                removed.push(n.expect("a removed member holds a published key"));
-            });
-            assert_eq!(maintained, Ok(None));
-        };
-        for (n, mut fill) in (RESIDENTS + 1..).zip(fills) {
-            fill.mark_written();
-            let completed = fill.complete(key(n), u64::MAX, &mut generous());
+        let first = self.published.get();
+        for mut claim in claims {
+            claim.mark_written();
+            let completed =
+                claim.complete(burst_key(self.published.get()), u64::MAX, &mut generous());
             completed
                 .ok()
                 .unwrap()
                 .publish(RETRIES, &mut generous())
                 .unwrap();
-            if call_behind_each {
-                call(&mut removed);
+            self.published.set(self.published.get() + 1);
+        }
+        first..self.published.get()
+    }
+
+    fn call(&self, budget: &mut WorkBudget) -> (MaintainReport, Vec<u32>) {
+        let mut report = MaintainReport::default();
+        let mut removed = Vec::new();
+        let maintained = self.storage.maintain_into(budget, &mut report, |member| {
+            let n = (0..self.published.get()).find(|&n| {
+                self.storage.route(&burst_key(n)).unwrap().fingerprint() == member.fingerprint
+            });
+            removed.push(n.expect("a removed member holds a published key"));
+        });
+        assert_eq!(maintained, Ok(None));
+        (report, removed)
+    }
+}
+
+#[test]
+fn four_objects_published_ahead_of_one_call_stay_and_the_call_takes_four_older_members() {
+    for call_behind_each in [true, false] {
+        let burst = Burst::at_rest(8, 4, true);
+        (0..8).for_each(|n| assert!(burst.found(n)));
+        let mut removed = Vec::new();
+        if call_behind_each {
+            for _ in 0..4 {
+                burst.publish(1);
+                removed.extend(burst.call(&mut generous()).1);
             }
+        } else {
+            burst.publish(4);
+            removed.extend(burst.call(&mut generous()).1);
         }
-        if !call_behind_each {
-            call(&mut removed);
+        let found: Vec<bool> = (8..12).map(|n| burst.found(n)).collect();
+        assert_eq!(
+            (removed, found),
+            (vec![0, 1, 2, 3], vec![true; 4]),
+            "a call behind each publication: {call_behind_each}. The hand clears the bit of each member \
+             read, keeps the four objects bound since the watermarks were last met and takes four \
+             older members"
+        );
+    }
+}
+
+#[test]
+fn the_hand_keeps_at_most_min_free_slots_members_at_the_head() {
+    let burst = Burst::at_rest(2, 2, false);
+    let mut reader = burst.storage.register().unwrap();
+    let lease = lookup(&mut reader, &burst_key(0), RETRIES).unwrap();
+    burst.publish(2);
+    let (report, removed) = burst.call(&mut generous());
+    assert_eq!(
+        (removed, report.blocked_by_readers_or_io),
+        (vec![1], true),
+        "four objects were bound and no call read the watermarks as met. Under a watermark of two \
+         slots the hand keeps the two newest, so it takes the unleased older member, and the leased \
+         one blocks the second victim: {report:?}"
+    );
+    assert_eq!([2, 3].map(|n| burst.found(n)), [true; 2]);
+    drop(lease);
+}
+
+#[test]
+fn a_volume_whose_older_members_are_leased_stays_short_and_refuses_a_claim_until_a_lease_ends() {
+    let burst = Burst::at_rest(2, 2, true);
+    let mut reader = burst.storage.register().unwrap();
+    let mut leases: Vec<_> = [0, 1]
+        .map(|n| lookup(&mut reader, &burst_key(n), RETRIES).unwrap())
+        .into();
+    burst.publish(2);
+    for call in 0..8 {
+        let (report, removed) = burst.call(&mut generous());
+        let short = report.domain.is_some_and(|domain| domain.short());
+        assert_eq!(
+            (removed, short, report.blocked_by_readers_or_io),
+            (vec![], true, true),
+            "call {call}: the two older members are leased and the two new ones are kept, so the stage \
+             reads the volume short, takes none and names the readers: {report:?}"
+        );
+        assert_eq!(
+            report.headroom.visited, 4,
+            "call {call}: one pass over the four members: {report:?}"
+        );
+    }
+    let claim = burst.storage.reserve(Some(4), Some(100), &mut generous());
+    assert_eq!(
+        claim.err(),
+        Some(ReserveError::ObjectSlotsFull),
+        "a claim behind the short reading finds no free slot"
+    );
+    drop(leases.pop());
+    let (report, removed) = burst.call(&mut generous());
+    assert_eq!(
+        removed,
+        vec![1],
+        "the lease's end leaves an older member to the hand: {report:?}"
+    );
+    assert_eq!([2, 3].map(|n| burst.found(n)), [true; 2]);
+    drop(leases);
+}
+
+#[test]
+fn a_volume_with_one_older_member_takes_it_and_then_the_oldest_of_the_new_members() {
+    let burst = Burst::at_rest(1, 4, true);
+    burst.publish(4);
+    let (report, removed) = burst.call(&mut generous());
+    let found: Vec<bool> = (1..5).map(|n| burst.found(n)).collect();
+    assert_eq!(
+        (removed, found),
+        (vec![0, 1, 2, 3], vec![false, false, false, true]),
+        "five slots under a watermark of four hold one object at rest. The hand keeps one member fewer \
+         than the domain holds, so the call takes the older member, then the oldest new member in each \
+         step, and the newest stays: {report:?}"
+    );
+    let rest = burst.call(&mut generous()).0;
+    assert!(
+        rest.domain.is_some_and(|domain| !domain.short()),
+        "the next call reads the watermarks as met: {rest:?}"
+    );
+}
+
+fn flood_of_four(read_again: bool, least: bool) -> (u32, u64) {
+    const ROUNDS: u32 = 32;
+    let burst = Burst::at_rest(64, 64, true);
+    let mut lost = 0;
+    for round in 0..ROUNDS {
+        let new = burst.publish(4);
+        let mut calls = 0;
+        loop {
+            let mut budget = match least {
+                true => WorkBudget::new(burst.storage.maintain_minimum()),
+                false => WorkBudget::new(1 << 12),
+            };
+            let report = burst.call(&mut budget).0;
+            calls += 1;
+            if report.domain.is_some_and(|domain| !domain.short()) {
+                break;
+            }
+            assert!(
+                calls < 1 << 20,
+                "round {round}: {calls} calls left the volume short: {report:?}"
+            );
         }
-        let found: Vec<bool> = (RESIDENTS + 1..=RESIDENTS + 4)
-            .map(|n| lookup(&mut reader, &key(n), RETRIES).is_ok())
-            .collect();
-        (removed, found)
-    };
-    assert_eq!(
-        history(true),
-        (vec![1, 2, 3, 4], vec![true; 4]),
-        "a call behind each publication takes one older member and leaves each new object"
-    );
-    assert_eq!(
-        history(false),
-        (vec![9, 10, 11, 1], vec![false, false, false, true]),
-        "one call behind four publications finds the volume four slots short. The hand clears the bit \
-         of each member read, takes the three new members ahead of the newest, keeps the newest and \
-         takes the oldest member"
-    );
+        lost += new.clone().filter(|&n| !burst.found(n)).count() as u32;
+        if read_again {
+            (0..new.start).for_each(|n| {
+                burst.found(n);
+            });
+        }
+    }
+    assert_eq!(burst.published.get(), burst.residents + 4 * ROUNDS);
+    (lost, burst.storage.maintain_totals().evicted)
+}
+
+#[test]
+fn a_flood_of_four_fills_a_round_under_a_watermark_of_sixty_four_slots_loses_no_object() {
+    for read_again in [true, false] {
+        for least in [false, true] {
+            assert_eq!(
+                flood_of_four(read_again, least),
+                (0, 128),
+                "read again: {read_again}, the least budget: {least}. Each of 32 rounds publishes four \
+                 fills ahead of its maintenance calls, and those calls take four older members"
+            );
+        }
+    }
 }
 
 /// `maintain_into` writes its caller's report on an open call alone. Over

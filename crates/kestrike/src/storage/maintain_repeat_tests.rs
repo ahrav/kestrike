@@ -1583,9 +1583,19 @@ fn body(units: usize) -> Vec<u8> {
 }
 
 fn sized_members(sizes: &[usize], leased: &[usize], allowance: u64, spare: usize) -> Sized {
+    sized_members_under(1, sizes, leased, allowance, spare)
+}
+
+fn sized_members_under(
+    min_free_slots: usize,
+    sizes: &[usize],
+    leased: &[usize],
+    allowance: u64,
+    spare: usize,
+) -> Sized {
     let marks = VolumeWatermarks {
         low_units: spare as u64 + 6,
-        min_free_slots: 1,
+        min_free_slots,
         retired_units: allowance,
         apart_units: u64::MAX,
         read_units: 0,
@@ -1753,6 +1763,49 @@ fn the_newest_member_that_alone_fits_the_room_stays_and_each_call_names_the_allo
             lookup(&mut scene.reader, &newest, RETRIES).is_ok(),
             "read {read}: the newest member stays"
         );
+    }
+}
+
+#[test]
+fn the_two_newest_members_that_alone_fit_the_room_stay_under_a_watermark_of_two_slots() {
+    let mut scene = sized_members_under(2, &[2, 2, 1, 1], &[2], 4, 2);
+    let storage = scene.storage;
+    let round = open(storage, &mut generous());
+    assert_eq!(
+        (
+            round.evicted,
+            round.headroom.visited,
+            round.beyond_allowance,
+            round.headroom.done
+        ),
+        (0, 4, true, true),
+        "one unit of room refuses the two two-unit members, and the two one-unit members fit and are \
+         the two newest of five objects bound with no met reading, so the round takes none: {round:?}"
+    );
+    for call in 0..4 {
+        let report = open(storage, &mut generous());
+        assert_eq!(
+            (
+                report.evicted,
+                report.headroom.visited,
+                report.beyond_allowance,
+                report.headroom.done
+            ),
+            (0, 2, true, true),
+            "call {call}: each call behind the round visits the hand's member and the older of the two \
+             kept members, which fits, and ends its stage: {report:?}"
+        );
+    }
+    drop(scene.leases.pop());
+    let (report, removed) = removals(storage, &mut generous());
+    assert_eq!(
+        removed,
+        vec![storage.route(&scene.names[0]).unwrap().fingerprint()],
+        "the lease's end returns the two retired units, so the hand's member fits the room and \
+         goes: {report:?}"
+    );
+    for name in &scene.names[2..] {
+        assert!(lookup(&mut scene.reader, name, RETRIES).is_ok());
     }
 }
 
