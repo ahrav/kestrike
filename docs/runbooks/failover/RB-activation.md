@@ -406,7 +406,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     outage of 145.5 s, the owner reads healthy from 150.5 s and its shard moves at 153 s. And the two
     windows also run while the standby itself cannot nominate, with its own bit false, its clock
     untrusted, the brake held or a suspicion of itself, so a nomination whose two windows ended meanwhile
-    passes with no heartbeat at the first turn at which the standby can. A nomination published on a
+    passes with no heartbeat at the first turn at which the standby can. So a restart behind a store outage longer than the count of eight starts and one restart grace ends this way wherever the standby can nominate: the host's bit stays false until the owner serves, the takeover's fence ends the owner's attach inside a recovery that would have served, and the shard has no serving process until its standby serves. While the declarations of three hosts stand at the standby's detector (`SELF_SUSPECT` of `host/agent.rs`, DECLARED-BRAKE of the host detector), no such nomination passes. A nomination published on a
     declared reading also passes on a silent reading. A host
     that sends no further heartbeat reads silent behind the onset count of empty windows, and its
     nomination then waits for no heartbeat. Where the standby admits a healthy heartbeat of a host that it
@@ -1810,7 +1810,7 @@ install at the path a unit starts, and record it in the deployment evidence. An 
   - 12.6 The time source: confirm, from the deployment's evidence, that each host's time source and its
     leap-second policy follow the scale of every contract its owner processes configure. No read of the preflight
     shows this agreement: a trusted reading inside the contract's width says nothing of the scale the host's time
-    source follows.
+    source follows. The same time source stamps each start of a host agent, and its peers order its boots by that stamp (`Agent::new` in `host/agent.rs`): behind an agent's start under a clock that ran ahead by X, each restart of that agent inside X is silent to its peers for the length of a suspicion, since a peer refuses a heartbeat of another boot whose stamp is at or below the highest it admitted until it suspects the host (`Watch::observe` of the host detector).
     - Pass: the host's time source and its leap-second policy follow that scale on each host.
     - Blocked: the read of a host's time source and its leap-second policy: `TBD - BLOCKS EXECUTION`.
   - 12.7 The rate-error premise stands beside the agreement of checks 12.4 to 12.6, which the repository does not
