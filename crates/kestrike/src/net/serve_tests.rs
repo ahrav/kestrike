@@ -4809,3 +4809,105 @@ fn late_frames_and_read_events_of_a_cancelled_request_change_nothing_of_its_succ
     assert_eq!(core.release_drained(|id| id == old), 1);
     assert_eq!(core.requests.slot(PeerId(0), 0).unwrap().active, Some(next));
 }
+
+/// Admits a GET of `fragments` whole fragments for `peer` on wire slot 1 with an initial grant of `grant`, and delivers its payload as one chunk, which binds its manifest.
+fn bound(core: &mut Core<Chunk>, peer: u16, fragments: u32, grant: u32) -> (Header, Manifest) {
+    let admitted = Admitted {
+        peer: PeerId(peer),
+        ..session(32)
+    };
+    let request = get(1, u64::from(fragments), grant);
+    let GetOutcome::Read { id, .. } = core.get(admitted, &request, 0) else {
+        panic!("a new request");
+    };
+    core.read_started(id);
+    let body = fragments as usize * 8192;
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: body as u32,
+    };
+    assert!(core.chunk(id, manifest, 0..body as u64, payload(body).into(), &[], 0));
+    (request, manifest)
+}
+
+/// The frames one poll of at most `budget` frames sends, each by its peer, kind and index.
+fn polled(core: &mut Core<Chunk>, budget: usize) -> Vec<Framed> {
+    let mut sent = Vec::new();
+    core.poll(0, budget, |frames| {
+        frames
+            .map(|out| sent.push((out.peer, out.header.kind, out.header.index)))
+            .count()
+    });
+    sent
+}
+
+/// A request that binds behind two longer ones is served ahead of both, since an equal sharing would finish it first. Two requests of 16 fragments bind at a fair service of zero, so each holds a tag of 16 fragments. The first poll sends the first request's START and seven fragments, which the two share: the fair service stands at three and a half fragments. A request of one fragment that binds then holds a tag of four and a half, the least, so the next poll sends its START and its fragment, and only then a frame of a long request: the first one's eighth fragment, since the cursor stands behind the short request's slot. A round in table-slot order from its cursor would send the second long request's START and two fragments in that poll.
+#[test]
+fn a_request_an_equal_sharing_finishes_first_is_sent_ahead_of_longer_ones_bound_before_it() {
+    let mut core = core();
+    bound(&mut core, 0, 16, 32);
+    let mut second = get(2, 1, 32);
+    second.key = [8; 32];
+    let id = started(&mut core, &second, 32);
+    let manifest = Manifest {
+        allocation: 8,
+        metadata_len: 0,
+        body_len: 16 * 8192,
+    };
+    assert!(core.chunk(
+        id,
+        manifest,
+        0..16 * 8192,
+        payload(16 * 8192).into(),
+        &[],
+        0
+    ));
+    let first_poll = polled(&mut core, 8);
+    let expected: Vec<Framed> = std::iter::once((PeerId(0), Kind::Start, 0))
+        .chain((0..7).map(|index| (PeerId(0), Kind::Data, index)))
+        .collect();
+    assert_eq!(
+        first_poll, expected,
+        "premise: the first long request's visit"
+    );
+    bound(&mut core, 1, 1, 32);
+    assert_eq!(
+        polled(&mut core, 3),
+        [
+            (PeerId(1), Kind::Start, 0),
+            (PeerId(1), Kind::Data, 0),
+            (PeerId(0), Kind::Data, 7)
+        ]
+    );
+    core.check_indexes();
+}
+
+/// No request that binds later is served ahead of a request whose tag the fair service has reached, however few fragments the later one has. A request of four fragments, granted one, and a request of eight fragments bind at a fair service of zero. One poll sends the first request's START and its granted fragment and the whole second request: nine fragments, of which the first eight are shared by two and bring the fair service to four, the first request's tag, and the ninth brings it to five. The first request then takes its grant for its three other fragments, and a request of one fragment binds with a tag of six. The next poll sends the first request's fragments. An order by fewest unsent fragments, and a round in table-slot order from its cursor, would each send the new request's START and fragment.
+#[test]
+fn a_request_the_fair_service_has_reached_is_sent_ahead_of_a_shorter_one_bound_later() {
+    let mut core = core();
+    let (held_back, manifest) = bound(&mut core, 0, 4, 1);
+    let mut whole = get(2, 1, 32);
+    whole.key = [8; 32];
+    let id = started(&mut core, &whole, 32);
+    let eight = Manifest {
+        allocation: 8,
+        metadata_len: 0,
+        body_len: 8 * 8192,
+    };
+    assert!(core.chunk(id, eight, 0..8 * 8192, payload(8 * 8192).into(), &[], 0));
+    let expected: Vec<Framed> = [(PeerId(0), Kind::Start, 0), (PeerId(0), Kind::Data, 0)]
+        .into_iter()
+        .chain(std::iter::once((PeerId(0), Kind::Start, 0)))
+        .chain((0..8).map(|index| (PeerId(0), Kind::Data, index)))
+        .collect();
+    assert_eq!(polled(&mut core, 64), expected, "premise: the first poll");
+    core.ack(session(32), &ack(&held_back, &manifest, 1, 4), 0);
+    bound(&mut core, 1, 1, 32);
+    assert_eq!(
+        polled(&mut core, 2),
+        [(PeerId(0), Kind::Data, 1), (PeerId(0), Kind::Data, 2)]
+    );
+    core.check_indexes();
+}

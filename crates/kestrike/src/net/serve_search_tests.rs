@@ -59,9 +59,9 @@ const DUE_FRAMES: usize = 3;
 /// poll left requests waiting, and replies that fill the batch while a
 /// request is ready leave requests waiting, so with the shaper unshaped the
 /// core alternates: at worst one poll the refusals fill, then one
-/// requests-first poll. A requests-first poll visits the cursor's request
-/// for up to [`DATA_BURST`](super::serve::DATA_BURST) frames; the batch
-/// cuts that visit and leaves the cursor on the other request, and a
+/// requests-first poll. A requests-first poll visits the ready request with
+/// the least finish tag for up to [`DATA_BURST`](super::serve::DATA_BURST)
+/// frames; the batch cuts that visit, and a
 /// request out of frames yields the batch's rest to the other in the same
 /// poll, so every requests-first poll stages [`PRESSED_BATCH`] frames while
 /// the two requests hold that many. Each GET holds at most [`DUE_FRAMES`]
@@ -740,10 +740,10 @@ fn the_shallow_search_exhausts_its_bound() {
 /// the search is deterministic, so these totals pin the reachable state
 /// space, and a change to the alphabet, the driver or the pruning that
 /// alters that space fails this test.
-const SHALLOW_TOTALS: (usize, u64, usize) = (12_662, 24_439, 50);
+const SHALLOW_TOTALS: (usize, u64, usize) = (12_714, 24_467, 50);
 
 /// The nightly search's distinct states, transitions and stack high water.
-const NIGHTLY_TOTALS: (usize, u64, usize) = (111_743, 231_391, 64);
+const NIGHTLY_TOTALS: (usize, u64, usize) = (112_185, 231_639, 64);
 
 /// Collision control at search scale: bucketing states by the length of
 /// their canonical form, which sends distinct states to one bucket, reaches
@@ -1271,7 +1271,7 @@ const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (66_055, 154_134, 88);
 
 /// The completed-held search's distinct states, transitions and stack high
 /// water.
-const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (27_736, 64_325, 73);
+const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (27_790, 64_361, 73);
 
 /// Runs seeded bound `bounds` unplanted and checks it exhausts at its depth
 /// with `pinned` totals, observes every witness it names and earns credit.
@@ -1575,7 +1575,7 @@ fn a_seeded_search_without_its_witnesses_earns_no_credit() {
 }
 
 /// The pressed search's distinct states, transitions and stack high water.
-const PRESSED_TOTALS: (usize, u64, usize) = (92_379, 235_169, 54);
+const PRESSED_TOTALS: (usize, u64, usize) = (95_129, 238_071, 54);
 
 /// The states the pressed search stores that a poll reached whose batch
 /// replies filled while a request was due.
@@ -1637,8 +1637,11 @@ fn negative_control_replies_first_after_a_poll_replies_fill_starves_a_due_get() 
 /// The pressed lookahead's worst case meets its bound at its last poll: a
 /// duplicate of lane 1's GET after it sent its first fragment requeues its
 /// START and that fragment, lane 0's fresh GET is ready beside it, and the
-/// other peer's two refusals fill every replies-first poll, so lane 1's
-/// second fragment stages at poll [`PRESSED_BOUND`], and the first poll is
+/// other peer's two refusals fill every replies-first poll. Lane 1's
+/// manifest bound first, so its finish tag is the lesser and its three
+/// frames stage ahead of lane 0's: its second fragment stages at the
+/// second requests-first poll, poll 4, and lane 0's first fragment behind
+/// its START at the third, poll [`PRESSED_BOUND`]. The first poll is
 /// one the refusals fill while both GETs are due. Up to the bound no two
 /// polls in a row are ones the refusals fill, which is what gives the
 /// bound. With replies staged first at every poll neither GET stages, and
@@ -1691,6 +1694,9 @@ fn a_duplicated_get_under_reply_pressure_stages_its_due_fragment_at_the_bound() 
     }
     assert_eq!(fixed.world.live[1].map(|live| live.sent), Some(1));
     let at = staged_at(&fixed, 1, owned, Staging::Pressed, 4 * PRESSED_BOUND);
+    assert_eq!(at, Some(4));
+    assert_eq!(fixed.world.live[0].map(|live| live.sent), Some(0));
+    let at = staged_at(&fixed, 0, owned, Staging::Pressed, 4 * PRESSED_BOUND);
     assert_eq!(at, Some(PRESSED_BOUND));
     assert_eq!(monitor(&fixed, owned, Staging::Pressed), None);
     let mut polled = fixed.clone();
