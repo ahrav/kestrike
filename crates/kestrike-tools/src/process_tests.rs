@@ -2351,7 +2351,7 @@ fn watched(
     interrupt: &Interrupt,
     turned: &std::sync::atomic::AtomicBool,
 ) -> Result<std::io::Result<Option<std::process::Output>>, Interrupted> {
-    let readers = super::Readers::of(child).expect("the readers start");
+    let readers = super::Readers::of(child, usize::MAX).expect("the readers start");
     let reads = std::cell::Cell::new(0);
     let now = || {
         reads.set(reads.get() + 1);
@@ -2361,7 +2361,7 @@ fn watched(
         Instant::now()
     };
     let mut poll = |child: &mut std::process::Child| child.try_wait();
-    super::turns(
+    let turned = super::turns(
         child,
         readers,
         Instant::now().checked_add(WAIT),
@@ -2369,7 +2369,8 @@ fn watched(
         &mut poll,
         &now,
         &std::thread::sleep,
-    )
+    )?;
+    Ok(turned.map(|ended| ended.map(|(output, _)| output)))
 }
 
 fn signalled(
@@ -2447,6 +2448,149 @@ fn a_bounded_capture_returns_the_output_of_an_exit_within_its_limit() {
             output.stderr.as_slice()
         ),
         (Some(3), &b"out"[..], &b"err"[..])
+    );
+}
+
+/// The stand-in writes `refused` and a line feed on its standard error and 20,000 lines of eight
+/// bytes on its standard output, `0000000` to `0019999` with a line feed each: 160,000 bytes, more
+/// than a pipe holds. Then it exits 3. A capture that names no bound returns every byte of both
+/// streams. A capture that keeps 1,003 bytes of a stream returns the first 1,003 bytes the stand-in
+/// wrote on its standard output, the lines `0000000` to `0000124` and `000` of the next, in a buffer
+/// that holds no more, and its standard error whole. A reader that stops reading at its bound leaves
+/// the stand-in at a full pipe, and the capture then returns no output at its limit. A capture that
+/// keeps every byte and cuts the stream at its return gives the same bytes in a buffer of the
+/// stream's size.
+#[test]
+fn a_capture_that_keeps_a_bound_returns_each_stream_s_first_bytes_and_reads_the_rest_to_its_end() {
+    const KEEP: usize = 1003;
+    let scratch = crate::paths::tests::Scratch::new("kept-prefix");
+    let script = "printf 'refused\\n' >&2; i=0; \
+                  while [ $i -lt 20000 ]; do printf '%07d\\n' $i; i=$((i+1)); done; exit 3";
+    let marker = scratch.0.join("marker");
+    let limit = Duration::from_secs(60);
+    let whole = super::captured_within(shell(script, &marker).released(), limit, &Interrupt::new())
+        .expect("no signal")
+        .expect("the capture reads")
+        .expect("the child exits within the limit");
+    let lines = |count: usize| -> String { (0..count).map(|at| format!("{at:07}\n")).collect() };
+    assert_eq!(
+        (whole.status.code(), whole.stderr.as_slice()),
+        (Some(3), &b"refused\n"[..])
+    );
+    assert!(
+        whole.stdout == lines(20_000).into_bytes(),
+        "a capture with no bound returned {} bytes of the 160,000",
+        whole.stdout.len()
+    );
+    let kept = shell(script, &marker).released();
+    let (output, _) = super::kept_within(kept, limit, KEEP, &Interrupt::new())
+        .expect("no signal")
+        .expect("the capture reads")
+        .expect("the child exits within the limit");
+    let first = lines(125) + "000";
+    assert_eq!(first.len(), KEEP, "premise: 125 lines and three bytes");
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).as_ref(),
+            output.stderr.as_slice()
+        ),
+        (Some(3), first.as_str(), &b"refused\n"[..])
+    );
+    assert!(
+        output.stdout.capacity() <= KEEP,
+        "the reader held a buffer of {} bytes for a bound of {KEEP}",
+        output.stdout.capacity()
+    );
+}
+
+/// The time beside a kept output is the capture's latest sight of the child's end. The first
+/// stand-in closes both streams at once and exits 300 ms later. The second exits at once and leaves
+/// a process that holds both streams open for 300 ms. For each, the time lies 300 ms or more behind
+/// a reading ahead of the stand-in's start and no later than a reading behind the capture's return.
+/// A capture whose time is the later of its readers' samples alone fails the first stand-in, and
+/// one whose time is the reading behind its reap alone fails the second.
+#[test]
+fn the_time_of_a_kept_capture_follows_the_exit_and_the_end_of_both_streams() {
+    let held = Duration::from_millis(300);
+    for script in [
+        "exec >&- 2>&-; /bin/sleep 0.3; exit 3",
+        "/bin/sleep 0.3 & exit 3",
+    ] {
+        let scratch = crate::paths::tests::Scratch::new("kept-end");
+        let begun = Instant::now();
+        let child = shell(script, &scratch.0.join("marker")).released();
+        let (output, ended) =
+            super::kept_within(child, Duration::from_secs(60), 16, &Interrupt::new())
+                .expect("no signal")
+                .expect("the capture reads")
+                .expect("the child exits within the limit");
+        let returned = Instant::now();
+        assert_eq!(output.status.code(), Some(3), "{script}");
+        assert!(
+            ended.duration_since(begun) >= held && ended <= returned,
+            "{script}: the end was seen {:?} behind the start, and the capture returned {:?} behind it",
+            ended.duration_since(begun),
+            returned.duration_since(begun)
+        );
+    }
+}
+
+/// A stream that gives `left` more bytes, the values 0 to 250 in turn.
+struct Patterned {
+    left: usize,
+    next: u8,
+}
+
+impl std::io::Read for Patterned {
+    fn read(&mut self, chunk: &mut [u8]) -> std::io::Result<usize> {
+        let count = chunk.len().min(self.left);
+        for byte in &mut chunk[..count] {
+            *byte = self.next;
+            self.next = (self.next + 1) % 251;
+        }
+        self.left -= count;
+        Ok(count)
+    }
+}
+
+/// A reader that keeps 10,000 bytes reads a stream of 16 MiB to its end, returns the stream's first
+/// 10,000 bytes and asks the allocator for fewer than 20,000 bytes in all, on the thread that runs
+/// it: its buffer doubles up to the bound and no further. A reader that keeps every byte until the
+/// stream ends asks for the stream's 16 MiB and more, whatever it cuts behind the end. With no
+/// bound the reader returns every byte.
+#[test]
+fn a_reader_asks_the_allocator_for_less_than_twice_its_bound_whatever_the_stream_holds() {
+    const KEEP: usize = 10_000;
+    const WRITTEN: usize = 16 << 20;
+    let abandoned = std::sync::atomic::AtomicBool::new(false);
+    let pattern = |count: usize| -> Vec<u8> { (0..=250).cycle().take(count).collect() };
+    let mut stream = Patterned {
+        left: WRITTEN,
+        next: 0,
+    };
+    let (drained, asked) = crate::heap::asked(|| super::drained(&mut stream, &abandoned, KEEP));
+    let (bytes, ended) = drained.expect("the stream reads");
+    assert_eq!(stream.left, 0, "the reader reads the stream to its end");
+    assert!(ended.is_some(), "the reader samples the clock at the end");
+    assert!(
+        bytes == pattern(KEEP),
+        "the reader kept {} bytes that are not the stream's first {KEEP}",
+        bytes.len()
+    );
+    assert!(
+        asked < 2 * KEEP,
+        "the reader asked the allocator for {asked} bytes"
+    );
+    let mut stream = Patterned {
+        left: WRITTEN,
+        next: 0,
+    };
+    let (bytes, _) = super::drained(&mut stream, &abandoned, usize::MAX).expect("the stream reads");
+    assert!(
+        bytes == pattern(WRITTEN),
+        "a reader with no bound returned {} bytes of the stream's {WRITTEN}",
+        bytes.len()
     );
 }
 
@@ -2882,11 +3026,12 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
         [inside, behind, behind],
     );
     let (in_in_out, in_in_edge, in_out_out) = (Reads(&lists.0), Reads(&lists.1), Reads(&lists.2));
-    let rows: [TurnRow<'_>; 48] = [
+    let rows: [TurnRow<'_>; 49] = [
         (Finished, timely, timely, early, Clear, Output, 1),
         (Finished, timely, timely, edge, Clear, Output, 1),
         (Finished, timely, timely, past, Clear, Output, 1),
         (Finished, on_time, on_time, past, Clear, Output, 1),
+        (Finished, on_time, timely, past, Clear, Output, 1),
         (Finished, absent, absent, past, Clear, Output, 1),
         (Finished, absent, timely, past, Clear, Output, 1),
         (Finished, late, timely, past, Clear, Limit, 1),
@@ -3061,7 +3206,7 @@ fn turned(row: TurnRow<'_>, cutoff: Instant) -> Vec<String> {
         Stream::Ended(Some(_)) | Stream::EndsInPoll(_) | Stream::EndsAtReading(..) => bytes,
     };
     let got = match &captured {
-        Ok(Ok(Some(output)))
+        Ok(Ok(Some((output, _))))
             if (
                 output.status.code(),
                 output.stdout.as_slice(),
@@ -3089,6 +3234,23 @@ fn turned(row: TurnRow<'_>, cutoff: Instant) -> Vec<String> {
         got == Some(expected),
         format!("{captured:?} where {expected:?} is due"),
     );
+    if let Ok(Ok(Some((_, ended)))) = &captured {
+        // The time of the end is the later of the samples the row gave its two streams, and none
+        // where it gave neither stream one. A turn that returns a reading of its own clock fails
+        // the rows whose clock reads another instant than their streams ended at, and one that
+        // returns one stream's sample alone fails the row whose streams end at two instants or
+        // the row of which one stream has none.
+        let sample = |stream: Stream| match stream {
+            Stream::Ended(sample) => sample,
+            Stream::EndsInPoll(sample) | Stream::EndsAtReading(_, sample) => Some(sample),
+            Stream::FailsInPoll | Stream::LeavesInPoll | Stream::Open | Stream::Unstored => None,
+        };
+        let later = sample(out).max(sample(err));
+        check(
+            *ended == later,
+            format!("the end's time {ended:?} where {later:?} is due"),
+        );
+    }
     check(
         polls.get() == polled,
         format!("{} polls of the child where {polled} are due", polls.get()),
@@ -3286,8 +3448,8 @@ fn a_reader_thread_that_ends_without_a_result_ends_the_capture_with_its_error() 
         let pinned = Pinned::child(child.child());
         let abandoned = std::sync::Arc::default();
         let readers = super::Readers {
-            out: super::abandonable(Some(out), &abandoned).expect("the reader starts"),
-            err: super::abandonable(Some(err), &abandoned).expect("the reader starts"),
+            out: super::abandonable(Some(out), &abandoned, usize::MAX).expect("the reader starts"),
+            err: super::abandonable(Some(err), &abandoned, usize::MAX).expect("the reader starts"),
             abandoned,
         };
         let mut poll = |child: &mut std::process::Child| child.wait().map(Some);
@@ -3302,7 +3464,7 @@ fn a_reader_thread_that_ends_without_a_result_ends_the_capture_with_its_error() 
         )
         .expect("no signal");
         let shown = captured
-            .map(|output| output.and_then(|output| output.status.code()))
+            .map(|ended| ended.and_then(|(output, _)| output.status.code()))
             .map_err(|error| error.to_string());
         assert_eq!(shown, expected.map_err(str::to_owned), "{out:?} {err:?}");
         assert!(
@@ -3339,7 +3501,7 @@ fn a_reader_stores_its_result_ahead_of_its_stream_s_close() {
     let (release, gate) = std::sync::mpsc::channel();
     let abandoned = std::sync::Arc::default();
     let read = Gated(gate, false);
-    let slot = super::abandonable(Some(read), &abandoned).expect("the reader starts");
+    let slot = super::abandonable(Some(read), &abandoned, usize::MAX).expect("the reader starts");
     let begun = Instant::now();
     let stored = loop {
         if let Some(stored) = slot.try_lock().ok().and_then(|mut stored| stored.take()) {

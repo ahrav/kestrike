@@ -1,8 +1,9 @@
 //! The cases run the tool `probe-fence` of the `kestrike-tools` binary Cargo built for this test
 //! executable over a scratch tree whose ledger holds one fence, or two, with stand-in commands,
 //! and read the contract's validator for its findings on that fence. A stand-in ends at once,
-//! but for those that wait on a gate of their case, which the tool stops or the case ends, and
-//! among them the one that stops under the tool's trace first.
+//! but for the one that writes a gigabyte first and for those that wait on a gate of their case,
+//! which the tool stops or the case ends, and among them the one that stops under the tool's
+//! trace first.
 
 #![cfg(target_os = "linux")]
 
@@ -29,8 +30,8 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
-/// The bound of one run of the tool. A stand-in ends at once, but for those that wait on a gate
-/// of their case.
+/// The bound of one run of the tool. A stand-in ends at once, but for the one that writes a
+/// gigabyte first and for those that wait on a gate of their case.
 const RUN: Duration = Duration::from_secs(60);
 
 const FENCE: &str = "one-fence";
@@ -532,6 +533,67 @@ fn a_refusal_is_read_from_the_output_a_receipt_keeps() {
     written(fits + 1);
     let row = "a refusal that ends behind the kept output";
     ended(&probed(&tree.0, FENCE), &tree.0, 1, row);
+}
+
+/// The address space of the tool in the case of a stand-in that writes a gigabyte: half of what
+/// the stand-in writes.
+const SPACE: u64 = 512 << 20;
+
+/// The tool keeps the first 16,000 bytes of each of a command's streams and reads the rest to
+/// the stream's end without keeping it. The stand-in writes a gigabyte of one code point of four
+/// bytes, U+1F512 with no line end, on its standard output, then a line on its standard error,
+/// and exits 3, and the row expects two of that code point. The tool, started in an address
+/// space of half a gigabyte, ends with status 0 behind a receipt on which the validator states
+/// no finding and whose output is the stand-in's first 4,000 code points, its first 16,000
+/// bytes, with nothing of the line that stands behind the gigabyte. A tool that keeps a stream
+/// whole until its command ends has no room for the gigabyte and ends at a failed allocation
+/// with no receipt. A tool that keeps fewer bytes of a stream than four for each code point of
+/// a receipt records fewer than 4,000 of these code points.
+#[test]
+fn a_command_that_writes_a_gigabyte_is_recorded_by_the_first_bytes_the_tool_keeps() {
+    let tree = tree(IDENTITY, "/bin/sh  flood.sh", "\u{1f512}\u{1f512}");
+    let script = "yes \u{1f512} | tr -d '\\n' | head -c 1073741824\n\
+                  echo 'stand-in: denied' >&2\nexit 3\n";
+    scripted(&tree.0, "flood.sh", script);
+    let mut command = Command::new(BINARY);
+    command
+        .arg(&tree.0)
+        .arg("probe-fence")
+        .arg(tree.0.join("chaos/ledger.json"))
+        .arg(FENCE);
+    // SAFETY: between `fork` and `execve` the closure makes one system call, `setrlimit64`, on
+    // a limit of its own stack, and allocates nothing.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit64 {
+                rlim_cur: SPACE,
+                rlim_max: SPACE,
+            };
+            match libc::setrlimit64(libc::RLIMIT_AS, &limit) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        });
+    }
+    let ran = bounded(command, RUN);
+    assert_eq!(
+        (ran.status.code(), text(&ran.stderr).as_str()),
+        (Some(0), ""),
+        "the tool under an address space of {SPACE} bytes ended as {:?}",
+        ran.status
+    );
+    assert_eq!(judged(&tree.0, FENCE), NONE);
+    let stored = kept(&tree.0, PLACE).expect("the receipt reads");
+    let output = stored
+        .lines()
+        .find(|line| line.starts_with("  \"output\": "));
+    let first = format!("  \"output\": \"{}\",", "\\ud83d\\udd12".repeat(4000));
+    assert!(
+        output == Some(first.as_str()),
+        "the receipt's output is a line of {:?} bytes, where the first 4,000 code points make one of {}",
+        output.map(str::len),
+        first.len()
+    );
 }
 
 /// The tool takes the receipt's directory at its place alone: under `chaos/receipts/` of its top,
