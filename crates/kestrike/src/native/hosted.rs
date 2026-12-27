@@ -381,9 +381,7 @@ pub use runtime::{
 use runtime::{Observer, Rig, Wire};
 #[cfg(test)]
 pub(crate) use trust::{UNFOLLOWED, WALKED};
-use trust::{
-    client_inventory, elsewhere, held_by, outside_proc, owned, pinned, private, trust, two_mounts,
-};
+use trust::{client_inventory, elsewhere, held_by, owned, pinned, private, trust, two_mounts};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
@@ -756,8 +754,7 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let refused = |refused: &dyn Display| format!("--key-file: {refused}");
     let directory = words.key_file.parent();
     let directory = directory.ok_or_else(|| refused(&"the path names no directory"))?;
-    let admitted =
-        private(&Host::system(), directory, trust()?).map_err(|error| refused(&error))?;
+    let admitted = private(directory, trust()?).map_err(|error| refused(&error))?;
     let principals = [words.principal];
     let keys = match (admitted.held, HeldDirectory::split(&words.key_file)) {
         (Ok(held), Ok((_, name))) => PrincipalKeys::load_in(&held, name, &principals, &[]),
@@ -2446,7 +2443,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
 /// by [`private`] to reach every record.
 fn held(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
     let trusted = trust()?;
-    let admitted = private(&Host::system(), state, trusted)?;
+    let admitted = private(state, trusted)?;
     let held = admitted.held.map_err(|error| error.to_string())?;
     Ok((held, trusted))
 }
@@ -2526,15 +2523,9 @@ fn stoppable() -> std::io::Result<()> {
     }
 }
 
-/// What stands ahead of a start over the process's native stages: the two
-/// directories admitted as private, the mappings file's entry held to the
-/// proc rule, their locks, MARK and RECORDS under the locks,
-/// the mappings, held to the rule of owner and to a client's inventory,
-/// and the start's identity. The state directory's lock is
-/// waited for up to `wait`. `host` is the host whose mount table names the
-/// proc file systems that neither directory's path, nor the mappings
-/// file's entry in its admitted directory, may read an entry of, and whose
-/// boot ID a standing mark is read against.
+/// The process waits up to `wait` for the state directory's lock.
+/// The process checks a standing mark against the boot ID of `host`.
+/// The process reads the start's identity before the native stages begin.
 ///
 /// # Errors
 ///
@@ -2554,18 +2545,15 @@ pub(crate) fn admitted_on(
         return Err(format!("--state names no directory: {:?}", words.state));
     }
     let trusted = trust()?;
-    let state =
-        private(host, &words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
+    let state = private(&words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
     if let Err(error) = found {
         return Err(format!("--state: {:?}: {error}", words.state));
     }
     let directory = words.mappings.parent();
     let directory = directory.ok_or("--mappings names no directory")?;
-    let bound = private(host, directory, trusted)
+    let bound = private(directory, trusted)
         .map_err(|refused| format!("the mappings' directory: {refused}"))?;
-    // `outside_proc` checks the mappings entry by name before either lock is acquired, so a refusal leaves the records intact.
     let entry = bound.path.join(MAPPINGS_NAME);
-    outside_proc(host, &entry).map_err(|refused| format!("--mappings: {refused}"))?;
     // RECORDS: a `check` holds the state directory's lock and a `stop` holds none, so only the state directory's lock is waited for. A mappings' directory that is another directory has a lock neither of them takes, and a holder of it, a binding or another client's start, refuses this start at once; where the two are one directory its lock is the state directory's.
     let state = state.held;
     let state = state.map_err(|error| format!("the state directory: {error}"))?;
@@ -2976,7 +2964,7 @@ pub(crate) fn checked(
 ) -> u8 {
     // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
     let lock = trust()
-        .and_then(|trusted| Ok((private(&Host::system(), state, trusted)?, trusted)))
+        .and_then(|trusted| Ok((private(state, trusted)?, trusted)))
         .map_err(|refused| (refused, "check:state"))
         .and_then(|(admitted, trusted)| {
             let lock = admitted
@@ -3121,8 +3109,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
 /// root's or of this user's. `admitted_state` returns an open handle to
 /// the same directory it checked.
 fn admitted_state(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
-    let admitted =
-        trust().and_then(|trusted| Ok((private(&Host::system(), state, trusted)?, trusted)));
+    let admitted = trust().and_then(|trusted| Ok((private(state, trusted)?, trusted)));
     let (admitted, trusted) = admitted.map_err(|refused| format!("--state: {refused}"))?;
     let held = admitted
         .held

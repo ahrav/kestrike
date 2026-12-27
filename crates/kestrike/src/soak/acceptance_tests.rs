@@ -3749,11 +3749,30 @@ fn the_owner_lock_refuses_a_path_through_a_proc_mount_under_a_home_behind_a_link
     std::fs::remove_dir_all(&outer).unwrap();
 }
 
+thread_local! {
+    /// The directory at or below which [`proc_below_the_mount`] reports each descriptor as procfs.
+    static PROC_MOUNT: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+}
+
+fn proc_below_the_mount(
+    held: std::os::fd::BorrowedFd<'_>,
+) -> std::io::Result<crate::bind::local_fs::Magic> {
+    use std::os::fd::AsRawFd;
+    let at = std::fs::read_link(format!("/proc/self/fd/{}", held.as_raw_fd()))?;
+    let below =
+        PROC_MOUNT.with_borrow(|mount| mount.as_ref().is_some_and(|mount| at.starts_with(mount)));
+    match below {
+        true => Ok(libc::PROC_SUPER_MAGIC),
+        false => crate::bind::local_fs::type_of(held),
+    }
+}
+
 /// Removes `base` at its end.
 fn through_a_proc_mount(base: &Path) {
     let state = state_dir(base, 0o700);
     let mount = base.join("else where");
     std::fs::create_dir_all(mount.join("self/fd")).unwrap();
+    PROC_MOUNT.set(Some(mount.clone()));
     let through = mount.join("self/fd/7");
     std::os::unix::fs::symlink(&state, &through).unwrap();
     std::os::unix::fs::symlink(&through, base.join("link")).unwrap();
@@ -3780,8 +3799,11 @@ fn through_a_proc_mount(base: &Path) {
         (through.join("mappings"), through.as_path()),
         (base.join("link/mappings"), mount.as_path()),
     ] {
+        crate::bind::STAND_IN_TYPE.set(Some(proc_below_the_mount));
+        let refused = super::bound::owner_lock_on(&mounted, &path).map(|_| ());
+        crate::bind::STAND_IN_TYPE.set(None);
         assert_eq!(
-            super::bound::owner_lock_on(&mounted, &path).map(|_| ()),
+            refused,
             Err(format!(
                 "state directory: a path that reads no entry of a proc file system: {read:?}"
             )),

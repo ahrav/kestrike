@@ -10,7 +10,8 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::bind::{HeldDirectory, Host, Mappings, OtherDirectory, OwnerLock, PathFault, Trusted};
+use crate::bind::local_fs::{Magic, local};
+use crate::bind::{HeldDirectory, Mappings, OtherDirectory, OwnerLock, PathFault, Trusted};
 
 /// The rule of trust one step holds its directories, its records and the
 /// mappings file to: root and the step's user, each only where it differs
@@ -28,12 +29,6 @@ pub(super) fn trust() -> Result<Trusted, String> {
     let own = std::fs::metadata("/proc/thread-self");
     let own = own.map_err(|error| format!("this thread's user: {error}"))?;
     Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
-}
-
-/// Whether `path`, as spelled, is at or below `/proc` or a proc mount point
-/// of `mounts`.
-fn in_proc(mounts: &[PathBuf], path: &Path) -> bool {
-    path.starts_with("/proc") || mounts.iter().any(|mount| path.starts_with(mount))
 }
 
 pub(super) struct Admitted {
@@ -65,15 +60,11 @@ fn followed(directory: &Path) -> std::io::Result<()> {
     std::fs::metadata(directory).map(drop)
 }
 
-/// Refuses `directory` unless only owners `trusted` admits own and can
-/// write it and every directory above it, and unless its path reads no
-/// entry of a proc file system of `host`'s mount table: such an entry, as
-/// `/proc/self/cwd`, names another directory to each process that reads
-/// it. Returns the admitted directory's canonical path.
-pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<Admitted, String> {
-    let mounts = host.proc_mounts();
-    let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
-    let admitted = trusted.judged_outside_proc(directory, &mounts);
+/// The walk requires that only owners admitted by `trusted` own or can write `directory` or any of its ancestors.
+/// The walk rejects proc file system entries because paths such as `/proc/self/cwd` can resolve to different directories for different processes.
+/// It reads each entry's file system type from the descriptor it opened for that entry.
+pub(super) fn private(directory: &Path, trusted: Trusted) -> Result<Admitted, String> {
+    let admitted = trusted.judged_outside_proc(directory);
     let admitted = admitted.map(|(path, judged)| Admitted {
         path,
         held: followed(directory).and_then(|()| HeldDirectory::duplicate(judged.as_fd())),
@@ -83,13 +74,11 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
     admitted.map_err(|refused| {
         let entry = refused.path;
         match refused.fault {
-            PathFault::Proc => format!(
+            PathFault::Proc | PathFault::FileSystem(libc::PROC_SUPER_MAGIC) => format!(
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"
             ),
             PathFault::Unread => no_entry(&entry).unwrap_or_else(|| unread(&entry)),
-            PathFault::FileSystem(kind) => format!(
-                "{entry:?} is to stand on a local file system type: its file system's type reads {kind:#x}"
-            ),
+            PathFault::FileSystem(kind) => foreign(&entry, kind),
             PathFault::Owner(owner) => format!(
                 "{entry:?} is to be owned by root or this user: its owner reads user {owner}"
             ),
@@ -118,6 +107,13 @@ fn proc_entry(entry: &Path) -> String {
     )
 }
 
+fn foreign(entry: &Path, kind: Magic) -> String {
+    format!(
+        "{entry:?} is to stand on a local file system type: its file system's type reads {kind:#x}"
+    )
+}
+
+/// The directory walk and `pinned` enforce the same local file system requirement. `pinned` checks the type reported for the mappings descriptor it returns.
 pub(super) fn pinned(lock: &OwnerLock, entry: &Path) -> Result<std::io::Result<File>, String> {
     let (pin, kind) = match lock.mappings_pin() {
         Ok(pinned) => pinned,
@@ -125,6 +121,7 @@ pub(super) fn pinned(lock: &OwnerLock, entry: &Path) -> Result<std::io::Result<F
     };
     match kind {
         Ok(libc::PROC_SUPER_MAGIC) => Err(proc_entry(entry)),
+        Ok(kind) if !local(kind) => Err(foreign(entry, kind)),
         Ok(_) => Ok(Ok(pin)),
         Err(_) => Err(unread(entry)),
     }
@@ -152,19 +149,6 @@ pub(super) fn elsewhere(path: &Path, other: OtherDirectory) -> String {
     format!(
         "{path:?} came to lead to another directory between this step's walk of the path and its lock: the walk judged inode {judged_ino} of device {judged_dev:#x}, and the path leads to inode {named_ino} of device {named_dev:#x}"
     )
-}
-
-/// Refuses `entry`, the canonical path of an admitted directory joined
-/// with one name, where it is at or below a proc mount point of `host`'s
-/// mount table, as a proc file mounted on the entry is: it reads as
-/// another file to each process that opens it.
-pub(super) fn outside_proc(host: &Host, entry: &Path) -> Result<(), String> {
-    let mounts = host.proc_mounts();
-    let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
-    if in_proc(&mounts, entry) {
-        return Err(proc_entry(entry));
-    }
-    Ok(())
 }
 
 /// Whether `entry`, a record or the mappings file, is one that an owner

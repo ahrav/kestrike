@@ -697,7 +697,6 @@ const PROC: &str =
 const UNREAD: &str = "is to stand: it could not be opened, or its file system's type, owner and mode could not be read";
 const SERVED: &str = "is to stand on a local file system type: its file system's type reads 0x6969";
 
-/// The mappings path passes the name check, so each refusal tests the file-system type check on the pinned file.
 #[test]
 fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
     let _live = Live::enter();

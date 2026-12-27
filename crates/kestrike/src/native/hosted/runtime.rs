@@ -55,9 +55,9 @@ use super::config::{Charged, Config, ConfigError, Valid};
 use super::handle::LeftBehind;
 use super::handle::{Handle, PortRead, Recoveries, Shell};
 use super::lock::{Ending, Report, Tell};
-use super::trust::{client_inventory, elsewhere, outside_proc, owned, pinned, private, trust};
+use super::trust::{client_inventory, elsewhere, owned, pinned, private, trust};
 use crate::bind::{
-    BootMarkRefusal, Host, MAPPINGS_NAME, Mappings, MappingsError, OtherDirectory, OwnerLock,
+    BootMarkRefusal, MAPPINGS_NAME, Mappings, MappingsError, OtherDirectory, OwnerLock,
 };
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{
@@ -444,7 +444,7 @@ impl Observer for () {}
 ///
 /// # Errors
 ///
-/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, where the lock of the mappings' directory cannot be taken, where the directory's path leads to another directory once the lock is held, where the file's entry as pinned under the lock stands on a proc file system or on one whose kind cannot be read, or where the file cannot be read under it, as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` names no one station, lies outside the subnet its `eni.cidr` records or is none of the addresses its `eni.addresses` saves, or its `eni.mac` is all zeros or a group address, or where the mappings are no client's inventory: they record a storage controller, as an owner's do, or no network interface. The lock is given back as this returns.
+/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, where the lock of the mappings' directory cannot be taken, where the directory's path leads to another directory once the lock is held, where the file's entry as pinned under the lock stands on a proc file system, on a file system of a type outside the local list or on one whose kind cannot be read, or where the file cannot be read under it, as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` names no one station, lies outside the subnet its `eni.cidr` records or is none of the addresses its `eni.addresses` saves, or its `eni.mac` is all zeros or a group address, or where the mappings are no client's inventory: they record a storage controller, as an owner's do, or no network interface. The lock is given back as this returns.
 pub(crate) fn public<S, P>(
     config: &Config,
     stages: S,
@@ -457,13 +457,11 @@ where
 {
     let refused = |cause: String| StartError::Config(ConfigError::Mappings(cause));
     let directory = config.mappings.parent().unwrap_or(&config.mappings);
-    // ONE RULE OF OWNER: the inventory names the devices and the peers' next hops, so its directory, every directory above it and its own entry are held to the rule ahead of the lock, and the file to the rule on the descriptor whose bytes are decoded.
-    let host = Host::system();
+    // Because the inventory names devices and peer next hops, startup verifies before locking the inventory directory that only root or the starting thread's user can own or write the directory and its ancestors. Under the lock, startup checks the file system type of the pinned inventory entry and the owner and mode of the file descriptor it reads for decoding.
     let trusted = trust().map_err(refused)?;
-    let admitted = private(&host, directory, trusted)
+    let admitted = private(directory, trusted)
         .map_err(|cause| refused(format!("the mappings' directory: {cause}")))?;
     let entry = admitted.path.join(MAPPINGS_NAME);
-    outside_proc(&host, &entry).map_err(refused)?;
     let guard = admitted
         .held
         .and_then(|held| OwnerLock::acquire_held(&held, directory));

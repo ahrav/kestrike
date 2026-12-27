@@ -447,17 +447,14 @@ pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf,
     trusted.canonical(state_dir).map_err(|refused| refused.path)
 }
 
-/// Checks `state_dir` as [`private_canonical`] does and returns its
-/// canonical form, and refuses each path the walk reads at or below `/proc`
-/// or a mount point in `proc_mounts`, naming that path, ahead of its owner
-/// and mode check.
+/// The walk applies [`private_canonical`]'s checks to `state_dir`.
+/// If it encounters a path at or below `/proc`, it returns that path as an error before checking its owner or mode.
 pub(crate) fn private_canonical_outside_proc(
     state_dir: &Path,
     owner: u32,
-    proc_mounts: &[PathBuf],
 ) -> Result<PathBuf, PathBuf> {
     let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
-    (trusted.canonical_outside_proc(state_dir, proc_mounts)).map_err(|refused| refused.path)
+    (trusted.canonical_outside_proc(state_dir)).map_err(|refused| refused.path)
 }
 
 /// The owners the state-directory rule trusts: root and `owner`, each only
@@ -482,27 +479,17 @@ impl Trusted {
         .map(|(path, _)| path)
     }
 
-    /// [`canonical`](Self::canonical), refusing each path the walk reads at
-    /// or below `/proc` or a mount point in `proc_mounts`, naming that
-    /// path, ahead of its owner and mode check.
-    pub(crate) fn canonical_outside_proc(
-        self,
-        state_dir: &Path,
-        proc_mounts: &[PathBuf],
-    ) -> Result<PathBuf, Untrusted> {
-        self.judged_outside_proc(state_dir, proc_mounts)
-            .map(|(path, _)| path)
+    /// The walk applies [`canonical`](Self::canonical)'s checks but rejects paths at or below `/proc` by name before checking their owner or mode.
+    pub(crate) fn canonical_outside_proc(self, state_dir: &Path) -> Result<PathBuf, Untrusted> {
+        self.judged_outside_proc(state_dir).map(|(path, _)| path)
     }
 
     pub(crate) fn judged_outside_proc(
         self,
         state_dir: &Path,
-        proc_mounts: &[PathBuf],
     ) -> Result<(PathBuf, File), Untrusted> {
         canonical_where(state_dir, |component, opened| {
-            if component.starts_with("/proc")
-                || proc_mounts.iter().any(|mount| component.starts_with(mount))
-            {
+            if component.starts_with("/proc") {
                 return Err(Untrusted::at(component, PathFault::Proc));
             }
             self.private(component, opened)
@@ -566,7 +553,7 @@ pub enum PathFault {
     /// directory or a link's target, or passed more links than the kernel
     /// follows.
     Unresolved,
-    /// `Proc` names an entry at or below `/proc` or a `proc` mount, which
+    /// `Proc` names an entry at or below `/proc`, which
     /// `Trusted::canonical_outside_proc` refuses. [`prepare_state_dir`] walks
     /// with `Trusted::canonical`.
     Proc,

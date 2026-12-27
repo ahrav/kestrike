@@ -1357,16 +1357,13 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     let proc_mounts = host
         .proc_mounts()
         .map_err(|error| format!("state directory: the mount table: {error}"))?;
-    let state = private_canonical_outside_proc(state, owner, &proc_mounts).map_err(|component| {
+    let state = private_canonical_outside_proc(state, owner).map_err(|component| {
         if component.starts_with("/proc") {
             return format!(
                 "state directory: a path that reads no entry under /proc: {component:?}"
             );
         }
-        if proc_mounts
-            .iter()
-            .any(|mount| component.starts_with(mount))
-        {
+        if proc_mounts.iter().any(|mount| component.starts_with(mount)) {
             return format!(
                 "state directory: a path that reads no entry of a proc file system: {component:?}"
             );
