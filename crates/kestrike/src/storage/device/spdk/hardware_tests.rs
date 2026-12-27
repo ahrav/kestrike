@@ -987,7 +987,8 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
     };
     let refused = Refused::Stops(PATIENCE);
     let first = arena_on(TestPlatform::linux(), 16, 5);
-    // The first attach asks for the table of `AttachShape::EBS`, the deeper of the two a grant selects, as the soak's first attach does for a record of kind `ebs` or `hdd`; for a record of kind `nvme` the soak asks for 24.
+    // The first attach asks for the table of `AttachShape::EBS`, the deeper of the two a grant selects. The soak's first attach asks for that table for a record of kind `ebs` and for 24 for a record of kind `nvme`; the kind `hdd` shares the `ebs` shape as a statement of shape selection alone (`AttachShape::expected`), since the soak refuses an `hdd` record ahead of its store.
+    // `AttachShape::granted` is the rule of the second attach, here and in the soak. This case attaches again whatever the grant selects. The soak attaches again, on a kind it admits, only where the selected shape differs, its buffer still holds the record chunk, the run's ledger is admitted under it and the first controller stopped, and it serves under that attach only where the attach's own checks pass.
     let deepest = u32::from(AttachShape::EBS.table_depth);
     let (registration, disk) =
         attach_as(&lock, &env, &first, config(deepest), (own, limits), refused)

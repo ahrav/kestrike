@@ -476,7 +476,8 @@ pub(crate) type Control = Rc<RefCell<Registry>>;
 /// command that the registry's `budget` holds is not left out, and neither is one submitted since the last pick:
 /// each takes no place ahead of the device's completions. Reservation commands that keep arriving between picks
 /// which the completions an earlier pick left out fill can hold a ready device completion back for as long as
-/// they arrive; a volume keeps one Report outstanding at the most and makes no such stream.
+/// they arrive; a volume's authority tracks one current Report at the most and makes no such stream, though a
+/// Report command it timed out can still hold a place of the reservation share.
 #[cfg(test)]
 pub(crate) struct Reserving {
     inner: SimDisk,

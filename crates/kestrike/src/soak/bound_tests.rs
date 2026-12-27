@@ -5545,7 +5545,10 @@ fn a_ledger_of_16_entries_at_a_pressure_of_4_is_admitted_under_the_shape_a_131_0
 /// that shape's capacity line behind one attach: no rebuild, no activation and no run line. Under that shape the
 /// leases, the reads and one fill hold `pressure + 9` entries, so a capacity of 12 is refused and 13 passes at a
 /// pressure of 3, and 13 is refused and 14 passes at a pressure of 4. A run that holds the ledger to its bounds
-/// only behind the second attach asks for 40 commands and then 24, and builds a second storage first.
+/// only behind the second attach asks for 40 commands and then 24, and builds a second storage first. The case
+/// enters below the shipped preflight: `admit` refuses a ledger of 13 entries at a pressure of 4 ahead of the
+/// first build, under the shape that holds the fewest read operations, so no shipped run reaches an attach with
+/// it, and the case hands that ledger to the attach's steps to hold `attach_and_drive` to its own check.
 #[test]
 fn a_ledger_that_the_first_grant_s_shape_refuses_ends_the_run_on_the_first_controller_with_no_rebuild()
  {

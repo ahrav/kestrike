@@ -2171,14 +2171,20 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   of the order of two runs or of a run and another event; one cut line for each window; the
   lifecycle line, whose `metadata_failed` counts the metadata commands that ended failed, a write the volume
   then wrote again among them, so that a count above 0 beside a pass says the device failed a write; and last, behind the teardown, the `concluded` line, which reads `passed`, `failed` with the
-  failure, or `error` with the error. A run may attach twice: under a largest transfer that is below the buffer
-  of the first shape of the record's kind and whose own buffer holds the record chunk, it stops its first
-  controller and attaches again under the shape that transfer selects, writes one run line, behind the second
+  failure, or `error` with the error. A run may attach twice. `AttachShape::granted` is the rule: it gives the
+  first shape of the record's kind where the driver's largest transfer holds that shape's buffer, and
+  otherwise the shape that transfer selects. A second attach follows, on a kind the soak admits, only where
+  three things hold: the smaller transfer's buffer still holds the record chunk, the run's ledger is admitted
+  under the selected shape, and the first controller stopped. The run then attaches again under the shape
+  that transfer selects and serves under that attach only where the attach's own checks pass, the shape's
+  check and the identity of the first attach among them; it writes one run line, behind the second
   attach, and writes none where it is refused ahead of that line, between the two attaches or behind the
-  second. For a volume of kind `ebs` that is a largest transfer below 262,144 bytes, and the second attach
+  second. A transfer whose buffer is below the record chunk, a ledger the selected shape refuses and a stop
+  of the first controller that fails each end the run with no second attach. For a volume of kind `ebs` a
+  second attach comes only under a largest transfer below 262,144 bytes, and it
   asks for 24 commands where the first asked for 40; an instance's NVMe disk, kind `nvme`, attaches once, at
-  24, under a largest transfer of 131,072 bytes or more, 196,608 and 262,144 among them, and twice, at 24 both
-  times, under a smaller one. A receipt of a build that wrote no `attach` member holds the other members alone. A line
+  24, under a largest transfer of 131,072 bytes or more, 196,608 and 262,144 among them, and a second time,
+  at 24 again, only under a smaller one. A receipt of a build that wrote no `attach` member holds the other members alone. A line
   `kestrike-soak: identity:` says that the second attach did not name the serial and the namespace that the
   first named: the run served nothing and exits 2; start no further run, keep the line and escalate to
   `{escalation_owner}`. A run refused ahead of its run line writes nothing to its receipt, and a
@@ -2256,9 +2262,21 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   `Unrenewed`. The read-back and the drain share one patience from the read-back's first submit attempt: a
   read-back read still live at its end fails the run `Stalled`, whether or not another record is still unread,
   and where no read-back read is live there and a record is still unread, the run fails `Inconclusive`.
-  A read whose completion stands at the one poll behind the patience counts as whole where one command serves
-  it, since its bytes are checked, a read of the workload that is still out there as well as a read of the
-  read-back; a record that takes two commands can end `Stalled` there. The patience ends
+  A read's deadline is judged behind a poll. Behind the first poll at or behind a read's 30 seconds the soak
+  takes the completions the device hands over, of any command, and checks the bytes of each read it took;
+  until it has judged it submits no command, gives no read its next command and advances no fill. It goes on
+  taking while a take hands over a completion or a read it took still waits for its check, at most one take
+  more than the commands the volume held behind that poll, the cancelled ones among them, and it judges at
+  the first take that hands over nothing. The judgment reads the clock behind the last take: a read that then
+  has no verdict and has reached its 30 seconds fails the run `Stalled`. A record that takes two commands ends
+  `Stalled` there where its second command still waited for the soak to give it, and so does a read that
+  waited for a free command. The read-back judges so at its patience and the close ahead of its cancels, a
+  read of the workload that is still out as a read of the read-back. The soak holds no time at which a
+  completion arrived: a completion handed over while it takes is credited though it may have arrived behind
+  the 30 seconds, so a passing receipt is no evidence of when a completion arrived. A driver that hands over
+  nothing while a completion waits, or only completions that match no command, ends the taking as an idle
+  device does: the read then fails `Stalled` though it stood ready, or the close cancels it with its bytes
+  unchecked. The patience ends
   the wait for a read that does not come, and the read-back submits no read behind
   it.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
