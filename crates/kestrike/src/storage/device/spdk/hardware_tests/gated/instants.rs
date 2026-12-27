@@ -393,11 +393,20 @@ thread_local! {
     /// the reader's name: `earlier` in [`earlier`], and `interruptions` in the crash commands' list of a cycle's
     /// interrupted starts. It holds nothing unless a case installed a hook on the reading thread.
     pub(super) static LISTED: RefCell<Option<Listed>> = const { RefCell::new(None) };
+
+    /// `BETWEEN` runs in [`earlier`] between its two listings of the state directory, with the reader's name,
+    /// `earlier`. It holds nothing unless a case installed a hook on the reading thread.
+    pub(super) static BETWEEN: RefCell<Option<Listed>> = const { RefCell::new(None) };
 }
 
 /// `listed` runs the calling thread's [`LISTED`] hook for the reader `reader`, where one is installed.
 pub(super) fn listed(reader: &str) {
-    LISTED.with(|hook| {
+    hooked(&LISTED, reader);
+}
+
+/// `hooked` runs the calling thread's hook `at` for the reader `reader`, where one is installed.
+fn hooked(at: &'static std::thread::LocalKey<RefCell<Option<Listed>>>, reader: &str) {
+    at.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
             hook(reader);
         }
@@ -418,7 +427,8 @@ pub(super) fn listed(reader: &str) {
 /// open record and that is later than the start it would answer, or where it would answer none. An entry beside
 /// an open record of its start, and one of a start below the start the lookup answers, refuse nothing. A start
 /// that left no open record and no endings record is passed over, whatever other record of its owner stands: a
-/// tenure, took or end record is what an owner leaves that ended ahead of an accepted open.
+/// tenure, took or end record is what an owner leaves that ended ahead of an accepted open. Between its two
+/// listings the lookup runs the thread's [`BETWEEN`] hook.
 ///
 /// # Errors
 ///
@@ -442,6 +452,7 @@ pub(crate) fn earlier(
     let mut opens = listed_of("open")?;
     opens.retain(|before| *before < ordinal);
     opens.sort_unstable();
+    hooked(&BETWEEN, "earlier");
     let unopened = listed_of("endings")?
         .into_iter()
         .filter(|start| *start < ordinal && opens.binary_search(start).is_err())
