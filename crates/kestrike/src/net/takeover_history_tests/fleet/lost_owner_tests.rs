@@ -1,5 +1,67 @@
+use super::faults::{Action, Episode, Faults, Trigger};
+use super::host_tests::{hosted_unstarted, taken};
 use super::*;
 use crate::failover::report::alarm_tests::Input;
+use crate::failover::zone_loop::status::Blocker;
+
+const H1: u64 = 1002;
+const CRASHED: u64 = 131;
+const SILENT_ROUNDS: u64 = 30;
+const DUE_ROUNDS: u64 = 2 * SILENT_ROUNDS + 20;
+
+fn at(round: u64, member: usize, action: Action, heal: Option<u64>) -> Episode {
+    Episode {
+        trigger: Trigger::AtTime(round),
+        scope: vec![member],
+        action,
+        heal,
+    }
+}
+
+fn played(script: Vec<Episode>) -> Report {
+    let config = Config::impaired_reread(1);
+    let (mut fleet, draws) = hosted_unstarted(&config);
+    fleet.faults = Faults::new(script, fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _guards = super::guards(&config);
+    let played = fleet.play_script_with(draws, |fleet, live, slots| fleet.run_hosts(live, slots));
+    played.expect("a run inside the limits")
+}
+
+fn stalled(report: &Report, shard: u32) -> Vec<(u64, Option<u64>)> {
+    let runs = report.recon.runs.iter();
+    let of = runs.filter(|(of, blocker, ..)| (*of, *blocker) == (shard, Blocker::StandbyStalled));
+    of.map(|&(_, _, from, to)| (from, to)).collect()
+}
+
+#[test]
+fn a_lost_owner_whose_live_standby_cannot_nominate_reads_standby_stalled_and_the_fleet_settles() {
+    let rows = [
+        ("a prober cut off", at(31, 4, Action::Partition, None), 0, 3),
+        ("a mute standby", at(31, 1, Action::Mute, None), 4, 6),
+    ];
+    for (name, fault, owner, shard) in rows {
+        let report = played(vec![fault, at(CRASHED, owner, Action::Crash, None)]);
+        let [(from, None)] = stalled(&report, shard)[..] else {
+            panic!("{name}: {:?}", report.recon.runs)
+        };
+        assert!(
+            from >= CRASHED + SILENT_ROUNDS + DUE_ROUNDS,
+            "{name}: {from}"
+        );
+        assert_eq!(report.verdicts.settles, Verdict::Pass, "{name}");
+        assert!(taken(&report).iter().all(|(of, _)| *of != shard), "{name}");
+    }
+}
+
+#[test]
+fn a_standby_that_is_heard_again_inside_the_bound_takes_its_shard_with_no_blocker() {
+    let mute = at(31, 1, Action::Mute, Some(190));
+    let report = played(vec![mute, at(CRASHED, 4, Action::Crash, None)]);
+    assert_eq!(stalled(&report, 6), []);
+    assert!(taken(&report).contains(&(6, H1)), "{:?}", taken(&report));
+    assert_eq!(report.verdicts.settles, Verdict::Pass);
+}
 
 fn blocked(report: &Report) -> (usize, Vec<(usize, u64, u64)>) {
     let (inputs, refused) = alarms::inputs(&report.alarm_log);

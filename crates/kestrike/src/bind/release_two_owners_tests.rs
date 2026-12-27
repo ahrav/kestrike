@@ -430,6 +430,19 @@ impl Kernel for Hosted<'_> {
         Ok(run_once_finished(self, program, args, None))
     }
 
+    /// This kernel answers each listing itself, in [`run`](Self::run): a
+    /// route read from the scripted host's one route table, listed whole
+    /// under that table's lock, and every other listing from the fake
+    /// kernel's scripted table. One answer is whole there, so a settled
+    /// listing run is its plain listing run.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.start_listing(program, args, None)
+    }
+
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         // The route read of a restore: its three listings and no other line, the first by the
         // interface index of the release's device.
