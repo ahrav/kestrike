@@ -105,7 +105,7 @@ use crate::failover::serving::{Cause, Event, State};
 use crate::net::{Datagrams, DrainStage, Owner};
 use crate::storage::checkpoint::{self, PossiblyNamed, WriteRefused};
 use crate::storage::store::{Outgoing, Read, Store, StoreError, WatermarkLog};
-use crate::storage::{Disk, NextStart, Platform, StartRefusal};
+use crate::storage::{Counted, Disk, MemberCount, NextStart, Platform, StartRefusal};
 
 /// `next_start` returns the composition the host's next start attaches under, as it stands at the call. Each
 /// implementation supplies `NextStart::reading` for the host's next start.
@@ -117,6 +117,7 @@ pub trait Composes {
 enum Admission {
     Admitted,
     Awaited,
+    Counting,
     Refused,
 }
 
@@ -174,6 +175,7 @@ pub(super) struct Roll {
     /// The number of views submitted before a refused or unknown transfer's outcome: only a view submitted after it
     /// feeds the machine a record.
     reread_after: Option<u64>,
+    count: Option<MemberCount>,
     /// The turns the planted emitting owner kept serving after its transfer's outcome.
     #[cfg(test)]
     emitting: u32,
@@ -209,6 +211,7 @@ impl Roll {
             accepted: None,
             transferred: None,
             reread_after: None,
+            count: None,
             #[cfg(test)]
             emitting: 0,
         }
@@ -297,28 +300,49 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         record: Option<&ShardRecord>,
+        count: &mut Option<MemberCount>,
+        withdrawing: bool,
     ) -> Admission {
         let shaped = self.shaped;
         let Some(next) = self.composing.as_deref_mut() else {
             return Admission::Admitted;
         };
-        let admitted = match record {
-            // `next_start` is the composition's code: an unwind inside it refuses the restart.
-            Some(record) => crate::storage::contain(|| {
-                let start = NextStart {
-                    shaped,
-                    ..next.next_start()
-                };
-                owner.admit_restart(&start, record)
-            })
-            .unwrap_or(Err(StartRefusal::Unwound)),
-            None => Err(StartRefusal::Unsized),
-        };
-        self.start_refused = admitted.err();
-        match admitted {
-            Ok(()) => Admission::Admitted,
-            Err(StartRefusal::Clock { waits: true, .. }) => Admission::Awaited,
-            Err(_) => Admission::Refused,
+        let mut begun = false;
+        loop {
+            let counted = match count
+                .as_mut()
+                .map(|count| (owner.count_members(count), *count))
+            {
+                Some((Counted::Whole { current }, count)) if current || !withdrawing => Some(count),
+                Some((Counted::More, _)) if !withdrawing => return Admission::Counting,
+                _ => None,
+            };
+            let admitted = match record {
+                // `next_start` is the composition's code: an unwind inside it refuses the restart.
+                Some(record) => crate::storage::contain(|| {
+                    let start = NextStart {
+                        shaped,
+                        counted,
+                        ..next.next_start()
+                    };
+                    owner.admit_restart(&start, record)
+                })
+                .unwrap_or(Err(StartRefusal::Unwound)),
+                None => Err(StartRefusal::Unsized),
+            };
+            self.start_refused = admitted.err();
+            return match admitted {
+                Ok(()) => Admission::Admitted,
+                Err(StartRefusal::Clock { waits: true, .. }) => Admission::Awaited,
+                Err(StartRefusal::Uncounted { next_units }) if !withdrawing && !begun => {
+                    (*count, begun) = (Some(MemberCount::over(next_units)), true);
+                    continue;
+                }
+                Err(_) => {
+                    *count = None;
+                    Admission::Refused
+                }
+            };
         }
     }
 
@@ -416,7 +440,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     false => Transferred::Unknown,
                 }
             }
-            Err(StoreError::Unknown) => Transferred::Unknown,
+            Err(StoreError::Unknown | StoreError::Throttled) => Transferred::Unknown,
             Err(
                 StoreError::Refused(_)
                 | StoreError::Stale(_)
@@ -736,7 +760,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     if now < roll.ask_at {
                         return None;
                     }
-                    match self.admits(owner, Some(&record)) {
+                    match self.admits(owner, Some(&record), &mut roll.count, false) {
                         Admission::Admitted => step,
                         // The request stays accepted and keeps its attempt count while it awaits another
                         // admission check.
@@ -744,20 +768,25 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                             roll.ask_at = now.saturating_add(AWAIT_US);
                             return None;
                         }
+                        Admission::Counting => return None,
                         Admission::Refused => Step::Resume(Resume::Store),
                     }
                 }
                 step => step,
             };
+            if transfers(&planned) {
+                roll.count = None;
+            }
             started(roll);
             roll.planned = Some(planned);
             return self.perform(roll, step, owner, now);
         }
         // A bound roll registers with the tenure's one ledger when it starts.
         let deadline = roll.roll_deadline?;
-        let retry_us = match self.admits(owner, roll.viewed.as_ref()) {
+        let retry_us = match self.admits(owner, roll.viewed.as_ref(), &mut roll.count, false) {
             Admission::Admitted => None,
             Admission::Awaited => Some(AWAIT_US),
+            Admission::Counting => Some(0),
             Admission::Refused => Some(self.periods.view_us),
         };
         if let Some(retry_us) = retry_us {
@@ -794,6 +823,18 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         // Each input is read after the steps the earlier inputs returned took effect, so the coverage and the suffix
         // position follow a stop of mutations or a seal of this turn.
         let mut observed = false;
+        let counted = match roll.count.as_mut().map(|count| owner.count_members(count)) {
+            None | Some(Counted::Whole { current: true }) => true,
+            Some(Counted::Whole { current: false }) => {
+                roll.count = roll.count.map(|count| MemberCount::over(count.units()));
+                false
+            }
+            Some(Counted::More) => false,
+            Some(Counted::Ended) => {
+                roll.count = None;
+                true
+            }
+        };
         for at in 0..7 {
             let sealed = (roll.planned.as_ref())
                 .is_some_and(|planned| planned.state() == PlannedState::Sealed);
@@ -856,7 +897,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     None
                 }
                 _ => {
-                    let ready = roll.volume_read && observed;
+                    let ready = roll.volume_read && observed && counted;
                     #[cfg(test)]
                     let ready = ready
                         && !(super::roll_tests::planted(super::roll_tests::Plant::SealedGate)
@@ -944,7 +985,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 if step == Step::Withdraw(Then::Restart) {
                     let read = roll.certified_read.as_ref().or(self.read.as_ref());
                     let record = read.map(|read| *read.value());
-                    if self.admits(owner, record.as_ref()) != Admission::Admitted {
+                    if self.admits(owner, record.as_ref(), &mut roll.count, true)
+                        != Admission::Admitted
+                    {
                         return self.perform(roll, Step::Resume(Resume::Store), owner, now);
                     }
                 }

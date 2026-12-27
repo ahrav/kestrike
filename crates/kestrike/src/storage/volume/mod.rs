@@ -110,6 +110,8 @@ mod following;
 #[cfg(test)]
 mod following_tests;
 #[cfg(test)]
+mod format_clear_tests;
+#[cfg(test)]
 mod gate_command_wait_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod gate_fixture;
@@ -154,8 +156,10 @@ mod metadata_tests;
 #[cfg(test)]
 pub(crate) use metadata::{Forwarded, PLANT, Plant};
 mod next_start;
+pub(crate) use next_start::Counted;
 pub use next_start::{
-    ChainMember, ChainShort, NextStart, PlanMember, PlanShort, RecordShort, StartRefusal,
+    ChainMember, ChainShort, MemberCount, NextStart, PlanMember, PlanShort, RecordShort,
+    StartRefusal,
 };
 #[cfg(test)]
 pub(crate) mod next_start_tests;

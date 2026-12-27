@@ -145,6 +145,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/plan.rs",
+     "symbol": "pub fn of",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike-reconciler/src/run.rs",
      "symbol": "pub fn serve",
      "sha256": null

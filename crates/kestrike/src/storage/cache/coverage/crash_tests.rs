@@ -217,6 +217,65 @@ fn fence_coverage_write_that_returns_unsent_keeps_its_basis_and_its_repeat_commi
     assert_eq!(decode_entries(&page(&store, 1).entries).unwrap(), [held]);
 }
 
+/// `Fencing` treats the page's fence as unknown after a throttled fence write, regardless of whether the store
+/// committed the write. The next call fences the page with one further write. The client counts the throttled
+/// write as unknown.
+#[test]
+fn fence_write_that_is_throttled_leaves_the_page_unfenced_and_the_next_pass_fences_it() {
+    for commit in [false, true] {
+        let store = seeded();
+        let mut client = process(&store, &MemLog::default());
+        let mut fencing = unfenced(&later());
+        let before = commits(&store, 1);
+        store.schedule(Arm::Pass);
+        store.schedule(Arm::Throttled { commit });
+        assert_eq!(fencing.fence(&mut client, 1), Ok(Progress::Unresolved));
+        assert_eq!(page_tally(&client), (0, 1), "commit {commit}");
+        assert!(fencing.known(1).is_none(), "commit {commit}");
+        assert_eq!(commits(&store, 1), before + usize::from(commit));
+        assert_eq!(fencing.fence(&mut client, 1), Ok(Progress::Done));
+        assert_eq!(commits(&store, 1), before + usize::from(commit) + 1);
+        assert_eq!(page(&store, 1).fence, later().get());
+    }
+}
+
+/// After a throttled coverage write, `Fencing` retains the version as the basis for the retry. When the store left
+/// the throttled write uncommitted, the retry commits. When the store committed it, the retry fails its condition,
+/// `Fencing` rebases on the version it reads, and the next write commits.
+#[test]
+fn coverage_write_that_is_throttled_keeps_its_basis_whether_or_not_it_committed() {
+    for commit in [false, true] {
+        let store = seeded();
+        let mut client = process(&store, &MemLog::default());
+        let mut fencing = fenced(&mut client, &earlier());
+        let held = entry(1, 5, 9);
+        let basis = fencing.known(1).unwrap().version();
+        let before = commits(&store, 1);
+        store.schedule(Arm::Throttled { commit });
+        let request = fencing.cover_begin(&[held]).unwrap().unwrap();
+        let ended = fencing.cover_end(request.run(&mut client));
+        assert!(matches!(ended, Ok(Cover::Throttled)), "{ended:?}");
+        assert_eq!(page_tally(&client), (0, 1), "commit {commit}");
+        assert_eq!(fencing.known(1).unwrap().version(), basis);
+        assert!(covers(&fencing, held), "the entry stays in the coverage");
+        let request = fencing.cover_begin(&[held]).unwrap().unwrap();
+        let ended = fencing.cover_end(request.run(&mut client));
+        if commit {
+            let Ok(Cover::Next(reread)) = ended else {
+                panic!("the write on the kept basis fails its condition: {ended:?}");
+            };
+            assert_eq!(commits(&store, 1), before + 1);
+            let ended = fencing.cover_end(reread.run(&mut client));
+            assert!(matches!(ended, Ok(Cover::Rebased)), "{ended:?}");
+            assert_eq!(fencing.cover_page(&mut client, &[held]), Ok(Progress::Done));
+        } else {
+            assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        }
+        assert_eq!(commits(&store, 1), before + 1 + usize::from(commit));
+        assert_eq!(decode_entries(&page(&store, 1).entries).unwrap(), [held]);
+    }
+}
+
 #[test]
 fn fence_finding_a_newer_tenure_withdraws() {
     let store = seeded();

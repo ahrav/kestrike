@@ -902,6 +902,7 @@ enum Step {
     Reads(Reading),
     Sample(u64),
     Get(u8),
+    Periodic,
 }
 
 type Fill = (u8, (u64, u32), (u64, u32));
@@ -979,6 +980,10 @@ fn run_steps(stage: &mut Stage<'_>, steps: &[Step]) -> Ran {
                 }
                 Some(Step::Sample(ns)) => {
                     set_clock(storage, &[Some(ns)]);
+                    true
+                }
+                Some(Step::Periodic) => {
+                    duties.period_only = true;
                     true
                 }
                 Some(Step::Get(_)) | None => false,
@@ -1288,6 +1293,7 @@ const LATER_SAMPLE: u64 = 2_000_001;
 
 fn present_tail() -> (Opened, Suffix, u64) {
     let steps = [
+        Step::Periodic,
         Step::Reads(UNTRUSTED),
         Step::Fill(12),
         Step::Invalidate(12),
