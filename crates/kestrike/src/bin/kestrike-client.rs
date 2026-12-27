@@ -602,18 +602,12 @@
 //! reader closed fails as a write, and such a line of a start that runs
 //! as a background job goes to its terminal under the terminal's
 //! `TOSTOP`, so the write of such a line neither ends nor stops the
-//! process. The line of a start that is refused ahead of its guard is
-//! written on the program's main thread, with SIGTTOU as the program was
-//! given it and SIGPIPE ignored, as the Rust runtime sets it ahead of
-//! `main`: to a pipe whose reader closed that line fails as a write and
-//! changes no exit status. A line whose thread cannot block the three is
-//! not written, and a `READY` line that is not written leaves ready
-//! unreported. A
-//! `check`, and every step whose words are refused, blocks SIGXFSZ on its
-//! thread ahead of what it writes: a `RESULT` line or a usage line that
-//! meets that limit fails as a write, and the step exits 1 or 2. A `stop`
-//! that runs its words keeps the disposition and the mask it was started
-//! with, which those words inherit.
+//! process. If a start is refused before its guard runs, a helper thread writes the refusal line.
+//! The start waits at most two seconds for the helper.
+//! The start exits 1 even if the refusal write fails.
+//! The thread writes a line only if it blocks SIGXFSZ, SIGPIPE and SIGTTOU. The process reports readiness only if it writes the `READY` line.
+//! A `check` and every step whose words are refused block SIGXFSZ on the writing thread. If a `RESULT` or usage line reaches the process's file size limit, the write fails and the step exits with status 1 or 2.
+//! A `stop` that runs its words keeps the disposition and the mask it was started with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,

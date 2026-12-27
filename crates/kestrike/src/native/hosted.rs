@@ -270,10 +270,7 @@
 //!   their first write and for their lives, whatever dispositions the
 //!   process has: such a line to a pipe whose reader closed fails as a
 //!   write, and such a line of a background job goes to its terminal
-//!   under the terminal's `TOSTOP`, so the write of such a line stops or
-//!   ends no thread of the process. The line of a start that is refused
-//!   ahead of its guard is written on the thread that called
-//!   [`run_client`], with SIGPIPE and SIGTTOU as that caller left them.
+//!   under the terminal's `TOSTOP`, because the writing helper blocks SIGTTOU.
 //!   A helper that could not block the three writes nothing, and its
 //!   line counts as one that did not go out: for the ready line, a ready
 //!   that went unreported. A `check`, and a step whose
@@ -1910,6 +1907,20 @@ pub(crate) fn printed(
     written
 }
 
+/// [`refused`] returns status 1 for a pre-guard refusal regardless of the diagnostic write's outcome. In production, [`SAID`] bounds the wait on `err`; test builds route `reason` through [`complain`].
+fn refused(err: Stream, reason: impl Display) -> u8 {
+    #[cfg(test)]
+    {
+        drop(err);
+        complain(reason);
+    }
+    #[cfg(not(test))]
+    {
+        let _ = printed(&mut Some(err), format!("{PROGRAM}: {reason}\n"), SAID);
+    }
+    1
+}
+
 /// What one start is given beside its stages: its kind, its words, the
 /// credential their key file gave, the identity both its records hold, the
 /// state directory it holds open and the mappings read under their lock.
@@ -2356,7 +2367,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         Err(error) => {
             // The refused start's locks are given back ahead of its line.
             drop((lock, own));
-            return failed(format_args!("the start's locks: {error}"));
+            return refused(streams.err, format_args!("the start's locks: {error}"));
         }
     };
     let _serving = match Serving::try_installed() {
@@ -2364,7 +2375,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         Err(error) => {
             // The refused start's locks are given back ahead of its line.
             drop((lock, own, share));
-            return failed(format_args!("the stop signals: {error}"));
+            return refused(streams.err, format_args!("the stop signals: {error}"));
         }
     };
     let _kept = std::mem::ManuallyDrop::new((share, own));
@@ -2688,11 +2699,11 @@ pub(crate) fn native_on<P: Platform, S: Stages<P>>(
     // WORDS: the credential is read first, so a key file the loader refuses costs no lock, no record and no count.
     let credential = match credential(words) {
         Ok(credential) => credential,
-        Err(refused) => return failed(refused),
+        Err(reason) => return refused(streams.err, reason),
     };
     let (locks, mappings, run) = match admitted_on(host, words, wait) {
         Ok(admitted) => admitted,
-        Err(refused) => return failed(refused),
+        Err(reason) => return refused(streams.err, reason),
     };
     let locked = Locked {
         kind,
