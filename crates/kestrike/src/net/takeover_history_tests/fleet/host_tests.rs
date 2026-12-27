@@ -96,7 +96,7 @@ pub(super) fn played_racing(
 }
 
 /// [`played`] over the seeded fleet as `arm` leaves it.
-fn played_over(
+pub(super) fn played_over(
     config: &Config,
     script: Vec<Episode>,
     arm: impl FnOnce(&mut Fleet<'_>),

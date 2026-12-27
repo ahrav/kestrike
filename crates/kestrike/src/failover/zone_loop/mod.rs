@@ -52,7 +52,7 @@ mod reclaim;
 pub mod replace;
 mod silent;
 #[cfg(test)]
-pub(crate) use silent::{UNCOUNTED, UNWAITED};
+pub(crate) use silent::{UNCOUNTED, UNQUIET, UNWAITED};
 mod slot;
 #[cfg(test)]
 pub(crate) use slot::UNCOUNTED as MOVES_UNCOUNTED;
