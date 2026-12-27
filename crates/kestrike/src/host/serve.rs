@@ -36,9 +36,8 @@
 //!   over a root of an unsupported version, which `ended_short` hands over (`unsupported_status`). A hand-over
 //!   that failed on every try comes back in [`Unbrought::unpublished`]. `ended_short` also hands over the
 //!   EARLY-END status that `held_back_status` builds when the volume guard holds back the first format before
-//!   `Live`. Only the listed bring-up outcomes attempt to publish a final status. A request to retire is none of
-//!   them: `ended_short` builds its parked status from the owner in custody and returns it in
-//!   [`Unbrought::requested`], for the park to publish (REQUEST-PARK in `recover`).
+//!   `Live`. A request to retire hands nothing over: `ended_short` builds its parked status from the owner in
+//!   custody and returns it in [`Unbrought::requested`], for the park to publish (REQUEST-PARK in `recover`).
 //! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
 //!   verdict ([`fallback::verdict`](super::fallback::verdict)) from the owner in its custody and returns it in
 //!   [`Unbrought::verdict`]. [`fall_back`](super::fallback::fall_back) moves a retained final status to
@@ -79,14 +78,14 @@ use super::gate::HostGate;
 use super::link::{Run, Status, StatusCell};
 use super::recover::{
     Role, Tenure, hand_over, held_back_status, held_load_status, setup_fault_status,
-    short_request_status, survey, unsupported_status,
+    short_request_status, survey, suspended_status, unsupported_status,
 };
 use super::renewal::Renewal;
 use super::time_namespace;
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::poll::Holder;
 use crate::failover::records::{Label, LabelState, ShardRecord, VolumeRecord};
-use crate::failover::report::{Ended, Phase, RecoveryStatus};
+use crate::failover::report::{Ended, Phase, RecoveryStatus, Withdrawal};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, State};
 use crate::net::ownership::Shard;
@@ -454,7 +453,8 @@ fn outside<'s, 'a, 'm, P: Platform, D: Disk, T>(
 /// [`Unbrought::unpublished`] (HELD-LOAD). A hold with no refused load over a root of an unsupported version
 /// builds its final status at `at` and hands it over the same way, under the phase the duties' publication
 /// states for the owner's authority state (EARLY-END); the fallback's verdict drops no checkpoint behind such a
-/// root. A request to retire hands nothing over: `ended_short` builds its parked status, dated at `at`, from the
+/// root. When the earlier status checks yield `None` and the authority withdrew for a detected suspend,
+/// `suspended_status` supplies the EARLY-END status, whose entry carries the withdrawal label `suspend`. A request to retire hands nothing over: `ended_short` builds its parked status, dated at `at`, from the
 /// tenure, the authority and the metadata outcome the owner in custody reads, and returns it in
 /// [`Unbrought::requested`] (REQUEST-PARK in [`recover`](mod@super::recover)). If the verdict unwinds,
 /// `ended_short` returns
@@ -516,11 +516,14 @@ where
         let risen = (owner.authority_state(), owner.volume_metadata_outcome());
         let held_back =
             risen.1 == MetadataOutcome::Unformatted && owner.volume_first_format_check().is_some();
-        unsupported_status(key, &unbrought.exit, risen, held.recovery, at).or_else(|| {
-            held_back
-                .then(|| held_back_status(key, &unbrought.exit, risen.0, held.recovery, at))
-                .flatten()
-        })
+        let withdrawn = (risen.0, owner.authority_withdrawal().map(Withdrawal::from));
+        unsupported_status(key, &unbrought.exit, risen, held.recovery, at)
+            .or_else(|| {
+                held_back
+                    .then(|| held_back_status(key, &unbrought.exit, risen.0, held.recovery, at))
+                    .flatten()
+            })
+            .or_else(|| suspended_status(key, &unbrought.exit, withdrawn, held.recovery, at))
     });
     // A request to retire states what the owner in custody reads of its tenure and of its authority, through
     // readings that take no clock sample, before the caller's settling releases that owner. Its entry names the
@@ -711,11 +714,20 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
     match owner.readiness() {
         Readiness::Live => Rising::Live,
-        _ => Rising::Short(short_of_live(
-            &owner.authority_report(),
-            owner.volume_metadata_outcome(),
-            owner.tenure().target(),
-        )),
+        _ => {
+            let report = owner.authority_report();
+            let exit = short_of_live(
+                &report,
+                owner.volume_metadata_outcome(),
+                owner.tenure().target(),
+            );
+            let cleared = owner.volume_zeroed() && matches!(exit, Exit::Held { .. });
+            Rising::Short(if cleared {
+                Exit::Rerun(Rerun::Cleared)
+            } else {
+                exit
+            })
+        }
     }
 }
 
@@ -1629,6 +1641,9 @@ mod progress_tests;
 #[cfg(test)]
 #[path = "serve_record_tests.rs"]
 pub(crate) mod record_tests;
+#[cfg(test)]
+#[path = "serve_suspend_tests.rs"]
+mod suspend_tests;
 #[cfg(test)]
 #[path = "serve_tests.rs"]
 pub(crate) mod tests;

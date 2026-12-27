@@ -118,11 +118,51 @@ pub const GENERATION_WAIT_US: u64 = 20_000_000;
 /// The wait's length assumes that each serving clock runs within this many parts per million of true time.
 const CLOCK_RATE_PPM: u64 = 226_000;
 
-// Within `CLOCK_RATE_PPM`, `GENERATION_WAIT_US` on the fastest clock outlasts this build's `WINDOW_MAX_US` on the
-// slowest clock.
+pub(crate) const WAIT_VERSION: u32 = 1;
+
+/// For each version, the longest serving window in microseconds that a build declaring it starts a single-reach
+/// sequence with. A row keeps its value in every later build, since an owner of an earlier build can still serve
+/// up to that ceiling. The build's assertions accept a row whose value changes in place, and the literal row in
+/// `rollout_tests/rule_rows.rs` holds each row to its declared value.
+pub(crate) const WAIT_CEILINGS: [(u32, u64); 1] = [(1, 10_000_000)];
+
+pub(crate) const WAIT_COVERS: (u32, u32) = (1, 1);
+
+const fn ceiling(version: u32) -> Option<u64> {
+    let mut at = 0;
+    while at < WAIT_CEILINGS.len() {
+        if WAIT_CEILINGS[at].0 == version {
+            return Some(WAIT_CEILINGS[at].1);
+        }
+        at += 1;
+    }
+    None
+}
+
+const _: () = {
+    let mut version = WAIT_COVERS.0;
+    while version <= WAIT_COVERS.1 {
+        let Some(ceiling_us) = ceiling(version) else {
+            panic!("each version in `WAIT_COVERS` has a row in `WAIT_CEILINGS`");
+        };
+        assert!(
+            GENERATION_WAIT_US * (1_000_000 - CLOCK_RATE_PPM)
+                > ceiling_us * (1_000_000 + CLOCK_RATE_PPM),
+            "`GENERATION_WAIT_US` on the fastest clock outlasts the ceiling of each version in `WAIT_COVERS` on \
+             the slowest clock"
+        );
+        version += 1;
+    }
+};
+
 const _: () = assert!(
-    GENERATION_WAIT_US * (1_000_000 - CLOCK_RATE_PPM)
-        > WINDOW_MAX_US * (1_000_000 + CLOCK_RATE_PPM)
+    WAIT_COVERS.0 <= WAIT_VERSION && WAIT_VERSION <= WAIT_COVERS.1,
+    "`WAIT_COVERS` holds `WAIT_VERSION`"
+);
+
+const _: () = assert!(
+    matches!(ceiling(WAIT_VERSION), Some(bound) if WINDOW_MAX_US <= bound),
+    "`WINDOW_MAX_US` stays within the row of `WAIT_VERSION` in `WAIT_CEILINGS`: a higher ceiling takes a new version"
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -410,14 +450,24 @@ fn captured(record: &ShardRecord) -> bool {
 /// `admits` returns `Reserved` before checkpoint validation when `reservation` is `Some`.
 pub(crate) fn admits(
     record: &ShardRecord,
+    bounds: &Bounds,
     reservation: Option<ReservationLimits>,
 ) -> Result<(), StartRefusal> {
     if let Some(driver) = reservation {
         return Err(StartRefusal::Reserved { driver });
     }
+    windowed(bounds).map_err(StartRefusal::Window)?;
     match captured(record) {
         true => Ok(()),
         false => Err(StartRefusal::Named),
+    }
+}
+
+fn windowed(bounds: &Bounds) -> Result<(), u64> {
+    let window = bounds.window();
+    match window > WINDOW_MAX_US {
+        true => Err(window),
+        false => Ok(()),
     }
 }
 
@@ -429,7 +479,7 @@ fn page_cap(record: &ShardRecord) -> Result<(), SingleReachCheck> {
 }
 
 /// An entry that binds no instance passes, as in the restart's enrollment check.
-fn other_instance(holder: &Holder, volume: &VolumeRecord) -> bool {
+pub(super) fn other_instance(holder: &Holder, volume: &VolumeRecord) -> bool {
     volume
         .live(holder.host)
         .and_then(|live| volume.event(live))
@@ -465,9 +515,7 @@ fn records<S: Store, L: WatermarkLog>(
     if let Err(past) = record.within_limit() {
         return Err(refuse(SingleReachCheck::PastLimit(past)));
     }
-    if bounds.window() > WINDOW_MAX_US {
-        return Err(refuse(SingleReachCheck::Window(bounds.window())));
-    }
+    windowed(bounds).map_err(|window| refuse(SingleReachCheck::Window(window)))?;
     Ok((shard, volume))
 }
 

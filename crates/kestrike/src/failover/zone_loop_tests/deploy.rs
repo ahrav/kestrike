@@ -632,6 +632,40 @@ fn a_transfer_whose_target_is_lost_ahead_of_its_first_copy_sends_none_and_leaves
 }
 
 #[test]
+fn a_transfer_keeps_its_hold_beside_a_target_proven_silent_with_and_without_an_exit_under_way() {
+    for exiting in [false, true] {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        let command = zone.handoff(7);
+        zone.fixture.zone.phased(command).unwrap();
+        zone.step();
+        assert_eq!(zone.unreleased(), 1);
+        let admitted = zone.record();
+        assert_eq!(admitted.standby, Some(host(TARGET)));
+        if exiting {
+            zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+        }
+        zone.silent.push(TARGET);
+        let mut planned = Vec::new();
+        let mut named = false;
+        for _ in 0..40 {
+            let survey = zone.step();
+            named |= survey.silent().contains(&record_shard());
+            planned.push(census_steps(&survey));
+        }
+        assert!(named, "{exiting}: the silent set names the shard");
+        let census = super::actuate::census_of(&zone.fixture.store);
+        let slot = census.and_then(|census| census.slot(record_shard()));
+        let slot = slot.map(|slot| slot.host);
+        let reserved = planned.iter().sum::<usize>();
+        assert_eq!((reserved, slot), (0, None), "{exiting}: {planned:?}");
+        assert_eq!(zone.unreleased(), 1);
+        assert_eq!(zone.record().owner, admitted.owner);
+    }
+}
+
+#[test]
 fn an_exit_the_owner_reports_ahead_of_the_designation_holds_the_shard_again() {
     let mut zone = Zone::new();
     zone.open(100);
@@ -879,6 +913,118 @@ fn under_a_hold_a_displacing_host_s_attach_record_waits_and_the_omitted_target_t
 #[test]
 fn a_hold_past_the_attach_bound_leaves_the_displacing_host_its_slot_and_its_attach_record() {
     attach_record_follows_a_hold_of(95);
+}
+
+#[test]
+fn under_a_hold_past_the_attach_bound_the_omitted_target_keeps_its_attach_request() {
+    use std::collections::BTreeSet;
+    let mut zone = Zone::new();
+    bind_live_entries(&zone);
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let admitted = zone.record();
+    let shard = admitted.shard;
+    let store = zone.fixture.store.clone();
+    let client = Client::open(
+        crate::storage::store::sim::AsReconciler(store),
+        MemLog::default(),
+    );
+    let slot = crate::failover::reconcile::Reconciler::new(client.unwrap()).reserve(
+        &StandbyGate::qualified(),
+        &crate::failover::standbys::Population { cap: 8 },
+        zone.fixture.zone.bounds.bounds(),
+        ZONE,
+        shard,
+        crate::storage::store_tests::target_now(&zone.fixture.store, shard),
+        &crate::failover::standbys::tests::roomy(host(TARGET)),
+        |_| None,
+        |_, _, _| false,
+    );
+    assert_eq!(slot.unwrap().host(), host(TARGET));
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    zone.exit_status = ExitStatus::Draining;
+    let refusals = [super::world::AttachFault::Refuse; 512];
+    zone.fixture.world.faults.attach.extend(refusals);
+    zone.fixture.world.detach(volume(1), instance(TARGET));
+    let request = Step::Attach {
+        shard,
+        host: host(TARGET),
+        target: crate::failover::retire::Target::of(&admitted),
+    };
+    for tick in 0..95 {
+        let survey = zone.step();
+        assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]), "{tick}");
+        assert_eq!(survey.plan().steps, [request], "tick {tick}");
+    }
+    assert_eq!(zone.record(), admitted);
+}
+
+#[test]
+fn a_hold_past_the_attach_bound_behind_the_target_s_detach_leaves_the_displacing_host_its_slot() {
+    use std::collections::BTreeSet;
+    let mut zone = Zone::new();
+    bind_live_entries(&zone);
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let admitted = zone.record();
+    let shard = admitted.shard;
+    read_lost(&mut zone, TARGET);
+    let reserved = |zone: &Zone| {
+        let census = super::actuate::census_of(&zone.fixture.store)?;
+        Some(census.slot(shard)?.host)
+    };
+    let mut ticks = 0;
+    while reserved(&zone).is_none() {
+        zone.step();
+        ticks += 1;
+        assert!(ticks < 30, "the plan reserves another host");
+    }
+    let displacing = reserved(&zone).unwrap();
+    assert!(displacing != host(TARGET) && displacing != admitted.owner);
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    zone.exit_status = ExitStatus::Draining;
+    zone.instance_state(TARGET, InstanceState::Running);
+    zone.silent.retain(|&number| number != TARGET);
+    let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+    let back = (0..12).map(|_| zone.step()).find(|survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let mut hosts = view.hosts.iter();
+        hosts.any(|view| view.entry.host == host(TARGET) && view.verdict == live)
+    });
+    back.expect("the target reads live again");
+    let refusals = [super::world::AttachFault::Refuse; 512];
+    zone.fixture.world.faults.attach.extend(refusals);
+    zone.fixture.world.detach(volume(1), instance(TARGET));
+    let target = crate::failover::retire::Target::of(&admitted);
+    let request = Step::Attach {
+        shard,
+        host: host(TARGET),
+        target,
+    };
+    for tick in 0..95 {
+        let survey = zone.step();
+        assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]), "{tick}");
+        assert_eq!(survey.plan().steps, [request], "tick {tick}");
+        assert_eq!(reserved(&zone), Some(displacing), "tick {tick}");
+    }
+    zone.exit_status = ExitStatus::Resumed(Resume::Standby);
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+    let record_step = Step::RecordAttach {
+        shard,
+        host: displacing,
+        target,
+    };
+    assert_eq!(
+        survey.plan().steps,
+        [record_step],
+        "the displacing host's attach record follows the hold"
+    );
+    assert_eq!(reserved(&zone), Some(displacing));
 }
 
 #[test]
@@ -5092,7 +5238,7 @@ fn an_exit_the_owner_reports_ended_for_the_operation_stops_the_resend() {
 #[test]
 fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
     use crate::failover::report::{ENTRY_10, form_tests::sealed_as};
-    for (above, copies) in [(0, 1), (1, 4)] {
+    for (later, above, copies) in [(0, 0, 1), (0, 1, 4), (1, 0, 4)] {
         let mut zone = Zone::new();
         zone.open(100);
         zone.rebuild(Vec::new());
@@ -5110,7 +5256,8 @@ fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
                 status: ExitStatus::Restarting(Restart::TransferUnknown),
             },
             tenure: (
-                record.generation,
+                crate::net::ownership::ShardGeneration::new(record.generation.get() + later)
+                    .unwrap(),
                 crate::net::ownership::ActivatedEpoch::new(epoch).unwrap(),
             ),
             withdrawal: Some(Withdrawal::Planned),
@@ -5132,7 +5279,7 @@ fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
         assert_eq!(
             zone.requests().len(),
             copies,
-            "{above} above the admitted tenure"
+            "{later} generations and {above} attempts above the admitted tenure"
         );
         assert_eq!(zone.unreleased(), 1);
     }
@@ -5144,11 +5291,12 @@ fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_over_an_en
     use crate::failover::report::{ENTRY_10, form_tests::sealed_as};
     use std::collections::BTreeSet;
     let rows = [
-        (0, ExitStatus::Waiting, true),
-        (1, ExitStatus::Waiting, false),
-        (0, ExitStatus::Exited, false),
+        (0, 0, ExitStatus::Waiting, true),
+        (0, 1, ExitStatus::Waiting, false),
+        (1, 0, ExitStatus::Waiting, false),
+        (0, 0, ExitStatus::Exited, false),
     ];
-    for (above, status, holds) in rows {
+    for (later, above, status, holds) in rows {
         let mut zone = Zone::new();
         zone.open(100);
         zone.rebuild(Vec::new());
@@ -5168,7 +5316,8 @@ fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_over_an_en
                 status,
             },
             tenure: (
-                record.generation,
+                crate::net::ownership::ShardGeneration::new(record.generation.get() + later)
+                    .unwrap(),
                 crate::net::ownership::ActivatedEpoch::new(epoch).unwrap(),
             ),
             withdrawal: Some(Withdrawal::Planned),
@@ -5191,7 +5340,7 @@ fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_over_an_en
         assert_eq!(
             held_on(&zone, &survey),
             held,
-            "{status:?}, {above} above the admitted tenure"
+            "{status:?}, {later} generations and {above} attempts above the admitted tenure"
         );
     }
 }
@@ -5369,7 +5518,8 @@ fn an_unreleased_transfer_holds_its_shard_only_at_its_admitted_tenure() {
 fn held(zone: &mut Zone) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
     let survey = zone.step();
     let deploy = zone.fixture.zone.deploy.as_ref();
-    let held = crate::failover::zone_loop::deploy::held(deploy, survey.observation());
+    let held =
+        crate::failover::zone_loop::deploy::held(deploy, survey.observation(), survey.silent());
     held.into_keys().collect()
 }
 
@@ -5421,6 +5571,58 @@ fn a_replacement_that_names_a_standby_this_tick_refuses_a_handoff() {
     let refused = zone.fixture.zone.deployed().unwrap();
     assert_eq!(refused.decisions, [Decision::Refused(Reason::Enrolling)]);
     assert_eq!(zone.requests().len(), 0);
+}
+
+#[test]
+fn a_marked_single_reach_replacement_that_names_a_host_refuses_a_handoff() {
+    use crate::failover::loss::{JudgedTenure, Phase, Receipt, Request};
+    use crate::failover::records::Reach;
+    use crate::failover::retire::Target;
+    for marked in [true, false] {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.step();
+        let record = zone.record();
+        let stale = ShardRecord {
+            attempts: record.attempts - 1,
+            ..record
+        };
+        zone.fixture.zone.command(zone.handoff(7)).unwrap();
+        zone.publish();
+        let directory = Ok(zone.fixture.directory());
+        let world = &mut zone.fixture.world;
+        let mut survey = zone.fixture.zone.survey(directory, world, zone.now_us);
+        let edit = survey.edit();
+        edit.plan.steps.push(Step::Replace {
+            shard: record.shard,
+            target: Target::of(&stale),
+            host: Some(host(1)),
+        });
+        let view = edit.observation.zone.as_mut().unwrap();
+        let read = view.shards[0].records.as_mut().unwrap().as_mut().unwrap();
+        read.record.reach = Reach::Instance;
+        read.record.standby = None;
+        let mark = match marked {
+            true => read.record,
+            false => stale,
+        };
+        let next = record.generation.get() + 1;
+        read.receipt = Some(Receipt {
+            request: Request {
+                namespace: record.namespace,
+                shard: record.shard,
+                generation: crate::net::ownership::ShardGeneration::new(next).unwrap(),
+            },
+            phase: Phase::Issued,
+            judged: Some(JudgedTenure::of(&mark)),
+            ..crate::failover::loss::tests::receipt()
+        });
+        zone.actuated(survey);
+        let decisions = &zone.fixture.zone.deployed().unwrap().decisions;
+        let refused = decisions[..] == [Decision::Refused(Reason::Enrolling)];
+        assert_eq!(refused, marked, "{decisions:?}");
+    }
 }
 
 /// A `Replace` step that names no host is no designation, as the plan gives a created receipt whose listing
@@ -5778,7 +5980,8 @@ fn held_on(
     survey: &Survey,
 ) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
     let deploy = zone.fixture.zone.deploy.as_ref();
-    let held = crate::failover::zone_loop::deploy::held(deploy, survey.observation());
+    let held =
+        crate::failover::zone_loop::deploy::held(deploy, survey.observation(), survey.silent());
     held.into_keys().collect()
 }
 
@@ -8797,6 +9000,92 @@ fn a_cancel_request_the_owner_s_report_names_received_is_sent_no_second_time() {
         assert_eq!(held_slots(&zone), [(OWNER, id)]);
     }
     assert_eq!(cancels_of(&zone, id).len(), 1);
+}
+
+type End = fn(&mut Zone, ExitOperation);
+
+fn owner_answers(zone: &mut Zone, id: ExitOperation) {
+    zone.resume_in_place(cancel_identity(id));
+}
+
+fn owner_s_instance_ends(zone: &mut Zone, _: ExitOperation) {
+    zone.instance_state(OWNER, InstanceState::Terminated);
+    zone.silent.push(OWNER);
+}
+
+fn directory_s_instance_ends_beside_a_reporting_owner(zone: &mut Zone, _: ExitOperation) {
+    zone.instance_state(OWNER, InstanceState::Terminated);
+}
+
+/// An abandoned handoff whose shard the directory then omits, with the owner in service and no end of the request
+/// read: a removal sent while the directory listed the shard read `Busy`, and behind the directory's change the
+/// phase sends no further cancel request.
+fn omitted_beside_an_abandoned_handoff(name: &str) -> (Zone, ExitOperation, usize) {
+    let (mut zone, id) = abandoned_handoff();
+    let shard = zone.record().shard;
+    let directory = zone.fixture.listing.as_ref().unwrap().version;
+    let removal = Command::Removed { shard, directory };
+    zone.fixture.zone.phased(removal).unwrap();
+    zone.step();
+    let listed = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(
+        listed.decisions,
+        [Decision::Refused(Reason::Busy)],
+        "{name}"
+    );
+    let sent = cancels_of(&zone, id).len();
+    let listing = zone.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards.clear();
+    zone.unlisted = true;
+    for _ in 0..6 {
+        let survey = zone.step();
+        assert_eq!(held_slots(&zone), [(OWNER, id)], "{name}");
+        assert_eq!(cancels_of(&zone, id).len(), sent, "{name}");
+        let reading = survey.status().gate.as_ref().unwrap();
+        let rows = (reading.abandoned.len(), reading.abandoned_rows);
+        assert_eq!(rows, (1, 1), "{name}");
+    }
+    (zone, id, sent)
+}
+
+/// The ticks from `write` to the first outcome that lists no abandoned action, up to `most`.
+fn ticks_to_the_end(zone: &mut Zone, most: usize) -> Option<usize> {
+    (1..=most).find(|_| {
+        zone.step();
+        held_slots(zone).is_empty()
+    })
+}
+
+#[test]
+fn a_removal_ahead_of_a_request_s_end_reads_busy_and_an_omitted_shard_s_action_ends_by_its_owner() {
+    let ends: [(&str, End, bool); 2] = [
+        ("the owner answered", owner_answers, true),
+        (
+            "the owner's instance terminated",
+            owner_s_instance_ends,
+            false,
+        ),
+    ];
+    for (name, end, at_once) in ends {
+        let (mut zone, id, sent) = omitted_beside_an_abandoned_handoff(name);
+        end(&mut zone, id);
+        let ticks = ticks_to_the_end(&mut zone, 40).expect(name);
+        assert_eq!(ticks == 1, at_once, "{name}: {ticks} ticks");
+        let survey = zone.step();
+        let reading = survey.status().gate.as_ref().unwrap();
+        assert_eq!(reading.abandoned, [], "{name}");
+        assert_eq!(cancels_of(&zone, id).len(), sent, "{name}");
+    }
+}
+
+#[test]
+fn a_terminated_directory_instance_ends_no_action_of_an_owner_that_still_reports() {
+    let name = "the owner reports beside a terminated directory instance";
+    let (mut zone, id, _) = omitted_beside_an_abandoned_handoff(name);
+    directory_s_instance_ends_beside_a_reporting_owner(&mut zone, id);
+    assert_eq!(ticks_to_the_end(&mut zone, 40), None);
+    assert_eq!(held_slots(&zone), [(OWNER, id)]);
 }
 
 #[test]

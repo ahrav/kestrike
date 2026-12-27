@@ -466,21 +466,21 @@ fn a_device_that_ends_every_write_inside_one_poll_passes_data_sent_unheld() {
 
 /// Each entry gives the expected device counts at one clock reading when the held act's script runs unheld.
 const UNHOOKED: [Counts; 15] = [
-    (30, 11, 11),
-    (31, 11, 11),
-    (39, 18, 18),
-    (46, 24, 24),
-    (47, 24, 24),
-    (48, 24, 24),
-    (49, 24, 24),
-    (50, 24, 24),
-    (58, 31, 31),
-    (65, 37, 37),
-    (65, 37, 37),
-    (65, 37, 37),
-    (65, 37, 37),
-    (65, 37, 37),
-    (68, 38, 38),
+    (30, 2, 2),
+    (31, 2, 2),
+    (39, 9, 9),
+    (46, 15, 15),
+    (47, 15, 15),
+    (48, 15, 15),
+    (49, 15, 15),
+    (50, 15, 15),
+    (58, 22, 22),
+    (65, 28, 28),
+    (65, 28, 28),
+    (65, 28, 28),
+    (65, 28, 28),
+    (65, 28, 28),
+    (68, 29, 29),
 ];
 
 /// Each entry gives the expected device counts at one clock reading when `binding.rs` matches `binding_start.rs`.

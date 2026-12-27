@@ -11,8 +11,8 @@ use base64::engine::general_purpose::STANDARD;
 use kestrike::failover::evidence::Pair;
 use kestrike::failover::identity::Exhid;
 use kestrike::failover::records::{
-    CoveragePage, CreationSource, ERA, EventKind, Host, Layout, Lineage, Namespace, Reach, Record,
-    RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState, attachment_key,
+    CodecError, CoveragePage, CreationSource, ERA, EventKind, Host, Layout, Lineage, Namespace,
+    Reach, Record, RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState, attachment_key,
 };
 use kestrike::failover::standbys::Zone;
 use kestrike::net::EntropyError;
@@ -70,6 +70,7 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         nonce: NONCE,
         writes: 0,
         faults: Faults::default(),
+        opened: Instant::now(),
     }
 }
 
@@ -351,6 +352,34 @@ fn an_open_whose_second_call_ends_at_the_credential_wait_ends_there() {
     assert!(elapsed < ms(1500), "{elapsed:?}");
     assert!(fake.requests().is_empty());
     assert_eq!(metadata.served.await_requests(3), 3);
+}
+
+#[test]
+fn an_open_s_second_call_runs_under_a_deadline_of_its_own() {
+    let ms = Duration::from_millis;
+    let metadata = crate::loopback::slow_metadata([ms(200); 3]);
+    let body = described(&json!({}));
+    let table = serve(move |_| {
+        thread::sleep(ms(600));
+        Answer::Reply(reply("200 OK", body.as_bytes()))
+    });
+    let config = Config::new(service(DEADLINE), "us-east-1")
+        .unwrap()
+        .at(table.host());
+    let role = Role::at(metadata.address);
+    let client = crate::Client::new(config, Https::plain(), role, Manual::at(origin()));
+    let start = Instant::now();
+    let opened = Table::open(client, NAME);
+    let elapsed = start.elapsed();
+    assert!(
+        opened.is_ok(),
+        "{:?} after {elapsed:?}",
+        opened.as_ref().err()
+    );
+    // Credential retrieval takes at least 600 ms, and the table delays its reply by another 600 ms.
+    assert!(elapsed >= ms(1200), "{elapsed:?}");
+    assert_eq!(table.served.requests(), 1);
+    assert_eq!(metadata.served.requests(), 3);
 }
 
 #[test]
@@ -1032,6 +1061,55 @@ fn items_within_the_size_limit_commit_and_larger_ones_are_rejected() {
     );
     assert!(fake.commits().is_empty());
     assert_eq!(fake.item(page_key), None);
+}
+
+#[test]
+fn a_shard_whose_page_cap_passes_the_table_s_budget_for_a_page_key_is_refused_with_no_request() {
+    let capped = |pages: u16, cap: u32| ShardRecord {
+        pages: NonZeroU16::new(pages).unwrap(),
+        page_cap: NonZeroU32::new(cap).unwrap(),
+        ..record()
+    };
+    let rows = [
+        ("the budget of `page#7#1`", capped(2, 409_554), None),
+        ("a byte above it", capped(2, 409_555), Some(409_554)),
+        (
+            "the simulated class's limit",
+            capped(2, 409_600),
+            Some(409_554),
+        ),
+        (
+            "the budget of `page#7#1` beside the key `page#7#10`",
+            capped(11, 409_554),
+            Some(409_553),
+        ),
+        ("the budget of `page#7#10`", capped(11, 409_553), None),
+    ];
+    for (what, record, limit) in rows {
+        let cap = record.page_cap.get();
+        let last = Key::Page(shard(), record.pages.get() - 1);
+        let fake = FakeTable::new();
+        let full = Write::Create(vec![0; usize::try_from(cap).unwrap()]);
+        let held = Dynamo(opened(&fake)).write(&last, &full);
+        assert_eq!(
+            held == Outcome::Committed(Version::FIRST),
+            limit.is_none(),
+            "{what}: the table's answer to a value of {cap} bytes is {held:?}"
+        );
+        let fake = FakeTable::new();
+        let created = over(&fake).create_shard(record);
+        let created = created.map(|read| *read.value());
+        let Some(limit) = limit else {
+            assert_eq!(created, Ok(record), "{what}");
+            continue;
+        };
+        let refusal = CodecError::PageCap {
+            cap: u64::from(cap),
+            limit,
+        };
+        assert_eq!(created, Err(StoreError::Codec(refusal)), "{what}");
+        assert_eq!(fake.requests().len(), 1, "{what}: the open's alone");
+    }
 }
 
 fn put(fake: &FakeTable, body: &Value) -> (u16, Value) {
@@ -1970,6 +2048,7 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             nonce: NONCE,
             writes: 0,
             faults: Faults::default(),
+            opened: Instant::now(),
         };
         (table, sends)
     };
@@ -2699,4 +2778,12 @@ fn a_write_of_a_call_that_was_not_sent_reads_unsent_beside_the_commits_of_the_ot
     let commits = fake.commits();
     let keys: Vec<&str> = commits.iter().map(|commit| commit.key.as_str()).collect();
     assert_eq!(keys, ["page#7#0", "page#7#2"]);
+}
+
+#[test]
+fn the_store_client_of_a_table_reads_a_clock_that_a_pause_advances_by_its_wait() {
+    let mut client = over(&FakeTable::new());
+    let before = client.pause(0).expect("a table keeps a clock");
+    let after = client.pause(2_000).expect("a table keeps a clock");
+    assert!(after - before >= 2_000, "{before} us and then {after} us");
 }

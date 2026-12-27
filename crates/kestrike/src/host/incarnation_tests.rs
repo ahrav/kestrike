@@ -45,7 +45,7 @@ use crate::host::cause::Cause;
 use crate::host::duties::tests::periods;
 use crate::host::duties::{Open, Periods, Records, STATUS_US};
 use crate::host::fallback::Fallback;
-use crate::host::fencer_tests::{Driving, commands, shared_table};
+use crate::host::fencer_tests::{Driving, behind_the_look, commands, shared_table};
 use crate::host::inputs::Inputs;
 use crate::host::lane::{Job, Lane, Plane};
 use crate::host::link::tests::run;
@@ -1017,6 +1017,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                     volume,
                     shard,
                     sent_at,
+                    paired: false,
                 };
                 assert!(lane.submit(view).is_ok(), "the lane takes one view");
                 Ok(lane)
@@ -3414,6 +3415,24 @@ fn the_duties_take_the_next_start_s_composition_only_where_the_caller_gave_one()
 }
 
 #[test]
+fn the_duties_take_the_roll_cap_s_least_period_as_the_caller_gave_it() {
+    let least = |serving: Serving| {
+        build_at(serving, &mut EngineBudget::unlimited(), 0, |duties| {
+            duties.roll_least_us()
+        })
+    };
+    let cap = crate::failover::planned::Deadline::new(1 << 40).expect("a roll cap above zero");
+    for least_us in [0, 50_000_000, u64::MAX] {
+        let given = Serving {
+            roll: Some((cap, least_us)),
+            ..linked()
+        };
+        assert_eq!(least(given), Ok(Some(least_us)));
+    }
+    assert_eq!(least(linked()), Ok(None));
+}
+
+#[test]
 fn the_duties_keep_whether_their_host_gate_requires_the_granted_shape() {
     let shaped = |gate: &HostGate| {
         let budget = &mut EngineBudget::unlimited();
@@ -5317,7 +5336,7 @@ fn a_restart_whose_resumed_fresh_attempt_asks_to_retire_hands_the_request_over_a
         let log = fresh_tests::Log::default();
         let drive = Drive {
             records: Some(fresh_tests::holding(&log, fresh_tests::local_record())),
-            faults: vec![Some(Fault::Status(DeviceStatus::Nvme(0x02 << 1)))],
+            faults: behind_the_look([Some(Fault::Status(DeviceStatus::Nvme(0x02 << 1)))]),
             intake: Box::new(move |retiring| {
                 taking.borrow_mut().push(retiring);
                 answer == Answer::Takes

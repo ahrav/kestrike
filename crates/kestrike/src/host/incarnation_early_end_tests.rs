@@ -894,6 +894,9 @@ fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
     assert_eq!(retiring, None, "a request to retire");
 }
 
+#[path = "incarnation_held_back_status_tests.rs"]
+mod held_back;
+
 /// The builders of the parked status of a request to retire each build for their own end alone (REQUEST-PARK of
 /// `recover`). A fresh acquisition's is built for a request behind a refused attempt of kind `fresh`: the
 /// request's `(g, owner, E)` as its target and the refusal's recovery part at the reading it is given, with the

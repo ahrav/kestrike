@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 use super::bound::{bound_entries, decide, fault, index, member_keys, object, ordered};
+use super::campaign::is_phase;
 use super::columns::identity_values;
 use super::records::evidence_problem;
 use super::values::{digest, text};
@@ -14,7 +15,7 @@ use super::vocabulary::{
     CLASSES, ENVELOPE, H, NO_PATCH, PASS, PROVISIONAL, REGRESSION, TAIL, UNDECIDED, VERDICT_NAMES,
     string,
 };
-use crate::hit_gate::{Kind, PHASES, Refusal, parse, positive, safety_gaps};
+use crate::hit_gate::{Kind, Refusal, parse, positive, safety_gaps};
 use crate::json::{Integer, Object, Value};
 use crate::python::{equal, iterated, repr, str_of, truthy};
 use crate::text::{Text, text};
@@ -158,6 +159,38 @@ pub fn authority_gaps(
     Ok(gaps)
 }
 
+/// The term that a cell key names: the class, the field and the stratum of a key that a target may
+/// cite, with the campaign the key names.
+pub(super) struct Term {
+    /// The key's `campaign` value.
+    campaign: Value,
+    /// The key's `class`, `field` and `stratum` in that order, as the key spells them.
+    pub(super) words: [Text; 3],
+}
+
+/// `term` reads the term that the cell key `cell` names. It returns `None` for a key whose
+/// [`identity_values`] are empty, whose `class`, `field` or `stratum` is no [`text()`], or whose class
+/// is none of [`CLASSES`].
+///
+/// `term` is the one test of a key that a target may cite. [`cited`] applies it to the cell its
+/// target names in the receipt it read and gives a citation problem for a key with no term. A report
+/// applies it to the cell of the campaign's own target, with no file read, for the words that
+/// [`campaign_id`](super::campaign_id) takes. Dropping the parsed key recurses through its levels, as
+/// [`identity_values`] states.
+pub(super) fn term(cell: &Text) -> Option<Term> {
+    let named = identity_values(cell);
+    let word = |name: &str| match named.get(name) {
+        Some(found @ Value::String(word)) if text(found) => Some(word.clone()),
+        _ => None,
+    };
+    let words = [word("class")?, word("field")?, word("stratum")?];
+    if !CLASSES.iter().any(|(class, _)| words[0] == *class) {
+        return None;
+    }
+    let campaign = named.get("campaign").cloned().unwrap_or(Value::Null);
+    Some(Term { campaign, words })
+}
+
 /// `cited` resolves the cell that `target` cites in the receipt it names. `Ok(Ok(citation))` holds the
 /// citation, an object of `campaign_sha256`, `receipt_sha256`, `cell`, `class`, `field` and `stratum`
 /// in that order. `Ok(Err(problem))` reports the first citation problem.
@@ -175,6 +208,10 @@ pub fn authority_gaps(
 /// is none of [`VERDICT_NAMES`]; and a key's `campaign` unequal to the receipt's, null where the
 /// receipt holds none. [`parse()`] refuses a receipt nested past [`crate::json::MAX_DEPTH`] levels
 /// or holding an integer of more than 4,300 digits (`json::MAX_INTEGER_DIGITS`).
+///
+/// The test of the cell key is `term`, which a report applies to the same text: a key that names a
+/// citable cell is a key whose class, field and stratum [`campaign_id`](super::campaign_id) takes
+/// for a campaign whose id holds its target.
 ///
 /// # Errors
 ///
@@ -225,18 +262,9 @@ pub fn cited(target: &Value) -> Result<Result<Object, Text>, Refusal> {
     let Some(entry) = cells.get_text(cell) else {
         return Ok(Err(text!("the target receipt holds no cell ", cell)));
     };
-    let named = identity_values(cell);
-    let value = |name: &str| named.get(name).unwrap_or(&NULL);
-    let identity = !named.is_empty()
-        && text(value("class"))
-        && CLASSES
-            .iter()
-            .any(|(class, _)| is_word(value("class"), class))
-        && text(value("field"))
-        && text(value("stratum"));
-    if !identity {
+    let Some(named) = term(cell) else {
         return Ok(Err(text!("the target cell ", cell, " is no cell identity")));
-    }
+    };
     let judged = matches!(entry, Value::Object(entry)
         if VERDICT_NAMES.iter().any(|name| is_word(entry.get("verdict").unwrap_or(&NULL), name)));
     if !judged {
@@ -246,10 +274,10 @@ pub fn cited(target: &Value) -> Result<Result<Object, Text>, Refusal> {
         )));
     }
     let campaign = receipt.get("campaign").unwrap_or(&NULL);
-    if !equal(value("campaign"), campaign) {
+    if !equal(&named.campaign, campaign) {
         return Ok(Err(text!(
             "the target cell names campaign ",
-            str_of(value("campaign")),
+            str_of(&named.campaign),
             ", not the receipt's ",
             str_of(campaign)
         )));
@@ -261,8 +289,8 @@ pub fn cited(target: &Value) -> Result<Result<Object, Text>, Refusal> {
         index(reference, "target receipt", "sha256")?.clone(),
     );
     citation.insert("cell", Value::String(cell.clone()));
-    for name in ["class", "field", "stratum"] {
-        citation.insert(name, value(name).clone());
+    for (name, word) in ["class", "field", "stratum"].into_iter().zip(named.words) {
+        citation.insert(name, Value::String(word));
     }
     Ok(Ok(citation))
 }
@@ -358,6 +386,8 @@ pub fn reader_verdicts(
 /// matched row's `bound` lacks a second side or its non-null second side cannot be compared with 0.
 /// `improvement` reads `bound` through the first matched row whose upper bound is null or at least
 /// zero.
+///
+/// [`PHASES`]: crate::hit_gate::PHASES
 pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal> {
     if matches!(target, Value::Null) {
         return Ok(Vec::new());
@@ -377,7 +407,7 @@ pub fn improvement(bounds: &Value, target: &Value) -> Result<Vec<Text>, Refusal>
     let postures = postures.unwrap_or(&empty);
     let stratum = index(target, "target", "stratum")?;
     let held: Vec<&Value> = match stratum {
-        Value::String(phase) if PHASES.iter().any(|name| *phase == *name) => {
+        Value::String(phase) if is_phase(phase) => {
             if holds(postures, phase)? {
                 object(postures, "class's postures")?
                     .get_text(phase)

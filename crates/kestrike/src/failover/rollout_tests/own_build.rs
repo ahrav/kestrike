@@ -376,9 +376,9 @@ fn rule(family: Family, version: u32) -> FormatSet {
 }
 
 #[test]
-fn this_build_keeps_the_fence_at_version_2_and_the_grade_at_version_1() {
+fn this_build_keeps_the_fence_at_version_2_and_the_grade_at_version_2() {
     let current = FormatSet::current();
-    for (family, version) in [(FENCE, 2), (GRADE, 1)] {
+    for (family, version) in [(FENCE, 2), (GRADE, 2)] {
         assert!(family.loop_rule(), "{family:?}");
         assert_eq!(current, rule(family, version), "{family:?}");
     }
@@ -393,7 +393,7 @@ fn compared(family: Family, kind: &str) -> bool {
 #[test]
 fn a_target_that_requires_a_later_rule_of_the_loop_is_refused_and_one_at_or_below_is_admitted() {
     let current = FormatSet::current();
-    for (family, own) in [(FENCE, 2), (GRADE, 1)] {
+    for (family, own) in [(FENCE, 2), (GRADE, 2)] {
         let (below, above) = (rule(family, own - 1), rule(family, own + 1));
         for other in [below, above] {
             for rollback in [false, true] {
@@ -439,23 +439,34 @@ fn installed_above(family: Family) -> (Gate, World, Action, Release) {
     (gate, world, first.admitted[0], later)
 }
 
-#[test]
-fn a_gate_that_holds_a_release_whose_target_requires_a_later_fence_reads_the_own_build_hold() {
-    let (earlier, mut world, action, later) = installed_above(FENCE);
+fn held_behind_a_start(family: Family, renewed: bool) {
+    let name = format!("{family:?}, renewed by a rollback {renewed}");
+    let (mut earlier, mut world, action, later) = installed_above(family);
+    if renewed {
+        world.later(1);
+        let again = vec![rollback_of(later.clone())];
+        let again = with_plant(Plant::OwnRowOut(family), || {
+            tick(&mut earlier, &mut world, again)
+        });
+        assert_eq!(again.decisions, [Decision::Accepted], "{name}");
+    }
     let mut gate = successor(&earlier, &world);
     world.later(20);
     let held = tick(&mut gate, &mut world, vec![renewal(A, later.clone(), 1)]);
-    assert_eq!(held.decisions, [Decision::Refused(Reason::Incompatible)]);
-    assert_eq!(held.details, [writes(FENCE)]);
-    assert_eq!((read(&held), admitted_pairs(&held)), (HELD, vec![]));
+    let refused = [Decision::Refused(Reason::Incompatible)];
+    assert_eq!(held.decisions, refused, "{name}");
+    assert_eq!(held.details, [writes(family)], "{name}");
+    assert_eq!(read(&held), HELD, "{name}");
+    assert_eq!(admitted_pairs(&held), [], "{name}");
     let delivery = gate.deliverable(action.id, &world.observation());
-    assert_eq!(delivery, Err(Reason::OwnBuild));
+    assert_eq!(delivery, Err(Reason::OwnBuild), "{name}");
     world.later(1);
     let back = tick(&mut gate, &mut world, vec![rollback_of(later.clone())]);
-    assert_eq!(back.decisions, [Decision::Refused(Reason::Incompatible)]);
-    assert_eq!((read(&back), back.details), (HELD, vec![writes(FENCE)]));
+    assert_eq!(back.decisions, refused, "{name}");
+    assert_eq!(back.details, [writes(family)], "{name}");
+    assert_eq!(read(&back), HELD, "{name}");
     let mut taken = successor(&earlier, &world);
-    let passed = with_plant(Plant::OwnRowOut(FENCE), || {
+    let passed = with_plant(Plant::OwnRowOut(family), || {
         let renewed = tick(&mut taken, &mut world, vec![renewal(A, later, 2)]);
         (read(&renewed), renewed.decisions)
     });
@@ -463,12 +474,30 @@ fn a_gate_that_holds_a_release_whose_target_requires_a_later_fence_reads_the_own
         (State::Verifying, Some(Reason::Canary)),
         vec![Decision::Accepted],
     );
-    assert_eq!(passed, renewed);
+    assert_eq!(passed, renewed, "{name}");
+}
+
+#[test]
+fn a_gate_that_holds_a_release_whose_target_requires_a_later_fence_reads_the_own_build_hold() {
+    held_behind_a_start(FENCE, false);
+}
+
+#[test]
+fn a_release_that_a_start_installed_onto_a_later_grade_is_held_and_no_rollback_of_it_renews_it() {
+    held_behind_a_start(GRADE, false);
+    held_behind_a_start(GRADE, true);
 }
 
 #[test]
 fn a_wave_whose_target_requires_a_later_grade_is_renewed_by_a_rollback_and_by_no_start() {
-    let (earlier, mut world, action, later) = installed_above(GRADE);
+    let above = rule(GRADE, FormatSet::current().versions(GRADE).writes.1 + 1);
+    let mut later = release(1, NEW);
+    later.formats = vec![(OLD, above), (NEW, above)];
+    let (mut earlier, mut world) = (gate(), solo());
+    let first = tick(&mut earlier, &mut world, vec![rollback_of(later.clone())]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let action = first.admitted[0];
     let mut gate = successor(&earlier, &world);
     world.later(20);
     let refused = tick(&mut gate, &mut world, vec![renewal(A, later.clone(), 1)]);
@@ -476,7 +505,7 @@ fn a_wave_whose_target_requires_a_later_grade_is_renewed_by_a_rollback_and_by_no
     assert_eq!(refused.details, [writes(GRADE)]);
     assert_eq!(admitted_pairs(&refused), []);
     let lapsed = (State::Held, Some(Reason::Authorization));
-    assert_eq!(read(&refused), lapsed, "the grade gives no hold");
+    assert_eq!(read(&refused), lapsed, "the grade holds no rollback");
     world.later(1);
     let back = tick(&mut gate, &mut world, vec![rollback_of(later)]);
     assert_eq!(read(&back), (State::Verifying, Some(Reason::Canary)));
@@ -485,6 +514,144 @@ fn a_wave_whose_target_requires_a_later_grade_is_renewed_by_a_rollback_and_by_no
         (vec![Decision::Accepted], vec![None])
     );
     assert_eq!(gate.deliverable(action.id, &world.observation()), Ok(()));
+}
+
+#[test]
+fn a_gate_held_by_the_wave_grade_verifies_no_restart_of_its_release_and_a_fitting_gate_does() {
+    let (mut earlier, mut world, canary, later) = installed_above(GRADE);
+    world.later(1);
+    with_plant(Plant::OwnRowOut(GRADE), || {
+        tick(&mut earlier, &mut world, Vec::new())
+    });
+    let mut gate = successor(&earlier, &world);
+    world.later(20);
+    world.complete(&canary);
+    for past in [0, 2 * bounds().progress_us()] {
+        world.later(past);
+        let held = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((read(&held), gate.halt()), (HELD, None), "{past}");
+        assert_eq!(unreleased(&gate), [canary.id], "{past}");
+    }
+    let mut fitting = successor(&gate, &world);
+    world.later(20);
+    let renewed = with_plant(Plant::OwnRowOut(GRADE), || {
+        let renewed = tick(&mut fitting, &mut world, vec![renewal(A, later, 2)]);
+        (admitted_pairs(&renewed), renewed.decisions, fitting.halt())
+    });
+    assert_eq!(renewed, (vec![(1, 5)], vec![Decision::Accepted], None));
+    assert!(!unreleased(&fitting).contains(&canary.id));
+}
+
+#[test]
+fn a_rollback_of_a_release_that_a_start_installed_reads_the_hosts_link_as_that_start_does() {
+    let current = FormatSet::current();
+    let link = current.versions(Family::Link).writes.0;
+    let later = with_row(
+        current,
+        Family::Link,
+        Versions {
+            reads: (link, link + 1),
+            writes: (link + 1, link + 1),
+        },
+    );
+    let earlier = with_row(current, Family::Link, Versions::one(link - 1));
+    assert!(
+        compatible(&later, &current, true).is_ok() && compatible(&later, &current, false).is_err()
+    );
+    assert!(
+        compatible(&earlier, &current, false).is_ok()
+            && compatible(&earlier, &current, true).is_err()
+    );
+    let third = [0x33; 32];
+    let refused = Detail::Incompatible {
+        host: host(2),
+        digest: third,
+        refusal: FormatRefusal::TargetReads(Family::Link),
+    };
+    let no = Decision::Refused(Reason::Incompatible);
+    let rows = [
+        ("the rollback direction alone", later, no, Some(refused)),
+        (
+            "the start direction alone",
+            earlier,
+            Decision::Accepted,
+            None,
+        ),
+    ];
+    for (name, present, decision, detail) in rows {
+        let mut world = solo();
+        world.records.remove(&shard(5));
+        world.entries.remove(&shard(5));
+        world.states.remove(&shard(5));
+        let mut release = release(1, NEW);
+        release.formats = vec![(OLD, current), (NEW, current), (third, present)];
+        let mut gate = gate();
+        let first = tick(&mut gate, &mut world, vec![start(A, release.clone())]);
+        assert_eq!(first.decisions, [Decision::Accepted], "{name}");
+        world.hosts.get_mut(&host(2)).unwrap().digest = Some(third);
+        world.later(20);
+        let held = tick(&mut gate, &mut world, Vec::new());
+        let halt = detail.map(|_| Reason::Incompatible);
+        assert_eq!(
+            (held.reason, gate.halt()),
+            (halt.or(held.reason), halt),
+            "{name}"
+        );
+        world.later(1);
+        let back = tick(&mut gate, &mut world, vec![rollback_of(release)]);
+        assert_eq!(
+            (back.decisions, back.details),
+            (vec![decision], vec![detail]),
+            "{name}"
+        );
+        assert_eq!(gate.halt(), halt, "{name}");
+    }
+}
+
+#[test]
+fn a_start_of_a_release_that_a_rollback_installed_reads_the_hosts_link_as_that_rollback_does() {
+    let current = FormatSet::current();
+    let link = current.versions(Family::Link).writes.0;
+    let later = with_row(
+        current,
+        Family::Link,
+        Versions {
+            reads: (link, link + 1),
+            writes: (link + 1, link + 1),
+        },
+    );
+    assert!(
+        compatible(&later, &current, true).is_ok() && compatible(&later, &current, false).is_err()
+    );
+    let third = [0x33; 32];
+    let accepted = (vec![Decision::Accepted], vec![None]);
+    for fresh in [false, true] {
+        let name = format!("the later host's report is fresh at the start: {fresh}");
+        let mut world = solo();
+        world.records.remove(&shard(5));
+        world.entries.remove(&shard(5));
+        world.states.remove(&shard(5));
+        world.hosts.get_mut(&host(2)).unwrap().digest = Some(third);
+        let mut release = release(1, NEW);
+        release.formats = vec![(OLD, current), (NEW, current), (third, later)];
+        let mut earlier = gate();
+        let first = tick(&mut earlier, &mut world, vec![rollback_of(release.clone())]);
+        assert_eq!(first.decisions, [Decision::Accepted], "{name}");
+        let mut gate = successor(&earlier, &world);
+        world.later(20);
+        world.hosts.get_mut(&host(2)).unwrap().fresh = fresh;
+        let renewed = tick(&mut gate, &mut world, vec![renewal(A, release.clone(), 1)]);
+        assert_eq!((renewed.decisions, renewed.details), accepted, "{name}");
+        world.later(1);
+        world.hosts.get_mut(&host(2)).unwrap().fresh = true;
+        let read = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), None, "{name}");
+        assert_ne!(read.state, State::Halted, "{name}");
+        world.later(1);
+        let back = tick(&mut gate, &mut world, vec![rollback_of(release)]);
+        assert_eq!((back.decisions, back.details), accepted, "{name}");
+        assert_eq!(gate.halt(), None, "{name}");
+    }
 }
 
 fn refused_by_one_row() -> Vec<(Family, Listed, Option<Detail>)> {
@@ -522,7 +689,7 @@ fn refused_by_one_row() -> Vec<(Family, Listed, Option<Detail>)> {
         (request, vec![(OLD, present), (NEW, later)], writes(request)),
         (era, both(with_row(current, era, earlier)), reads(era)),
         (FENCE, both(rule(FENCE, 3)), writes(FENCE)),
-        (GRADE, both(rule(GRADE, 2)), writes(GRADE)),
+        (GRADE, both(rule(GRADE, 3)), writes(GRADE)),
     ]
 }
 
