@@ -31,8 +31,8 @@ use super::owner_tests::{Doubled, PATTERN, Run, record, rig, shape, tenured_by, 
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::portable::Reading;
 use crate::storage::portable::scripted::{ClockScript, ScriptedClock};
+use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, Reading};
 use crate::storage::{ClockScale, PhysicalClock, Trust, Untrusted};
 
 fn worded_as(word: Option<&str>) -> impl Fn(&str) -> Option<OsString> + '_ {
@@ -121,6 +121,9 @@ fn the_shipped_provider_s_arguments_and_contract_are_the_soak_s() {
         "one call and the definition"
     );
     assert!(own.contains(paths), "the host's segment and marker device");
+    for path in [DEFAULT_SEGMENT, DEFAULT_MARKER] {
+        assert!(WORDS.contains(path), "the word's text names {path}");
+    }
 }
 
 const FORMER: u64 = (3 << 32) + 2;
