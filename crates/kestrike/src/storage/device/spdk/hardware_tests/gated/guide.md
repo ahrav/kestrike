@@ -306,16 +306,19 @@ ledger row.
 
 ## The takeover's word
 
-`KESTRIKE_CELL_TAKEOVER` arms the exercise in which a successor preempts a former owner that still writes. It
-names the form of the takeover. The exercise of the section "The takeover's cases" is another one: there the
+`KESTRIKE_CELL_TAKEOVER` arms the exercise in which a former keeps writes of known bytes out up to its end and a
+successor preempts its registration. It names the form of the takeover. The exercise of the section "The takeover's cases" is another one: there the
 provider detaches the former's volume ahead of the successor's start.
 
 | Word | Form |
 | --- | --- |
 | unset or empty | no takeover. The tenure runs as it would without the variable and leaves no record of it. |
 | `self` | the former's own host starts again and preempts its own registration |
-| `foreign` | the second host of the pair preempts the former |
-| `refused` | as `foreign`, and the former writes behind the loss of its registration |
+| `foreign` | the second host of the pair preempts the former, which submits nothing behind its loss |
+| `refused` | as `foreign`, but the former then writes once more to each named extent |
+
+A tenure runs alike under the three words. No command here runs the second host's part of `foreign` and
+`refused`, or the former's last write of `refused`.
 
 The gated `start` and the owner read the word, and `start` hands it to its owner's unit only where it is set.
 Another word exits 2 with the variable, the value and the three words. The gated `start` and owner of a kind that
@@ -407,10 +410,11 @@ record begun then would state the later tenure's writes alone, and `start` and t
 beside a tenure record there that does not read or is of another run or cycle. A start entered a tenure
 where its tenure record stands, and also where that record is gone and an entry still stands at its ordinal
 under the name of one of these records that only its owner writes, each behind the tenure record:
-`cell-open`, `cell-ready`, `cell-took`, `cell-end` or `cell-endings`. Such an entry counts by its presence
+`cell-open`, `cell-ready`, `cell-took`, `cell-end`, `cell-endings`, `cell-pending`, `cell-fence`,
+`cell-overwrite` or `cell-readback`. Such an entry counts by its presence
 alone, a cut or empty one as well, and its absence shows nothing. The list is not every record an owner
 alone writes: the gated start's record `cell-gated` stands outside it, as it stands outside the cell's own
-list for its admission of an owner, which holds the same five. The cell's own readers count each of the five
+list for its admission of an owner, which holds the same nine. The cell's own readers count each of the nine
 by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
 open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read; and its
 refusal of a record above the last start. That refusal is read by `start` for its history; by each command

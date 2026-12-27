@@ -1,5 +1,5 @@
-//! The exercise "a takeover" on the gated owner: a former writes to known extents until a successor preempts it.
-//! `KESTRIKE_CELL_TAKEOVER` arms it for every start of a cycle.
+//! The exercise "a takeover" on the gated owner: a former keeps writes of known bytes out up to its end, and a
+//! successor preempts its registration. `KESTRIKE_CELL_TAKEOVER` arms it for every start of a cycle.
 //!
 //! Invariants:
 //!

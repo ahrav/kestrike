@@ -291,8 +291,8 @@ impl Given {
     }
 
     /// `passed` is what `start` hands its owner's unit: the point's word, or the instant's word and beside
-    /// `streaming` the stream's rounds, which size the tenure, and its pace; and the endings record's word where
-    /// the start's words arm that record.
+    /// `streaming` the stream's rounds, which size the tenure, and its pace; the endings record's word where
+    /// the start's words arm that record; and the word of a takeover's form where the start was given one.
     pub(crate) fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Vec::new();
         match self.instant {
@@ -588,14 +588,31 @@ impl Armed {
                 "{name} is not written for a stream that no start admits: {why}"
             ));
         }
-        match state::lodged_first(dir, &name, line(&record).as_bytes()) {
-            Ok(()) => Ok(()),
-            Err(error) if state::replaced(&error) => match Self::read(dir, base, ordinal) {
-                Ok(Some(standing)) if standing == record => Ok(()),
-                _ => Err(format!("{name} holds another record than this start's")),
-            },
-            Err(error) => Err(format!("{name}: {:?}", error.kind())),
-        }
+        lodged_once(dir, "armed", (base, ordinal), &record)
+    }
+}
+
+/// `lodged_once` publishes `record` as `cell-<kind>.<ordinal>` where no entry stands at that name. An entry that
+/// stands there stays, and counts as written only where it reads as `record`.
+///
+/// # Errors
+///
+/// `lodged_once` returns an error that names the record: for an entry that reads as another record or as none, and
+/// with the kind of the publication's failure.
+pub(super) fn lodged_once<T: DeserializeOwned + Serialize + PartialEq>(
+    dir: &Path,
+    kind: &str,
+    (base, ordinal): (&Base, u64),
+    record: &T,
+) -> Result<(), String> {
+    let name = record_name(kind, ordinal);
+    match state::lodged_first(dir, &name, line(record).as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(error) if state::replaced(&error) => match recorded::<T>(dir, kind, ordinal, base) {
+            Ok(Some(standing)) if standing == *record => Ok(()),
+            _ => Err(format!("{name} holds another record than this start's")),
+        },
+        Err(error) => Err(format!("{name}: {:?}", error.kind())),
     }
 }
 

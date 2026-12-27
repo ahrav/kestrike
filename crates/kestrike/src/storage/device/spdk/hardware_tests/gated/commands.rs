@@ -62,8 +62,8 @@ pub(crate) fn usage(why: &str) -> i32 {
     2
 }
 
-/// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash and of the
-/// endings record, which the start hands its owner's unit.
+/// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash, of the endings
+/// record and of a takeover's form, which the start hands its owner's unit.
 pub(crate) struct Cased<B = Binder>(pub(crate) B, pub(crate) Given);
 
 pub(crate) trait Cast: Owner {
@@ -1705,9 +1705,9 @@ pub(super) fn hosted(
 
 /// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
 /// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable, where [`Given::recording`] refuses the endings record's word and where
-/// [`ahead_of_launch`] refuses the workload or the crash. The start
-/// observes the
+/// [`Given::read`] refuses a variable, where [`Given::recording`] refuses the endings record's word, where
+/// [`Given::taking`] refuses the takeover's and where [`ahead_of_launch`] refuses the workload, the crash or a
+/// form that is not the cycle's. The start observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
 /// reader takes ends the start with that reader's line and the writes record's text beside it
