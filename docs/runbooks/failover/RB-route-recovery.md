@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 95 |
+| Revision | 96 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -755,6 +755,12 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     the probe's member `writer` names which, and `crates/kestrike/clock-daemon/README.md` says what stands
     behind each word. Each act that readme names beside a word changes the host and is no part of this step,
     which reads alone: the escalation carries the word;
+  - the writer's order on x86-64: the shipped reader trusts no reading there across a change of the status-change
+    time of the segment's file
+    ([RB-activation check 12.14](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)); it is the
+    cause only where every earlier check of the reader's verdict passed, and it reads at a reading across which
+    that time moved: where the daemon started again at that reading, where another program writes the segment's
+    file, or where that file stands on another file system than a tmpfs;
   - a reading outside the contract: a status other than synchronized or free-running, a passed void-after
     instant, disruption support off, no snapshot behind the reader's floor, a segment of another layout version,
     a reading in the future or a malformed body, a bound that overflows when grown included, no consistent

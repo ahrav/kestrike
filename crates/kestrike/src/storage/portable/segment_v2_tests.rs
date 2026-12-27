@@ -799,6 +799,7 @@ fn a_case_s_scratch_directory_admits_this_user_alone_under_a_checked_base() {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 fn production_reading_of_a_fresh_segment() -> Reading {
     use super::super::os::clock_ticks;
     use super::clock::PhysicalClock;
@@ -829,7 +830,22 @@ fn production_reading_of_a_fresh_segment() -> Reading {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn the_production_reader_trusts_a_fresh_segment_on_the_host_clocks() {
-    let reading = production_reading_of_a_fresh_segment();
+    use super::clock::PhysicalClock;
+    use super::segment_v2::SegmentV2;
+
+    let live = Live::new("segment-v2");
+    live.device();
+    let mut reader = live.behind(|| {
+        SegmentV2::open(
+            &live.segment,
+            &live.marker,
+            ClockScale::UtcSmeared,
+            3,
+            100_000_000,
+        )
+        .expect("a reader on an admitted target")
+    });
+    let reading = reader.read();
     assert_eq!(reading.trust, Trust::Trusted, "{reading:?}");
 }
 
@@ -1032,7 +1048,6 @@ fn a_suspend_before_a_generation_is_first_read_reads_suspended() {
     assert_eq!(cause(reader.read()), None);
 }
 
-/// A restarted daemon wipes the segment to generation zero and climbs again; a body at a cached generation number replaces the cached one, so its own fields decide the reading.
 #[test]
 fn a_restarted_daemon_at_a_cached_generation_replaces_the_body() {
     let mut reader = reader(SYNCED);
@@ -1043,14 +1058,23 @@ fn a_restarted_daemon_at_a_cached_generation_replaces_the_body() {
         bytes[16..].fill(0);
         bytes
     };
-    // The wipe carries the magic, version zero and generation zero: every attempt retries and the cached snapshot stays trusted.
+    // The wiped file holds the magic, version zero and generation zero.
     reader.host_mut().then((0..9).map(|_| Some(wiped.clone())));
-    assert_eq!(cause(reader.read()), None);
+    assert_eq!(cause(reader.read()), Some(Untrusted::NoSnapshot));
+    // Generation 4 with `as_of = MONO - 1 s`; this reading's bracket at `MONO` becomes the floor.
+    reader.host_mut().then([Some(image(SYNCED))]);
+    assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
+    assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
     reader.host_mut().then([Some(image(Fields {
-        status: 0,
+        as_of: MONO,
         ..SYNCED
     }))]);
-    assert_eq!(cause(reader.read()), Some(Untrusted::Unknown));
+    let read = reader.read();
+    assert_eq!(cause(read), None);
+    assert_eq!(
+        (read.earliest, read.latest),
+        (REAL - 500_000, REAL + 500_000)
+    );
 }
 
 /// A short read fails one attempt and a later attempt of the same reading succeeds; a short read beside a cached snapshot re-evaluates the snapshot.
@@ -2625,6 +2649,8 @@ fn a_live_writer_s_bodies_are_adopted_whole_and_its_recorded_process_s_end_refus
 
 const LIVE_DIGEST: [u8; 64] = [b'a'; 64];
 const SPACED: Duration = Duration::from_millis(120);
+/// At 100 updates a second, the kernel's coarse clock changes three times in `TICKS`.
+const TICKS: Duration = Duration::from_millis(30);
 
 struct Live {
     dir: std::path::PathBuf,
@@ -2702,6 +2728,29 @@ impl Live {
 
     fn made(&self, generation: u16) -> u64 {
         self.made_at(&self.segment, generation)
+    }
+
+    /// `behind` leaves the segment unchanged after `open`. Its `as_of` falls after reader construction and before `behind` returns.
+    fn behind(
+        &self,
+        open: impl Fn() -> super::segment_v2::SegmentV2,
+    ) -> super::segment_v2::SegmentV2 {
+        let clock = || super::super::os::clock_ticks(libc::CLOCK_MONOTONIC).unwrap();
+        for _ in 0..8 {
+            let as_of = clock() + 50 * MS;
+            let ahead = Fields {
+                as_of,
+                void_after: (u64::MAX / NANOS_PER_SECOND) * NANOS_PER_SECOND,
+                ..SYNCED
+            };
+            std::fs::write(&self.segment, image(ahead)).unwrap();
+            let reader = open();
+            if clock() < as_of {
+                std::thread::sleep(Duration::from_millis(80));
+                return reader;
+            }
+        }
+        panic!("premise: a reader opens within 50 ms of the image's write");
     }
 
     fn records(&self, child: &std::process::Child, file: &std::path::Path) {
@@ -3011,11 +3060,67 @@ fn a_host_with_no_recorded_writer_answers_ordered_on_x86_64_alone() {
     .expect("a reader on an admitted target")
     .unrecorded();
     assert_eq!(reader.writer(), ClockWriter::Target);
+    std::thread::sleep(TICKS);
     let ordered = cfg!(target_arch = "x86_64");
     assert_eq!(reader.host_mut().writer_stores_ordered(), ordered);
     live.publish(4);
-    let unordered = (!ordered).then_some(Untrusted::UnorderedWriter);
-    assert_eq!(cause(reader.read()), unordered);
+    assert_eq!(cause(reader.read()), Some(Untrusted::UnorderedWriter));
+}
+
+/// `Stamp::unchanged` returns `true` only when `changed` repeats the held time and `coarse` supplies a different time. A `None` in either argument yields `false` and preserves the held time.
+#[test]
+fn a_stamp_answers_for_the_held_time_alone_and_only_off_the_coarse_clock_s_value() {
+    let mut stamp = super::segment_v2::Stamp::default();
+    let calls = [
+        (Some(100), Some(250), false),
+        (Some(100), Some(250), true),
+        (Some(100), Some(100), false),
+        (Some(100), Some(90), true),
+        (None, Some(300), false),
+        (Some(100), None, false),
+        (Some(100), Some(300), true),
+        (Some(200), Some(300), false),
+        (Some(200), Some(300), true),
+        (Some(100), Some(300), false),
+    ];
+    for (call, (changed, coarse, answer)) in calls.into_iter().enumerate() {
+        assert_eq!(stamp.unchanged(changed, coarse), answer, "call {call}");
+    }
+}
+
+/// With no writer record, the reader trusts the body while the file remains unchanged since reader construction. After an identical 80-byte in-place rewrite, the reader reports `UnorderedWriter`. On the ordered read 30 ms later, the reader raises the floor past the body's `as_of` and reports `NoWriterUpdate`.
+#[test]
+fn a_segment_rewritten_in_place_ends_trust_in_the_body_it_held() {
+    use super::clock::PhysicalClock;
+    use std::os::unix::fs::MetadataExt;
+
+    let live = Live::new("segment-v2-stamp");
+    live.device();
+    let mut reader = live.behind(|| {
+        super::segment_v2::SegmentV2::stamped(
+            std::fs::File::open(&live.segment).ok(),
+            std::fs::File::open(&live.marker).ok(),
+            3,
+            100_000_000,
+        )
+    });
+    assert_eq!(reader.writer(), ClockWriter::Target);
+    assert_eq!(
+        cause(reader.read()),
+        None,
+        "premise: the body of the unchanged file is trusted"
+    );
+    let file = std::fs::metadata(&live.segment).unwrap().ino();
+    let same = std::fs::read(&live.segment).unwrap();
+    std::fs::write(&live.segment, same).unwrap();
+    assert_eq!(
+        std::fs::metadata(&live.segment).unwrap().ino(),
+        file,
+        "premise: the rewrite keeps the file"
+    );
+    assert_eq!(cause(reader.read()), Some(Untrusted::UnorderedWriter));
+    std::thread::sleep(TICKS);
+    assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
 }
 
 #[test]
