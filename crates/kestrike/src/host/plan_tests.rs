@@ -2699,13 +2699,12 @@ fn changed_over(config: Config, (tenures, seconds): (u64, u64), stepping: Steppi
     let changes = seconds * 10_000 / CHANGE_ROUNDS;
     let named = |change: u64| (object_key((change % 16) as u8 + 1), 1 + change / 16);
     let (mut put_next, mut refused, mut acknowledged) = (0_u64, 0_u64, 0_u64);
-    let mut cached: Vec<(u64, bool)> = Vec::new();
+    let mut cached: Vec<u64> = Vec::new();
     for tenure in 0..tenures {
         let (first, last) = (tenure * changes, tenure + 1 == tenures);
         let (mut upload, mut rounds, mut began) = (None, 0_u64, None::<u64>);
-        let mut waiting: Vec<(u64, u64, Option<u64>)> = (cached.drain(..))
-            .map(|(change, _)| (change, 0, None))
-            .collect();
+        let mut waiting: Vec<(u64, u64, Option<u64>)> =
+            (cached.drain(..)).map(|change| (change, 0, None)).collect();
         let mut cut = None::<Volume>;
         let script = &mut |round: &mut Round<'_, '_>| {
             rounds += 1;
@@ -2767,7 +2766,7 @@ fn changed_over(config: Config, (tenures, seconds): (u64, u64), stepping: Steppi
             exit == Exit::Stopped || cut.is_some(),
             "tenure {tenure}: {exit:?}"
         );
-        cached = waiting.iter().map(|&(change, ..)| (change, true)).collect();
+        cached = waiting.iter().map(|&(change, ..)| change).collect();
         if let Some(cut) = cut {
             volume = cut;
         }
