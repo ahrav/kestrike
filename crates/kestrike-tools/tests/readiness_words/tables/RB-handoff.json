@@ -701,7 +701,7 @@
    "region": [{"after": "pub(super) fn held("}, {"before": "\n}\n"}],
    "count": {"let unserved = need == Some(Need::Standby)": 1,
              "|| record.standby != Some(to)": 1,
-             "|| displaced(records, slot, live).is_some();": 1,
+             "|| displaced(view, records, slot).is_some();": 1,
              "let undelivered = unserved && idle(view, action, record.active);": 1,
              "if !standing {\n                return None;\n            }\n            let need = need_of(records, lost);": 1,
              "(need != Some(Need::Fresh) && !undelivered).then_some((shard, to))": 1}},
