@@ -173,7 +173,7 @@ pub enum FetchPressure {
 pub enum Outcome {
     /// START, every DATA fragment and COMPLETE arrived.
     Complete,
-    /// The owner holds no live object for the key.
+    /// The owner's reply returned no live object for the key: its lookup missed, or it withheld the hit. It proves neither absence nor deletion.
     Missing,
     /// The owner refused under pressure of this kind.
     Pressure(Status),
