@@ -185,6 +185,10 @@ impl Rounds<'_> {
         self.net.borrow_mut().set_faults(OWNER_END, faults);
     }
 
+    pub(crate) fn inject_toward_owner(&self, bytes: &[u8]) {
+        self.net.borrow_mut().inject(OWNER_END, bytes);
+    }
+
     /// The carried ordinal the network gives its next datagram: a datagram sent after this call carries it or a
     /// later one.
     pub(crate) fn carried(&self) -> u64 {

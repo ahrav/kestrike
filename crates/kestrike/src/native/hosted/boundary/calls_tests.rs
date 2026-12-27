@@ -1602,6 +1602,7 @@ fn held(seed: u8, active: bool) -> PeerRow {
             activations: WIDE + u64::from(seed),
             active: active.then_some(session),
         },
+        other_version: None,
     }
 }
 

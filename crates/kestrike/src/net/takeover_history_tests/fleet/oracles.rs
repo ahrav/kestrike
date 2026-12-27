@@ -285,7 +285,10 @@ pub(crate) fn retained_set(report: &super::Report) -> Verdict {
         let shard = row.placement.shard;
         let entries = report.evidence.activations.iter();
         let owed = entries.filter(|(of, tenure, _, ended)| {
-            *of == shard && ended.owes_a_sweep() && !recorded_drop(report, shard, *tenure)
+            *of == shard
+                && ended.owes_a_sweep()
+                && !recorded_drop(report, shard, *tenure)
+                && !super::lost::parked_over(report, (shard, *tenure))
         });
         Retention {
             shard,
@@ -470,6 +473,12 @@ pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
         BringUp::Deposed => succeeded,
         BringUp::Fenced => fenced_at_each_look(evidence, versions, (shard, tenure)),
         BringUp::Refused => !row.blockers.is_empty(),
+        BringUp::Unlabeled => {
+            let of = |version: &&ShardRecord| {
+                super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
+            };
+            !row.blockers.is_empty() && versions.iter().filter(of).all(|v| v.label.is_none())
+        }
         BringUp::Served => true,
     }
 }
@@ -2822,7 +2831,8 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
 /// correlated hold the operator has not released.
 fn unserved(report: &super::Report) -> Vec<Verdict> {
     let settled = report.evidence.settled.iter();
-    let unserved = settled.filter(|settled| !settled.served);
+    let unserved = settled
+        .filter(|settled| !settled.served && !super::lost::silent_to_the_end(report, settled));
     let faults = (&report.volumes, &report.end_faults());
     let failed = unserved.filter_map(|settled| {
         let shard = settled.shard.get();

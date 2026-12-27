@@ -358,7 +358,6 @@ pub enum StartRefusal {
     /// `Load` carries the error `warm::destinations` returns for the start's index.
     Load(MetadataOutcome),
     Register(RegisterError),
-    /// Warm-read admission requires a coverage size.
     Unsized,
     /// The start admission ends at the attach stage when the volume's command table reaches its proven stop.
     Stopped,
@@ -409,17 +408,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
-    /// # Errors
-    ///
-    /// `admit_restart` returns `Named` when `restart::layout_holds` refuses `record` under the bound layout, then
-    /// `PageCap` when `Fencing::page_bytes` refuses `record`, then `Unsized` when `record` names a checkpoint, the
-    /// authority has a bound layout, and `coverage_bytes` is `None`. Otherwise, [`admit_start`](Self::admit_start)
-    /// determines the result.
     pub(crate) fn admit_restart(
         &self,
         next: &NextStart<'_>,
         record: &crate::failover::records::ShardRecord,
-        coverage_bytes: Option<usize>,
+        covered: bool,
     ) -> Result<(), StartRefusal> {
         let layout = self.authority.bound_layout();
         let held = layout
@@ -432,12 +425,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(StartRefusal::PageCap);
         }
         let source = match (record.checkpoint, layout.as_ref()) {
+            (Some(_), Some(_)) if !covered => return Err(StartRefusal::Unsized),
             (Some(named), Some(layout)) => Some(Sourced {
                 layout,
                 named,
                 cut: record.cut,
                 ancestry: record.ancestry.as_slice(),
-                coverage_bytes: coverage_bytes.ok_or(StartRefusal::Unsized)?,
             }),
             _ => None,
         };

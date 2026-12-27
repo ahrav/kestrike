@@ -519,8 +519,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let exiting = self.roll_active() || self.restart_accepted();
             return self.unreplaced(owner, planned || exiting);
         }
-        // A planned exit under way and an accepted restart each hold the elective starts.
-        if (self.roll_active() || self.restart_accepted()) && !planned {
+        if !planned
+            && (self.roll_active() || self.restart_accepted() || self.roll_starting(owner, now))
+        {
             return Ok(Pass::Idle);
         }
         let (planned_restart, fill_stopped) = (planned, planned);
@@ -625,6 +626,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
             }
         }
+    }
+
+    pub(super) fn own_cut<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<u64> {
+        let session = owner.tenure().get();
+        (self.read.as_ref().map(Read::value))
+            .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session))
+            .map(|record| record.cut)
     }
 
     fn unreplaced<'a, D: Disk, T: Datagrams<'a>>(
