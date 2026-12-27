@@ -5,6 +5,7 @@
 //! - WRITE-ORDER: a replacement tick that writes uses one of these call sequences: `Reconciler::claim`,
 //!   `create_attempt`, `record_attach_bound`, `supersede` followed by `retire`, or `retire_created` followed by
 //!   `abandon`.
+//! - ATTEMPTS-BY-LIST: `abandon` retires the attempt's disk, so the directory's disk list bounds the attempts.
 
 use std::collections::BTreeMap;
 
