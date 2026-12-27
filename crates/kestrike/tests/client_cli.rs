@@ -3,7 +3,8 @@
 //! with one line, written with no lock held, runs the stop's words
 //! whatever the records read and
 //! judges the end record behind them, ends a start that cannot run
-//! ahead of any stage, ends a start, a `check` and refused words whose
+//! ahead of any stage, one over an end record of a held release among
+//! them, with that record left, ends a start, a `check` and refused words whose
 //! writes meet the file size limit by their status, refuses a directory named through a process-relative
 //! link, and waits for the state directory's lock where
 //! another holder has it. These tests spawn
@@ -1169,7 +1170,7 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
             "PortStop",
             false,
             format!(
-                "kestrike-client: {freed}the release held: END format=1 word=serve run=0f8fad5b-d9cb-469f-a165-70867728950a ready=true failed=none held=PortStop page=2048kB backing=1 first={ten} arena={nine} environment={nine} share={zero} second={six} third={ten} stayed={zero} ok=false\n"
+                "kestrike-client: {freed}the release held: END format=1 word=serve run=0f8fad5b-d9cb-469f-a165-70867728950a ready=true failed=none held=PortStop page=2048kB backing=1 first={ten} arena={nine} environment={nine} share={zero} second={six} view=unasked third={ten} stayed={zero} ok=false\n"
             ),
         ),
         (
@@ -1218,6 +1219,18 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         assert!(!said.contains("End {"), "{word} {counts:?} {held}: {said}");
         fs::remove_file(&end).unwrap();
     }
+    // The held record with a reading between its second and its third count: the line holds the pair as the record holds it.
+    end_record(&planted, ("serve", A), good, "PortStop", false);
+    let unread = fs::read_to_string(&planted).unwrap();
+    let second = format!("second={six}\n");
+    let read = unread.replacen(&second, &format!("{second}view={nine}\n"), 1);
+    assert_ne!(read, unread, "the record holds its second count");
+    fs::write(&planted, read).unwrap();
+    let (status, said) = stop(&ended);
+    assert_eq!(status, Some(1), "a held record with a reading");
+    let pair = format!(" second={six} view={nine} third={ten} ");
+    assert!(said.contains(&pair), "{said}");
+    fs::remove_file(&end).unwrap();
     let sizes: String = (3..153).map(|size| format!("{size}kB:0,")).collect();
     let many = [ten, six, ten].map(|count| format!("{sizes}{count}"));
     let many = [many[0].as_str(), many[1].as_str(), many[2].as_str()];
@@ -1321,6 +1334,75 @@ fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) -> String {
     assert!(stderr.contains(reason), "{step}: {stderr}");
     assert!(output.stdout.is_empty(), "{step}");
     stderr.into_owned()
+}
+
+/// A start whose state directory holds a whole end record of a held
+/// release ends at 1 on that record, for `serve` and for `start-fail`
+/// alike, with the one line that names the record's run and the stage and
+/// nothing on standard output, and leaves the `end` and the `ready` record
+/// byte for byte. A `check` behind the two starts still judges that
+/// record: it answers `check:release` where the host's count is the
+/// record's first. The mappings' directory holds no `mappings` file, so a
+/// start that removes the records unread ends on its mappings, as the case
+/// below has it, and leaves the lock's entry alone.
+#[test]
+fn a_start_over_a_held_end_record_ends_at_one_and_leaves_the_records() {
+    let dir = scratch("held-start");
+    let [bound, state] = ["bound", "state"].map(|name| dir.join(name));
+    for made in [&bound, &state] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    // The record's first count is the host's where the host shows one, so the `check` behind the starts reaches the release.
+    let host = host_count();
+    let first = host.clone().unwrap_or_else(|| "2048kB:10".to_owned());
+    let second = lowered(&first).unwrap_or_else(|| first.clone());
+    let counts = [&first[..], &second, &first];
+    end_record(&state.join("end"), ("serve", A), counts, "PortStop", false);
+    let came_up = format!(
+        "format=1\nword=serve\nrun={A}\nfirst=2048kB:10\nsecond=2048kB:6\nstart_us=1500\nus.Arena=700\nus.Burst=40\n"
+    );
+    written(&state.join("ready"), &came_up);
+    // Each record by its name with its text, so a failure names the record that went or changed.
+    let records = || -> Vec<(String, String)> {
+        let kept = files(&state)
+            .into_iter()
+            .filter(|(name, _)| name != "bind.lock");
+        kept.map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap()))
+            .collect()
+    };
+    let stood = records();
+    let held = format!(
+        "kestrike-client: the state directory: its end record names run={A}, whose release held at PortStop: that stop is unresolved, and a start begins here only once that record is gone\n"
+    );
+    for step in ["serve", "start-fail"] {
+        let said = refused(step, &state, &bound.join("mappings"), &held);
+        assert_eq!(said, held, "{step}");
+        assert_eq!(records(), stood, "{step}: both records stand");
+    }
+    let checked = client(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
+    let line = String::from_utf8(checked.stdout).unwrap();
+    let said = String::from_utf8(checked.stderr).unwrap();
+    assert_eq!(checked.status.code(), Some(0), "{said}");
+    let judged = format!("the end record names run={A} word=serve ok=false (the release held)");
+    match host {
+        None => {
+            assert_eq!(line, result(false, "\"check:count\""), "{said}");
+            assert!(said.ends_with(&format!("; {judged}\n")), "{said}");
+        }
+        Some(_) if line == result(false, "\"check:release\"") => {
+            let release =
+                format!("kestrike-client: check:release: {judged}: the release held at PortStop\n");
+            assert_eq!(said, release);
+        }
+        // Another process of the host took or returned a hugepage between this case's read of the count and the child's: the child then answers, rightly, that the counts differ, of the same record.
+        Some(_) => {
+            assert_eq!(line, result(false, "\"check:unequal\""), "{said}");
+            let unequal = format!("kestrike-client: check:unequal: {judged}: ");
+            assert!(said.starts_with(&unequal), "{said}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A start that cannot run ends at 1 ahead of any stage and prints nothing
