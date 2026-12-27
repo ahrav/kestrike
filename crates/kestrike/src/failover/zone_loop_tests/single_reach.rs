@@ -472,6 +472,37 @@ fn unvalued() -> VolumeCondition {
 }
 
 #[test]
+fn a_parked_entry_counts_on_attached_reach_only_where_the_listing_shows_the_volume() {
+    type Fault = fn(&mut Cell);
+    let faults: [(&str, Fault); 2] = [
+        ("a whole listing without the volume", |cell| {
+            let volumes = &mut cell.fixture.world.volumes;
+            volumes.retain(|listed| listed.volume != volume(1));
+        }),
+        ("a failed listing of volumes", |cell| {
+            cell.fixture.world.faults.volumes = true;
+        }),
+    ];
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = single_cell(reach, labeled(LabelState::Pending));
+        let own = Some(parked(&cell, Metadata::OtherDevice));
+        assert!(next(&mut cell, own).is_none(), "{reach:?}: a first report");
+        for (row, fault) in faults {
+            let row = format!("{reach:?}: {row}");
+            let evidence = next(&mut cell, own);
+            provisions(&cell, evidence, &format!("{row}: ahead of it"));
+            let whole = cell.fixture.world.volumes.clone();
+            fault(&mut cell);
+            let evidence = next(&mut cell, own);
+            assert_eq!(evidence.is_some(), reach == Reach::Instance, "{row}");
+            cell.fixture.world.volumes = whole;
+            cell.fixture.world.faults.volumes = false;
+        }
+        cell.clean();
+    }
+}
+
+#[test]
 fn a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second_fact_alone() {
     let committed = labeled(LabelState::Committed);
     let mut cell = single_cell(Reach::Attached, committed);

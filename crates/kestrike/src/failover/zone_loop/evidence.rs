@@ -1196,7 +1196,7 @@ impl VolumeMemory {
     }
 
     pub(crate) fn error_views(&self, volume: VolumeId, tick: u64) -> Option<u32> {
-        self.current(tick)?;
+        self.current(tick)?.get(&volume)?;
         let views = |run: &u32| (*run).max(1);
         Some(self.failed.get(&volume).map_or(0, views))
     }
