@@ -903,11 +903,12 @@ impl Plan {
     /// The headroom bounds a pass's copy of its cut and its stage's units, apart from the start's budget, at that
     /// budget's size.
     pub fn serving(&self, plane: Plane, periods: Periods) -> Serving {
+        let run_units = self.shape.buffer_bytes / IO_UNIT as u32;
         Serving {
             plane: Some(plane),
             bounds: SUFFIX,
             periods,
-            capture: Some((self.capture, EngineBudget::new(BUDGET))),
+            capture: Some((self.capture, EngineBudget::new(BUDGET), run_units)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,

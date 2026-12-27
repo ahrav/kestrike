@@ -586,7 +586,14 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
             tick(&mut dev.volume, &dev.control);
             dev.volume.take_unit_for(&mut stage)
         });
-        assert_eq!(done, Some(UnitDone::Read { slot, unit }));
+        assert_eq!(
+            done,
+            Some(UnitDone::Read {
+                slot,
+                unit,
+                count: 1
+            })
+        );
     }
     let predecessor = Suffix {
         session,

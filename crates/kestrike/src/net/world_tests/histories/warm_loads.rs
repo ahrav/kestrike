@@ -846,7 +846,9 @@ fn advance_pass(world: &mut Mixed<'_, '_, '_>, now: u64, pass: &mut Pass) -> Adv
             (pass.reading, pass.submitted) = (true, false);
             Advanced::Waiting
         }
-        Some(UnitDone::Read { slot: at, unit: of }) if pass.reading && (at, of) == (slot, unit) => {
+        Some(UnitDone::Read {
+            slot: at, unit: of, ..
+        }) if pass.reading && (at, of) == (slot, unit) => {
             (pass.reading, pass.submitted) = (false, false);
             pass.unit += 1;
             Advanced::Waiting

@@ -1241,6 +1241,42 @@ struct Round<'r, 'm> {
 /// a case's own work.
 const ROUNDS: u64 = 1_400_000;
 
+/// `SlotRun` holds the turn times, in microseconds, of a tenure's first pass under [`WHOLE_SLOT`]. `started_us` is
+/// the pass's start; `given` records (time, slot, units); `proved` records (time, verification result).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SlotRun {
+    started_us: Option<u64>,
+    given: Option<(u64, u32, u32)>,
+    proved: Option<(u64, bool)>,
+}
+
+thread_local! {
+    /// The test sets the stage units for the tenure's first pass. The tenure records the pass's [`SlotRun`] here
+    /// and stops at the pass's proof.
+    static WHOLE_SLOT: Cell<Option<(u32, SlotRun)>> = const { Cell::new(None) };
+}
+
+fn slot_run<'a, D: Disk, T: crate::net::Datagrams<'a>>(
+    duties: &mut Duties<'_, Shared, MemLog, TestPlatform>,
+    owner: &Owner<'_, 'a, '_, TestPlatform, D, T>,
+    now: u64,
+) -> Option<Exit> {
+    use crate::host::duties::capture_tests::{SlotPass, slot_pass};
+    let (units, mut run) = WHOLE_SLOT.get()?;
+    let give = run.given.is_none().then_some(units);
+    match slot_pass(duties, owner, give) {
+        SlotPass::Idle => {}
+        SlotPass::Running => _ = run.started_us.get_or_insert(now),
+        SlotPass::Given { slot, units } => {
+            run.started_us.get_or_insert(now);
+            run.given = Some((now, slot, units));
+        }
+        SlotPass::Proved(verified) => run.proved = Some((now, verified)),
+    }
+    WHOLE_SLOT.set(Some((units, run)));
+    run.proved.map(|_| Exit::Stopped)
+}
+
 /// The key pairs of the index's hasher in a tenure of the cases: the first for a fresh tenure, the second for
 /// every other role, so a restart routes the keys it finds on the volume anew, as a start that draws its pair
 /// does.
@@ -1536,9 +1572,10 @@ fn served<D: Disk>(
         if stepping.store_us > 0 {
             duties.inline_lane().defer();
         }
-        if let Some((config, headroom)) = capture {
+        if let Some((config, headroom, run_units)) = capture {
             let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
             let policy = policy.expect("the start's budget holds the policy's side list");
+            let policy = policy.in_runs(run_units).expect("the plan's run");
             (duties.set_capturing(policy, headroom)).expect("the duties take the plan's policy");
         }
         if let Some((cap, least_us)) = roll {
@@ -1584,7 +1621,8 @@ fn served<D: Disk>(
             |owner, now| {
                 let duties = duties.as_mut()?;
                 if store_us == 0 {
-                    return duties.turn(owner, now);
+                    let exit = duties.turn(owner, now);
+                    return slot_run(duties, owner, now).or(exit);
                 }
                 if let Some(&submit) = submits.front()
                     && now >= submit.max(free_at) + 2 * store_us
@@ -2001,7 +2039,7 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
     }
     let plan = planned(&wide).expect("the configuration plans");
     let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), wide.periods);
-    let (policy, headroom) = serving.capture.expect("the plan gives a capture policy");
+    let (policy, headroom, _) = serving.capture.expect("the plan gives a capture policy");
     let bounds = (
         policy.n_max,
         policy.slot_bound,
@@ -4606,9 +4644,7 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
 #[path = "outside_used_media_tests.rs"]
 mod outside_used_media;
 /// The plan's 10 s cap ends the sixth tenure's first roll before its pass finishes, and the next roll takes that
-/// pass's checkpoint. The script publishes up to 995 changes per tenure after the suffix log opens, and each tenure
-/// ends in a roll. The sixth tenure's pass covers 5,200 resident entries in 128 units. From that tenure's first
-/// roll the device answers a command in 40 ms, so the pass lasts 10.24 s.
+/// pass's checkpoint.
 #[test]
 fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass() {
     use crate::failover::planned::ExitKind;
@@ -4618,7 +4654,7 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
 
     const RESIDENTS: u64 = 5_200;
     const CHANGES: u64 = 995;
-    const SLOW: u64 = 400;
+    const SLOW: u64 = 34_000;
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: 5_400,
@@ -4629,7 +4665,7 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
     let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), config.periods);
     let cap_us = serving.roll.map(|(cap, _)| cap.cap_us());
     assert_eq!(cap_us, Some(10_000_000));
-    assert_eq!(256 * SLOW * ROUND_US, 10_240_000);
+    assert_eq!(3 * SLOW * ROUND_US, 10_200_000);
     assert_eq!(delta_blocks(&plan.layout()) - SUFFIX.margin, CHANGES);
     let volume = Volume::fresh(&plan, config.volume_bytes);
     designate(&volume.store, Host::new(9));
@@ -4689,4 +4725,81 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
         .collect();
     let units = [(2, 26), (2, 50), (2, 74), (2, 99), (2, 123), (2, 128)];
     assert_eq!(passes, units, "the checkpoints");
+}
+
+#[test]
+fn a_pass_over_the_plan_s_largest_slot_ends_inside_the_capture_ceiling_at_one_millisecond_a_command()
+ {
+    const PACE: u64 = 10;
+    const UNITS: u32 = 44_758;
+    const COMMAND: u32 = 262_144;
+    assert_eq!(PACE * ROUND_US, 1_000, "premise: 1 ms a command");
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        volume_bytes: 1 << 30,
+        keys_max: 1_834_944,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let layout = plan.layout();
+    let (entries, slot_units) = (layout.entries, layout.slot_units);
+    assert_eq!((entries, slot_units), (1_835_008, UNITS), "premise");
+    assert!(
+        planned(&Config {
+            keys_max: config.keys_max + 1,
+            ..config.clone()
+        })
+        .is_err()
+    );
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    WHOLE_SLOT.set(Some((UNITS, SlotRun::default())));
+    let (mut writes, mut reads) = (Vec::new(), Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        round.pace.set(PACE);
+        let given = WHOLE_SLOT.get().and_then(|(_, run)| run.given);
+        if let Some((_, slot, units)) = given {
+            let first = layout.prefix_unit(slot, 0).expect("the slot's first unit");
+            let start = first * IO_UNIT as u64;
+            let slot = start..start + u64::from(units) * IO_UNIT as u64;
+            for event in &round.control.capture().events {
+                match *event {
+                    Captured::Submitted {
+                        operation: Operation::Write,
+                        device,
+                        ..
+                    } if slot.contains(&device.start()) => writes.push(device.byte_len()),
+                    Captured::Submitted {
+                        operation: Operation::Read,
+                        device,
+                        ..
+                    } if slot.contains(&device.start()) => reads.push(device.byte_len()),
+                    _ => {}
+                }
+            }
+        }
+        round.control.clear_capture();
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    let (_, run) = WHOLE_SLOT.take().expect("the case set the slot's units");
+    assert_eq!(exit, Exit::Stopped, "{run:?}");
+    let started = run.started_us.expect("the pass started");
+    let (proved, verified) = run.proved.expect("the pass reached its proof");
+    let ceiling_us = super::CAPTURE_CEILING_NS / 1_000;
+    assert!(
+        proved - started <= ceiling_us,
+        "the pass took {} us of the ceiling's {ceiling_us}: {} writes and {} reads",
+        proved - started,
+        writes.len(),
+        reads.len()
+    );
+    assert!(verified, "every unit read back equal");
+    let commands = UNITS.div_ceil(COMMAND / IO_UNIT as u32) as usize;
+    assert_eq!((commands, writes.len(), reads.len()), (700, 700, 700));
+    let bytes = |commands: &[u32]| commands.iter().map(|&len| u64::from(len)).sum::<u64>();
+    let slot_bytes = u64::from(UNITS) * IO_UNIT as u64;
+    assert_eq!((bytes(&writes), bytes(&reads)), (slot_bytes, slot_bytes));
+    let longest = (writes.iter().max().copied(), reads.iter().max().copied());
+    assert_eq!(longest, (Some(COMMAND), Some(COMMAND)));
 }

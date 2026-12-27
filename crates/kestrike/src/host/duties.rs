@@ -2035,7 +2035,7 @@ mod margin_tests;
 mod observed_tests;
 #[cfg(test)]
 #[path = "duties_read_fault_tests.rs"]
-mod read_fault_tests;
+pub(super) mod read_fault_tests;
 #[cfg(test)]
 #[path = "duties_reclaim_tests.rs"]
 mod reclaim_tests;

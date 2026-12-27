@@ -2635,7 +2635,7 @@ fn a_step_outstanding_during_the_unit_commands_holds_the_pass() {
                     Some((unit, _)) => {
                         while inline.release() {}
                         window = None;
-                        if matches!(unit, Unit::Written(_) | Unit::Reading(_)) {
+                        if matches!(unit, Unit::Written(_) | Unit::Reading(..)) {
                             witnessed = Some(unit);
                         }
                     }
