@@ -3412,6 +3412,25 @@ fn a_cut_reserves_a_chunk_only_under_its_budget() {
     );
 }
 
+#[test]
+fn a_walk_turn_of_one_extent_members_reserves_at_most_the_turn_s_reserve() {
+    use crate::storage::EngineBudget;
+    let turn = crate::failover::records::UNIT_ENTRIES as usize;
+    let mut cut = Cut::new();
+    let mut chunks = 0;
+    for at in 0..400 {
+        let (held, reserve) = (cut.bytes(), cut.turn_reserve());
+        for slot in turn * at..turn * (at + 1) {
+            cut.push(&entry(slot, 2, 0), &EngineBudget::unlimited())
+                .unwrap();
+        }
+        let reserved = cut.bytes() - held;
+        assert!(reserved <= reserve, "turn {at}: {reserved} past {reserve}");
+        chunks += usize::from(reserved > 0);
+    }
+    assert!(chunks > 8, "premise: the chunk list grew twice");
+}
+
 /// A recycled cut is empty, hands back its side list, and refills the chunks it reserved: a second walk of no more
 /// words than the first reserves nothing, so it fits a budget of the bytes the cut already holds, and it encodes to
 /// the units of its own entries. A member larger than the kept chunk behind the one in use takes a chunk of its
