@@ -33,7 +33,7 @@ const UNITS: usize = 16;
 /// keeps this many free.
 const RESERVE: usize = crate::storage::IO_UNIT;
 
-fn watermarks(low_units: u64, min_free_slots: usize) -> VolumeWatermarks {
+pub(super) fn watermarks(low_units: u64, min_free_slots: usize) -> VolumeWatermarks {
     VolumeWatermarks {
         low_units,
         min_free_slots,
@@ -55,7 +55,7 @@ fn storage_on(units: usize, marks: Option<VolumeWatermarks>) -> Storage<TestPlat
 }
 
 /// As [`storage_on`], admitting bodies of up to `body_cap` bytes.
-fn storage_capped(
+pub(super) fn storage_capped(
     units: usize,
     marks: Option<VolumeWatermarks>,
     body_cap: usize,
@@ -116,7 +116,7 @@ pub(super) fn ready(low_units: u64) -> Storage<TestPlatform> {
     storage_with(Some(watermarks(low_units, 1)))
 }
 
-fn generous() -> WorkBudget {
+pub(super) fn generous() -> WorkBudget {
     WorkBudget::new(1 << 16)
 }
 
@@ -127,7 +127,7 @@ fn open(result: Result<Maintained, MaintainError>) -> MaintainReport {
     }
 }
 
-fn maintain(storage: &Storage<TestPlatform>) -> MaintainReport {
+pub(super) fn maintain(storage: &Storage<TestPlatform>) -> MaintainReport {
     open(storage.maintain(&mut generous()))
 }
 
@@ -2319,7 +2319,7 @@ const RUN_SLOTS: usize = 160;
 const FRAGMENTED_LOW: u64 = 144;
 
 /// A publishable body whose record charges `units` units.
-fn resident(units: usize) -> Vec<u8> {
+pub(super) fn resident(units: usize) -> Vec<u8> {
     vec![7; units * crate::storage::IO_UNIT - 300]
 }
 
@@ -2477,7 +2477,7 @@ fn an_unread_or_fully_read_volume_places_the_object_without_waiting() {
 
 /// `reserve` returns `PayloadFull` for a 17-unit run while the reader pins returns.
 #[test]
-fn kept_run_eviction_stops_at_the_in_flight_credit_and_resumes_when_a_return_lands() {
+fn kept_run_eviction_stops_at_the_in_flight_credit_and_its_return_joins_the_run() {
     let storage = fragmented(|n| n % 2 == 0);
     let mut pinned = storage.register().unwrap();
     let protected = pinned.enter().unwrap();
@@ -2504,26 +2504,18 @@ fn kept_run_eviction_stops_at_the_in_flight_credit_and_resumes_when_a_return_lan
     );
     drop(protected);
     drop(pinned);
-    for _ in 0..40 {
-        let (free, evicted) = (
-            storage.domain_report().unwrap().free_units,
-            storage.maintain_totals().evicted,
-        );
-        maintain(&storage);
-        let domain = storage.domain_report().unwrap();
-        if domain.free_units > free {
-            assert!(
-                domain.longest_run < domain.kept_run,
-                "the return lands in a 16-unit hole between read residents: {domain:?}"
-            );
-            assert!(
-                storage.maintain_totals().evicted > evicted,
-                "the call that landed a return read the volume short"
-            );
-            return;
-        }
-    }
-    panic!("no return landed after the reader left");
+    assert_eq!(
+        evicted_by(&storage, 40),
+        0,
+        "the window's one victim is in flight"
+    );
+    let made = storage.domain_report().unwrap();
+    assert_eq!(
+        (made.longest_run, made.in_flight_units, made.free_units),
+        (48, 0, FRAGMENTED_LOW + 16),
+        "the victim held units 16 to 31 between the two lowest holes of 16 units, so its return joins them: \
+         {made:?}"
+    );
 }
 
 /// The promise reserves 127 of 144 free units in escrow, leaving 17 toward the watermark.
@@ -2736,7 +2728,7 @@ fn walled<'s>(
 }
 
 /// The victims `calls` maintenance calls evict.
-fn evicted_by(storage: &Storage<TestPlatform>, calls: usize) -> u64 {
+pub(super) fn evicted_by(storage: &Storage<TestPlatform>, calls: usize) -> u64 {
     let before = storage.maintain_totals().evicted;
     for _ in 0..calls {
         maintain(storage);
