@@ -580,7 +580,7 @@ fn others(survey: &Survey, number: u32) -> usize {
     let mut shards = zone.shards.iter();
     let read = shards.find(|read| read.shard == id(number)).unwrap();
     let records = read.records.as_ref().unwrap().as_ref().unwrap();
-    records.judgement.others as usize
+    records.judgement.others
 }
 
 #[test]
