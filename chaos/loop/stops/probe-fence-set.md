@@ -423,3 +423,10 @@ receipt.
 **What the answer does not cover.** It retires pairs and orders probes. It approves no
 diff: the remaining piece of the fourth change stands before the judges, as the section
 above states, and the join lands only behind their answer.
+
+**The judges' answer, added on 2026-12-27.** A second sitting of the judges approved each
+of the four files by name on this day, as it applies to the other change's head with line
+offsets alone, the fourth as the level of the tools crate alone. The session that wrote
+this sentence read that as it was given to it, and no record of a vote. The dated note of
+`chaos/loop/log.md` on the make names the merge commit, the commit of the five fence
+receipts, each build and each run.
