@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 111 |
+| Revision | 112 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or a build that declares writes of a receipt format, 2, 3 or 4, that lies outside the declared receipt read range of the earlier artifact or of a reconciler of the zone, or step 1 cannot read that range of a reconciler of the zone, or step 1 reads a shard record stored in a format that lies outside the earlier artifact's declared shard record read range, or either of step 1's lists shows a build that declares writes of shard record format 5, 6 or 7 while the earlier artifact's declared row for the shard record reads below 7, or step 1's list of the builds that attached a device of the zone shows a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in a format that lies outside the earlier artifact's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, or the earlier artifact, a build of either of step 1's lists or a fresh reported digest is not shown to carry the closed-end rule, or a build of step 1's second list carries the unit total's rule and the earlier artifact's source revision does not, or one of those source revisions is unread, or step 1's run of the earlier artifact's clock probe on an AArch64 host does not pass or cannot be made, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the rollback's release is installed, or a `Rollback` or a `Start` of that release sent earlier has no decision read and can still install one, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past [RB-wave](RB-wave.md) step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Rollback` for a later color waits for an escalation's answer past that step's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3); or the gate holds the wave `Held` with `incompatible` on a host that owns a shard of the accepted park list, and the procedure ends with that host on its build and its shards serving, the rollout partial, and the host, the shard and its stored format recorded and escalated (step 1); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)), and the return of one host over a step of the mappings format: the gate refuses a `Rollback` across such a step, and [RB-wave](RB-wave.md) step 9 carries that host's return, in which the later build releases the record it wrote, since the earlier build's tool names no act for a record of a later format. |
@@ -318,11 +318,12 @@ A rollback below a build that holds a warm load's unit total to the entries it r
 shard record holds a history that only such a build opens. A build with that rule counts no unit for an entry
 its conversion omits, one with the absent expiry pair, one expired at the load's reading or one that the
 coverage covers, so its tenure fills the units the omission freed, and a later load that omits the entry again
-restores those fills with no unit counted for it
+restores those fills, and the omitted entry adds no unit to that load's total
 ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)).
 A build without this rule counts the units of every entry of the final set ahead of its conversion, the entries
-its conversion then omits among them. Over a history that a build with the rule opens, one whose checkpoint rows
-and suffix inserts together hold more units than the pool's capacity while the entries the load restores fit it,
+its conversion then omits among them. Over a history that a build with the rule opens, one whose final set, the
+checkpoint rows that the suffix neither removed nor superseded together with the suffix's inserts, holds more
+units than the pool's capacity while the entries the load restores fit it,
 such a build refuses `Units` with the cause `limit`. No record version tells the two builds apart. Where no
 composition drops, each start of that build is refused the same way and the checkpoint stays named; where the cold
 fallback runs and its conditions hold, the refusing tenure clears the checkpoint, and the fills that the record
@@ -333,6 +334,16 @@ restored membership and whose cut passes the suffixes that hold the fills over t
 ends the state for the history it replaces and for no later one: a build without the rule makes such a history
 itself once a load of its own omits an entry, its tenure fills the freed units and its next load counts the entry
 beside the fills.
+
+A rollback below a build that orders the refusals of a warm load's conversion can drop a checkpoint that the
+later build holds. A build with that order ends a load in which a kept entry carries a pair that the clock
+withholds with the cause `clock`, whatever else the conversion refuses, and holds. A build without it ends the
+same load with the cause of its first refused entry or piece, which can be `saved` or `limit`, and where its
+composition drops and the fallback's other conditions hold, the refusing tenure clears the checkpoint. No record
+version tells the two builds apart. No deployed composition drops at this revision
+([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)), so the order binds a zone from its
+first composition that drops: from then on every build that can start warm on a shard of the zone, the retained
+rollback artifact among them, carries it.
 
 An owner build whose table of audited clock daemons holds the entry stores a deadline with each fill of an AArch64
 volume behind the audited daemon, and from the first such fill a start of that volume with no trusted reading holds
@@ -668,7 +679,10 @@ free of a `0x8005` root.
   step 1's stop on a build without the closed-end rule, to the earlier artifact, to each build of either list as
   read here and to each digest a fresh host reports: a build that is not shown to carry the rule withholds the
   send as a list that cannot be read does, and so does a reconciler of the zone whose receipt read range cannot
-  be read. Each read of the two
+  be read. Step 1's stop on the unit total is one of the stops on those lists:
+  where a build of the second list as read here carries the rule that holds a warm load's unit total to the
+  entries it restores and the earlier artifact's source revision does not, or either source revision is unread,
+  withhold the send. Each read of the two
   lists ahead of a send takes in every stored shard record, listed and read again as step 1 states, with step 1's stop on
   a retained shard record's format applied to the earlier artifact and to the reconciler read ranges RB-activation step 11 names, and with `{approver}`'s acceptance of the park list read again against the list this read makes: a record or a format that cannot be read counts as
   a list that cannot be read, and that stop as a stop on a list. With that read, under
