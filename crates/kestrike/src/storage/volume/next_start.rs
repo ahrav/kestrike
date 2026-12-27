@@ -10,8 +10,6 @@
 //!   `reservation_limits`, the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
 //!   bounds and label. It allocates the index geometry that `IndexConfig::validate` returns and frees it at
 //!   return. Each charge lands on a copy of the start's storage budget, `next.arena_budget` or `next.budget`.
-//! - INIT-CHARGED: `admit_start` returns [`StartRefusal::Init`] with the error of `StorageCharges::of`, of
-//!   `StorageCharges::charge` over the start's storage budget, or of `arena_charged` over `next.arena_budget`.
 //! - PLAN-KEPT: `admit_start` returns [`StartRefusal::Plan`], with the member and both values, when the start's
 //!   load limits hold fewer object slots, fewer payload units, a lower entry cap or a larger clean reserve than
 //!   the serving volume's, or a record chunk length different from the serving volume's.
@@ -37,12 +35,13 @@ use super::super::capture::MembersUnread;
 use super::super::config::{ConfigError, StorageConfig};
 use super::super::device::{
     AttachShape, BufferConfig, BufferConfigError, Disk, ReservationLimits, ShapeRefusal,
-    arena_charged,
+    arena_admitted,
 };
-use super::super::init::{InitError, StorageCharges};
+use super::super::init::{self, InitError};
 use super::super::ledger::EngineBudget;
 use super::super::mapping::Region;
 use super::super::os::Platform;
+use super::super::placement::PlacementConfig;
 use super::super::portable::{ClockContract, ClockReason, ClockScale, ProviderShape, StartReading};
 use super::super::recovery::{LoadLimits, LoadRefusal, MetadataOutcome};
 use super::super::register::RegisterError;
@@ -59,6 +58,7 @@ use crate::index::{GeometryError, IndexConfig, Ratio, ValidatedIndex};
 #[derive(Clone, Copy)]
 pub struct NextStart<'c> {
     pub storage: StorageConfig,
+    pub placement: PlacementConfig,
     pub index: Option<IndexConfig<'c>>,
     pub buffers: BufferConfig<'c>,
     pub depth: u16,
@@ -420,15 +420,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(|index| index.validate(&config))
             .transpose()
             .map_err(StartRefusal::Index)?;
-        let charges = StorageCharges::of(&config, index.as_ref()).map_err(StartRefusal::Init)?;
-        (charges.charge(&mut config.engine_budget())).map_err(StartRefusal::Init)?;
+        init::admitted(
+            &config,
+            index.as_ref(),
+            &next.placement,
+            &self.storage.platform,
+        )
+        .map_err(StartRefusal::Init)?;
         let overflow = InitError::ControlLayoutOverflow {
             region: Region::Root,
         };
         let composed =
             Composed::planned(&config, index.as_ref()).ok_or(StartRefusal::Init(overflow))?;
         let buffers = next.buffers.validate().map_err(StartRefusal::Buffers)?;
-        arena_charged(&buffers, &next.arena_budget).map_err(StartRefusal::Init)?;
+        arena_admitted(&buffers, self.arena.platform(), &next.arena_budget)
+            .map_err(StartRefusal::Init)?;
         let disk = self.table.reached().ok_or(StartRefusal::Stopped)?;
         let authority = &self.authority;
         let lent = Lent {

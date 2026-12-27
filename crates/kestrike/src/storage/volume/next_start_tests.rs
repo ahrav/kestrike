@@ -11,7 +11,8 @@ use super::super::device::{
     ReservationLimits, ShapeMember, ShapeRefusal, TableError,
 };
 use super::super::ledger::EngineBudget;
-use super::super::placement::PlacementConfig;
+use super::super::mapping::Region;
+use super::super::placement::{NodeMask, PlacementConfig, PlacementError};
 use super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use super::super::portable::{
     ClockContractFailure, ClockInput, ClockOther, ClockReason, ClockScale, PhysicalClock,
@@ -52,6 +53,8 @@ pub(crate) struct Composition {
     pub(crate) shards: Vec<usize>,
     pub(crate) fills: Vec<usize>,
     pub(crate) pools: Vec<PoolSpec>,
+    pub(crate) nodes: NodeMask,
+    pub(crate) placement: PlacementConfig,
     pub(crate) depth: u16,
     pub(crate) tick: TickConfig,
     pub(crate) clock: ProviderShape,
@@ -90,6 +93,10 @@ pub(crate) const READY: StartReading = StartReading {
 
 type Serving = fn() -> Box<dyn ServingClock>;
 
+fn node(node: usize) -> NodeMask {
+    NodeMask::from_nodes(&[node]).expect("a node below the mask's width")
+}
+
 fn zero_clock() -> Box<dyn ServingClock> {
     Box::new(super::gate_fixture::ZeroClock)
 }
@@ -122,6 +129,8 @@ impl Composition {
             shards: SHARDS.to_vec(),
             fills: FILLS.to_vec(),
             pools,
+            nodes: node(0),
+            placement: PlacementConfig { control_home: 0 },
             depth: DEPTH,
             tick: TICK,
             clock: ProviderShape::of(&*ScriptedClock::trusted()),
@@ -161,11 +170,19 @@ impl Composition {
         self
     }
 
+    fn buffers(&self) -> super::super::device::BufferConfig<'_> {
+        super::super::device::BufferConfig {
+            nodes: self.nodes,
+            ..buffer_config(&self.pools)
+        }
+    }
+
     pub(crate) fn start(&self) -> NextStart<'_> {
         NextStart {
             storage: self.storage,
+            placement: self.placement,
             index: Some(self.index()),
-            buffers: buffer_config(&self.pools),
+            buffers: self.buffers(),
             depth: self.depth,
             tick: self.tick,
             clock: self.clock,
@@ -392,7 +409,7 @@ fn started_on(
     let index = next.index.expect("an indexed composition");
     let index = index.validate(&config).map_err(StartRefusal::Index)?;
     let buffers = next.buffers.validate().map_err(StartRefusal::Buffers)?;
-    let placement = PlacementConfig { control_home: 0 };
+    let placement = composition.placement;
     let storage = Storage::initialize_indexed(&config, index, &placement, TestPlatform::heap(PAGE))
         .map_err(|failure| StartRefusal::Init(failure.error))?;
     let mut arena_budget = next.arena_budget;
@@ -571,6 +588,26 @@ const REFUSED: &[(&str, Change, &str)] = &[
         |c| c.limits = Some(gate_fixture::limits()),
         "attach",
     ),
+    (
+        "a page size of 8192 on a host whose pages hold 4096",
+        |c| c.storage.page_size = 2 * PAGE,
+        "initialize",
+    ),
+    (
+        "a control home on node 3, which holds no memory",
+        |c| c.placement.control_home = 3,
+        "initialize",
+    ),
+    (
+        "a volume on node 2, which the cpuset withholds",
+        |c| c.storage.volume.nodes = node(2),
+        "initialize",
+    ),
+    (
+        "buffers on node 4, which the host lacks",
+        |c| c.nodes = node(4),
+        "initialize",
+    ),
 ];
 
 #[test]
@@ -624,6 +661,49 @@ fn the_read_commands_and_the_chunk_length_of_the_wave_refuse_by_their_attach_err
         admitted(&buffers, &written),
         Err(StartRefusal::Buffers(refused))
     );
+}
+
+#[test]
+fn a_page_size_or_a_node_the_host_refuses_is_refused_by_the_initialization_s_own_error() {
+    use super::super::InitError;
+    let written = written();
+    let placed = |error| InitError::Placement(error);
+    let cases: [(Change, InitError); 4] = [
+        (
+            REFUSED[14].1,
+            InitError::PageSizeMismatch {
+                configured: 2 * PAGE,
+                actual: PAGE,
+            },
+        ),
+        (
+            REFUSED[15].1,
+            placed(PlacementError::NodeWithoutMemory {
+                region: Region::Root,
+                node: 3,
+            }),
+        ),
+        (
+            REFUSED[16].1,
+            placed(PlacementError::NodeNotAllowed {
+                region: Region::Control,
+                node: 2,
+            }),
+        ),
+        (
+            REFUSED[17].1,
+            placed(PlacementError::NodeDoesNotExist {
+                region: Region::Buffers,
+                node: 4,
+            }),
+        ),
+    ];
+    for (change, error) in cases {
+        let composition = Composition::fixture(POOLS, BUDGET).changed(change);
+        let refused = Err(StartRefusal::Init(error));
+        assert_eq!(started(&composition, &written), refused, "the start");
+        assert_eq!(admitted(&composition, &written), refused, "the admission");
+    }
 }
 
 #[test]
