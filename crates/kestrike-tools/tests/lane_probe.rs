@@ -14,7 +14,7 @@ use kestrike_tools::text::newlines;
 use kestrike_tools::tools::lane_probe::USAGE;
 
 use crate::paths::tests::Scratch;
-use crate::restart::bounded;
+use crate::restart::{bounded, without_token_with};
 use crate::rust_lane_workflows::workflow::read;
 use crate::scratch_support::scratch_root;
 
@@ -105,6 +105,19 @@ fn a_command_that_ends_with_the_status_and_states_the_line_first_passes_with_its
         assert_eq!(ran.status.code(), Some(0), "{row}: {out}{err}");
         assert_eq!((out.as_str(), err.as_str()), ("", copied), "{row}");
     }
+}
+
+/// The helper's removal of exported functions, held end to end. This test executable is started again
+/// over the case above, whose programs call `echo`, with a function `echo` exported to that start alone
+/// that puts a word ahead of what `echo` writes; the case runs there and passes. Without the helper's
+/// loop the function reaches each program and that case fails on its first row. The programs' `bash` is
+/// found along `PATH`, so a helper that emptied the tool's environment fails here as well. The case
+/// shows the removal as `bash` reads it and sets no variable of this process.
+#[test]
+fn an_exported_shell_function_of_the_caller_reaches_no_command_of_the_cases() {
+    const CASE: &str = "lane_probe::a_command_that_ends_with_the_status_and_states_the_line_first_passes_with_its_standard_error_copied";
+    let exported = [("BASH_FUNC_echo%%", "() { builtin echo \"x $*\"; }")];
+    without_token_with(CASE, &[], &exported).passed();
 }
 
 /// Every other ending exits 1 with one line behind the command's standard error, which names each
