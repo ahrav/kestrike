@@ -753,6 +753,38 @@ mod init {
         }
     }
 
+    #[test]
+    fn a_file_of_format_1_ends_each_command_at_exit_2_on_a_line_that_names_replacement() {
+        let scratch = Scratch::new("former-format");
+        let layout = json!({ "units": 64, "slots": 3, "slot_units": 3, "entries": 64 });
+        for replacement in [Some(layout), None] {
+            let config = scratch.config(|config| {
+                config["format"] = json!(1);
+                if let Some(layout) = &replacement {
+                    config["replacement"] = layout.clone();
+                }
+            });
+            let line = format!(
+                "kestrike-reconciler: {}: configuration file: format 1, expected 2, which states no \
+                 `replacement`\n",
+                config.display()
+            );
+            let candidate = scratch.path().join("directory.json");
+            for name in ["init", "run", "verdict", "check"] {
+                let mut args = vec![name.as_ref(), "--config".as_ref(), config.as_os_str()];
+                if name == "check" {
+                    args.extend(["--candidate".as_ref(), candidate.as_os_str()]);
+                }
+                let output = binary(&args);
+                assert_eq!(output.status.code(), Some(2), "{name}");
+                assert!(output.stdout.is_empty(), "{name}: {output:?}");
+                assert_eq!(stderr(&output), line, "{name}");
+                let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
+                assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
+            }
+        }
+    }
+
     /// `/proc/self/root` names the process's root, so the path reaches the configuration file through links of
     /// procfs. `init` and `run` load by the walk, which refuses such a link by name, ahead of the state
     /// directory's creation. `verdict` loads as the kernel resolves the path, so it reads the file and refuses
@@ -3292,6 +3324,84 @@ mod runs {
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         assert_eq!(calls(&control).0, json!("Stopped"));
+    }
+
+    /// The running loop continues to print consecutive tick numbers after the configuration replacement.
+    #[test]
+    fn a_file_of_another_format_put_under_a_running_loop_ends_its_next_start_at_exit_2() {
+        let rows = [
+            (libc::SIGTERM, "rewritten-stop", 3, ""),
+            (
+                libc::SIGKILL,
+                "rewritten-kill",
+                1,
+                ", which states no `replacement`",
+            ),
+        ];
+        for (signal, name, format, clause) in rows {
+            let scratch = Scratch::new(name);
+            let mut child = spawn(&scratch, "directory");
+            let config = scratch.path().join("config.json");
+            await_line(&scratch, 0, |_| true);
+            let mut other = read_json(&config);
+            other["format"] = json!(format);
+            scratch.write("config.json", &other.to_string());
+            let printed = status_lines(&scratch).len();
+            let until = Instant::now() + Duration::from_secs(60);
+            while status_lines(&scratch).len() <= printed + 10 {
+                assert!(child.running(), "{name}: the loop ended behind the rename");
+                assert!(Instant::now() < until, "{name}: no eleven lines in 60 s");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            for (at, line) in status_lines(&scratch).iter().enumerate() {
+                let opens = format!("tick={} zone=1 shards=2 ", at + 1);
+                assert!(
+                    line.starts_with(&opens) && line.ends_with(" client=Admitted"),
+                    "{name}: {line}"
+                );
+            }
+            child.signal(signal);
+            let code = exit_code(&mut child);
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            assert_eq!(
+                code,
+                (signal == libc::SIGTERM).then_some(0),
+                "{name}: {log}"
+            );
+            assert!(!log.contains("configuration"), "{name}: {log}");
+            let state = scratch.path().join("state");
+            let held = || {
+                let mut entries: Vec<_> = fs::read_dir(&state)
+                    .unwrap()
+                    .map(|entry| {
+                        let entry = entry.unwrap();
+                        let meta = entry.metadata().unwrap();
+                        let bytes = fs::read(entry.path()).unwrap();
+                        (
+                            entry.file_name(),
+                            meta.ino(),
+                            meta.modified().unwrap(),
+                            bytes,
+                        )
+                    })
+                    .collect();
+                entries.sort();
+                entries
+            };
+            let before = held();
+            let output = command("run", &config);
+            let line = format!(
+                "kestrike-reconciler: {}: configuration file: format {format}, expected 2{clause}\n",
+                config.display()
+            );
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            assert!(output.stdout.is_empty(), "{name}: {output:?}");
+            assert_eq!(stderr(&output), line, "{name}");
+            assert!(
+                held() == before,
+                "{name}: the refused start changed the state directory"
+            );
+        }
     }
 
     #[test]
