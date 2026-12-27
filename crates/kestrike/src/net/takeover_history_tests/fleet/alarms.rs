@@ -584,7 +584,8 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | StandbyAcrossFlip
         | SupervisedKill
         | ImpairedReread
-        | ColdFallback(_) => {
+        | ColdFallback(_)
+        | SingleLoss(_) => {
             return Expected::NotJudged;
         }
         Restarts | Reaches | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause

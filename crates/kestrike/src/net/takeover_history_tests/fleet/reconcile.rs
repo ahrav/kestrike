@@ -18,7 +18,7 @@ use crate::failover::planned::REQUEST_LEN;
 use crate::failover::planned::RequestKey;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::{
-    Host, Layout, Namespace, Record, ShardRecord, VolumeId, VolumeRecord,
+    Host, Layout, Namespace, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
 };
 use crate::failover::report::ReportKey;
 use crate::failover::standbys::{Census, Need, Refusal, Zone, need};
@@ -1350,7 +1350,7 @@ pub(super) fn zone_double(fleet: &Fleet<'_>, zone: Zone) -> ZoneDouble {
     for cell in fleet
         .cells
         .iter()
-        .filter(|cell| cell.placement.zone == zone)
+        .filter(|cell| cell.placement.zone == zone && cell.reach != Reach::Instance)
     {
         let condition = VolumeCondition {
             state: ListedVolumeState::InUse,
@@ -1361,6 +1361,13 @@ pub(super) fn zone_double(fleet: &Fleet<'_>, zone: Zone) -> ZoneDouble {
             let instance = fleet.topology.members[member].instance;
             double.attach(cell.placement.volume, instance);
         }
+    }
+    let disks = fleet
+        .disks
+        .iter()
+        .map(|disk| (disk, &fleet.topology.members[disk.member]));
+    for (disk, of) in disks.filter(|(_, of)| of.zone == zone) {
+        super::lost::list_volume(&mut double, disk, of.instance);
     }
     double
 }
@@ -1611,13 +1618,13 @@ impl Fleet<'_> {
             zone_hold = began && !ended;
         }
         let listing = Listing {
-            version: 1 + u64::from(!self.recon.retired.is_empty()) + edges,
+            version: 1 + u64::from(!self.recon.retired.is_empty()) + edges + self.disk_edits(),
             zone,
             zone_hold,
             host_roles_max: self.config.shape.roles_max,
             hosts,
             shards,
-            disks: Vec::new(),
+            disks: self.listed_disks(zone),
         };
         Directory::new(listing, keys).expect("the fleet's directory")
     }
@@ -1803,7 +1810,7 @@ impl Fleet<'_> {
                 && volume.enrolled(standby).is_some()
                 && listed.is_some_and(|entry| entry.host == standby)
         });
-        serving && standby
+        serving && (standby || self.cells[at].reach != Reach::Shared)
     }
 
     pub(crate) fn settled_at(&self, live: &super::Live<'_>, at: usize) -> super::oracles::Settled {
@@ -1865,6 +1872,7 @@ impl Fleet<'_> {
         }
         order.extend(ready);
         self.plant_loss();
+        self.plant_move();
         self.plant_settled_write();
         self.plant_settled_call();
         let mut surveyed = Vec::new();
@@ -2218,7 +2226,9 @@ impl Fleet<'_> {
         for at in (0..self.cells.len()).filter(|&at| after[at] != before[at]) {
             self.reread_hosts(at);
         }
-        self.reconcilers[r].planned = survey.plan().steps.len();
+        let plan = survey.plan();
+        let picked = |step: &&Step| !plan.picks.get(&step.shard()).is_some_and(Result::is_err);
+        self.reconcilers[r].planned = plan.steps.iter().filter(picked).count();
         let status = survey.status();
         let (dead, taken, condition) = {
             let mut held = effects.borrow_mut();
@@ -2261,7 +2271,11 @@ impl Fleet<'_> {
     }
 
     pub(super) fn drop_loop(&mut self, r: usize) {
-        let until = self.round + RESTART_ROUNDS;
+        let down = match self.config.scenario {
+            Scenario::Replace(cell) => cell.down_rounds(),
+            _ => RESTART_ROUNDS,
+        };
+        let until = self.round + down;
         let actor = &mut self.reconcilers[r];
         actor.zone_loop = None;
         actor.status = Status::Down { until };
@@ -2274,6 +2288,9 @@ impl Fleet<'_> {
         let aim = match self.config.scenario {
             Scenario::Crash(cell) => self.enroll_aim(cell).map(|aim| (aim, cell.ending)),
             Scenario::Replace(cell) => self.replace_aim(cell).map(|aim| (aim, cell.ending)),
+            Scenario::SingleLoss(super::lost::Case::Stops(written, ending)) => {
+                self.stop_aim(written).map(|aim| (aim, ending))
+            }
             _ => None,
         };
         let Some((aim, ending)) = aim else {

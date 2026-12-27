@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 76 |
+| Revision | 79 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -156,6 +156,9 @@ Each line below holds before step 1. A line that holds a command is a read and c
 - **The reads of a client's state directory.**
   Where the operator file names a client state directory `{client_state_dir}`, the directory is listed first, as root, by `LC_ALL=C ls -la {client_state_dir}`, which follows no link, and each of its two records, `ready` and `end`, is read only where the listing's line of its name begins with `-`, as a regular file's does: by `LC_ALL=C grep -x 'run=.*' {client_state_dir}/ready {client_state_dir}/end`, with the name of a record that is not read left out, by `LC_ALL=C grep -x 'held=.*' {client_state_dir}/end` and by `LC_ALL=C grep -x 'ok=.*' {client_state_dir}/end`.
   No read binds a record to a boot: a `ready` record with no `end` record of its `run`, and an `end` record that reads another value than `held=none`, leave the stop unresolved whichever boot wrote them.
+  An `end` record that the program's own reader takes as whole and that reads another value than `held=none` also refuses every `kestrike-client` start of its directory, which removes no record there, so that record stands until it is removed by hand: `{escalation_owner}`, the owner of step 3's escalation, removes it and, with it, the `ready` record of the same `run`, once the host is contained, since a `ready` record left alone is itself read as unresolved.
+  A start is refused as well, and removes no record there, where its own read of an `end` entry fails with an error of the system, as over a symbolic link.
+  A start is not refused over an `end` entry that its reader reads and rejects, as a record with no line of `ok=`, or over a FIFO, a socket or a device: it removes that entry, so copy what the listing and the reads show ahead of any start.
   A record is absent only where its name is no entry of the directory: the listing prints the line of `.` and no line of that name.
   A name that the listing shows as anything but a regular file, as a symbolic link, to a file or to nothing, a FIFO, a socket, a device or a directory, is an entry whose read cannot be made, and it is not read.
   An `end` record that the listing shows as a regular file and whose read prints no line of `ok=`, the field that the record's reader requires as its last, is a read that cannot be made.
@@ -225,7 +228,9 @@ the bind has its inputs, its refusals and its verdict in
   `stop: no controller carries the serial` and keeps no name and no address, behind a `grep:` line that ends
   `No such file or directory` where no controller of the host is on `nvme`. A controller's line with empty
   fields and the word `device` as its address, `controller:  namespace:  address: device driver: `, is what the
-  block's `echo` line prints where it is run apart from the block: it names no controller. Then, in the same shell, run the second block, the read of the VFIO
+  block's `echo` line prints where it is run apart from the block: it names no controller. Where the block kept a namespace's name, read next what the
+  namespace holds, in the same shell and while the block's driver link ends in `/nvme`, since step 3's bind takes
+  the namespace from the kernel: `lsblk -f "/dev/$ns"; blkid -p "/dev/$ns"; echo "exit $?"`. Then, in the same shell, run the second block, the read of the VFIO
   posture and modules: it prints the mounts at `/sys` and under `/sys/bus`, `/sys/class` and `/sys/module` from the
   mount table, or `mount table: unreadable`; what `/sys/class/iommu` lists, whose units are the guest IOMMU the tool
   reads; what `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` holds; whether `/sys/bus/pci/drivers` lists
@@ -265,7 +270,9 @@ the bind has its inputs, its refusals and its verdict in
 - **Expected invariant:** the read prints one line: `io2`, a tab and `True`. The block prints one controller name,
   one namespace name, one PCI address and a driver link that ends in `/nvme`, then one line for the namespace, one
   for each of its partitions and one for each of the two character devices, each with its kind and its device
-  number. For a bind that takes the ENI, the metadata read prints `200` and `exit 0`: the endpoint is enabled, it
+  number. The read of the namespace prints the header line of `lsblk`, one line that holds the namespace's name
+  and nothing behind it, no line of `blkid` and `exit 2`: no file system, partition table or other signature
+  that these two reads know. For a bind that takes the ENI, the metadata read prints `200` and `exit 0`: the endpoint is enabled, it
   answered the request for a token, and that answer reached this shell. For a bind of kind `hdd` of an EBS volume,
   the read prints `st1` or `sc1`, a tab and `False` in the place of that line. The second block prints the posture
   and the modules the tool accepts:
@@ -320,7 +327,13 @@ the bind has its inputs, its refusals and its verdict in
   `record:` line holds `nvme.volume=` with `{volume_id}` in its `vol-` form, or where it prints `record: refused:`
   or `record: unread:`, escalate to `{escalation_owner}` with that read's output. Where two or more carry it, the
   tool refuses with `identity: duplicate`. A name missing, more than one of a kind, or another driver: stop. In
-  those cases the tool refuses the volume as well. The second block: any other output than its Expected invariant:
+  those cases the tool refuses the volume as well. The read of the namespace: a value behind the namespace's
+  name, a line for a partition, a line of `blkid` or another exit than 2: stop ahead of step 2 and make no bind.
+  The namespace holds a file system, a partition table or another signature, which a first format destroys, as
+  another owner's volume does where `{volume_id}` was mistyped: compare `{volume_id}` with the volume meant, and
+  escalate to `{escalation_owner}` with the read's output. The output of the Expected invariant shows no empty
+  volume: a volume this cache formatted reads so, and so does a volume of a format that these two reads do not
+  know. The second block: any other output than its Expected invariant:
   stop ahead of step 2, make no bind, and escalate to `{escalation_owner}` with the block's output. The host's
   provisioning loads the approved modules and sets the posture, and no line of this runbook loads a module, sets the
   parameter or writes the manifest. Each such output shows a state the tool refuses ahead of every driver write, but
@@ -387,7 +400,8 @@ the bind has its inputs, its refusals and its verdict in
   abandoned here are handed back once no bind is in progress and the controller is on `nvme`; for a retry
   that is pending they stay stopped; where a stop of a hosted client reads unresolved, or the client
   use of the host since the boot began cannot be established, start nothing, as the Entry conditions state.
-- **Evidence:** the read's command as run with its line, the block's printed lines, and the second block's output.
+- **Evidence:** the read's command as run with its line, the block's printed lines, the read of the namespace as
+  run with its output, and the second block's output.
   The Entry conditions' reads of a hosted client as run, with their output and time, and the operator's account of
   the client use of the host since the boot began. For the second form, in the place of the command and its line:
   the request as made, which is its action, the program that sent it with that program's version, that it went over
@@ -2195,7 +2209,8 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   receipt path replaces the receipt. A
   named step comes first: a format mismatch, a blank device under a committed label, a stale session, whose
   act is to restore the `soak-store` of the state directory that last attached the volume or to bind a
-  replacement, and a failed receipt line with no withdrawal beside it, whose act is to clear the cause its
+  replacement, a volume of shared reach that the store's label refuses (`OtherDevice`), whose act the label's
+  item below states, and a failed receipt line with no withdrawal beside it, whose act is to clear the cause its
   line names (room on the receipt's file system, a receipt that is writable, a reader on the receipt's pipe)
   and to run again once the process has exited, with a receipt path of its own where the receipt is a file: a
   run at the same path replaces what this run wrote, and it is refused while the partial receipt stands. A
@@ -2318,7 +2333,7 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   into an absent `soak-store`. A run bumps its attempt counter behind its last attach, the comparison of the
   two attaches' identities where the shape changed, and the steps that ready the controller for reservation
   commands; a run refused behind its store's open and ahead of the bump can still have written the store, as a
-  first run writes its records, so the copy behind every run is the last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
+  first run writes its records, so the copy behind every run is the last one too, but for a run that the store's label refused, whose copy the label's item below sets aside. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
   bind a replacement volume into a new state directory, or escalate. A line
   `kestrike-soak: soak watermark <path>: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the log stands as it was written`
   names a watermark log whose header another build wrote. The line rests on the file's first 64 bytes
@@ -2351,6 +2366,70 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   `CommandFailed(Acquire)` with its outcome unknown, and the controller can still grant it: that line is no
   ground for a release or a new bind. A cleanup at a clean end repairs no registration that earlier runs or
   crashes left. The unregistration the soak's teardown names is the DMA arena's.
+- A first soak formats the volume and so destroys what it holds, and the bind checks a volume's use and not its
+  contents: step 2 and the tool's count read who holds the namespace open, and step 1's read of the namespace
+  is the one read of this runbook's steps that looks at what the namespace holds. The operator identifies the namespace in step 1 and reads it there, under the
+  kernel's `nvme` driver and ahead of the bind, with `lsblk -f` and `blkid -p`; a read that finds no signature
+  shows no empty volume. The soak holds its first format back with no byte written, and fails
+  `Metadata { outcome: Unformatted }` at exit 1, in three cases: a 4,096-byte block of a root slot that is
+  neither zero nor this build's reset root holds one byte value more than 64 times, or more than 24 times in
+  one of its eight 512-byte sectors; a Btrfs or ZFS signature stands at its published place in the volume's
+  first 262,144 bytes; or a read of one of those signature places does not complete. A line on standard error
+  that begins `kestrike-soak: the first format was held back:` names the slot, the block and the count, or the
+  signature or the read, and holds no byte of the volume. The counts read every block of both root slots at
+  the unit in force: two blocks under a unit of 4,096 bytes and eight under a unit of 16,384. A 512-byte sector
+  that is all zeros is left out of both counts: it adds nothing to the block's 64 and is not itself held to
+  the 24. A failed read of a root slot
+  ends `SlotUnreadable`, and a read of a signature place that stays pending past 30 seconds ends the bootstrap
+  held, with the volume's readiness withheld and no byte written. A block without such a count is no proof
+  that a volume is empty. These pass the three checks and are formatted: data that is compressed or encrypted,
+  a short text over random bytes, data that fills whole 512-byte sectors densely and is followed by zeros, as
+  a few sectors of encoded text or a boot sector of dense code with no partition table does, and data that
+  leaves the root slots zero or untouched or lies behind byte 262,144, as an
+  ISO 9660 image does where its first 32,768 bytes are zero. `blkid -p` may name none of them, so step 1's read
+  and the operator's knowledge of the volume stay the first guard. A new volume whose unwritten bytes are
+  independent and uniform is held back with a chance of about 8 in 10^16 under a unit of 4,096 bytes and 3 in
+  10^15 under a unit of 16,384. The refused run wrote no byte, and on a volume of shared reach it left its
+  registration holding a type-2 reservation, as every run that passed its gate does: where the volume is
+  another owner's, the controller refuses the reads and writes of that owner's hosts from then on. For that
+  refusal an escalation can order a zeroing: keep the
+  receipt, the volume and its binding as they stand, start no run, release, bind, zeroing or reboot for the
+  volume, and escalate to `{escalation_owner}` with the failure's lines, the line that names the check and the
+  receipt. A zeroing that the escalation orders covers the volume's first 262,144 bytes, which hold every place
+  the three checks read. A store that stopped inside
+  its own first format asks for none: its next run formats again. Its pending label, in the shard record of a
+  volume of single reach and in `soak-store/label` of a volume of shared reach, lets the counts of root slot A
+  pass over the sectors of its own reset root, where that format can have torn; a sector of another kind in
+  slot A, and every block of slot B, is counted as under no label. An owner's bring-up on a volume of shared
+  reach holds no such label: its guard rests on the volume's atomic unit, under which a root slot lands whole
+  or keeps its earlier bytes. Where a device breaks that unit, a slot A whose first sector landed beside a later
+  sector of its first 4,096-byte block that kept bytes other than zeros is held back at the next start, with the
+  alarm `first-format-held`, and takes this escalation; a tear that landed the reset root's sectors of zeros
+  alone formats again.
+  The cases of the refusal run on the simulated device alone.
+- The soak store of a volume of shared reach keeps a label record, `soak-store/label`, with the format ID that
+  store wrote: pending ahead of the format and committed at the replay. A store whose label names another
+  format ID than the volume's roots, or states that it formatted nothing, fails
+  `Metadata { outcome: OtherDevice }` at every run with no byte written, and a further run under it is no
+  remedy. That store can be another volume's, an older copy of the store that formatted this volume, as a
+  restore of the state directory's disk leaves it, or a store that ended `StaleSession` at an earlier run,
+  which marks its label as one that formatted nothing. For an older copy and for a marked store, restore whole,
+  into an absent `soak-store`, the copy made behind the last run that opened the volume; a copy made behind a
+  refused run holds the refusal's label and is none to restore. For another store's volume, run the soak under
+  the state directory whose store formatted it. Where neither can be done, or the restored store is refused
+  again, bind a replacement volume into a new state directory. A run whose mark did not reach the label record
+  prints `the label record could not be marked behind this refusal` with the error: start no run under that
+  state directory while its `soak-store/label` reads otherwise than `none`, and escalate to
+  `{escalation_owner}` with the line. A store that an earlier build made holds no label record. Its first run
+  under this build adopts the volume's roots where its earlier sessions cover them, writes the label ahead of
+  any device write, and names the adopted format ID on standard error and in the receipt's lifecycle line; a
+  store that was refused once is refused from then on. Where two state directories were ever used on one
+  volume, run the right one first under this build and move the other aside: the first to run keeps the volume.
+- The soak reads a mappings file that is a regular file which root or the running user owns and no other user
+  can write, and refuses any other file at exit 2, ahead of its receipt's open, its store and every device
+  step. A record of another format ends the run at exit 2 with
+  `kestrike-soak: mappings: OtherVersion { record: <n>, build: <m> }` and a remedy line that names step 9 of
+  [RB-wave](RB-wave.md), and the record stays as it stands.
 - The stop: SIGTERM asks a run to stop in order once the run has printed `owner serving until`; ahead of that
   line it can end the process where it stands. SIGINT and SIGHUP ask the same from that line on, each where the
   run was not started with it ignored, as under `nohup`: the line names each of the two that the run took, as

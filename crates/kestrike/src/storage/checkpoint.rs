@@ -1429,10 +1429,15 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
                 log.covered(floor);
             }
         }
+        let (head, durable) = (log.head(), log.durable());
+        #[cfg(test)]
+        let (head, durable) = SUBMITTED
+            .with(std::cell::Cell::take)
+            .unwrap_or((head, durable));
         Some(Ok(Sampled {
             suffix: log.recorded(),
-            extension: log.extension(bounds.step, bounds.margin),
-            durable: log.durable(),
+            extension: log.extension_at((head, durable), bounds.step, bounds.margin),
+            durable,
             due: SuffixDue {
                 handoff: log.handoff_due(bounds.margin),
                 publication: log.publication_due(bounds.margin),
@@ -1609,6 +1614,8 @@ thread_local! {
     /// The reads [`SlotReader::completed_copy`] copied on this thread, for the tests that a late terminal copies none.
     pub(crate) static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAILED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The next step sample on this thread consumes the stored `(head, durable)` pair.
+    pub(crate) static SUBMITTED: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

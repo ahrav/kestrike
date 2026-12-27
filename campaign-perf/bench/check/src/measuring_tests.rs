@@ -29,6 +29,10 @@ fn quarantined(root: &Path, boot: &str) -> Result<(), String> {
     crate::measuring::quarantined(root, boot, user())
 }
 
+fn quarantined_by(root: &Path, ahead: &mut dyn FnMut(&Path)) -> Result<(), String> {
+    crate::measuring::quarantined_by(root, BOOT, user(), ahead)
+}
+
 fn run_dir(root: &Path, run: &str) -> PathBuf {
     let state = root.join(run);
     fs::DirBuilder::new()
@@ -55,7 +59,8 @@ fn a_stop_mark_of_this_boot_or_of_no_boot_holds_the_next_run_and_a_stale_one_pas
     assert!(quarantined(&scratch.0, BOOT).is_err_and(|refusal| refusal.contains("reboot")));
     let scratch = Scratch::new("malformed");
     marked(&scratch.0, "malformed", b"no boot");
-    assert!(quarantined(&scratch.0, BOOT).is_err());
+    let archived = |refusal: String| refusal.contains("archive and removal of its run directory");
+    assert!(quarantined(&scratch.0, BOOT).is_err_and(archived));
     let scratch = Scratch::new("unread-boot");
     marked(&scratch.0, "stale", OTHER_BOOT.as_bytes());
     assert!(quarantined(&scratch.0, "").is_err());
@@ -156,7 +161,7 @@ fn an_exit_0_with_a_saturation_error_row_fails_by_an_assertion() {
 }
 
 #[test]
-fn the_cell_table_holds_the_fourteen_names_of_one_characterization_run() {
+fn the_cell_table_holds_the_fifteen_names_of_one_characterization_run() {
     let path = |text: &str| PathBuf::from(text);
     let (state, workload, tools, top, shape) = (
         path("/s/r"),
@@ -168,6 +173,7 @@ fn the_cell_table_holds_the_fourteen_names_of_one_characterization_run() {
     let inputs = Inputs {
         name: "r",
         device: "/dev/nvme1n1",
+        volume: "vol0123456789abcdef0",
         manifest: "/m",
         commit: "c",
         state: &state,
@@ -197,6 +203,7 @@ fn the_cell_table_holds_the_fourteen_names_of_one_characterization_run() {
         ("TOP", "/t"),
         ("CLASS", "characterization"),
         ("SHAPE", "/t/s.json"),
+        ("ADMITTED_SERIAL", "vol0123456789abcdef0"),
     ]
     .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.to_owned()));
     assert_eq!(found, wanted);
@@ -588,6 +595,114 @@ fn a_bind_record_of_this_boot_or_of_no_boot_holds_the_next_run() {
 }
 
 #[test]
+fn a_bind_record_parked_at_the_discard_name_holds_the_next_run_as_one_at_the_mappings_name_does() {
+    let record = |boot: &str| format!("format=4\ninstance=i-0123456789abcdef0\nboot={boot}\n");
+    for handoff in [false, true] {
+        let scratch = Scratch::new(if handoff { "parked-handoff" } else { "parked" });
+        let root = run_dir(&scratch.0, "root");
+        let run = run_dir(&root, "killed");
+        if handoff {
+            run_dir(&run, "cell-release");
+        }
+        let parked = run.join("cell-discard");
+        assert_eq!(quarantined(&root, BOOT), Ok(()), "no entry");
+        fs::write(&parked, record(OTHER_BOOT)).expect("written");
+        assert_eq!(quarantined(&root, BOOT), Ok(()), "another boot's record");
+        fs::write(&parked, record(BOOT)).expect("written");
+        let refusal = quarantined(&root, BOOT).expect_err("this boot's record");
+        assert!(refusal.contains("cell-discard holds a bind"), "{refusal}");
+        assert!(refusal.contains("release is unproven"), "{refusal}");
+        fs::write(&parked, b"format=4\n").expect("written");
+        let bootless = quarantined(&root, BOOT).expect_err("a record of no boot");
+        let archived = "archive and removal of its run directory";
+        assert!(bootless.contains(archived), "{bootless}");
+        fs::remove_file(&parked).expect("removed");
+        run_dir(&run, "cell-discard");
+        assert!(quarantined(&root, BOOT).is_err(), "a directory at the name");
+        fs::remove_dir(&parked).expect("removed");
+        assert_eq!(quarantined(&root, BOOT), Ok(()), "the entry removed");
+    }
+}
+
+/// The quarantine treats a bind record as stale only if the record fits within 3,276,766 bytes and its full text contains exactly one `boot=` line identifying another boot.
+#[test]
+fn a_bind_record_with_two_boot_lines_or_more_bytes_than_a_record_holds_the_next_run() {
+    let head = "format=4\ninstance=i-0123456789abcdef0\n";
+    let pad = "wc.modules=".to_owned() + &"m".repeat(4096) + "\n";
+    let long = (65_535 * 34 + (1 << 20)) + 1 - head.len() - format!("boot={OTHER_BOOT}\n").len();
+    let rows = [
+        (
+            "two lines",
+            format!("{head}boot={OTHER_BOOT}\nboot={BOOT}\n"),
+            false,
+        ),
+        (
+            "the second past the prefix",
+            format!("{head}boot={OTHER_BOOT}\n{pad}boot={BOOT}\n"),
+            false,
+        ),
+        (
+            "one line past the prefix",
+            format!("{head}{pad}boot={OTHER_BOOT}\n"),
+            true,
+        ),
+        (
+            "one byte past the bound",
+            format!("{head}boot={OTHER_BOOT}\n{}", "x".repeat(long)),
+            false,
+        ),
+        (
+            "the bound",
+            format!("{head}boot={OTHER_BOOT}\n{}", "x".repeat(long - 1)),
+            true,
+        ),
+    ];
+    for (row, record, passes) in rows {
+        for name in ["mappings", "cell-discard", "cell-release/mappings"] {
+            let scratch = Scratch::new("boots");
+            let root = run_dir(&scratch.0, "root");
+            let run = run_dir(&root, "killed");
+            run_dir(&run, "cell-release");
+            fs::write(run.join(name), &record).expect("written");
+            let read = quarantined(&root, BOOT);
+            assert_eq!(read.is_ok(), passes, "{row} at {name}: {read:?}");
+            if let Err(refusal) = read {
+                assert!(
+                    refusal.contains("release is unproven"),
+                    "{row} at {name}: {refusal}"
+                );
+            }
+        }
+    }
+}
+
+/// If a current-boot bind record moves between `mappings` and `cell-discard` just before the quarantine reads the source path, the quarantine blocks the next run and reports the destination path.
+#[test]
+fn a_bind_record_that_moves_between_its_two_names_inside_the_scan_holds_the_next_run() {
+    let record = format!("format=4\ninstance=i-0123456789abcdef0\nboot={BOOT}\n");
+    for (from, to) in [("cell-discard", "mappings"), ("mappings", "cell-discard")] {
+        let scratch = Scratch::new("moved");
+        let root = run_dir(&scratch.0, "root");
+        let run = run_dir(&root, "killed");
+        fs::write(run.join(from), &record).expect("written");
+        let mut moves = 0;
+        let read = quarantined_by(&root, &mut |path| {
+            if path == run.join(from) && moves == 0 {
+                fs::rename(run.join(from), run.join(to)).expect("renamed");
+                moves += 1;
+            }
+        });
+        assert_eq!(moves, 1, "{from} to {to}");
+        let refusal = read.expect_err("a record that stands at one of its names");
+        assert!(
+            refusal.contains(&format!("{to} holds a bind")),
+            "{from} to {to}: {refusal}"
+        );
+        assert_eq!(fs::read_to_string(run.join(to)).expect("read"), record);
+    }
+}
+
+#[test]
 fn the_run_directory_takes_mode_0700_through_its_descriptor_and_a_swapped_name_is_refused() {
     let scratch = Scratch::new("made");
     let root = run_dir(&scratch.0, "root");
@@ -739,6 +854,7 @@ fn the_measure_s_environment_names_the_contract_s_shape_record() {
     let inputs = Inputs {
         name: "r",
         device: "/dev/nvme1n1",
+        volume: "vol0123456789abcdef0",
         manifest: "/m",
         commit: found.named.id(),
         state: &state,
@@ -1056,6 +1172,7 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
     assert_eq!(text(state.join("arguments")), arguments);
     let shown = |path: PathBuf| path.to_str().expect("UTF-8").to_owned();
     let wanted = [
+        ("ADMITTED_SERIAL", "vol0123456789abcdef0".to_owned()),
         ("BYTES", "8192".to_owned()),
         ("CLASS", "characterization".to_owned()),
         ("COMMIT", COMMIT.to_owned()),

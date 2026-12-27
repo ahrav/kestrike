@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::loss::tests::receipt;
-use crate::failover::loss::{CreateError, Phase, Provider, Receipt, Request};
+use crate::failover::loss::{Phase, Receipt, Request};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     CreationSource, ERA, EventKind, Layout, Lineage, MIN_ERA, Reach, ShardRecord, VolumeId,
@@ -17,6 +17,7 @@ use crate::failover::zone_loop::observe::{ShardView, Source, ZoneView};
 use crate::failover::zone_loop::plan::{Context, Debts, Moves, Survey, Zone};
 use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::status::Exposure;
+use crate::failover::zone_loop::succession::Listed;
 use crate::net::ownership::ShardGeneration;
 use crate::storage::store::{Key, StoreError};
 use crate::storage::store_tests::OWNER;
@@ -31,9 +32,9 @@ type Picks = Vec<Result<DiskEntry, NoDisk>>;
 
 const OPEN_AND_ISSUED: [Phase; 2] = [Phase::Open, Phase::Issued];
 /// A fixture volume needs 64 prefix units plus at least two payload units.
-const NEEDED: u64 = 66;
+pub(super) const NEEDED: u64 = 66;
 
-fn named(volume: &str) -> VolumeId {
+pub(super) fn named(volume: &str) -> VolumeId {
     VolumeId::new(volume).unwrap()
 }
 
@@ -122,6 +123,7 @@ fn picks_of(view: &ZoneView, moving: &Moves, read: &DiskRecords, due: &[Due]) ->
         moving,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
@@ -357,6 +359,19 @@ fn a_free_disk_on_a_host_that_cannot_take_the_role_is_passed_over() {
         picks_under(&scene, &moving, &read, Phase::Open),
         [Ok(second)]
     );
+    let mut observation = scene.observation();
+    let view = observation.zone.as_mut().unwrap();
+    let record = scene.shards[0].record;
+    let due = (record, receipt_of(&record, Phase::Open));
+    let mut stating = |stated| {
+        let mut hosts = view.hosts.iter_mut();
+        let twelve = hosts.find(|seen| seen.entry.host == host(12)).unwrap();
+        twelve.stated = Some(super::directory::instance(stated));
+        picks_of(view, &Moves::NONE, &read, std::slice::from_ref(&due))
+    };
+    assert_eq!(stating(12), [Ok(first)]);
+    let other = "its report states another instance";
+    assert_eq!(stating(99), [Ok(second)], "{other}");
 }
 
 #[test]
@@ -390,7 +405,7 @@ fn a_full_attachment_gauge_and_the_lost_disk_s_hold_leave_the_host_its_free_disk
     );
 }
 
-fn list(cell: &mut Cell, disks: &[DiskEntry]) {
+pub(super) fn list(cell: &mut Cell, disks: &[DiskEntry]) {
     let listing = cell.fixture.listing.as_mut().unwrap();
     listing.version += 1;
     listing.disks = disks.to_vec();
@@ -415,14 +430,6 @@ fn the_loop_reads_the_record_of_each_listed_disk_past_a_failed_read() {
     assert_eq!(read[&recorded], Ok(Some(made)));
     assert_eq!(read[&absent], Ok(None));
     assert_eq!(read.len(), 4);
-}
-
-struct Takes(VolumeId);
-
-impl Provider for Takes {
-    fn create(&mut self, _token: &str, _layout: Layout) -> Result<VolumeId, CreateError> {
-        Ok(self.0)
-    }
 }
 
 #[test]
@@ -456,13 +463,13 @@ fn the_create_takes_the_disk_picked_for_an_attached_shard_and_the_next_pick_give
     let first = picked(&mut cell, &survey, (record, receipt.clone()));
     assert_eq!(first, [Ok(free)]);
     let (request, attempt) = (receipt.request, receipt.attempt);
-    let mut takes = Takes(free.volume);
+    let mut takes = Listed(free.volume);
     let steps = &mut cell.zone.reconciler;
     let made = steps.create_attempt(&gate, (request, attempt), 0, &mut takes);
     let expected = created("vol-0b1", 1);
     assert_eq!(made.0.unwrap().into_value(), expected);
     list(&mut cell, &[lower, free, neighbors]);
-    let survey = cell.tick().0;
+    let survey = cell.survey();
     let judged = judgement(&survey);
     assert_eq!((judged.others, judged.complete), (0, true));
     let issued = Receipt {

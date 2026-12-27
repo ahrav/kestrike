@@ -243,7 +243,11 @@ fn eight_starts_span_39_s_of_the_supervisor_s_backoff_and_95_s_at_starts_of_8_s(
         turn(&mut agent, 0, Some(&named()), &[]);
         let (mut starts, mut now) = (Vec::new(), S);
         for _ in 0..10 {
-            let Some(Output::Start { incarnation, ended }) = core.step(Event::Tick { now_us: now })
+            let Some(Output::Start {
+                incarnation,
+                ended,
+                unsettled: _,
+            }) = core.step(Event::Tick { now_us: now })
             else {
                 panic!("a tick at a backoff's end starts the next incarnation");
             };
@@ -296,7 +300,11 @@ fn an_agent_s_restart_adds_at_most_eight_starts_and_one_grace_188_s_at_starts_of
     turn(&mut old, 0, Some(&named()), &[]);
     let (mut starts, mut now) = (Vec::new(), S);
     for number in 1..=18 {
-        let Some(Output::Start { incarnation, ended }) = core.step(Event::Tick { now_us: now })
+        let Some(Output::Start {
+            incarnation,
+            ended,
+            unsettled: _,
+        }) = core.step(Event::Tick { now_us: now })
         else {
             panic!("a tick at a backoff's end starts the next incarnation");
         };
@@ -892,7 +900,11 @@ fn a_serving_status_replaced_in_the_cell_ahead_of_the_agent_s_take_leaves_the_co
         let mut running = None;
         for number in 1..=9_u64 {
             let now = number * 10 * S;
-            let Some(Output::Start { incarnation, ended }) = core.step(Event::Tick { now_us: now })
+            let Some(Output::Start {
+                incarnation,
+                ended,
+                unsettled: _,
+            }) = core.step(Event::Tick { now_us: now })
             else {
                 panic!("a tick behind a backoff's end starts the next incarnation");
             };
@@ -935,7 +947,11 @@ fn a_serving_status_replaced_in_the_cell_ahead_of_the_agent_s_take_leaves_the_co
             at_us: 97 * S + BACKOFF_US,
         });
         assert_eq!(wake, first, "the supervisor read the published Serving");
-        let Some(Output::Start { incarnation, ended }) = core.step(Event::Tick { now_us: 100 * S })
+        let Some(Output::Start {
+            incarnation,
+            ended,
+            unsettled: _,
+        }) = core.step(Event::Tick { now_us: 100 * S })
         else {
             panic!("a tick behind the backoff's end starts the next incarnation");
         };

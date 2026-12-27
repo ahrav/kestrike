@@ -226,7 +226,10 @@ fn started(
 ) -> (Incarnation, Option<Label>) {
     let now_us = hosting.borrow().now;
     let out = core.borrow_mut().step(Supervised::Tick { now_us });
-    let Some(Output::Start { incarnation, ended }) = out else {
+    let Some(Output::Start {
+        incarnation, ended, ..
+    }) = out
+    else {
         panic!("the core answered a due tick with {out:?}");
     };
     hosting.borrow_mut().running = incarnation.get();

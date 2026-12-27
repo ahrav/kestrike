@@ -194,6 +194,7 @@ fn a_later_detach_of_the_released_instance_restarts_the_release_settle() {
     let sent = Sent {
         at_us: resent,
         returned_us: None,
+        undated: false,
     };
     cell.zone.detached.insert(pair, sent);
     cell.zone.clean.retain(|(_, held, _), _| *held != volume(1));
@@ -2317,6 +2318,47 @@ fn the_exit_keeps_the_census_slot_of_a_lost_candidate_from_the_plan_that_ends_it
     cell.clean();
 }
 
+#[test]
+fn a_relisted_detach_whose_write_back_failed_sends_ahead_of_the_release_of_its_shard_s_slot() {
+    let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
+    let reserved = slot(&cell, 1).unwrap();
+    cell.lose(candidate.get());
+    for _ in 0..260 {
+        cell.tick();
+        if gone(&cell, 1, candidate) {
+            break;
+        }
+    }
+    assert!(gone(&cell, 1, candidate));
+    assert_eq!(slot(&cell, 1), Some(reserved));
+    (cell.fixture.world).attach(volume(1), instance(candidate.get()));
+    cell.restart();
+    let record = Key::Shard(shard(1));
+    cell.faults.borrow_mut().unwritten.push(record);
+    let before = detach_requests(&cell, 1, candidate);
+    let mut failed = 0;
+    for _ in 0..60 {
+        cell.tick();
+        failed += usize::from(cell.zone.retried.contains_key(&(shard(1), volume(1))));
+    }
+    assert!(
+        failed > 0,
+        "the write-back ahead of the relisted detach fails"
+    );
+    assert_eq!(detach_requests(&cell, 1, candidate), before);
+    cell.faults.borrow_mut().unwritten.clear();
+    for _ in 0..4 {
+        cell.tick();
+    }
+    assert_eq!(
+        detach_requests(&cell, 1, candidate),
+        before + 1,
+        "slot: {:?}",
+        slot(&cell, 1)
+    );
+}
+
 /// While shard 2's record names the candidate standby, the census keeps shard 1's slot on the candidate and shard 1
 /// defers the detach of the candidate's ended entry. When shard 2's record clears its standby, shard 1 requests one
 /// detach of the candidate's instance and marks the entry gone.
@@ -4341,6 +4383,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };

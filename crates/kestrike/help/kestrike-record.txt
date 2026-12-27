@@ -145,9 +145,13 @@ Compound values can share a line. Collections print a count and item lines:
   tenure whose device was judged lost, at the shard and the generation
   before the receipt's: its owner, its attempt counter and its label,
   committed, or uncommitted for a pending label and for no label; none
-  stands for no judged tenure) and `token`, the create request's token.
-  Format 1 carries neither mark, format 2 carries the fence's mark and
-  format 3 carries the judged tenure.
+  stands for no judged tenure), `cause` (loss, or owner-lost-unfenced
+  with the owner the loop read lost, its attempt counter and the run of
+  generations in a row so replaced) and `token`, the create request's
+  token. Format 1 carries neither mark and the cause loss, format 2
+  carries the fence's mark, format 3 carries the judged tenure, and
+  format 4 carries the cause owner-lost-unfenced with the fence's mark
+  where one stands.
 
 Hosts print by their fleet number, volumes and instances by their IDs. A
 session prints as the number g * 2^32 + a of its generation g and epoch a,

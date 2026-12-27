@@ -164,9 +164,9 @@ use crate::failover::detect::host::{
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
-    BuildIdentity, ClockTrust, Detector, Ended, Gauge, Headroom, Health, HeldShape, HostState,
-    MAX_ENTRIES, Members, Phase, RecordedRole, RecoveryOutcome, SealError, VolumeEntry, Writer,
-    held_tenure, producer_missing,
+    BuildIdentity, ClockTrust, Detector, Ended, EndedExit, Gauge, Headroom, Health, HeldShape,
+    HostState, MAX_ENTRIES, Members, Phase, RecordedRole, RecoveryOutcome, SealError, VolumeEntry,
+    Writer, ended, held_tenure, pending, producer_missing, withdrew,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{Directory, HostEntry, HostProjection, Projection};
@@ -338,6 +338,14 @@ struct Kept {
     sent_at: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Left {
+    volume: VolumeId,
+    shard: Shard,
+    incarnation: Incarnation,
+    exit: EndedExit,
+}
+
 /// The counts of the last status of a volume's incarnation that added to the progress totals, and the tenure that
 /// status named.
 #[derive(Debug, Clone, Copy)]
@@ -477,6 +485,7 @@ pub struct Agent {
     /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
     /// (INCARNATION-ORDER).
     newest: Vec<Newest>,
+    left: Vec<Left>,
     starts: Vec<(Shard, u32)>,
     /// Each record of the last sync as HELD-RESTART-LATCH reads it: the shard, the generation, the attempt count and
     /// the active volume where the record names this host owner. `None` before the first accepted sync.
@@ -569,6 +578,7 @@ impl Agent {
             latched: Vec::new(),
             carried: Vec::new(),
             newest: Vec::new(),
+            left: Vec::new(),
             starts: Vec::new(),
             synced: None,
         })
@@ -817,6 +827,17 @@ impl Agent {
                     ended: status.ended,
                     ..own
                 };
+                let left = (self.left.iter()).find(|left| {
+                    (left.volume, left.shard) == (status.volume, status.shard)
+                        && left.incarnation < status.incarnation
+                });
+                let carrying = left.map(|left| VolumeEntry {
+                    ended_exit: Some(left.exit),
+                    ..entry
+                });
+                let entry = carrying
+                    .filter(|entry| entry.encode().is_ok())
+                    .unwrap_or(entry);
                 entry.encode().is_ok().then_some(entry)
             };
             // The latch of a hold on a collided or metadata-failed load stands at the place of its volume's fresh row
@@ -1055,6 +1076,12 @@ impl Agent {
         older || (at_or_bumped && owned == Some(held.volume))
     }
 
+    fn passed(left: &Left, &(shard, generation, attempts, owned): &Listed) -> bool {
+        let (exited, epoch) = left.exit.tenure;
+        let next = (epoch.get() / 2).saturating_add(1);
+        shard == left.shard && owned.is_some() && (generation, attempts) > (exited, next)
+    }
+
     fn receive(&mut self, statuses: &[Status], now: u64) {
         for status in statuses {
             // INCARNATION-ORDER: a status of an incarnation below the volume's newest is a predecessor's late one.
@@ -1187,6 +1214,45 @@ impl Agent {
                 None => self.statuses.push(received),
             }
             (self.unreported).retain(|&(shard, volume, _)| (shard, volume) != role);
+            self.leave(status);
+        }
+    }
+
+    fn leave(&mut self, status: &Status) {
+        let own = Self::own_entry(status);
+        let Some((entry, exit)) = own.and_then(|entry| Some((entry, entry.exit?))) else {
+            return;
+        };
+        let at = (self.left.iter()).position(|kept| kept.volume == status.volume);
+        let kept = at.map(|at| self.left[at]).filter(|kept| {
+            kept.incarnation == status.incarnation
+                && Some(kept.exit.tenure) == entry.tenure
+                && kept.exit.exit.operation == exit.operation
+        });
+        if kept.is_some_and(|kept| ended(&kept.exit.exit) || pending(exit.status)) {
+            return;
+        }
+        let left = (entry.tenure)
+            .filter(|_| withdrew(exit.status))
+            .map(|tenure| Left {
+                volume: status.volume,
+                shard: status.shard,
+                incarnation: status.incarnation,
+                exit: EndedExit {
+                    exit,
+                    tenure,
+                    withdrawal: entry.withdrawal,
+                },
+            });
+        let view = self.synced.as_deref().unwrap_or_default();
+        let left = left.filter(|left| !view.iter().any(|listed| Self::passed(left, listed)));
+        match (left, at) {
+            (Some(left), Some(at)) => self.left[at] = left,
+            (Some(left), None) => self.left.push(left),
+            (None, Some(at)) => {
+                self.left.swap_remove(at);
+            }
+            (None, None) => {}
         }
     }
 
@@ -1332,6 +1398,7 @@ impl Agent {
         };
         view.extend(sync.records.iter().map(listed));
         (self.latched).retain(|held| view.iter().any(|listed| Self::stands(held, listed)));
+        (self.left).retain(|left| !view.iter().any(|listed| Self::passed(left, listed)));
         let latched = &self.latched;
         (self.carried).retain(|&(volume, _)| latched.iter().any(|held| held.volume == volume));
         self.synced = Some(view);

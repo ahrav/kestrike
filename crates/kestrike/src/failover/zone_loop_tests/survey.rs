@@ -178,6 +178,7 @@ fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecor
         spare: None,
         receipt: None,
         replacement: None,
+        page_zero: None,
         entries: vec![(record.owner, serves(&record))],
         held: false,
         unsent: false,
@@ -317,11 +318,17 @@ impl Scene {
                 directory,
                 hosts,
                 terminated: Vec::new(),
+                late_instances: false,
+                late_volumes: false,
                 volumes: Ok(self.volumes.clone()),
                 sighted: Vec::new(),
                 census: Ok(self.census.clone()),
                 shards,
                 unnamed: Some(0),
+                proved: BTreeMap::new(),
+                disks: BTreeMap::new(),
+                dropped: BTreeSet::new(),
+                named: BTreeSet::new(),
             }),
             dropped: 0,
             refused: Vec::new(),
@@ -369,6 +376,7 @@ fn plan_holding(
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -417,6 +425,7 @@ fn plan_at(
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -459,6 +468,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[(u32, u64)]) ->
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -493,6 +503,7 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         moving,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -791,6 +802,7 @@ fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -1389,6 +1401,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             moving: &Moves::NONE,
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
+            replacing: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
             fenced: &BTreeSet::new(),
         };
@@ -2511,6 +2524,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -3295,6 +3309,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             moving: &Moves::NONE,
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
+            replacing: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
             fenced: &BTreeSet::new(),
         };
@@ -4830,6 +4845,7 @@ fn plan_seen(
         moving,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -5512,6 +5528,7 @@ fn plan_exposed(scene: &Scene, bounds: &ZoneBounds, exposure: &Exposure) -> Plan
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -8074,6 +8091,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -8302,6 +8320,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             moving: &Moves::NONE,
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
+            replacing: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
             fenced: &BTreeSet::new(),
         };
@@ -9088,6 +9107,133 @@ fn replacements_take_inflight_units_for_provider_work_alone() {
         [1, 2],
         "an open receipt of a layout the created rule refuses keeps its alarm step and leaves the unit to shard 2"
     );
+}
+
+fn exit_scene(
+    owner: HostEvidence,
+    page: crate::failover::reconcile::PageZero,
+    phase: crate::failover::loss::Phase,
+) -> Scene {
+    use crate::failover::loss::{Cause, Receipt};
+    let mut scene = Scene::standby_needs(2);
+    scene.verdicts.insert(OWNER, owner);
+    let cause = Cause::OwnerLostUnfenced {
+        owner: host(OWNER),
+        attempts: scene.shards[0].record.attempts,
+        run: 1,
+    };
+    scene.shards[0].receipt = Some(Receipt {
+        phase,
+        cause,
+        ..receipt()
+    });
+    scene.shards[0].page_zero = Some(Ok(page));
+    scene
+}
+
+fn exit_bounds() -> (ZoneBounds, crate::failover::loss::WriterHeld) {
+    use crate::failover::loss::WriterHeld;
+    let raised = WriterHeld::caused();
+    let bounds = bounds_with(|config| {
+        config.replacements_inflight_max = 1;
+        config.unfenced_exit = Some(crate::failover::reconcile::OperatorRelease::diagnosed());
+    });
+    (bounds, raised)
+}
+
+#[test]
+fn an_exit_the_survey_does_not_admit_keeps_its_step_and_leaves_the_zone_s_unit() {
+    use crate::failover::loss::Phase;
+    use crate::failover::reconcile::PageZero;
+    let (bounds, _raised) = exit_bounds();
+    let made = crate::failover::records::VolumeId::new("vol-0e").unwrap();
+    let lost = |scene: &mut Scene| scene.shards[1].judgement.health = Some(Health::Lost);
+    for phase in [Phase::Issued, Phase::Created(made)] {
+        let mut parked = exit_scene(HostEvidence::Live, PageZero::Unfenced, phase);
+        lost(&mut parked);
+        assert_eq!(
+            replaced_shards(&parked.plan_under(&bounds)),
+            [1, 2],
+            "{phase:?}"
+        );
+        let mut going = exit_scene(HostEvidence::Lost, PageZero::Unfenced, phase);
+        lost(&mut going);
+        assert_eq!(
+            replaced_shards(&going.plan_under(&bounds)),
+            [1],
+            "{phase:?}"
+        );
+        let mut sealed = exit_scene(HostEvidence::Live, PageZero::Sealed, phase);
+        lost(&mut sealed);
+        assert_eq!(
+            replaced_shards(&sealed.plan_under(&bounds)),
+            [1],
+            "{phase:?}"
+        );
+    }
+}
+
+#[test]
+fn a_second_exit_in_a_row_plans_its_held_start_with_no_unit() {
+    use crate::failover::loss::{Cause, Phase, Receipt};
+    use crate::failover::reconcile::PageZero;
+    let (bounds, _raised) = exit_bounds();
+    let made = crate::failover::records::VolumeId::new("vol-0e").unwrap();
+    let scene_of = |run: u32| {
+        let mut scene = Scene::standby_needs(2);
+        scene.verdicts.insert(OWNER, HostEvidence::Lost);
+        let first = &mut scene.shards[0];
+        first.active.shard = Some(first.record.shard);
+        let cause = match run {
+            0 => Cause::Loss,
+            run => Cause::OwnerLostUnfenced {
+                owner: host(OWNER + 1),
+                attempts: 0,
+                run,
+            },
+        };
+        let mut completed = receipt();
+        completed.request.generation = first.record.generation;
+        completed.phase = Phase::Created(first.record.active);
+        completed.cause = cause;
+        first.receipt = Some(completed);
+        first.page_zero = Some(Ok(PageZero::Unfenced));
+        scene.shards[1].judgement.health = Some(Health::Lost);
+        scene.shards[1].receipt = Some(Receipt {
+            phase: Phase::Created(made),
+            ..receipt()
+        });
+        scene
+    };
+    let repeat = scene_of(1).plan_under(&bounds);
+    let held = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
+    assert_eq!(state_of(&repeat, 1), held);
+    assert_eq!(replaced_shards(&repeat), [1, 2]);
+    let first = scene_of(0).plan_under(&bounds);
+    let open = crate::failover::loss::Phase::Open;
+    assert_eq!(state_of(&first, 1).0, ShardState::Replacing { phase: open });
+    assert_eq!(replaced_shards(&first), [2]);
+}
+
+#[test]
+fn an_open_exit_s_hold_latch_keeps_its_step_while_another_receipt_holds_the_zone_s_unit() {
+    use crate::failover::loss::{Phase, Receipt};
+    use crate::failover::reconcile::PageZero;
+    let (bounds, _raised) = exit_bounds();
+    let made = crate::failover::records::VolumeId::new("vol-0e").unwrap();
+    let scene_of = |others: usize| {
+        let mut scene = exit_scene(HostEvidence::Lost, PageZero::Unfenced, Phase::Open);
+        let judged = &mut scene.shards[0].judgement;
+        (judged.health, judged.complete, judged.others) = (Some(Health::Lost), false, others);
+        scene.shards[1].judgement.health = Some(Health::Lost);
+        scene.shards[1].receipt = Some(Receipt {
+            phase: Phase::Created(made),
+            ..receipt()
+        });
+        scene
+    };
+    assert_eq!(replaced_shards(&scene_of(1).plan_under(&bounds)), [1, 2]);
+    assert_eq!(replaced_shards(&scene_of(0).plan_under(&bounds)), [2]);
 }
 
 #[test]
@@ -10901,6 +11047,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -11369,6 +11516,7 @@ fn plan_stuck_of(
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };

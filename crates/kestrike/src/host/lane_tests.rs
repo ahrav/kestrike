@@ -1362,6 +1362,7 @@ fn a_transfer_reads_the_receipt_of_a_named_spare_and_refuses_the_one_that_awaits
         released: false,
         fence: None,
         judged: None,
+        cause: crate::failover::loss::Cause::Loss,
     };
     let awaits = receipt(Phase::Created(spare));
     let another = crate::failover::records::VolumeId::new("vol-0e").unwrap();

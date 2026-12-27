@@ -98,9 +98,11 @@ fn wave(id: u64, color: Color, rollback: bool) -> Command {
         Command::Start {
             release,
             authorization,
+            order,
         } if rollback => Command::Rollback {
             release,
             authorization,
+            order,
         },
         command => command,
     }
@@ -261,9 +263,9 @@ impl Run {
                 self.world.inputs.store_alarm = false;
                 alarmed
             }
-            Resume => self.ticked(vec![Command::Resume]).map(drop),
+            Resume => self.ticked(vec![resumption()]).map(drop),
             Abandon => self.ticked(vec![abandon]).map(drop),
-            AbandonAndResume => self.ticked(vec![abandon, Command::Resume]).map(drop),
+            AbandonAndResume => self.ticked(vec![abandon, resumption()]).map(drop),
             Rollback => self.ticked(vec![wave(9, B, true)]).map(drop),
             ReopenKeeping => self.reopen(true, false),
             ReopenDropping => self.reopen(false, false),
@@ -285,7 +287,9 @@ impl Run {
         let flying = self.gate.unreleased().next().is_some();
         let stated = before == Some(Reason::Takeover);
         let engaged = !stated && (flying || self.judge.wave_held || ended);
-        let resumed = commands.contains(&Command::Resume);
+        let resumed = commands
+            .iter()
+            .any(|command| matches!(command, Command::Resume { .. }));
         let abandons = |command: &Command| matches!(command, Command::Abandon { .. });
         let abandoned = commands.iter().any(abandons);
         let outcome = tick(&mut self.gate, &mut self.world, commands.clone());
@@ -475,7 +479,7 @@ impl Run {
         }
         for _ in 0..2 {
             if self.gate.halt().is_some() {
-                self.ticked(vec![Command::Resume])?;
+                self.ticked(vec![resumption()])?;
             }
         }
         if let Some(reason) = self.gate.halt() {

@@ -591,8 +591,8 @@ no receipt and the reads go on. Each added read has its condition (`shard_record
 - A shard whose record names a spare adds the read of the spare's volume
   record, behind the read of its active volume's record and ahead of the
   receipt's.
-- A shard of `Shared` reach whose receipt is of a later generation than
-  its record and names a created volume that
+- A shard whose receipt is of a later generation than its record and
+  names a created volume that
   is neither its active volume nor its spare adds the read of that
   volume's record. A shard therefore costs five store reads at most, and
   one where the store holds no shard record.
@@ -618,6 +618,14 @@ no receipt and the reads go on. Each added read has its condition (`shard_record
   tick read, and at most five reads, once a tick, for each shard the
   directory omits that such a record names
   ([Tick timing](#tick-timing)).
+- Each disk that the directory lists under `disks` adds one record read
+  (`ZoneLoop::prove` in
+  `crates/kestrike/src/failover/zone_loop/succession.rs`) on the first
+  survey behind a directory snapshot, on each later one until the store
+  answered every read of such a pass, on a survey that reads another
+  active volume of a single-reach shard than the last whole pass did, and
+  on each survey on which the replacement of such a shard stands at `Open`
+  or `Issued`.
 
 Each listing has
 a deadline of 10 s and each store read one of 1 s
@@ -755,7 +763,9 @@ time up to the listing's answer ahead of the loop's judgment, and the
 dwells or runs of that listing start anew at it, so it joins no listing
 before the standstill. The loop records a listing at its tick's start, which
 lies ahead of the standstill, so the listing behind a late instance listing
-adds no time to a dwell, and a dwell grows again from that listing on. A listing that answers 9.9 s behind its request
+adds no time to a dwell, and a dwell grows again from that listing on. For the run of error views that the
+evidence of a lost `Attached` tenure needs, a late listing of volumes counts no view
+(`VolumeMemory::late`), so that run starts at the next listing that comes in time. A listing that answers 9.9 s behind its request
 continues them. A standstill at or under the bound reads as the tick's own time: a
 dwell gains at most two tick periods across such a tick and a count one
 listing.
@@ -949,14 +959,14 @@ the tick the listing answered. A dwell can therefore read longer than the
 state stood, by at most the time the listing that began it took to answer,
 two listings' deadlines and one tick period at the most.
 
-`stopped_dwell_us` sets a second time as well: how long the loop has known a
-single-reach shard's owner at its attempt, under a committed label, before the
-owner's parked entry on another or a blank device counts as evidence that the
-tenure is lost (`ZoneLoop::evidence` in
-`crates/kestrike/src/failover/zone_loop/plan.rs`). That time is the loop's own
-clock since the first survey that read the tenure, a raised attempt and a new
-loop start it again, and it reads no listing. It is the time a person has to
-undo a wrong bind.
+`stopped_dwell_us` sets a second time as well: how long the parked entry of a
+single-reach shard's owner on another or a blank device has to stand, under a
+committed label, before it counts as evidence that the tenure is lost
+(`ZoneLoop::evidence` in `crates/kestrike/src/failover/zone_loop/plan.rs`).
+That time is the loop's own clock since the first survey that read the entry
+at the attempt. A report of the owner without the entry, a raised attempt and
+a new loop start it again, and it reads no listing. A person who undoes a
+wrong bind has the whole of it.
 
 The loop seals one status a tick, so ticks that run over stretch every
 alarm window that counts statuses: a window of six reports
@@ -1072,6 +1082,10 @@ tick's status goes by the read (`ZoneLoop::observe` in
 - A lookup, or a read of the count of unnamed volumes: `complete.store`
   reads false, and each shard's row stands as the shard's own reads left
   it.
+- A read of a listed disk's record: `complete.store` and every row stand
+  as the tick's other reads left them, but for a shard whose replacement
+  waits for that record. Its row reads `Replacing` with the blocker
+  `StoreUnavailable` and prints no source.
 - A read of the restart read: `complete.store` and every row stand as the
   tick's other reads left them, and the volume stays due
   ([Tick timing](#tick-timing)).
@@ -1229,9 +1243,13 @@ head comes within 32 blocks of the reserved end, and a step sends at most
 two writes: one that certifies the suffix's durable prefix, where that prefix
 passed the
 certified end, and one that extends the reserved end, where the head came
-within the margin of it (`suffix_step` in
-`crates/kestrike/src/storage/checkpoint.rs`). Each checkpoint the owner
-publishes is one write more. So an owner's writes follow its changes, about
+within the margin of it or the step certifies because 32 blocks stand
+uncertified (`suffix_step` in
+`crates/kestrike/src/storage/checkpoint.rs`). A step is due behind each
+checkpoint the owner publishes as well, and writes only where it finds blocks
+to certify or room to reserve. A handoff or a publication that comes due makes
+one step due too. Each checkpoint the owner
+publishes is one write more, beside those of the step behind it. So an owner's writes follow its changes, about
 one for each change while they come further apart than a view period, and
 stay at or below two a view period while the journal grows by fewer than 32
 blocks in it, and come to about two for each 32 blocks under a faster load,
@@ -1342,7 +1360,8 @@ still states `replacement` is refused as an unknown field, by that name.
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
 
 Every other field of `ZoneConfig` in
-`crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
+`crates/kestrike/src/failover/zone_loop/config.rs` but `controller` and
+`unfenced_exit` may be
 given under its own name (`tick_us`, `loss_ticks`, `host_hold` as
 `{"numerator": 1, "denominator": 4}`, and so on). An absent field takes the
 owner default the constant of the same name states, an absent
@@ -1383,6 +1402,16 @@ action log, its standing moves and the
 whole last `ZoneLoop::handover` reading (SERVED in
 `crates/kestrike/src/failover/zone_loop/deploy.rs`). The change that gives
 the service a deploy controller adds the field to the file.
+The file takes no `unfenced_exit` field and refuses one as an unknown
+field. `ZoneConfig::unfenced_exit` holds an operator's release of one
+step: the replacement of a generation that no session has fenced and
+whose owner the loop reads lost (UNFENCED-EXIT in
+`crates/kestrike/src/failover/loss.rs`). `ZoneConfig::defaults` leaves it
+`None` and the service sets nothing over it, so the service's loop plans
+no such replacement. A release is an `OperatorRelease`, which the
+crate's tests alone construct. The step also needs a build that writes
+receipt format 4, where this tree's builds write format 1, and a table
+policy that grants the reconciler a write of coverage page 0.
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
 and 4): the attach and detach requests leave one call of a tick to a volume
 replacement that the survey reads able to send one, and the calls that
@@ -1999,16 +2028,20 @@ runbook holds that move as a step, and this guide gives no commands for it.
 itself, or a volume attached to one instance. No listing of the volume
 service shows an instance disk, so a person lists them. The loop checks the
 list with the file. The pick of a disk for a shard's next generation goes over
-the list (`pick` in `crates/kestrike/src/failover/zone_loop/disks.rs`), and no
-tick of the loop calls that pick. The list is optional, and an entry holds four
-fields:
+the list (`pick` in `crates/kestrike/src/failover/zone_loop/disks.rs`), and the
+loop's `Replace` step of a shard whose disk is lost takes the disk it gives. An
+entry stays in the list until the disk's volume record reads retired: the loop
+finds a lost disk whose retirement an earlier loop left by that entry, and it
+gives up a disk it has picked once two lists in a row omit that disk's entry
+and still hold the entry of the shard's own lost disk. The list is optional, and an
+entry holds four fields:
 
 | Field | Meaning |
 | --- | --- |
 | `host` | The number of a host that `hosts` lists in the file's `zone`. |
 | `volume` | The volume ID that the disk was given at its bind on that host, `vol-` and 1 to 17 lowercase hexadecimal digits. |
 | `reach` | `instance` for a disk of the host's instance, `attached` for a volume attached to that instance alone. |
-| `units` | The whole disk's size in units of 4,096 bytes, the unit that a shard's `layout` counts in. |
+| `units` | The whole disk's size in units of 4,096 bytes, the unit that a shard's `layout` counts in. A disk holds a layout where this is the layout's `units` plus 2 or more. |
 
 Each refusal has a name of its own: `TooManyDisks` for more than 4,096 disks,
 `UnlistedDisk` for a host that `hosts` does not list, `ForeignDisk` for one
@@ -2367,7 +2400,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 11`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 12`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -2552,6 +2585,14 @@ The files:
     view holds the shard's record at a later tenure than the operation's,
     and a tick with no such record lists it again.
   - `abandoned_omitted`: the count of such operations the list leaves out.
+  - `abandoned_rows`: the count of the abandoned actions whose row the
+    gate holds: the operations that `abandoned` and `abandoned_omitted`
+    cover and the ones whose request ended. A row leaves on the tick
+    that reads the last of its readers in the gate, which HANDED of
+    [RB-wave](../runbooks/failover/RB-wave.md) lists.
+  - `rows_max`: the bound that `unreleased` and `abandoned_rows` count
+    against together, 4,096. At it the gate refuses each new restart and
+    handoff `receipts`, or `host-cap` where `unreleased` alone reads it.
   - `release`: `null` while the gate holds no installed release. Else the
     release's `id` as a decimal string, since an id is a 64-bit identity
     and a reader that takes JSON numbers as binary64 cannot tell two ids
@@ -2568,7 +2609,8 @@ The files:
 
   A tick that read no zone publishes `on_target` and each `exiting` as
   `null`: the tick read no report, so the two are unknown and not zero or
-  false. A document carries these members from format 11 on. A document of
+  false. A document carries these members from format 11 on, and
+  `abandoned_rows` and `rows_max` from format 12 on. A document of
   a lower format holds `state` and `reason` alone, and a reader that
   requires another member refuses it by its `format` and reads the next
   tick's document.
@@ -2863,8 +2905,8 @@ run's first publish or behind a rollback, so a reader takes an absent
 member as unread and never as zero. Builds of schemas 6 and 7 wrote
 `format` 7, later builds of schema 7 write `format` 8 and `format` 9, a
 build of schema 8 writes `format` 9, a build of schema 9 writes
-`format` 10 and a build of schema 10 writes `format` 11: the `format` of
-`status.json`
+`format` 10, the first builds of schema 10 write `format` 11 and later
+ones `format` 12: the `format` of `status.json`
 numbers the document's other members and does not step with the schema.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
@@ -3018,7 +3060,7 @@ columns read this way:
 | `.part.blockers["quorum-unreachable"]` | > 0 | 1 | - | `.part.flags.store` false; `.part.flags.reports` false; `.part.flags.instances` false | - | `quorum-unreachable` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "QuorumUnreachable") \| .shard` | RB-blocker.md, a lost owner whose standby cannot gather a quorum, step Q1: read the premise |
 | `.part.blockers["replacement-exhausted"]` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-exhausted` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "ReplacementExhausted") \| .shard` | decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation) |
 | `.part.blockers["standby-silent"]` | > 0 | 1 | - | `.part.flags.store` false; `.part.flags.reports` false; `.part.flags.instances` false | - | `standby-silent` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "StandbySilent") \| .shard` | decision table of RB-route-standby-capacity: read the shard rows whose blocker reads StandbySilent, each shard record's standby and active volume, then the last report of that standby's host; an observation |
-| `.part.blockers["store-unavailable"]` | > 0 | 6; again after 30 clear | - | - | - | `store-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `blockers=StoreUnavailable:<n>` | `.shards[] \| select(.blocker == "StoreUnavailable") \| {shard, source, error, ticks}` | decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads |
+| `.part.blockers["store-unavailable"]` | > 0 | 6; again after 30 clear | - | - | - | `store-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `blockers=StoreUnavailable:<n>` | `.shards[] \| select(.blocker == "StoreUnavailable") \| {shard, source, error, ticks}` | decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads; a `Replacing` row prints no source and names a listed disk whose record did not read: step L1 of RB-correlated-hold |
 | `.part.budgets.attempts` | used / limit >= 0.9 | 1 | - | `.part.flags.store` false | - | `budget-attempts` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the gauge names no shard | decision table of RB-route-ownership: record the gauge with the tick and escalate |
 | `.part.budgets.generation` | used / limit >= 0.9 | 1 | - | `.part.flags.store` false | - | `budget-generation` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the gauge names no shard | decision table of RB-route-ownership: record the gauge with the tick and escalate |
 | `.part.budgets.lsn` | used / limit >= 0.9 | 1 | - | `.part.flags.store` false | - | `budget-lsn` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the gauge names no shard | decision table of RB-route-ownership: record the gauge with the tick and escalate |
@@ -3050,7 +3092,7 @@ columns read this way:
 | `.part.owners_ended` | > 0 | 3 | - | `.part.flags.store` false | - | `owner-attach-ended` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | none: the document prints the count and no shard | decision table of RB-route-recovery: record the count with the tick; an observation, and during a handoff the operator is running RB-handoff (a transfer to an ended target) |
 | `.part.owners_lost_unfenced` | > 0 | 6; again after 36 clear | - | `.part.flags.store` false; `.part.flags.instances` false | - | `owner-lost-unfenced` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart | none: the document prints the count and `.part.owners_lost_unfenced_replaced`, and no shard | decision table of RB-route-ownership: record both counts with the tick, then step U1 (record the reading and escalate); an observation |
 | `.part.receipts.held` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-held` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | near: `.shards[] \| select(.state == "ReplacementHeld")`; a held receipt behind a retirement request reads `RetirementRequested`, and a row can read `ReplacementHeld` with no receipt | RB-correlated-hold step 1: list the zone's impaired and lost volumes |
-| `.part.receipts.issued` | > 0 | 90 | - | `.part.flags.store` false | - | `replacement-issued` (ticket) | the condition on this tick. The row needs 90 accepted statuses in a row that meet it: read 89 more documents one tick apart | no shard: the count is the zone's, and naming the counted shards takes each shard's receipt from the store | decision table of RB-route-recovery: record the count with the document's tick, then read each shard's receipt twice, `create_settle_us` apart |
+| `.part.receipts.issued` | > 0 | 90 | - | `.part.flags.store` false | - | `replacement-issued` (ticket) | the condition on this tick. The row needs 90 accepted statuses in a row that meet it: read 89 more documents one tick apart | no shard: the count is the zone's; near: `.shards[] \| select(.state == "Replacing" and .phase == "Issued")` for a receipt that no hold keeps, and naming every counted shard takes each listed shard's receipt and shard record from the store | decision table of RB-route-recovery: record the count and `.part.receipts.held` with the document's tick, then read each listed shard's receipt and shard record, and each counted receipt again 90 ticks later |
 | `.part.stale_serving` | > 0 | 1 | - | - | - | `stale-serving` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | none: the document prints the count and `.part.stale_oldest_us`, and no host or shard | decision table of RB-route-ownership: record both fields with the tick, then RB-blocker step V1 (compare the host with the record) |
 | `.part.standby.past` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `no-standby-past-target` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.part.rows[] \| select(.standby == "past") \| .shard` (at most 32 rows; `.part.omitted` counts the rest) | decision table of RB-route-standby-capacity: read the shard row's exposure_us, overdue, state and blocker, then step G1 |
 | `.part.store.alarm` | is one of ["regression","checkpoint","log"] | 1 | - | - | - | `store-regression-reconciler` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the service's store client: `.client` and `.store_alarm`; an `Unobserved` row's `error` names a key only as `Regression(Value(...))` and a shard only as `Regression(Checkpoint(...))`, and `Log` and `Withdrawn` name none | decision table of RB-route-store: read the firing, the stopped run's last ClientWithdrawn line, then client and store_alarm |

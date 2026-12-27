@@ -482,6 +482,7 @@ pub struct Exposure {
     // that target.
     owners: BTreeMap<Shard, (Target, u64)>,
     served: BTreeMap<Shard, Served>,
+    parked: BTreeMap<Shard, (Target, u64)>,
     turns: BTreeMap<Shard, u64>,
 }
 
@@ -548,6 +549,19 @@ impl Exposure {
         }
     }
 
+    pub(super) fn parked_us(&self, shard: Shard, target: Target, now_us: u64) -> u64 {
+        let held = self.parked.get(&shard).filter(|(kept, _)| *kept == target);
+        held.map_or(now_us, |&(_, since_us)| since_us)
+    }
+
+    pub(super) fn park(&mut self, shard: Shard, target: Target, refused: bool, now_us: u64) {
+        let since_us = self.parked_us(shard, target, now_us);
+        match refused {
+            true => drop(self.parked.insert(shard, (target, since_us))),
+            false => drop(self.parked.remove(&shard)),
+        }
+    }
+
     pub fn turn(&self, shard: Shard) -> Option<u64> {
         self.turns.get(&shard).copied()
     }
@@ -560,6 +574,7 @@ impl Exposure {
         self.since.retain(|&shard, _| listed(shard));
         self.owners.retain(|&shard, _| listed(shard));
         self.served.retain(|&shard, _| listed(shard));
+        self.parked.retain(|&shard, _| listed(shard));
         self.turns.retain(|&shard, _| listed(shard));
     }
 }

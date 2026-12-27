@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 44 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -279,8 +279,7 @@
   decides a command still shows the gate from before it, and a tick after the stop is not enough. An accepted
   `Start`, `Rollback` or `Handoff` among those decisions fails the second check, whatever the document reads.
   The decision reads the same where the command installed a wave or admitted a transfer and where it repeats one
-  the gate already holds: the gate accepts a `Start` or `Rollback` of the installed release under the installed
-  authorization, or of an earlier color of that release, and changes nothing, and it answers a repeated `Handoff`
+  the gate already holds: the gate answers a copy of the highest `Start` or `Rollback` that it decided by that command's first answer, accepts one of an earlier color of the installed release, and changes nothing, and it answers a repeated `Handoff`
   with the action its first copy admitted (`Gate::start`, `Gate::command`). `status.json` prints neither the
   release nor the color, so this step does not tell a repeat from an install and fails on both. An accepted
   `Abandon` among those decisions is one of that read, and the second check passes only where it is accounted

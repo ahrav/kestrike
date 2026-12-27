@@ -305,7 +305,8 @@
 //!   host hold withholds `RecordAttach` and those reservations. Each hold also withholds the `End` by which
 //!   `Zone::crowded` frees a full volume's slot for a new attach; the ends of `Zone::ends` and the steps of
 //!   `Zone::unwinds` run under both. Under either hold a `Replace` runs only when its one write is the correlated
-//!   hold: the start of a held receipt or the latch. A survey whose directory read fails or is refused reports the
+//!   hold, the start of a held receipt or the latch, or the claim of a shard of `Instance` or `Attached` reach, which
+//!   records the loss evidence in the receipt. A survey whose directory read fails or is refused reports the
 //!   operator hold of the last admitted directory.
 //! - `Zone::fences` plans the owner's `End` only when the record's named standby reads `Live` and the report the loop
 //!   holds for it carries its nomination (`Zone::nominated`): an entry at the record's own tenure `(g, 2E)`, role
@@ -328,11 +329,14 @@ use std::sync::Arc;
 
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
-use crate::failover::loss::{self, Decision, Evidence, Health, Phase, Receipt, Request, Rows};
+use crate::failover::loss::{
+    self, Cause, Decision, Evidence, Health, Phase, Receipt, Request, Rows,
+};
 use crate::failover::reconcile::{
-    self, Binding, ReconcileError, bind_listed, bind_misstated, bind_stated, bindings_hold, bound,
-    detach_ready, end_binds, end_misstated, end_ready, end_refused, exit_awaits, exit_entry,
-    exit_slot, exit_unnamed, flip_pends, foreign, relist_ready, reservable, shed_of, sheds,
+    self, Binding, PageZero, ReconcileError, bind_listed, bind_misstated, bind_stated,
+    bindings_hold, bound, detach_ready, end_binds, end_misstated, end_ready, end_refused,
+    exit_awaits, exit_entry, exit_slot, exit_unnamed, flip_pends, foreign, relist_ready, replaced,
+    reservable, shed_of, sheds,
 };
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair,
@@ -371,6 +375,9 @@ use crate::failover::zone_loop::sources::{
 use crate::failover::zone_loop::status::{
     Blocker, EnrollPhase, Exposure, Holds, Limit, ShardState, ShardStatus, VerdictCounts,
     ZoneStatus,
+};
+use crate::failover::zone_loop::succession::{
+    Crossing, Drive, Picks, crossing, destined, drive, errs, row,
 };
 use crate::failover::zone_loop::unserved::Clocks;
 use crate::net::ownership::Shard;
@@ -425,6 +432,8 @@ pub enum Step {
     /// host the plan chose to attach it, else `None` when no host qualifies. It is `None` as well for a created
     /// receipt whose volume's row of the listing refuses its layout (`listed_layout`), with or without an attach
     /// event; a failed listing and one with no row of the volume refuse nothing and leave the host as above.
+    /// For a shard of `Instance` or `Attached` reach, `host` is the picked disk's host at `Open` and `Issued` and the
+    /// created disk's host at `Created`, and `None` for a claim and for a receipt that waits.
     Replace {
         shard: Shard,
         target: Target,
@@ -560,6 +569,9 @@ pub struct Plan {
     /// The shard and host of each unit `Zone::admit` counted beyond `inflight`, in admission order.
     pub taken: Vec<(Shard, Host)>,
     pub starts: Vec<(Shard, Host, VolumeId)>,
+    pub(crate) picks: Picks,
+    /// Membership records which shards received a replacement unit on this plan.
+    pub(crate) replacing: BTreeSet<Shard>,
 }
 
 impl Plan {
@@ -605,6 +617,7 @@ pub struct Context<'a> {
     /// ONE-FENCE: the shards whose loss fence is overdue and still awaits its first detach (`ZoneLoop::lapsed`).
     pub lapsed: &'a BTreeSet<Shard>,
     pub kept: &'a BTreeSet<Shard>,
+    pub replacing: &'a BTreeSet<Shard>,
     pub stalled: &'a BTreeSet<Shard>,
     pub fenced: &'a BTreeSet<Shard>,
 }
@@ -1162,6 +1175,9 @@ pub(super) struct Zone<'a> {
     deferred: Vec<Step>,
     stood: Vec<Step>,
     awaited: Vec<Step>,
+    picks: Picks,
+    replacing: &'a BTreeSet<Shard>,
+    granted: BTreeSet<Shard>,
 }
 
 impl<'a> Zone<'a> {
@@ -1196,7 +1212,8 @@ impl<'a> Zone<'a> {
                     displaced.insert((record.shard, standby));
                 }
             }
-            let future = attacher(records).filter(|_| !retired(records));
+            let future = attacher(records).or_else(|| destined(view, records));
+            let future = future.filter(|_| !retired(records));
             if let Some(host) = future.filter(|&host| host != record.owner) {
                 roles.entry(host).or_default().designated += 1;
             }
@@ -1241,6 +1258,9 @@ impl<'a> Zone<'a> {
             deferred: Vec::new(),
             stood: Vec::new(),
             awaited: Vec::new(),
+            picks: Picks::new(),
+            replacing: context.replacing,
+            granted: BTreeSet::new(),
         }
     }
 
@@ -1976,6 +1996,9 @@ impl<'a> Zone<'a> {
             };
             (plan, Work::Idle, false)
         };
+        if let Some((state, blocker)) = row(self.view, records) {
+            return done(state, blocker);
+        }
         let owner = Self::owner_entry(records);
         if owner.is_some_and(|entry| requests_retirement(entry, record.reach)) {
             return done(
@@ -1983,7 +2006,7 @@ impl<'a> Zone<'a> {
                 Some(Blocker::RetirementRequested),
             );
         }
-        if let Some(receipt) = pending(records).filter(|_| !resumes(records)) {
+        if let Some(receipt) = flips(records).filter(|_| !resumes(records)) {
             return match receipt.held {
                 true => done(ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold)),
                 false => done(
@@ -2025,6 +2048,9 @@ impl<'a> Zone<'a> {
                 return done(ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired));
             }
             Some(Health::Available) | None => {}
+        }
+        if let Some((state, blocker)) = exit_state(unfenced_exit(self.bounds, self.view, records)) {
+            return done(state, blocker);
         }
         let fresh_us = self.bounds.fresh_us();
         let fresh = |view: &&HostView| view.advanced_us.is_some() && view.held_us <= fresh_us;
@@ -3059,7 +3085,7 @@ impl<'a> Zone<'a> {
     /// those hold steps run. `steps`, the plan's earlier steps, seeds the replacement hosts' tally with each
     /// reservation's host.
     fn replacements(
-        &self,
+        &mut self,
         ordered: &[&ShardView],
         shards: &[ShardPlan],
         (holds, steps): (Holds, &[Step]),
@@ -3072,17 +3098,30 @@ impl<'a> Zone<'a> {
                 .iter()
                 .filter_map(|shard| shard.records.as_ref().ok()?.as_ref())
         };
-        let stopped = |receipt: &Receipt| matches!(listed_layout(receipt, self.view), Some(Err(_)));
+        let (view, bounds) = (self.view, self.bounds);
+        let stopped = |receipt: &Receipt| matches!(listed_layout(receipt, view), Some(Err(_)));
         let unit =
             |receipt: &Receipt| !receipt.held && receipt.phase != Phase::Open && !stopped(receipt);
         let mut inflight = read()
-            .filter(|records| pending(records).is_some_and(unit))
+            .filter(|records| flips(records).is_some_and(unit))
             .count();
+        let parked = |records: &&ShardRecords| {
+            let judged = &records.judgement;
+            pending(records).is_some_and(|receipt| {
+                let exit = receipt.cause != Cause::Loss && !complete_loss(judged, needed);
+                unit(receipt) && exit && !exit_admits(bounds, view, records)
+            })
+        };
+        inflight -= read().filter(parked).count();
+        self.grant_replacements(ordered, max.saturating_sub(inflight));
+        inflight += self.granted.len();
         let held = holds.operator || holds.zone_host;
-        let mut picked: BTreeMap<Host, usize> = BTreeMap::new();
-        for step in steps {
-            if let Step::Reserve { host, .. } = step {
-                *picked.entry(*host).or_default() += 1;
+        let mut picked = Self::taken(steps);
+        let mut owners: BTreeMap<Host, usize> = BTreeMap::new();
+        for (shard, disk) in &self.picks {
+            let disk = disk.as_ref().ok().filter(|disk| !self.recorded(disk));
+            if let Some(disk) = disk.filter(|_| self.granted.contains(shard)) {
+                *owners.entry(disk.host).or_default() += 1;
             }
         }
         let mut replaces = Vec::new();
@@ -3091,6 +3130,11 @@ impl<'a> Zone<'a> {
                 continue;
             };
             if !records.record.storable() {
+                continue;
+            }
+            if records.record.reach != Reach::Shared {
+                let tallies = (&picked, &mut owners);
+                replaces.extend(self.succession(records, held, (&mut inflight, max), tallies));
                 continue;
             }
             let judged = &records.judgement;
@@ -3134,9 +3178,24 @@ impl<'a> Zone<'a> {
             if !advances {
                 continue;
             }
+            let exit = receipt.filter(|receipt| {
+                receipt.phase == Phase::Open
+                    && receipt.cause != Cause::Loss
+                    && !complete_loss(judged, needed)
+                    && !hold_due(records, self.kept.contains(&shard.shard))
+                    && receipt.attempt <= config.create_attempts_max
+                    && unissuable(receipt, self.unissued.get(&shard.shard)).is_none()
+                    && exit_admits(self.bounds, self.view, records)
+            });
+            if exit.is_some() {
+                if inflight >= max {
+                    continue;
+                }
+                inflight += 1;
+            }
             let created = receipt.is_some_and(|receipt| matches!(receipt.phase, Phase::Created(_)));
             let host = match receipt.is_some_and(stopped) {
-                false if created => self.replacement_host(records, &mut picked),
+                false if created => self.replacement_host(records, &mut picked, &owners),
                 _ => None,
             };
             replaces.push(Step::Replace {
@@ -3146,6 +3205,135 @@ impl<'a> Zone<'a> {
             });
         }
         replaces
+    }
+
+    fn driven<'r>(
+        &'r self,
+        ordered: &'r [&'r ShardView],
+    ) -> impl Iterator<Item = (&'r ShardRecords, &'r Receipt)> {
+        let read = (ordered.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
+        read.filter_map(|records| match drive(self.view, records)? {
+            Drive::Runs(_) => Some((records, pending(records)?)),
+            Drive::Claim { .. } | Drive::Held | Drive::Exhausted => None,
+        })
+    }
+
+    fn taken(steps: &[Step]) -> BTreeMap<Host, usize> {
+        let mut taken = BTreeMap::new();
+        for step in steps {
+            if let Step::Reserve { host, .. } = *step {
+                *taken.entry(host).or_default() += 1;
+            }
+        }
+        taken
+    }
+
+    fn recorded(&self, disk: &DiskEntry) -> bool {
+        matches!(self.view.disks.get(&disk.volume), Some(Ok(Some(_))))
+    }
+
+    fn pick_disks(&mut self, ordered: &[&ShardView], shards: &mut [ShardPlan], steps: &[Step]) {
+        let (mut hosts, mut disks) = (Self::taken(steps), self.view.named.clone());
+        let (mut picks, mut waits) = (Picks::new(), BTreeMap::new());
+        for turn in [Phase::Issued, Phase::Open] {
+            for (records, receipt) in self.driven(ordered) {
+                let record = &records.record;
+                if receipt.phase == turn {
+                    let taken = (&mut hosts, &mut disks);
+                    let pick = self.disk((record, receipt), &self.view.disks, taken);
+                    let blocker = pick.err().and_then(NoDisk::blocker);
+                    waits.extend(blocker.map(|blocker| (record.shard, blocker)));
+                    picks.insert(record.shard, pick);
+                }
+            }
+        }
+        for (records, receipt) in self.driven(ordered) {
+            let crossing = (receipt.phase.volume())
+                .map(|volume| crossing(self.view, (records, volume), self.moving));
+            let blocker = crossing.and_then(Crossing::blocker);
+            waits.extend(blocker.map(|blocker| (records.record.shard, blocker)));
+        }
+        for plan in shards {
+            plan.blocker = plan.blocker.or(waits.get(&plan.shard).copied());
+        }
+        self.picks = picks;
+    }
+
+    /// Grants `free` units of `replacements_inflight_max` to the receipts of `Instance` and `Attached` shards at
+    /// `Issued` or `Created` that a step can move: first the shards that held a unit on the last survey, then the
+    /// receipts whose disk has a record, then the rest, each group ascending by shard. A receipt past the last unit
+    /// waits with [`NoDisk::Unit`].
+    fn grant_replacements(&mut self, ordered: &[&ShardView], free: usize) {
+        let asks = |(records, receipt): (&ShardRecords, &Receipt)| {
+            let shard = records.record.shard;
+            let holds = match receipt.phase {
+                Phase::Open => return None,
+                Phase::Issued => match self.picks.get(&shard)? {
+                    Ok(disk) => self.recorded(disk),
+                    Err(NoDisk::Unread(_)) => true,
+                    Err(_) => return None,
+                },
+                Phase::Created(volume) => {
+                    match crossing(self.view, (records, volume), self.moving) {
+                        Crossing::Unfit(_) => return None,
+                        _ => true,
+                    }
+                }
+            };
+            Some((!self.replacing.contains(&shard), !holds, shard))
+        };
+        let mut asking: Vec<(bool, bool, Shard)> = self.driven(ordered).filter_map(asks).collect();
+        asking.sort_unstable();
+        let shards = asking.into_iter().map(|(.., shard)| shard);
+        for (at, shard) in shards.enumerate() {
+            if at < free {
+                self.granted.insert(shard);
+            } else if !matches!(self.picks.get(&shard), Some(Err(_))) {
+                self.picks.insert(shard, Err(NoDisk::Unit));
+            }
+        }
+    }
+
+    fn succession(
+        &mut self,
+        records: &ShardRecords,
+        held: bool,
+        (inflight, max): (&mut usize, usize),
+        (picked, owners): (&BTreeMap<Host, usize>, &mut BTreeMap<Host, usize>),
+    ) -> Option<Step> {
+        let of = |tally: &BTreeMap<Host, usize>, host| tally.get(&host).copied().unwrap_or(0);
+        let shard = records.record.shard;
+        let host = match drive(self.view, records)? {
+            Drive::Held | Drive::Exhausted => return None,
+            Drive::Claim { .. } => None,
+            Drive::Runs(_) if held => return None,
+            Drive::Runs(phase) => match (phase, self.picks.get(&shard)) {
+                (_, Some(Err(_))) => None,
+                (Phase::Created(volume), _) => {
+                    crossing(self.view, (records, volume), self.moving).host()
+                }
+                (Phase::Issued, Some(Ok(disk))) => Some(disk.host),
+                (Phase::Open, Some(Ok(disk))) if *inflight < max => {
+                    let host = disk.host;
+                    let extra = of(picked, host) + of(owners, host);
+                    let view = self.hosts.get(&host)?;
+                    if !self.fits_owner(view, shard, extra) {
+                        return None;
+                    }
+                    *inflight += 1;
+                    *owners.entry(host).or_default() += 1;
+                    self.granted.insert(shard);
+                    Some(host)
+                }
+                (Phase::Open, Some(Ok(_))) => return None,
+                (_, None) => None,
+            },
+        };
+        Some(Step::Replace {
+            shard,
+            target: Target::of(&records.record),
+            host,
+        })
     }
 
     /// The host that attaches `records`' replacement volume: the one its record's attach event names, else the shard
@@ -3166,6 +3354,7 @@ impl<'a> Zone<'a> {
         &self,
         records: &ShardRecords,
         picked: &mut BTreeMap<Host, usize>,
+        owners: &BTreeMap<Host, usize>,
     ) -> Option<Host> {
         let record = &records.record;
         if let Some(host) = attacher(records) {
@@ -3173,21 +3362,21 @@ impl<'a> Zone<'a> {
         }
         let placed = made(records);
         let extra = |host: Host| picked.get(&host).copied().unwrap_or_default();
+        let taken = |host: Host| extra(host) + owners.get(&host).copied().unwrap_or_default();
         let eligible = |view: &&HostView| {
             self.takes_owners(view)
                 && !self.holds_device(view.entry.host, records)
-                && !self.disowned(view.entry.host)
                 && self.attachable(view, (placed, records), extra(view.entry.host))
         };
         let owner = (self.hosts.get(&record.owner).copied()).filter(eligible);
         let roles = |host: Host| {
             let roles = self.roles(host, record.shard);
-            roles.named + roles.owned + roles.designated + extra(host)
+            roles.named + roles.owned + roles.designated + taken(host)
         };
         let chosen = owner.map(|view| view.entry.host).or_else(|| {
             (self.view.hosts.iter())
                 .filter(eligible)
-                .filter(|view| self.fits_owner(view, record.shard, extra(view.entry.host)))
+                .filter(|view| self.fits_owner(view, record.shard, taken(view.entry.host)))
                 .min_by_key(|view| (roles(view.entry.host), view.entry.host))
                 .map(|view| view.entry.host)
         })?;
@@ -3202,30 +3391,34 @@ impl<'a> Zone<'a> {
         view.entry.state == DirectoryState::Active
             && view.verdict == HostEvidence::Live
             && !self.moving.holds(view.entry.host)
+            && !self.disowned(view.entry.host)
             && era.is_some_and(|era| era >= MIN_ERA)
     }
 
     /// A listed disk already occupies an attachment slot, so its host needs only a recovery slot for selection.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) fn disk(
         &self,
         (record, receipt): (&ShardRecord, &Receipt),
         read: &DiskRecords,
         (hosts, disks): (&mut BTreeMap<Host, usize>, &mut BTreeSet<VolumeId>),
     ) -> Result<DiskEntry, NoDisk> {
-        let takes_role = |host: Host| {
+        let takes = |disk: &DiskEntry| {
+            let host = disk.host;
             let extra = hosts.get(&host).copied().unwrap_or_default();
-            self.hosts.get(&host).is_some_and(|view| {
-                let headroom = view.report.as_ref().map(|report| report.host.headroom);
-                self.takes_owners(view)
-                    && self.fits_owner(view, record.shard, extra)
-                    && headroom.is_some_and(|headroom| room(headroom.recovery, 0))
-            })
+            !errs(self.view, disk)
+                && self.hosts.get(&host).is_some_and(|view| {
+                    let headroom = view.report.as_ref().map(|report| report.host.headroom);
+                    self.takes_owners(view)
+                        && self.fits_owner(view, record.shard, extra)
+                        && headroom.is_some_and(|headroom| room(headroom.recovery, 0))
+                })
         };
         let listed = self.view.directory.disks();
-        let disk = pick(listed, read, (record, receipt), disks, takes_role)?;
+        let disk = pick(listed, read, (record, receipt), disks, takes)?;
         disks.insert(disk.volume);
-        *hosts.entry(disk.host).or_default() += 1;
+        if !self.recorded(&disk) {
+            *hosts.entry(disk.host).or_default() += 1;
+        }
         Ok(disk)
     }
 
@@ -3627,13 +3820,71 @@ fn zone_host_hold(view: &ZoneView, bounds: &ZoneBounds) -> bool {
     beyond_partition && fraction.exceeded_by(active().filter(bad).count(), active().count())
 }
 
-/// The receipt that drives the shard's next replacement. For a single-reach shard, `pending` returns `None` even
-/// when `records.receipt` is `Some`.
+/// The shard's receipt of a later generation than its record, at every reach.
 pub(crate) fn pending(records: &ShardRecords) -> Option<&Receipt> {
-    (records.receipt.as_ref()).filter(|receipt| {
-        records.record.reach == Reach::Shared
-            && receipt.request.generation > records.record.generation
-    })
+    (records.receipt.as_ref())
+        .filter(|receipt| receipt.request.generation > records.record.generation)
+}
+
+/// The pending receipt of a `Shared` shard, whose replacement ends in a flip to the created volume.
+pub(crate) fn flips(records: &ShardRecords) -> Option<&Receipt> {
+    pending(records).filter(|_| records.record.reach == Reach::Shared)
+}
+
+pub(crate) fn unfenced_exit(
+    bounds: &ZoneBounds,
+    view: &ZoneView,
+    records: &ShardRecords,
+) -> Decision {
+    let record = &records.record;
+    let judged = &records.judgement;
+    let read = bounds.unfenced_exit().is_some()
+        && judged.health == Some(Health::Available)
+        && records.page() == Some(PageZero::Unfenced)
+        && replaced(record, &records.active, records.receipt.as_ref());
+    if !read {
+        return Decision::Retain;
+    }
+    let owner = |held: &ShardView| Some(held.records.as_ref().ok()?.as_ref()?.record.owner);
+    let mut owners = view.shards.iter().filter_map(owner);
+    let beside =
+        owners.any(|host| host != record.owner && verdict(view, host) == HostEvidence::Lost);
+    let repeat = (records.receipt.as_ref()).is_some_and(|made| made.cause.run() > 0);
+    let hold = judged.others > 0 || beside || repeat;
+    if !hold && !judged.complete {
+        return Decision::Retain;
+    }
+    loss::unfenced(record, verdict(view, record.owner), hold)
+}
+
+fn exit_state(decision: Decision) -> Option<(ShardState, Option<Blocker>)> {
+    match decision {
+        Decision::Provision(_) => Some((ShardState::Replacing { phase: Phase::Open }, None)),
+        Decision::Hold(Some(_)) => {
+            Some((ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold)))
+        }
+        Decision::Hold(None) => Some((
+            ShardState::ReplacementExhausted,
+            Some(Blocker::ReplacementExhausted),
+        )),
+        Decision::Retain => None,
+    }
+}
+
+pub(crate) fn exit_admits(bounds: &ZoneBounds, view: &ZoneView, records: &ShardRecords) -> bool {
+    match records.page() {
+        Some(PageZero::Sealed) => true,
+        Some(PageZero::Unfenced) => {
+            let lost = verdict(view, records.record.owner) == HostEvidence::Lost;
+            bounds.unfenced_exit().is_some() && lost
+        }
+        Some(PageZero::Fenced | PageZero::Unjudged) | None => false,
+    }
+}
+
+fn verdict(view: &ZoneView, host: Host) -> HostEvidence {
+    let found = view.hosts.iter().find(|held| held.entry.host == host);
+    found.map_or(HostEvidence::Unknown, |held| held.verdict)
 }
 
 /// Whether the marks' room exempts the attaching host alone, as `Reconciler::record_standby` reads it: the owner holds
@@ -3658,7 +3909,7 @@ pub(crate) fn flip_awaits(records: &ShardRecords) -> bool {
 }
 
 pub(crate) fn resumes(records: &ShardRecords) -> bool {
-    let unheld = pending(records).is_some_and(|receipt| !receipt.held);
+    let unheld = flips(records).is_some_and(|receipt| !receipt.held);
     let healthy = records.judgement.health == Some(Health::Available);
     unheld && healthy && !flip_awaits(records)
 }
@@ -3711,7 +3962,7 @@ pub(crate) fn inert(records: &ShardRecords, host: Host) -> bool {
 /// one attach event.
 fn recorded(held: &ShardView) -> Option<(VolumeId, Host)> {
     let read = held.records.as_ref().ok()?.as_ref()?;
-    let made = created(read, made(read)?)?;
+    let made = created(read, flips(read)?.phase.volume()?)?;
     debtor(made).map(|host| (made.volume, host))
 }
 
@@ -3965,6 +4216,14 @@ pub(crate) fn complete_loss(judged: &VolumeJudgement, needed: u32) -> bool {
     judged.health == Some(Health::Lost) && judged.complete && judged.streak >= needed
 }
 
+pub(crate) fn admitted(records: &ShardRecords, needed: u32) -> bool {
+    match records.record.reach {
+        Reach::Shared => complete_loss(&records.judgement, needed),
+        Reach::Instance | Reach::Attached => (records.receipt.as_ref())
+            .is_some_and(|receipt| reconcile::marks(receipt, &records.record).is_ok()),
+    }
+}
+
 /// `closed_by_takeover` checks the active volume's record for a takeover mark.
 pub(crate) fn closed_by_takeover(records: &ShardRecords) -> bool {
     let made = made(records);
@@ -3977,8 +4236,12 @@ pub(crate) fn next_generation(record: &ShardRecord, receipt: &Receipt) -> bool {
 }
 
 pub(crate) fn hold_due(records: &ShardRecords, kept: bool) -> bool {
+    if records.record.reach != Reach::Shared {
+        return false;
+    }
     let judged = &records.judgement;
     let lost = kept || (judged.health == Some(Health::Lost) && judged.confirmed);
+    let lost = lost && records.page() != Some(PageZero::Sealed);
     let unheld = pending(records).is_none_or(|receipt| !receipt.held && !receipt.released);
     lost && judged.others > 0 && unheld
 }
@@ -4063,6 +4326,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         inflight,
         taken: Vec::new(),
         starts: Vec::new(),
+        picks: Picks::new(),
+        replacing: BTreeSet::new(),
     };
     let Ok(view) = &observation.zone else {
         return idle(holds, Vec::new(), 0);
@@ -4411,6 +4676,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         }
     }
     steps.extend(releases);
+    zone.pick_disks(&ordered, &mut shards, &steps);
     let replaces = zone.replacements(&ordered, &shards, (holds, &steps));
     let replaced: BTreeSet<Shard> = replaces.iter().map(Step::shard).collect();
     let paged = |shard: Shard| context.fenced.contains(&shard) && replaced.contains(&shard);
@@ -4439,6 +4705,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         inflight,
         taken,
         starts: admitted,
+        picks: std::mem::take(&mut zone.picks),
+        replacing: std::mem::take(&mut zone.granted),
     }
 }
 
@@ -4462,6 +4730,7 @@ pub(crate) struct Memory {
     /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves
     /// the list as it stands, and a new loop starts with none.
     pub(super) units: Vec<(Shard, Host, Target)>,
+    replacing: BTreeSet<Shard>,
     /// ATTACH-DEBT: written by each survey and by `ZoneLoop::replace` at an attach record it writes, and read as
     /// [`Context::debts`].
     pub(super) debts: Debts,
@@ -4661,7 +4930,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Survey {
         self.returned(now_us);
-        let observation = self.observe(directory, sources, now_us);
+        let mut observation = self.observe(directory, sources, now_us);
+        if let Ok(view) = &mut observation.zone {
+            self.prove(view, now_us);
+        }
         let started_us = *self.survey.started_us.get_or_insert(now_us);
         self.recall(&observation, (started_us, now_us));
         let stuck = self.stuck(&observation, now_us);
@@ -4740,6 +5012,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             moving: &moving,
             lapsed: &lapsed,
             kept: &kept,
+            replacing: &memory.replacing,
             stalled: &stalled,
             fenced: &fenced,
         };
@@ -4758,6 +5031,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if plan.inflight > 0 {
                 memory.units.extend(plan.units(census));
             }
+        }
+        if census.is_some() {
+            memory.replacing.clone_from(&plan.replacing);
         }
         for &start in &plan.starts {
             memory.starts.entry(start).or_insert(now_us);
@@ -4863,18 +5139,35 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub fn evidence(&self, survey: &Survey, shard: Shard) -> Option<Evidence> {
         let zone =
             (survey.observation.zone.as_ref().ok()).filter(|_| self.survey.issued(survey))?;
-        let records = super::actuate::records(zone, shard)?;
-        let (record, now_us) = (&records.record, self.survey.last_us?);
-        let since_us = (self.survey.exposure).owned_us(shard, Target::of(record), now_us);
-        let host = (zone.hosts.iter()).find(|view| view.entry.host == record.owner);
+        self.judged(
+            zone,
+            super::actuate::records(zone, shard)?,
+            self.survey.last_us?,
+        )
+    }
+
+    pub(super) fn judged(
+        &self,
+        zone: &ZoneView,
+        records: &ShardRecords,
+        now_us: u64,
+    ) -> Option<Evidence> {
+        let record = &records.record;
+        let shard = record.shard;
+        let since_us = (self.survey.exposure).parked_us(shard, Target::of(record), now_us);
+        let host = (zone.hosts.iter())
+            .find(|view| view.entry.host == record.owner && !zone.late_instances);
         let config = self.bounds.config();
         let rows = Rows {
             records,
             owner: host.map(|view| view.verdict),
-            known_us: now_us.saturating_sub(since_us),
+            parked_us: now_us.saturating_sub(since_us),
             dwell_us: config.stopped_dwell_us,
             terminated: &zone.terminated,
-            error_views: self.volumes.error_views(record.active, self.ticks),
+            error_views: match zone.late_volumes {
+                true => None,
+                false => self.volumes.error_views(record.active, self.ticks),
+            },
             loss_ticks: config.loss_ticks,
         };
         Evidence::opened(&rows).or_else(|| Evidence::instance(&rows))

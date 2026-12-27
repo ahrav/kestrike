@@ -695,10 +695,11 @@ reads it; a count that fell is a new run's count and shows nothing of the
 events between.
 
 `gate` holds one tick's reading of the deploy gate, or `null` while the loop
-holds no open deploy phase. From `"format": 8` on it carries, beside `state`
+holds no open deploy phase. From `"format": 11` on it carries, beside `state`
 and `reason`: `hold_alarm`, `unreleased`, `transfers`, `moves`, `rebuilt`, `halt`,
 `abandoned` with `abandoned_omitted`, and `release` with its `id`, `target`,
-`until_us`, `on_target`, `canary_released`, `color` and `done`, each as
+`until_us`, `on_target`, `canary_released`, `color` and `done`, and from
+`"format": 12` on `abandoned_rows` and `rows_max`, each as
 [the reconciler guide](../../agents/reconciler.md#status-output) defines it.
 Every member is of the tick that gave `state`, and that tick is the last
 deploy phase, or unread survey, before the document's own tick: a command
@@ -710,7 +711,8 @@ or `moves`, an empty `abandoned` and a `null` `release` show nothing of the
 controller's log, which that gate has not taken: record them as unread. A
 document below format 11 holds `state` and `reason` alone:
 read `format` first, and record each other member as unread, never as
-zero, false or empty. `release.on_target` and an operation's `exiting` read
+zero, false or empty. A document of format 11 holds neither
+`abandoned_rows` nor `rows_max`: record the two as unread. `release.on_target` and an operation's `exiting` read
 `null` where the tick read no zone or holds no fresh report of the host,
 which is unknown and neither zero nor false. `abandoned` lists at most 32
 operations: where `abandoned_omitted` is above zero the list is cut, and
