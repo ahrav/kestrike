@@ -554,6 +554,7 @@ pub struct Core {
     carry: Carry,
 }
 
+/// `Core` sets `Start::unsettled` to `true` for `Takeover` and `Unknown`, and to `false` for `Settled`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Carry {
     Settled,

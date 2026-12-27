@@ -3241,7 +3241,7 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 10` for schema 10. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 11` for schema 11. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
@@ -3257,8 +3257,8 @@ run's first publish or behind a rollback, so a reader takes an absent
 member as unread and never as zero. Builds of schemas 6 and 7 wrote
 `format` 7, later builds of schema 7 write `format` 8 and `format` 9, a
 build of schema 8 writes `format` 9, a build of schema 9 writes
-`format` 10, the first builds of schema 10 write `format` 11 and later
-ones `format` 12: the `format` of `status.json`
+`format` 10, the first builds of schema 10 write `format` 11, later
+ones `format` 12, and a build of schema 11 writes `format` 12: the `format` of `status.json`
 numbers the document's other members and does not step with the schema.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
