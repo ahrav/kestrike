@@ -276,8 +276,13 @@ fn the_tape_s_reader_refuses_sections_the_driver_s_loops_cannot_run() {
         1,
     );
     assert_ne!(fewer, tape);
-    assert!(
-        refusal(&fewer, plan()).ends_with(": no opening of section saturation"),
+    let whole = format!(
+        "line {}: no opening of section saturation",
+        first_changed(&tape, &fewer)
+    );
+    assert_eq!(
+        refusal(&fewer, plan()),
+        whole,
         "a saturation of another count than the load's"
     );
     let longer = PLAN.replacen("steady_s 2", "steady_s 4", 1);
