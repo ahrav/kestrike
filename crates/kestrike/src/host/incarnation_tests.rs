@@ -4794,6 +4794,18 @@ fn foreign_format_entry(ran: &Ran, record: &ShardRecord) -> VolumeEntry {
     entry
 }
 
+/// An intake that counts its calls and refuses each request it is handed, with the count for the case to read.
+/// A request the park publishes is handed to no intake, so the count stays at zero where the park takes it.
+fn counting_intake() -> (Box<dyn FnMut(Retiring) -> bool>, Rc<Cell<u32>>) {
+    let calls = Rc::new(Cell::new(0_u32));
+    let called = Rc::clone(&calls);
+    let intake = move |_: Retiring| {
+        called.set(called.get() + 1);
+        false
+    };
+    (Box::new(intake), calls)
+}
+
 /// A fresh acquisition that ends with a request to retire parks on a status that carries the request's entry, and
 /// the host's agent seals that entry in every report while the park stands. The agent turns once in each call of
 /// `park`, a status period apart, over the status the link's cell holds, for eight periods, which pass its
@@ -4805,7 +4817,8 @@ fn foreign_format_entry(ran: &Ran, record: &ShardRecord) -> VolumeEntry {
 /// no tenure and no serving state and holds no flip flag, at a record the bump moved to `E = 1` and at one it left
 /// at `E = 0`. Behind a refused connect, whose check carries no store class, `retirement-parked-fresh` fires once
 /// and no other row fires. Behind a bump whose reply is unknown the entry's store class reads `unknown`, and
-/// `unknown-recovery-write` fires beside it.
+/// `unknown-recovery-write` fires beside it. The request is the park's to publish and no intake's to take: the
+/// caller's intake, which counts its calls and refuses, is never called, and the end holds no unreceived request.
 #[test]
 fn a_fresh_request_parks_on_an_entry_a_report_seals() {
     let parked_row = ("retirement-parked-fresh".to_owned(), "ticket", 1);
@@ -4837,8 +4850,10 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
         let link: &'static Link = Box::leak(Box::default());
         let holder = *inputs().holder();
         let (mut turn, turns) = unheld_park::watched(holder.host, &world.store, link);
+        let (intake, calls) = counting_intake();
         let drive = Drive {
             refused: (!unknown).then_some(SpdkAttachError::Connect),
+            intake,
             park: &mut turn,
             park_calls: 4,
             ..Drive::plain()
@@ -4851,6 +4866,11 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
         assert_eq!(ending.exit, Exit::Retire(target), "{name}");
         assert_eq!(ending.left, Some(Exit::Stopped), "{name}");
         assert!(ending.unpublished.is_none(), "{name}: the cell took it");
+        assert_eq!(
+            (calls.get(), ending.unreceived.as_deref()),
+            (0, None),
+            "{name}: a fresh request is handed to no intake"
+        );
         let entry = fresh_request_entry(check, store);
         let parked = requested(target, entry);
         let turns_read = turns.borrow();
@@ -4877,7 +4897,8 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
 /// withdrawal, metadata `foreign-format`, the phase `parked`, the label `retire`, and the recovery part of the
 /// restart that acquired the tenure, dated from the turn clock's first reading to the rise's last one at 100
 /// microseconds a reading. No alarm row reads that entry: the zone loop reads the request from its serving state
-/// and its metadata.
+/// and its metadata. The request is the park's to publish and no intake's to take: the caller's intake, which
+/// counts its calls and refuses, is never called, and the end holds no unreceived request.
 #[test]
 fn a_bring_up_s_request_parks_on_its_own_tenure_s_entry() {
     let world = World::warm(false);
@@ -4887,8 +4908,10 @@ fn a_bring_up_s_request_parks_on_its_own_tenure_s_entry() {
     let (mut turn, turns) = unheld_park::watched(holder.host, &world.store, link);
     let at_stop = Rc::new(Cell::new(None));
     let stopped = Rc::clone(&at_stop);
+    let (intake, calls) = counting_intake();
     let drive = Drive {
         stopping: Box::new(move || stopped.set(*link.status.hold())),
+        intake,
         park: &mut turn,
         park_calls: 4,
         ..Drive::plain()
@@ -4909,6 +4932,11 @@ fn a_bring_up_s_request_parks_on_its_own_tenure_s_entry() {
     );
     assert_eq!(ending.left, Some(Exit::Stopped));
     assert!(ending.unpublished.is_none(), "the cell took the status");
+    assert_eq!(
+        (calls.get(), ending.unreceived.as_deref()),
+        (0, None),
+        "a bring-up's request is handed to no intake"
+    );
     let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
     assert_eq!(at_stop.get(), Some(starting), "ahead of the park");
     let epoch = ActivatedEpoch::new(2 * record.attempts).expect("the tenure's epoch");
