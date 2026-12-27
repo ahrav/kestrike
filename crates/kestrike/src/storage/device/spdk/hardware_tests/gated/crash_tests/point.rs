@@ -223,7 +223,14 @@ fn check_with(
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let exercise = exercise.clone();
-    let exit = checking(exercise, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let exit = checking(
+        exercise,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        &mut out,
+    );
     (exit, String::from_utf8(out).unwrap())
 }
 

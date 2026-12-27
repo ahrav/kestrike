@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::block::Differs;
-use crate::storage::DeviceStatus;
+use crate::storage::{Classification, DeviceStatus};
 
 /// The kind of the ask's name: `cell-takeover-ask.<ordinal>`.
 pub(super) const ASK: &str = "takeover-ask";
@@ -15,6 +15,8 @@ pub(super) const ASK: &str = "takeover-ask";
 pub(super) enum Act {
     /// Keep one `pending` write submitted for each named extent.
     Pending,
+    /// State the reservation commands and the Reports so far.
+    Fence,
     /// End the stream, write a `verified` block over each named extent and read it back.
     Overwrite,
     /// Read each named extent again.
@@ -26,6 +28,7 @@ impl Act {
     pub(super) fn kind(self) -> &'static str {
         match self {
             Self::Pending => "pending",
+            Self::Fence => "fence",
             Self::Overwrite => "overwrite",
             Self::Readback => "readback",
         }
@@ -65,6 +68,18 @@ impl From<DeviceStatus> for Raw {
             DeviceStatus::Nvme(raw) => Self::Nvme(raw),
             DeviceStatus::Kernel(result) => Self::Kernel(result),
         }
+    }
+}
+
+impl Raw {
+    /// Whether a command that moves no byte succeeded with this status. Only an NVMe driver takes a reservation
+    /// command, and its status is the same for each length.
+    pub(super) fn granted(self) -> bool {
+        let status = match self {
+            Self::Nvme(raw) => DeviceStatus::Nvme(raw),
+            Self::Kernel(result) => DeviceStatus::Kernel(result),
+        };
+        status.classify(0) == Classification::Success
     }
 }
 

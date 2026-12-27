@@ -22,6 +22,7 @@ use super::super::super::cell::tools::Printed;
 use super::super::commands::usage;
 use super::super::crash::{ASK_AGAIN, Timing, WATCH, answer, window};
 use super::super::instants::{Journal, line, recorded};
+use super::fence::Fence;
 use super::form::{Form, TAKEOVER};
 use super::records::{ASK, Act, Ask, Of, Overwrite, Pending, Readback, Reread};
 
@@ -30,7 +31,7 @@ const READBACK: &str = "READBACK_MS";
 const DEFAULT_READBACK_MS: u64 = 2_000;
 
 /// A record that answers an ask.
-trait Answer: Serialize + DeserializeOwned {
+pub(super) trait Answer: Serialize + DeserializeOwned {
     const ACT: Act;
     const TAG: &'static str;
 
@@ -43,6 +44,19 @@ trait Answer: Serialize + DeserializeOwned {
 impl Answer for Pending {
     const ACT: Act = Act::Pending;
     const TAG: &'static str = "PENDING";
+
+    fn of(&self) -> &Of {
+        &self.of
+    }
+
+    fn reads(&self) -> impl Iterator<Item = &Reread> {
+        std::iter::empty()
+    }
+}
+
+impl Answer for Fence {
+    const ACT: Act = Act::Fence;
+    const TAG: &'static str = "SUCCESSOR";
 
     fn of(&self) -> &Of {
         &self.of
@@ -193,13 +207,17 @@ fn cut((exit, why): Cut) -> i32 {
     exit
 }
 
+/// Whether each read of a named extent that the record states is equal to the extent's verified block.
+pub(super) fn exact(record: &impl Answer) -> bool {
+    record.reads().all(|read| read.equal)
+}
+
 /// `answered` prints the record a command asked for as its one line. Its exit is 1 with the line where a read of a
 /// named extent is not equal to its verified block.
 fn answered<T: Answer>(asked: Result<T, Cut>, out: &mut impl Write) -> i32 {
     let printed = asked.and_then(|record| {
         let printed = tagged(out, T::TAG, line(&record).trim_end());
-        let exact = record.reads().all(|read| read.equal);
-        let printed = printed.map(|()| i32::from(!exact));
+        let printed = printed.map(|()| i32::from(!exact(&record)));
         printed.map_err(|error| unmet(format!("standard output: {:?}", error.kind())))
     });
     printed.unwrap_or_else(cut)
@@ -214,6 +232,22 @@ pub(super) fn pending(
     let asked = Asked::of(exercise, owner).and_then(|asked| {
         asked.quiet((&mut *clock, &mut *pause))?;
         asked.ask::<Pending>((clock, pause))
+    });
+    answered(asked, out)
+}
+
+/// `successor` asks for the fence of a restart that the cycle made, and is no result unless that restart preempted
+/// its own registration ([`Fence::preempted`]).
+pub(super) fn successor(
+    exercise: &Exercise,
+    owner: u32,
+    timing: Timing<'_>,
+    out: &mut impl Write,
+) -> i32 {
+    let asked = Asked::of(exercise, owner).and_then(|asked| {
+        let fence = asked.ask::<Fence>(timing)?;
+        fence.preempted().map_err(unmet)?;
+        Ok(fence)
     });
     answered(asked, out)
 }
@@ -290,6 +324,26 @@ pub(crate) fn pending_command(var: Var<'_>) -> i32 {
     run(var, |exercise, timing, out| {
         Ok(pending(exercise, 0, timing, out))
     })
+}
+
+pub(crate) fn successor_command(var: Var<'_>) -> i32 {
+    run(var, |exercise, timing, out| {
+        Form::read(var).and_then(own)?;
+        Ok(successor(exercise, 0, timing, out))
+    })
+}
+
+/// `own` refuses a form whose successor runs on the second host.
+///
+/// # Errors
+///
+/// The variable with the form.
+pub(crate) fn own(form: Option<Form>) -> Result<(), String> {
+    let rule = "its successor runs on the second host, whose cycle this command does not judge";
+    match form {
+        None | Some(Form::Own) => Ok(()),
+        Some(form) => Err(Reader::refused(TAKEOVER, form.word(), rule)),
+    }
 }
 
 pub(crate) fn overwrite_command(var: Var<'_>) -> i32 {

@@ -17,7 +17,7 @@ use super::super::commands_tests::{FIRST_BOOT, Lingering, based, custody};
 use super::super::hold;
 use super::super::instants::Given;
 use super::super::owner_tests::shape;
-use super::form::{Form, UNIT, lodged, next, same, shortened};
+use super::form::{Form, UNIT, lodged, matched, next, same, shortened};
 use crate::bind::authority_tests::{Placement, owner_setup};
 
 /// The words of the three forms are the ticks of the gate command's variable: an unset and an empty variable arm
@@ -111,19 +111,26 @@ fn a_start_takes_the_form_of_the_accepted_start_it_stands_behind_or_is_refused()
         state::publish(&base.state, "cell-start.1", start.as_bytes()).unwrap();
         state::publish(&base.state, "cell-open.1", accepted(&base).as_bytes()).unwrap();
         for second in forms {
-            let held = [same(&base, 2, second), next(&base, second)];
+            let held = [
+                same(&base, 2, second),
+                next(&base, second),
+                matched(&base, second),
+            ];
             if first == second {
-                assert_eq!(held, [Ok(()), Ok(())], "{first:?} behind itself");
+                assert_eq!(held, [Ok(()), Ok(()), Ok(())], "{first:?} behind itself");
                 continue;
             }
             let word = |form: Option<Form>| form.map_or("no form", Form::word);
-            let why = format!(
-                "KESTRIKE_CELL_TAKEOVER: start 1 of the cycle was given {}, and a start behind it takes the \
-                 same: it is given {}",
-                word(first),
-                word(second)
-            );
-            assert_eq!(held, [Err(why.clone()), Err(why)]);
+            let why = |by: &str| {
+                Err(format!(
+                    "KESTRIKE_CELL_TAKEOVER: start 1 of the cycle was given {}, and {by} takes the same: it is \
+                     given {}",
+                    word(first),
+                    word(second)
+                ))
+            };
+            let start = why("a start behind it");
+            assert_eq!(held, [start.clone(), start, why("its check")]);
         }
     }
 }

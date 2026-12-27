@@ -30,14 +30,15 @@ use super::form::{EXTENTS, UNIT};
 use super::records::{ASK, Act, Ask, Of, Overwrite, Readback, Reread, Written};
 use crate::bind::authority_tests::owner_setup;
 use crate::storage::DeviceStatus;
+use crate::storage::gate_fixture;
 use crate::storage::owner_fixture::TestPlatform;
 
 thread_local! {
-    static STEPPED_US: Cell<u64> = const { Cell::new(0) };
+    pub(super) static STEPPED_US: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A clock that each reading moves by the disk's period, so each pick looks for an ask.
-fn stepped() -> Option<u64> {
+pub(super) fn stepped() -> Option<u64> {
     STEPPED_US.set(STEPPED_US.get() + 10_000);
     Some(STEPPED_US.get())
 }
@@ -76,7 +77,7 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
         clock: stepped,
         patience_us: 0,
     })));
-    let mut disk = Recorder::new(inner.clone(), &arena, shared);
+    let mut disk = Recorder::new(inner.clone(), gate_fixture::own(), &arena, shared);
     let record = |kind: &str| -> Option<Value> {
         let text = state::read(dir, &record_name(kind, 1)).unwrap();
         text.map(|text| serde_json::from_str(&text).unwrap())

@@ -1,5 +1,5 @@
-//! The recording disk: the driver of an armed tenure, which passes the cache's commands through, and writes and
-//! reads the named extents when a command asks.
+//! The recording disk: the driver of an armed tenure, which passes the cache's commands through, records the
+//! reservation commands among them, and writes and reads the named extents when a command asks.
 //!
 //! Invariants, beside those of the module:
 //!
@@ -30,10 +30,12 @@ use super::super::super::cell::state;
 use super::super::super::cell::tools::sha256_of;
 use super::super::instants::{ASK_PERIOD_US, line, recorded};
 use super::block::{Block, Tag, extents};
+use super::fence::{Command, Fence, Issuer, Kind, Lost, Report};
 use super::form::{EXTENTS, UNIT};
 use super::records::{
     ASK, Act, Ask, Ended, Of, Overwrite, Pending, Raw, Readback, Reread, Terminals, Written,
 };
+use crate::failover::evidence::Pair;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     AttachFacts, Buffer, BufferArena, Classification, CommandToken, Completion, CompletionSink,
@@ -55,10 +57,13 @@ pub(crate) struct Armed {
     pub(crate) patience_us: u64,
 }
 
-/// What the drivers of one tenure share: whether the gate passed, the asks answered, and the buffers of commands
-/// that had no terminal when their driver was handed back.
+/// What the drivers of one tenure share: the fence so far, the asks answered, and the buffers of commands that had
+/// no terminal when their driver was handed back. `admitted` is set at the first gate pass.
 pub(super) struct Shared<'a> {
     armed: Armed,
+    commands: Vec<Command>,
+    serving: u64,
+    lost: Option<Lost>,
     admitted: bool,
     answered: u64,
     looked_us: u64,
@@ -71,11 +76,45 @@ impl Shared<'_> {
     pub(super) fn new(armed: Armed) -> Self {
         Self {
             armed,
+            commands: Vec::new(),
+            serving: 0,
+            lost: None,
             admitted: false,
             answered: 0,
             looked_us: 0,
             refused: false,
             kept: Vec::new(),
+        }
+    }
+
+    /// `issued` notes a reservation command that the driver took ahead of the gate pass, and returns its place.
+    fn issued(&mut self, command: ReservationCommand, own: &Issuer) -> Option<usize> {
+        if self.admitted {
+            return None;
+        }
+        self.commands.push(Command::of(command, own));
+        Some(self.commands.len() - 1)
+    }
+
+    /// `reported` takes what a Report listed: into the last Report of the open that has a terminal and lists
+    /// nothing yet, and behind the gate pass into the count of serving Reports.
+    fn reported(&mut self, bytes: &[u8], own: &Issuer) {
+        let report = Report::of(bytes);
+        if self.admitted {
+            self.serving += 1;
+            if let Some(report) = report.filter(|report| !report.held_by(own))
+                && self.lost.is_none()
+            {
+                let at_us = (self.armed.clock)();
+                self.lost = Some(Lost { at_us, report });
+            }
+            return;
+        }
+        let read = |command: &&mut Command| {
+            command.kind == Kind::Report && command.status.is_some() && command.report.is_none()
+        };
+        if let Some(command) = self.commands.iter_mut().rfind(read) {
+            command.report = report;
         }
     }
 
@@ -142,9 +181,12 @@ fn extent_of(token: CommandToken) -> Option<usize> {
 }
 
 /// The driver of an armed tenure. It holds buffers of the arena only while a stream or a check runs. `verified` is
-/// what the tenure's last overwrite left: the reading behind its last read, and its blocks.
+/// what the tenure's last overwrite left: the reading behind its last read, and its blocks. `reserved` holds each
+/// reservation command with the driver and its place in the fence, or none behind the gate pass.
 pub(super) struct Recorder<'a, D> {
     disk: D,
+    own: Issuer,
+    reserved: Vec<(CommandToken, Option<usize>)>,
     arena: &'a BufferArena<TestPlatform>,
     shared: Rc<RefCell<Shared<'a>>>,
     fresh: Vec<Completion>,
@@ -159,12 +201,15 @@ pub(super) struct Recorder<'a, D> {
 impl<'a, D: Disk> Recorder<'a, D> {
     pub(super) fn new(
         disk: D,
+        pair: Pair,
         arena: &'a BufferArena<TestPlatform>,
         shared: Rc<RefCell<Shared<'a>>>,
     ) -> Self {
         let depth = disk.geometry().queue_depth as usize;
         Self {
             disk,
+            own: pair.into(),
+            reserved: Vec::new(),
             arena,
             shared,
             fresh: Vec::with_capacity(depth.max(1)),
@@ -188,10 +233,25 @@ impl<'a, D: Disk> Recorder<'a, D> {
                 self.landed(extent, completion.status);
                 false
             }
-            None => sink.push(*completion).is_err(),
+            None if sink.push(*completion).is_ok() => {
+                self.ended(completion);
+                false
+            }
+            None => true,
         });
         self.fresh = fresh;
         own
+    }
+
+    /// `ended` notes the terminal of a reservation command of the cache.
+    fn ended(&mut self, completion: &Completion) {
+        let issued = |(token, _): &(CommandToken, _)| *token == completion.token;
+        let Some(held) = self.reserved.iter().position(issued) else {
+            return;
+        };
+        if let (_, Some(at)) = self.reserved.swap_remove(held) {
+            self.shared.borrow_mut().commands[at].status = Some(completion.status.into());
+        }
     }
 
     /// `landed` takes the terminal of the command on `extent` for the stream while one runs, and else for the check.
@@ -280,8 +340,8 @@ impl<'a, D: Disk> Recorder<'a, D> {
         self.slots.iter().filter(|slot| slot.out).count() as u64
     }
 
-    /// `look` reads the directory for an ask at most once in [`ASK_PERIOD_US`]. An ask that finds a check under way,
-    /// a stream that is ending or no free buffer stands for a later look.
+    /// `look` reads the directory for an ask at most once in [`ASK_PERIOD_US`]. An ask that writes or reads the
+    /// extents and finds a check under way, a stream that is ending or no free buffer stands for a later look.
     fn look(&mut self, now: u64) {
         let ask = {
             let mut shared = self.shared.borrow_mut();
@@ -302,7 +362,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
             }
         };
         let closing = self.stream.as_ref().is_some_and(|stream| stream.over);
-        if self.check.is_some() || closing || !self.lent() {
+        if ask.act != Act::Fence && (self.check.is_some() || closing || !self.lent()) {
             return;
         }
         self.shared.borrow_mut().answered = ask.of.ask;
@@ -314,6 +374,16 @@ impl<'a, D: Disk> Recorder<'a, D> {
     fn asked(&mut self, Ask { of, act }: Ask) {
         let first = self.sequence + 1;
         let (blocks, due) = match (act, self.verified) {
+            (Act::Fence, _) => {
+                let shared = self.shared.borrow();
+                let record = Fence {
+                    of,
+                    commands: shared.commands.clone(),
+                    serving: shared.serving,
+                    lost: shared.lost.clone(),
+                };
+                return shared.published(act, &record);
+            }
             (Act::Pending, _) => {
                 let stream = self.stream.get_or_insert_with(|| Stream {
                     of: of.clone(),
@@ -585,7 +655,9 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         self.disk.single_reach()
     }
 
+    /// The cache hands each Report that succeeded here once, ahead of its own read of it.
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
+        self.shared.borrow_mut().reported(bytes, &self.own);
         self.disk.check_reservation_report(bytes)
     }
 
@@ -596,7 +668,12 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
-        unsafe { self.disk.submit_reservation(token, command, memory) }
+        let submitted = unsafe { self.disk.submit_reservation(token, command, memory) };
+        if submitted.is_ok() {
+            let at = self.shared.borrow_mut().issued(command, &self.own);
+            self.reserved.push((token, at));
+        }
+        submitted
     }
 
     /// A pick that took completions of the disk's own asks the driver again for what they displaced, so the sink
@@ -618,7 +695,7 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         self.disk.drained()
     }
 
-    /// Behind the first gate pass the driver admits the disk's own commands too.
+    /// Behind the first gate pass the driver admits the disk's own commands too, and a Report is a serving one.
     fn admit_medium(&mut self, gate: &Fenced) {
         self.shared.borrow_mut().admitted = true;
         self.disk.admit_medium(gate);

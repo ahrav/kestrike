@@ -713,7 +713,10 @@ fn paired(pair: Pair) -> Value {
     json!({"host_id": hex(&pair.exhid.bytes()), "key": pair.key.encode()})
 }
 
-fn rows(bytes: &[u8]) -> Option<Vec<Value>> {
+/// `registrants` is what the bytes of a Report state: its generation, its reservation's type and a row for each
+/// registrant, or `None` where the bytes end ahead of a declared registrant.
+pub(super) fn registrants(bytes: &[u8]) -> Option<(u32, u8, Vec<Value>)> {
+    let generation = u32::from_le_bytes(*bytes.first_chunk()?);
     let count = usize::from(u16::from_le_bytes([*bytes.get(5)?, *bytes.get(6)?]));
     let row = |at: usize| {
         let start = at.checked_mul(64)?.checked_add(64)?;
@@ -726,7 +729,12 @@ fn rows(bytes: &[u8]) -> Option<Vec<Value>> {
             "host_id": hex(&row[16..32]),
         }))
     };
-    (0..count).map(row).collect()
+    let rows = (0..count).map(row).collect::<Option<_>>()?;
+    Some((generation, *bytes.get(4)?, rows))
+}
+
+fn rows(bytes: &[u8]) -> Option<Vec<Value>> {
+    registrants(bytes).map(|(_, _, rows)| rows)
 }
 
 pub(crate) struct Stated<'s> {

@@ -29,12 +29,20 @@ mod commands_tests;
 mod disk;
 mod disk_tests;
 
+mod fence;
+mod fence_tests;
+
 mod form;
 mod form_tests;
 
 mod records;
 
+mod verdict;
+
 pub(super) use adapter::tenured;
-pub(super) use commands::{overwrite_command, pending_command, readback_command};
+pub(super) use commands::{
+    overwrite_command, own, pending_command, readback_command, successor_command,
+};
 pub(super) use disk::{Armed, PATIENCE_US};
-pub(super) use form::{EXTENTS, Form, TAKEOVER, lodged, next, same, shortened};
+pub(super) use form::{EXTENTS, Form, TAKEOVER, lodged, matched, next, same, shortened};
+pub(super) use verdict::Taken;

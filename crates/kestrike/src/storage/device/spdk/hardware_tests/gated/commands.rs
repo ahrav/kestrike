@@ -2028,6 +2028,12 @@ fn pending() {
 }
 
 #[test]
+#[ignore = "needs a cell: root, a disposable EBS volume whose start behind the former's end was given the takeover's form self, its state directory and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_TAKEOVER; the exercise's step successor runs it behind that start"]
+fn successor() {
+    commands::run(takeover::successor_command);
+}
+
+#[test]
 #[ignore = "needs a cell: root, a disposable EBS volume whose successor's gated start was given a takeover's form, its state directory and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_TAKEOVER; the exercise's step overwrite runs it behind the successor's open"]
 fn overwrite() {
     commands::run(takeover::overwrite_command);

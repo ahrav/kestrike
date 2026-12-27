@@ -238,7 +238,7 @@ fn each_command_and_terminal_of_the_cache_passes_as_through_the_bare_driver_besi
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (bare, inner) = (Handle::default(), Handle::default());
-        let mut disk = Recorder::new(inner.clone(), &arena, armed(&setup, 0));
+        let mut disk = Recorder::new(inner.clone(), gate_fixture::own(), &arena, armed(&setup, 0));
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
         assert_eq!(
@@ -320,7 +320,7 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let inner = Handle::default();
-    let mut disk = Recorder::new(inner.clone(), &arena, armed(&setup, 0));
+    let mut disk = Recorder::new(inner.clone(), gate_fixture::own(), &arena, armed(&setup, 0));
     asks(&setup.state, 1, Act::Pending);
     picked(&mut disk, 8);
     assert_eq!(inner.own(0), [], "no write ahead of the gate pass");
@@ -407,7 +407,12 @@ fn a_hand_back_counts_the_terminals_it_waits_for_and_keeps_the_buffer_of_each_wr
         let arena = shape().arena(TestPlatform::heap(4096));
         let whole = free(&arena);
         let (inner, shared) = (Handle::default(), armed(&setup, 20_000));
-        let mut disk = Recorder::new(inner.clone(), &arena, Rc::clone(&shared));
+        let mut disk = Recorder::new(
+            inner.clone(),
+            gate_fixture::own(),
+            &arena,
+            Rc::clone(&shared),
+        );
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
         picked(&mut disk, 8);

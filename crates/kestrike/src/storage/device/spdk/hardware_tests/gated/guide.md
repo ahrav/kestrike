@@ -385,6 +385,37 @@ first read. Each holds a row for each extent under `extents`:
 | `equal` | `true` only where every command on the extent succeeded and every byte is the verified block's |
 | `differs` | `null`, or the `offset` of the first other byte with the `tag` and the `sequence` that its 32-byte word carries, both `null` where that word starts with no tag |
 
+### `successor` and the armed check
+
+In the form `self` the successor is a restart: the former ends by `kill` or by the cell's interruption, and
+`start` runs again on the same host. `successor` asks that tenure's disk for its fence and prints
+`SUCCESSOR <record>`. It exits 1 with no line unless the fence holds a Preempt-and-Abort that names the own key
+and succeeded, with a Report ahead of it and a last Report behind it that shows the own pair alone holding. The
+printed reason names what is missing and the first command that did not succeed. For `foreign` and `refused` it
+exits 2: that successor runs on the second host.
+
+`cell-fence.<start>` opens as `cell-pending.<start>` does. Its other members:
+
+| Member | Value |
+| --- | --- |
+| `commands` | the reservation commands that the driver took ahead of the tenure's first gate pass, in order. Each has its `kind`, its `issuer`'s pair, the two keys of its payload as `current` and `next`, its raw `status`, and for a Report that succeeded a `report`: `generation`, `type`, and `rows` with `cntlid`, `holder`, `host_id` and `key` for each registrant |
+| `serving` | the count of the Reports read behind that gate pass |
+| `lost` | `null`, or the first of those that did not show the own pair alone holding, as `report`, with the reading of `CLOCK_MONOTONIC` there as `at_us` |
+
+The crash exercise's `check` (`gated::crash::check`) judges a cycle of a takeover, and `gated::commands::check`
+refuses one with exit 2. Its word must be the form of the cycle's last start: another word, or none, exits 2.
+The standing rules judge the keys. Behind them, in the arm `event`:
+
+- no fence record of the judged start that `successor` would print, no pending record of a start ahead of it, or a
+  record that does not read: exit 1 with no `RESULT`. A verdict `check:1` or `check:2` stands ahead of that and
+  is printed.
+- an overwrite record with an unequal extent fails a verdict that holds as `check:overwrite`, and a readback
+  record with one as `check:readback`. A cycle with no such record passes on the standing verdict.
+
+In the arm `control` the cycle is one tenure with no successor. The check asks no fence record and adds none of
+these rules. In both arms the check's one report, `cell-check.<start>`, holds the records under `takeover`, with
+`form`, `pending`, `fence`, `overwrite` and `readback`, each `null` where it does not stand or was refused.
+
 ## The clock's word
 
 | Variable | Value |
