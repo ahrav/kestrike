@@ -4067,7 +4067,9 @@ no step for it and moves no ownership. The loop's choice of a standby reads the 
 it can take, it names one whose possible probers span two partitions ahead of every one whose probers span fewer,
 for a standby need and for a fresh need (`Zone::choose_under`). Ahead of that count it names a candidate whose
 fresh report shows its self-suspicion behind each that does not: such a host publishes no nomination, whatever
-its probers, and the count for it rests on hosts it does not hear. A named standby whose possible probers come to
+its probers, and the count for it rests on hosts it does not hear. How many partitions a zone needs for the
+premise to hold behind one host that cannot answer stands under
+[the directory file's partitions](../../agents/reconciler.md#the-partitions-a-zone-needs). A named standby whose possible probers come to
 span fewer than two partitions beside a live owner keeps its role: the loop designates no successor for it, and
 its row reads `Protected` with no blocker until the owner reads lost or silent. Behind a restart of the
 reconciler, an owner whose first report the new loop has not taken inside the fresh window reads unknown and

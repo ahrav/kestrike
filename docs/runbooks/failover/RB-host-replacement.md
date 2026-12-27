@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 79 |
+| Revision | 80 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -171,7 +171,10 @@
   [editing the directory file](README.md#editing-the-directory-file) asks, for each of the two edits.
 - **Action:** in this order. First, add the host with its `instance`, `zone`, `partition`, `color` and `state`
   `draining`, its report key
-  and its request key, as [editing the directory file](README.md#editing-the-directory-file) states. Ahead of the
+  and its request key, as [editing the directory file](README.md#editing-the-directory-file) states. Choose its
+  `partition` by [the partitions a zone needs](../../agents/reconciler.md#the-partitions-a-zone-needs): the old
+  host's own partition gives the zone the shape it had, and another one is right only where it brings the zone
+  to four partitions or more with two hosts in each. Ahead of the
   rename, read the last phrase of the first line that part 4's `check` prints, the count of the hosts that the
   candidate lists, as `2561 of at most 4096 hosts listed`. Where the count reads 2,560 or more, go on with the
   edit and open an escalation to `{escalation_owner}` with the line, or add the line to the one that stands for

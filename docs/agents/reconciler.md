@@ -2312,6 +2312,45 @@ bind mount spells one directory in two ways. Moving the file changes
 `directory`, restarts the service and removes a file that holds keys. No
 runbook holds that move as a step, and this guide gives no commands for it.
 
+### The partitions a zone needs
+
+A host's `partition` decides which hosts can vote a takeover. A standby
+takes a shard over on DEAD votes of hosts in two partitions other than its
+owner's (INDIRECT-QUORUM in `crates/kestrike/src/failover/detect/host.rs`).
+The loop counts as that standby's possible probers the hosts outside the
+owner's partition, other than the standby, that can answer (QUORUM-PREMISE
+in `crates/kestrike/src/failover/zone_loop/plan.rs`). So the loss of an
+owner's host beside one further host leaves a standby its quorum where,
+among the partitions other than the owner's, three hold a possible prober,
+or two hold two each.
+
+Place a zone's hosts that are not retired in four partitions or more, with
+two hosts in each. That shape meets the rule for every owner and standby,
+and it recovers the loss of a whole partition by itself: two lost peers
+stay below a standby's self-suspicion threshold of three (`SELF_SUSPECT` in
+`crates/kestrike/src/host/agent.rs`). Past that loss the zone host hold
+applies as in any zone: while more hosts read lost or unknown than the
+largest partition holds, and more than `host_hold` of the active hosts, the
+loop starts no new standby attach until those hosts read live again or a
+person retires them. Three partitions of three hosts are the smallest
+other shape that meets the rule. There the loss of a whole partition leaves
+that partition's shards to a person: three lost peers reach the threshold,
+and a standby that suspects itself publishes no nomination.
+
+Below the rule the loss of one host can leave a named standby whose
+possible probers span one partition. A standing standby keeps its role, so
+its row reads `Protected` with no blocker, and the owner's loss then leaves
+the shard to a person under `QuorumUnreachable`
+([RB-blocker](../runbooks/failover/RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)).
+Three partitions of two hosts are such a shape, since a standby's own
+partition holds one prober, and so are four partitions of which two hold
+one host.
+
+These readings come from runs of a simulated fleet whose named standbys
+stand outside their owners' partitions. The load of the directory file
+refuses no count of partitions, and neither `check` nor the loop holds a
+zone to this rule.
+
 ### The zone's local disks
 
 `disks` lists the devices that one host alone reaches: a disk of an instance
