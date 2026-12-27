@@ -7,8 +7,9 @@ Runs the bound soak of the volume the state directory's mappings record, or,
 with KESTRIKE_DEVICE_ACCEPTANCE set, the device acceptance mode. The two
 modes read their inputs from the environment. The command line takes one
 word: --help or -h, which prints this text, or format-set, which prints the
-format set this build declares under the SHA-256 of the file the kernel
-started, which is the program's own executable where the program is started
+format set this build declares under the SHA-256 of the regular file at
+/proc/self/exe, which on the kernel's own /proc is the file the kernel
+started, the program's own executable where the program is started
 by its path, in the form `kestrike-inspect format-set` prints its own, or
 --version or -V at any place among its words, which answers ahead of the
 help, of format-set and of every refusal, or `clock-reading` alone, which

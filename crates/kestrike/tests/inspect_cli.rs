@@ -2658,7 +2658,7 @@ mod format_words {
     const CENSUS: &str = "family=Census reads=1-1 writes=1-1\n";
     const PROBE: &str = "family=Probe reads=1-1 writes=1-1\n";
     const SET: &str = "give format-set
-  prints format-set=<form>, then executable-sha256= with the SHA-256 of the file the kernel started, which is the kestrike-inspect executable where the program is started by its path, then one line for each format family of this build: family=<name> reads=<low>-<high> writes=<low>-<high>
+  prints format-set=<form>, then executable-sha256= with the SHA-256 of the regular file at /proc/self/exe, which on the kernel's own /proc is the file the kernel started, the kestrike-inspect executable where the program is started by its path, then one line for each format family of this build: family=<name> reads=<low>-<high> writes=<low>-<high>
   the digest is of that file alone: a release lists a set under the digest of the executable that seals a host's report
   exit 0: the set is printed
   exit 2: an argument, an executable that cannot be read or a set that cannot be written";

@@ -1,5 +1,5 @@
-//! The command line, `kestrike-reconciler <command> --config <file>` or `kestrike-reconciler format-set`, and the
-//! process's exit codes.
+//! The command line, `kestrike-reconciler <command> --config <file>`, `kestrike-reconciler marks <file>` or
+//! `kestrike-reconciler format-set`, and the process's exit codes.
 
 use std::fmt;
 use std::io::Write;
@@ -17,8 +17,8 @@ pub const EXIT_OK: u8 = 0;
 /// The store table failed to open, the signal handlers failed to install, the boot clock failed to read (`run`,
 /// and `verdict` ahead of its one read), or the status writer's draw from the operating system's entropy failed. A
 /// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`].
-/// The program sets the file size signal's action at its start: where that fails, every command ends here,
-/// `format-set` among them, with its line attempted and no set.
+/// The program sets the file size signal's action at its start: where that fails, every command, `format-set`
+/// among them, first writes its line to standard error and ends here once that write returns, with no set.
 /// On report write failure, [`reported`] maps [`EXIT_OK`] to [`EXIT_OPEN`].
 pub const EXIT_OPEN: u8 = 1;
 /// The command line, the configuration or a file it names failed a check. For `format-set`, the executable could
@@ -107,12 +107,14 @@ pub enum Command {
         words: Words,
     },
     Help,
-    /// Prints the format set this program's build declares, under the SHA-256 of the file the kernel started,
-    /// which is this program's executable where the program is started by that executable's path, as
+    /// Prints the format set this program's build declares, under the SHA-256 of the regular file at
+    /// `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel started, this program's
+    /// executable where the program is started by that executable's path, as
     /// `kestrike::failover::rollout::print::word` writes it. It reads no configuration and no file a configuration
     /// names, opens neither the state directory nor the store table, and sends no request. Once the program's
     /// startup is done it ends [`EXIT_OK`] or [`EXIT_CONFIG`]; a startup that cannot set the file size signal's
-    /// action ends [`EXIT_OPEN`] ahead of it, as for every command.
+    /// action writes its line to standard error ahead of the word and ends [`EXIT_OPEN`] once that write
+    /// returns, as for every command.
     FormatSet,
 }
 

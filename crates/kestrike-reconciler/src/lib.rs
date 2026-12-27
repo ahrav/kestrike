@@ -7,8 +7,9 @@
 //! process's boot clock and standard streams for the binary. Three more write no file and send no request: [`check`]
 //! reads a candidate directory file by the checks a tick applies to the directory file and compares it by the
 //! loop's succession rule, `marks` ([`cli::Command::Marks`]) reads one watermark file and prints its format and its
-//! marks, and `format-set` ([`cli::Command::FormatSet`]) reads the file the kernel started alone,
-//! the program's own executable where it is started by its path,
+//! marks, and `format-set` ([`cli::Command::FormatSet`]) reads the regular file at `/proc/self/exe` alone,
+//! which on the kernel's own `/proc` is the file the kernel started, the program's own executable where it is
+//! started by its path,
 //! and prints the format set its build declares, with no configuration and no state directory. The operator's
 //! guide is `docs/agents/reconciler.md`.
 //!

@@ -97,8 +97,9 @@ the tool exits 1, and writes `kestrike-bind: the version text: <error>` on
 standard error where standard error takes it.
 
 `format-set`, as the first argument alone, prints on standard output the
-format set this build declares, under the SHA-256 of the file the kernel
-started, which is this program's own executable where the program is
+format set this build declares, under the SHA-256 of the regular file at
+`/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel
+started, this program's own executable where the program is
 started by its path, and in the form `kestrike-inspect format-set` prints
 its own, and exits 0. Where the executable could not be read it prints no set and
 exits 2, and where the set could not be written it exits 2; one line on
@@ -852,7 +853,10 @@ where the stream has no room: sends that do not wait on a socket, an
 open of its own that does not wait on a pipe or a terminal, and the
 stream's own descriptor on a regular file. A stream of another kind then
 takes no line, and a line that finds no room within the two seconds is
-cut there.
+cut there. The two seconds and that fallback are this writer's alone:
+`format-set` writes its set directly to standard output, with no such
+bound, and its one line on standard error is the best effort its own
+paragraph states.
 
 A failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not

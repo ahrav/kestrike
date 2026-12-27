@@ -133,11 +133,13 @@ mod refusal {
         fs::remove_dir(&state).unwrap();
     }
 
-    /// A default build exits 2 also where its standard error refuses the refusal's line, and then writes
-    /// nothing. Each start has standard error a new file under a file size limit of zero, with the limit's
+    /// A default build exits 2 also where its standard error refuses the refusal's line, with standard output
+    /// empty. Each start has standard error a new file under a file size limit of zero, with the limit's
     /// signal at its default action and unblocked in the child ([`capped`]), so the first byte written to that
     /// file is answered with the signal: the premise starts a shell so, which ends by that signal. A build
-    /// that writes its line with the signal at the action it was started with has no exit status here.
+    /// that writes its line with the signal at the action it was started with has no exit status here. At
+    /// this limit the file takes no byte; no complete line is owed, and under a limit inside the line a
+    /// prefix of it would stand.
     #[test]
     fn a_default_build_whose_standard_error_refuses_the_line_exits_2_and_writes_nothing() {
         let state = state_directory();

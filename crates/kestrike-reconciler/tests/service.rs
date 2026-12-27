@@ -1247,7 +1247,7 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names each command on a line of its own.
+    /// usage names the seven operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1466,8 +1466,9 @@ mod format_set {
     /// `kestrike-reconciler format-set` prints the set the program's build declares, under the SHA-256 of its
     /// own file, and exits 0, and the reader of one set, which the inspector's `format-compare` reads its
     /// files through, takes the text back. It reads no configuration: the run is given none, in an
-    /// environment that names none, and a `format-set` that loaded one would end 2 as every command with no
-    /// `--config` does. A copy that may not read its own file prints no set and ends 2.
+    /// environment that names none, and a `format-set` that loaded one would end 2 as `init`, `run`,
+    /// `verdict`, `check` and `install` do with no `--config`; `marks <file>` takes none and ends 0 over a file
+    /// it reads whole. A copy that may not read its own file prints no set and ends 2.
     #[test]
     fn format_set_prints_the_reconciler_s_set_and_reads_no_configuration() {
         let reconciler: &Path = env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref();

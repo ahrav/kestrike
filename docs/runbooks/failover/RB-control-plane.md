@@ -88,7 +88,7 @@
   build declares, under the SHA-256 of the file the kernel started, which is the program's executable where it is started by its path, and in the form
   `kestrike-inspect format-set` prints its own, and, once the program's startup is done, exits 0, or 2 where it could not read its executable, with no
   set, where it could not write its set, and for a word behind `format-set`, with no set, except `--version` and
-  `-V`, which answer the version; where the startup cannot set the file size signal's action, the program exits 1, attempts its line on standard error and prints no set, for this word as for every command. No step
+  `-V`, which answer the version; where the startup cannot set the file size signal's action, the program first writes its line to standard error, exits 1 once that write returns and prints no set, for this word as for every command. No step
   of this runbook runs it
   ([the reconciler guide](../../agents/reconciler.md#commands)).
 - A restarted service forgets its process memory: exposure clocks, dwells, the warm-up hold and the directory

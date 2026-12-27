@@ -29,7 +29,8 @@
 //! `stop` runs.
 //!
 //! `format-set` addresses no client: it prints the format set this build
-//! declares under the SHA-256 of the file the kernel started, this program's
+//! declares under the SHA-256 of the regular file at `/proc/self/exe`, which
+//! on the kernel's own `/proc` is the file the kernel started, this program's
 //! own executable where the program is started by its path, in the form
 //! `kestrike-inspect format-set` prints its own
 //! (`kestrike::failover::rollout::print::word`), and exits 0, or 2 with no

@@ -1287,8 +1287,9 @@ impl BuildIdentity {
     }
 
     /// The build whose executable is the file at `executable`: [`records::ERA`] and the SHA-256 of that file's
-    /// bytes, with no digest where no regular file stands there or a read of it fails. The open waits for
-    /// nothing: a named pipe with no writer gives no digest at once.
+    /// bytes, with no digest where no regular file stands there or a read of it fails. The open does not wait
+    /// for a pipe's writer: a named pipe with no writer gives no digest at once. A regular file on a filesystem
+    /// that stalls can still hold the read.
     fn of(executable: &Path) -> Self {
         let mut hash = Sha256::new();
         let read = crate::bind::Host::stream_regular(executable, |chunk| hash.update(chunk));

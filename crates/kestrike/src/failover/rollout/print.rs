@@ -23,14 +23,15 @@
 //! ENTRY-LINES: [`entries`] takes a form line, a digest line and a family row through the parsers of
 //! [`crate::version`], the ones `Declared::read` takes a set's lines through, so the two agree on the form of
 //! each line; `Declared::read` also refuses a name that is no family of this build. A row's name is one or
-//! more ASCII letters and digits, and a name in another case is another family. The last line's line feed
-//! may be absent.
+//! more ASCII letters and digits, and a name in another case is another family. [`entries`] alone takes a
+//! text whose last line has no line feed; `Declared::read` refuses it.
 //!
 //! The digest of a set is the SHA-256 of the file the kernel started, which it names as the process's
 //! executable at the link `/proc/self/exe`. That file is the program's own where the program is started by
 //! its path: a start through another program that loads it, the ELF loader by its name among them, states
 //! that program's digest. On a host whose `/proc` does not show the kernel's process files, the set states the
-//! digest of whatever regular file stands at that path, or the word prints no set.
+//! digest of whatever regular file stands at that path, or the word prints no set. The read does not wait for
+//! a pipe's writer; a regular file on a filesystem that stalls can still hold it.
 
 use std::fmt;
 use std::fs::File;

@@ -9,7 +9,8 @@
 //! verdict write preserves the exit status.
 //!
 //! `format-set`, as the first argument alone, prints the format set this build declares under the SHA-256 of
-//! the file the kernel started, this program's own executable where the program is started by its path, in the
+//! the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel started, this
+//! program's own executable where the program is started by its path, in the
 //! form `kestrike-inspect format-set` prints its own
 //! (`kestrike::failover::rollout::print::word`), and exits 0, or 2 with no set where the executable could not be
 //! read and 2 where the set could not be written. It needs no privilege, reads no state directory and changes

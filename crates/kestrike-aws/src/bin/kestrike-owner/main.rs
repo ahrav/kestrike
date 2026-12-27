@@ -3,8 +3,9 @@
 //! A default build refuses every invocation with exit status 2: it prints one line on standard error, its
 //! refusal, reads no argument and no file, and opens no device, table or store. Ahead of the line it sets the
 //! three signals a write can be answered with ignored, by the C library's call and with no item of the kernel
-//! crate, so the status is 2 also where standard error refuses the write, as a file at its size limit does, and
-//! the line is then not written; where a signal's action cannot be set it writes nothing and exits 2. A pipe
+//! crate, so the status is 2 also where standard error refuses the write, as a file at its size limit does:
+//! no complete line is owed there, the stream holds none of it or a prefix of it, and standard output stays
+//! empty; where a signal's action cannot be set it writes nothing and exits 2. A pipe
 //! that takes no write holds the process. A build under the lab cfg prints
 //! the lab line first, which says that the program is a lab build, names the cfg and ends with two digests of the
 //! native patch set, the linked install's and the build's. The digests are constants of the build, which the
@@ -31,8 +32,9 @@
 //! `format-set`, behind its lab line. The three construct no gate, serve no volume and open no device; `init` and
 //! `reset` each load the configuration their command line names and work on the files and the store records that
 //! the lab module's documentation lists, and `format-set` prints the format set the build declares, under the
-//! SHA-256 of the file the kernel started, which is the program's executable where the program is started by
-//! that executable's path, on standard output and reads nothing else.
+//! SHA-256 of the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel
+//! started, the program's executable where the program is started by that executable's path, on standard
+//! output and reads nothing else.
 //! The fourth word, `run` of the module `run`, runs one incarnation of an owner. It judges its command line,
 //! the configuration that line names, that configuration's key file and the values its start is planned from,
 //! reads the mark of the boot under the state directory's owner lock, constructs both gates from the
