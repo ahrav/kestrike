@@ -60,11 +60,11 @@ the device acceptance record, so no hold stands on that record's refusal.
   active volume ([reading a store record](README.md#reading-a-store-record)). For the blocker: the shard of the row,
   the owner host and active volume its shard record names, and each host that holds. The planner raises the blocker
   from three reads (`host_side` and `holds_device` in `failover/zone_loop/plan.rs`, and `ReportMemory::unformatted`
-  in `failover/zone_loop/evidence.rs`). For the owner it reads the owner's
-  entry for the active volume at the record's tenure, `entries.tenure` `(g, 2E)`, and the loop's memory of an owner
-  entry of an accepted report of that host that reads `entries.ended` `held` and `entries.metadata` `unformatted`
-  for the active volume, the entry of a first format held back, which holds no tenure and takes the table's row on
-  it. The entry at the record's tenure raises the blocker only where it is a device hold (`device_hold`): it reads `entries.phase` held
+  in `failover/zone_loop/evidence.rs`). For the owner it reads the loop's memory of an owner entry of an accepted
+  report of that host that reads `entries.ended` `held` and `entries.metadata` `unformatted` for the active volume,
+  the entry of a first format held back, which holds no tenure and takes the table's row on it, and the owner's
+  entry for the active volume at the record's tenure, `entries.tenure` `(g, 2E)`.
+  That entry raises the blocker only where it is a device hold (`device_hold`): it reads `entries.phase` held
   and is not a recorded holder's entry, a `recorded-holder` withdrawal or a held check `recorded-holder` or
   `unfenced` of another kind than `lineage` (`recorded_holder`), which raises `RecordedHolderHold` in its place, while a held check
   `recorded-holder` of kind `lineage` is a device hold and raises this blocker, not one of an `unheld` or
