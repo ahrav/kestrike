@@ -546,6 +546,14 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
         (attempts.iter()).partition(|attempt| attempt.2 == Some("Stopped"));
     let moved: Vec<(u32, u64)> = taken.iter().map(|attempt| (attempt.0, attempt.1)).collect();
     assert_eq!(moved, [(1, H3)], "{attempts:?}");
+    let (_, versions) = &report.evidence.histories[0];
+    let owners: Vec<(u64, Option<u64>)> = (versions.iter())
+        .map(|version| (version.owner.get(), version.standby.map(|host| host.get())))
+        .collect();
+    assert!(
+        (owners.windows(2)).any(|pair| pair[0] == (H0, Some(H3)) && pair[1].0 == H3),
+        "s0's record moves from H0 to H3, the standby it named: {owners:?}"
+    );
     assert!(
         waited
             .iter()
