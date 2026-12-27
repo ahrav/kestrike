@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -116,9 +116,9 @@ shard, and hears nothing of it while its clock stands still.
   whose blocker or state fits a line of the table keeps that line, and in place of a line for the row's class open
   [the section on a fresh acquisition that refused](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request),
   which states the way out. A record that cannot be read or decoded shows no name: record it and go on.
-  Then take the first line of the table below that fits the row: the blocker first, then the state, then the alarm
-  `owner-lost-unfenced`, then the class. The attempts and the reach are the `attempts:` and `reach:` lines of the
-  shard record. Where the table leaves the row's blocker out, take the class for what holds the owner. For the
+  Then take the first line of the table below that fits the row: the blocker first, then the state, then the reach, then
+  the alarm `owner-lost-unfenced`, then the class. The attempts and the reach are the `attempts:` and `reach:` lines of the
+  shard record. Where the table leaves out the row's blocker and its state, take the class for what holds the owner. For the
   standby, read the row's `state`, `exposure_us` and `overdue` first and enter the [decision table of
   RB-route-standby-capacity](RB-route-standby-capacity.md#decision-table) at `no-standby-past-target`, whose Procedure
   column goes by the state and then by the blocker. For a row of class `Served`, read the owner's entry of the shard
@@ -143,8 +143,10 @@ shard, and hears nothing of it while its clock stands still.
 | Blocker `RecordedHolderHold` | A recorded holder holds the device | [RB-blocker](RB-blocker.md#a-recorded-holder-hold) |
 | Blocker `DeviceFailureHold` | The device refused the owner's recovery | [RB-hold-device](RB-hold-device.md#a-device-hold) |
 | Blocker `SelfSuspect` | The standby suspects itself and takes nothing over | [RB-blocker](RB-blocker.md#a-host-that-suspects-itself) |
-| State `Replacing` | A replacement is under way | [RB-correlated-hold](RB-correlated-hold.md#step-a1-watch-the-replacement) |
+| State `Replacing` with the blocker `NoEligibleHost` | The shard's disk is lost, and no disk that the directory lists holds its layout on a host that can take the role: each one is too small or in use, or its host fails a condition, the owner's host at its roles' cap among them | [Step L1 of RB-correlated-hold](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk), whose step L2 says which disk to bind and of what size |
+| State `Replacing`, with any other blocker or none | A replacement is under way, or due in a loop whose gate is closed | [RB-correlated-hold](RB-correlated-hold.md#step-a1-watch-the-replacement), whose step A1 sends a shard of single reach on to its step L1 |
 | State `LossUnconfirmed`, and the shard record's reach reads `Instance` or `Attached` | The owner's host does not answer, and no other host reaches the device | [RB-blocker](RB-blocker.md#a-single-reach-shard-whose-host-does-not-answer) |
+| Class `Fresh` with attempts above 0, and the shard record's `reach:` line reads `instance` or `attached` | The directory lists the owner's host `retired` while that host still reports, and no other host reaches the disk, so no takeover comes | Escalate to `{escalation_owner}` with the row and the shard record: [RB-host-replacement](RB-host-replacement.md) says why such a host is not retired |
 | Any class, where the row `owner-lost-unfenced` stands for the zone too | A shard's owner reads lost ahead of its generation's fence of coverage page 0, and no host takes that shard. That row names the cause and fires earlier: this page fires for any shard that nobody has served for 1,083 s at the default configuration | [Step U1 of RB-route-ownership](RB-route-ownership.md#step-u1-record-the-reading-and-escalate) |
 | Class `Blocked` | The owner parked, or holds | [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) |
 | Class `Recovering` | The owner starts or recovers and does not reach service | [RB-blocker](RB-blocker.md#a-shard-that-stays-recovering) |
