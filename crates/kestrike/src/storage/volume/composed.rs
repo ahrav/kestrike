@@ -112,6 +112,7 @@ impl<'v> Composed<'v> {
     }
 
     pub(super) fn shape_held(&self, pooled: &Pooled) -> super::super::device::ShapeHeld {
+        let maintenance = pooled.pool(PoolKind::Maintenance);
         super::super::device::ShapeHeld {
             read_ops: self.read_ops,
             read_commands: self.read_commands,
@@ -120,6 +121,8 @@ impl<'v> Composed<'v> {
             receive_buffer: pooled.pool(PoolKind::ReceiveWrite).buffer_len,
             metadata_commands: self.metadata_commands,
             write_join: self.write_join,
+            maintenance_buffers: maintenance.count,
+            maintenance_buffer: maintenance.buffer_len,
             chunk: self.record.chunk_len(),
         }
     }

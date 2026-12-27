@@ -495,11 +495,7 @@ pub(super) fn arena_with<P: Platform>(
             count: 8,
             buffer_len: shape.buffer_bytes,
         },
-        PoolSpec {
-            kind: PoolKind::Maintenance,
-            count: 1,
-            buffer_len: 16384,
-        },
+        shape.maintenance(),
     ];
     pools.extend(reservations.map(reservation_pool));
     pooled(platform, &pools)
@@ -686,8 +682,7 @@ pub(super) fn storage_indexed<P: Platform>(
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`.
 /// The `nvme` kind expects a table depth of 24 and 131,072-byte buffers. The `ebs` and `hdd` kinds expect [`AttachShape::EBS`].
-/// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
-/// The [`AttachShape::EBS`] pools occupy 6,316,032 bytes, which rounds up to four 2 MiB hugepages.
+/// Under [`AttachShape::EBS`] the arena requires six 2 MiB hugepages on NUMA node 0 and a memlock limit of at least 12 MiB.
 ///
 /// ```compile_fail,E0308
 /// use kestrike::soak::{SMOKE, SMOKE_BOUND, soak_bound};

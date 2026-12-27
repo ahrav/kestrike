@@ -1,5 +1,5 @@
-//! SHAPE-IS-EXACT: [`AttachShape::admit_granted`] requires the storage bounds, both arena buffer lengths, and the
-//! table depth to match the selected shape exactly.
+//! SHAPE-IS-EXACT: [`AttachShape::admit_granted`] requires the storage bounds, both arena buffer lengths, the
+//! arena's maintenance pool ([`AttachShape::maintenance`]) and the table depth to match the selected shape exactly.
 //!
 //! DEVICE-GRANTS-SHAPE: [`AttachShape::admit_granted`] requires [`CommandTable::check_driver`] to accept a table
 //! of `table_depth` slots over the device. [`AttachShape::select`] returns a `buffer_bytes` at or below its
@@ -9,12 +9,13 @@
 //! [`AttachShape::expected`] derives the pre-attach shape from the device kind
 //! and the record chunk length.
 
+use super::super::checkpoint::READ_DEPTH;
 use super::super::geometry::EXTENT_CHARGE_LIMIT;
 use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::acceptance::serving_selected;
 use super::arena::BufferArena;
-use super::config::PoolKind;
+use super::config::{PoolKind, PoolSpec};
 use super::disk::Disk;
 use super::geometry::DeviceGeometry;
 use super::identify::AttachFacts;
@@ -51,6 +52,8 @@ pub enum ShapeMember {
     TableDepth,
     MetadataCommands,
     WriteJoin,
+    MaintenanceBuffers,
+    MaintenanceBuffer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +84,8 @@ pub(crate) struct ShapeHeld {
     pub(crate) receive_buffer: u32,
     pub(crate) metadata_commands: u32,
     pub(crate) write_join: u32,
+    pub(crate) maintenance_buffers: u32,
+    pub(crate) maintenance_buffer: u32,
     pub(crate) chunk: u32,
 }
 
@@ -107,6 +112,17 @@ impl AttachShape {
         write_join: 0,
     };
 
+    /// [`AttachShape::admit_granted`] requires the arena's maintenance pool to match the returned `count` and
+    /// `buffer_len` exactly.
+    pub fn maintenance(&self) -> PoolSpec {
+        let reads = (READ_DEPTH as u32).min(u32::from(self.table_depth));
+        PoolSpec {
+            kind: PoolKind::Maintenance,
+            count: self.metadata_commands.max(reads),
+            buffer_len: self.buffer_bytes,
+        }
+    }
+
     /// # Errors
     ///
     /// [`ShapeRefusal::Departs`] for the first member that differs from the shape, in the order of
@@ -117,6 +133,7 @@ impl AttachShape {
         geometry: DeviceGeometry,
         depth: u16,
     ) -> Result<(), ShapeRefusal> {
+        let maintenance = self.maintenance();
         let members = [
             (ShapeMember::ReadOps, held.read_ops, self.read_ops),
             (
@@ -146,6 +163,16 @@ impl AttachShape {
                 self.metadata_commands,
             ),
             (ShapeMember::WriteJoin, held.write_join, self.write_join),
+            (
+                ShapeMember::MaintenanceBuffers,
+                held.maintenance_buffers,
+                maintenance.count,
+            ),
+            (
+                ShapeMember::MaintenanceBuffer,
+                held.maintenance_buffer,
+                maintenance.buffer_len,
+            ),
         ];
         if let Some(&(member, held, shape)) = members.iter().find(|(_, held, shape)| held != shape)
         {
@@ -245,6 +272,7 @@ impl AttachShape {
         depth: u16,
     ) -> Result<Self, ShapeRefusal> {
         let pools = arena.config();
+        let maintenance = pools.pool(PoolKind::Maintenance);
         let held = ShapeHeld {
             read_ops: storage.read_ops,
             read_commands: storage.read_commands,
@@ -253,6 +281,8 @@ impl AttachShape {
             receive_buffer: pools.pool(PoolKind::ReceiveWrite).buffer_len,
             metadata_commands: storage.metadata_commands,
             write_join: storage.write_join,
+            maintenance_buffers: maintenance.count,
+            maintenance_buffer: maintenance.buffer_len,
             chunk: storage.record.chunk_len(),
         };
         let kind = disk.attach_facts().map(|facts| facts.kind);

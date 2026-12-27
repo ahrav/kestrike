@@ -14,7 +14,7 @@ use super::super::cell::commands::{
     taken, told,
 };
 use super::super::cell::device::{
-    Spdk, Teardown, arena, finish, halted_event, no_iommu_allowed, reported, unbound,
+    Spdk, Teardown, cell_arena as arena, finish, halted_event, no_iommu_allowed, reported, unbound,
 };
 use super::super::cell::exercise::{
     Exercise, USAGE, clocking, composing, entered, in_host_time, last_start, started,
@@ -660,7 +660,9 @@ pub(crate) fn carried(
         sizing::sized(&wide, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;
     let storage = sizing::storage(&wide, pattern, &sized.layout)
         .map_err(|why| format!("the sizing: {why}"))?;
-    let planned = shape.pools().map_err(|why| format!("the arena: {why}"))?;
+    let planned = shape
+        .cell_pools()
+        .map_err(|why| format!("the arena: {why}"))?;
     fills_held(planned.pool(PoolKind::ReceiveWrite).count, &storage).map_err(|why| {
         format!(
             "{}: a PUT width of {width} (rates.concurrency): {why}; this command launches nothing and \

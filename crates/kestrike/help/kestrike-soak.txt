@@ -550,12 +550,13 @@ requests mode `0666`. The umask clears permission bits unless the directory
 has a default ACL, in which case the receipt inherits that ACL with
 permissions limited by `0666`.
 
-The soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena at
-every `KESTRIKE_N_REG` it admits: its two reservation buffers hold 4 KiB
-each up to 62 registrants and at most 256 KiB each, at 4,094. DPDK's own
+The soak run maps six 2 MiB hugepages on NUMA node 0 for its DMA arena at
+every `KESTRIKE_N_REG` it admits: its maintenance pool holds 16 buffers of
+262,144 bytes, the attach shape's pool, and its two reservation buffers hold
+4 KiB each up to 62 registrants and at most 256 KiB each, at 4,094. DPDK's own
 allocations draw from the same hugepage pool. In IOMMU mode the arena's
 registration requires a memlock limit of at least the arena's extent,
-8 MiB for four hugepages. The limit is the soft `RLIMIT_MEMLOCK` of the
+12 MiB for six hugepages. The limit is the soft `RLIMIT_MEMLOCK` of the
 running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial
 user namespace has no such limit; the capability in a child user namespace
 keeps the soft limit.

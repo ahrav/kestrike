@@ -815,7 +815,7 @@ impl Plan {
             layout,
             storage,
             index,
-            pools: pools(commands, report, shape.buffer_bytes),
+            pools: pools(commands, report, &shape),
             port: config.port,
             peers: (config.clients.iter())
                 .map(|client| (*client.address.ip(), client.address.port()))
@@ -1067,10 +1067,7 @@ fn node_zero() -> NodeMask {
     nodes
 }
 
-/// The arena's pools: the volume's read and receive-write buffers and its maintenance buffers, one for each of
-/// the warm load's [`warm_windows`], each of the attach shape's length, `commands` buffers for the reservation
-/// commands, each long enough for a report of `report` bytes, and the two packet kinds.
-fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
+fn pools(commands: u32, report: u32, shape: &AttachShape) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
         count,
@@ -1078,13 +1075,9 @@ fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     };
     let report = (report.max(4096)).next_power_of_two();
     vec![
-        pool(PoolKind::ReadResponse, 64, buffer_bytes),
-        pool(PoolKind::ReceiveWrite, 8, buffer_bytes),
-        pool(
-            PoolKind::Maintenance,
-            warm_windows(buffer_bytes) as u32,
-            buffer_bytes,
-        ),
+        pool(PoolKind::ReadResponse, 64, shape.buffer_bytes),
+        pool(PoolKind::ReceiveWrite, 8, shape.buffer_bytes),
+        shape.maintenance(),
         pool(PoolKind::PacketReceive, RECEIVE.0, BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),
         pool(PoolKind::PacketHeader, 512, 4096),
