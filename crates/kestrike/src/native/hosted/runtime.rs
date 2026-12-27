@@ -440,7 +440,7 @@ pub(crate) trait Observer {
 /// The observer of a start nobody watches.
 impl Observer for () {}
 
-/// The rig of the public start over `stages`: the lock of the mappings' directory and the mappings read under it, no observer, and the port's own transport lent to the driver. The mappings' directory, every directory above it and the file itself are held to the client program's rule of owner, [`trust`], ahead of the lock and on the descriptor that is decoded, and the inventory decoded to a client's, [`client_inventory`], ahead of the rig's return and so of every stage. The start holds its reservation of the process's one environment by then, so a second start is answered ahead of the lock, which its own earlier start may hold. [`start`] takes these steps over the process's native stages, and the cases take the same steps over the scripted ones.
+/// The rig of the public start over `stages`: the lock of the mappings' directory and the mappings read under it, no observer, and the port's own transport lent to the driver. The mappings' directory and every directory above it are held to the client program's rule of owner, [`trust`], ahead of the lock. Under the lock the file's entry as pinned is held to a local file system type, and the file to the rule of owner on the descriptor that is decoded. The inventory decoded is held to a client's, [`client_inventory`], ahead of the rig's return and so of every stage. The start holds its reservation of the process's one environment by then, so a second start is answered ahead of the lock, which its own earlier start may hold. [`start`] takes these steps over the process's native stages, and the cases take the same steps over the scripted ones.
 ///
 /// # Errors
 ///
