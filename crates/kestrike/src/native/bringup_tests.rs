@@ -345,7 +345,7 @@ impl Script {
         (self.sized.get()).unwrap_or((config().receive, config().reserve))
     }
 
-    /// The stages use the case's count pair when set and `(config().descriptors, config().batch)` otherwise.
+    /// The scripted payload pool and burst stages expect bring-up to supply the returned descriptor count and batch size.
     fn counts(&self) -> (u32, usize) {
         (self.counts.get()).unwrap_or((config().descriptors, config().batch))
     }
@@ -751,7 +751,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(MempoolError::Count);
         }
         assert_eq!(descriptors, self.script.counts().0);
-        // If `PacketMempool::payload_charge(descriptors)` returns `None`, the payload pool stage returns `MempoolError::Count` before charging `budget`.
+        // Like the native payload pool, the scripted stage rejects zero descriptors or a descriptor backing size that exceeds layout limits before charging the budget.
         PacketMempool::payload_charge(descriptors).ok_or(MempoolError::Count)?;
         budget
             .charge(POOL_CHARGES[1])

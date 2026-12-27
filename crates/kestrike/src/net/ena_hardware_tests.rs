@@ -1461,9 +1461,6 @@ fn the_port_attach_case_starts_only_under_an_iommu() {
     }
 }
 
-/// When `protected == Some(true)`, `view_start` runs `start` once. When
-/// `protected` is `Some(false)` or `None`, `view_start` panics before
-/// calling `start`.
 fn view_start<R>(protected: Option<bool>, start: impl FnOnce(&DataplaneConfig<'_>) -> R) -> R {
     under_an_iommu(protected, start)
         .expect("the view case starts only where the host shows its function under an IOMMU")
