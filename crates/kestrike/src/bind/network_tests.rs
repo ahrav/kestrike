@@ -1617,7 +1617,9 @@ fn a_namespace_round_trips_onto_a_renamed_device() {
 
 /// A kernel whose next `ip -batch -` applies only its first `keep`
 /// commands and then fails, as `ip` stops at a failed command; every other
-/// call goes to the system kernel.
+/// call goes to the system kernel, but for a run that holds a file, which
+/// the trait's body refuses: no `Partial` reaches one, because its replay
+/// fails at the cut.
 struct Partial {
     real: SysfsKernel,
     keep: Cell<Option<usize>>,

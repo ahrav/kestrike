@@ -2,7 +2,7 @@
 
 use super::super::checkpoint::tests::{Inline, SESSION, entry, load_limits};
 use super::super::checkpoint::{
-    Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, publish,
+    Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, WINDOWS, publish,
 };
 use super::super::device::sim::{Captured, Event, Fault, QuiesceMode};
 use super::super::device::{BlockWrite, Classification, DeviceStatus, Operation, QuiesceProgress};
@@ -457,7 +457,7 @@ fn read_slot(
         SESSION,
         (load_limits(entries), &EngineBudget::unlimited()),
         routing(4),
-        READ_LEN,
+        (READ_LEN, WINDOWS),
     )
     .unwrap();
     while let Some(range) = reader.next_read() {
@@ -1232,4 +1232,63 @@ fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its
             }
         }
     }
+}
+
+#[test]
+fn an_encode_whose_input_is_above_its_budget_refuses_memory_with_its_reservation() {
+    use super::super::checkpoint::{Cut, StageRefusal};
+    use super::checkpoint::Encode;
+
+    const LIMIT: usize = 1 << 20;
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session: SESSION,
+        capture: 2,
+    };
+    let mut seen = Vec::new();
+    for (case, input) in [("an input above the budget", LIMIT + 1), ("control", 0)] {
+        let mut possible = PossiblyNamed::new((shard(), SESSION), test_layout(), None);
+        let mut cut = Cut::new();
+        for entry in &entries() {
+            cut.push(entry, &EngineBudget::unlimited()).unwrap();
+        }
+        let reservation = possible.reserve_stage(checkpoint, &cut).unwrap();
+        let encode = Encode {
+            reservation,
+            cut,
+            input,
+            budget: EngineBudget::new(LIMIT),
+            kept: vec![Box::new([0; UNIT_LEN])],
+        };
+        let encoded = encode.run((Crc32c::detect(), BlockWrite::Atomic));
+        let staged = match encoded.staged {
+            Ok(stage) => Ok(stage.units().len()),
+            Err((refusal, reservation)) => {
+                possible.release(reservation);
+                Err(refusal)
+            }
+        };
+        seen.push((
+            case,
+            staged,
+            encoded.kept.len(),
+            encoded.cut.is_empty(),
+            possible.free_slot().is_some(),
+        ));
+    }
+    assert_eq!(
+        seen,
+        [
+            (
+                "an input above the budget",
+                Err(StageRefusal::Memory),
+                0,
+                true,
+                true
+            ),
+            ("control", Ok(RUN as usize), 0, true, false),
+        ],
+        "each case: the stage's units or its refusal, the kept buffers left, whether the cut came back \
+         empty, and whether the set holds a free slot once a returned reservation is released"
+    );
 }

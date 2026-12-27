@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 
+use crate::failover::attachments::Unlisted;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::identity::Exhid;
@@ -12,7 +13,7 @@ use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId};
 use crate::failover::restart::tests::Stored;
 use crate::failover::restart::{self, Driver, Failed, Restart, Restarted};
 use crate::failover::retire::Target;
-use crate::failover::takeover::{self, Check, Refused, Takeover};
+use crate::failover::takeover::{self, Attachments, Check, Refused, Takeover};
 use crate::storage::page_coverage::{Interval, Progress};
 use crate::storage::store::Client;
 use crate::storage::store::sim::MemLog;
@@ -214,7 +215,12 @@ pub(super) fn take_over(
         until_us: u64::MAX,
     };
     let mut client = Client::open(cell.store().clone(), MemLog::default()).unwrap();
-    let takeover = Takeover::nominated(restart_of(cell, host), &witness, 0).unwrap();
+    let listed = |volume: &VolumeId| match takeover::tests::unfenced() {
+        Some(_) => Err(Unlisted),
+        None => cell.fixture.world.next_listing(*volume),
+    };
+    let attachments = Attachments(&listed);
+    let takeover = Takeover::nominated(restart_of(cell, host), &witness, 0, attachments).unwrap();
     takeover.run(&mut client, local, &mut plane(cell, table, (host, own)))
 }
 

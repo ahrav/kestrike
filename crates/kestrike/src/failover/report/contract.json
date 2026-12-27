@@ -12,7 +12,7 @@
     "tag": 32,
     "max_entries": 128,
     "max_len": 66640,
-    "bound": "a report is 336 + 518 * n bytes for n entries; at 128 entries it is 66,640 bytes, within one sixth of the store's 409,600-byte item limit"
+    "bound": "a report is 336 + 518 * n bytes for n entries; at 128 entries it is 66,640 bytes; a reader takes a report of up to 69,968 bytes, 128 entries of 544 bytes, within 73,728 bytes, 18 pages of 4,096, and one fifth of the store's 409,600-byte item limit"
   },
   "wire": {
     "order": "a report is the header, the host part, one entry per volume and the tag; each part lists its fields in wire order with their widths in bytes, and a field's offset is the sum of the widths before it in its part; a row whose parent field is null holds zero bytes",
@@ -930,7 +930,8 @@
       "unresolved-page",
       "release",
       "retention",
-      "unfenced"
+      "unfenced",
+      "window"
     ],
     "recovery.next": [
       "flip",
@@ -1222,7 +1223,7 @@
     "entries.recovery.next": "label: the step after a refused recovery attempt, as the attempt's own sequence names it: flip request, hold with the volume retained, same-host restart or stop; the owner process's exit after the refusal is entries.ended, a separate classification that parks or deposes some refusals whose sequence holds or restarts",
     "entries.recovery.store": "label: the class of the store error the refusing check carries",
     "entries.recovery.attempts": "recovery attempts of the entry's volume since the writer boot; a volume with no attempt reads 0 with no kind",
-    "entries.recovery.age_us": "microseconds on the owner's turn clock from the start of the last recovery attempt to the producer's build of the entry; absent beside a waiting standby's refused takeover where, at the report's seal, the agent's failure detector stood behind no nomination of that attempt, or where the agent could not date the status",
+    "entries.recovery.age_us": "microseconds on the owner's turn clock from the start of the last recovery attempt to the producer's build of the entry, and for a waiting standby's takeover to the reading of the host's elapsed clock at which its agent sealed the report; absent beside a waiting standby's refused takeover where, at the report's seal, the agent's failure detector stood behind no nomination of that attempt, or where the agent could not date the status",
     "entries.phase": "label: the owner process's phase",
     "entries.ended": "label: the kind of the one exit that ended the owner process's last incarnation",
     "entries.named": "the last accepted shard record names the host its standby on the volume it names active; null without an accepted shard record; bit 0 of the second flags byte, known by bit 4",

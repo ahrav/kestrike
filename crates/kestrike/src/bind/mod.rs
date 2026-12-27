@@ -282,6 +282,8 @@ mod authority;
 mod authority_mounts_tests;
 #[cfg(test)]
 pub(crate) mod authority_tests;
+#[cfg(test)]
+mod available_memory_tests;
 mod behind_open;
 #[cfg(test)]
 mod behind_open_tests;
@@ -522,7 +524,7 @@ pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use group::{GroupError, vfio_request};
 pub(crate) use held_directory::{
     Alias, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,

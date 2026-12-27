@@ -90,6 +90,8 @@
 //! answers: a change of provider, and a volume whose history is not known, start on a wiped volume and an
 //! emptied store.
 //!
+//! Before each cycle, the operator wipes the volume's entire metadata prefix.
+//!
 //! A store request that ended unknown ends the lab cycle, and the next cycle starts with a reset.
 //!
 //! A reset ends the store cycle. The store ties a value read through a client, and every witness built on
