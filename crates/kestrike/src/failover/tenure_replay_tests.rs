@@ -63,7 +63,7 @@ use crate::failover::takeover::tests as takeover_tests;
 use crate::failover::takeover::{self};
 use crate::host::HostGate;
 use crate::host::fencer::{Fencer, KEEPS_COMMAND, Release};
-use crate::host::fencer_tests::Driving;
+use crate::host::fencer_tests::{Driving, LOOK_READS};
 use crate::storage::activation::RECORD_LEN;
 use crate::storage::device::connect::ConnectError;
 use crate::storage::gate_fixture::{
@@ -561,13 +561,22 @@ impl<F: fresh::Device> fresh::Device for Parked<'_, F> {
         self.told(report)
     }
 
+    fn look(
+        &mut self,
+        fenced: &Fenced,
+        units: u64,
+        session: &crate::storage::Session,
+    ) -> Result<Option<crate::storage::Unwritten>, Failed> {
+        self.wait("write")?;
+        self.fencer.look(fenced, units, session)
+    }
+
     fn write(
         &mut self,
         fenced: &Fenced,
         unit: u64,
         bytes: &[u8; RECORD_LEN],
     ) -> Result<(), Failed> {
-        self.wait("write")?;
         let written = self.fencer.write(fenced, unit, bytes);
         self.told(written)
     }
@@ -1196,11 +1205,10 @@ impl Replay {
                 self.device(id, "report", Some(after), false, &one("report".into()))
             }
             "freshWrite" if stands(self).as_deref() == Some("write") => {
-                let leaves = [
-                    "admit after 3 commands".to_owned(),
-                    "admit after 3 commands and a medium command".to_owned(),
-                    "medium 2".to_owned(),
-                ];
+                let admitted = "admit after 3 commands and a medium command".to_owned();
+                let mut leaves = vec!["admit after 3 commands".to_owned()];
+                leaves.extend(std::iter::repeat_n(admitted, LOOK_READS + 1));
+                leaves.push(format!("medium {}", LOOK_READS + 2));
                 self.device(id, "write", None, false, &leaves)
             }
             "freshWrite" | "command" => self.effect(id),

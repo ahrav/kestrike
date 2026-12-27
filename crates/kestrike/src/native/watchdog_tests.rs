@@ -493,11 +493,11 @@ fn a_disarm_call_ends_a_deadline_it_finds_running_and_reports_an_expiry_the_work
     assert_eq!(*observer.expired_at_entry.lock().unwrap(), [true]);
 }
 
-/// The clock reaches the deadline while the worker stays in its first wait,
-/// and the final checkpoint takes the lock ahead of the worker: the call
-/// reads the clock, latches the expiry and wakes the worker, which contains
-/// once with the expiry visible at entry. The worker's only wait is its
-/// first, so the expiry is the checkpoint's decision and not the worker's.
+/// The clock reaches the deadline, and the worker, woken at that reading, is
+/// held in its first wait until an expiry latches. The final checkpoint reads
+/// the clock, latches the expiry and wakes the worker, which contains once
+/// with the expiry visible at entry. The worker's only wait is its first, so
+/// the expiry is the checkpoint's decision.
 #[test]
 fn a_disarm_call_at_the_deadline_latches_the_expiry_and_the_worker_contains_once() {
     let (watchdog, script, observer) = armed(None);

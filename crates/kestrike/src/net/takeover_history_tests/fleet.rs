@@ -144,6 +144,7 @@ pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
 pub(crate) mod held_attach;
 pub(crate) mod hosts;
+pub(crate) mod lost;
 pub(crate) mod oracles;
 pub(crate) mod owners;
 pub(crate) mod plane;
@@ -188,6 +189,8 @@ mod kept_shard_tests;
 #[cfg(test)]
 mod lost_owner_tests;
 #[cfg(test)]
+mod lost_tests;
+#[cfg(test)]
 mod own_build_tests;
 #[cfg(test)]
 mod owner_tests;
@@ -209,6 +212,8 @@ mod restarting_tests;
 mod returned_owner_tests;
 #[cfg(test)]
 mod serving_tests;
+#[cfg(test)]
+mod standby_quorum_tests;
 #[cfg(test)]
 mod successive_tests;
 #[cfg(test)]
@@ -575,10 +580,11 @@ pub(crate) enum Plant {
     ReusedIncarnation,
     /// `Fleet::rise` withholds the renewal handle at the start of each tenure of the single-reach shard at the index.
     RenewalWithheld,
+    UnprovedMove,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 92] = [
+    pub(crate) const ALL: [Self; 93] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -671,6 +677,7 @@ impl Plant {
         Self::EarlyStart,
         Self::ReusedIncarnation,
         Self::RenewalWithheld,
+        Self::UnprovedMove,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -768,6 +775,7 @@ impl Plant {
             Self::EarlyStart => 107,
             Self::ReusedIncarnation => 108,
             Self::RenewalWithheld => 120,
+            Self::UnprovedMove => 121,
         }
     }
 }
@@ -1028,6 +1036,10 @@ impl Config {
         config
     }
 
+    pub(crate) fn single_loss(root: u64, case: lost::Case) -> Self {
+        Self::repair(root, Scenario::SingleLoss(case))
+    }
+
     pub(crate) fn settle(root: u64) -> Self {
         Self::repair(root, Scenario::Settle)
     }
@@ -1200,8 +1212,8 @@ impl Config {
         Self::repair(root, Scenario::StoreLatency)
     }
 
-    /// `small` where H5 crashes and the store requests of H4, the replacement standby the loop attaches for s4, fail
-    /// from its attach record for `degraded::STUCK_ROUNDS` rounds.
+    /// In `small`, H5 crashes and the loop attaches H2 as s2's replacement standby. H2's store requests fail.
+    /// The outage runs from H2's attach record for `degraded::STUCK_ROUNDS` rounds.
     pub(crate) fn enroll_outage(root: u64) -> Self {
         Self::repair(root, Scenario::EnrollOutage)
     }
@@ -1644,13 +1656,17 @@ pub(crate) enum BringUp {
     Deposed,
     Fenced,
     Refused,
+    Unlabeled,
     Opened,
     Served,
 }
 
 impl BringUp {
     fn owes_a_sweep(self) -> bool {
-        !matches!(self, Self::Crashed | Self::Deposed | Self::Fenced)
+        !matches!(
+            self,
+            Self::Crashed | Self::Deposed | Self::Fenced | Self::Unlabeled
+        )
     }
 }
 
@@ -2328,6 +2344,9 @@ impl Report {
         }
         if self.config.scenario == Scenario::Cycles {
             lines.push(format!("fleet: {id} {}", self.cycles.line()));
+        }
+        if matches!(self.config.scenario, Scenario::SingleLoss(_)) {
+            lines.push(format!("fleet: {id} {}", lost::line(self)));
         }
         for shard in &self.shards {
             lines.push(format!(
@@ -3081,6 +3100,10 @@ struct Cell {
     /// whose process ran no sequence holds none.
     recovery: std::cell::RefCell<Vec<(Host, crate::failover::report::RecoveryStatus)>>,
     unheld: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
+    hold: owners::Hold,
+    displaced: Option<crate::storage::device::sim::Media>,
+    recorded: Option<crate::storage::device::sim::Media>,
+    refilled: u32,
 }
 
 /// How a scenario seeds one shard: with or without its named standby, and with a third attached host.
@@ -3320,6 +3343,10 @@ impl Cell {
             attempts: Vec::new(),
             recovery: std::cell::RefCell::default(),
             unheld: std::cell::RefCell::default(),
+            hold: owners::Hold::default(),
+            displaced: None,
+            recorded: None,
+            refilled: 0,
         }
     }
 
@@ -4265,6 +4292,7 @@ struct Fleet<'c> {
     fence_sweep: Option<(usize, u8)>,
     /// A script selects the cell whose shard [`Fleet::fall_back`] passes to [`clear_behind_hold`].
     clock_clear: Option<usize>,
+    clock_ahead_ns: u64,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
     /// (`host::Exit::Rerun`, or a role read that failed), by cell and member, with the round it ended and whether it
     /// followed a loss. A standby wait's period that read its host named owner is such a view period. A held process
@@ -4415,6 +4443,7 @@ struct Fleet<'c> {
     waves: waves::Waves,
     alarms: alarms::AlarmLog,
     sealers: alarms::Sealers,
+    disks: Vec<lost::Disk>,
 }
 
 /// Each tenure's grounds and pools, by the member whose load takes them.
@@ -4611,6 +4640,7 @@ impl<'c> Fleet<'c> {
             sweep_waits: Vec::new(),
             fence_sweep: None,
             clock_clear: None,
+            clock_ahead_ns: 0,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
             former_ends: false,
@@ -4645,6 +4675,7 @@ impl<'c> Fleet<'c> {
             down_detached: false,
             alarms: Default::default(),
             sealers: Default::default(),
+            disks: config.scenario.disks(),
         };
         if config.scenario == Scenario::Cycles {
             let roster = roster::Roster::of(config);
@@ -4995,9 +5026,7 @@ impl<'c> Fleet<'c> {
         let lost = &self.volumes.lost;
         let kept = |shard: &crate::net::ownership::Shard| !lost.contains(&shard.get());
         let lost_shards: BTreeSet<u32> = lost.iter().copied().collect();
-        let made = (self.volumes.created.iter())
-            .filter(|(shard, _)| lost_shards.contains(shard))
-            .count();
+        let made: usize = lost_shards.iter().map(|&shard| self.made_for(shard)).sum();
         // The store's flip log counts commits, so a lost shard is excused one flip for each commit of its record
         // that changed the generation.
         let flipped: usize = (lost_shards.iter())
@@ -5034,8 +5063,7 @@ impl<'c> Fleet<'c> {
             let generation =
                 |record: Option<&ShardRecord>| record.map_or(0, |r| r.generation.get());
             let rise = generation(history.last()) - generation(history.first());
-            let created = self.volumes.created.iter();
-            (rise, created.filter(|(of, _)| *of == shard).count())
+            (rise, self.made_for(shard))
         })
         .collect()
     }
@@ -5766,7 +5794,8 @@ impl<'c> Fleet<'c> {
             let other = before[draws.pick(draws::NEIGHBOUR, Tag::Shard, &serving)?].at;
             let round = draws.value(draws::ROUND, Tag::Round, &rounds)?;
             let invalidated = &self.cells[other].invalidated;
-            let objects: Vec<u64> = (1..=self.config.shape.objects)
+            let objects: Vec<u64> = self
+                .held_objects(other)
                 .filter(|n| !invalidated.contains(n))
                 .map(u64::from)
                 .collect();
@@ -5798,7 +5827,7 @@ impl<'c> Fleet<'c> {
             return Ok(None);
         }
         let (member, pair) = (cell.placement.owner, cell.pair);
-        let mut local = owners::OwnerLocal(Stored(cell.local.0.clone()));
+        let mut local = owners::OwnerLocal(Stored(cell.local.0.clone()), cell.hold.clone());
         let mut client = crate::storage::store_tests::client(&self.store);
         let mut plane = crate::failover::fresh::tests::plane();
         let mut refusals = crate::failover::fresh::Refusals::default();
@@ -5894,7 +5923,12 @@ impl<'c> Fleet<'c> {
             cell.blockers.push(blocker);
             cell.blocked = true;
             cell.charges.push(charge);
-            self.brought_up(at, tenure, BringUp::Refused);
+            let unformatted = outcome == MetadataOutcome::Unformatted;
+            let ended = match short {
+                Some(crate::host::Exit::Held { .. }) if unformatted => BringUp::Unlabeled,
+                _ => BringUp::Refused,
+            };
+            self.brought_up(at, tenure, ended);
             // The bring-up that ended short of `Live` goes to its one cold fallback and its release with the
             // owner its last turn left; a load that did not open under a bring-up that reads `Live` drops.
             if let Some(exit) = short {
@@ -5939,6 +5973,7 @@ impl<'c> Fleet<'c> {
         let of = self.topology.members[member];
         let run = self.run_or_start(member, at);
         self.note_exit(member, at, &exit);
+        let ended = exit.clone();
         let short = Short {
             exit,
             holder: holder_on(self.cells[at].placement.volume, of.host, of.instance),
@@ -5964,6 +5999,7 @@ impl<'c> Fleet<'c> {
         };
         self.cells[at].mark(of.host, recovery);
         let sent = first..=self.store.0.borrow().received();
+        self.park_on_device((at, member), run, &ended);
         if !matches!(fallback, Fallback::Dropped(_) | Fallback::Refused(_)) {
             return;
         }
@@ -6621,6 +6657,7 @@ impl<'c> Fleet<'c> {
     /// A passing verdict does not show it: a refusal row excuses the members that a drop releases, so with no later
     /// activation of the shard the history can pass with a drop row that is missing or one too many.
     fn report(&self, live: &Live<'_>, decisions: u64, tape: Vec<u8>) -> Report {
+        self.assert_foreign_roots_stand();
         for cell in &self.cells {
             let (world, shard) = (&cell.world, cell.placement.shard);
             assert!(

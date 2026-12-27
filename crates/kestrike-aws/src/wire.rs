@@ -162,9 +162,7 @@ pub trait Wire {
 /// late by up to its timer granularity, ureq gives each connect attempt at
 /// least 10 ms and splits the connect time among a host's addresses, and
 /// ureq gives each socket write of a body larger than the socket buffer
-/// the time left when the body write began. The check of a kept connection,
-/// which runs behind a reply and ahead of a send that reuses it, bounds a
-/// write that the TLS layer still owes by 100 ms of its own.
+/// the time left when the body write began.
 ///
 /// The agent asks `Lookup` for the host's addresses at every send, a send
 /// that reuses the idle connection included. `Lookup` answers from its kept

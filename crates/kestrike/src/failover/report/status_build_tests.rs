@@ -125,6 +125,7 @@ fn records(number: u32, active: VolumeRecord, entries: Vec<(Host, VolumeEntry)>)
         entries,
         held: false,
         unsent: false,
+        unformatted: false,
         judgement: VolumeJudgement {
             health: Some(Health::Available),
             others: 0,
@@ -647,6 +648,19 @@ fn a_replacement_that_no_disk_fits_reads_blocked_and_every_other_one_cold() {
             .collect();
         assert_eq!(rows, [(shard(1), class)], "{state:?} {blocker:?}");
     }
+    let counts = |state, blocker| {
+        let status = ShardStatus {
+            blocker,
+            ..row(1, state, None)
+        };
+        let mut read = records(1, v3(), vec![]);
+        read.record.attempts = 0;
+        let shards = [(status, Some(read))];
+        build(&hosts, &shards, &mut Memory::default(), &wide(), 5).owners_lost_unfenced
+    };
+    assert_eq!(counts(ShardState::Initial, None), 1);
+    assert_eq!(counts(open, fits_none), 0);
+    assert_eq!(counts(issued, fits_none), 0);
 }
 
 fn silent_shards(

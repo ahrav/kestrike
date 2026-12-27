@@ -28,7 +28,7 @@ mod shell;
 #[cfg(test)]
 mod tests;
 
-pub use reader::{Finished, Reading, Started, newest, read};
+pub use reader::{EndLabel, Finished, Reading, Started, Unlisted, newest, read};
 pub use record::{
     LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word, word_of_eight,
 };
