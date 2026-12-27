@@ -41,9 +41,9 @@ pub(crate) const MANIFEST: (&str, &str) = (
 
 /// The blob ID of the manifest as the tree holds it: the bytes at [`COMMIT`] with the tracker
 /// numbers in its `owner` and `excluded` texts replaced by names, with the profiles
-/// `ena-failed-start` and `spdk-grant-shape` added, and with the input
+/// `ena-failed-start`, `spdk-grant-shape` and `hosted-client-containment` added, and with the input
 /// `KESTRIKE_FIS_EXPECTED_VOLUME` behind the last input of the one case of `fis-read`, of
-/// `fis-write` and of `fis-stop`. The recorded rows read neither text, name no role of either added
+/// `fis-write` and of `fis-stop`. The recorded rows read neither text, name no role of an added
 /// profile and sum a role's seconds from no input of a case, so they replay over these bytes.
 pub(crate) const REPLAYED: &str = "edc51b604441fd397b0f8d25b44096f562d68447";
 

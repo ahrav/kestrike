@@ -85,10 +85,12 @@ struct Raised<'a> {
     pools: [&'a PacketMempool<'a>; 3],
 }
 
-/// The device case reads the host's free hugepage count at `Proven` and `Held`. The detached-port case reads its function's command register at `Held`.
+/// Where [`contained_behind_a_stalled_stop`] calls its case's hook. The device case reads the host's free hugepage count at `Proven` and `Held`. The detached-port case reads its function's command register at `Held`.
 #[derive(Clone, Copy)]
 enum At {
+    /// Behind the stop's proof and the watchdog's expiry, ahead of the undo.
     Proven,
+    /// Behind the refused undo and the refused release, while the controller's acknowledgement is pending.
     Held,
 }
 
@@ -242,6 +244,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
         let inside = unrequested_at_entry && waited.requested();
         stalling.store(inside, Ordering::Release);
     });
+    // The hardware lane's runner reads a containment's census from the lines of this output that hold the word, and fails a case whose request came with none.
     eprintln!(
         "census before stall: {} callers wait on queued gets, admission is closed",
         waiters.len()
@@ -286,7 +289,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
     let released = arena.release();
     let blocked = released.expect_err("the retained registration blocks the release");
     let registrations = blocked.registrations;
-    // Forgetting `blocked` preserves the refused-release state for `held`.
+    // Forgetting `blocked` preserves the refused-release state for the hook's call at `At::Held`.
     std::mem::forget(blocked);
     assert_eq!(registrations, 1);
     eprintln!("release blocked registrations {registrations}");
