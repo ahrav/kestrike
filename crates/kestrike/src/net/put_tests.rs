@@ -7634,7 +7634,6 @@ fn allowances_over_a_burst(
         let bound = &mut bound;
         for name in 5..13u8 {
             let object = payload(6 * FRAGMENT_LEN as usize, u64::from(name));
-            // Maintenance evicts until the placeable units pass the low watermark; the PUT starts once a slot is free, no retired unit holds the allowance the promise checks, and the placeable units pass that watermark.
             for _ in 0..16 {
                 let free = scene
                     .storage

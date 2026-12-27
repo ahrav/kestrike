@@ -732,11 +732,8 @@ fn a_storage_without_watermarks_reports_no_domain() {
     assert!(reserve_big(&storage).is_ok());
 }
 
-/// The headroom step runs while `placeable_units + in_flight_units <
-/// low_units` with members present, and not once the sum reaches
-/// `low_units`; at this fixture's one-unit charge the placeable units equal
-/// the free units, so with `low_units` free units left there is no
-/// eviction, and one fewer draws one.
+/// With members present and zero in-flight units, the headroom step evicts one member at `low_units - 1` free
+/// units.
 #[test]
 fn headroom_runs_below_the_unit_watermark_and_not_at_it() {
     let low = 4;
@@ -2768,7 +2765,7 @@ fn free_units_at_the_watermark_are_not_short_in_holes_of_any_length() {
     drop(held);
 }
 
-/// Four 63-unit holes hold 252 placeable units, above a 128-unit watermark,
+/// Four 63-unit holes hold 252 free units, above a 128-unit watermark,
 /// so twenty calls evict nothing. A three-extent promise escrows 127 units,
 /// and the next call reads `252 - 127 < 128` and evicts. Placing the
 /// builder lowers the placeable units by at most its charge plus one charge
@@ -2780,7 +2777,7 @@ fn the_escrow_counts_against_free_units_and_a_placement_bounds_the_placeable_dro
     let storage = run_storage(128, u64::MAX);
     let held = walled(&storage, &[63; 4]);
     assert_eq!(storage.domain_report().unwrap().placeable_units, 252);
-    assert_eq!(evicted_by(&storage, 20), 0, "252 placeable units cover 128");
+    assert_eq!(evicted_by(&storage, 20), 0, "252 free units cover 128");
     let mut builder = storage
         .promise(Some(0), Some(THREE), &mut generous())
         .unwrap();
