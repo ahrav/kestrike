@@ -821,28 +821,36 @@ fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_dec
     bound(&replay(), ("tombLost", FAMILY, super::MODEL));
 }
 
-/// The steps of the committed trace `name` behind its initial state: the action of each, as Quint recorded it, and
-/// whether it is a `land` of a block behind the front one that the state ahead of it holds pending.
-fn taken(name: &str) -> Vec<(String, bool)> {
+fn member<'a>(value: &'a Value, name: &str) -> &'a Value {
+    object(value).get(name).unwrap()
+}
+
+/// The leading steps of the committed trace `name` that take an action of `own`, as Quint recorded it, and no `land`
+/// of a pending block with another ahead of it.
+fn leading(name: &str, own: &[&str]) -> usize {
     let written = source_text(&source().join(".."), &format!("{FIXTURES}/{name}.itf.json"));
     let trace = crate::json::parse(&written).unwrap();
-    let states = array(object(&trace).get("states").unwrap());
-    let member = |value: &Value, name: &str| object(value).get(name).unwrap().clone();
     let lsn = |block: &Value| -> i64 {
-        let lsn = member(&member(block, "lsn"), "#bigint");
-        text(&lsn).parse().unwrap()
+        let lsn = text(member(member(block, "lsn"), "#bigint"));
+        lsn.parse().unwrap()
     };
-    let step = |states: &[Value]| {
-        let action = text(&member(&states[1], "mbt::actionTaken")).to_owned();
-        let behind = action == "land" && {
-            let pending = member(&states[0], "suffixCase::suffix::pending");
-            let front = array(&member(&pending, "#set")).iter().map(lsn).min();
-            let pick = member(&member(&states[1], "mbt::nondetPicks"), "b");
-            Some(lsn(&member(&pick, "value"))) != front
-        };
-        (action, behind)
+    let driven = |states: &&[Value]| {
+        let action = text(member(&states[1], "mbt::actionTaken"));
+        own.contains(&action)
+            && (action != "land" || {
+                let pending = member(&states[0], "suffixCase::suffix::pending");
+                let pending = array(member(pending, "#set"));
+                let pick = member(member(&states[1], "mbt::nondetPicks"), "b");
+                let block = member(pick, "value");
+                assert!(
+                    pending.contains(block),
+                    "{name}: a land of no pending block"
+                );
+                pending.iter().map(lsn).min() == Some(lsn(block))
+            })
     };
-    states.windows(2).map(step).collect()
+    let states = array(member(&trace, "states"));
+    states.windows(2).take_while(driven).count()
 }
 
 /// The declared counts of driven steps are those the committed traces give, 221 of their 369 steps: a declaration
@@ -869,10 +877,8 @@ fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_h
         "seal",
         "startPass",
     ];
-    let left_out = |(action, behind): &(String, bool)| *behind || !own.contains(&action.as_str());
     for (trace, driven) in declared.traces().iter().zip(&steps) {
-        let taken = taken(trace.name());
-        let leading = taken.iter().position(left_out).unwrap_or(taken.len());
+        let leading = leading(trace.name(), &own);
         assert_eq!(*driven, Integer::from(leading), "{}", trace.name());
     }
     assert_eq!(Integer::sum(&steps), Some(Integer::from(221usize)));

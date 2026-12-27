@@ -35,7 +35,8 @@ const FIXTURES: &str = "crates/kestrike/src/storage/suffix_replay_fixtures";
 const REPLAY_TEST: &str = "storage::suffix_replay_tests::generated_suffix_traces_replay";
 /// The seed of every replay trace.
 const REPLAY_SEED: u64 = 0x5f00;
-/// The actions the replay drives. It compares each trace up to its first step of another action.
+/// The actions the replay has a call for. It compares each trace up to its first step of another action, and the run of
+/// [`LANDS_BEHIND_THE_FRONT`] up to an earlier one.
 #[rustfmt::skip]
 const DRIVEN: &[&str] = &["fill", "evict", "replace", "seal", "land", "complete", "certify", "extend", "publish",
                           "startPass", "publishPass"];
