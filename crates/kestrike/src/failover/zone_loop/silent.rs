@@ -163,8 +163,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
         self.survey.returned.marks.retain(unmet);
         self.reports.expire_waits(bound_us);
-        let stuck_us = self.bounds.config().attach_stuck_us;
-        self.survey.slots.expire(now_us, stuck_us);
+        self.settle_slots(observation, now_us);
         let (mut doubted, mut paused) = (BTreeSet::new(), BTreeSet::new());
         let Ok(view) = &observation.zone else {
             for (&shard, run) in &mut self.survey.named {
