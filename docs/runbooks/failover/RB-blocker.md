@@ -1063,12 +1063,14 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   storage is sound, and the member is kept, since its value may still be in force while the reading's latest
   bound alone is past its deadline. The hold ends at a start whose reading omits the entry again, one whose
   earliest bound has reached the entry's deadline, one second later on a stepped scale. A start that reads the
-  clock later than the deadline by the clock contract's maximum uncertainty, and by that second, takes such a
-  reading, and it opens where the load's other checks pass. The owner's supervisor starts the next incarnation
+  clock later than the deadline by the clock contract's maximum uncertainty, and on a stepped scale by that
+  second as well, takes such a reading, and it opens where the load's other checks pass. The owner's supervisor starts the next incarnation
   behind a held end, after a backoff of 1 s that doubles to 8 s, with no count of ends (EVERY-END-RESTARTS in
   `host/supervise.rs`); it runs in the lab build of `kestrike-owner` alone
   ([RB-activation](RB-activation.md) states that build), so on a host with no supervisor the hold stands until
-  the deployment starts the owner again. A start behind a drop opens cold, where this section's fallback drops the checkpoint: the record
+  the deployment starts the owner again. There a person or the deployment starts the owner again, and no other
+  act on the storage is needed: one start suffices where it reads the clock later than the entry's deadline by
+  that much, and a start that ends in the same refusal is repeated later. A start behind a drop opens cold, where this section's fallback drops the checkpoint: the record
   leaves an LSN for a suffix of the refusing tenure, the drop's write commits, and the owner's composition calls
   the fallback. At this head no deployed composition calls it, as the end of this section states;
 - the tenure's authority neither withdrew nor closed;
