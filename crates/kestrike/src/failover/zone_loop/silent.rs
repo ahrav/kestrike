@@ -31,7 +31,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::config::OWNER_REPORT_US;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{HostView, Observation, ShardRecords};
-use crate::failover::zone_loop::plan::{gone, refuses, suspects_itself, takes_over};
+use crate::failover::zone_loop::plan::{refuses, suspects_itself, takes_over};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
 
@@ -199,7 +199,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             let ends = live(holder) || lost(standby) || seen(standby).is_none_or(taken);
             let read = seen(standby).is_some_and(|view| view.answered);
-            if !ends && read && live(standby) && seen(holder).is_some_and(gone) {
+            if !ends && read && live(standby) && lost(holder) {
                 let since = |wait: Wait| now_us.saturating_sub(wait.stood_us);
                 let adjacent =
                     |wait: &Wait| Some(wait.stood_us) == last_us && since(*wait) <= fresh_us;

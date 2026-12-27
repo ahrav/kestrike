@@ -952,8 +952,13 @@ pub(super) fn takes_over(
     (waits && records.active.ended(owner)) || nominated(bounds, view, records, owner, 0)
 }
 
-pub(super) fn gone(owner: &HostView) -> bool {
-    owner.verdict == HostEvidence::Lost
+pub(super) fn gone(owner: &HostView, fresh_us: u64) -> bool {
+    match owner.verdict {
+        HostEvidence::Live => false,
+        HostEvidence::Lost => true,
+        HostEvidence::Conflict => owner.answered,
+        HostEvidence::Unknown => owner.answered && owner.held_us > fresh_us,
+    }
 }
 
 pub(super) fn suspects_itself(view: &HostView) -> bool {
@@ -1833,13 +1838,8 @@ impl<'a> Zone<'a> {
 
     fn quorum_unreachable(&self, record: &ShardRecord) -> bool {
         let fresh_us = self.bounds.fresh_us();
-        let gone = |owner: &&HostView| match owner.verdict {
-            HostEvidence::Live => false,
-            HostEvidence::Lost => true,
-            HostEvidence::Conflict => owner.answered,
-            HostEvidence::Unknown => owner.answered && owner.held_us > fresh_us,
-        };
-        let gone = self.hosts.get(&record.owner).is_some_and(gone);
+        let owner = self.hosts.get(&record.owner);
+        let gone = owner.is_some_and(|owner| gone(owner, fresh_us));
         gone && (record.standby).is_some_and(|standby| self.probers_short(record.owner, standby))
     }
 
@@ -1892,8 +1892,10 @@ impl<'a> Zone<'a> {
 
     fn orphaned(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
-        let owner = self.hosts.get(&record.owner);
-        if !owner.is_some_and(|owner| gone(owner)) {
+        if self.due.contains(&record.shard) {
+            return true;
+        }
+        if self.verdict(record.owner) != HostEvidence::Lost {
             return false;
         }
         let standby = record.standby.and_then(|standby| self.hosts.get(&standby));
@@ -1901,7 +1903,7 @@ impl<'a> Zone<'a> {
         let report = live.and_then(|view| view.report.as_ref());
         let untrusted =
             report.is_some_and(|report| report.host.detector.clock == Some(ClockTrust::Untrusted));
-        untrusted || self.orphaned.contains(&record.shard) || self.due.contains(&record.shard)
+        untrusted || self.orphaned.contains(&record.shard)
     }
 
     fn fence_capped(&self, records: &ShardRecords) -> bool {
