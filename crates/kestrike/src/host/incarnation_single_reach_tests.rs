@@ -59,7 +59,7 @@ use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::volume_fixture::{BUFFER, MEDIA, config_for, facts, root_formats};
+use crate::storage::volume_fixture::{BUFFER, MEDIA, committed_label, config_for, facts};
 use crate::storage::warm_sim::{SuffixRecord, invalidation_of, object_key, storage};
 use crate::storage::{
     CaptureEntry, EngineBudget, IO_UNIT, MetadataOutcome, OpenReason, Operation, ServingClock,
@@ -466,17 +466,6 @@ fn incarnation_over<C: Connect<SimDisk>>(
     }
 }
 
-fn committed(device: &Media) -> Option<Label> {
-    let [Some(id), Some(other)] = root_formats(device, IO_UNIT as u32) else {
-        panic!("the device holds two roots");
-    };
-    assert_eq!(id, other, "both roots carry one format ID");
-    Some(Label {
-        state: LabelState::Committed,
-        id,
-    })
-}
-
 fn attached() -> Reach {
     crate::bind::identity_reach(DeviceKind::Hdd, mapped_at(Reach::Attached).pci)
 }
@@ -504,7 +493,7 @@ fn a_fresh_single_reach_incarnation_serves_and_its_restart_behind_a_clean_stop_o
         assert_eq!((first.attempts, first.reach), (1, reach), "{reach:?}");
         assert_eq!(
             first.label,
-            committed(&device),
+            Some(committed_label(&device)),
             "{reach:?}: the record's label commits the format the open wrote"
         );
         let restart = incarnation((&store, &device), &mut local, handed, Drive::Stops);
@@ -535,7 +524,7 @@ fn invalidating(replace: SuffixRecord, entries: &[CaptureEntry]) -> Vec<SuffixRe
 
 fn warm_single(reach: Reach) -> (Shared, Media, ShardRecord) {
     let (store, device, _) = warm_volume_holding((1, 1), false, invalidating);
-    let label = committed(&device);
+    let label = Some(committed_label(&device));
     crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
         label,
         ..single(record, reach)
@@ -609,7 +598,7 @@ fn fresh_at(reach: Reach) -> (Shared, Locals) {
     let record = fresh_tests::shard_record(0);
     let store = match reach {
         Reach::Shared => fresh_tests::store(record, fresh_tests::volume_record()),
-        single_reach => fresh_store(single(record, single_reach)),
+        single_reach => fresh_store(first_generation(single(record, single_reach))),
     };
     (store, Locals::default())
 }
@@ -759,6 +748,9 @@ fn refused_under(
                 Exit::Refused(Refusal::SingleReach(
                     SingleReachCheck::Unsupplied | SingleReachCheck::Attach(_),
                 )) => RecoveryCheck::Driver,
+                Exit::Refused(Refusal::SingleReach(SingleReachCheck::Window(_))) => {
+                    RecoveryCheck::Window
+                }
                 _ => RecoveryCheck::Records,
             };
             match (before.reach, before.attempts) {
@@ -786,6 +778,7 @@ fn refused_under(
         Refused::Parks => 1 + PARK_CALLS / 2,
         Refused::Leaves => 1,
     };
+    let role_reads = role_reads + usize::from(matches!(drive, Drive::Window(_)));
     assert_eq!(
         ran.requests,
         vec![role_read; role_reads].concat(),

@@ -1537,6 +1537,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         instance: InstanceId,
     ) -> Result<AttachRecorded, ReconcileError> {
         let (record, receipt) = self.marked(shard)?;
+        if receipt.value().held {
+            return Err(ReconcileError::Held);
+        }
         if receipt.value().phase != Phase::Created(volume) {
             return Err(ReconcileError::Stale);
         }
@@ -3174,6 +3177,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if current.request != request {
             return Err(ReconcileError::Stale);
         }
+        if current.judged.is_some() {
+            return Err(ReconcileError::SingleReach);
+        }
         if current.released {
             return Ok(read);
         }
@@ -3809,8 +3815,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 }
             }
             prior => {
-                let displaced = Key::Volume(tenure.active);
-                let layout = self.client.read::<VolumeRecord>(displaced)?.value().layout;
+                let displaced = self
+                    .client
+                    .read::<VolumeRecord>(Key::Volume(tenure.active))?;
+                nameable(displaced.value(), shard)?;
+                let layout = displaced.value().layout;
                 layout.check_created().map_err(ReconcileError::Layout)?;
                 if let Some(prior) = prior {
                     match self.prior(tenure, prior.value())? {

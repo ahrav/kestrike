@@ -707,7 +707,7 @@ fn a_write_back_ahead_of_each_label_write_ends_that_start_and_the_next_one_serve
  {
     for committing in [false, true] {
         let arena = arena_with(16, 9);
-        let record = single(fresh_tests::shard_record(0), Reach::Instance);
+        let record = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
         let store = fresh_store(record);
         let device = media(MEDIA);
         let (recovery, control) = recovered(&store, (&device, true), &arena);

@@ -190,8 +190,9 @@ pub use layout::{Slot, TileRefusal};
 pub use persisted::AreaRefusal;
 pub(crate) use persisted::{Area, Persisted, Recorded};
 pub(crate) use root::{
-    Decision, Elsewhere, Labeled, Probe, Probed, ROOT_AREA, Root, Wide, beside, candidates, decide,
-    decide_under, elsewhere, encode_in, probe, unowned, warm_format, warm_gate_under,
+    Decision, Elsewhere, Labeled, Probe, Probed, ROOT_AREA, Root, Wide, beside, candidates,
+    damaged, decide, decide_under, elsewhere, encode_in, probe, unowned, warm_format,
+    warm_gate_under,
 };
 #[cfg(test)]
 pub(crate) use root::{PROBES, decode, decode_written, encode};

@@ -727,7 +727,8 @@ lists directly ahead of it. A change that declares a case adds its row there and
 documents as they are. The name order of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds
 each added case to that place, and `registered_names_and_outcomes_match_the_tree_pin` of that file
 holds every case's outcome to the registry. `compare` reads the runner's listing with the added cases
-taken out. The cases of `crates/kestrike-tools/tests/judge_quint_words/` judge evidence that holds a
+taken out, as `holds_recording` of `crates/kestrike-tools/src/quint_check/coverage_tests.rs` does for
+the recordings of join, prefix and preserve. The cases of `crates/kestrike-tools/tests/judge_quint_words/` judge evidence that holds a
 result of every case the runner lists, each added case among them, under the checkout's registry; the
 step `trees` of the lane's install holds the installed tree to the checkout's `quint.install`.
 A case of a family that `crates/kestrike-tools/tests/quint_starts/born_in_rust.json` lists takes no row of
@@ -738,7 +739,14 @@ count and the models to the runner, and `each_family_of_the_run_table_has_one_co
 `crates/kestrike-tools/tests/quint_starts/mod.rs` holds the quoted names.
 The same change adds a case to the family's test file for the new case's
 fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
-cases whose search and whose mutation the added case shares.
+cases whose search and whose mutation the added case shares. The join family's case takes its
+fields, argv and source digests from the recorded row of a mutant of the same projection, and
+the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
+recorded `joins.qnt`.
+The preserve family's case takes its
+fields, its argv and the digest of its model copy from the recorded rows of the mutant whose model
+copy it shares and of the run whose recipe it follows, with each text of its replacement behind the
+indentation of its model line, and holds its `case.qnt` to a digest of its own.
 
 A recorded run keeps its outcome, since its row is recorded. Where a check asks more of such a
 run's last state, an added run of the same recipe carries it:
