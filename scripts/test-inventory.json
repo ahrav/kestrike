@@ -8389,6 +8389,7 @@
             "storage::volume::clock_step_back_tests::a_dispatch_that_reads_below_a_check_s_reading_refuses_and_records_the_clock_fault",
             "storage::volume::clock_step_back_tests::a_metadata_event_stamped_above_the_pass_s_sample_is_rejected_and_raises_no_floor",
             "storage::volume::clock_step_back_tests::a_reading_that_returns_behind_a_later_one_taken_inside_its_own_clock_read_is_refused",
+            "storage::volume::clock_step_back_tests::a_reservation_submit_that_reads_below_a_report_s_reading_and_above_the_last_sample_sends_nothing",
             "storage::volume::clock_step_back_tests::the_boot_clock_s_readings_are_accepted_at_every_owner_turn_pass_and_check",
             "storage::volume::clock_tests::a_capped_lifetime_persisted_as_never_fails_the_cap_check",
             "storage::volume::clock_tests::a_conversion_that_ignores_the_rate_bound_fails_the_margin_check",
