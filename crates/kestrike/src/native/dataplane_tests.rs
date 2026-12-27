@@ -590,7 +590,7 @@ pub(super) const COVERS: [(&str, &str); 2] = [
     ),
     (
         "proc/sys/kernel/random/boot_id",
-        "22 20 0:40 / /proc/sys/kernel/random/boot_id rw - tmpfs tmpfs rw\n",
+        "22 23 0:40 / /proc/sys/kernel/random/boot_id rw - tmpfs tmpfs rw\n",
     ),
 ];
 

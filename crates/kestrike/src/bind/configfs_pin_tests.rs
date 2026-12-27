@@ -445,10 +445,12 @@ fn live_pins(fixture: &Fixture) -> i32 {
         .find_map(|line| line.strip_prefix("mnt_id:\t"))
         .expect("premise: procfs reports the descriptor's mount ID");
     drop(held);
+    let free = id.parse::<u64>().map_or(23, |id| id.max(22) + 1);
     let table = format!(
         "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 21 0:21 / /sys rw - sysfs sysfs rw\n\
          22 22 0:22 / /sys/kernel/config rw - tmpfs tmpfs rw\n\
-         {id} {id} 0:23 / /config rw - configfs configfs rw\n"
+         {id} {id} 0:23 / /config rw - configfs configfs rw\n\
+         {free} {free} 0:24 / /proc rw - proc proc rw\n"
     );
     fs::write(fixture.host.proc.join("thread-self/mountinfo"), table).unwrap();
     let live = Host {

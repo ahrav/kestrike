@@ -567,7 +567,7 @@ pub(crate) fn covering_tables() -> [String; 2] {
     ]
     .map(|file| {
         format!(
-            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n\
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n\
              tmpfs {file} tmpfs rw 0 0\n"
         )
     })
