@@ -3929,7 +3929,10 @@ no step for it and moves no ownership. The loop's choice of a standby reads the 
 it can take, it names one whose possible probers span two partitions ahead of every one whose probers span fewer,
 for a standby need and for a fresh need (`Zone::choose_under`). A named standby whose possible probers come to
 span fewer than two partitions beside a live owner keeps its role: the loop designates no successor for it, and
-its row reads `Protected` with no blocker until the owner reads lost or silent. Where the takeover fence has ended the owner's attach already, the standby
+its row reads `Protected` with no blocker until the owner reads lost or silent. Behind a restart of the
+reconciler, an owner whose first report the new loop has not taken inside the fresh window reads unknown and
+silent: where its standby cannot gather a quorum, the row reads `QuorumUnreachable` and the page can fire once,
+and the blocker leaves the row on the tick that takes that owner's report. Where the takeover fence has ended the owner's attach already, the standby
 needs no further nomination by its detector: behind the owner's mark its process starts a takeover at each role read
 (`stand_by` in `host/recover.rs`), whatever its probers answer. The first one that finds each other displaced host of
 the volume record marked as well, or its entry gone, takes the shard over, and each earlier one refuses `unfenced`
