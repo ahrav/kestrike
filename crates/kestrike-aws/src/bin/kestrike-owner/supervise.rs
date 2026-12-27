@@ -82,8 +82,8 @@ pub(crate) const REFUSED: u8 = 2;
 /// A child's store cycle ended: the supervisor started no next child, and the next start follows a reset.
 pub(crate) const CYCLE: u8 = 9;
 
-/// The two command lines this module answers.
-const USAGE: &str =
+/// The two command lines this module answers, which the binary's refusal of another word prints as well.
+pub(crate) const USAGE: &str =
     "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE";
 
 /// Lines the handoff in front of standard error holds at a time: the shell says a line where a record

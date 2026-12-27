@@ -61,8 +61,8 @@ pub(crate) const FAILED: u8 = 1;
 /// The configuration or the command line is refused; nothing was locked or written.
 pub(crate) const REFUSED: u8 = 2;
 
-/// The two command lines this module answers.
-const USAGE: &str =
+/// The two command lines this module answers, which the binary's refusal of another word prints as well.
+pub(crate) const USAGE: &str =
     "usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE";
 
 /// The metadata path of the host's zone, which admission reads as well.

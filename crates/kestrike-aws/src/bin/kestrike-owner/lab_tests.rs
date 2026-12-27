@@ -7,8 +7,9 @@
 //! the kernel crate's case `gates_closed_tests::the_lab_cases_assignment_is_the_one_the_test_build_signs` holds
 //! the stored bytes to it, so a change of the assignment format fails that case with the bytes to store. The
 //! cases of `init` and `reset` drive the lab module's two subcommands over a temporary host: a directory with a
-//! configuration, and a state directory with mappings. The last two cases hold the pair that ends the lab line
-//! to its form and to the two digests the kernel crate's `native` module states.
+//! configuration, and a state directory with mappings. Two cases hold the pair that ends the lab line
+//! to its form and to the two digests the kernel crate's `native` module states, and the last holds the lines
+//! the binary prints for words that open with none of its five.
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -1735,5 +1736,44 @@ fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_di
     assert_eq!(
         pair((Some(&install), &commit)),
         format!(r#"{{"install":"{install}","commit":"{commit}"}}"#)
+    );
+}
+
+/// For words that open with none of the five a lab build answers, the build's lines name the first word as it
+/// was given and the command line of each of the five, by hand from the three modules' head comments: an
+/// operator who mistyped `status` reads the word and the forms, and nothing about a gate. A command line with
+/// no word says so. A control character of the word is written as its escape, so the escape sequence a word
+/// carries reaches no terminal. The default build's refusal in the place of these lines, a list short of a
+/// word and a word written raw each fail here.
+#[test]
+fn words_no_lab_word_opens_are_refused_by_their_first_word_with_the_five_command_lines() {
+    let answers = concat!(
+        "; a lab build answers:\n",
+        "usage: kestrike-owner init --config FILE\n",
+        "       kestrike-owner reset --config FILE\n",
+        "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL --takeover STATE\n",
+        "usage: kestrike-owner supervise --config FILE\n",
+        "       kestrike-owner status --config FILE\n",
+    );
+    let lines = |words: &[&str]| {
+        let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+        crate::unanswered(&words)
+    };
+    let opening = "kestrike-owner: refused: ";
+    assert_eq!(
+        lines(&["stauts", "--config", "/etc/kestrike-owner/vol.conf"]),
+        format!("{opening}\"stauts\" is no word of a lab build{answers}")
+    );
+    assert_eq!(
+        lines(&["--help"]),
+        format!("{opening}\"--help\" is no word of a lab build{answers}")
+    );
+    assert_eq!(
+        lines(&[]),
+        format!("{opening}the command line holds no word{answers}")
+    );
+    assert_eq!(
+        lines(&["\u{1b}[2Jstatus"]),
+        format!("{opening}\"\\u{{1b}}[2Jstatus\" is no word of a lab build{answers}")
     );
 }

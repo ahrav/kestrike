@@ -11,7 +11,9 @@
 //! behind a line that was written. A lab build then answers its arguments: it answers five words, `init` and
 //! `reset` of its lab module, `run` of its module `run` and `supervise` and `status` of its module
 //! `supervise`, and refuses every other invocation
-//! with the refusal behind its lab line and exit status 2. The serving composition of `kestrike::host` stands
+//! behind its lab line with exit status 2 and its own lines (`unanswered`): the first word of the command line as
+//! given, or that none stands, and the command lines of the five words. The default build's refusal is no line of
+//! a lab build. The serving composition of `kestrike::host` stands
 //! behind the host gate and the standby gate, whose lab constructors compile under the lab cfg alone. No
 //! manifest, Cargo configuration,
 //! workflow or unit file sets that cfg, so no shipped build of this binary is an owner. On 64-bit Linux, the one
@@ -54,9 +56,9 @@ mod supervise;
 #[cfg(all(test, kestrike_lab))]
 mod supervise_tests;
 
-/// The refusal's line: the one line a default build prints, and the line a build under the lab cfg prints behind
-/// its lab line.
-/// A lab build that answers one of its five words prints no refusal.
+/// The refusal's line: the one line a default build prints. A lab build prints it for no command line: it
+/// answers its five words, and words that open with none of them with its own lines (`unanswered`), since a
+/// lab build's `run` does construct the two gates.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store";
 
 /// The first line a build under the lab cfg prints, up to the pair that ends it: the words that say the program
@@ -70,8 +72,11 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 /// A lab build's answer to `words`, the process's words behind its name: the lab line, and behind it the status
-/// of the lab word the words open with, `init`, `reset`, `run`, `supervise` or `status`. `None` where the first
-/// word is none of the five, which the binary refuses behind the lab line.
+/// of the lab word the words open with, `init`, `reset`, `run`, `supervise` or `status`. Where the first word
+/// is none of the five, or no word stands, the answer is the status of a refusal behind the lines of
+/// [`unanswered`]. Every command line has an answer, so the value is `Some` for each: the entry takes it through
+/// an `if let`, behind which the default build's two statements stand as a build without the lab cfg compiles
+/// them, and a lab build reaches those two for no command line.
 ///
 /// The three signals a write to a descriptor can be answered with are set ignored first, ahead of the lab line
 /// and of all five words (`ignore_write_signals`). `init` writes its provisioning files while it holds the
@@ -108,6 +113,33 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
     lab::invoked(words)
         .or_else(|| run::invoked(words))
         .or_else(|| supervise::invoked(words))
+        .or_else(|| {
+            let _ = std::io::stderr()
+                .lock()
+                .write_all(unanswered(words).as_bytes());
+            Some(lab::REFUSED)
+        })
+}
+
+/// The lines a lab build prints, behind its lab line, for words that open with none of its five: the first
+/// word in Rust's debug form, which writes a control character of it as an escape, or the statement that no
+/// word stands, and under it the command lines the build answers. Those are the three modules' own usage
+/// texts, of `run`'s the first line, which is its command line, so the lines name each word a module answers
+/// and no other. The lines state nothing about a gate: a mistyped word is a fault of the command line, and the
+/// build it was given to is one whose `run` constructs both gates.
+#[cfg(kestrike_lab)]
+fn unanswered(words: &[std::ffi::OsString]) -> String {
+    let first = match words.first() {
+        Some(word) => format!("{word:?} is no word of a lab build"),
+        None => "the command line holds no word".to_owned(),
+    };
+    let run = run::usage();
+    let run = run.lines().next().unwrap_or_default();
+    format!(
+        "kestrike-owner: refused: {first}; a lab build answers:\n{}\n{run}\n{}\n",
+        lab::USAGE,
+        supervise::USAGE
+    )
 }
 
 fn main() -> ExitCode {
