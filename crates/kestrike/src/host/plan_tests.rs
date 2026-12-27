@@ -3022,6 +3022,57 @@ fn a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_o
     }
 }
 
+#[test]
+fn a_tenure_whose_records_reach_their_bytes_publishes_and_takes_three_times_those_bytes() {
+    use crate::storage::SuffixRefusal;
+    const ROOM: u64 = 4_087_460 / 73;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 4096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let (mut taken, mut refused, mut other) = (0_u64, 0_u64, None);
+    let (mut rounds, mut open) = (0_u64, false);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open {
+            open = rounds % 50 == 0 && opened(&volume);
+            if !open && rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        for _ in 0..8 {
+            match round.storage.probe_append(round.now * 1_000) {
+                Some(Ok(_)) => taken += 1,
+                Some(Err(SuffixRefusal::Capacity)) => refused += 1,
+                verdict => other = other.or(Some(verdict)),
+            }
+        }
+        if taken >= 3 * ROOM || other.is_some() || refused > ROOM {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    assert_eq!(
+        (other, refused),
+        (None, 0),
+        "{taken} REMOVEs of 73 bytes taken, where 4,087,460 bytes above one cut hold {ROOM}"
+    );
+    assert!(taken >= 3 * ROOM, "{taken} taken");
+    let record = volume.shard();
+    let named = record.checkpoint.expect("the tenure names a checkpoint");
+    assert_eq!(
+        (named.slot, named.capture),
+        (3, 4),
+        "the open's publication and one ahead of each of the three bounds"
+    );
+    assert!(record.cut > 0, "the last publication's cut");
+}
+
 fn lab() -> (Config, Plan) {
     let config = Config {
         endpoint: OWNER.endpoint,

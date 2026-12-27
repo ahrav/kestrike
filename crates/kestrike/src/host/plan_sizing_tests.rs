@@ -447,17 +447,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (paid, cap) = (SUFFIX_PAYLOAD_BLOCKS, suffix_payload_cap());
     let margin = SUFFIX.margin;
     page.states(&format!(
-        "the records of one tenure fill at most the room of {} blocks: {} bytes with their part headers",
+        "the records of one tenure above its last checkpoint's cut fill at most the room of {} blocks: {} bytes \
+         with their part headers",
         grouped(paid),
         grouped(cap)
     ));
     page.states(&format!(
         "A publication takes 96 of those bytes, a removal 73 and a replacement 153, so a tenure holds at \
-         most {} publications.",
+         most {} publications above one cut.",
         grouped(cap / 96)
     ));
     page.states(&format!(
-        "The roll is due the room of {margin} blocks ahead of that bound as well, at {} bytes.",
+        "A checkpoint pass is due the room of {margin} blocks ahead of that bound, at {} bytes",
         grouped(cap - margin * delta_room() as u64)
     ));
     page.states(&format!(
