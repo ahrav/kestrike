@@ -507,6 +507,43 @@ fn a_fill_refused_as_contended_behind_its_begin_ends_the_check_with_an_error() {
     }
 }
 
+/// The word a client reads beside the reply of a fill whose put failed with `status` at `phase`: what the
+/// operations state of that end, as the channel's desk writes it into the reply's line and the reply's reader
+/// takes it from that line.
+fn stated(status: crate::net::Status, phase: super::endings::Phase) -> Option<String> {
+    use super::super::cell::channel::{Desk, stated_reply};
+    use super::ops::{refused_as, uploaded};
+    let failed = crate::net::UploadOutcome::Failed(status);
+    let mut desk = Desk::new(RUN, CYCLE, BEHIND);
+    desk.stating(refused_as(failed, Some(phase)).map(|status| format!("{status:?}")));
+    let line = desk.ended(uploaded(failed), None, None);
+    let (_, stated) = stated_reply(line.trim_end(), 0).expect("the desk's line is a reply");
+    stated
+}
+
+/// A failed put states its status at every stage, so the caller of a fill reads the cause of a refusal that
+/// arose at the reservation or later, as an object pressure does. The word of a put that failed behind its
+/// BEGIN carries a mark, so the check of a covered fill, which passes the bare `Contended` alone, takes no
+/// such refusal for the owner's answer on a version's coverage.
+#[test]
+fn a_failed_put_states_its_status_at_every_stage_and_marks_it_behind_the_begin() {
+    use super::endings::Phase;
+    use crate::net::Status;
+    let rows = [
+        (
+            Status::ObjectPressure,
+            Phase::Reserve,
+            "ObjectPressure behind the BEGIN",
+        ),
+        (Status::Contended, Phase::Data, "Contended behind the BEGIN"),
+        (Status::Contended, Phase::Begin, "Contended"),
+    ];
+    for (status, phase, word) in rows {
+        let read = stated(status, phase);
+        assert_eq!(read.as_deref(), Some(word), "{status:?} at {phase:?}");
+    }
+}
+
 /// The step reads its keys from the ledger ahead of its connection. Over the pattern of the tenure ahead an
 /// owner that does not connect ends the check with exit 1, and a ledger with no row of that tenure ends it
 /// with exit 1 and no connection.
