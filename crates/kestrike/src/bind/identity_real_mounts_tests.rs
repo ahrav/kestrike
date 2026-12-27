@@ -27,16 +27,27 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::configfs_pin_tests::{
-    MOUNT_FAILED, NO_MOUNT, in_a_copy, mount_code, own_user_namespace,
+    MOUNT_FAILED, NO_MOUNT, in_a_copy_by, mount_code, own_user_namespace,
 };
 use super::fixture::{euid, not_run, run_body};
 use super::host::Host;
 use crate::scratch::own_dir;
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long behind the start of a case's body a copy may run: the copy
+/// that mounts and judges, and the copy that unshares and waits for it.
+/// The first cutoff stands ahead of the second by more than the bound of
+/// the wait behind a kill, so the copy that waits kills and reaps the copy
+/// that mounts, the first process of its PID namespace, which a kill of
+/// its parent would leave running. The second stands ahead of
+/// [`CHILD_DEADLINE`], which counts from the child's spawn, by more than
+/// that bound as well.
+const LAYOUT_CUTOFF: Duration = Duration::from_secs(30);
+const COPY_CUTOFF: Duration = Duration::from_secs(45);
 
 /// The boot ID's path under the copy's `proc`, and that path below a base.
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
@@ -90,25 +101,40 @@ fn rooted(root: &Path) -> Result<String, i32> {
 /// mounter is in, so the copy that unshares forks the process that mounts.
 /// The scratch directory serves as a mount point alone, so it stands on
 /// the general scratch base, which a `tmpfs` can be.
-fn outcome_of(layout: impl FnOnce(&str) -> i32) -> i32 {
-    let dir = own_dir(
+///
+/// `started` is the start of the case's body, which its layouts share.
+/// The copy that mounts is waited for until [`LAYOUT_CUTOFF`] behind it
+/// and the copy that unshares until [`COPY_CUTOFF`]; a copy that runs past
+/// its cutoff is sent `SIGKILL` and waited for within a further bound, and
+/// the case fails. The scratch directory is removed where the wait returns
+/// and where it panics.
+fn outcome_of(started: Instant, layout: impl FnOnce(&str) -> i32) -> i32 {
+    let dir = Scratch(own_dir(
         &crate::scratch::temp_base(euid()),
         "bind-real-mounts",
         0o700,
-    );
-    let root = dir.join("root");
+    ));
+    let root = dir.0.join("root");
     fs::create_dir(&root).unwrap();
-    let outcome = in_a_copy(|| {
+    in_a_copy_by(started + COPY_CUTOFF, || {
         if own_user_namespace(libc::CLONE_NEWPID | libc::CLONE_NEWNS).is_err() {
             return NO_NAMESPACE;
         }
-        in_a_copy(|| match rooted(&root) {
+        in_a_copy_by(started + LAYOUT_CUTOFF, || match rooted(&root) {
             Ok(boot) => layout(&boot),
             Err(code) => code,
         })
-    });
-    fs::remove_dir_all(&dir).unwrap();
-    outcome
+    })
+}
+
+/// A layout's scratch directory in the parent's mount namespace, removed
+/// at the drop: behind the wait for the copies, and at a panic of it.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn bound(source: &str, over: &str) -> Result<(), i32> {
@@ -287,11 +313,12 @@ fn a_lookup_through_a_descriptor_link_to_a_file_a_later_mount_hides_is_refused()
         "bind::identity_real_mounts_tests::a_lookup_through_a_descriptor_link_to_a_file_a_later_mount_hides_is_refused",
         CHILD_DEADLINE,
         || {
+            let started = Instant::now();
             for (hidden, layout) in [
                 (Hidden::ByTheBind, "the bind of proc/sys on itself"),
                 (Hidden::ByASecondProc, "a second proc mounted on the first"),
             ] {
-                let outcome = outcome_of(|boot| through_a_descriptor_link(boot, hidden));
+                let outcome = outcome_of(started, |boot| through_a_descriptor_link(boot, hidden));
                 settled(outcome, layout);
             }
         },
@@ -377,6 +404,7 @@ fn a_base_held_on_the_lower_of_two_stacked_proc_mounts_answers_for_no_entry() {
         "bind::identity_real_mounts_tests::a_base_held_on_the_lower_of_two_stacked_proc_mounts_answers_for_no_entry",
         CHILD_DEADLINE,
         || {
+            let started = Instant::now();
             for (held, layout) in [
                 (
                     Held::WorkingDirectory,
@@ -387,7 +415,7 @@ fn a_base_held_on_the_lower_of_two_stacked_proc_mounts_answers_for_no_entry() {
                     "two stacked proc mounts, a descriptor on the lower",
                 ),
             ] {
-                let outcome = outcome_of(|boot| below_a_held_lower_base(boot, held));
+                let outcome = outcome_of(started, |boot| below_a_held_lower_base(boot, held));
                 settled(outcome, layout);
             }
         },
@@ -443,7 +471,8 @@ fn an_entry_whose_parent_step_enters_a_mount_on_the_root_directory_is_refused() 
         "bind::identity_real_mounts_tests::an_entry_whose_parent_step_enters_a_mount_on_the_root_directory_is_refused",
         CHILD_DEADLINE,
         || {
-            let outcome = outcome_of(through_a_parent_step_to_the_root);
+            let started = Instant::now();
+            let outcome = outcome_of(started, through_a_parent_step_to_the_root);
             settled(
                 outcome,
                 "a tmpfs on the root directory with a second proc inside it",
@@ -532,6 +561,7 @@ fn a_base_below_a_working_directory_that_a_mount_covers_answers_for_no_entry() {
         "bind::identity_real_mounts_tests::a_base_below_a_working_directory_that_a_mount_covers_answers_for_no_entry",
         CHILD_DEADLINE,
         || {
+            let started = Instant::now();
             for (covered, layout) in [
                 (false, "a working directory that no mount covers"),
                 (
@@ -539,7 +569,7 @@ fn a_base_below_a_working_directory_that_a_mount_covers_answers_for_no_entry() {
                     "a mount over the working directory, whose held link passes a mount below proc",
                 ),
             ] {
-                let outcome = outcome_of(|boot| below_a_working_directory(boot, covered));
+                let outcome = outcome_of(started, |boot| below_a_working_directory(boot, covered));
                 settled(outcome, layout);
             }
         },
