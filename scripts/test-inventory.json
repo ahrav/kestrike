@@ -4857,6 +4857,8 @@
             "failover::zone_loop::tests::unfenced::the_count_takes_the_target_the_attach_step_read_and_not_the_one_its_survey_planned",
             "failover::zone_loop::tests::unfenced::a_listing_gap_under_a_standing_loss_ends_no_firing_inside_the_row_s_count_of_clear_statuses",
             "failover::report::status::build::tests::several_shards_under_one_lost_owner_count_once_each_and_a_live_owner_s_shard_counts_nothing",
+            "failover::unfenced_exit_tests::replay::the_model_s_two_directed_runs_replay_against_the_seal_and_the_flip",
+            "failover::unfenced_exit_tests::replay::negative_control_a_trace_whose_seal_is_the_generation_s_own_value_fails_the_replay_at_the_seal",
             "failover::rollout::tests::abandoned::an_abandoned_action_stays_in_the_flight_until_a_tick_reads_an_end_of_its_request",
             "failover::rollout::tests::abandoned::a_reading_short_of_an_end_keeps_an_abandoned_action_in_the_flight",
             "failover::rollout::tests::abandoned::a_host_held_by_an_abandoned_action_takes_no_action_and_is_no_transfer_s_target",
@@ -4929,7 +4931,13 @@
             "failover::zone_loop::tests::deploy::a_survey_plans_no_designation_beside_an_abandoned_action_whose_end_the_gate_has_not_read",
             "failover::zone_loop::tests::deploy::the_phase_sends_one_cancel_request_a_tenure_until_the_gate_reads_its_end",
             "failover::zone_loop::tests::deploy::an_owner_s_entry_of_the_shard_at_another_tenure_naming_the_operation_stops_no_resend",
-            "failover::zone_loop::tests::deploy::a_deploy_phase_whose_clock_reads_a_tick_past_its_survey_sends_no_request_behind_an_abandon"
+            "failover::zone_loop::tests::deploy::a_deploy_phase_whose_clock_reads_a_tick_past_its_survey_sends_no_request_behind_an_abandon",
+            "host::standby_tests::a_host_whose_plan_differs_from_the_records_ends_ahead_of_its_enrollment",
+            "host::standby_tests::an_enrolled_standby_whose_plan_differs_from_the_records_ends_ahead_of_its_takeover",
+            "host::standby_tests::a_layout_that_changes_behind_the_wait_s_comparison_refuses_the_takeover_ahead_of_its_write",
+            "host::standby_tests::a_takeover_whose_plan_differs_from_its_step_one_records_refuses_ahead_of_its_write",
+            "host::standby_tests::a_vetting_step_that_unwinds_ends_the_wait_unwound_ahead_of_the_enrollment_and_of_the_takeover",
+            "host::standby_tests::a_waiting_role_calls_the_vetting_step_in_no_view_period_that_neither_enrolls_nor_starts_a_takeover"
           ]
         },
         "inspect_cli": {
@@ -5104,6 +5112,7 @@
             "net::composed_tests::a_put_beside_a_partially_transmitted_get_publishes_only_after_its_held_write",
             "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains",
             "net::composed_tests::an_unproven_stop_beside_a_held_upload_retains_custody_and_blocks_the_close",
+            "net::composed_uncertain_reply_tests::a_reply_offered_behind_an_uncertain_post_waits_in_its_slot_and_leaves_behind_the_recovery",
             "net::coverage_room_tests::a_page_of_thirty_six_entries_reads_the_near_cap_control_s_fault_gauge",
             "net::coverage_room_tests::a_stream_of_new_keys_fires_the_near_cap_row_ahead_of_each_saturated_page_and_coverage_saturated_once_at_the_first",
             "net::coverage_tests::every_constraint_refuses_a_derivation_that_breaks_it",
@@ -6900,6 +6909,7 @@
             "storage::device::custody_witness_tests::negative_control_a_held_command_naming_no_buffer_start_fails_the_check",
             "storage::device::custody_witness_tests::negative_control_two_commands_over_one_buffer_fail_the_check",
             "storage::device::custody_witness_tests::the_check_judges_a_buffer_at_offset_zero_in_an_arena_without_every_pool_kind",
+            "storage::device::device_answer_bytes_tests::every_report_answer_parses_as_its_bytes_read_or_refuses_in_order",
             "storage::device::disk_contract_control_tests::a_device_that_accepts_a_read_at_its_queue_depth_fails_the_disk_contract",
             "storage::device::disk_contract_control_tests::a_device_that_accepts_a_read_past_its_capacity_fails_the_disk_contract",
             "storage::device::disk_contract_control_tests::a_device_that_accepts_a_submit_after_its_stop_fails_the_disk_contract",

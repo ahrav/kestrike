@@ -1229,9 +1229,13 @@ head comes within 32 blocks of the reserved end, and a step sends at most
 two writes: one that certifies the suffix's durable prefix, where that prefix
 passed the
 certified end, and one that extends the reserved end, where the head came
-within the margin of it (`suffix_step` in
-`crates/kestrike/src/storage/checkpoint.rs`). Each checkpoint the owner
-publishes is one write more. So an owner's writes follow its changes, about
+within the margin of it or the step certifies because 32 blocks stand
+uncertified (`suffix_step` in
+`crates/kestrike/src/storage/checkpoint.rs`). A step is due behind each
+checkpoint the owner publishes as well, and writes only where it finds blocks
+to certify or room to reserve. A handoff or a publication that comes due makes
+one step due too. Each checkpoint the owner
+publishes is one write more, beside those of the step behind it. So an owner's writes follow its changes, about
 one for each change while they come further apart than a view period, and
 stay at or below two a view period while the journal grows by fewer than 32
 blocks in it, and come to about two for each 32 blocks under a faster load,
@@ -1342,7 +1346,8 @@ still states `replacement` is refused as an unknown field, by that name.
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
 
 Every other field of `ZoneConfig` in
-`crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
+`crates/kestrike/src/failover/zone_loop/config.rs` but `controller` and
+`unfenced_exit` may be
 given under its own name (`tick_us`, `loss_ticks`, `host_hold` as
 `{"numerator": 1, "denominator": 4}`, and so on). An absent field takes the
 owner default the constant of the same name states, an absent
@@ -1383,6 +1388,16 @@ action log, its standing moves and the
 whole last `ZoneLoop::handover` reading (SERVED in
 `crates/kestrike/src/failover/zone_loop/deploy.rs`). The change that gives
 the service a deploy controller adds the field to the file.
+The file takes no `unfenced_exit` field and refuses one as an unknown
+field. `ZoneConfig::unfenced_exit` holds an operator's release of one
+step: the replacement of a generation that no session has fenced and
+whose owner the loop reads lost (UNFENCED-EXIT in
+`crates/kestrike/src/failover/loss.rs`). `ZoneConfig::defaults` leaves it
+`None` and the service sets nothing over it, so the service's loop plans
+no such replacement. A release is an `OperatorRelease`, which the
+crate's tests alone construct. The step also needs a build that writes
+receipt format 4, where this tree's builds write format 1, and a table
+policy that grants the reconciler a write of coverage page 0.
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
 and 4): the attach and detach requests leave one call of a tick to a volume
 replacement that the survey reads able to send one, and the calls that

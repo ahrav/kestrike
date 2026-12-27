@@ -404,17 +404,6 @@ fn ran<O: Ops>(
     (batches, ops.ops)
 }
 
-/// The cell's outcomes in the module's words, each batch's steps unchanged. The cell's `judge` ends `Mismatched` a get whose read handed off bytes other than the pattern's or more than its class holds, or completed with another key, version, split or length; the module's `judge` ends each of them `Error`.
-fn worded(batches: &mut [(Vec<Outcome>, usize)]) {
-    for (outcomes, _) in batches {
-        for outcome in outcomes {
-            if *outcome == Outcome::Mismatched {
-                *outcome = Outcome::Error;
-            }
-        }
-    }
-}
-
 /// Runs `sequence` through the cell's cold open and operations and through the module's, with no log open, over the plan of `shape` at the cell's thirty-two delta units, whose layout is the cell's, each on a device and in a state directory of its own; inside the batch that `fails` names, one read fails at each device. The two runs end each batch with the same outcomes in the same count of steps and report the same gets from their drains, and the two devices accept the same commands and deliver the same completions in the same order, from the attach to the driver's stop. Returns the outcomes of each batch and the gets reported from the drains.
 fn compared(
     shape: &Shape,
@@ -433,8 +422,7 @@ fn compared(
     let mut tenure = tenure.expect("the cell's tenure opened");
     let control = rig.control().expect("the cell's driver").clone();
     let ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
-    let (mut cell, ops) = ran(ops, &control, sequence, fails);
-    worded(&mut cell);
+    let (cell, ops) = ran(ops, &control, sequence, fails);
     let cell_drained = ops.drained();
     drop(ops);
     stop(&mut rig, tenure).unwrap();
@@ -467,14 +455,14 @@ fn compared(
     (outcomes.collect(), cell_drained)
 }
 
-/// With no log open, one sequence of gets and fills ends with the same outcomes through the cell's cold open and operations and through the module's, each batch in the same count of steps, and the two devices accept the same commands and deliver the same completions in the same order, from the attach to the driver's stop, as [`compared`] holds them. The sequence runs over the cases' shape under the cell's own values, which read one command at a time, and again under a record with a read-ahead of two commands, where a get asks its grants ahead; its outcomes are the same under both and as written out here. A second sequence runs over a payload that two objects of the second class fill: the fill of a third is refused at its reservation, and the two fills of the first class that start behind it in its batch are acknowledged, which they are where the fill slot of the refused fill is taken back ahead of the next fill's start. A third sequence fails one read of a get at the device, under the read-ahead, while another command of that get is held in the device: the get reads `Error` once its read has drained, both runs report it from their drains, and a later get of the key reads `Hit`.
+/// With no log open, one sequence of gets and fills ends with the same outcomes through the cell's cold open and operations and through the module's, each batch in the same count of steps, and the two devices accept the same commands and deliver the same completions in the same order, from the attach to the driver's stop, as [`compared`] holds them. The sequence runs over the cases' shape under the cell's own values, which read one command at a time, and again under a record with a read-ahead of two commands, where a get asks its grants ahead; its outcomes are the same under both and as written out here. Its last batch gets a filled key under the other class, whose read completes with the split the key was filled under and reads `Mismatched`, and under a class the shape lacks, which starts no read and reads `Error`. A second sequence runs over a payload that two objects of the second class fill: the fill of a third is refused at its reservation, and the two fills of the first class that start behind it in its batch are acknowledged, which they are where the fill slot of the refused fill is taken back ahead of the next fill's start. A third sequence fails one read of a get at the device, under the read-ahead, while another command of that get is held in the device: the get reads `Error` once its read has drained, both runs report it from their drains, and a later get of the key reads `Hit`. A fourth sequence runs over the shape with three fill slots and starts a fill of the first class ahead of two fills of the second class in one batch: all three are acknowledged and a get of each key reads `Hit`. The first fill is published while the other two stage, so the two devices accept the same writes only where both runs keep those two in their start order.
 #[test]
 fn with_no_log_open_the_operations_give_the_cells_outcomes_and_device_acts() {
-    use Outcome::{Acked, Error, Hit, Miss, Refused};
+    use Outcome::{Acked, Error, Hit, Mismatched, Miss, Refused};
     let mut expected = vec![vec![Acked; 2]; 3];
     expected.extend(vec![vec![Hit]; 6]);
     expected.extend([vec![Miss], vec![Acked; 2], vec![Hit, Hit, Acked]]);
-    expected.extend([vec![Acked, Acked, Refused], vec![Error; 2]]);
+    expected.extend([vec![Acked, Acked, Refused], vec![Mismatched, Error]]);
     assert_eq!(compared(&shape(), &sequence(), None).0, expected);
     assert_eq!(ahead().values().read_ahead, 2, "premise: a read-ahead");
     let ahead = ahead();
@@ -504,6 +492,17 @@ fn with_no_log_open_the_operations_give_the_cells_outcomes_and_device_acts() {
     );
     let late = Drained { hit: 0, other: 1 };
     assert_eq!(drained, late, "the get was reported from its read's drain");
+
+    let three = Shape {
+        concurrency: 3,
+        ..shape()
+    };
+    let mut ordered = vec![vec![fill(0, 1), fill(1, 1), fill(3, 1)]];
+    ordered.extend([0, 1, 3].map(|key| vec![get(key)]));
+    let mut expected = vec![vec![Acked; 3]];
+    expected.extend(vec![vec![Hit]; 3]);
+    let slots = compared(&three, &ordered, None);
+    assert_eq!(slots.0, expected, "three fill slots");
 }
 
 /// With the log open, each acknowledged fill appended one record, a replacement like a fill of a new key, while the record's block is neither sealed nor written. A get and an invalidation append nothing.
@@ -1134,7 +1133,7 @@ fn with_no_log_a_fill_published_in_one_pass_is_acknowledged_under_the_next() {
     shut(&mut rig, tenure.volume).unwrap();
 }
 
-/// With the log open, a hit hands back the bytes of the pattern of the version last filled, in both classes, and a get whose bytes are another seed's pattern reads `Error`.
+/// With the log open, a hit hands back the bytes of the pattern of the version last filled, in both classes, and a get whose bytes are another seed's pattern reads `Mismatched`.
 #[test]
 fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
     let plan = plan(RECORDS);
@@ -1153,7 +1152,7 @@ fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
         }
         drop(ops);
         let mut other = Journaled::new(rig, tenure, SEED + 1).unwrap();
-        assert_eq!(sent(&mut other, &[get(0)]), [Outcome::Error]);
+        assert_eq!(sent(&mut other, &[get(0)]), [Outcome::Mismatched]);
     });
 }
 
@@ -1191,23 +1190,27 @@ fn swapped_behind(pass: impl FnOnce(usize) -> usize) -> (usize, Outcome, bool) {
     ended.ran.expect("the run's value")
 }
 
-/// A hit is compared with the pattern in the order of its bytes. Under a record with a read-ahead of two commands, a get of an object of the second class, which arrives in more than three chunks, reads `Hit`. A second get of it, whose first chunk the rig hands on behind its second, reads `Error`: the get was handed as many chunks as the first, and each chunk behind those two is the pattern's at its place, the last among them.
+/// A hit is compared with the pattern in the order of its bytes. Under a record with a read-ahead of two commands, a get of an object of the second class, which arrives in more than three chunks, reads `Hit`. A second get of it, whose first chunk the rig hands on behind its second, reads `Mismatched`: the get was handed as many chunks as the first, and each chunk behind those two is the pattern's at its place, the last among them.
 #[test]
-fn a_get_whose_first_two_chunks_change_places_reads_error() {
+fn a_get_whose_first_two_chunks_change_places_reads_mismatched() {
     let (whole, changed, made) = swapped_behind(|_| 0);
     assert!(whole > 3, "premise: the object arrives in {whole} chunks");
-    assert_eq!((changed, made), (Outcome::Error, true));
+    assert_eq!((changed, made), (Outcome::Mismatched, true));
 }
 
-/// A hit is compared with the pattern past its first chunk, and to its last. A get of the same object whose first chunk the rig hands on in its place and whose second chunk the rig hands on behind its third reads `Error`: the first chunk is the pattern's at its place, as is each chunk behind the third. A get whose last two chunks change places, with every chunk ahead of them in its place, reads `Error` as well. Each of the two was handed as many chunks as the get that read `Hit`. A comparison that held the first chunk alone to the pattern would read both `Hit`, and one that held every chunk but the last two would read the second `Hit`.
+/// A hit is compared with the pattern past its first chunk, and to its last. A get of the same object whose first chunk the rig hands on in its place and whose second chunk the rig hands on behind its third reads `Mismatched`: the first chunk is the pattern's at its place, as is each chunk behind the third. A get whose last two chunks change places, with every chunk ahead of them in its place, reads `Mismatched` as well. Each of the two was handed as many chunks as the get that read `Hit`. A comparison that held the first chunk alone to the pattern would read both `Hit`, and one that held every chunk but the last two would read the second `Hit`.
 #[test]
-fn a_get_whose_second_and_third_chunks_change_places_reads_error() {
+fn a_get_whose_second_and_third_chunks_change_places_reads_mismatched() {
     let (whole, changed, made) = swapped_behind(|_| 1);
     assert!(whole > 3, "premise: the object arrives in {whole} chunks");
-    assert_eq!((changed, made), (Outcome::Error, true), "behind the first");
+    assert_eq!(
+        (changed, made),
+        (Outcome::Mismatched, true),
+        "behind the first"
+    );
     let (again, changed, made) = swapped_behind(|whole| whole - 2);
     assert_eq!(again, whole, "premise: as many chunks in each run");
-    assert_eq!((changed, made), (Outcome::Error, true), "the last two");
+    assert_eq!((changed, made), (Outcome::Mismatched, true), "the last two");
 }
 
 /// The retention of a hit's bytes is set between gets alone. A get of an object of the second class starts with the retention off. Its read has handed a chunk on, with more to come, when the case asks for the retention: the change is refused, and the get reads `Hit` and leaves nothing for `verified`, where a change taken there would hand back the object's tail as the verified bytes of a hit. Asked ahead of a second get of that object, the retention is taken, and that get hands back the version and every byte of the pattern.
