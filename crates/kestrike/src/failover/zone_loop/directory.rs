@@ -91,8 +91,7 @@ pub struct HostEntry {
 pub struct ShardEntry {
     pub shard: Shard,
     pub zone: Zone,
-    /// The listing reports the layout of the shard's existing volumes. The zone's `ZoneConfig::replacement` is the
-    /// layout for replacement volumes.
+    /// The listing reports the layout of the shard's existing volumes.
     pub layout: Layout,
 }
 

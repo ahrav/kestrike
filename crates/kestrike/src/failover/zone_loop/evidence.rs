@@ -1117,6 +1117,10 @@ impl VolumeMemory {
         }
     }
 
+    pub fn late(&mut self) {
+        self.failed.values_mut().for_each(|views| *views = 0);
+    }
+
     /// Keeps the first `ended_us` reported for the tick of the last complete listing. [`gap_origin`] then returns
     /// the start of the next read's freshness window. Each complete listing starts with no end, so a second
     /// complete listing of one numbered tick takes the first end reported after it.
@@ -1196,7 +1200,7 @@ impl VolumeMemory {
     }
 
     pub(crate) fn error_views(&self, volume: VolumeId, tick: u64) -> Option<u32> {
-        self.current(tick)?;
+        self.current(tick)?.get(&volume)?;
         let views = |run: &u32| (*run).max(1);
         Some(self.failed.get(&volume).map_or(0, views))
     }

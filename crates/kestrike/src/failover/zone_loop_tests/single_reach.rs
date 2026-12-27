@@ -116,18 +116,6 @@ fn records(survey: &Survey, number: u32) -> &ShardRecords {
     view.unwrap().records.as_ref().unwrap().as_ref().unwrap()
 }
 
-fn tick_with_neighbor_unread(cell: &mut Cell) -> Survey {
-    cell.faults.borrow_mut().unread = Some(Key::Shard(id(2)));
-    let survey = cell.tick().0;
-    cell.faults.borrow_mut().unread = None;
-    let zone = survey.observation().zone.as_ref().unwrap();
-    let read: Vec<bool> = (zone.shards.iter())
-        .map(|view| view.records.is_ok())
-        .collect();
-    assert_eq!(read, [true, false], "premise: shard 2 alone is unread");
-    survey
-}
-
 pub(super) fn attached_pair(loss_ticks: u32) -> Cell {
     let mut config = config_of(8);
     config.loss_ticks = loss_ticks;
@@ -144,11 +132,6 @@ pub(super) fn attached_pair(loss_ticks: u32) -> Cell {
     }
     cell.fixture.world.volume(volume(1), error());
     cell
-}
-
-fn view_of(survey: &Survey) -> (Option<Health>, bool, u32) {
-    let judged = judgement(survey);
-    (judged.health, judged.complete, judged.streak)
 }
 
 const SETTLED: u64 = 300 * S;
@@ -469,6 +452,62 @@ fn an_ended_instance_at_attempt_0_is_evidence_where_the_first_attach_event_names
 
 fn unvalued() -> VolumeCondition {
     condition(ListedVolumeState::Error, VolumeStatus::InsufficientData)
+}
+
+#[test]
+fn a_late_listing_of_volumes_is_no_view_of_an_attached_volume_s_error_run() {
+    let mut cell = single_cell(Reach::Attached, labeled(LabelState::Committed));
+    none_over(&mut cell, None, 4, "the volume whole");
+    listed(&mut cell, owner_host(), InstanceState::Terminated);
+    cell.fixture.world.volume(volume(1), error());
+    cell.fixture.world.faults.late.1 = true;
+    none_over(&mut cell, None, 4, "late listings that show the error");
+    cell.fixture.world.faults.late.1 = false;
+    none_over(&mut cell, None, 2, "two views in time behind them");
+    let evidence = next(&mut cell, None);
+    provisions(&cell, evidence, "the third view in time");
+    cell.clean();
+}
+
+#[test]
+fn a_parked_entry_counts_on_attached_reach_only_where_the_listing_shows_the_volume() {
+    type Fault = fn(&mut Cell);
+    let faults: [(&str, Fault); 3] = [
+        ("a late listing of volumes", |cell| {
+            cell.fixture.world.faults.late.1 = true;
+        }),
+        ("a whole listing without the volume", |cell| {
+            let volumes = &mut cell.fixture.world.volumes;
+            volumes.retain(|listed| listed.volume != volume(1));
+        }),
+        ("a failed listing of volumes", |cell| {
+            cell.fixture.world.faults.volumes = true;
+        }),
+    ];
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = single_cell(reach, labeled(LabelState::Pending));
+        let own = Some(parked(&cell, Metadata::OtherDevice));
+        assert!(next(&mut cell, own).is_none(), "{reach:?}: a first report");
+        for (row, fault) in faults {
+            let row = format!("{reach:?}: {row}");
+            let evidence = next(&mut cell, own);
+            provisions(&cell, evidence, &format!("{row}: ahead of it"));
+            let whole = cell.fixture.world.volumes.clone();
+            fault(&mut cell);
+            let evidence = next(&mut cell, own);
+            assert_eq!(evidence.is_some(), reach == Reach::Instance, "{row}");
+            cell.fixture.world.volumes = whole;
+            cell.fixture.world.faults.volumes = false;
+            cell.fixture.world.faults.late.1 = false;
+        }
+        cell.fixture.world.faults.late.0 = true;
+        let row = format!("{reach:?}: a late listing of instances");
+        none_over(&mut cell, own, 1, &row);
+        cell.fixture.world.faults.late.0 = false;
+        let evidence = next(&mut cell, own);
+        provisions(&cell, evidence, &format!("{row}: behind it"));
+        cell.clean();
+    }
 }
 
 #[test]
@@ -2631,5 +2670,130 @@ fn a_retirement_request_keeps_a_single_reach_shard_in_its_slot_with_no_clock_at_
             cell.now_us += 10 * S;
         }
         cell.clean();
+    }
+}
+
+#[test]
+fn a_single_reach_shard_whose_owner_is_lost_reads_blocked_with_the_loss_unconfirmed_and_takes_no_step()
+ {
+    use crate::failover::report::Phase as OwnerPhase;
+    use crate::failover::report::alarm_tests::{catalog, fired_on_parts};
+    use crate::failover::report::status::{Class, ZonePart};
+    use crate::failover::serving::State;
+
+    let history = |reach: Reach, silent: bool, lost: bool| {
+        let mut cell = Cell::new(HOSTS, 1);
+        with_reach(&cell, reach);
+        let owner = owner_of(1, HOSTS);
+        let other = (1..=HOSTS).rev().find(|number| *number != owner.get());
+        let record = cell.shard(1);
+        let serving = VolumeEntry {
+            serving: Some(State::Serving),
+            phase: Some(OwnerPhase::Serving),
+            ..super::observe::entry(
+                record.active.as_str(),
+                1,
+                record.generation.get(),
+                record.attempts,
+            )
+        };
+        let (mut parts, mut rows, mut steps) = (Vec::new(), Vec::new(), 0);
+        for at in 0..60 {
+            if silent && at == 5 {
+                cell.silent.push(other.unwrap());
+            }
+            if lost && at == 20 {
+                cell.lose(owner.get());
+            }
+            let tick = super::slot_host::publishing_tick(&mut cell, Some((owner, &[serving])));
+            let status = &tick.survey.status().shards;
+            let row = status.iter().find(|row| row.shard == id(1)).unwrap();
+            rows.push((row.state, row.blocker, tick.classes[0]));
+            steps += tick.survey.plan().steps.len();
+            cell.now_us += 10 * S;
+            parts.push(tick.part);
+        }
+        cell.clean();
+        (parts, rows, steps)
+    };
+    let fired = |parts: &[ZonePart]| -> BTreeMap<String, usize> {
+        let catalog = catalog();
+        let rows = catalog["rows"].as_array().unwrap().iter();
+        let in_records = |row: &&serde_json::Value| row["window"]["reports"].is_u64();
+        let status = rows
+            .filter(|row| row["source"] == "status")
+            .filter(in_records);
+        let ids = status.map(|row| row["id"].as_str().unwrap().to_owned());
+        let counted = ids.map(|id| {
+            let count = fired_on_parts(&id, parts);
+            (id, count)
+        });
+        counted.filter(|(_, count)| *count > 0).collect()
+    };
+    let own = |before: &BTreeMap<String, usize>, behind: &BTreeMap<String, usize>| -> Vec<String> {
+        let new = behind.keys().filter(|row| !before.contains_key(*row));
+        new.cloned().collect()
+    };
+    let serving = (ShardState::Protected, None, Class::Served);
+    let stranded = (NAMED.0, NAMED.1, Class::Blocked);
+    for reach in [Reach::Instance, Reach::Attached] {
+        let (whole, lost) = (history(reach, false, false), history(reach, false, true));
+        assert_eq!(whole.1.last(), Some(&serving), "{reach:?}: {:?}", whole.1);
+        assert!(!whole.1.contains(&stranded), "{reach:?}");
+        assert_eq!(lost.1.last(), Some(&stranded), "{reach:?}");
+        let first = lost.1.iter().position(|row| *row == stranded);
+        assert!(first.is_some_and(|at| at >= 20), "{reach:?}: {first:?}");
+        assert_eq!(lost.2, 0, "{reach:?}: the plan's steps");
+        let apart = own(&fired(&whole.0), &fired(&lost.0));
+        assert_eq!(apart, ["host-silent", "shard-blocked"], "{reach:?}");
+
+        let (alone, both) = (history(reach, true, false), history(reach, true, true));
+        assert_eq!(alone.1.last(), Some(&serving), "{reach:?}");
+        assert!(!alone.1.contains(&stranded), "{reach:?}");
+        assert_eq!(both.1.last(), Some(&stranded), "{reach:?}");
+        let apart = own(&fired(&alone.0), &fired(&both.0));
+        assert_eq!(apart, ["shard-blocked"], "{reach:?}");
+    }
+}
+
+#[test]
+fn a_later_loss_behind_a_retained_single_reach_loss_stays_held_until_the_operator_s_release() {
+    use super::replace::{peer, receipt};
+    use crate::failover::reconcile::OperatorRelease;
+
+    let last = |reach: Reach, release: bool| {
+        let mut cell = Cell::new(HOSTS, 2);
+        cell.fixture.waiting = true;
+        with_reach(&cell, reach);
+        let before = cell.shard(2).generation;
+        let mut state = None;
+        for at in 0..440 {
+            if at == 20 {
+                cell.fixture.world.volume(volume(1), error());
+            }
+            if at == 140 {
+                let active = cell.shard(2).active;
+                cell.fixture.world.volume(active, error());
+            }
+            if release && at == 260 {
+                let held = receipt(&cell, 2).expect("the later loss's receipt");
+                assert!(held.held, "{reach:?}");
+                let released =
+                    peer(&cell).release_hold(&OperatorRelease::diagnosed(), held.request);
+                assert!(released.unwrap().value().released, "{reach:?}");
+            }
+            let (survey, _) = cell.tick();
+            let row = survey.plan().shards.iter().find(|plan| plan.shard == id(2));
+            state = row.map(|row| row.state);
+        }
+        cell.clean();
+        (state, cell.shard(2).generation > before)
+    };
+    let replaced = (Some(ShardState::Initial), true);
+    assert_eq!(last(Reach::Shared, false), replaced);
+    for reach in [Reach::Attached, Reach::Instance] {
+        let held = (Some(ShardState::ReplacementHeld), false);
+        assert_eq!(last(reach, false), held, "{reach:?}");
+        assert_eq!(last(reach, true), replaced, "{reach:?}");
     }
 }

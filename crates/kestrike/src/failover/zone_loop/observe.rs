@@ -204,6 +204,8 @@ pub struct ZoneView {
     /// The hosts of the directory's zone, ascending.
     pub hosts: Vec<HostView>,
     pub terminated: Vec<InstanceId>,
+    pub late_instances: bool,
+    pub late_volumes: bool,
     pub volumes: Result<Vec<ListedVolume>, Unlisted>,
     /// `sighted` preserves attachment entries by volume when `volumes` is `Err(Unlisted)`.
     pub sighted: Vec<(VolumeId, Vec<String>)>,
@@ -685,8 +687,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let (unanswered, refused) = self.intake(&directory, sources, now_us);
         let instances = sources.instances(zone);
-        let late = InstanceSource::late(sources);
-        if late {
+        let late_instances = InstanceSource::late(sources);
+        if late_instances {
             let cleared = (self.instances).observe(&directory, Err(Unlisted), tick, now_us);
             debug_assert!(cleared.is_err());
         }
@@ -695,15 +697,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .observe(&directory, listed, tick, now_us)
             .is_ok();
         let terminated = match listed {
-            Ok(rows) if instances && !late => terminated(rows),
+            Ok(rows) if instances && !late_instances => terminated(rows),
             _ => Vec::new(),
         };
-        if late {
+        if late_instances {
             self.instances.late();
         }
         let volumes = sources.volumes(zone);
-        let late = VolumeSource::late(sources);
-        if late {
+        let late_volumes = VolumeSource::late(sources);
+        if late_volumes {
             let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
             debug_assert!(cleared.is_err());
         }
@@ -732,8 +734,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(unlisted)
             }
         };
+        if late_volumes {
+            self.volumes.late();
+        }
         match &volumes {
-            Ok(listed) if late => listed.iter().for_each(|row| self.unread(row.volume)),
+            Ok(listed) if late_volumes => listed.iter().for_each(|row| self.unread(row.volume)),
             Ok(_) => {}
             Err(_) => self.none_listed(),
         }
@@ -789,6 +794,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             directory,
             hosts,
             terminated,
+            late_instances,
+            late_volumes,
             volumes,
             sighted,
             census,
