@@ -175,7 +175,7 @@ fn only_eviction_and_the_return_name_the_visited_bit() {
             "evict.rs: 1 if current & VISITED != 0 => Visit::Clear,",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == SlotState::Resident.bits()",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == set",
-            "evict.rs: if candidate(current & !VISITED) && visits >= 2 && tables.queue().members_len() >= 2 {",
+            "evict.rs: if current & VISITED != 0 && candidate(current & !VISITED) && visits >= 2 && others {",
             "evict.rs: if current & VISITED != 0 {",
             "evict.rs: let set = SlotState::Resident.bits() | VISITED;",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",

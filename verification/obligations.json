@@ -10514,6 +10514,33 @@
       "reference": "the recorded ledger of intended requests against the client's terminals, with each account dropped in turn"
     },
     {
+      "id": "eviction-hand-keeps-the-newest-member",
+      "property": "eviction-hand-keeps-the-newest-member",
+      "transition": "eviction steps and Headroom stages on a domain whose newest member is unleased: the hand resting on that member, one cleared bit ahead of it and a walk ahead of it; every other member leased; a retired allowance whose room that member alone fits, at a new round and behind a standing one, read and unread; four fills claimed at a volume of eight read members whose free slots stand at a watermark of four, published ahead of one maintenance call and each ahead of its own; and an owner over the simulated link and the simulated device whose storage holds seven objects at rest, under 24 PUTs of 40,000 bytes that a second client reads back",
+      "invariant": "class: unit result for the storage cases and simulation result over the simulated link and device for the owner cases. While another member is linked, the eviction step names no victim at the domain's head, its newest member: the selection's two short paths, its walk and the allowance pass each keep it, a visit that finds it a candidate counts as kept, and a pass that kept it and retained every other member ends spent with the readers-or-I/O block; the one member linked is taken; where the newest member alone fits the room the retired allowance leaves, the round takes none and reads beyond the allowance, each later call visits the hand's member and that member and ends its stage, Domain::covered rests on its tail-side neighbour, and the member goes in the call behind the next publication, or the hand's member goes once the retired units return; a maintenance call behind each of four publications takes one older member and leaves each new object; an owner's PUT that answers Published is read back by the next GET in each of 24 rounds, with every earlier key read again, with none read again, and under the storage's least maintenance work with the GET 200 turns behind the PUT. LIMIT: one call behind four publications takes the three new members ahead of the newest and one older member, so of k objects published between two maintenance calls that call can take k - 1",
+      "job": "workspace",
+      "tests": [
+        "storage::evict_tests::the_hand_passes_the_newest_member_while_another_member_is_linked",
+        "storage::evict_tests::a_pass_that_keeps_the_newest_member_and_retains_every_other_member_ends_blocked",
+        "storage::evict_tests::victim_sequences_match_the_sieve_oracle",
+        "storage::evict_tests::generated_histories_replay_identically_on_the_engine_and_the_oracle",
+        "storage::evict_tests::control_an_oracle_that_takes_the_newest_member_disagrees_with_the_engine",
+        "storage::maintain_repeat_tests::the_newest_member_that_alone_fits_the_room_stays_and_each_call_names_the_allowance_until_a_return",
+        "storage::maintain_repeat_tests::a_member_published_behind_a_round_costs_one_visit_and_the_one_that_fits_is_taken_behind_the_next_publish",
+        "storage::maintain_tests::of_four_objects_published_ahead_of_one_call_the_hand_takes_the_three_ahead_of_the_newest",
+        "net::put_newest_member_tests::a_put_at_a_storage_at_rest_whose_members_were_each_read_is_read_back",
+        "net::put_newest_member_tests::a_put_at_a_storage_at_rest_with_no_member_read_again_is_read_back",
+        "net::put_newest_member_tests::a_put_under_the_least_maintenance_work_is_read_back_two_hundred_turns_later"
+      ],
+      "controls": [
+        {
+          "test": "storage::evict_tests::negative_control_an_oracle_that_takes_the_newest_member_fails_the_comparison",
+          "violation": "the engine's victim equals the oracle's after Evict"
+        }
+      ],
+      "reference": "the SIEVE oracle in evict_tests.rs, which keeps the newest member of a list of two or more, beside the oracle that takes it; victims and visit counts derived by hand from the publication order, the hits and the leases for the storage cases; each PUT's outcome and the bytes its GET delivers for the owner cases"
+    },
+    {
       "id": "evidence-memories-continue-dwells-and-runs-only-inside-the-listing-gap",
       "property": "fp-loop-02-lost-needs-two-classes-loss-needs-evidence",
       "transition": "Sample::continued_by, InstanceMemory::observe and evidence, and VolumeMemory::observe, health, unavailable and judge of failover/zone_loop/evidence.rs over direct listings with their tick numbers and loop times and the end the caller reports for a listing's tick, ZoneLoop::survey and ZoneLoop::ended over the zone double at the service's cadence, with the double's answers of InstanceSource::late and VolumeSource::late, and ViewRun::next over direct judgements",

@@ -1271,9 +1271,9 @@ fn a_poisoned_commit_reports_its_selections_counts() {
         let storage = ready(2);
         let keys = fill_big(&storage);
         let mut reader = storage.register().unwrap();
-        let (_, older) = keys.split_last().unwrap();
-        let leases: Vec<_> = older
-            .iter()
+        let candidate = keys[keys.len() - 2];
+        let leases: Vec<_> = (keys.iter())
+            .filter(|&&n| n != candidate)
             .map(|&n| lookup(&mut reader, &key(n), RETRIES).unwrap())
             .collect();
         if poison {
@@ -3331,9 +3331,9 @@ fn every_removed_member_has_exact_fingerprint_and_incarnation_in_stage_order() {
 
 #[test]
 fn maintenance_reports_the_exact_successor_after_reclaim_and_slot_reuse() {
-    let mut config = storage_config(2);
+    let mut config = storage_config(3);
     config.volume.maintenance = Some(watermarks(2, 1));
-    let limits = [2];
+    let limits = [3];
     let storage = super::publish_tests::storage_from(
         &config,
         &index_config(&limits, (1, 1), 1),
@@ -3342,27 +3342,33 @@ fn maintenance_reports_the_exact_successor_after_reclaim_and_slot_reuse() {
     storage.platform.ticks(&[Some(1)]);
     let old = super::lookup_tests::publish(&storage, key(1), u64::MAX, &[1; 100]);
     let survivor = super::lookup_tests::publish(&storage, key(2), u64::MAX, &[2; 100]);
-    storage
-        .invalidate(&key(1), RETRIES, &mut generous())
-        .unwrap();
-    for _ in 0..8 {
-        let _ = storage.certify(&mut generous()).unwrap();
-        storage.service(&mut generous()).unwrap();
-        let word = storage.live_pool().unwrap().records()[old.slot_index()]
-            .ident
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if super::word::state(word) == super::SlotState::Free {
-            break;
+    let filler = super::lookup_tests::publish(&storage, key(3), u64::MAX, &[4; 100]);
+    let returned = |n: u8, slot: usize| {
+        storage
+            .invalidate(&key(n), RETRIES, &mut generous())
+            .unwrap();
+        let state = || {
+            let word = storage.live_pool().unwrap().records()[slot]
+                .ident
+                .load(std::sync::atomic::Ordering::Relaxed);
+            super::word::state(word)
+        };
+        for _ in 0..8 {
+            let _ = storage.certify(&mut generous()).unwrap();
+            storage.service(&mut generous()).unwrap();
+            if state() == super::SlotState::Free {
+                break;
+            }
         }
-    }
-    let word = storage.live_pool().unwrap().records()[old.slot_index()]
-        .ident
-        .load(std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(super::word::state(word), super::SlotState::Free);
+        assert_eq!(state(), super::SlotState::Free);
+    };
+    returned(1, old.slot_index());
     let successor = super::lookup_tests::publish(&storage, key(1), u64::MAX, &[3; 100]);
     assert_eq!(successor.slot_index(), old.slot_index());
     assert!(successor.incarnation() > old.incarnation());
     assert!(successor.incarnation() > 1);
+    returned(3, filler.slot_index());
+    super::lookup_tests::publish(&storage, key(3), u64::MAX, &[4; 100]);
     let fingerprint = storage.route(&key(1)).unwrap().fingerprint();
     let mut reader = storage.register().unwrap();
     let retained = lookup(&mut reader, &key(2), RETRIES).unwrap();
@@ -3397,6 +3403,75 @@ fn maintenance_reports_the_exact_successor_after_reclaim_and_slot_reuse() {
         survivor
     );
     drop(retained);
+}
+
+#[test]
+fn of_four_objects_published_ahead_of_one_call_the_hand_takes_the_three_ahead_of_the_newest() {
+    const RESIDENTS: u8 = 8;
+    let history = |call_behind_each: bool| {
+        let slots = usize::from(RESIDENTS) + 4;
+        let storage = storage_arena(32, Some(watermarks(2, 4)), 200, 1, 0, slots);
+        storage.platform.ticks(&[Some(1)]);
+        let mut reader = storage.register().unwrap();
+        for n in 1..=RESIDENTS {
+            publish_big(&storage, n);
+            drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+        }
+        let rest = maintain(&storage);
+        assert_eq!(
+            (rest.evicted, rest.domain.map(|domain| domain.free_slots)),
+            (0, Some(4)),
+            "premise: four free slots meet the watermark and the call evicts nothing: {rest:?}"
+        );
+        let fills: Vec<_> = (0..4)
+            .map(|_| {
+                storage
+                    .reserve(Some(4), Some(100), &mut generous())
+                    .unwrap()
+            })
+            .collect();
+        let mut removed = Vec::new();
+        let call = |removed: &mut Vec<u8>| {
+            let mut report = MaintainReport::default();
+            let maintained = storage.maintain_into(&mut generous(), &mut report, |member| {
+                let n = (1..=RESIDENTS + 4)
+                    .find(|&n| storage.route(&key(n)).unwrap().fingerprint() == member.fingerprint);
+                removed.push(n.expect("a removed member holds a published key"));
+            });
+            assert_eq!(maintained, Ok(None));
+        };
+        for (n, mut fill) in (RESIDENTS + 1..).zip(fills) {
+            fill.mark_written();
+            let completed = fill.complete(key(n), u64::MAX, &mut generous());
+            completed
+                .ok()
+                .unwrap()
+                .publish(RETRIES, &mut generous())
+                .unwrap();
+            if call_behind_each {
+                call(&mut removed);
+            }
+        }
+        if !call_behind_each {
+            call(&mut removed);
+        }
+        let found: Vec<bool> = (RESIDENTS + 1..=RESIDENTS + 4)
+            .map(|n| lookup(&mut reader, &key(n), RETRIES).is_ok())
+            .collect();
+        (removed, found)
+    };
+    assert_eq!(
+        history(true),
+        (vec![1, 2, 3, 4], vec![true; 4]),
+        "a call behind each publication takes one older member and leaves each new object"
+    );
+    assert_eq!(
+        history(false),
+        (vec![9, 10, 11, 1], vec![false, false, false, true]),
+        "one call behind four publications finds the volume four slots short. The hand clears the bit \
+         of each member read, takes the three new members ahead of the newest, keeps the newest and \
+         takes the oldest member"
+    );
 }
 
 /// `maintain_into` writes its caller's report on an open call alone. Over

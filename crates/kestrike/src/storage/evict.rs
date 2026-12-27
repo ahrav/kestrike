@@ -23,6 +23,11 @@
 //!    built from the slot and the word's incarnation, and the hand rests on
 //!    its head-side neighbour.
 //!
+//! The domain's head is its newest member. While another member is linked,
+//! a visit that finds the head a candidate counts as a retained visit and
+//! the hand moves on. A step may take that member when it is the only
+//! linked member or when a newer member is the head.
+//!
 //! Retained members keep their visited bit and their place. A word with a
 //! reserved bit set panics under the gate and poisons it. A pass is the
 //! domain's member count once the pending mark is applied, in visits. A
@@ -625,7 +630,8 @@ fn select(
         let record = &records[slot];
         let current = record.ident.load(Ordering::Relaxed);
         let newer = record.prev();
-        if candidate(current) {
+        let others = tables.queue().members_len() >= 2;
+        if candidate(current) && !(newer == POLICY_NONE && others) {
             let victim = Victim::read(live, slot, word::incarnation(current));
             *ahead = newer;
             tables.queue().set_hand(newer);
@@ -633,16 +639,16 @@ fn select(
             report.visited += 1;
             return Some(victim);
         }
-        if candidate(current & !VISITED) && visits >= 2 && tables.queue().members_len() >= 2 {
+        if current & VISITED != 0 && candidate(current & !VISITED) && visits >= 2 && others {
             let next = match newer {
                 POLICY_NONE => tables.domain.tail,
                 newer => newer,
             } as usize;
             let following = &records[next];
             let after = following.ident.load(Ordering::Relaxed);
-            if candidate(after) {
+            let rest = following.prev();
+            if candidate(after) && rest != POLICY_NONE {
                 record.ident.fetch_and(!VISITED, Ordering::Relaxed);
-                let rest = following.prev();
                 let victim = Victim::read(live, next, word::incarnation(after));
                 *ahead = rest;
                 tables.queue().set_hand(rest);
@@ -654,7 +660,7 @@ fn select(
         }
     }
     let walked = walk(tables.queue(), live.records(), visits);
-    let kept = walked.held + walked.unpublished + walked.detached_seen;
+    let kept = walked.held + walked.unpublished + walked.detached_seen + walked.newest;
     report.visited += walked.visited;
     report.cleared += walked.visited - kept - usize::from(walked.found.is_some());
     report.held += walked.held;
@@ -683,7 +689,10 @@ fn select(
 /// at most once. The first candidate that fits is the victim, and the hand
 /// then rests on the first refused candidate. When the pass ends with every
 /// candidate refused, the hand rests there as well and the step reports
-/// `beyond_allowance`.
+/// `beyond_allowance`. While another member is linked, the pass keeps the
+/// domain's head. When the head fits the room, the pass sets
+/// `Domain::covered` to its tail-side neighbour, and each later step of the
+/// round prices the head again.
 #[inline(always)]
 fn select_within_allowance(
     tables: &mut Tables<'_>,
@@ -831,6 +840,7 @@ fn pass_behind(
         lowered: false,
     };
     let mut marked = None;
+    let mut newest_fits = false;
     let mut visited = 0;
     loop {
         if !pass.new && (pass.rest == 0 || pass.at == POLICY_NONE) {
@@ -887,6 +897,7 @@ fn pass_behind(
                 }
                 pass.retained_fit |= fits;
             }
+            _ if fits && newer == POLICY_NONE && tables.domain.members > 1 => newest_fits = true,
             Visit::Clear => {
                 if fits {
                     let incarnation = word::incarnation(current);
@@ -905,6 +916,10 @@ fn pass_behind(
             tables.domain.covered = at;
             pass.advanced = true;
         }
+    }
+    let domain = &mut *tables.domain;
+    if newest_fits && domain.members > 1 && domain.covered == domain.head {
+        domain.covered = tables.policy_next[domain.head as usize];
     }
     report.visited += visited;
     pass.victim = pass.victim.or(marked);
@@ -977,6 +992,9 @@ struct Walked {
     held: usize,
     unpublished: usize,
     detached_seen: usize,
+    /// `newest` counts visits that skip the domain's newest member when it
+    /// is a candidate and another member is linked.
+    newest: usize,
     budget_exhausted: bool,
     passes_spent: bool,
 }
@@ -994,7 +1012,8 @@ fn walk(mut queue: Queue<'_>, records: &[Record], visits: usize) -> Walked {
     // full pass cleared a bit exactly when fewer than `pass` of its visits
     // were `Kept`, and the walk's clears are its visits less its `Kept`
     // visits and its candidate.
-    let kept = |walked: &Walked| walked.held + walked.unpublished + walked.detached_seen;
+    let kept =
+        |walked: &Walked| walked.held + walked.unpublished + walked.detached_seen + walked.newest;
     let (mut pass_end, mut pass_kept, mut second) = (pass, 0, false);
     let mut visited = 0;
     while at != POLICY_NONE {
@@ -1067,6 +1086,10 @@ fn walk(mut queue: Queue<'_>, records: &[Record], visits: usize) -> Walked {
                         newer => newer,
                     };
                 }
+            }
+            Visit::Candidate(_) if newer == POLICY_NONE && queue.members_len() > 1 => {
+                walked.newest += 1;
+                at = next;
             }
             Visit::Candidate(incarnation) => {
                 queue.set_hand(newer);
