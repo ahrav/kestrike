@@ -66,6 +66,8 @@ enum Process {
     /// `Starting`. The next start follows after 0.5 s plus a backoff that starts at 1 s and doubles to a cap of 8 s.
     /// The first start at or after `until` raises the attempt count 2 s after that start and publishes `Serving`
     /// from 5 s after that start.
+    /// The owner publishes `Serving` each second before the instant and `Held` each second from it on.
+    HeldFrom(u64),
     Refused {
         until: u64,
     },
@@ -105,6 +107,8 @@ struct Zone {
     records: Vec<ShardRecord>,
     processes: Vec<(u32, u64, Process)>,
     outage: u64,
+    /// Each host, by its number, whose record reads fail from the instant on.
+    cut: Vec<(u64, u64)>,
     /// The times at which each host's health bit changed, starting from true.
     turned: Vec<Vec<u64>>,
     moved: Vec<Move>,
@@ -139,6 +143,7 @@ impl Zone {
                 .map(|&(shard, owner, _, process)| (shard, owner, process))
                 .collect(),
             outage,
+            cut: Vec::new(),
             turned: vec![Vec::new(); HOSTS as usize],
             moved: Vec::new(),
         }
@@ -187,6 +192,13 @@ impl Zone {
                     (each_second && now >= until).then(|| idle(1, Phase::Serving))
                 }
                 Process::Held => each_second.then(|| idle(1, Phase::Held)),
+                Process::HeldFrom(from) => {
+                    let phase = match now >= from {
+                        true => Phase::Held,
+                        false => Phase::Serving,
+                    };
+                    each_second.then(|| idle(1, phase))
+                }
                 Process::Restarts {
                     every,
                     ended,
@@ -233,8 +245,10 @@ impl Zone {
         let statuses = self.published();
         let mut next = vec![Mail::default(); HOSTS as usize];
         let mut nominated = Vec::new();
-        let synced = now == 0 || now >= self.outage;
+        let answered = now == 0 || now >= self.outage;
         for (at, agent) in self.agents.iter_mut().enumerate() {
+            let cut = (self.cut.iter()).any(|&(n, from)| n as usize == at + 1 && now >= from);
+            let synced = answered && !cut;
             let Mail { beats, probes } = std::mem::take(&mut self.mail[at]);
             let inputs = Inputs {
                 statuses: &statuses[at],
@@ -588,4 +602,56 @@ fn every_shard_that_moves_behind_a_store_outage_leaves_an_owner_that_reads_unhea
         );
         assert!(zone.moved.iter().all(|m| m.owner_unhealthy), "window {h}");
     }
+}
+
+fn cut_off(cut: &[(u64, u64)]) -> Zone {
+    let shards = [
+        (1, 1, 4, Process::HeldFrom(40 * SECOND)),
+        (2, 2, 5, Process::HeldFrom(60 * SECOND)),
+        (3, 3, 4, Process::HeldFrom(400 * SECOND)),
+        (4, 5, 1, Process::Serves),
+        (5, 4, 2, Process::Serves),
+    ];
+    let mut zone = Zone::out(bounds(SECOND, SECOND / 2), 0, &shards);
+    zone.cut = cut.to_vec();
+    zone.run()
+}
+
+#[test]
+fn an_owner_that_holds_behind_two_hosts_that_lost_their_shard_and_read_no_record_loses_its_shard() {
+    let moved = |zone: &Zone| [1, 2, 3].map(|shard| zone.moved(shard).is_some());
+    let reading = cut_off(&[]);
+    assert_eq!(
+        moved(&reading),
+        [true; 3],
+        "every host reads its records: {:?}",
+        reading.moved
+    );
+    let one = cut_off(&[(1, 30 * SECOND)]);
+    assert_eq!(
+        moved(&one),
+        [true; 3],
+        "host 1 reads no record from 30 s: {:?}",
+        one.moved
+    );
+    let zone = cut_off(&[(1, 30 * SECOND), (2, 30 * SECOND)]);
+    assert_eq!(
+        moved(&zone)[..2],
+        [true; 2],
+        "the shards of hosts 1 and 2 move: {:?}",
+        zone.moved
+    );
+    let cut = [(1, 30 * SECOND), (2, 30 * SECOND)];
+    let unbraked = planted("unbraked", || cut_off(&cut));
+    assert_eq!(
+        moved(&unbraked),
+        [true; 3],
+        "the control with the brake planted off moves the third shard: {:?}",
+        unbraked.moved
+    );
+    assert!(
+        zone.moved(3).is_some(),
+        "hosts 1 and 2 read no record from 30 s, and the third owner holds from 400 s: {:?}",
+        zone.moved
+    );
 }
