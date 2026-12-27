@@ -392,8 +392,29 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<WritableFill<'s, 'a, P>, FillReserveError> {
+        // A kept attempt dropped here departs its record.
+        self.reserve_or_keep(admitted, metadata_len, body_len, tries, budget)
+            .map_err(|(error, _)| error)
+    }
+
+    /// An owner that waits for a free run uses `reserve_or_keep` to retain the attempt across retries.
+    ///
+    /// # Errors
+    ///
+    /// If a single-extent `claim` returns `PayloadFull`, `reserve_or_keep` returns `(PayloadFull, Some(attempt))`. The attempt holds only its occupied record. The owner can retry when a free run becomes available or drop the attempt to depart the record. For every other failure, `reserve_or_keep` consumes the attempt and returns `(error, None)`.
+    #[inline(always)]
+    pub fn reserve_or_keep<'a>(
+        self,
+        admitted: Admitted,
+        metadata_len: Option<usize>,
+        body_len: Option<usize>,
+        tries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<WritableFill<'s, 'a, P>, (FillReserveError, Option<Self>)> {
         if admitted.extents() > 1 {
-            return self.reserve_sequence(admitted, metadata_len, body_len, tries, budget);
+            return self
+                .reserve_sequence(admitted, metadata_len, body_len, tries, budget)
+                .map_err(|error| (error, None));
         }
         let storage = self.storage();
         let fingerprint = self.fingerprint();
@@ -410,9 +431,13 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         // Held without a destructor, like the record, so no unwinding path drops it by address; a refusal disposes of it explicitly, and a panic in the revalidation leaves the extent charged and the record occupied.
         let reservation = match claimed {
             Ok(reservation) => ManuallyDrop::new(reservation),
+            Err(FillReserveError::PayloadFull) => {
+                let kept = Self::from_record(storage, record);
+                return Err((FillReserveError::PayloadFull, Some(kept)));
+            }
             Err(error) => {
                 record.depart();
-                return Err(error);
+                return Err((error, None));
             }
         };
         revalidated(
@@ -423,6 +448,7 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
             tries,
             budget,
         )
+        .map_err(|error| (error, None))
     }
 
     /// [`reserve_storage`](Self::reserve_storage) for an object of several

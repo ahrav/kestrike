@@ -71,6 +71,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         puts: 2,
         peer_puts: 1,
         run_waiters: 2,
+        run_wait_us: 30_000_000,
         get_backlog: u32::MAX,
         commands: 8,
         command_bytes: 1 << 20,
