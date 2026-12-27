@@ -72,6 +72,33 @@ a record stands, the command ends by recording the install's lineage in it, a
 tracked file; where none does, the command exits 1 at that last step with the
 install already under `PREFIX`.
 
+The directory holds six records: two for AArch64, of the cores `neoverse-v1`
+and `neoverse-v2`, and four for x86-64, of the install built for its build
+host's CPU and of the portable one, each with AddressSanitizer and without.
+A record's digest reads `rte_build_config.h`, a header that DPDK's configure
+writes from what it finds on the build host, so two things of that host
+decide whether the command ends at a record:
+
+- **Four libraries.** The header holds a line for each of libarchive, libbsd,
+  jansson and libpcap that DPDK's configure finds on the build host, and
+  `pkgdep.sh` installs none of them. An install built on a host that holds
+  one of them has another digest than one built on a host that holds none:
+  on an AArch64 host that holds jansson's development files the command
+  builds the install and exits 1 at its last step, and a build refuses that
+  install. Build the install on a host without the four.
+- **On x86-64, the CPU.** With no configure option the install is compiled
+  for the build host's CPU, and the header lists that CPU's optional
+  features, twelve at most. It then has the digest of the record
+  `x86_64-unknown-linux-gnu-native` only on a CPU with the features of the
+  host that record was taken on.
+  `crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2`
+  builds the portable install, whose header lists none of the twelve.
+
+The command's refusal names `crates/spdk-sys/regenerate.sh`, which records an
+install that no record holds. It runs with the one `bindgen` and the one
+`clang` its head names, the `clang` being Amazon Linux 2023's package, and it
+changes tracked files.
+
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
 cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-inspect, kestrike-record, kestrike-soak
