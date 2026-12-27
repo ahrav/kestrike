@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 46 |
+| Revision | 48 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -79,7 +79,7 @@
   the table's pages together; a write above either is throttled: the owner writes that page again a
   thirty-second of the view period later, and its other pages' writes go on (`Done::Page` in `host/duties.rs`).
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
-  `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). A bump whose
+  `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). Behind an outage that holds a third or later such start more than one restart grace behind the first, the shards of a host whose owner process kept restarting can move to their standbys once the store answers again: that is the host health rule and no second fault, and the new owner's entry at the record's tenure shows it by `entries.recovery.kind` `takeover` ([RB-activation step 1](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying)). A bump whose
   reply is unknown pages `unknown-recovery-write`, and a bump that failed with another class pages `hold-store`
   ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)): of the class `refused` only a bump that was
   not sent does (`Refusal::Unsent`), and its rerun bumps from the same `E`.

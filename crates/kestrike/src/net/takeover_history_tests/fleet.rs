@@ -160,6 +160,8 @@ pub(crate) mod zones;
 #[cfg(test)]
 mod alarm_tests;
 #[cfg(test)]
+mod count_outage_tests;
+#[cfg(test)]
 mod cut_standby_tests;
 #[cfg(test)]
 mod degraded_tests;
