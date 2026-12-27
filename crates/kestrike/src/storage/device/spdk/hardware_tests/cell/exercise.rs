@@ -550,9 +550,10 @@ for a mark under a second link that holds another line and for
 an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
 While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and
 device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the
-mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity
-of another device or inode number stays, and where a mappings record of this boot stands the operator removes the
-mark alone: a start that finds a bound volume and no identity record exits 2.
+mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A sync of the
+state directory goes between the two removals: without it a loss of power can bring the entry back with no mark
+beside it. A cell-identity of another device or inode number stays, and where a mappings record of this boot
+stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.
 Ahead of a one-link mark's removal, and where no mark stands, start lists the state directory, at most 16384
 entries, and exits 2 while an entry cell-identity.<pid>.aside stands that is another file than the mark, an
 identity that a removal took from cell-identity and did not return, and where that listing fails or holds more

@@ -3002,6 +3002,51 @@ fn a_cleanup_that_cannot_return_another_writer_s_file_reads_the_recovery_as_fore
     assert_eq!(std::fs::read(dir.join(&name)).unwrap(), THIRD, "the name");
 }
 
+/// The cleanup takes another writer's file from the record's name and returns it, and the directory sync behind that
+/// return fails. `published` reads the recovery as foreign: the file stays at the name and no spare is linked.
+#[test]
+fn a_cleanup_whose_sync_behind_a_returned_file_fails_reads_the_recovery_as_foreign() {
+    const OTHER: &[u8] = b"another writer's open record\n";
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let name = record_name("open", 1);
+    let line = open_record(&base, 1, &opened(Opened::Warm));
+    let spare = open_record(&base, 1, &super::commands::refusal("publication"));
+    let (at, side) = (dir.join(&name), dir.join("side"));
+    let mut publish = |dir: &Path, name: &str, bytes: &[u8], _: Put| {
+        super::owner_tests::put(&dir.join(name), bytes)?;
+        let (at, side) = (at.clone(), side.clone());
+        state::TAKING.set(Some(Box::new(move || {
+            super::owner_tests::put(&side, OTHER).unwrap();
+            std::fs::rename(&side, &at).unwrap();
+        })));
+        Err(std::io::Error::other("behind the rename"))
+    };
+    let mut notes = Vec::new();
+    let lines = (line.as_str(), spare.as_str());
+    let sync = super::binding::RecordStep::DirectorySync;
+    let unsynced = (sync, super::binding::Scripted::Errno(libc::EIO));
+    let act = || super::commands::published(dir, &name, lines, &mut publish, &mut notes);
+    let (published, reached) = super::owner_tests::scripted(vec![unsynced], Box::new(|_| {}), act);
+    assert!(
+        state::TAKING.take().is_none(),
+        "the premise: a file arrived"
+    );
+    assert!(
+        reached.contains(&(sync, Some(unsynced.1))),
+        "the premise, the sync behind the return fails: {reached:?}"
+    );
+    let failed = published.expect_err("the first publish fails");
+    assert_eq!(failed.error.to_string(), "behind the rename");
+    assert!(!failed.spared, "no spare is linked over the returned file");
+    assert!(failed.foreign, "the cleanup left another writer's file");
+    let unconfirmed = format!("{name} holds an entry of no confirmed publication, which stays");
+    assert_eq!(notes, [unconfirmed]);
+    assert_eq!(std::fs::read(&at).unwrap(), OTHER, "the name");
+    let aside = dir.join(format!("{name}.{}.aside", std::process::id()));
+    assert!(!aside.exists(), "the aside name");
+}
+
 #[test]
 fn the_open_record_s_first_write_keeps_a_staging_file_planted_ahead_of_it_and_returns_its_refusal()
 {
