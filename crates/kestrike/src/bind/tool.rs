@@ -243,7 +243,7 @@ impl Stopped {
 /// [`finish`](super::host::Fed::finish) completes kills and reaps an
 /// unsettled tool its signal reaches and leaves every other tool as it
 /// stands. The reap of a [listing](Self::listing) run's tool is awaited
-/// for the cleanup bound of [`LIMITS`] and no longer, behind which the
+/// for up to the cleanup bound of [`LIMITS`], behind which the
 /// tool is left unreaped, and that of every other run until the tool's
 /// exit.
 pub(crate) struct Running {
@@ -253,7 +253,8 @@ pub(crate) struct Running {
     /// The most standard-output bytes the run captures.
     stdout: usize,
     /// Whether the run is a listing run, which its standard error judges
-    /// beside its exit.
+    /// beside its exit, and whose drop awaits the tool it killed for up to
+    /// the cleanup bound ([`listing`](Self::listing)).
     listing: bool,
 }
 
@@ -435,7 +436,12 @@ impl Running {
     /// compares the listing's words, and a decode that replaced such bytes
     /// would make one word of two names `ip` printed apart. A run
     /// of `ip` that writes is no listing run: a text behind its
-    /// commands does not undo them.
+    /// commands does not undo them. A listing run that is dropped
+    /// unfinished kills its tool, awaits the reap for up to the cleanup
+    /// bound and then leaves the tool unreaped where its exit has not
+    /// come, where the drop of every other run waits until the tool's
+    /// exit: the mode is for a tool that changes nothing on the host and
+    /// holds no file of a lock.
     pub(crate) fn listing(mut self) -> Self {
         self.listing = true;
         self
@@ -637,7 +643,7 @@ fn unstopped(tool: &Tool, bound: Bound, error: &io::Error) -> io::Error {
 impl Drop for Running {
     fn drop(&mut self) {
         // A listing run writes nothing on the host, and its caller may hold a lock that others wait for: the
-        // tool it leaves unsettled is killed and its reap awaited for the cleanup bound and no longer.
+        // tool it leaves unsettled is killed and its reap awaited for up to the cleanup bound.
         if self.listing {
             self.settle_unread();
         } else if let Some(mut tool) = self.tool.take()

@@ -10,10 +10,10 @@
 //! the interface, and holds it through the interface's detach; a bind that
 //! cannot take it makes neither that capture nor a driver write. A bind's
 //! hold unlocks as it drops, so the bind's own rollback waits for no copy
-//! of the open file the hold was taken on. A bind whose second check of
-//! the ENI refuses ahead of its listings' finish holds the lock no longer
-//! than the tool runner's cleanup bound for each `ip` program that check
-//! started, also where a killed program's exit does not come. A second
+//! of the open file the hold was taken on. A refusal of a bind's second
+//! check of the ENI ahead of its listings' finish adds to that hold what
+//! the tool runner awaits each `ip` program it then kills for, up to its
+//! cleanup bound, also where a killed program's exit does not come. A second
 //! holder waits and goes on once the first lets go. An entry that is a
 //! second name of another file is refused ahead of the wait.
 //! A failed acquisition ends the release's restore under any device name.
@@ -44,18 +44,18 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::binder::{BindError, BindRequest, Binder, DeviceState, EniRequest, mappings_path};
-use super::binder_tests::{ALLOWLISTED, PEERS, bind_eni, new_binder};
+use super::binder::{BindError, Binder, DeviceState, mappings_path};
+use super::binder_tests::{bind_eni, new_binder};
 use super::fixture::{
-    Action, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ,
-    lock_requests,
+    Action, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ,
+    assert_exited_children_wait, lock_requests,
 };
 use super::host::{Kernel, Started, SysfsKernel};
 use super::lock::{
     DeviceLock, LOCK_NAME, ROUTE_STEP_LOCK, ROUTE_STEP_WAIT, RouteStepLock, RouteStepRefusal,
 };
 use super::replay_control;
-use super::tool::{self, Act, Running};
+use super::tool::Running;
 use crate::exact_child;
 
 /// The listing of the ENI's addresses that a bind's capture reads.
@@ -787,12 +787,17 @@ fn a_bind_s_rollback_waits_for_no_copy_of_the_open_file_its_hold_was_taken_on() 
 /// How long each tracer of [`withheld`] lives, and so how long it keeps
 /// its program's exit from the program's parent.
 const WITHHELD: Duration = Duration::from_secs(30);
-/// The bound on a bind whose second check refuses ahead of its listings'
-/// finish while the exit of each of its two `ip` programs is withheld:
-/// the tool runner awaits each killed program for its cleanup bound of 5
-/// seconds, 10 seconds for the two, and the tracers withhold the exits
-/// for [`WITHHELD`].
+/// The case's threshold on the whole bind whose second check refuses
+/// ahead of its listings' finish while the exit of each of its two `ip`
+/// programs is withheld. The tool runner awaits each killed program for
+/// up to its cleanup bound of 5 seconds, 10 seconds for the two, and the
+/// tracers withhold the exits for [`WITHHELD`]: the threshold stands
+/// above the first and below the second.
 const INSIDE: Duration = Duration::from_secs(20);
+/// The bound of the case's wait for a program's end once its tracer has
+/// ended. The kernel hands a killed tracee's exit to its parent as the
+/// tracer ends, so the wait ends at once where the program was killed.
+const HANDED: Duration = Duration::from_secs(5);
 
 /// Starts a program that waits on its input, as a listing program does
 /// ahead of its feed, and a tracer of it in another process, which ends by
@@ -802,31 +807,47 @@ const INSIDE: Duration = Duration::from_secs(20);
 /// as the tracer lives: the program stands in for one that does not exit
 /// on its kill, and the tracer's own end bounds what a wait for it costs.
 ///
-/// The program names every process as a tracer it admits, which Yama's
-/// restricted scope asks of a tracee that no ancestor traces. A kernel
-/// without that module refuses the option and restricts no attach, so the
-/// call's answer is not read.
+/// The program names the case's own process as a tracer it admits. Yama
+/// then admits that process and its descendants, the tracer among them,
+/// which its restricted scope asks of a tracee that no ancestor traces. A
+/// kernel without that module refuses the option and applies no
+/// restriction of Yama's, so the call's answer is not read.
 ///
 /// # Errors
 ///
 /// The program's spawn error, and the tracer's, which carries the error of
-/// an attach that the host refused.
+/// an attach that the host refused; each names its program.
+///
+/// # Panics
+///
+/// Outside a one-case child, and where `SIGCHLD` reads ignored or set with
+/// `SA_NOCLDWAIT` ([`assert_exited_children_wait`]).
 fn withheld() -> io::Result<(Child, Child)> {
     crate::exact_child::child_only();
+    // The case signals each helper through its `Child`, by PID. This is one read of the `SIGCHLD`
+    // disposition: while it stands, an exited helper keeps its PID until this process waits for it.
+    assert_exited_children_wait();
+    let named = |program: &str, error: io::Error| {
+        io::Error::new(error.kind(), format!("start {program}: {error}"))
+    };
+    let admitted = libc::c_ulong::from(std::process::id());
     let mut program = Command::new("cat");
     program
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // SAFETY: the closure runs in the forked child ahead of its exec and makes one `prctl` call, which is
-    // async-signal-safe, takes both arguments by value and touches no memory.
+    // async-signal-safe and touches no memory. The C library's wrapper reads four operands behind the
+    // option, each an `unsigned long` taken by value: the PID of the admitted tracer, which the option
+    // reads, and three zeroes.
     unsafe {
-        program.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY);
+        program.pre_exec(move || {
+            let unused: libc::c_ulong = 0;
+            libc::prctl(libc::PR_SET_PTRACER, admitted, unused, unused, unused);
             Ok(())
         });
     }
-    let mut program = program.spawn()?;
+    let mut program = program.spawn().map_err(|error| named("cat", error))?;
     let traced = libc::pid_t::try_from(program.id()).expect("a PID");
     let mut tracer = Command::new("sleep");
     tracer
@@ -853,7 +874,7 @@ fn withheld() -> io::Result<(Child, Child)> {
             // The program waits on its input and no tracer holds it: it ends here.
             let _killed = program.kill();
             let _reaped = program.wait();
-            Err(error)
+            Err(named("the tracer, `sleep`, with its attach", error))
         }
     }
 }
@@ -879,10 +900,34 @@ fn exit_withheld(pid: u32) -> bool {
     ended && unreported
 }
 
-/// A kernel that hands each call to the fixture's fake kernel and, once
-/// `live` is set, starts each listing run as a [`withheld`] program under
-/// the binder's tool runner, a listing run of it, as the system kernel
-/// starts one.
+/// How the program at `pid` ended, as this process reads it in a wait by
+/// PID that reaps it: the signal that ended it, or `None` for an exit. The
+/// wait's error number otherwise, `ECHILD` where the program was reaped
+/// before, and `None` where the program has not ended by `until`.
+fn end_of(pid: u32, until: Instant) -> Result<Option<libc::c_int>, Option<i32>> {
+    let pid = libc::pid_t::try_from(pid).expect("a PID");
+    let mut status = 0;
+    loop {
+        // SAFETY: `status` is storage for one `c_int` that outlives the call, which writes to it alone.
+        match unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) } {
+            0 if Instant::now() < until => thread::sleep(Duration::from_millis(1)),
+            0 => return Err(None),
+            waited if waited == pid => {
+                return Ok(libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status)));
+            }
+            _ => return Err(io::Error::last_os_error().raw_os_error()),
+        }
+    }
+}
+
+/// A kernel that starts each program through the fixture's fake kernel and
+/// hands that kernel each call of a method the trait requires, and that,
+/// once `live` is set, starts each listing run as a [`withheld`] program
+/// under the binder's tool runner, a listing run of it, as the system
+/// kernel starts one. It forwards none of the provided methods that the
+/// fake kernel has bodies of its own for: `run` reaches the fake's through
+/// `start`, and the case's bind calls neither `run_within` nor
+/// `run_holding`.
 struct Withholding {
     fake: FakeKernel,
     live: Rc<Cell<bool>>,
@@ -902,8 +947,8 @@ impl Kernel for Withholding {
 
     /// # Panics
     ///
-    /// Where the host refuses the tracer's attach, which the case's
-    /// premise needs.
+    /// Where the program or its tracer does not start, a refused attach
+    /// among the causes: the case's premise needs both.
     fn start_listing<'k>(
         &'k self,
         program: &str,
@@ -915,9 +960,9 @@ impl Kernel for Withholding {
         }
         let (program, tracer) = withheld().unwrap_or_else(|error| {
             panic!(
-                "premise: a tracer in another process attaches to a listing program: {error}; the host's \
-                 ptrace scope (`/proc/sys/kernel/yama/ptrace_scope`) must admit an attach by a process \
-                 that the tracee named as a tracer"
+                "premise: a listing program and its tracer in another process start: {error}; where the \
+                 error is the attach's, the host's ptrace scope (`/proc/sys/kernel/yama/ptrace_scope`) \
+                 must admit an attach by a descendant of a process that the tracee named"
             )
         });
         self.programs.borrow_mut().push((program.id(), tracer));
@@ -966,9 +1011,9 @@ impl Kernel for Withholding {
 }
 
 /// A bind whose second check of the ENI refuses ahead of its listings'
-/// finish returns inside the tool runner's cleanup bound for each of that
-/// check's two `ip` programs, also where neither program's exit comes,
-/// and holds no lock behind its return. That check runs under the host's
+/// finish awaits each of that check's two `ip` programs for up to the tool
+/// runner's cleanup bound and then returns, also where neither program's
+/// exit comes, and holds no lock behind its return. That check runs under the host's
 /// route-step lock: a bind that waited for a killed program's exit with no
 /// bound would keep the lock from every other owner's bind of an ENI and
 /// from every release that restores one.
@@ -979,14 +1024,16 @@ impl Kernel for Withholding {
 /// it reads the fixture's locked entries and links a master at the ENI's
 /// device, so the check refuses with `master` ahead of its feed and leaves
 /// both programs to their drops. It judges the bind's answer, the three
-/// locks held ahead of the check, the bind's time against [`INSIDE`], the
-/// locked entries behind the return and the one signal for each program.
+/// locks held ahead of the check, the whole bind's time against
+/// [`INSIDE`], the locked entries behind the return and how each program
+/// ended, on `SIGKILL`, which it reads once that program's tracer has let
+/// go.
 /// Behind that judgment it holds its premise: at the bind's return each
 /// program had ended and its exit was still withheld. The premise is read
 /// last because a bind that waited the tracers out has reaped both
 /// programs by its return, and its failure is the judgment's, on its
-/// time. The case ends each tracer itself, and a tracer it does not reach
-/// ends behind [`WITHHELD`].
+/// time. The case ends and reaps each tracer and then each program, and a
+/// tracer it does not reach ends behind [`WITHHELD`].
 ///
 /// The wrong build this rejects is a drop of a listing run that waits for
 /// its killed program's exit with no bound: there the bind returns only
@@ -1026,54 +1073,42 @@ fn a_check_refused_ahead_of_its_listings_finish_frees_the_route_step_lock_inside
             }
         };
         let at_the_check = replay_control::ahead_of("secondCapture", at_the_check);
-        let manifest = Fixture::manifest_of(&binder.host);
-        let metadata = FakeMetadata::new();
-        let request = BindRequest {
-            device: None,
-            eni: Some(EniRequest {
-                id: ENI,
-                peers: &PEERS,
-                metadata: &metadata,
-            }),
-            posture: ALLOWLISTED,
-            wc: &manifest,
-            others: &[],
-        };
         let started = Instant::now();
-        let answer = binder.bind(&request);
+        let answer = bind_eni(&binder, None, &FakeMetadata::new());
         let took = started.elapsed();
         drop(at_the_check);
         let behind = locked(&fixture);
-        let signals = (tool::acts().iter())
-            .filter(|act| matches!(act, Act::Signal(_)))
-            .count();
-        let withheld: Vec<bool> = (binder.kernel.programs.take().into_iter())
-            .map(|(pid, mut tracer)| {
-                let withheld = exit_withheld(pid);
+        let mut programs = binder.kernel.programs.take();
+        let withheld: Vec<bool> = (programs.iter())
+            .map(|(pid, _)| exit_withheld(*pid))
+            .collect();
+        let ends: Vec<_> = (programs.iter_mut())
+            .map(|(pid, tracer)| {
                 let _killed = tracer.kill();
                 let _reaped = tracer.wait();
-                withheld
+                end_of(*pid, Instant::now() + HANDED)
             })
             .collect();
         let [_, ahead_of_the_check, _, none] = taken_last();
+        let killed: Result<_, Option<i32>> = Ok(Some(libc::SIGKILL));
         assert_eq!(
             (
                 answer.map(drop).map_err(|error| format!("{error:?}")),
                 held.take(),
                 took < INSIDE,
                 behind,
-                signals,
+                ends,
             ),
             (
                 Err("Eni(Unverifiable(\"master\"))".to_owned()),
                 Some(ahead_of_the_check),
                 true,
                 none,
-                2,
+                vec![killed, killed],
             ),
             "(the bind's answer, the locked entries ahead of its second check of the ENI, the bind returned \
-             inside {INSIDE:?}, the locked entries behind the bind, the signals its tool runner sent): the \
-             bind returned {took:?} in"
+             inside {INSIDE:?}, the locked entries behind the bind, how each of the check's two programs \
+             ended once its tracer had let go): the bind returned {took:?} in"
         );
         assert_eq!(
             withheld,
