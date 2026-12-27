@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 127 |
+| Revision | 128 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -37,8 +37,8 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
 - A **park** (`Exit::Retire`, `Exit::Refused`, `Exit::Retired`) keeps the process running with no device,
   rereading its role; it leaves when its role changes, when a role read fails on a withdrawn store client
   (`Rerun::Records`), when a role read unwinds (`Rerun::Unwound`) or on a stop request (`host/exit.rs`). A parked
-  status adds no silence to the health bit at any age, but for one. The parked status of a restart refused for want of a holder reads silent once the agent
-  received it more than `RESTART_GRACE_US` (60 s) ago (`healthy` and `unheld_park` in `host/agent.rs`), and the
+  status adds no silence to the health bit at any age, but for two. The parked status of a restart refused for want of a holder, and that of a restart refused on a shard record that no host can complete on, read silent once the agent
+  received them more than `RESTART_GRACE_US` (60 s) ago (`healthy` and `refused_park` in `host/agent.rs`), and the
   bit then reads false where the shard record names this host owner and a standby on another host. A park that
   publishes no parked status leaves its `Starting` status with the agent, which reads silent on the same terms.
   A restart sequence can park on `Exit::Retire` without
@@ -50,8 +50,8 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   or cause a nomination. Neither park supplies an owner entry for this volume. For either retirement request, make
   [the target check](RB-retirement.md#step-1-confirm-the-request) without waiting for that entry.
   A restart parked on a shard record that no host can complete on publishes a parked status with the entry of
-  its refusal every status period, which adds no silence to its host's health bit while the agent that received
-  it runs; that park also leaves at a read of the restart role over a record that passes both of the restart's
+  its refusal every status period, which adds no silence to its host's health bit while the agent's last receipt
+  of it is at most `RESTART_GRACE_US` old; that park also leaves at a read of the restart role over a record that passes both of the restart's
   last record checks
   ([A record that no host can complete on](#a-record-that-no-host-can-complete-on)).
 - A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly` and the
@@ -3115,9 +3115,9 @@ only while the agent's last receipt of it is at most `STALE_US` (3 s) old, no la
 replaced it, and the report's 128 entries hold it (`Agent::seal` in `host/agent.rs`). The entry reads
 `entries.phase` parked, `entries.ended` `refused`, role `owner` and no `entries.tenure`,
 with `entries.recovery.kind` `restart`, `entries.recovery.outcome` `refused`, and check `named` with next `stop`
-for the checkpoint, or check `coverage` with next `hold` for the page cap. The parked status exempts the process
-from the agent's silence rule past `RESTART_GRACE_US` (`healthy` in `host/agent.rs`), so it adds no silence to the
-host's health bit, which another process of the host can still turn false. While the bit reads true the host's
+for the checkpoint, or check `coverage` with next `hold` for the page cap. The parked status adds no silence to
+the host's health bit while the agent's last receipt of it is at most `RESTART_GRACE_US` (60 s) old (`healthy` and
+`refused_park` in `host/agent.rs`); another process of the host can still turn the bit false. While the bit reads true the host's
 other shards stay with it, and its agent still nominates it for a shard it stands by for. What an operator sees
 for this park:
 
@@ -3134,7 +3134,7 @@ for this park:
   `gate.reason` `restart-refused`, and [RB-wave](RB-wave.md#step-5-a-halted-wave) step 5 opens this runbook for
   the host. An admitted restart of another shard of the host does not halt on it.
 - `standby-silent` can fire for the shard where its named standby's host reports no wait entry: the owner's host
-  reads healthy, so the reconciler counts the silent standby.
+  reads healthy while the park's status keeps arriving, so the reconciler counts the silent standby.
 - `shard-unserved` pages once nobody has served the shard for longer than its bound, where the reconciler has a
   source of host reports: a parked owner does not serve, and this entry, which carries no tenure, changes
   nothing of that count ([RB-shard-unserved](RB-shard-unserved.md) states the clock and the bound).
@@ -3205,13 +3205,19 @@ Verify on the owner's entry for the shard record's current active volume, on rep
   parked process hangs or is suspended, it ended, the next incarnation has published no entry, or the park's
   entry still finds no place in the report.
 
-The parked status adds no silence to the host's health bit while the agent that received it runs: while the
-park stands, while its process hangs or is suspended, and after it ended. So no standby is nominated for the
-shard on that process's silence alone. A process that hangs or is suspended reads no repair, and nothing reruns
-a process that has not ended. The bit can still turn false and the standby be nominated: another process of the
-host holds or falls silent, or the agent restarts, after which it holds no status of the role and reads it
-unreported past `RESTART_GRACE_US`. Over a repaired record that standby's takeover can then complete while the
-old process still exists, so read the shard record's owner before waiting on the old process. Escalate to
+Once the agent's last receipt of the parked status is older than `RESTART_GRACE_US`, the agent reads the process
+silent, and the host's health bit reads false where the shard record names this host owner and a standby on
+another host. That is the reading behind a parked process that hangs or is suspended, which reads no repair and
+which nothing reruns, behind one that ended with no successor's status, and behind a standing park whose one
+park call and the role read behind it together outlast the grace: the agent cannot tell them apart, and it reads
+no record for a repair. The bit is the host's, so it reads false for every shard of the host: the standby of
+each shard the host owns whose tenure its unhealthy heartbeat leaves out can be nominated, this shard's among
+them, and the host's agent nominates none of its own waiting processes. Over the unrepaired record that
+standby's takeover refuses in its first step, with no write and no device command, and its wait goes on. Over a
+repaired record that standby's takeover can then complete while the
+old process still exists, so read the shard record's owner before waiting on the old process. That silence ends
+at the agent's next receipt of a status of the volume. An agent that restarts holds no status of
+the role and reads it unreported past `RESTART_GRACE_US`, which turns the bit false the same way. Escalate to
 `{escalation_owner}` where the entry stays parked or the role stays missing past `{recovery_wait}`, with the
 reports read, the two records and the state of the owner's process on its host.
 
