@@ -176,7 +176,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// As [`stage_unit_run`](Self::stage_unit_run).
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(test)]
     pub(crate) fn stage_unit_write(
         &mut self,
         possible: &PossiblyNamed,
@@ -234,7 +234,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// As [`stage_unit_read_run`](Self::stage_unit_read_run).
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(test)]
     pub(crate) fn stage_unit_read(
         &mut self,
         possible: &PossiblyNamed,
