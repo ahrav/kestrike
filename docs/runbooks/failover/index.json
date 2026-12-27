@@ -760,6 +760,7 @@
     }
    ],
    "alarms": [
+    "first-format-held",
     "fresh-refused",
     "metadata-unsupported",
     "owner-ended-fault",
