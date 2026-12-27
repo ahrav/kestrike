@@ -75,6 +75,12 @@ impl StatusKey {
     pub fn derive(reconciler_key: &[u8; 32]) -> Self {
         Self(hmac(reconciler_key, &[KEY_DOMAIN]))
     }
+
+    pub fn sealed_at(self, writer: Host, bytes: &[u8]) -> Result<u64, ReportError> {
+        let key = |host| (host == writer).then_some(self);
+        let status = StatusReader::default().accept(bytes, key)?;
+        Ok(status.sealed_at_us)
+    }
 }
 
 /// Moves a part's fields between the part and its bytes in wire order: the encoder reads each field and appends
