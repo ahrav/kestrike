@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -242,7 +242,10 @@ shard record's `pages:`.
   `storage/cache/coverage.rs`).
   Neither row licenses a write, and this guide writes nothing. No step of this tree clears or rewrites a
   saturated page, adds a page to a shard or raises a shard's page capacity. The one remedy the code holds is a
-  shard under another name, whose creation sets its own page count and page capacity. No production binary of
+  shard under another name, whose creation sets its own page count and page capacity. Plan that successor shard
+  ahead of the first saturation, since nothing gives a page's room back, and size it by the figure that
+  [RB-activation step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards) asks for a
+  created shard. No production binary of
   this tree creates a shard, and the move of a shard's keys to another shard is `TBD - BLOCKS EXECUTION`.
 - **A damaged page.** A stored page that reads saturated beside entries is a damaged page and no saturated one.
   It never passes as a valid page: the coverage fence refuses it, by its form check or, on a re-read that shows
