@@ -1,7 +1,9 @@
 //! Shared family declarations, model mutations and arguments. Directed cases bind the action count to the recipe length.
 
-use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings};
-use crate::json::Integer;
+use super::{
+    Case, CaseFields, Command, Declaration, Expected, InputTexts, Refusal, Settings, Trace,
+};
+use crate::json::{Integer, Object, Value};
 use crate::{classes, fixtures, paths, python};
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
@@ -23,6 +25,29 @@ fn witnesses_keep_order_and_duplicates_and_require_a_word_suffix() {
         witnesses(model).collect::<Vec<_>>(),
         ["witness²", "witnessα", "witness²"]
     );
+}
+
+/// The committed traces under `directory`, recorded under `key` of their `#meta`: one trace of `model` for each name and
+/// recipe, which binds by the recipe, its count of steps and the model's digest.
+pub(super) fn recipe_traces<'n, R: AsRef<str>>(
+    (directory, key, model): (&str, &str, &str),
+    recipes: impl IntoIterator<Item = (&'n str, impl AsRef<[R]>)>,
+) -> Result<Declaration, Refusal> {
+    let trace = |(name, recipe): (&'n str, _)| {
+        let recipe: &[R] = AsRef::as_ref(&recipe);
+        let actions = recipe
+            .iter()
+            .map(|action| Value::String(action.as_ref().into()));
+        let mut metadata = Object::new();
+        metadata.insert("recipe", Value::Array(actions.collect()));
+        metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
+        Trace::new(name, model, metadata)
+    };
+    let traces = recipes
+        .into_iter()
+        .map(trace)
+        .collect::<Result<Vec<_>, _>>()?;
+    Declaration::new(directory, key, traces)
 }
 
 pub(super) fn declaration(family: &str, name: String) -> CaseFields {

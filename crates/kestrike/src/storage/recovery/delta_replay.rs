@@ -39,8 +39,8 @@ use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, admits};
 use super::capture::CaptureEntry;
 use super::delta::{
-    Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
-    blocks, identity_of, open, room, span, verifies,
+    Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, PAYLOAD_BLOCKS, Part, Record,
+    UNIT_LEN, blocks, identity_of, open, room, span, verifies,
 };
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, extent_range, fingerprint, last_fits, sort_high,
@@ -596,7 +596,8 @@ pub fn patch(
     Ok((live, report, patch, checked))
 }
 
-/// The replay bound for `blocks` blocks counts each block's unit and parts, then charges each payload byte the larger
+/// The replay bound counts each block's unit. For the lesser of `blocks` and
+/// [`PAYLOAD_BLOCKS`] blocks it counts the parts and charges each payload byte the larger
 /// of two rates: a record's, one insert per `PART_HEADER + INSERT_FIXED` bytes, and an extent's, one per 8 bytes.
 /// A REMOVE body packs denser, but a REMOVE holds only its excluded identity in the
 /// report, the patch and a key run, its sort words and one filter word, which a record's share over the bytes of a
@@ -626,9 +627,12 @@ pub fn bytes(blocks: u64) -> Option<usize> {
         .div_ceil(PART_HEADER + INSERT_FIXED)
         .max(extent.div_ceil(8));
     let parts = size_of::<Part>().div_ceil(PART_HEADER);
+    let paid = usize::try_from(blocks.min(PAYLOAD_BLOCKS)).ok()?;
+    let records = paid.checked_mul(room() * (per_byte + parts))?;
     usize::try_from(blocks)
         .ok()?
-        .checked_mul(UNIT_LEN + room() * (per_byte + parts))
+        .checked_mul(UNIT_LEN)?
+        .checked_add(records)
 }
 
 /// # Errors
