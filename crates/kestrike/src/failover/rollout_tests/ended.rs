@@ -494,7 +494,7 @@ fn a_displacement_read_under_another_halt_latches_takeover_once_behind_that_halt
             world.later(1);
         }
         world.inputs.store_alarm = false;
-        tick(&mut gate, &mut world, vec![Command::Resume]);
+        tick(&mut gate, &mut world, vec![resumption()]);
         let behind = (gate.halt(), gate.unreleased().count());
         assert_eq!(behind, (Some(Reason::Takeover), 1), "{name}");
         resumed_reads_none(&mut gate, &mut world, &name);

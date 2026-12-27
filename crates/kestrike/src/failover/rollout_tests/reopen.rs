@@ -2418,7 +2418,7 @@ fn a_displaced_handoff_that_a_reopen_s_log_leaves_out_explains_no_owner_change()
         tick(&mut gate, &mut world.clone(), Vec::new());
         assert_eq!(gate.unreleased().count(), 0, "{name}");
         world.later(1);
-        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        let resumed = tick(&mut gate, &mut world, vec![resumption()]);
         assert_eq!(read(&resumed), TAKEOVER, "{name}");
     }
 }

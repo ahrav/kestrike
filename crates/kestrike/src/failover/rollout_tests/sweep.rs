@@ -333,7 +333,7 @@ fn swept(
         let commands = match halted.is_some() && !resumed {
             true => {
                 resumed = true;
-                vec![Command::Resume]
+                vec![resumption()]
             }
             false => Vec::new(),
         };
