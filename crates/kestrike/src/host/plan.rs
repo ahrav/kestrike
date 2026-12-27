@@ -211,7 +211,9 @@ use crate::failover::records::{
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
-use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
+use crate::net::{
+    Caps, EndpointConfig, FRAGMENT_LEN, FollowConfig, OwnerConfig, PutConfig, ServeConfig,
+};
 
 use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
 use crate::storage::device::MAX_COMMAND;
@@ -249,6 +251,12 @@ const CLIENTS: [&str; 1] = ["client"];
 const METADATA_CAP: usize = 64;
 /// An owner caches each object in one extent, so the body must leave room for `METADATA_CAP` bytes of metadata.
 const OBJECT_LIMIT: u64 = EXTENT_PAYLOAD - METADATA_CAP as u64;
+/// The window of a session's caps, in fragments: the fragments of one extent's payload, which holds the largest
+/// object of the plan's storage with its metadata. A client's grant stands at most a window above its receipt
+/// base, so under this window the first grant of a GET covers the whole object, and the owner sends each
+/// fragment behind the object's read with no wait for the receipt of the fragments before it. A session holds
+/// the smaller of this window and its client's own, and a PUT's window is the PUT cap's own.
+const WINDOW: u32 = (EXTENT_PAYLOAD / FRAGMENT_LEN as u64) as u32;
 /// The fewest delta blocks a layout asks, ahead of the three by which the root's unit rounds every prefix up: the
 /// margins of the suffix bounds a tenure runs under ([`SUFFIX`]), twice a reservation's step and the margin ahead
 /// of its end, and the blocks a tenure keeps above its certified end. The duties open a tenure's suffix only
@@ -494,13 +502,14 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
 /// the table; the PUT caps, the follower caps and a request that ended and still holds its read or a transmit
 /// buffer each refuse inside it, as the module's text states. Two peers take the whole table, and [`Plan::of`]
 /// hands the shares to the endpoint's constructor beside the client count. The maintenance work stands at zero
-/// here: it is the storage's to state, and [`Plan::owner`] takes it from the storage.
+/// here: it is the storage's to state, and [`Plan::owner`] takes it from the storage. A session's window is
+/// [`WINDOW`], the fragments of the largest object, and a PUT's window is four fragments.
 fn owner(endpoint: u32) -> OwnerConfig {
     OwnerConfig {
         endpoint,
         caps: Caps {
             slots: 4,
-            window: 4,
+            window: WINDOW,
         },
         serve: ServeConfig {
             retry_us: 2_000,

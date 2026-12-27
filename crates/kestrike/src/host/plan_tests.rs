@@ -2,8 +2,8 @@
 //! serving gate's shape, each refusal names the keys its constructor or the plan's own arithmetic was handed,
 //! the vetting step compares a volume record's layout with the plan's, and an owner started from the plan's
 //! values under the serving gate takes PUTs past its fill records and its key count, keeps an object of the
-//! largest size at rest, names a checkpoint under the plan's capture policy and restarts warm behind a power
-//! cut under its own plan.
+//! largest size at rest, sends such an object under its client's first grant, names a checkpoint under the
+//! plan's capture policy and restarts warm behind a power cut under its own plan.
 
 use std::cell::{Cell, RefCell};
 use std::net::Ipv4Addr;
@@ -47,10 +47,11 @@ use crate::host::{Exit, HostGate, Rerun};
 use crate::index::KeyHasher;
 use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
 use crate::net::link::{Faults, LinkEnd, network};
-use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client};
+use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, configured_client, entries, sourced_client};
+use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::net::{
-    Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
-    Status, UploadOutcome,
+    Caps, Client, ClientConfig, FRAGMENT_LEN, FetchConfig, Keys, Outcome as Fetched, Owner,
+    PrepareRefused, Releases, RequestId, ShardRoutes, Status, UploadConfig, UploadOutcome,
 };
 use crate::storage::checkpoint::SlotReader;
 use crate::storage::device::identify_fixture::{NVME_CD01, facts_sized};
@@ -1237,11 +1238,37 @@ const LAB: Stepping = Stepping {
     load_after: 0,
 };
 
+/// The clients' side of a tenure: the window each client's session caps and fetch core hold, in fragments, where
+/// a case states one, and the turns each client's link holds every datagram, either way. With no window the
+/// clients are the owner cases' own, of four fragments.
+#[derive(Clone, Copy)]
+struct Links {
+    window: Option<u32>,
+    held: u64,
+}
+
+/// The clients of every case that states no other: the owner cases' clients over links that hold nothing.
+const NEAR: Links = Links {
+    window: None,
+    held: 0,
+};
+
 fn tenure_under(
     plan: &Plan,
     bytes: u64,
+    held: (Role, &Volume),
+    peers: (usize, Option<Stepping>),
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+) -> (Exit, bool) {
+    tenure_linked(plan, bytes, held, (peers, NEAR), script)
+}
+
+/// [`tenure_under`] whose clients and links are `links`.
+fn tenure_linked(
+    plan: &Plan,
+    bytes: u64,
     (role, volume): (Role, &Volume),
-    (peers, serving): (usize, Option<Stepping>),
+    ((peers, serving), links): ((usize, Option<Stepping>), Links),
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> (Exit, bool) {
     let (storage, arena) = initialized(plan, role);
@@ -1296,7 +1323,8 @@ fn tenure_under(
         time,
         renewal: None,
     };
-    let exit = served(plan, (&storage, volume), acquired, (peers, serving), script);
+    let peers = (peers, serving, links);
+    let exit = served(plan, (&storage, volume), acquired, peers, script);
     (exit, warm)
 }
 
@@ -1344,7 +1372,7 @@ fn served<D: Disk>(
     plan: &Plan,
     (storage, volume): (&Storage<TestPlatform>, &Volume),
     acquired: Acquired<'_, '_, '_, D>,
-    (peers, serving): (usize, Option<Stepping>),
+    (peers, serving, links): (usize, Option<Stepping>, Links),
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
     let Acquired {
@@ -1358,7 +1386,14 @@ fn served<D: Disk>(
     let wire = Wire::holding(136);
     let receive = wire.pool();
     let entries = entries();
-    let client_wires: Vec<Wire> = (0..peers).map(|_| Wire::new()).collect();
+    // A client of a stated window holds a receive pool of that window's boxes for each of its four request
+    // slots, eight packets the pool keeps from data use and eight more.
+    let wired = || {
+        links
+            .window
+            .map_or_else(Wire::new, |window| Wire::holding(16 + 4 * window))
+    };
+    let client_wires: Vec<Wire> = (0..peers).map(|_| wired()).collect();
     let client_pools: Vec<_> = client_wires.iter().map(Wire::pool).collect();
     let releases = |_| Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let releases: Vec<Releases> = (0..peers).map(releases).collect();
@@ -1366,19 +1401,49 @@ fn served<D: Disk>(
     let (mut owner_ends, mut nets, mut clients) = (Vec::new(), Vec::new(), Vec::new());
     for peer in 0..peers {
         let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+        if links.held > 0 {
+            let held = Rule::new(Selector::Any, Effect::Delay(links.held));
+            let chain = Chain::new(vec![held], &[], &MANIFEST);
+            (net.borrow_mut()).set_rules(chain.expect("a chain within the manifest"));
+        }
         let sources = crate::net::sources(&sourcing[peer], 4, &mut EngineBudget::new(1 << 20));
         let nonce = move |nonce: &mut [u8; 16]| {
             nonce[0] = 2 + peer as u8;
             Ok(())
         };
-        clients.push(sourced_client(
-            peer,
-            &client_pools[peer],
-            &releases[peer],
-            client_end,
-            sources.expect("source slots"),
-            nonce,
-        ));
+        let (pool, releases) = (&client_pools[peer], &releases[peer]);
+        let sources = sources.expect("source slots");
+        clients.push(match links.window {
+            None => sourced_client(peer, pool, releases, client_end, sources, nonce),
+            // The owner cases' client with `window` in its session caps and its fetch core, and fetch boxes for a
+            // window of each of its four request slots.
+            Some(window) => {
+                let config = ClientConfig {
+                    endpoint: OWNER.endpoint,
+                    principal: PRINCIPALS[peer],
+                    caps: Caps { slots: 4, window },
+                    fetch: FetchConfig {
+                        retry_us: 3_000,
+                        attempts: 30,
+                        window,
+                        boxes: 4 * window,
+                    },
+                    upload: UploadConfig {
+                        retry_us: 3_000,
+                        attempts: 20,
+                    },
+                    bootstrap_retry_us: 5_000,
+                    bootstrap_attempts: 4,
+                    batch: 8,
+                };
+                let shards = NonZeroU32::new(8).expect("eight shards");
+                let routes = ShardRoutes::new(shards, &mut EngineBudget::new(1 << 20));
+                let routes = std::sync::Arc::new(routes.expect("a route table"));
+                configured_client(
+                    peer, config, pool, releases, client_end, sources, nonce, routes,
+                )
+            }
+        });
         owner_ends.push(owner_end);
         nets.push(net);
     }
@@ -1672,7 +1737,7 @@ fn single_reach_tenure(
         time,
         renewal: Some(&mut renewal),
     };
-    served(plan, (&storage, volume), acquired, (2, None), script)
+    served(plan, (&storage, volume), acquired, (2, None, NEAR), script)
 }
 
 #[test]
@@ -1868,6 +1933,77 @@ fn get<'m>(
     let outcome = client.outcome(*id)?;
     assert!(client.retire(*id), "an ended GET retires");
     fetch.take().map(|(_, bytes)| (outcome, bytes))
+}
+
+/// The rounds from the send of a GET of an object of the largest size to the round its client holds the outcome,
+/// under an owner from the plan and one client of `links`. The object is put first, and the GET leaves once the
+/// link has stood four round trips with nothing of the PUT on it.
+fn rounds_of_a_get_of_the_largest_object(links: Links) -> u64 {
+    let config = Config {
+        volume_bytes: 1 << 26,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let (key, object) = (object_key(1), vec![0x5A_u8; config.object_bytes as usize]);
+    let (mut upload, mut outcome, mut idle) = (None, None, 0_u64);
+    let (mut fetch, mut fetched, mut sent, mut rounds) = (None, None, 0_u64, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let client = &mut round.clients[0];
+        if outcome.is_none() {
+            (outcome, _) = put(client, &mut upload, (key, 0), &object, round.now);
+            return;
+        }
+        idle += 1;
+        if idle <= 4 * (2 * links.held + 1) || fetched.is_some() {
+            return;
+        }
+        if fetch.is_none() {
+            sent = round.now;
+        }
+        fetched = get(client, &mut fetch, key, round.now);
+        if fetched.is_some() {
+            rounds = (round.now - sent) / ROUND_US;
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let peers = ((1, None), links);
+    let (exit, _) = tenure_linked(&plan, config.volume_bytes, fresh, peers, script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(outcome, Some(UploadOutcome::Published));
+    assert_eq!(fetched, Some((Fetched::Complete, object)));
+    rounds
+}
+
+/// An owner from the plan sends an object of the largest size under its client's first grant. The object is
+/// 253,888 bytes, 31 fragments of 8,192 bytes, the last of them short, and the link holds every datagram five
+/// turns each way, so one round trip is eleven rounds: five out, the round the far end answers in, and five
+/// back. A client whose window holds the 31 fragments reads the outcome two round trips behind its send, the
+/// GET with its fragments and the last receipt with the COMPLETE, and up to three rounds more, since the owner's
+/// poll sends eight datagrams and the fragments leave over four polls. A session holds the smaller of its two
+/// ends' windows, so the owner cases' client, of four fragments, waits a round trip for each four and one more
+/// for the COMPLETE, nine in all. The case rejects a plan whose session window is short of the largest object's
+/// fragments by one or more, under which that client's last fragment waits for a receipt and the outcome
+/// stands a third round trip behind the send.
+#[test]
+fn a_get_of_the_largest_object_ends_two_round_trips_behind_its_send_under_the_plans_window() {
+    const HELD: u64 = 5;
+    let trip = 2 * HELD + 1;
+    let covering = rounds_of_a_get_of_the_largest_object(Links {
+        window: Some(31),
+        held: HELD,
+    });
+    assert!(
+        (2 * trip..=2 * trip + 3).contains(&covering),
+        "a client of 31 fragments read the outcome {covering} rounds behind its send"
+    );
+    let narrow = rounds_of_a_get_of_the_largest_object(Links {
+        window: None,
+        held: HELD,
+    });
+    assert_eq!(narrow, (31_u64.div_ceil(4) + 1) * trip);
 }
 
 /// The rounds of the plan's capture ceiling: 60 seconds of the serve loop's rounds of 100 microseconds.
