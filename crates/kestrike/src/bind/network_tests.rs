@@ -1695,8 +1695,8 @@ impl Kernel for Partial {
     }
 
     /// A settled listing run is the real kernel's settled listing run,
-    /// which runs `ip` again until two runs in a row print the same
-    /// output.
+    /// which runs `ip` again until two runs in a row agree and hold each
+    /// line of the runs before them.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,

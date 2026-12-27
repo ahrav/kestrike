@@ -1831,7 +1831,7 @@ impl<K: Kernel> Binder<K> {
     /// routes. The capture reads its listings again until two runs in a row
     /// agree ([`Kernel::start_settled_listing`]), so no one change of the
     /// route table between two of the kernel's replies hides a route from
-    /// it: a route that each of those two listings leaves out, and a route
+    /// both: a route that every run of the read leaves out, and a route
     /// that another program writes, pass the capture. An acquisition that
     /// fails, behind a wait of 180 seconds among others, fails the bind's
     /// `network` step ahead of the capture: the ENI is noted in no `moved`
@@ -2301,8 +2301,9 @@ impl<K: Kernel> Binder<K> {
     /// step as a failed read; so does such a read of the routes. Each link
     /// listing is a listing run ([`Kernel::list`]). The route read is a
     /// settled one ([`Kernel::start_settled_listing`]): `ip` runs again
-    /// until two runs in a row print the same listings, six runs at the
-    /// most, and a read of which no two do fails the step as a failed read.
+    /// until two runs in a row agree and hold each line of the runs before
+    /// them, six runs at the
+    /// most, and a read of which none do fails the step as a failed read.
     /// The batches that write are neither, and no
     /// text on their standard error fails them.
     ///
@@ -2397,7 +2398,8 @@ impl<K: Kernel> Binder<K> {
         // the address batch above runs ahead of the lock.
         let route_step = self.route_step(&binding.eni.bdf)?;
         // The kernel flags no route listing whose table changed between two of its replies, so the
-        // read is a settled one: `ip` runs again until two runs in a row print the same listings.
+        // read is a settled one: `ip` runs again until two runs in a row agree and hold each line of
+        // the runs before them.
         let shown = (self.kernel.start_settled_listing("ip", &IP_SHOW))
             .and_then(|read| read.feed(&shows).finish())
             .map_err(failed)?;

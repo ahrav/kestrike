@@ -209,15 +209,21 @@ pub trait Kernel {
     /// standard error and a plain listing run reads the listing as whole. A
     /// read of routes or of rules is therefore a settled listing run: a
     /// capture's two programs and a replay's route read. No one change of
-    /// the table hides an entry from it, and the listing it hands out
-    /// lacks no line that any run of the read printed: an entry that one
-    /// run listed and the two that agree lack fails the read, whether the
-    /// entry left the table or both of them lost it. An entry that stands
-    /// through both of the two runs that agree is left out only where each
-    /// of them lost it, which `HostRoutes` in `eni.rs` counts in writes to
-    /// the table.
+    /// the table hides an entry from both of the two runs that agree, and
+    /// the listing handed out lacks no line that any run of the read
+    /// printed: an entry that one run listed and the two that agree lack
+    /// fails the read, whether the entry left the table or both of them
+    /// lost it. Two runs that agree are no snapshot of the table. An entry
+    /// that every run lost is left out, and `HostRoutes` in `eni.rs`
+    /// names the ways: two removals where the main and the local table
+    /// share one trie, and, with no change at all, an `ip -batch` listing
+    /// in which a reply ends among a route's cached exceptions. An IPv6
+    /// listing is settled by the agreement alone, with no count of the
+    /// IPv6 tables' changes read around its runs.
     ///
-    /// Every run ends inside the first run's deadline. A run that fails,
+    /// The runs share the first run's deadline for their input, output and
+    /// exit waits; a further run's start and the cleanup bound of a run
+    /// that is stopped lie outside it. A run that fails,
     /// by the rules a plain listing run fails by, ends the read with its
     /// error, and no further run is started. Where no two runs in a row
     /// agree and hold each line of the runs before them, the read fails:
@@ -562,7 +568,8 @@ impl Fed for SettledListing {
     /// row agree ([`compared`]) and hold each line a run before them
     /// printed, in [`TABLE_LISTINGS`] runs at the most, and returns the
     /// later one's output as it printed it. Each further run is a listing
-    /// run given the first run's deadline, so every run has ended, reaped
+    /// run given the first run's deadline for its input, output and exit
+    /// waits, so every run has ended, reaped
     /// or given up inside its cleanup bound, when this returns.
     ///
     /// # Errors

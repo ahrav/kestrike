@@ -30,8 +30,8 @@
 //! may lack an entry. The kernel flags no listing of routes or of rules,
 //! so a read of one is a settled listing run
 //! ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)),
-//! which runs the program again until two runs in a row print the same
-//! output. A tool past either bound is killed, then awaited for
+//! which runs the program again until two runs in a row agree and hold
+//! each line of the runs before them. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
 //! the deadline plus that bound. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.
@@ -429,8 +429,8 @@ impl Running {
 
     /// This tool with its run reaching its total deadline at `deadline`,
     /// where that instant lies ahead of the one its spawn gave it; every
-    /// other bound stays. For a run that repeats a listing run and ends
-    /// inside the first run's deadline
+    /// other bound stays. For a run that repeats a listing run and shares
+    /// the first run's deadline for its input, output and exit waits
     /// ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)).
     pub(crate) fn ending_by(mut self, deadline: Instant) -> Self {
         self.deadline = self.deadline.min(deadline);
