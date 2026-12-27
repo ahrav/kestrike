@@ -2308,6 +2308,7 @@ pub(crate) const COLD_PUBLISHED: &str = "witness cold-published missing";
 /// or a Publish whose store error a later Confirm settled as not committed. Any other exit of a shard's last
 /// tenure fails, whatever the tenure's authority reads.
 pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> {
+    use crate::failover::serving::{Cause, Deposing};
     let regressed = matches!(
         report.config.scenario,
         Scenario::PageRegressed | Scenario::RecordRegressed | Scenario::RecordNamespace
@@ -2354,7 +2355,27 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                             && handed.exit == Some(crate::host::Exit::Stopped)
                     });
                 let holder = crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder);
-                let fenced = records.fenced && *exit == holder;
+                // A withdrawal is the fence's by two roads. A lapsed deferral: the exit's turn read the lapse
+                // verified and its duties named no exit, so no store error of that turn ended it. A Reservation
+                // Conflict: the turn read the fence's mark behind the ended entry, the entry a preempt may take.
+                let lapse = records.withdrawal == Some(Cause::Unverified) && records.lapse_verified;
+                let conflict = records.withdrawal == Some(Cause::Status(Deposing::Conflict));
+                let left = *exit == withdrawn;
+                let fenced = (*exit == holder || (left && (lapse || conflict)))
+                    && records.named == Some((tenure.g, tenure.a))
+                    && (records.version.zip(records.fenced)).is_some_and(|(met, look)| {
+                        let (versions, stored) = paired(report, *at).unwrap_or_default();
+                        let read = stored.iter().position(|&version| version == met);
+                        let read = read.and_then(|read| versions.get(read));
+                        read.is_some_and(|read| {
+                            let read = std::slice::from_ref(read);
+                            if left && conflict {
+                                super::oracles::marked_at(&report.evidence, read, *tenure, look)
+                            } else {
+                                super::oracles::ended_at(&report.evidence, read, *tenure, look)
+                            }
+                        })
+                    });
                 let scripted = regression || foreign || planned || handed || rolled || fenced;
                 // A write after the exit's turn, such as a later takeover of the shard or the same host's rerun,
                 // excuses nothing: the successor stands in the records the duties met.
@@ -2469,7 +2490,7 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
         };
         let scripted = |wait: &super::owners::WaitExit| match wait.exit {
             Exit::Rerun(Rerun::Records) => false,
-            Exit::Rerun(Rerun::RoleChanged) => {
+            Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled) => {
                 handed.iter().any(|&(shard, from, to, at, committed)| {
                     shard == of
                         && to == wait.host
@@ -4018,7 +4039,11 @@ pub(super) fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
                     crate::failover::restart::Check::Local(crate::failover::restart::Local::Ended),
                 ))
             && park.left.as_ref().is_some_and(|(_, exit)| {
-                *exit == Some(crate::host::Exit::Rerun(crate::host::Rerun::RoleChanged))
+                use crate::host::{Exit, Rerun};
+                matches!(
+                    exit,
+                    Some(Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled))
+                )
             })
     });
     let designated: Vec<u64> = (report.recon.designations.iter())
@@ -6457,14 +6482,16 @@ impl<'c> Fleet<'c> {
         let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
         let tried = self.cells[at].marked(of.host).recovery(0).attempts;
         let mut plane = self.takeover_plane(at, member);
+        let (round, run, mut settling) = self.period(member, at);
         let stood = super::owners::stand_by(
             (&self.cells[at], of, pair),
-            ((self.round, self.run_or_start(member, at)), &self.store),
+            ((round, run, &mut settling), &self.store),
             ground.0,
             (&mut period_client, &mut plane, &local),
             (Some((witness, read_at)), early, Some(&acked)),
             persist,
         );
+        self.keep_settling(member, at, run, settling);
         drop(period_client);
         self.fence_commits += fenced.get();
         // The period's own account of its nomination, its read and its write, for its row. The send's round is the

@@ -1229,9 +1229,13 @@ head comes within 32 blocks of the reserved end, and a step sends at most
 two writes: one that certifies the suffix's durable prefix, where that prefix
 passed the
 certified end, and one that extends the reserved end, where the head came
-within the margin of it (`suffix_step` in
-`crates/kestrike/src/storage/checkpoint.rs`). Each checkpoint the owner
-publishes is one write more. So an owner's writes follow its changes, about
+within the margin of it or the step certifies because 32 blocks stand
+uncertified (`suffix_step` in
+`crates/kestrike/src/storage/checkpoint.rs`). A step is due behind each
+checkpoint the owner publishes as well, and writes only where it finds blocks
+to certify or room to reserve. A handoff or a publication that comes due makes
+one step due too. Each checkpoint the owner
+publishes is one write more, beside those of the step behind it. So an owner's writes follow its changes, about
 one for each change while they come further apart than a view period, and
 stay at or below two a view period while the journal grows by fewer than 32
 blocks in it, and come to about two for each 32 blocks under a faster load,
@@ -1342,7 +1346,8 @@ still states `replacement` is refused as an unknown field, by that name.
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
 
 Every other field of `ZoneConfig` in
-`crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
+`crates/kestrike/src/failover/zone_loop/config.rs` but `controller` and
+`unfenced_exit` may be
 given under its own name (`tick_us`, `loss_ticks`, `host_hold` as
 `{"numerator": 1, "denominator": 4}`, and so on). An absent field takes the
 owner default the constant of the same name states, an absent
@@ -1383,6 +1388,16 @@ action log, its standing moves and the
 whole last `ZoneLoop::handover` reading (SERVED in
 `crates/kestrike/src/failover/zone_loop/deploy.rs`). The change that gives
 the service a deploy controller adds the field to the file.
+The file takes no `unfenced_exit` field and refuses one as an unknown
+field. `ZoneConfig::unfenced_exit` holds an operator's release of one
+step: the replacement of a generation that no session has fenced and
+whose owner the loop reads lost (UNFENCED-EXIT in
+`crates/kestrike/src/failover/loss.rs`). `ZoneConfig::defaults` leaves it
+`None` and the service sets nothing over it, so the service's loop plans
+no such replacement. A release is an `OperatorRelease`, which the
+crate's tests alone construct. The step also needs a build that writes
+receipt format 4, where this tree's builds write format 1, and a table
+policy that grants the reconciler a write of coverage page 0.
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
 and 4): the attach and detach requests leave one call of a tick to a volume
 replacement that the survey reads able to send one, and the calls that
@@ -1427,12 +1442,17 @@ default included, in
 microseconds and in seconds, then the fresh, silent and fence windows the
 loop derives, in the same form, then the two limits of the plan's
 admission, `enroll_inflight_max` and `attach_starts_per_window`, as counts,
+then `serves=<n> of <shards> shards inside standby_target_us`: the starts
+that the start window admits inside the standby target, which is
+`attach_starts_per_window` times the windows of `attach_window_us` that
+begin inside `standby_target_us`, held to the count of shards that the
+directory listed when the service loaded it, with no second read of the file,
 then the four `owner` times in the owners'
 unit, as the file gives them. For the fixture configuration of the crate's
 tests:
 
 ```text
-kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), tick_us=10000000 (10 s), stopped_dwell_us=300000000 (300 s), impaired_dwell_us=180000000 (180 s), attach_settle_us=30000000 (30 s), attach_stuck_us=900000000 (900 s), detach_settle_us=300000000 (300 s), debt_max_us=900000000 (900 s), enroll_stuck_us=300000000 (300 s), create_settle_us=300000000 (300 s), standby_target_us=600000000 (600 s), create_backoff_us=60000000 (60 s), create_backoff_max_us=600000000 (600 s), attach_window_us=600000000 (600 s); windows: fresh=30000000 (30 s), silent=60000000 (60 s), fence=900000000 (900 s); limits: enroll_inflight_max=4, attach_starts_per_window=16; owner, in the owners' unit: window=36, report_deadline=10, report_period=20, clock_error=5
+kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), tick_us=10000000 (10 s), stopped_dwell_us=300000000 (300 s), impaired_dwell_us=180000000 (180 s), attach_settle_us=30000000 (30 s), attach_stuck_us=900000000 (900 s), detach_settle_us=300000000 (300 s), debt_max_us=900000000 (900 s), enroll_stuck_us=300000000 (300 s), create_settle_us=300000000 (300 s), standby_target_us=600000000 (600 s), create_backoff_us=60000000 (60 s), create_backoff_max_us=600000000 (600 s), attach_window_us=600000000 (600 s); windows: fresh=30000000 (30 s), silent=60000000 (60 s), fence=900000000 (900 s); limits: enroll_inflight_max=4, attach_starts_per_window=16, serves=2 of 2 shards inside standby_target_us; owner, in the owners' unit: window=36, report_deadline=10, report_period=20, clock_error=5
 ```
 
 Read the line after each change of the file: a time written in
@@ -1453,8 +1473,25 @@ every listed host, and no other kind of key. A file of format 3 may also
 hold `disks` ([the zone's local disks](#the-zones-local-disks)). A file of
 format 1, which holds report keys alone, is refused by its format. Its
 `zone` must be the configuration's. A shard's `layout` (`units`, `slots`,
-`slot_units`, `entries`) is the layout of its standing volumes, and a
-replacement of a lost volume takes it. The load holds each layout to the
+`slot_units`, `entries`) is the layout of its standing volumes. A
+replacement of a lost volume takes the layout that the lost volume's record
+holds, which is the layout the shard's owner vets a volume against, and it
+starts only while the directory states the same layout for the shard. Where
+the two differ, the loop opens no receipt: its replace step ends each tick
+with the alarm `Step(Layout(Tag { listed }))`, whose `listed` is the record's
+layout, the tick counts it under `zones.events.errors.layout`, the shard's
+row reads `Replacing` at `Open` with no blocker, and the shard stays on its
+lost volume. Of the two the operator restates the directory's: a directory
+file of a higher `version` whose `layout` of the shard is the `layout:` line
+that `kestrike-record` prints for the lost volume. The same count rises, with
+the same row, where the adapter's volume spec refuses the layout
+(`Provider::admits`): the step asks the adapter ahead of its write credit and
+of the receipt, and starts the replacement on the first tick the adapter
+admits the layout. Beside another impaired volume the step writes the
+receipt held under the record's layout ahead of both stops, so the shard
+reads `ReplacementHeld` and no create leaves ahead of the operator's
+release ([RB-correlated-hold](../runbooks/failover/RB-correlated-hold.md)).
+The load holds each layout to the
 floor of a recorded layout and no further: it does not check that a volume of
 the layout can be created. A layout can be created where its delta region,
 `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more,
@@ -1467,7 +1504,9 @@ created starts and serves. Where its active volume is then lost, the loop
 makes no replacement: its replace step ends each tick with the alarm
 `Step(Layout(TooFewDeltaBlocks { units, least }))`, or the layout's other
 refusal, the tick counts it under `zones.events.errors.layout`, and the shard
-stays on its lost volume. The operator then restates the shard's `layout` in a
+stays on its lost volume. The record's own layout can be created for no
+volume there, so for such a shard alone the replacement takes the layout the
+directory states: the operator restates the shard's `layout` in a
 directory file of a higher `version`, once the owner's plan is changed with
 it, and `install` puts it in place. The directory checks of
 `zone_loop::directory` apply. An error about the file quotes none of its
@@ -1771,7 +1810,9 @@ outside warm-up on which the shard row shows no other blocker the outcomes
 name it on a `RecordAttach` of the slot's
 host: `Alarm(Binding)` where the listing refuses the record or an entry
 binds the host's instance (`Plan::parked`), and `Alarm(RowMismatch)` where
-a statement refuses it (`Plan::mismatched`). A record step that meets the state over a record that
+a statement refuses it (`Plan::mismatched`). While a planned transfer of the
+shard to another host is in flight, the plan keeps that record back and
+names it in neither list, so those ticks read no alarm on it. A record step that meets the state over a record that
 moved behind its survey waits `RowMismatch` and returns its write. A host
 whose own row a statement contradicts takes no new reservation
 (`Zone::opens`): the plan passes over it for another host, a slot already
@@ -1784,7 +1825,10 @@ report's era is below `MIN_ERA`, reads `NoEligibleHost` with no line
 (`Zone::vacant`), and a record that the listing refuses as well reads
 `Alarm(Binding)` with no blocker (`Plan::parked`), since one function
 names the cause in the order in which the record's writer asks
-(`Zone::unlisted`). A slot host that displaces a live named standby keeps
+(`Zone::unlisted`). Where the record that the first record would leave
+holds no row for the ended owner's mark, and no earlier cause parks it, the
+shard's row carries `closed` `EntryCap` beside that line (`Parked::Capped`).
+A slot host that displaces a live named standby keeps
 the held record and its line. A recorded
 slot host whose report comes to contradict its row takes no attach
 request, its `Attach` step reading `Alarm(RowMismatch)`
@@ -1924,7 +1968,11 @@ accounts for its listed instance from the same row.
 Where the function refuses an end, the plan holds no `End` step for the
 entry and names its host instead: on every tick outside warm-up the outcomes
 read `Alarm(Binding)` on an `End` of that host, with no store write and no
-detach, and the entry stays live and unbound. While the plan refuses the end
+detach, and the entry stays live and unbound. While a planned transfer of
+the shard to another host is in flight, the plan keeps that `End` back and
+names it in neither `Plan::refused` nor `Plan::mismatched`, and it keeps a
+`Detach` that a statement holds out of `Plan::refused` in the same way, so
+those ticks read no alarm on either. While the plan refuses the end
 of a slot's host, the slot holds no in-flight unit and takes no `Attach`
 step. It keeps its census place and asks for a unit again on the first
 survey whose plan refuses the end no longer. A slot whose planned end waits
@@ -2690,7 +2738,13 @@ The files:
   (`exchanges` in `plan`, `crates/kestrike/src/failover/zone_loop/plan.rs`),
   so `unit_holders` lists that shard under its next host and the rows
   that wait keep `EnrollInflightMax`. In both states the admission
-  takes the starts in the plan's order, a fresh need first.
+  takes the starts in the plan's order, a fresh need first. A third
+  state gives a unit back: while a planned transfer of a shard to another
+  host is in flight, a census slot of that shard whose host holds no live
+  attach waits for its attach record and holds no unit, so `inflight` and
+  `unit_holders` leave it out and another shard's start can take the
+  unit. Behind the transfer the slot asks again, and its row reads
+  `EnrollInflightMax` while no unit is free.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`
@@ -3059,7 +3113,7 @@ columns read this way:
 | `.part.owners_ended` | > 0 | 3 | - | `.part.flags.store` false | - | `owner-attach-ended` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | none: the document prints the count and no shard | decision table of RB-route-recovery: record the count with the tick; an observation, and during a handoff the operator is running RB-handoff (a transfer to an ended target) |
 | `.part.owners_lost_unfenced` | > 0 | 6; again after 36 clear | - | `.part.flags.store` false; `.part.flags.instances` false | - | `owner-lost-unfenced` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart | none: the document prints the count and `.part.owners_lost_unfenced_replaced`, and no shard | decision table of RB-route-ownership: record both counts with the tick, then step U1 (record the reading and escalate); an observation |
 | `.part.receipts.held` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-held` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | near: `.shards[] \| select(.state == "ReplacementHeld")`; a held receipt behind a retirement request reads `RetirementRequested`, and a row can read `ReplacementHeld` with no receipt | RB-correlated-hold step 1: list the zone's impaired and lost volumes |
-| `.part.receipts.issued` | > 0 | 90 | - | `.part.flags.store` false | - | `replacement-issued` (ticket) | the condition on this tick. The row needs 90 accepted statuses in a row that meet it: read 89 more documents one tick apart | no shard: the count is the zone's, and naming the counted shards takes each shard's receipt from the store | decision table of RB-route-recovery: record the count with the document's tick, then read each shard's receipt twice, `create_settle_us` apart |
+| `.part.receipts.issued` | > 0 | 90 | - | `.part.flags.store` false | - | `replacement-issued` (ticket) | the condition on this tick. The row needs 90 accepted statuses in a row that meet it: read 89 more documents one tick apart | no shard: the count is the zone's; near: `.shards[] \| select(.state == "Replacing" and .phase == "Issued")` for a receipt that no hold keeps, and naming every counted shard takes each listed shard's receipt and shard record from the store | decision table of RB-route-recovery: record the count and `.part.receipts.held` with the document's tick, then read each listed shard's receipt and shard record, and each counted receipt again 90 ticks later |
 | `.part.stale_serving` | > 0 | 1 | - | - | - | `stale-serving` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | none: the document prints the count and `.part.stale_oldest_us`, and no host or shard | decision table of RB-route-ownership: record both fields with the tick, then RB-blocker step V1 (compare the host with the record) |
 | `.part.standby.past` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `no-standby-past-target` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.part.rows[] \| select(.standby == "past") \| .shard` (at most 32 rows; `.part.omitted` counts the rest) | decision table of RB-route-standby-capacity: read the shard row's exposure_us, overdue, state and blocker, then step G1 |
 | `.part.store.alarm` | is one of ["regression","checkpoint","log"] | 1 | - | - | - | `store-regression-reconciler` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the service's store client: `.client` and `.store_alarm`; an `Unobserved` row's `error` names a key only as `Regression(Value(...))` and a shard only as `Regression(Checkpoint(...))`, and `Log` and `Withdrawn` name none | decision table of RB-route-store: read the firing, the stopped run's last ClientWithdrawn line, then client and store_alarm |

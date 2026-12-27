@@ -8,6 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use kestrike_tools::measure::judge;
+use kestrike_tools::measure::samples::Samples;
+use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::tools::measure_composed::USAGE;
 use kestrike_tools::tools::measure_composed::member::split;
@@ -108,8 +111,20 @@ fn judge_prints_the_lines_measure_judge_prints_for_the_run_s_samples_under_the_f
         "--samples",
         named(&restated),
     ];
-    let (code, lines, notes) = ran("measure-judge", &present);
-    assert_eq!(code, Some(0), "{notes}");
+    let untaped = format!(
+        "measure-judge: {restated:?}: phase steady: row 0 of the tape's open section, of key 0, \
+         is missing\n"
+    );
+    assert_eq!(
+        ran("measure-judge", &present),
+        (Some(1), String::new(), untaped)
+    );
+    let inner_workload = Workload::read(cut.as_bytes()).expect("the plain file reads");
+    let restated_samples = Samples::read(text(&restated).as_bytes()).expect("the samples read");
+    let verdict = judge::judge(&inner_workload, &restated_samples).expect("the rows are judged");
+    let lines = verdict.text();
+    let noted = |note: &String| format!("measure-judge: {note}\n");
+    let notes: String = verdict.notes().iter().map(noted).collect();
     assert!(
         lines.contains("\"target\": \"made-composed.first-recovered-hit\""),
         "{lines}"

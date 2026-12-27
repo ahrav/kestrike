@@ -1135,6 +1135,8 @@ struct Admitted {
     latched: Latched,
     rebooted: bool,
     owes: bool,
+    /// UNSENT: this gate admitted the restart and the phase has attempted no copy of it.
+    unsent: bool,
 }
 
 /// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
@@ -1272,6 +1274,11 @@ impl Admitted {
         here.saturating_add(self.stood_us)
     }
 
+    fn overdue(&self, now_us: u64, bounds: &Bounds) -> bool {
+        let opens_us = self.action.admitted_us.saturating_add(bounds.window_us);
+        self.stood(now_us) > bounds.progress_us && now_us >= opens_us
+    }
+
     fn spend(&mut self, observation: &Observation<'_>) {
         if let Progress::Abandoned { past, spent: false } = self.progress {
             let spent = spent(&self.action, observation);
@@ -1368,6 +1375,8 @@ impl Admitted {
 struct Started {
     release: Release,
     authorization: Authorization,
+    /// `rollback` is true when a `Rollback` installed the wave.
+    rollback: bool,
     lapsed: bool,
     /// The colors of the release that read done on a tick with whole store reads, no halt and no unreleased action of
     /// the release, in the order they were recorded. A recorded color stays done whatever ownership later reads;
@@ -2225,6 +2234,7 @@ impl Gate {
                 latched: Latched::default(),
                 rebooted: false,
                 owes: self.seeded.is_some(),
+                unsent: false,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -2331,6 +2341,10 @@ impl Gate {
     /// The installed release, whose id this gate holds to one descriptor.
     fn bound(&self) -> Option<&Release> {
         self.wave.as_ref().map(|started| &started.release)
+    }
+
+    fn commanded(&self) -> Option<(&Release, bool)> {
+        (self.wave.as_ref()).map(|started| (&started.release, started.rollback))
     }
 
     fn rebinds(&self, release: u64, digest: [u8; 32]) -> bool {
@@ -2991,6 +3005,19 @@ impl Gate {
         if transfer {
             self.dispatched.insert(id.bytes());
         }
+        if let Some(row) = self.actions.iter_mut().find(|row| row.action.id == id) {
+            row.unsent = false;
+        }
+    }
+
+    pub fn overdue_at(&self, id: ExitOperation, at_us: u64) -> bool {
+        (self.actions.iter()).any(|admitted| {
+            admitted.action.id == id
+                && admitted.progress == Progress::Unverified
+                && admitted.resumed_us.is_none()
+                && admitted.begun_us.is_some()
+                && admitted.overdue(at_us, &self.bounds)
+        })
     }
 
     /// `resumed` reports whether an unverified row for `id` has a recorded resume ([`Reading::resumed`]).
@@ -3385,9 +3412,7 @@ impl Gate {
                 Some(_) if action.retry > 0 => return Some(Reason::ResumedTwice),
                 Some(_) => {}
                 None => {
-                    let opens_us = action.admitted_us.saturating_add(self.bounds.window_us);
-                    let overdue = admitted.stood(observation.now_us) > self.bounds.progress_us;
-                    if overdue && observation.now_us >= opens_us {
+                    if admitted.overdue(observation.now_us, &self.bounds) {
                         return Some(Reason::ProgressUnverified);
                     }
                 }
@@ -3489,7 +3514,7 @@ impl Gate {
                     return Some(Reason::Withdrawal);
                 }
             }
-            if let Err(reason) = passed.check(&started.release, &digest) {
+            if let Err(reason) = passed.check(&started.release, &digest, started.rollback) {
                 return Some(reason);
             }
         }
@@ -3591,6 +3616,8 @@ impl Gate {
             return (decision, receipt(&command, decision));
         }
         let fault = format_fault(&command, observation);
+        // UNSENT: a `Resume` that the gate accepts over a latched halt renews the bound of each unsent restart.
+        let renews = matches!(command, Command::Resume { .. }) && self.halt.is_some();
         let decision = match command {
             Command::Start {
                 release,
@@ -3650,11 +3677,24 @@ impl Gate {
             Command::HostMoved { host, id } => self.host_moved(host, id),
             Command::Removed { shard, directory } => self.removed(shard, directory, observation),
         };
+        if renews && decision == Decision::Accepted {
+            self.renew();
+        }
         let listed = matches!(
             decision,
             Decision::Refused(Reason::Digest | Reason::Incompatible)
         );
         (decision, fault.filter(|_| listed))
+    }
+
+    /// UNSENT: starts anew the progress bound of each unverified restart that this gate admitted and of which the
+    /// phase attempted no copy. The first tick that can deliver its copy (`Gate::deliverable`) starts the bound,
+    /// and the row's evidence window stands.
+    fn renew(&mut self) {
+        let unsent = |row: &&mut Admitted| row.unsent && row.progress == Progress::Unverified;
+        for row in self.actions.iter_mut().filter(unsent) {
+            (row.begun_us, row.stood_us) = (None, 0);
+        }
     }
 
     fn removed(&mut self, shard: Shard, directory: u64, observation: &Observation<'_>) -> Decision {
@@ -3988,10 +4028,11 @@ impl Gate {
             let Some(digest) = report.and_then(|report| report.host.build.digest) else {
                 continue;
             };
-            if let Err(reason) = passed.check(&release, &digest) {
+            if let Err(reason) = passed.check(&release, &digest, rollback) {
                 return Decision::Refused(reason);
             }
-            if !requests_read(&release, &digest, &own) {
+            let stalled = rollback && stalls(&release, &digest, observation.owned(fact.host));
+            if stalled || !requests_read(&release, &digest, &own) {
                 return Decision::Refused(Reason::Incompatible);
             }
         }
@@ -4067,6 +4108,7 @@ impl Gate {
         self.wave = Some(Started {
             release,
             authorization,
+            rollback,
             lapsed: false,
             done,
             finished_hosts,
@@ -4183,7 +4225,7 @@ impl Gate {
             report.host.build.digest
         };
         let owner = (Some(action.host), build(action.host));
-        ends_read(self.bound(), (to, build(to)), owner).err()
+        ends_read(self.commanded(), (to, build(to)), owner).err()
     }
 
     /// Whether the unreleased action `id` may be delivered on this tick: the gate is rebuilt, not halted, within
@@ -4594,6 +4636,7 @@ impl Gate {
             latched: Latched::default(),
             rebooted: false,
             owes: false,
+            unsent: target(&action).is_none(),
         });
         out.push(action);
     }
@@ -5041,7 +5084,7 @@ impl Gate {
             let Some(record) = fact.record else { continue };
             if record.owner == host {
                 let compared = action.compared(fact.shard, running);
-                standby_ready(fact, record, own, (observation, self.bound()), compared)?;
+                standby_ready(fact, record, own, (observation, self.commanded()), compared)?;
             }
             if record.standby == Some(host) {
                 owner_ready(record, observation)?;
@@ -5181,12 +5224,12 @@ fn standby_ready(
     fact: &ShardFact<'_>,
     record: &ShardRecord,
     own: Placement,
-    (observation, release): (&Observation<'_>, Option<&Release>),
+    (observation, wave): (&Observation<'_>, Option<(&Release, bool)>),
     compared: [Option<End>; 2],
 ) -> Result<(), Reason> {
     #[cfg(test)]
     if super::tests::replaces(super::tests::Plant::StandbyUnchecked, || {
-        standby_ready(fact, record, own, (observation, release), compared).is_err()
+        standby_ready(fact, record, own, (observation, wave), compared).is_err()
     }) {
         return Ok(());
     }
@@ -5194,12 +5237,13 @@ fn standby_ready(
         return Err(Reason::NoStandby);
     }
     let (standby, report) = standby_of(fact, record, observation)?;
+    let release = wave.map(|(release, _)| release);
     if !takes(release, report.host.build.digest, record, observation) {
         return Err(Reason::Incompatible);
     }
     for other in compared.into_iter().flatten() {
         let taking = (standby, report.host.build.digest);
-        ends_read(release, taking, other).map_err(|(reason, _)| reason)?;
+        ends_read(wave, taking, other).map_err(|(reason, _)| reason)?;
     }
     let room = match report.host.headroom.recovery {
         Gauge::Known { used, limit } => used < limit.get(),
@@ -5253,7 +5297,7 @@ fn takes(
 type End = (Option<Host>, Option<[u8; 32]>);
 
 fn ends_read(
-    release: Option<&Release>,
+    wave: Option<(&Release, bool)>,
     (taking_host, taking): (Host, Option<[u8; 32]>),
     (other_host, other): End,
 ) -> Result<(), (Reason, Option<Detail>)> {
@@ -5268,12 +5312,17 @@ fn ends_read(
         return Ok(());
     }
     let set = |host: Option<Host>, digest: [u8; 32]| {
-        let listed = release.and_then(|release| release.formats(&digest));
+        let listed = wave.and_then(|(release, _)| release.formats(&digest));
         listed.ok_or((Reason::Digest, Some(Detail::Digest { host, digest })))
     };
     let taking_set = set(Some(taking_host), taking)?;
     let other_set = set(other_host, other)?;
-    compatible(taking_set, other_set).map_err(|refusal| {
+    // [`Family::Link`] connects each host's agent to processes on that host.
+    let rollback = match other_host {
+        Some(_) => taking_set.reads(other_set, Family::Link),
+        None => wave.is_some_and(|(_, rollback)| rollback),
+    };
+    compatible(taking_set, other_set, rollback).map_err(|refusal| {
         let detail = Detail::Incompatible {
             host: taking_host,
             digest: taking,
@@ -5481,15 +5530,28 @@ fn requests_read(release: &Release, digest: &[u8; 32], own: &FormatSet) -> bool 
     (release.formats(digest)).is_none_or(|listed| listed.reads(own, Family::Request))
 }
 
-/// Whether the build of `digest` and the release's target each read every format version the other writes.
-fn formats(release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
+fn formats(release: &Release, digest: &[u8; 32], rollback: bool) -> Result<(), Reason> {
     #[cfg(test)]
     if super::tests::planted(super::tests::Plant::ColdOnMismatch) {
         return Ok(());
     }
     let target = release.formats(&release.target).ok_or(Reason::Digest)?;
     let present = release.formats(digest).ok_or(Reason::Digest)?;
-    compatible(present, target).map_err(|_| Reason::Incompatible)
+    compatible(present, target, rollback).map_err(|_| Reason::Incompatible)
+}
+
+/// `stalls` returns true when the build of `digest` writes a [`Family::Link`] version outside the target's
+/// readable set and `owned` yields at least two records.
+fn stalls<'a>(
+    release: &Release,
+    digest: &[u8; 32],
+    mut owned: impl Iterator<Item = &'a ShardRecord>,
+) -> bool {
+    let sets = release
+        .formats(&release.target)
+        .zip(release.formats(digest));
+    sets.is_some_and(|(target, present)| !target.reads(present, Family::Link))
+        && owned.nth(1).is_some()
 }
 
 /// `format_fault` returns the first format fault for `Start` or `Rollback`.
@@ -5498,6 +5560,7 @@ fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Deta
     let (Command::Start { release, .. } | Command::Rollback { release, .. }) = command else {
         return None;
     };
+    let rollback = matches!(command, Command::Rollback { .. });
     let Some(target) = release.formats(&release.target) else {
         let digest = release.target;
         return Some(Detail::Digest { host: None, digest });
@@ -5515,10 +5578,19 @@ fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Deta
             let read = requests_read(release, &digest, &own);
             (!read).then_some(Detail::OwnWrites { family, digest })
         };
+        let stalled = || {
+            let stalled = rollback && stalls(release, &digest, observation.owned(host));
+            let refusal = compatible(release.formats(&digest)?, target, false).err()?;
+            stalled.then_some(Detail::Incompatible {
+                host,
+                digest,
+                refusal,
+            })
+        };
         let mut listed = || {
-            passed.check(release, &digest).err()?;
-            let refusal =
-                (release.formats(&digest)).and_then(|present| compatible(present, target).err());
+            passed.check(release, &digest, rollback).err()?;
+            let refusal = (release.formats(&digest))
+                .and_then(|present| compatible(present, target, rollback).err());
             Some(match refusal {
                 Some(refusal) => Detail::Incompatible {
                     host,
@@ -5531,7 +5603,7 @@ fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Deta
                 },
             })
         };
-        listed().or_else(unread)
+        listed().or_else(stalled).or_else(unread)
     })
 }
 
@@ -5544,11 +5616,16 @@ struct Passed([Option<[u8; 32]>; 2]);
 
 impl Passed {
     /// The answer of [`formats`] for `digest`, read from the pass where the digest already passed.
-    fn check(&mut self, release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
+    fn check(
+        &mut self,
+        release: &Release,
+        digest: &[u8; 32],
+        rollback: bool,
+    ) -> Result<(), Reason> {
         if self.0.contains(&Some(*digest)) {
             return Ok(());
         }
-        formats(release, digest)?;
+        formats(release, digest, rollback)?;
         self.0 = [Some(*digest), self.0[0]];
         Ok(())
     }
