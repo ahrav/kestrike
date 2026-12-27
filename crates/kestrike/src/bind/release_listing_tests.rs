@@ -65,7 +65,8 @@ fn released_beside(links: &[Link]) -> Seen {
 /// An `ip` below 6.2.0 is refused ahead of a release's first driver write,
 /// iproute2 6.0.0 and 6.1.0 alike:
 /// the release reads the tool's version, fails at its `network` step with
-/// the record kept, runs no other `ip` process and writes no driver file.
+/// the record kept, starts and runs no other `ip` process and writes no
+/// driver file.
 /// The version line of the fixture's own tool is the control, under which
 /// the same release restores the ENI.
 #[test]
@@ -73,9 +74,12 @@ fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write(
     for line in BELOW {
         let (fixture, binder) = bound();
         let bind_writes = binder.kernel.writes.borrow().len();
+        // The bind's own starts stand in the record ahead of the release's.
+        let bind_starts = binder.kernel.starts.borrow().len();
         (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(line.to_owned()));
         let below = release(&fixture, &binder);
         let driver_writes = binder.kernel.writes.borrow().len() - bind_writes;
+        let started = binder.kernel.starts.borrow()[bind_starts..].to_vec();
         (binder.kernel.outputs.borrow_mut()).insert(
             VERSION.to_owned(),
             Some(fake_links::VERSION_LINE.to_owned()),
@@ -89,10 +93,18 @@ fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write(
                 below.ended.as_str(),
                 below.record_kept,
                 &below.runs[..],
+                &started[..],
                 driver_writes
             ),
-            ("step:network", true, &[VERSION.to_owned()][..], 0),
-            "(the release's end, the record kept, the command lines, the driver writes) under {line:?}"
+            (
+                "step:network",
+                true,
+                &[VERSION.to_owned()][..],
+                &[VERSION.to_owned()][..],
+                0
+            ),
+            "(the release's end, the record kept, the command lines, the processes started, the \
+             driver writes) under {line:?}"
         );
         assert_eq!(
             (at.ended.as_str(), at.record_kept, wrote_the_eni_alone(&at)),
@@ -103,13 +115,13 @@ fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write(
     }
 }
 
-/// An `ip` below 6.2.0 is refused ahead of a bind's first `ip` process,
-/// iproute2 6.0.0 and 6.1.0 alike:
+/// An `ip` below 6.2.0 is refused ahead of a bind's first other `ip`
+/// process, iproute2 6.0.0 and 6.1.0 alike:
 /// the bind of an ENI answers `Unverifiable("version")`, starts no `ip`
 /// beside the read of the version, fed or unfed, writes no driver file
 /// and leaves no record.
 #[test]
-fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_ip_process() {
+fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_other_ip_process() {
     for line in BELOW {
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
@@ -175,13 +187,20 @@ fn a_bind_and_a_release_that_name_no_eni_start_no_ip_and_meet_no_floor() {
     let bind_runs = binder.kernel.runs.borrow().clone();
     let released = binder.release(&[]);
     let runs = binder.kernel.runs.borrow().clone();
+    // A process can be started and never fed: the record of starts holds it where the command
+    // lines do not.
+    let ip_starts: Vec<String> = (binder.kernel.starts.borrow().iter())
+        .filter(|start| start.split_whitespace().next() == Some("ip"))
+        .cloned()
+        .collect();
     drop(binder);
     drop(fixture);
     assert!(bound.is_ok() && released.is_ok(), "{bound:?}, {released:?}");
     assert_eq!(
-        (bind_runs, runs),
-        (vec![], vec![]),
-        "(the command lines of the bind, those of the bind and the release)"
+        (bind_runs, runs, ip_starts),
+        (vec![], vec![], vec![]),
+        "(the command lines of the bind, those of the bind and the release, the ip processes \
+         either started)"
     );
 }
 
