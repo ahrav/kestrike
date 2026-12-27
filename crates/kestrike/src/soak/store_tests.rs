@@ -9611,8 +9611,13 @@ fn a_create_leaves_a_record_another_program_put_at_its_name_behind_the_create_s_
         drop(store);
         staged(&state.join("shard-1.tmp"), &slot(0, &ours));
         let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
-        let kept: Vec<String> = store.swept().iter().map(ToString::to_string).collect();
-        let swept = (kept, names(&state), whose(store.read(&key)));
+        let (removed, kept) = crate::bind::KeptStaging::parted(store.swept());
+        let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+        let swept = (
+            (removed.len(), kept),
+            names(&state),
+            whose(store.read(&key)),
+        );
         drop(store);
         remove(&state);
         seen.push((row, created, stood, left, reads, again, swept));
@@ -9632,7 +9637,7 @@ fn a_create_leaves_a_record_another_program_put_at_its_name_behind_the_create_s_
                     (Ok("another program's"), false)
                 ],
                 condition,
-                (Vec::new(), record(), Ok("another program's"))
+                ((1, Vec::new()), record(), Ok("another program's"))
             ),
             (
                 "control",
@@ -9641,14 +9646,15 @@ fn a_create_leaves_a_record_another_program_put_at_its_name_behind_the_create_s_
                 record(),
                 [(Ok("this store's"), false), (Ok("this store's"), false)],
                 condition,
-                (Vec::new(), record(), Ok("this store's"))
+                ((1, Vec::new()), record(), Ok("this store's"))
             ),
         ],
         "a create whose read found no record, with a record put at its name as its rename is reached, and \
          the ordinary first create: the create's answer; whether the name links the file that was put there; \
          the directory's names; two reads of the key, each with whether it synced the directory; a second \
          create; and, with the create's staged file standing beside the record as a crash behind the \
-         refusal leaves it, what the next store value's sweep keeps, the names behind it and its read"
+         refusal leaves it, how many entries the next store value's sweep removes and which it keeps, the \
+         names behind it and its read"
     );
 }
 
