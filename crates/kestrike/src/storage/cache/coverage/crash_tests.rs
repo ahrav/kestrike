@@ -1499,8 +1499,8 @@ fn below() -> u64 {
     earlier().get() - 1
 }
 
-/// A page 0 under `fence`, valid in every other respect, that holds one entry. No re-read case holds or writes the
-/// entry's versions, so a held coverage that took them from the page shows it.
+/// A page 0 under `fence`, valid in every other respect, that holds one entry. No case that plants the page, or its
+/// saturated form, holds or writes the entry's versions, so a held coverage that took them from the page shows it.
 fn with_an_entry(fence: u64) -> CoveragePage {
     CoveragePage {
         fence,
@@ -1756,11 +1756,11 @@ fn fenced_over_a_lost_write(store: &Shared) -> (Fencing, Entry) {
     (fencing, lost)
 }
 
-/// A re-read under the tenure's own fence that shows the page below the version the tenure knows is a store
-/// regression. Here the store lost a coverage write that it acknowledged. Behind a failed condition (row one) a tenure
-/// that took the page as its next write basis would go on over a stored page that lacks the entry, and behind a size
-/// rejection (row two) its saturated write would commit with the loss unnamed. The client of the re-read holds no mark
-/// of the page, so the answer is the fencing's.
+/// A re-read under the tenure's own fence and valid in form that shows the page below the version the tenure knows is a
+/// store regression. Here the store lost a coverage write that it acknowledged. Behind a failed condition (row one) a
+/// tenure that took the page as its next write basis would go on over a stored page that lacks the entry, and behind a
+/// size rejection (row two) its saturated write would commit with the loss unnamed. The client of the re-read holds no
+/// mark of the page, so the answer is the fencing's.
 #[test]
 fn a_reread_below_the_known_version_withdraws_as_a_regression() {
     for (road, limit) in roads() {
@@ -1773,13 +1773,14 @@ fn a_reread_below_the_known_version_withdraws_as_a_regression() {
 
 /// A re-read one fence below the tenure's session at exactly the version the tenure knows is a store regression: the
 /// fence is tested whatever the version. The store lost the tenure's write of that version, and the lower-fence page
-/// then committed at it. The road is the one behind a size rejection, since a write on the version the store holds
-/// passes its condition.
+/// then committed at it. The page reads saturated and holds an entry, so the fence test alone answers the regression:
+/// past it the form check refuses the page as malformed, ahead of the compare with the known page. The road is the one
+/// behind a size rejection, since a write on the version the store holds passes its condition.
 #[test]
 fn a_reread_below_the_fence_at_the_known_version_withdraws_as_a_regression() {
     let store = seeded();
     let (fencing, lost) = fenced_over_a_lost_write(&store);
-    plant(&store, &with_an_entry(below()));
+    plant(&store, &saturated_with_an_entry(below()));
     assert_eq!(fencing.known(0).unwrap().version(), stored_version(&store));
     store.0.borrow_mut().limit = page_len(0);
     let row = "at the known version";
@@ -1791,8 +1792,8 @@ fn a_reread_below_the_fence_at_the_known_version_withdraws_as_a_regression() {
 /// the store lost a coverage write that it acknowledged. A first coverage write is held with its reply unknown, a
 /// second, which repeats the first's entry beside its own, is acknowledged and lost, and a third fails its condition.
 /// The first commits between that failure and the re-read, at the version of the lost write and without the lost entry.
-/// The tenure keeps the page it knew and sends no request behind the re-read. The client that fenced the pages carries
-/// every request, and its mark, which holds the page's version and fence, admits the page.
+/// The tenure keeps the page it knew, and a further cover is answered from the latch with no request. The client that
+/// fenced the pages carries every request, and its mark, which holds the page's version and fence, admits the page.
 #[test]
 fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a_regression() {
     let store = seeded();
@@ -1826,7 +1827,7 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
     assert_eq!(store.release(), [Outcome::Committed(known.version())]);
     let first = CoveragePage {
         entries: super::encode_entries(&[held]),
-        ..known.value().clone()
+        ..*known.value()
     };
     assert_eq!(page(&store, 0), first);
     assert_ne!(
@@ -1837,8 +1838,9 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
     let reread = reread.run(&mut client);
     let own = earlier().get();
     assert!(
-        matches!(&reread.answer, Answer::Reread { read: Ok(read), .. } if read.value().fence == own),
-        "the page that the re-read returns carries the fence of the tenure's session: {:?}",
+        matches!(&reread.answer, Answer::Reread { saturate: false, read: Ok(read) } if read.value().fence == own
+            && (read.version(), read.value()) == (known.version(), &first)),
+        "the re-read returns the held write's page at the known version under the session's fence: {:?}",
         reread.answer
     );
     let answer = fencing.cover_end(reread);
@@ -1848,19 +1850,27 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
         "the re-read of the stored page answers {answer:?}"
     );
     assert_eq!(fencing.known(0), Some(&known));
+    assert!(fencing.complete() && fencing.coverage().is_none());
+    assert_eq!(
+        fencing.cover_page(&mut client, &[entry(1, 5, 9)]),
+        Err(regressed()),
+        "a further cover, for page 1, is answered from the latch"
+    );
+    assert_eq!(fencing.known(0), Some(&known), "behind the latched cover");
+    assert!(fencing.coverage().is_none(), "behind the latched cover");
     assert_eq!(
         (commits(&store, 0), store.0.borrow().asked()),
         (committed + 1, asked + 2),
-        "the held write alone commits, and no request follows the third write and its re-read"
+        "the held write alone commits, and the latched cover sends no request"
     );
     assert!(!client.withdrawn(), "the answer is the fencing's");
 }
 
-/// A re-read below a version that an earlier re-read returned is a store regression, though no write of the tenure was
-/// acknowledged at that version. The tenure's fence write is acknowledged, two commits of the same page raise the
-/// version by two, and the re-read behind the tenure's failed write takes it. The store then goes back to the fence
-/// write, and a further write re-reads the page there on each road. The two versions hold one page, so the version
-/// alone tells the re-read's page from the known one.
+/// A re-read under the tenure's own fence and valid in form, below a version that an earlier re-read returned, is a
+/// store regression, though no write of the tenure was acknowledged at that version. The tenure's fence write is
+/// acknowledged, two commits of the same page raise the version by two, and the re-read behind the tenure's failed
+/// write takes it. The store then goes back to the fence write, and a further write re-reads the page there on each
+/// road. The two versions hold one page, so the version alone tells the re-read's page from the known one.
 #[test]
 fn a_reread_below_a_version_an_earlier_reread_returned_withdraws_as_a_regression() {
     for (road, limit) in roads() {
