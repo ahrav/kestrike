@@ -158,7 +158,7 @@ mod library {
     };
 
     /// The shipped library loads at program start and through `dlopen`,
-    /// answers the version call with 2 both times while the process maps no
+    /// answers the version call with 3 both times while the process maps no
     /// shared SPDK or DPDK library, holds no text relocation, needs no shared
     /// SPDK or DPDK library, states its own file name as its soname and
     /// defines the five constructors. The check of
