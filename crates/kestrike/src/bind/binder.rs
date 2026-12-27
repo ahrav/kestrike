@@ -626,6 +626,29 @@ pub enum PathFault {
     Proc,
 }
 
+/// What the walk read of the entry it refused, for a line that names that entry ahead of it: the value of the
+/// one check the entry failed, so a reader need not read the entry's owner, mode and file system again to
+/// learn which of them it was.
+impl fmt::Display for PathFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unread => write!(f, "it could not be read"),
+            Self::FileSystem(kind) => write!(f, "its file system type is {kind:#x}"),
+            Self::Owner(uid) => write!(f, "its owner is user {uid}"),
+            Self::Overflow(uid) => write!(
+                f,
+                "its owner reads as user {uid}, the kernel's overflow user ID"
+            ),
+            Self::Writable(mode) => write!(
+                f,
+                "its mode is {mode:04o}, which lets its group or others write"
+            ),
+            Self::Unresolved => write!(f, "its path does not resolve"),
+            Self::Proc => write!(f, "it stands at or below /proc"),
+        }
+    }
+}
+
 /// The entry a state-directory walk refused, with the check it failed.
 pub(crate) struct Untrusted {
     pub(crate) path: PathBuf,

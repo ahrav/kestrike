@@ -1,11 +1,12 @@
 use std::cell::RefCell;
 use std::fs::{self, Permissions};
 use std::io;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
-use super::binder_tests::private_base;
-use super::fixture::{BDF, BOOT, ENI, ENI_BDF, Fixture, INSTANCE, VOLUME};
+use super::binder::STAND_IN_TYPE;
+use super::binder_tests::{nfs, private_base};
+use super::fixture::{BDF, BOOT, ENI, ENI_BDF, Fixture, INSTANCE, StandInOverflow, VOLUME};
 use super::mappings::Mappings;
 use super::mappings_tests::{eni, sample};
 use super::record_reads::{Asked, Sysfs, record_reads};
@@ -214,13 +215,36 @@ fn a_record_the_reader_refuses_is_one_line_and_no_further_read() {
 fn a_state_directory_outside_the_owner_s_alone_is_refused_ahead_of_the_record() {
     let fixture = planted(&sample(None));
     let dir = fixture.state_dir();
+    let whole = asked(&fixture, VOLUME, BDF, None);
     fs::remove_file(dir.join("mappings")).expect("the record is removed");
+    // Each row makes the state directory fail one check of the walk, which judges it ahead of the entries
+    // above it, and its line ends in that check's own words with the value the walk read. A line that named
+    // no check, or one check's words for another's fault, fails a row.
+    let refused = |read: &str| {
+        [format!(
+            "record: refused: {dir:?} fails the state directory's check of owner, mode and file system: {read}"
+        )]
+    };
     fs::set_permissions(&dir, Permissions::from_mode(0o770)).expect("the mode is widened");
     assert_eq!(
-        lines(&fixture, &asked(&fixture, VOLUME, BDF, None), unread),
-        [format!(
-            "record: refused: {dir:?} fails the state directory's check of owner, mode and file system"
-        )]
+        lines(&fixture, &whole, unread),
+        refused("its mode is 0770, which lets its group or others write")
+    );
+    fs::set_permissions(&dir, Permissions::from_mode(0o700)).expect("the mode is narrowed");
+    STAND_IN_TYPE.set(Some(nfs));
+    let typed = lines(&fixture, &whole, unread);
+    STAND_IN_TYPE.set(None);
+    assert_eq!(typed, refused("its file system type is 0x6969"));
+    let caller = fs::metadata(&dir).expect("the directory is read").uid();
+    let owned = {
+        let _overflow = StandInOverflow::holding(&fixture.root, &format!("{caller}\n"));
+        lines(&fixture, &whole, unread)
+    };
+    assert_eq!(
+        owned,
+        refused(&format!(
+            "its owner reads as user {caller}, the kernel's overflow user ID"
+        ))
     );
     let relative = Asked::new("run".into(), VOLUME, BDF, None).expect("the arguments are in form");
     assert_eq!(

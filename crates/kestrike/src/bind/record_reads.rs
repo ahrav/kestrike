@@ -129,14 +129,14 @@ pub fn record_reads(
         Err(error) => return said(out, &format!("record: refused: the caller's user: {error}")),
     };
     let walked = Trusted::read(owner)
-        .map_err(|_| (dir.to_owned(), None))
+        .map_err(|_| (dir.to_owned(), None, None))
         .and_then(|owners| match owners.canonical(dir) {
             Ok(_) => Ok(owners),
-            Err(refused) => Err((refused.path, refused.cause)),
+            Err(refused) => Err((refused.path, refused.cause, Some(refused.fault))),
         });
     let owners = match walked {
         Ok(owners) => owners,
-        Err((path, Some(cause))) => {
+        Err((path, Some(cause), _)) => {
             return said(
                 out,
                 &format!(
@@ -145,11 +145,14 @@ pub fn record_reads(
                 ),
             );
         }
-        Err((path, None)) => {
+        // The walk's fault stands behind the sentence, so the line names the check that failed and what it
+        // read. A walk that never started, for an overflow user ID that could not be read, holds none.
+        Err((path, None, fault)) => {
+            let read = fault.map_or_else(String::new, |fault| format!(": {fault}"));
             return said(
                 out,
                 &format!(
-                    "record: refused: {path:?} fails the state directory's check of owner, mode and file system"
+                    "record: refused: {path:?} fails the state directory's check of owner, mode and file system{read}"
                 ),
             );
         }
