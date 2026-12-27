@@ -322,6 +322,25 @@ fn a_reserve_of_the_stated_ring_plus_the_batch_passes_below_the_receive_count() 
     assert_eq!(judged_under_a_ring(24, 16), Ok(()));
 }
 
+/// `ring + batch` sets the minimum `receive_reserve`; the receive view preserves the configured reserve.
+#[test]
+fn a_reserve_validated_under_a_stated_ring_stays_whole_in_the_receive_view() {
+    let arena_config = packet_config(32, 16384);
+    let arena = packet_arena(&arena_config);
+    for (reserve, data) in [(24, 8), (25, 7)] {
+        let shape = EndpointConfig {
+            receive_reserve: reserve,
+            batch: 8,
+            ..config()
+        };
+        let valid = shape.validate::<u64>(&arena_config, 16).expect("valid");
+        let mut exact = EngineBudget::new(valid.charge());
+        let memory = valid.initialize(&arena, &mut exact).expect("fits");
+        let view = &memory.receive;
+        assert_eq!((view.control_reserve(), view.data_cap()), (reserve, data));
+    }
+}
+
 /// The validator reports `Ring` before `Receive` when the reserve is below `ring + batch` and at least the receive buffer count.
 #[test]
 fn a_reserve_below_the_ring_plus_the_batch_and_above_the_receive_count_is_refused_as_ring() {
