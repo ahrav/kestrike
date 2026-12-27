@@ -46,7 +46,8 @@
 //! controls and a
 //! control for each further way a witness pick can lack a healthy native
 //! poll: a loss ahead of the pick, an output without room, a loss behind the
-//! pick and a driver that a stop call has reached.
+//! pick and a driver that a stop call has reached; one more control holds a
+//! loss that the table alone records, behind a healthy poll.
 //!
 //! The module `pair` holds the two sides of the observation on a pair of
 //! hosts over one Multi-Attach io2 volume, the holder's and the non-holder's;
@@ -2177,10 +2178,11 @@ fn a_partial_drain_fails_the_outstanding_witness() {
 }
 
 /// The rest of a row whose witness pick lacks a condition of a dispatch, over the scripted driver with the
-/// schedule's eight commands accepted and none staged. The pick into `out` makes `polls` native completion
-/// polls, and the witness fails as `missing`: a pick without a healthy native poll witnesses no dispatch.
-/// The stop of the eight commands is still proven by its register read, and each command
-/// ends once as `Quiesced`.
+/// schedule's eight commands accepted and none staged and the driver's lease held. The pick into `out` makes
+/// `polls` native completion polls, and the witness fails as `missing`: a pick that lacks a condition of a
+/// dispatch earns no witness. The stop of the eight commands is still held to its register reads: the first
+/// reads CC.EN set and ends nothing, the second reads CC.EN and CSTS.RDY clear and proves the stop, and each
+/// command ends once as `Quiesced`.
 #[cfg(test)]
 fn undispatched<'a>(
     table: &mut SpdkTable<'a, 'a, Scripted>,
@@ -2192,6 +2194,7 @@ fn undispatched<'a>(
 ) {
     let held = table.driver_witness();
     assert_eq!((tokens.len(), held.accepted, held.staged), (8, 8, 0));
+    assert!(held.leased, "the driver holds its lease");
     let ahead = count(Call::Poll);
     let witnessed = witness(table, &mut out);
     assert_eq!(
@@ -2202,19 +2205,22 @@ fn undispatched<'a>(
     assert_eq!(
         witnessed,
         Err(missing),
-        "a pick without a healthy native poll witnesses no dispatch"
+        "a pick that lacks a condition of a dispatch earns no witness"
     );
+    let (en, _) = masks();
+    SCRIPT.with_borrow_mut(|script| script.registers.push_back((en, 0)));
     out.reserve_exact(tokens.len());
     let stopped = stop_outstanding(table, arena, &mut out, || true).unwrap();
     check_stopped(&stopped, tokens);
     assert_eq!(
         (
+            stopped.reports.len(),
             stopped.first_outstanding,
             stopped.completed.len(),
             stopped.quiesced_reads.len(),
             stopped.unknown_writes.len()
         ),
-        (8, 0, 4, 4)
+        (2, 8, 0, 4, 4)
     );
     drop(out);
     assert_eq!(census(table, arena), (0, 0, 0));
@@ -2329,18 +2335,45 @@ fn a_pick_on_a_stopping_driver_fails_the_outstanding_witness() {
     let mut registration = registration_tests::ready(&env, &arena);
     let address = "scripted:witness-behind-a-stop-call";
     let (mut table, tokens) = scripted(&arena, &mut registration, address);
-    let (en, _) = masks();
-    // The stop call's pick polls without a completion, and the disable's first register read is unproven.
-    SCRIPT.with_borrow_mut(|script| {
-        script.poll.push_back((0, false));
-        script.registers.push_back((en, 0));
-    });
+    // The stop call's pick polls without a completion.
+    SCRIPT.with_borrow_mut(|script| script.poll.push_back((0, false)));
     let mut out = Vec::with_capacity(tokens.len());
     assert_eq!(
         table.quiesce(&mut out),
         QuiesceProgress::Draining { outstanding: 8 }
     );
     undispatched(&mut table, &arena, &tokens, out, 0, StopFailure::Unpolled);
+}
+
+/// A pick whose native completion poll unwinds leaves the loss in the table's record alone: the driver still
+/// runs and reports none. The witness pick behind it makes one healthy native poll, which the driver reports
+/// drained, delivers nothing and leaves all eight commands held, and the witness still fails, on the loss the
+/// table records.
+#[test]
+fn a_loss_the_table_alone_records_fails_the_outstanding_witness() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let address = "scripted:loss-in-the-table-alone";
+    let (mut table, tokens) = scripted(&arena, &mut registration, address);
+    // The first pick's poll unwinds; the witness pick and the first stop call's pick poll without a completion.
+    SCRIPT.with_borrow_mut(|script| {
+        script.poll_unwinds = true;
+        script.poll.extend([(0, false), (0, false)]);
+    });
+    let mut out = Vec::with_capacity(tokens.len());
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table.poll(&mut out)));
+    assert!(
+        unwound.is_err(),
+        "premise: the scripted poll unwound out of the pick"
+    );
+    assert!(
+        table.recorded_loss() && !table.driver().lost(),
+        "premise: the table records the loss, and the driver reports none"
+    );
+    undispatched(&mut table, &arena, &tokens, out, 1, StopFailure::Lost);
 }
 
 #[test]
