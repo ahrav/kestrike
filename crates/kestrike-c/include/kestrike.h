@@ -1312,15 +1312,18 @@ int32_t kestrike_cancel(kestrike_handle_token handle, kestrike_ticket ticket,
  * Releases the completion that a take or a wait kept under `ticket`: the
  * caller's hold of its entry ends, and the completion's `bytes` are dead
  * from this call on. The entry takes a request again once the polling
- * thread owes it nothing more and its buffer is back, which for a request
- * the polling thread still held at a stop is never: the count of entries in
- * use need not fall with a release. Returns KESTRIKE_REFUSED for a ticket
- * that keeps no completion, a released one among them: a completion is
- * released once. A completion never released keeps its entry until the
- * process exits. The calls that name one ticket are the caller's to order:
- * a release beside a take or a wait of the same ticket can end the bytes
- * that call's record names, and KESTRIKE_TAKEN_GONE from a take says
- * nothing of whether a release would answer at that moment.
+ * thread owes it nothing more and its buffer is back, so while the runtime
+ * serves the count of entries in use need not fall with a release. For a
+ * request the polling thread still held at a stop that is never: a stop
+ * that gave its outcome discharges the request, so its entry leaves the
+ * count with the release, and behind a stop that gave none the entry stays
+ * counted. Returns KESTRIKE_REFUSED for a ticket that keeps no completion,
+ * a released one among them: a completion is released once. A completion
+ * never released keeps its entry until the process exits. The calls that
+ * name one ticket are the caller's to order: a release beside a take or a
+ * wait of the same ticket can end the bytes that call's record names, and
+ * KESTRIKE_TAKEN_GONE from a take says nothing of whether a release would
+ * answer at that moment.
  */
 int32_t kestrike_completion_release(kestrike_handle_token handle,
 				    kestrike_ticket ticket);
