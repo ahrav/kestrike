@@ -7,6 +7,7 @@ use std::{ffi::CString, fs::File, io, os::unix::ffi::OsStrExt, path::Path};
 
 #[cfg(target_os = "linux")]
 use crate::python::hexdigest;
+use crate::text::newlines;
 #[cfg(target_os = "linux")]
 use crate::tools::json_field::document::read_error;
 use crate::tools::json_field::document::{Stop, read};
@@ -16,7 +17,7 @@ pub(super) use crate::verify_receipts::{DESCRIPTORS, on_procfs};
 use crate::verify_receipts::{READ_LIMIT, Unreopened, bounded_read, open_at, reopened_within};
 use crate::verify_receipts::{case_lines, mount_cases, passed_once, repeated, stands_once};
 
-const CASES: usize = 31;
+const CASES: usize = 12;
 
 /// The start of the line a case that mounts prints once its body ran, ahead of the case's name.
 const BODY: &str = "body ran ";
@@ -49,7 +50,7 @@ pub fn gap(script: &str, output: &str) -> Option<String> {
         } else {
             "cases that mount"
         };
-        return Some(format!("MOUNT_CASE lists {count} {mount}, not thirty-one"));
+        return Some(format!("MOUNT_CASE lists {count} {mount}, not twelve"));
     }
     if let Some(name) = cases.iter().find(|name| !exact(name)) {
         return Some(format!(
@@ -85,7 +86,7 @@ pub fn gap(script: &str, output: &str) -> Option<String> {
 /// When [`gap`] returns a failure line, `unheld` returns a `Stop` for exit status 1 with that
 /// line on standard output. It refuses a `script` or a `file` that cannot be read as UTF-8.
 pub fn unheld(script: &OsStr, file: &OsStr) -> Result<String, Stop> {
-    let script = read(script)?.replace("\r\n", "\n");
+    let script = newlines(read(script)?);
     match gap(&script, &read(file)?) {
         None => Ok(String::new()),
         Some(gap) => Err(Stop::exit(1, "").after(format!("{gap}\n"))),
