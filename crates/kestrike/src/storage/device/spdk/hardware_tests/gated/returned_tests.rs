@@ -2214,9 +2214,10 @@ fn the_start_refuses_ahead_of_its_launch_where_no_earlier_open_stands_or_its_pro
         probed, "the block listing: NotFound",
         "the start's own probe"
     );
+    let changed = read(&cycle, "00").unwrap_err();
     assert!(
-        read(&cycle, "00").is_err(),
-        "another workload than the cycle's"
+        changed.ends_with("the workload changed behind its first read"),
+        "another workload than the cycle's: {changed}"
     );
     assert!(
         log.borrow().is_empty(),
