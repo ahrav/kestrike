@@ -263,11 +263,11 @@ pub enum Taken {
 /// One owned snapshot of the runtime's counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counters {
-    /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished. A turn records them ahead of the terminals it publishes for the driver, so a caller that holds a completion the driver decided reads counters that hold that turn. A terminal the table wrote itself, at a deadline or at the stop, stands behind no such record: its completion can be in hand while the counters are absent or hold an earlier turn.
+    /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished. A turn records them ahead of the terminals it publishes for the driver, so a caller that holds a completion the driver decided reads counters that hold that turn. A terminal the table wrote itself, at a deadline or at the stop, stands behind no such record: its completion can be in hand while the counters are absent or hold an earlier turn. The classes are the engine's decisions and count no completion: a get the engine completed and the driver then ended `Failed`, for fragments whose manifest names allocation zero, counts as complete.
     pub fetch: Option<FetchReport>,
     /// The gets the engine refused at admission, by cause, as the last finished turn left them; absent until a turn has finished. Each field counts a get once, at its first admission offer that the engine refuses for that cause: later refusals of that get for that cause add nothing, one get can count in more than one field, and a turn that does not offer a get does not refuse it. So each field is the number of gets the engine refused at least once for its cause, at most the gets callers submitted. No field tells how many gets waited or how long one waited, and none counts callers, `Busy` calls that got no ticket, lost packets or the peer's refusals. The request driver keeps the four counts, and the engine's own counts of refused offers reach no field.
     pub refusals: Option<AdmissionRefusals>,
-    /// Entries that are not free at this call: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return. A count, at the width the contract gives every count.
+    /// Entries that hold something at this call, each once: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return. An entry outside the count is not thereby free: one that retired at its last generation, and one a proven stop discharged with its buffer gone, take no further request. A count, at the width the contract gives every count.
     pub entries_in_use: u64,
     /// Calls refused `Busy`.
     pub busy: u64,
@@ -598,7 +598,7 @@ impl Completion {
         self.done().terminal().outcome
     }
 
-    /// The wire status, as the driver's terminal carries it: the engine's retained reason, which can be local, as on a failed get with no endpoint; a failed put's is the owner's. Only a get that ends `Pressure` or `Failed` and a put that ends `Failed` carry one. Absent, the driver observed no status: it does not say that the owner gave none, and it is never the number 0.
+    /// The wire status, as the driver's terminal carries it: the engine's retained reason, which can be local, as on a failed get with no endpoint; a failed put's is the owner's; and the driver's own integrity status on a get the engine completed whose fragments came under a manifest that names allocation zero. Only a get that ends `Pressure` or `Failed` and a put that ends `Failed` carry one. Absent, the driver observed no status: it does not say that the owner gave none, and it is never the number 0.
     pub fn status(&self) -> Option<u16> {
         (self.done().terminal().status).map(|status| status as u16)
     }
