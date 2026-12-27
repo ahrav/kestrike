@@ -2177,7 +2177,28 @@ unsafe impl Disk for SimDisk {
     }
 }
 
+/// The end of a wrapping driver's registrations. The driver that calls [`SimDisk::hold_outer`] keeps this guard
+/// beside its own queue, so the guard drops where the driver drops or gives its device up. Its drop ends every
+/// registration the device holds: no command of that queue can run any longer, so an injection that names one
+/// of their tokens reports no command that can still write its memory.
+#[derive(Debug)]
+pub(crate) struct Outer(Rc<RefCell<Core>>);
+
+impl Drop for Outer {
+    fn drop(&mut self) {
+        // A drop inside an unwind that began under a borrow of the device leaves the registrations as they stand.
+        if let Ok(mut core) = self.0.try_borrow_mut() {
+            core.outer.clear();
+        }
+    }
+}
+
 impl SimDisk {
+    /// The guard that ends this device's registrations of [`hold_outer`](Self::hold_outer) where it drops.
+    pub(crate) fn outer(&self) -> Outer {
+        Outer(Rc::clone(&self.0))
+    }
+
     pub(crate) fn leave_unrung(&mut self, token: CommandToken) {
         let mut core = self.0.borrow_mut();
         let at = core
@@ -2188,7 +2209,8 @@ impl SimDisk {
 
     /// Registers `token` for a command the driver wrapping this device accepted into its own queue. While the
     /// registration stands, [`SimControl::try_inject`] refuses a completion for `token` as `Pending`: the wrapping
-    /// driver may still write the command's memory.
+    /// driver may still write the command's memory. The registration ends at [`settle_outer`](Self::settle_outer),
+    /// at [`drop_outer`](Self::drop_outer), or where the wrapping driver's [`Outer`] drops.
     ///
     /// # Panics
     ///

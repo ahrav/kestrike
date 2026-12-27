@@ -496,6 +496,9 @@ pub(crate) struct Reserving {
     /// How many reservation completions, at the front of `pending`, a pick left out for want of room alone and no
     /// pick has handed over since: the registry's `budget` let each out and the sink had no place left for it.
     left_out: usize,
+    /// Ends the registrations of `pending`'s tokens with the simulated device where the double drops or gives its
+    /// device up, since `pending` goes with it and none of its commands can run any longer.
+    registered: super::super::device::sim::Outer,
 }
 
 #[cfg(test)]
@@ -613,6 +616,7 @@ pub(crate) fn reserving_as(
     cntlid: u16,
 ) -> Reserving {
     Reserving {
+        registered: inner.outer(),
         inner,
         registry: Rc::clone(registry),
         own,
@@ -642,6 +646,8 @@ impl Reserving {
         }
     }
 
+    /// The simulated device, with the double's queue ended: the device keeps no registration of a reservation
+    /// command the double held.
     pub(crate) fn into_disk(self) -> SimDisk {
         self.inner
     }
@@ -872,7 +878,7 @@ impl Reserving {
     }
 }
 
-// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets at most one completion, and exactly one unless its command's execution unwinds between its pop and its push or a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. Each accepted reservation token is registered with the simulated device from its submit until its completion reaches the caller's sink or a `Stopped` quiesce, and that device refuses an injection that names a registered token, so an injected completion reports no command that can still write its memory. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call; with `limits` set it forwards none to that device, so medium commands stay refused while a scripted statement stands, and with `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick takes each reservation command out of `pending`, executes it and pushes its one completion, so each pushed completion is its token's one report. A command not pushed stays pending for a later pick, but for one whose execution unwinds between its pop and its push: that command is gone, with no completion, which keeps memory safe: its range is never written again, and the table keeps the buffer until a proven stop. No case scripts that unwind. A spent pick and a pick that `gone_at_pick` fails return ahead of the hand-over and of the simulated device's pick: each takes no command out of `pending` and pushes nothing. Where a pick left ready reservation completions out for want of room alone, a later pick hands those over first, as many as its room and the registry's `budget` take, and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves the completions handed over pushed, once, and every other reservation command pending for a later pick; in every other pick that reaches the simulated device's pick, that pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes.
+// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets at most one completion, and exactly one unless its command's execution unwinds between its pop and its push or a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. Each accepted reservation token is registered with the simulated device from its submit until its completion reaches the caller's sink, a `Stopped` quiesce, or the end of the double, by its drop or by `into_disk`, where its queue goes with it; that device refuses an injection that names a registered token, so an injected completion reports no command that can still write its memory. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call; with `limits` set it forwards none to that device, so medium commands stay refused while a scripted statement stands, and with `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick takes each reservation command out of `pending`, executes it and pushes its one completion, so each pushed completion is its token's one report. A command not pushed stays pending for a later pick, but for one whose execution unwinds between its pop and its push: that command is gone, with no completion, which keeps memory safe: its range is never written again, and the table keeps the buffer until a proven stop. No case scripts that unwind. A spent pick and a pick that `gone_at_pick` fails return ahead of the hand-over and of the simulated device's pick: each takes no command out of `pending` and pushes nothing. Where a pick left ready reservation completions out for want of room alone, a later pick hands those over first, as many as its room and the registry's `budget` take, and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves the completions handed over pushed, once, and every other reservation command pending for a later pick; in every other pick that reaches the simulated device's pick, that pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes.
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
@@ -1584,6 +1590,95 @@ fn an_injection_that_names_a_reservation_command_the_double_holds_is_refused_as_
         "the Report's completion reached the caller, so the control accepts a second report for its token"
     );
     assert_eq!(picked(&mut driver, ROOM), (vec![100], true));
+}
+
+/// The registrations of a double end with the double. A Report waits under a budget of zero and an injection that
+/// names its token is refused as pending. Once the double has given its device up through `into_disk`, or has
+/// dropped, its queue is gone and the Report can run no longer, and the device accepts an injection for the
+/// token. A device that keeps the registration behind the double's end refuses that injection as pending with no
+/// command left that could write the page.
+#[test]
+fn an_injection_that_names_a_report_of_a_double_that_is_gone_is_accepted() {
+    use super::super::device::sim::{Injection, ScriptKind, ScriptReason, ScriptRefusal};
+    use super::super::volume_fixture::{BUFFER, device_with};
+    for extracted in [true, false] {
+        let mut page = [0u8; 4096];
+        let (disk, control) = device_with(7, BUFFER);
+        let (mut driver, registry) = reserving(disk);
+        let limits = driver
+            .reservation_limits()
+            .expect("premise: the double advertises reservation limits");
+        let memory = page_range(&mut page, limits.report_bytes());
+        registry.borrow_mut().budget = Some(0);
+        let token = CommandToken::from_raw(100);
+        let report = ReservationCommand::Report { not_before: 0 };
+        // SAFETY: the page backs this Report alone, no reference to `page` is live, and the page outlives `driver`,
+        // whose end below ends the Report with its queue.
+        unsafe { driver.submit_reservation(token, report, memory) }
+            .expect("premise: the driver accepts a Report");
+        let second = Completion {
+            token,
+            status: DeviceStatus::Nvme(0),
+        };
+        let pending = ScriptRefusal {
+            kind: ScriptKind::Injection,
+            reason: ScriptReason::Pending(token),
+        };
+        assert_eq!(
+            control.try_inject(second, Injection::Duplicate),
+            Err(pending),
+            "extracted {extracted}: premise: the double holds the Report, so the control refuses a completion for its token"
+        );
+        let disk = if extracted {
+            Some(driver.into_disk())
+        } else {
+            drop(driver);
+            None
+        };
+        assert_eq!(
+            control.try_inject(second, Injection::Duplicate),
+            Ok(()),
+            "extracted {extracted}: the double's queue ended with it, so no Report of the token can run"
+        );
+        drop(disk);
+    }
+}
+
+/// The device refuses an injection for the tokens a double holds and for no other. A Report waits under a budget
+/// of zero, and an injection that names a token no command carries is accepted and goes out at the next pick,
+/// beside the Report the budget still holds. A device that refuses every injection while a double holds a
+/// reservation command passes the cases that inject the held token alone.
+#[test]
+fn an_injection_that_names_another_token_passes_while_the_double_holds_a_report() {
+    use super::super::device::sim::Injection;
+    use super::super::volume_fixture::{BUFFER, device_with};
+    const ROOM: usize = 2;
+    let mut page = [0u8; 4096];
+    let (disk, control) = device_with(7, BUFFER);
+    let (mut driver, registry) = reserving(disk);
+    let limits = driver
+        .reservation_limits()
+        .expect("premise: the double advertises reservation limits");
+    let memory = page_range(&mut page, limits.report_bytes());
+    registry.borrow_mut().budget = Some(0);
+    let report = ReservationCommand::Report { not_before: 0 };
+    // SAFETY: the page backs this Report alone, no reference to `page` is live, and the page outlives `driver`.
+    unsafe { driver.submit_reservation(CommandToken::from_raw(100), report, memory) }
+        .expect("premise: the driver accepts a Report");
+    let other = Completion {
+        token: CommandToken::from_raw(101),
+        status: DeviceStatus::Nvme(0),
+    };
+    assert_eq!(
+        control.try_inject(other, Injection::Foreign),
+        Ok(()),
+        "no command carries token 101, so the held Report's registration does not refuse it"
+    );
+    assert_eq!(
+        picked(&mut driver, ROOM),
+        (vec![101], true),
+        "the injection goes out, and the budget still holds the Report"
+    );
 }
 
 /// A reservation submit whose token an injection already posted breaks the driver's precondition, as a data submit
