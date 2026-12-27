@@ -6950,3 +6950,18 @@ fn a_named_pipe_with_no_writer_where_the_executable_is_read_gives_no_digest_insi
         "a read that waits for the pipe's writer gives no build inside three seconds"
     );
 }
+
+/// A device node where the executable's file is read gives a build with no digest: `/dev/null` opens at once
+/// and reads as a file of no bytes, and `of` takes a regular file alone. A read that refused a pipe alone
+/// would state for it the digest of no bytes.
+#[test]
+fn a_device_node_where_the_executable_is_read_gives_no_digest() {
+    assert_eq!(
+        BuildIdentity::of(std::path::Path::new("/dev/null")),
+        BuildIdentity {
+            era: records::ERA,
+            digest: None
+        },
+        "a read that takes a device node states the digest of the bytes it read there"
+    );
+}
