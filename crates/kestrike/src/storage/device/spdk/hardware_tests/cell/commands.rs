@@ -3474,10 +3474,10 @@ pub(crate) fn check_as<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
-    check_with(var, (owner, caller), seams, clock, out, None)
+    check_with(var, (owner, caller), seams, clock, out, (None, None))
 }
 
-pub(crate) fn check_with<C: Call>(
+pub(crate) fn check_with<'p, C: Call>(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
     seams: (
@@ -3486,7 +3486,7 @@ pub(crate) fn check_with<C: Call>(
     ),
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
-    publisher: Option<Publish<'_>>,
+    (seam, pin): (impl Into<Seam<'p>>, Option<&mut Option<std::fs::File>>),
 ) -> i32 {
     commanded(var, (owner, caller), |exercise| {
         let seen = Seen {
@@ -3496,7 +3496,7 @@ pub(crate) fn check_with<C: Call>(
         let held = (owner, &seen);
         match super::holds::checked_ahead(var, &exercise) {
             Ok(None) => super::holds::plain_check(var, seams, |seams| {
-                checked_held_with(exercise, owner, &seen, seams, clock, out, publisher)
+                checked_held_with(exercise, owner, &seen, seams, clock, out, (seam, pin))
             }),
             Ok(Some(instant)) => {
                 super::holds::held_check(var, exercise, held, seams, clock, out, instant)
@@ -3518,10 +3518,10 @@ pub(crate) fn checked_held<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
-    checked_held_with(exercise, owner, seen, seams, clock, out, None)
+    checked_held_with(exercise, owner, seen, seams, clock, out, (None, None))
 }
 
-fn checked_held_with<C: Call>(
+fn checked_held_with<'p, C: Call>(
     mut exercise: Exercise,
     owner: u32,
     seen: &Seen,
@@ -3531,7 +3531,7 @@ fn checked_held_with<C: Call>(
     ),
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
-    publisher: Option<Publish<'_>>,
+    (seam, pin): (impl Into<Seam<'p>>, Option<&mut Option<std::fs::File>>),
 ) -> i32 {
     let configured = outside_state(&exercise.base.state, &inputs(&exercise));
     let held = match configured.and_then(|()| state_held(&exercise.base.state, owner)) {
@@ -3539,8 +3539,10 @@ fn checked_held_with<C: Call>(
         Err(reason) => return usage(&reason),
     };
     exercise.base.state = pinned(&held);
-    let exit = checked(&exercise, seen, seams, clock, out, publisher);
-    drop(held);
+    let exit = checked(&exercise, seen, seams, clock, out, seam);
+    if let (0, Some(pin)) = (exit, pin) {
+        *pin = Some(held);
+    }
     exit
 }
 

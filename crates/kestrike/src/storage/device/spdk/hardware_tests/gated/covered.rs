@@ -2,15 +2,14 @@
 //! `Invalidate` of the tenure ahead, at that row's version, and then one `Get` of the key.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::path::Path;
 
 use serde_json::Value;
 
 use super::super::cell::binding::Host;
 use super::super::cell::channel::{Call, Replied};
-use super::super::cell::commands::{
-    Put, Var, check_as, check_with, last_open, pinned, state_held, stated_as, told,
-};
+use super::super::cell::commands::{Put, Seam, Var, check_as, check_with, last_open, pinned, told};
 use super::super::cell::exercise::Exercise;
 use super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
 use super::super::cell::ops::{Op, Request};
@@ -140,41 +139,38 @@ pub(crate) fn failed(printed: &mut Vec<u8>, report: &[u8], rule: &str) -> Option
     Some(format!("{report}\n").into_bytes())
 }
 
-type Report = Option<(String, Vec<u8>)>;
+type Handed = (
+    Option<File>,
+    Option<(String, Vec<u8>)>,
+    Option<(Ledger, Book)>,
+);
 
 pub(crate) fn covered_as<C: Call>(
-    var: Var<'_>,
-    (owner, caller): (u32, (u32, &Host)),
+    mut exercise: Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    (printed, report): (&mut Vec<u8>, Report),
+    printed: &mut Vec<u8>,
+    handed: Handed,
 ) -> i32 {
     let ended = |why: String| {
         told(format_args!("{why}"));
         1
     };
-    let mut exercise = match stated_as(var, (owner, caller)) {
-        Ok(exercise) => exercise,
-        Err(why) => return usage(&why),
-    };
-    let Some((name, report)) = report else {
-        return usage(
-            "the cell's check handed over no report: a check of a replace takes no instant of a hold",
-        );
+    let (held, (name, report), (ledger, book)) = match handed {
+        (Some(held), Some(report), Some(kept)) => (held, report, kept),
+        (None, None, None) => {
+            return usage(
+                "the cell's check handed over no report: a check of a replace takes no instant of a hold",
+            );
+        }
+        _ => {
+            let why = "the cell's check exited 0 and handed over no state directory, no report or no ledger";
+            return ended(why.to_owned());
+        }
     };
     let Some(result) = stated(printed) else {
         return ended("the cell's check printed no one RESULT line".to_owned());
     };
-    let held = match state_held(&exercise.base.state, owner) {
-        Ok(held) => held,
-        Err(why) => return usage(&why),
-    };
     exercise.base.state = pinned(&held);
-    let dir = exercise.base.state.clone();
-    let (ledger, book) = match Book::open(&dir, &exercise.header()) {
-        Ok(Some(read)) => read,
-        Ok(None) => return ended("no ledger stands behind the cell's check".to_owned()),
-        Err(why) => return usage(&why),
-    };
     let judged = match result["ok"] == true {
         true => (exercise.snapshot().map_err(|why| (2, why))).and_then(|workload| {
             let (pattern, _) = exercise.shaped(&workload, None).map_err(|why| (2, why))?;
@@ -194,7 +190,7 @@ pub(crate) fn covered_as<C: Call>(
         }
     };
     let published = match report {
-        Some(report) => state::publish(&dir, &name, &report),
+        Some(report) => state::publish(&exercise.base.state, &name, &report),
         None => Err(std::io::ErrorKind::InvalidData.into()),
     };
     drop(book);
@@ -226,12 +222,11 @@ pub(crate) fn checked<C: Call, D: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     printed: &mut Vec<u8>,
 ) -> i32 {
-    let replaced = Exercise::read(var)
-        .is_ok_and(|exercise| (exercise.event, exercise.arm) == (Event::Replace, Arm::Event));
-    if !replaced {
-        return check_as(var, caller, (listening, connect_cell), clock, printed);
-    }
-    let mut report = None;
+    let exercise = match Exercise::read(var) {
+        Ok(exercise) if (exercise.event, exercise.arm) == (Event::Replace, Arm::Event) => exercise,
+        _ => return check_as(var, caller, (listening, connect_cell), clock, printed),
+    };
+    let (mut report, mut kept, mut held) = (None, None, None);
     let mut hold = |_: &Path, name: &str, bytes: &[u8], _: Put| {
         report = Some((name.to_owned(), bytes.to_vec()));
         Ok(())
@@ -245,9 +240,10 @@ pub(crate) fn checked<C: Call, D: Call>(
         }
     };
     let seams = (listening, once);
-    match check_with(var, caller, seams, clock, printed, Some(&mut hold)) {
+    let handed = (Seam::keeping(&mut hold, &mut kept), Some(&mut held));
+    match check_with(var, caller, seams, clock, printed, handed) {
         _ if again.get() => 2,
-        0 => covered_as(var, caller, connect, (printed, report)),
+        0 => covered_as(exercise, connect, printed, (held, report, kept)),
         exit => exit,
     }
 }
