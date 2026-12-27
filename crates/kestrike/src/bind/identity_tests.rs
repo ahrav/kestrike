@@ -9906,7 +9906,8 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
 /// a file are refused as well, since the call opens no name above them. `ELOOP` refuses, and so does every other
 /// answer: an error outside the table, as a
 /// kernel or a system call policy with no `openat2` gives; an answer of 0, which is no descriptor of the call's
-/// and leaves descriptor 0 as it was; and an answer below -1, for which the call writes no error number, so
+/// and leaves descriptor 0 as it was; a positive number at which no descriptor stands, which is no descriptor
+/// of the call's either; and an answer below -1, for which the call writes no error number, so
 /// the number an earlier call left, `ENOENT` or `ENOTDIR`, decides nothing, also for a name that the plain
 /// lookup finds absent. Each refusal is an error of a kind other than `NotFound`, so a caller that reads
 /// `NotFound` as absence reads none. The rule makes one `openat2` call for an entry that stands under `proc`, a
@@ -9950,7 +9951,11 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
             };
             let before = standard_input();
             assert!(before.is_some(), "premise: descriptor 0 is open");
-            let rows: [(Answer, &Path, &Shown, usize, &str); 14] = [
+            assert!(
+                fs::metadata(format!("/proc/self/fd/{}", std::os::fd::RawFd::MAX)).is_err(),
+                "premise: no descriptor stands at the highest number"
+            );
+            let rows: [(Answer, &Path, &Shown, usize, &str); 15] = [
                 (
                     None,
                     &boot,
@@ -10007,6 +10012,13 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
                     "0, no descriptor of the call's",
                 ),
                 (Some(Ok(-4096)), &boot, &refused, 1, "a number below -1"),
+                (
+                    Some(Ok(i64::from(std::os::fd::RawFd::MAX))),
+                    &boot,
+                    &refused,
+                    1,
+                    "a positive number at which no descriptor stands",
+                ),
             ];
             for (answer, entry, expected, calls, what) in rows {
                 let mut asked = 0;

@@ -647,20 +647,42 @@ pub(crate) fn identifies(
     Ok(())
 }
 
-/// `adopted` owns the descriptor an open returned as `result`, once
-/// [`returned`] admits it as a descriptor number: the returned `File`
-/// closes it on drop. A failed open and a result of 0 own nothing.
-/// `EBADF` from `F_GETFD` identifies a closed descriptor. `adopted` closes
-/// the descriptor when `F_GETFD` returns `-1` with an `errno` other than `EBADF`.
-/// [`returned`] reads a negative `result` against the calling thread's `errno`, so the caller passes `result` to `adopted` before any other call sets `errno`.
+/// `adopted` owns the descriptor an open returned as `result`: the
+/// returned `File` closes it on drop. It reads `result` as a raw system
+/// call returns it. A result of -1 is a failed open, whose error carries
+/// the calling thread's `errno` as its OS code where that number lies in
+/// `1..=4095`. A result of 0 and a result below -1 are refused with
+/// `InvalidData` and no OS code: a seccomp filter's `SECCOMP_RET_ERRNO`
+/// answer can return 0 for a call that returns a descriptor number, and
+/// the kernel writes `errno` for -1 alone. Each of these owns nothing and
+/// closes nothing.
+///
+/// A positive `result` is owned only once `F_GETFD` reads the number as an
+/// open descriptor. Where that read fails with `EBADF`, no descriptor
+/// stands at the number: `adopted` refuses it with `InvalidData` and no OS
+/// code, and neither owns nor closes it. Where the read fails with any
+/// other error, the number's status is unknown: `adopted` closes the
+/// number, which the caller's contract makes the open's own, and refuses
+/// it the same way.
+///
+/// The read shows that the number is open and no more. Where another
+/// party answered the open in the kernel's place with a number at which
+/// the process already holds a descriptor, `adopted` owns that descriptor
+/// and the returned `File` closes it.
+///
+/// The caller passes `result` to `adopted` before any other call sets the
+/// calling thread's `errno`, which a negative `result` is read against.
 ///
 /// # Safety
 ///
-/// `result` must be the value `raw` returned for a system call, named by
-/// `call`, that opens a descriptor, with no other use of that value
-/// between the call and this one, so that a positive `result` the kernel
-/// gave is a new descriptor with no other owner.
-pub(crate) unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<File> {
+/// `result` must be the value that a raw system call returned on the
+/// calling thread, by the `syscall` convention of -1 with `errno` set for
+/// a failure, for a call, named by `call`, that opens a descriptor and
+/// returns its number. The caller must have made no other use of that
+/// value between the call and this one, and nothing else may own the
+/// number the call opened, so that a positive `result` the kernel gave is
+/// a new descriptor that the returned `File` alone owns.
+pub unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<File> {
     let number = returned(call, result)?;
     let words = [Word::from(number), Word::from(libc::F_GETFD), 0, 0, 0, 0];
     // SAFETY: `fcntl` takes the number and `F_GETFD` by value.

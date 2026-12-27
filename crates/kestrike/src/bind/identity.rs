@@ -24,7 +24,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
@@ -2534,7 +2534,10 @@ impl Host {
     /// the kernel. Under such a party an absent entry whose last name is a
     /// link that dangles through a link to a held place passes: the call
     /// opens the name above the entry, not the route the link's text
-    /// takes.
+    /// takes. And a positive answer is taken as the kernel's once a
+    /// descriptor stands at its number: a party that answers with a number
+    /// the process already holds passes the entry unchecked, and the probe
+    /// closes that descriptor as its own.
     ///
     /// # Errors
     ///
@@ -3801,12 +3804,19 @@ struct OpenHow {
 
 /// Opens `at` through `openat2` with `flags`, resolved by the rules of
 /// `resolve`: from the directory `from` holds, or from the working directory
-/// and, for an absolute path, the root where `from` is `None`. An answer of
-/// 0 and an answer below -1 read as a refused open with no error number of
-/// the kernel's. That holds for a descriptor 0 of the kernel's own as well,
-/// which a process with descriptor 0 closed ahead of the call gets: the
-/// open is refused, and the descriptor stays open and owned by nobody.
-/// `openat2` needs Linux 5.6 or later.
+/// and, for an absolute path, the root where `from` is `None`. The call's
+/// answer is read by [`kept_threads::descriptor::adopted`], the one reader
+/// of a raw answer that is a descriptor. An answer of 0 and an answer below
+/// -1 read as a refused open with no error number of the kernel's, and so
+/// does a positive answer at which no descriptor stands; none of them is
+/// owned or closed. That holds for a descriptor 0 of the kernel's own as
+/// well, which a process with descriptor 0 closed ahead of the call gets:
+/// the open is refused, and the descriptor stays open and owned by nobody.
+/// A positive answer at which a descriptor stands is taken as the kernel's.
+/// The read of the number shows an open number and no more, so where
+/// another party answers with a number the process already holds, that
+/// descriptor is owned here and closed at the drop. `openat2` needs Linux
+/// 5.6 or later.
 fn opened(from: Option<&File>, at: &Path, flags: libc::c_int, resolve: u64) -> io::Result<File> {
     let path = CString::new(at.as_os_str().as_bytes())?;
     let how = OpenHow {
@@ -3829,30 +3839,12 @@ fn opened(from: Option<&File>, at: &Path, flags: libc::c_int, resolve: u64) -> i
     // buffers as read-only.
     let words = [Word::from(from), path, how, size, 0, 0];
     let opened = unsafe { raw(libc::SYS_openat2, words) };
-    match opened {
-        -1 => return Err(io::Error::last_os_error()),
-        // The call writes the error number for an answer of -1 alone. A
-        // lower answer is none of the kernel's for this call, and the
-        // number an earlier call left says nothing of it.
-        ..=-2 => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "openat2 answered a number below -1",
-            ));
-        }
-        // A system call filter's error answer can return 0. Owning that
-        // value would close the process's standard input, so it reads as a
-        // refused open and stays as it is, owned by nobody. A descriptor 0
-        // that the kernel did open, where standard input was closed ahead
-        // of the call, stays open and unowned the same way.
-        0 => return Err(io::Error::other("openat2 answered descriptor 0")),
-        _ => {}
-    }
-    let opened = RawFd::try_from(opened).map_err(io::Error::other)?;
-    // SAFETY: the premise is that the kernel gave this positive answer. It
-    // is then a descriptor the kernel opened for this call, which nothing
-    // else owns.
-    Ok(unsafe { File::from_raw_fd(opened) })
+    // SAFETY: `opened` is what the raw call of `openat2`, a call that opens
+    // a descriptor and returns its number, returned on this thread, with no
+    // call and no other use of the value between the two. The premise is
+    // that the kernel gave a positive answer: it is then a descriptor the
+    // kernel opened for this call, which nothing else owns.
+    unsafe { kept_threads::descriptor::adopted("openat2", opened) }
 }
 
 /// The directory `at` below `root`, opened as a path alone, with no link
