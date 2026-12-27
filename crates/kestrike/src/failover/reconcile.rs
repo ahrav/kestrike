@@ -322,8 +322,8 @@ use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     AttachmentEvent, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
-    LayoutRefusal, Lineage, MAX_EVENTS, Reach, ShardRecord, SuccessorRule, VolumeId, VolumeRecord,
-    VolumeState, attachment_key,
+    LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, SuccessorRule, VolumeId,
+    VolumeRecord, VolumeState, attachment_key,
 };
 use crate::failover::report::HostReport;
 use crate::failover::retire::{Retirement, Role, Target};
@@ -1214,6 +1214,7 @@ pub enum ReconcileError {
     Unlisted,
     RowUnlisted,
     RowMismatch,
+    VolumeRecorded(VolumeId),
 }
 
 impl From<StoreError> for ReconcileError {
@@ -1373,17 +1374,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         first: &FirstProvisioned,
         record: ShardRecord,
     ) -> Result<Read<ShardRecord>, ReconcileError> {
-        let unclean = record.spare.is_some()
-            || record.standby.is_some()
-            || record.checkpoint.is_some()
-            || record.attempts != 0
-            || record.cut != 0
-            || !record.ancestry.as_slice().is_empty()
-            || record.label.is_some()
-            || record.binding.is_some();
-        if unclean {
-            return Err(ReconcileError::Unclean);
-        }
+        clean(&record)?;
         if (first.shard, first.volume) != (record.shard, record.active) {
             return Err(ReconcileError::Conflict);
         }
@@ -1399,6 +1390,29 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             },
             done => Ok(done?),
         }
+    }
+
+    pub fn create_first(
+        &mut self,
+        record: ShardRecord,
+        layout: Layout,
+        era: u32,
+    ) -> Result<Read<ShardRecord>, ReconcileError> {
+        clean(&record)?;
+        creatable(&layout, era)?;
+        self.client.check_shard(&record)?;
+        match self.client.read::<ShardRecord>(Key::Shard(record.shard)) {
+            Err(StoreError::Absent) => {}
+            held => return created(held?, &record),
+        }
+        let volume = record.active;
+        let first = self
+            .provision_first(record.shard, volume, layout, record.owner, era)
+            .map_err(|error| match error {
+                ReconcileError::Conflict => ReconcileError::VolumeRecorded(volume),
+                error => error,
+            })?;
+        self.create_shard(&first, record)
     }
 
     #[cfg(test)]
@@ -1418,9 +1432,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         volume: VolumeId,
         layout: Layout,
+        host: Host,
+        era: u32,
     ) -> Result<FirstProvisioned, ReconcileError> {
         layout.check_floor().map_err(ReconcileError::Layout)?;
-        let record = provisioning(shard, volume, layout);
+        let record = VolumeRecord {
+            state: VolumeState::Fresh,
+            next: 1,
+            events: Vec::from([first_attach(host, era, None)]),
+            ..provisioning(shard, volume, layout)
+        };
         match self.client.create(Key::Volume(volume), record) {
             Err(StoreError::Refused(Refusal::Condition)) => Err(ReconcileError::Conflict),
             created => {
@@ -4374,6 +4395,28 @@ fn first_attach(host: Host, era: u32, instance: Option<InstanceId>) -> Attachmen
         era,
         instance,
     }
+}
+
+fn clean(record: &ShardRecord) -> Result<(), ReconcileError> {
+    let unclean = record.spare.is_some()
+        || record.standby.is_some()
+        || record.checkpoint.is_some()
+        || record.attempts != 0
+        || record.cut != 0
+        || !record.ancestry.as_slice().is_empty()
+        || record.label.is_some()
+        || record.binding.is_some();
+    match unclean {
+        true => Err(ReconcileError::Unclean),
+        false => Ok(()),
+    }
+}
+
+fn creatable(layout: &Layout, era: u32) -> Result<(), ReconcileError> {
+    layout.check_created().map_err(ReconcileError::Layout)?;
+    (era >= MIN_ERA)
+        .then_some(())
+        .ok_or(ReconcileError::Conflict)
 }
 
 /// `held` is foreign only when it names a shard other than `shard`. [`belongs`] requires a named shard for a
