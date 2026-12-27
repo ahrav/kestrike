@@ -31,7 +31,7 @@
 //! them; [`REFUSED`] for a command line or a configuration that is refused, ahead of the supervisor's lock,
 //! and behind a child that ended with the status of a refusal; and [`CYCLE`] behind a child whose store
 //! cycle ended. The unit restarts the supervisor behind every status but [`REFUSED`] and [`CYCLE`]. `status`
-//! ends with [`STOPPED`] where it read the record, whether or not its standard output took the two lines,
+//! ends with [`STOPPED`] where it read the record, whether or not its standard output took the lines,
 //! with [`FAILED`] where the record cannot be read, and with [`REFUSED`] as `supervise` does.
 //!
 //! What the calling process owes the shell (the text of the shell's `supervise`), and how this word holds
@@ -93,7 +93,7 @@ use kestrike::native::Handoff;
 
 use crate::run::{Words, exited};
 
-/// A stop request was carried out and no child is left; for `status`, the record was read and its two lines
+/// A stop request was carried out and no child is left; for `status`, the record was read and its lines
 /// were handed to standard output.
 pub(crate) const STOPPED: u8 = 0;
 /// The command ended short behind a configuration it accepted.

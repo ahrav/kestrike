@@ -22,6 +22,11 @@
 //!   is the end of its child. A word of [`LABELS`] reads as its label. Any other word of that form reads
 //!   as [`EndLabel::Unknown`], which preserves the word, and its line is the newest end where it is the
 //!   last `end` line (NEWEST-BY-ORDER).
+//! - STATUS-BY-TABLE: a `status` line counts only where its phase, and its withdrawal label where it
+//!   carries one, are names of the report's two tables as the reading build holds them. END-BY-FORM does
+//!   not reach it: a `status` line under a name that a later build added is passed over, so the reading
+//!   then holds the phase and the withdrawal label of the lines ahead of it. A record is therefore read
+//!   with the build that wrote it or a later one.
 //! - KEPT-LINES-OF-THE-NEWEST-START: the kept lines a reading returns are `line` lines that stand behind the
 //!   newest start and name its volume and its incarnation, the newest [`KEPT_LINES`] of them. A line of an
 //!   earlier start, and one that names another volume, is never returned.
