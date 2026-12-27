@@ -1272,7 +1272,8 @@ view that finds its volume record at another version than the owner last
 read reads the shard record once more (`Client::read_view` in
 `crates/kestrike/src/storage/store/client.rs`), so an owner makes one read
 more for each of its views that meets a commit of its volume record, and at
-most `3 / view_us` a second: 60 at a `view_us` of 50,000 microseconds and
+most `3 / view_us` a second beside one view for each run of failed step
+writes (below): 60 at a `view_us` of 50,000 microseconds and
 1.2 at 2,500,000. Each of these reads is one strongly consistent `GetItem`
 of an item below 4 KB, which DynamoDB counts as one read capacity unit: a
 volume record encodes to at most 951 bytes and a shard record to at most
@@ -1318,7 +1319,13 @@ service's rate
 beside it, and a write capacity at or above the owners' writes. The store
 class sends each request once, so a read the table throttles is a failed
 read and a write it throttles ends with an unknown outcome
-(`crates/kestrike/src/storage/store/dynamo.rs`). A start whose role read
+(`crates/kestrike/src/storage/store/dynamo.rs`). Behind a step's write that
+ends with a store error, the owner sends one view and one step ahead of
+their periods, and behind a second such write before a step commits it
+waits for the period (`Duties::stepped` in
+`crates/kestrike/src/host/duties.rs`). So each run of failed step writes
+costs one view's reads and one write more, and an owner whose every write
+fails sends one view and one step each view period. A start whose role read
 fails ends `Rerun::Records` and comes up no sooner than its supervisor's
 next run (`crates/kestrike/src/host/incarnation.rs`), so a table below the
 owners' rate costs starts, the planned restarts among them.
