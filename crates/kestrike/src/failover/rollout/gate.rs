@@ -2757,7 +2757,8 @@ impl Gate {
                 let (record, &before) = (fact.record).zip(self.owners.get(&fact.shard))?;
                 let kept = match self.last_read.get(&fact.shard) {
                     Some(&last) => last == record.owner,
-                    None => before.0 == record.owner || self.stepped(fact.shard, before, record),
+                    None if before.0 == record.owner => return None,
+                    None => self.stepped(fact.shard, before, record),
                 };
                 Some((fact.shard, record.owner, kept))
             })
