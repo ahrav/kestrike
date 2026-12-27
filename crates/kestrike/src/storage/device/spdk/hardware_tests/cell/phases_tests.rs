@@ -6,7 +6,6 @@ use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -18,17 +17,17 @@ use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape, Turn};
 use super::owner_tests::{Exchange, Scratch};
 use super::phases::{
-    Bench, FLOOR, PHASES, Peer, Plan, ROOM_MOST, Ran, Runner, STEP_HELD, Step, Stretch, WATCH,
-    ended_behind, five_phases, gate_turn, gated, read_whole as read_at_once,
+    Bench, FLOOR, PHASES, Peer, Plan, Ran, Runner, Step, Stretch, WATCH, five_phases, gate_turn,
+    gated, packet_bytes,
 };
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
 use super::state;
 use super::tape::{Header, Tape};
 use super::timed::Sample;
-use super::tools::{readable, threaded};
+use super::tools::readable;
 use crate::storage::device::sim::{QuiesceMode, SimControl};
-use crate::storage::os::{LinuxPlatform, Platform};
+use crate::storage::os::{LinuxPlatform, OsCode, Platform};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
@@ -181,9 +180,8 @@ impl<'a, 'c, const POLLS: usize> Watched<'a, 'c, POLLS> {
     }
 
     fn attaching(&mut self, authority: &ServingAuthority) {
-        let warm = super::binding::warm_sourced(authority);
-        self.fallback = self.warmed && !warm;
-        self.warmed |= warm;
+        self.fallback = self.warmed && authority.warm().is_none();
+        self.warmed |= authority.warm().is_some();
         self.writes = None;
     }
 }
@@ -2943,72 +2941,15 @@ fn stepping_refuses_one_pipe_s_two_ends_with_their_status_flags_unchanged_and_a_
     assert_eq!(flags(&looks), before.map(|flags| flags | libc::O_NONBLOCK));
 }
 
-/// A pipe that grows between the reading of its capacity and the read of `go` can hold more than `room` bytes.
 #[test]
-fn a_read_of_go_returns_what_its_room_holds_and_refuses_one_byte_more() {
-    let room = 8;
-    let read_of = |bytes: usize| {
-        let (go, mut release) = std::io::pipe().unwrap();
-        release.write_all(&vec![b'x'; bytes]).unwrap();
-        drop(release);
-        let mut buffer = Vec::new();
-        let read = read_at_once(&go, room, &mut buffer);
-        let empty = read.is_ok() || buffer.is_empty();
-        assert!(empty, "a refused read leaves the buffer empty");
-        read.map_err(|error| error.kind())
-    };
-    assert_eq!(read_of(0), Ok(0));
-    assert_eq!(read_of(room), Ok(room));
-    let over = Err(std::io::ErrorKind::InvalidData);
-    assert_eq!(read_of(room + 1), over);
-
-    let (mut go, mut release) = std::io::pipe().unwrap();
-    release.write_all(b"x").unwrap();
-    let mut buffer = vec![0; 4];
-    let above = read_at_once(&go, ROOM_MOST + 1, &mut buffer);
-    let refused = Err(std::io::ErrorKind::InvalidInput);
-    assert_eq!(above.map_err(|error| error.kind()), refused);
-    assert!(buffer.is_empty() && buffer.capacity() < ROOM_MOST);
-    let mut kept = [0; 1];
-    go.read_exact(&mut kept).unwrap();
-    assert_eq!(kept, *b"x", "a refused pipe keeps its byte");
-}
-
-fn resized(end: &impl AsRawFd, bytes: usize) {
-    let size = libc::c_int::try_from(bytes).unwrap();
-    // SAFETY: `F_SETPIPE_SZ` takes only the descriptor, command and size arguments, and `end` holds the descriptor open.
-    let set = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETPIPE_SZ, size) };
-    assert_eq!(set, size, "{}", std::io::Error::last_os_error());
-}
-
-#[test]
-fn a_wait_takes_a_packet_whole_behind_every_count_of_stream_pages_its_pipe_can_hold() {
-    const SLOTS: usize = 16;
-    let page = LinuxPlatform.page_size().unwrap();
-    for made in [SLOTS, 2] {
-        for ahead in 0..SLOTS - 1 {
-            let (go, mut release) = std::io::pipe().unwrap();
-            let (_word, ready) = std::io::pipe().unwrap();
-            resized(&release, made * page);
-            let mut step = Step::new(stepped(go, ready)).unwrap();
-            resized(&release, SLOTS * page);
-            let stream = "s".repeat(ahead * page + 4);
-            release.write_all(format!("{stream}\n").as_bytes()).unwrap();
-            // SAFETY: `F_SETFL` takes only the descriptor, command and flag arguments, and `release` holds the descriptor open.
-            let set = unsafe { libc::fcntl(release.as_raw_fd(), libc::F_SETFL, libc::O_DIRECT) };
-            assert_eq!(set, 0);
-            let packet = "p".repeat(page - 1);
-            let sent = release.write(format!("{packet}\n").as_bytes());
-            assert_eq!(sent.ok(), Some(page));
-            let mut clock = ticks(1);
-            for word in [&stream, &packet] {
-                let waited = released(&mut step, word, (&mut clock, secs(80)), &mut || {});
-                let read = waited.map_err(|cut| cut.what);
-                let row = format!("made at {made} slots, {ahead} pages ahead: {}", word.len());
-                assert_eq!(read, Ok(()), "{row}");
-            }
-        }
-    }
+fn the_go_read_buffer_holds_one_page_and_no_less_than_pipe_buf_and_an_unread_page_size_is_refused()
+{
+    let sized = |page| packet_bytes(page).map_err(|error| error.raw_os_error());
+    assert_eq!(libc::PIPE_BUF, 4096);
+    assert_eq!(sized(Ok(4096)), Ok(4096));
+    assert_eq!(sized(Ok(65_536)), Ok(65_536));
+    assert_eq!(sized(Ok(1024)), Ok(4096));
+    assert_eq!(sized(Err(OsCode(libc::EINVAL))), Err(Some(libc::EINVAL)));
 }
 
 /// `packet_pipe` returns the read end and the write end of a packet-mode pipe, whose write end holds `O_DIRECT` in its status flags.
@@ -3050,7 +2991,6 @@ fn a_wait_on_a_packet_mode_go_keeps_the_bytes_behind_its_word_for_the_next_wait(
     release.write_all(b"steady\n").unwrap();
     let waited = released(&mut step, "steady", (&mut clock, secs(16)), &mut || {});
     assert_eq!(waited.map_err(|cut| cut.what), Err("step".to_owned()));
-    assert_eq!(replied(&mut step).as_deref(), Some("clock"));
 
     let page = LinuxPlatform.page_size().unwrap();
     assert!(page >= 4096);
@@ -3202,7 +3142,6 @@ fn a_wait_ends_with_step_at_another_word_the_channel_s_end_or_a_refused_write() 
         drop(quiet);
         assert_eq!(waited.cut(), Some("step"), "{case}");
         assert!(waited.ended_at_a_look(), "{case}: {waited:?}");
-        assert_eq!(replied(&mut step).as_deref(), Some("clock"), "{case}");
     }
 }
 
@@ -3223,7 +3162,6 @@ fn a_refused_write_of_a_later_word_leaves_no_earlier_line_to_match() {
     let waited = released(&mut step, "refill", (&mut clock, secs(40)), &mut || {});
     drop(quiet);
     assert_eq!(waited.map_err(|cut| cut.what), Err("step".to_owned()));
-    assert_eq!(replied(&mut step).as_deref(), Some("clock"));
 }
 
 /// Before the first writer opens `go`, each poll reports zero ready descriptors, so `released` retries until `limit`. Closing the writer makes EOF observable on the first poll, so `released` returns `step`.
@@ -3259,13 +3197,10 @@ fn a_wait_on_a_named_pipe_no_writer_opened_turns_to_its_limit_and_one_a_writer_l
         let limit = if written { secs(40) } else { secs(4) };
         let waited = counted(&mut step, ticks(1), limit);
         match written {
-            true => {
-                assert!(
-                    waited.cut() == Some("step") && waited.ended_at_a_look(),
-                    "{waited:?}"
-                );
-                assert_eq!(replied(&mut step).as_deref(), Some("clock"));
-            }
+            true => assert!(
+                waited.cut() == Some("step") && waited.ended_at_a_look(),
+                "{waited:?}"
+            ),
             false => assert_eq!((waited.cut(), waited.turns), (Some("limit"), 3)),
         }
     }
@@ -3307,316 +3242,6 @@ fn a_wait_on_an_empty_pipe_turns_until_its_word_arrives_whole_or_in_two_parts() 
     }
 }
 
-/// A peer's blocking `splice` holds the kernel lock of its pipe while the socket at the other end of the `splice` makes no progress. Closing `far` ends that wait and the `splice`.
-pub(crate) struct PipeLock {
-    far: Option<UnixStream>,
-    peer: Option<std::thread::JoinHandle<()>>,
-}
-
-impl PipeLock {
-    /// The peer holds `pipe`'s lock while `splice` waits for data from the empty socket.
-    pub(crate) fn on_write(pipe: PipeWriter) -> Self {
-        let (near, far) = UnixStream::pair().unwrap();
-        Self::over(far, near.into(), pipe.into())
-    }
-
-    /// The peer holds `pipe`'s lock while `splice` waits for room in the full socket. The caller leaves a byte in `pipe` for the `splice` to take.
-    pub(crate) fn on_read(pipe: PipeReader) -> Self {
-        let (mut near, far) = UnixStream::pair().unwrap();
-        near.set_nonblocking(true).unwrap();
-        for room in [1 << 16, 1] {
-            while near.write(&vec![0; room]).is_ok() {}
-        }
-        near.set_nonblocking(false).unwrap();
-        Self::over(far, pipe.into(), near.into())
-    }
-
-    fn over(far: UnixStream, from: OwnedFd, to: OwnedFd) -> Self {
-        let (tell, told) = channel();
-        let peer = std::thread::spawn(move || {
-            let _ = tell.send(std::fs::File::open("/proc/thread-self/stat"));
-            let (from, to, none) = (from.as_raw_fd(), to.as_raw_fd(), std::ptr::null_mut());
-            // SAFETY: this closure owns both descriptors, and `splice` accepts a null offset for a pipe or a socket.
-            unsafe { libc::splice(from, none, to, none, 1, 0) };
-        });
-        let stat = told.recv_timeout(HELD).expect("the peer's thread");
-        let stat = stat.expect("the peer's stat file");
-        let lock = Self {
-            far: Some(far),
-            peer: Some(peer),
-        };
-        let until = Instant::now() + HELD;
-        let asleep = || {
-            use std::os::unix::fs::FileExt;
-            let mut text = [0; 512];
-            let read = stat.read_at(&mut text, 0).unwrap_or_else(|gone| {
-                panic!(
-                    "premise: the peer stays in its splice: {gone}; a splice from a pipe into a full \
-                     socket holds the pipe's lock on Linux 6.5 and later"
-                )
-            });
-            let text = String::from_utf8_lossy(&text[..read]);
-            (text.rsplit(") ").next()).is_some_and(|rest| rest.starts_with('S'))
-        };
-        while !asleep() {
-            assert!(Instant::now() < until, "the peer sleeps in its splice");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        lock
-    }
-}
-
-impl Drop for PipeLock {
-    fn drop(&mut self) {
-        drop(self.far.take());
-        let peer = self.peer.take().map(|peer| peer.join());
-        assert!(std::thread::panicking() || peer.is_some_and(|ended| ended.is_ok()));
-    }
-}
-
-#[test]
-fn a_gate_whose_worker_a_peer_holds_in_the_pipe_lock_ends_at_one_watch_with_step_held() {
-    let _quiet = super::binding::spawn_quiet();
-    for on_go in [true, false] {
-        let (go, mut release) = std::io::pipe().unwrap();
-        let (word, mut ready) = std::io::pipe().unwrap();
-        release.write_all(b"lo").unwrap();
-        ready.write_all(b"-").unwrap();
-        let mut step = Step::new(stepped(go, ready)).unwrap();
-        let lock = match on_go {
-            true => PipeLock::on_write(release.try_clone().unwrap()),
-            false => PipeLock::on_read(word.try_clone().unwrap()),
-        };
-        let ended = within(move || {
-            let waited = released(&mut step, "load", (&mut ticks(1), secs(4)), &mut || {});
-            let start = Instant::now();
-            let ended = step.end();
-            let took = start.elapsed();
-            let what = |end: Result<(), Cut>| end.map_err(|cut| cut.what);
-            (what(waited), what(ended), took, step)
-        });
-        let mut lock = Some(lock);
-        if !on_go {
-            assert_eq!(held_on(&word).len(), 3, "the held write keeps ready open");
-            drop(lock.take());
-        }
-        let said = read_whole(word);
-        drop(lock);
-        let (waited, ended, took, step) = ended.expect("the gate's end ahead of the peer's");
-        assert_eq!(waited, Err("limit".to_owned()), "{on_go}");
-        assert_eq!(ended, Err(STEP_HELD.to_owned()), "{on_go}");
-        assert!(WATCH <= took && took < 2 * WATCH, "{took:?}");
-        let whole = Some(b"-load\n".to_vec());
-        assert_eq!(said, whole, "ready ends with its step kept, {on_go}");
-        let start = Instant::now();
-        drop(step);
-        assert!(start.elapsed() < WATCH, "a gate is ended once");
-    }
-}
-
-#[test]
-fn a_gate_whose_ready_a_peer_holds_behind_the_worker_s_write_ends_at_one_watch_with_step_held() {
-    let _quiet = super::binding::spawn_quiet();
-    let (go, _release) = std::io::pipe().unwrap();
-    let (word, mut ready) = std::io::pipe().unwrap();
-    ready.write_all(b"-").unwrap();
-    let mut step = Step::new(stepped(go, ready)).unwrap();
-    let waited = released(&mut step, "load", (&mut ticks(1), secs(4)), &mut || {});
-    assert_eq!(waited.map_err(|cut| cut.what), Err("limit".to_owned()));
-    let idle = released(&mut step, "steady", (&mut || None, secs(4)), &mut || {});
-    let answered = "premise: the worker answered a look behind its write";
-    assert_eq!(
-        idle.map_err(|cut| cut.what),
-        Err("clock".to_owned()),
-        "{answered}"
-    );
-    let lock = PipeLock::on_read(word.try_clone().unwrap());
-    let ended = within(move || {
-        let start = Instant::now();
-        let ended = step.end().map_err(|cut| cut.what);
-        (ended, start.elapsed(), step)
-    });
-    let open = held_on(&word).len();
-    drop(lock);
-    let (ended, took, step) = ended.expect("the gate's end ahead of the peer's");
-    assert_eq!(ended, Err(STEP_HELD.to_owned()));
-    assert!(WATCH <= took && took < 2 * WATCH, "{took:?}");
-    assert_eq!(open, 2, "the close that the peer holds has left the table");
-    assert_eq!(read_whole(word), Some(b"-load\n".to_vec()));
-    drop(step);
-}
-
-#[test]
-fn a_run_refused_ahead_of_its_phases_states_a_held_gate_behind_its_refusal_once() {
-    let _quiet = super::binding::spawn_quiet();
-    let refused = || "the tape".to_owned();
-    assert_eq!(ended_behind(refused(), None), "the tape");
-    for (held, named) in [(false, "the tape"), (true, "the tape; stop step-held")] {
-        let ((release, word), mut step) = gate();
-        let lock = held.then(|| PipeLock::on_write(release.try_clone().unwrap()));
-        assert_eq!(ended_behind(refused(), Some(&mut step)), named);
-        assert_eq!(read_whole(word), Some(Vec::new()), "ready ends, {named}");
-        assert_eq!(ended_behind(refused(), Some(&mut step)), "the tape");
-        drop((lock, step));
-    }
-}
-
-#[test]
-fn a_gate_whose_first_thread_fails_to_start_returns_while_a_peer_holds_go_and_leaves_go_open() {
-    let case = concat!(
-        "storage::device::spdk::hardware_tests::cell::phases_tests::",
-        "a_gate_whose_first_thread_fails_to_start_returns_while_a_peer_holds_go_and_leaves_go_open",
-    );
-    crate::exact_child::run(case, Duration::from_secs(120), || {
-        let (go, release) = std::io::pipe().unwrap();
-        let (_word, ready) = std::io::pipe().unwrap();
-        let ends = stepped(go, ready);
-        let lock = PipeLock::on_write(release.try_clone().unwrap());
-        let made = within(move || {
-            let none = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            // SAFETY: `none` remains valid for the duration of `setrlimit`.
-            let lowered = unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &raw const none) };
-            assert_eq!(lowered, 0, "{}", std::io::Error::last_os_error());
-            match threaded(Box::new(|| ())) {
-                Err(_) => Ok(Step::new(ends).map(drop).map_err(|error| error.kind())),
-                // A drop of `ends` here waits for the lock that the peer holds.
-                Ok(()) => Err(ends),
-            }
-        });
-        drop(lock);
-        let made = made.expect("the gate's start ahead of the peer's end");
-        let Ok(made) = made else {
-            eprintln!("not run: this process starts a thread under a thread limit of 0");
-            return;
-        };
-        assert_eq!(made, Err(std::io::ErrorKind::WouldBlock));
-        assert_eq!(held_on(&release).len(), 2, "release and the go left open");
-    });
-}
-
-#[test]
-fn a_run_of_no_slot_ends_its_gate_and_states_a_held_one_behind_its_cut() {
-    let _quiet = super::binding::spawn_quiet();
-    let mut slotless = plan();
-    slotless.shape.concurrency = 0;
-    let (scratch, tape) = (Scratch::new(), Tape::parse(TAPE).unwrap());
-    let arena = plan().shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, slotless.shape.bytes);
-    for (held, named) in [
-        (false, "concurrency"),
-        (true, "concurrency; stop step-held"),
-    ] {
-        let ((release, word), mut step) = gate();
-        let lock = held.then(|| PipeLock::on_write(release.try_clone().unwrap()));
-        let clock = || -> Option<u64> { panic!("a run of no slot read the clock") };
-        let (dir, gate) = (scratch.path(), Some(&mut step));
-        let ran = gated(&mut rig, dir, &slotless, &tape, clock, gate);
-        assert_eq!(cut_of(&ran), Some(named));
-        assert_eq!(read_whole(word), Some(Vec::new()), "ready ends, {named}");
-        drop((lock, step));
-    }
-}
-
-struct Echo {
-    line: usize,
-    linger: Receiver<()>,
-}
-
-impl Peer for Echo {
-    fn say(&mut self, line: Vec<u8>) {
-        self.line = line.len();
-    }
-
-    fn look(&mut self, heard: usize) -> Option<usize> {
-        self.line.checked_sub(heard)
-    }
-}
-
-impl Drop for Echo {
-    fn drop(&mut self) {
-        let _ = self.linger.recv_timeout(HELD);
-    }
-}
-
-#[test]
-fn a_run_whose_five_phases_pass_and_whose_gate_outlasts_its_bound_is_cut_with_step_held_alone() {
-    let plan = plan();
-    let (scratch, tape) = (Scratch::new(), Tape::parse(TAPE).unwrap());
-    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
-    let now = Cell::new(FIRST_US);
-    let mut rig = Watched::new(&arena, &plan.shape, &now);
-    let (stay, linger) = channel::<()>();
-    let mut step = Step::apart(Echo { line: 0, linger }).unwrap();
-    let (dir, clock) = (scratch.path(), walled(&now));
-    let ran = gated(&mut rig, dir, &plan, &tape, clock, Some(&mut step));
-    drop(stay);
-    assert_eq!(cut_of(&ran), Some(STEP_HELD));
-    let (_, _, phases) = form(ran.samples.text());
-    assert_eq!(names(&phases), PHASES);
-    assert!(phases.iter().all(|phase| phase.end_us.is_some()));
-}
-
-#[test]
-#[cfg(debug_assertions)]
-fn a_later_read_of_go_takes_the_first_read_s_buffer_and_a_refused_buffer_takes_no_byte() {
-    let case = concat!(
-        "storage::device::spdk::hardware_tests::cell::phases_tests::",
-        "a_later_read_of_go_takes_the_first_read_s_buffer_and_a_refused_buffer_takes_no_byte",
-    );
-    crate::exact_child::run(case, Duration::from_secs(120), || {
-        let room = 16 * LinuxPlatform.page_size().unwrap();
-        let (go, mut release) = std::io::pipe().unwrap();
-        let (_word, ready) = std::io::pipe().unwrap();
-        resized(&release, room);
-        let (tell, asked) = channel();
-        let seen = move |go: &PipeReader| {
-            let _ = tell.send(crate::instrument::allocated_bytes());
-            readable(go)
-        };
-        let mut step = Step::polled(stepped(go, ready), Box::new(seen)).unwrap();
-        for word in ["load", "steady", "restart"] {
-            release.write_all(format!("{word}\n").as_bytes()).unwrap();
-            let waited = released(&mut step, word, (&mut ticks(1), secs(40)), &mut || {});
-            assert_eq!(waited.map_err(|cut| cut.what), Ok(()), "{word}");
-        }
-        let read: Vec<usize> = asked.try_iter().collect();
-        let [first, second, third] = read[..] else {
-            panic!("premise: one look a word: {read:?}");
-        };
-        assert!(
-            second - first > room,
-            "premise: the first read's buffer: {read:?}"
-        );
-        assert!(third - second < room, "the second read's buffer: {read:?}");
-        drop(step);
-
-        super::binding::head_form! {
-            let (go, mut release) = std::io::pipe().unwrap();
-            let (_word, ready) = std::io::pipe().unwrap();
-            let mut unread = go.try_clone().unwrap();
-            let refused = |go: &PipeReader| {
-                let read = readable(go);
-                crate::instrument::refuse_next();
-                read
-            };
-            let mut step = Step::polled(stepped(go, ready), Box::new(refused)).unwrap();
-            release.write_all(b"load\n").unwrap();
-            let waited = released(&mut step, "load", (&mut ticks(1), secs(40)), &mut || {});
-            assert_eq!(waited.map_err(|cut| cut.what), Err("step".to_owned()));
-            let mut kept = [0; 8];
-            assert_eq!(
-                unread.read(&mut kept).ok(),
-                Some(5),
-                "the refused read's bytes"
-            );
-            assert_eq!(&kept[..5], b"load\n");
-        }
-    });
-}
-
 fn within<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (done, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(run()));
@@ -3634,15 +3259,11 @@ fn a_wait_whose_ready_holds_no_room_for_its_word_is_cut_with_step_and_does_not_s
     let mut step = Step::new(stepped(go, ready)).unwrap();
     let waited = within(move || {
         let mut clock = ticks(1);
-        let waited = released(&mut step, "steady", (&mut clock, secs(8)), &mut || {});
-        (waited, replied(&mut step))
+        released(&mut step, "steady", (&mut clock, secs(8)), &mut || {})
     });
     drop(word);
-    let waited = waited.map(|(waited, next)| (waited.map_err(|cut| cut.what), next));
-    assert_eq!(
-        waited,
-        Some((Err("step".to_owned()), Some("clock".to_owned())))
-    );
+    let waited = waited.map(|waited| waited.map_err(|cut| cut.what));
+    assert_eq!(waited, Some(Err("step".to_owned())));
 }
 
 #[test]
@@ -3682,18 +3303,14 @@ fn a_wait_whose_go_s_readiness_check_fails_ends_with_step_and_its_worker_serves_
     release.write_all(b"steady\n").unwrap();
     let polls = Arc::new(AtomicUsize::new(0));
     let polled = polls.clone();
-    const STALLED: Duration = Duration::from_millis(1_500);
     let unread_once = move |pipe: &PipeReader| match polled.fetch_add(1, Relaxed) {
         0 => Err(std::io::Error::other("readiness")),
-        _ => {
-            std::thread::sleep(STALLED);
-            readable(pipe)
-        }
+        _ => readable(pipe),
     };
     let mut step = Step::polled(stepped(go, ready), Box::new(unread_once)).unwrap();
     let waited = within(move || {
-        let first = counted(&mut step, ticks(1), secs(4_000));
-        (first, counted(&mut step, ticks(1), secs(4_000)))
+        let first = counted(&mut step, ticks(1), secs(40));
+        (first, counted(&mut step, ticks(1), secs(40)))
     });
     let (first, second) = waited.expect("both waits' ends within the bound");
     assert!(
@@ -3792,7 +3409,7 @@ type Waited = (Step, Result<(), String>, u32);
 struct Counted {
     waited: Result<(), String>,
     turns: u32,
-    order: String,
+    reads: u32,
 }
 
 impl Counted {
@@ -3800,40 +3417,23 @@ impl Counted {
         self.waited.as_ref().err().map(String::as_str)
     }
 
+    /// When a look ends the wait, a final clock reading precedes the next turn, giving `reads == turns + 2`. A cutoff at the reading after a turn gives `reads == turns + 1`.
     fn ended_at_a_look(&self) -> bool {
-        self.order.replace('l', "").ends_with("rr")
+        self.turns + 2 == self.reads
     }
 }
 
-type Order = Arc<Mutex<String>>;
-
-/// An outstanding look makes the probe wait return `step` before its first clock read. If the preceding wait received the reply, the probe reaches the failing clock and returns `clock`.
-fn replied(step: &mut Step) -> Option<String> {
-    let waited = released(step, "steady", (&mut || None, secs(40)), &mut || {});
-    waited.err().map(|cut| cut.what)
-}
-
-fn counted(step: &mut Step, clock: impl FnMut() -> Option<u64>, limit_us: u64) -> Counted {
-    counted_in(step, clock, limit_us, &Order::default())
-}
-
-fn counted_in(
-    step: &mut Step,
-    mut clock: impl FnMut() -> Option<u64>,
-    limit_us: u64,
-    order: &Order,
-) -> Counted {
+fn counted(step: &mut Step, mut clock: impl FnMut() -> Option<u64>, limit_us: u64) -> Counted {
+    let (mut reads, mut turns) = (0, 0);
     let mut read = || {
-        order.lock().unwrap().push('r');
+        reads += 1;
         clock()
     };
-    let mut turn = || order.lock().unwrap().push('t');
-    let waited = released(step, "steady", (&mut read, limit_us), &mut turn);
-    let order = order.lock().unwrap().clone();
+    let waited = released(step, "steady", (&mut read, limit_us), &mut || turns += 1);
     Counted {
         waited: waited.map_err(|cut| cut.what),
-        turns: order.matches('t').count() as u32,
-        order,
+        turns,
+        reads,
     }
 }
 
@@ -4035,7 +3635,10 @@ fn a_reading_at_the_limit_or_a_failed_one_behind_the_reply_that_ends_a_wait_cuts
         let mut readings = [Some(secs(1)), behind.map(secs)].into_iter();
         let clock = || readings.next().expect("a third reading");
         let waited = counted(&mut step, clock, secs(8));
-        assert_eq!(waited.order, "rr", "{reply:?} {behind:?}: {waited:?}");
+        assert!(
+            waited.ended_at_a_look() && waited.turns == 0,
+            "{reply:?} {behind:?}: {waited:?}"
+        );
         waited.waited
     };
     let cut = |what: &str| Err(what.to_owned());
@@ -4046,89 +3649,6 @@ fn a_reading_at_the_limit_or_a_failed_one_behind_the_reply_that_ends_a_wait_cuts
     assert_eq!(late(None, Some(7)), cut("step"));
     assert_eq!(late(None, Some(8)), cut("limit"));
     assert_eq!(late(None, None), cut("clock"));
-}
-
-#[test]
-fn a_mismatch_and_an_end_of_go_are_refused_at_the_wait_s_first_look() {
-    for (row, sent) in [
-        ("another word", Some(&b"load\n"[..])),
-        ("the end of go", None),
-    ] {
-        let quiet = super::binding::spawn_quiet();
-        let (go, mut release) = std::io::pipe().unwrap();
-        let (_word, ready) = std::io::pipe().unwrap();
-        let release = match sent {
-            Some(bytes) => {
-                release.write_all(bytes).unwrap();
-                Some(release)
-            }
-            None => {
-                drop(release);
-                None
-            }
-        };
-        let order = Order::default();
-        let looked = order.clone();
-        let recording = move |pipe: &PipeReader| {
-            looked.lock().unwrap().push('l');
-            readable(pipe)
-        };
-        let mut step = Step::polled(stepped(go, ready), Box::new(recording)).unwrap();
-        let waited = within(move || {
-            let waited = counted_in(&mut step, ticks(1), secs(4_000), &order);
-            (waited, replied(&mut step))
-        });
-        drop(quiet);
-        let (waited, next) = waited.expect("the wait's end within the bound");
-        assert_eq!(next.as_deref(), Some("clock"), "{row}: {waited:?}");
-        let looks = waited.order.matches('l').count();
-        assert_eq!(
-            (waited.cut(), looks),
-            (Some("step"), 1),
-            "{row}: {waited:?}"
-        );
-        assert!(waited.ended_at_a_look(), "{row}: {waited:?}");
-        let (look, last) = (waited.order.rfind('l'), waited.order.rfind('r'));
-        assert!(
-            look < last,
-            "{row}: the last reading stands behind the look: {waited:?}"
-        );
-        drop(release);
-    }
-}
-
-#[test]
-fn another_word_and_an_end_of_go_are_refused_at_the_return_of_the_first_look() {
-    for (row, sent) in [
-        ("another word", Some(&b"load\n"[..])),
-        ("the end of go", None),
-    ] {
-        let quiet = super::binding::spawn_quiet();
-        let (go, mut release) = std::io::pipe().unwrap();
-        let (_word, ready) = std::io::pipe().unwrap();
-        let release = sent.map(|bytes| {
-            release.write_all(bytes).unwrap();
-            release
-        });
-        let returns = Arc::new(Mutex::new(Vec::new()));
-        let seen = returns.clone();
-        let looked = move |answer: Option<usize>| seen.lock().unwrap().push(answer);
-        let mut step = Step::observed(stepped(go, ready), Box::new(looked)).unwrap();
-        let waited = within(move || {
-            let waited = counted(&mut step, ticks(1), secs(4_000));
-            (waited, replied(&mut step))
-        });
-        drop(quiet);
-        let (waited, _) = waited.expect("the wait's end within the bound");
-        assert_eq!(waited.cut(), Some("step"), "{row}: {waited:?}");
-        let returns = returns.lock().unwrap().clone();
-        assert_eq!(
-            returns.first(),
-            Some(&None),
-            "{row}: the first look refuses: {returns:?}"
-        );
-        drop(release);
-    }
 }
 
 /// `Asleep` holds the first look until the wait has returned, so the reply wait times out. The reading behind the turn that follows the timeout cuts the wait with `limit` or `clock`.
@@ -4146,8 +3666,9 @@ fn a_reading_at_the_limit_or_a_failed_one_behind_a_reply_timeout_cuts_the_wait_b
         let (_step, waited) = waited.expect("the wait's end within the bound");
         let _ = stalled.release.send(());
         assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true), "{cut}");
-        let ended = (waited.cut(), waited.order.as_str());
-        assert_eq!(ended, (Some(cut), "rtr"));
+        let ended = (waited.cut(), waited.turns, waited.reads);
+        assert_eq!(ended, (Some(cut), 1, 2));
+        assert!(!waited.ended_at_a_look(), "{waited:?}");
     }
 }
 
@@ -4323,7 +3844,7 @@ fn a_wait_whose_first_reading_fails_or_is_at_the_limit_writes_no_word() {
 const CAPTURE: usize = 4096;
 
 /// `captured` retries interrupted reads and returns the captured bytes at EOF. It returns `None` on overflow, timeout, polling errors, or other read errors. A poll started before the `until` deadline can finish after it.
-pub(crate) fn captured(pipe: &mut PipeReader, until: Instant) -> Option<Vec<u8>> {
+fn captured(pipe: &mut PipeReader, until: Instant) -> Option<Vec<u8>> {
     captured_on(pipe, until, &mut Instant::now, &mut readable)
 }
 
@@ -4356,8 +3877,8 @@ fn read_whole(mut pipe: PipeReader) -> Option<Vec<u8>> {
 /// `LINE_MOST` bounds the bytes of one line the starter reads, its line feed included.
 const LINE_MOST: usize = 64;
 
-/// `line_of` includes the line feed and leaves subsequent bytes for the next call. At EOF it returns the accumulated text, including an empty string at immediate EOF. It returns `None` if the pre-poll clock reading exceeds `until`, if a poll fails, or if all `LINE_MOST` bytes precede the line feed.
-pub(crate) fn line_of(word: &mut PipeReader, until: Instant) -> Option<String> {
+/// `line_of` includes the line feed and leaves subsequent bytes for the next call. At EOF it returns the accumulated text, including an empty string at immediate EOF. It returns `None` if the next poll would start after `until` or if all `LINE_MOST` bytes precede the line feed.
+fn line_of(word: &mut PipeReader, until: Instant) -> Option<String> {
     line_on(word, until, &mut Instant::now, &mut readable)
 }
 
@@ -4372,7 +3893,7 @@ fn line_on(
         if now() > until || line.len() == LINE_MOST {
             return None;
         }
-        if !ready(word).ok()? {
+        if !ready(word).unwrap() {
             continue;
         }
         let mut byte = [0u8; 1];
@@ -4450,78 +3971,54 @@ fn the_ready_capture_and_the_starter_s_line_read_stop_at_their_byte_and_time_bou
     let rest = [Some("\n".to_owned()), Some("next\n".to_owned())];
     assert_eq!((read, wrote), ((None, true, rest), Some(Ok(past.len()))));
 
-    // A capture polls behind a clock reading below `until`. A line read polls behind a reading at or below `until`.
-    let scripted = |polls: &[&'static str], at: bool, past: Duration| {
+    // Each readiness poll follows a clock reading under the deadline, and the reading past the deadline is the reader's last event.
+    let scripted = |polls: &[&'static str]| {
         let (start, ahead) = (Instant::now(), polls.len());
         let (until, seen) = (start + HELD, Arc::new(Mutex::new(Vec::new())));
         let (clocked, polled) = (seen.clone(), seen.clone());
-        let mut readings = 0;
         let now = move || {
-            readings += 1;
-            clocked.lock().unwrap().push("clock");
+            let readings = {
+                let mut seen = clocked.lock().unwrap();
+                seen.push("clock");
+                seen.iter().filter(|event| **event == "clock").count()
+            };
             match readings {
-                readings if readings < ahead => start,
-                readings if readings == ahead && at => until,
-                readings if readings == ahead => start,
-                readings if readings == ahead + 1 => until + past,
+                readings if readings <= ahead => start,
+                readings if readings == ahead + 1 => until + Duration::from_millis(1),
                 readings => panic!("reading {readings} behind the deadline's"),
             }
         };
-        let fails = polls.last() == Some(&"failed");
-        let mut asked = 0;
         let ready = move |pipe: &PipeReader| -> std::io::Result<bool> {
-            asked += 1;
-            if fails && asked == ahead {
-                polled.lock().unwrap().push("failed");
-                return Err(std::io::Error::other("poll"));
-            }
             let ready = readable(pipe)?;
             let event = if ready { "ready" } else { "empty" };
             polled.lock().unwrap().push(event);
             Ok(ready)
         };
         let each = polls.iter().flat_map(|poll| ["clock", *poll]);
-        let order: Vec<&str> = match fails {
-            true => each.collect(),
-            false => each.chain(["clock"]).collect(),
-        };
+        let order: Vec<&str> = each.chain(["clock"]).collect();
         (until, now, ready, seen, order)
     };
-    let (on, past) = (Duration::ZERO, Duration::from_millis(1));
-    let captures: [(&[&str], Duration); 3] = [
-        (&["ready", "empty"], on),
-        (&["ready", "empty"], past),
-        (&["ready", "failed"], past),
-    ];
-    for (polls, last) in captures {
-        let (mut pipe, mut writer) = std::io::pipe().unwrap();
-        writer.write_all(b"xy").unwrap();
-        let (until, mut now, mut ready, seen, order) = scripted(polls, false, last);
-        let read = within(move || {
-            let read = captured_on(&mut pipe, until, &mut now, &mut ready);
-            (read, readable(&pipe).ok())
-        });
-        assert_eq!(read, Some((None, Some(false))), "{polls:?} {last:?}");
-        assert_eq!(*seen.lock().unwrap(), order, "{polls:?} {last:?}");
-        drop(writer);
-    }
-    let rows: [(&[u8], &[&str], bool, bool); 5] = [
-        (b"lo", &["ready", "ready", "empty"], false, false),
-        (b"lo", &["ready", "ready", "empty"], true, false),
-        (b"", &["empty"], false, false),
-        (b"", &["empty"], true, false),
-        (b"lo", &["ready", "failed"], false, true),
-    ];
-    for (ahead, polls, at, unread) in rows {
+    let (mut pipe, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"xy").unwrap();
+    let (until, mut now, mut ready, seen, order) = scripted(&["ready", "empty"]);
+    let read = within(move || {
+        let read = captured_on(&mut pipe, until, &mut now, &mut ready);
+        (read, readable(&pipe).ok())
+    });
+    assert_eq!(read, Some((None, Some(false))));
+    assert_eq!(*seen.lock().unwrap(), order);
+    drop(writer);
+    let rows: [(&[u8], &[&str]); 2] = [(b"lo", &["ready", "ready", "empty"]), (b"", &["empty"])];
+    for (ahead, polls) in rows {
         let (mut word, mut writer) = std::io::pipe().unwrap();
         writer.write_all(ahead).unwrap();
-        let (until, mut now, mut ready, seen, order) = scripted(polls, at, past);
+        let (until, mut now, mut ready, seen, order) = scripted(polls);
         let read = within(move || {
             let read = line_on(&mut word, until, &mut now, &mut ready);
             (read, readable(&word).ok())
         });
-        assert_eq!(read, Some((None, Some(unread))), "{ahead:?} {polls:?} {at}");
-        assert_eq!(*seen.lock().unwrap(), order, "{ahead:?} {polls:?} {at}");
+        assert_eq!(read, Some((None, Some(false))), "{ahead:?}");
+        assert_eq!(*seen.lock().unwrap(), order, "{ahead:?}");
         drop(writer);
     }
 }
@@ -4635,8 +4132,8 @@ fn released_over(
     let (dir, clock) = (scratch.path(), walled(&now));
     let ran = gated(&mut rig, dir, plan, &tape, clock, Some(&mut step));
     assert_eq!(rig.starts, rig.sim.stops, "every driver started is stopped");
-    let written = read_whole(word).expect("the words' end within the bound, with the step held");
     drop(step);
+    let written = read_whole(word).expect("the words' end within the bound");
     (ran, String::from_utf8(written).unwrap())
 }
 

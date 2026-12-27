@@ -17,7 +17,7 @@ use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
 use crate::scratch_support::{executable_on, scratch_root};
 
-use super::workflow::{BASE_REF, HEAD_SHA, REPO, read};
+use super::workflow::{BASE_REF, HEAD_SHA, REPO};
 use super::{Tree, directory, write};
 
 /// The longest run of a child, on the monotonic clock.
@@ -348,66 +348,6 @@ pub fn fetch_under(root: &Path, body: &str, token: &str) -> (Run, Transcript) {
         tree: root.to_path_buf(),
     };
     (run, transcript)
-}
-
-/// The `jq` stand-in answers the call `-rs <program> <file>` on a regular file: it prints `$JQ_LINE`
-/// where that variable is set, and exits 2 with empty output where it is unset. It exits 1 for any
-/// other arguments.
-const JQ: &str = "#!/bin/sh\n\
-[ \"$#\" -eq 3 ] && [ \"$1\" = -rs ] && [ -f \"$3\" ] || exit 1\n\
-[ \"${JQ_LINE+set}\" = set ] || exit 2\n\
-printf '%s\\n' \"$JQ_LINE\"\n";
-
-/// The state of the execution file for one run of the class step's body.
-#[derive(Clone, Copy, Debug)]
-pub enum Execution {
-    Missing,
-    /// A file that the `jq` stand-in fails on.
-    Unreadable,
-    /// A file for which the `jq` stand-in prints this line.
-    Read(&'static str),
-}
-
-/// `classed` runs `body` as `bash -e <file>`, the form in which a Linux runner of GitHub Actions
-/// starts a step that names no shell, with the body as the file `step.sh` of a scratch tree and
-/// the `jq` stand-in first on `PATH`. `RUNNER_TEMP`, `EXECUTION_FILE`, `GITHUB_OUTPUT` and
-/// `GITHUB_STEP_SUMMARY` name paths in the scratch tree. `Execution::Read(line)` sets `JQ_LINE` to
-/// `line`. `classed` returns the run and the text of the output file.
-pub fn classed(body: &str, execution: Execution) -> (Run, String) {
-    let scratch = Tree::new();
-    let root = scratch.path();
-    let binaries = root.join("bin");
-    directory(&binaries);
-    executable(&binaries.join("jq"), JQ);
-    let path = on_path(&binaries);
-    first(&binaries, &path, "jq");
-    let file = root.join("execution.json");
-    let (output, summary) = (root.join("output"), root.join("summary"));
-    write(&output, "");
-    write(&summary, "");
-    let step = root.join("step.sh");
-    write(&step, body);
-    let mut command = Command::new("bash");
-    command
-        .arg("-e")
-        .arg(&step)
-        .current_dir(root)
-        .env_clear()
-        .env("PATH", path)
-        .env("RUNNER_TEMP", root)
-        .env("EXECUTION_FILE", &file)
-        .env("GITHUB_OUTPUT", &output)
-        .env("GITHUB_STEP_SUMMARY", &summary);
-    match execution {
-        Execution::Missing => {}
-        Execution::Unreadable => write(&file, ""),
-        Execution::Read(line) => {
-            write(&file, "");
-            command.env("JQ_LINE", line);
-        }
-    }
-    let run = decoded(bounded(command, LIMIT));
-    (run, read(&output))
 }
 
 /// The entry at `chaos/READINESS.md` ahead of a render.

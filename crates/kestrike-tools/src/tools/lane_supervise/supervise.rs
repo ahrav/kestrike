@@ -15,7 +15,7 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
@@ -32,9 +32,6 @@ use crate::process::{self, Environment, Held, INTERRUPT, Interrupt, POLL};
 
 pub const USAGE: &str = "usage: lane-supervise [--drain] [--end FILE] LIMIT COMMAND [ARGUMENT ...]";
 
-/// The tool's exit code for a command that it stopped at its limit. A caller reads a stop by the
-/// limit from this code, which no write can lose. The limit line can be absent beside it: the
-/// tool waits one second at most for the write of a line.
 pub const TIMED_OUT: u8 = 124;
 
 pub const UNREAD: u8 = 125;
@@ -57,11 +54,6 @@ const PAUSE: Duration = Duration::from_millis(100);
 
 const SLACK: Duration = Duration::from_secs(86_400);
 
-/// The bound on the wait for the write of one line, so that a standard error that takes no byte
-/// holds no stop. A line is promised inside this second and no longer: the tool goes on without
-/// a write that the bound finds unfinished, and the tool's exit ends the thread that holds it.
-/// The wait cannot tell a late write from a blocked one, so a write that is only late can leave
-/// no line.
 const SAID: Duration = Duration::from_secs(1);
 
 /// `READS` caps `waitid` attempts per state read.
@@ -147,12 +139,7 @@ fn read_of(kind: libc::idtype_t, id: libc::id_t) -> io::Result<Held> {
     ))
 }
 
-/// `say` writes `line` to standard error through [`said`]. A reader can count on the line within
-/// [`SAID`] or not at all: where the write is still unfinished at that bound, the tool goes on
-/// and can exit with the line unwritten. Every line of the tool is written so. The limit line,
-/// `deadline: <command> passed <limit>; stopping it`, is such a line, so a run that stops its
-/// command at the limit can leave none, and a caller reads that stop from the exit code
-/// [`TIMED_OUT`], 124.
+/// `say` writes `line` to standard error through [`said`].
 fn say(line: String) {
     said(move || {
         let _ = io::stderr().write_all(format!("{line}\n").as_bytes());
@@ -259,7 +246,6 @@ pub(super) enum Cleared {
     /// The pre-SIGTERM check failed. A later check found the child unreaped, so `sent` sent
     /// SIGKILL to the group.
     TermUnread(io::Error),
-    GraceUnread(io::Error),
     /// [`sent`] returned [`Sent::Gone`]. Another waiter reaped the child, so `cleared` stops using
     /// `pid` as its group ID.
     Gone,
@@ -282,7 +268,10 @@ pub(super) enum Grace {
 /// # Errors
 ///
 /// When `sent` returns `Sent::Gone`, `cleared` stops using `pid` as its group ID and returns
-/// `Cleared::Gone`.
+/// `Cleared::Gone`. `cleared`
+/// returns the error of a SIGKILL that was not sent, joined to the error of a refused SIGTERM or
+/// of the state reading ahead of it, and the error of a state reading of the wait, behind the
+/// SIGKILL.
 pub(super) fn cleared(
     kernel: &Kernel<'_>,
     pid: u32,
@@ -317,34 +306,23 @@ pub(super) fn cleared(
         Grace::Until(deadline) => deadline,
     };
     let mut unread = None;
-    let stopped = Cell::new(early());
-    let ended = || {
-        stopped.set(early());
-        stopped.get()
-    };
-    let waited = if stopped.get() {
-        Ok(None)
-    } else {
-        polled_until(cutoff, PAUSE, &ended, &unbroken(kernel), || {
-            if (kernel.held)(pid)? == Held::Running {
-                unread = None;
-                return Ok(None);
-            }
-            let pass = (kernel.live)(pid);
-            unread = pass.as_ref().err().map(ToString::to_string);
-            Ok(matches!(pass, Ok(false)).then_some(()))
-        })
-    };
+    let waited = polled_until(cutoff, PAUSE, early, &unbroken(kernel), || {
+        if (kernel.held)(pid)? == Held::Running {
+            unread = None;
+            return Ok(None);
+        }
+        let pass = (kernel.live)(pid);
+        unread = pass.as_ref().err().map(ToString::to_string);
+        Ok(matches!(pass, Ok(false)).then_some(()))
+    });
     match sent(kernel, pid, libc::SIGKILL) {
         Sent::Taken => {}
         Sent::Gone => return Ok(Cleared::Gone),
         Sent::Unread(error) | Sent::Unsent(error) => return Err(error),
     }
-    if let Err(error) = waited {
-        return Ok(Cleared::GraceUnread(error));
-    }
+    let bound = waited?.is_none() && !early();
     Ok(unread
-        .filter(|_| !stopped.get())
+        .filter(|_| bound)
         .map_or(Cleared::Signalled, |error| {
             Cleared::Unread(error, termed.elapsed())
         }))
@@ -480,6 +458,7 @@ fn reaped(kernel: &Kernel<'_>, end: Option<&EndFile>, child: &mut Child, name: &
 enum Clearing {
     /// `clear` attempted SIGTERM and sent SIGKILL to the group.
     Complete,
+    /// `clear` sent SIGKILL after the pre-SIGTERM child-state check failed.
     Unread,
     /// `cleared` returned `Cleared::Gone` or an error.
     Unsent,
@@ -514,12 +493,6 @@ fn clear(
         Ok(Cleared::TermUnread(error)) => (
             format!(
                 "deadline: the state of {name} ({pid}) was not read ahead of its TERM: {error}; the group got its KILL and no TERM"
-            ),
-            Clearing::Unread,
-        ),
-        Ok(Cleared::GraceUnread(error)) => (
-            format!(
-                "deadline: the state of {name} ({pid}) was not read inside the grace behind its TERM: {error}; the group got its KILL"
             ),
             Clearing::Unread,
         ),
@@ -570,12 +543,7 @@ fn emptied(kernel: &Kernel<'_>, pid: u32, name: &str, members: bool, killed: Ins
         }
         Ok(Some(held).filter(|held| *held != Held::Running && member.is_none()))
     });
-    let behind = if members {
-        "its KILL"
-    } else {
-        "the clearing that sent no KILL"
-    };
-    let behind = format!("{} seconds behind {behind}", REAP.as_secs());
+    let behind = format!("{} seconds behind its KILL", REAP.as_secs());
     let (line, read) = match (waited, member) {
         (Ok(Some(Held::Ended(_))), _) => return Emptied::Empty,
         (Ok(Some(_)), _) => (
@@ -777,6 +745,7 @@ fn piped() -> io::Result<(File, OwnedFd)> {
     flagged(read, write)
 }
 
+#[derive(Clone, Copy)]
 enum Query {
     Status,
     Descriptor,
@@ -844,22 +813,7 @@ pub(crate) fn reporting(command: &mut Command) -> io::Result<File> {
     Ok(read)
 }
 
-fn opened(id: u32) -> Option<OwnedFd> {
-    let id = libc::c_long::from(libc::pid_t::try_from(id).ok()?);
-    let unset: libc::c_long = 0;
-    // SAFETY: `pidfd_open` takes a process ID and a flag word by value. The arguments are six
-    // long words for musl's `syscall`; the kernel reads the first two.
-    let opened =
-        unsafe { libc::syscall(libc::SYS_pidfd_open, id, unset, unset, unset, unset, unset) };
-    // A returned 0 may refer to an existing descriptor, so the tool leaves it open.
-    let number = libc::c_int::try_from(opened)
-        .ok()
-        .filter(|number| *number > 0)?;
-    // SAFETY: `pidfd_open` returned `number`, a positive descriptor that this function now owns.
-    Some(unsafe { OwnedFd::from_raw_fd(number) })
-}
-
-/// `id` retains the reported ID for retry when `pidfd_open` or `waitid` fails.
+/// `id` retains the reported ID for retry when `process::pidfd` fails.
 pub(crate) fn pinned(mut report: &File, id: &mut Option<u32>) -> Option<OwnedFd> {
     if id.is_none() {
         let mut bytes = [0; size_of::<libc::pid_t>()];
@@ -868,7 +822,12 @@ pub(crate) fn pinned(mut report: &File, id: &mut Option<u32>) -> Option<OwnedFd>
         }
         *id = Some(u32::try_from(libc::pid_t::from_ne_bytes(bytes)).ok()?);
     }
-    let descriptor = opened((*id)?)?;
+    let descriptor = process::pidfd((*id)?).ok()?;
+    if descriptor.as_raw_fd() == 0 {
+        // A returned 0 may refer to an existing descriptor, so the tool leaves it open.
+        let _standing = descriptor.into_raw_fd();
+        return None;
+    }
     let through = libc::id_t::try_from(descriptor.as_raw_fd()).ok()?;
     match read_of(libc::P_PIDFD, through) {
         Ok(Held::Running | Held::Ended(_)) => Some(descriptor),
@@ -963,7 +922,8 @@ fn group_killed_through(descriptor: &OwnedFd) -> io::Result<()> {
 /// `launched` starts the request's command on a thread of its own and waits for the start's
 /// return up to `request.launch` or a signal recorded in `interrupt`. The start returns once the
 /// kernel has closed the child's close-on-exec descriptors inside `execve`, so a child that stalls
-/// ahead of that point holds that thread alone. The thread
+/// ahead of that point holds that thread alone, and the time `execve` takes behind that point
+/// counts under the command's limit. The thread
 /// lives until the sender of [`Launch::Started`] drops: the kernel sends a child the parent-death
 /// signal it requested when the thread that forked it ends, and that thread ends behind the
 /// child's reap. The thread blocks SIGINT, SIGTERM and SIGHUP, so a signal to the tool runs its
@@ -1022,16 +982,12 @@ fn launched(
         return Launch::Failed(error);
     }
     let (mut id, mut pin) = (None, None);
-    let cut_by = Cell::new(None);
-    let interrupted = || {
-        cut_by.set(interrupt.recorded());
-        cut_by.get().is_some()
-    };
+    let interrupted = || interrupt.recorded().is_some();
     let waited = polled(request.launch, POLL, &interrupted, kernel.pause, || {
         pin = pin.take().or_else(|| pinned(&report, &mut id));
         Ok(returned(&taken))
     });
-    let signal = cut_by.get();
+    let signal = interrupt.recorded();
     let line = match waited {
         Ok(Some(Handed::Answer(Ok(child)))) => return Launch::Started(child, alive),
         Ok(Some(Handed::Answer(Err(error)))) => return Launch::Failed(error),
@@ -1081,7 +1037,6 @@ fn launched(
         }
         Ok(Some(Handed::Answer(Err(_)))) => true,
         out => {
-            pin = pin.take().or_else(|| pinned(&report, &mut id));
             if let Some(child) = pin.as_ref() {
                 let grouped = group_killed_through(child);
                 if grouped.is_err() && stop != Pending::Killed {

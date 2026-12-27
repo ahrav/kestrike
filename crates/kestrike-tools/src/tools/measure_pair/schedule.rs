@@ -118,7 +118,8 @@ const OVER: &str = "is a GET behind the last open row the tape gives the steady 
 /// kind keeps `restart_span_s` at or under `steady_s`. With that held, the tape holds one row
 /// for each load row and each steady GET the file itself holds, and one saturation row for each
 /// load row.
-const SPARE: &str = crate::tools::measure_drive::SPARE;
+const SPARE: &str = "the workload file's restart_span_s is above its steady_s, so its tape \
+                     would hold open rows that no steady phase reads";
 
 /// The refusal of a saturation row started at or behind the phase's `begin_us` plus the
 /// workload file's `saturation_s` in microseconds, `begin_us + saturation_s * 1,000,000`. The closed loop of the saturation phase starts its requests
@@ -238,12 +239,7 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         return Err("the header names another kind than the workload file".to_owned());
     }
     if driven.workload_sha256 != workload.sha256() {
-        return Err(format!(
-            "the header names another workload file's digest: it names {}, and the workload \
-             file's is {}",
-            driven.workload_sha256,
-            workload.sha256()
-        ));
+        return Err("the header names another workload file's digest".to_owned());
     }
     if !workload.seeds().contains(&driven.seed) {
         return Err(NO_SEED.to_owned());
