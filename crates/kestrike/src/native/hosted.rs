@@ -2303,7 +2303,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     // RECORDS: the lock of the mappings' directory goes to the start's polling thread, the one thread that holds it from here on. A share of that lock stays with the starter, so the process keeps the lock to its exit whatever the polling thread gives back, and so does a handle of its own of the state directory, whose records the starter writes. Both are taken ahead of the guard, so the guard stays the last thing that can refuse the start ahead of its first count.
     let kept = lock.share().and_then(|share| {
         let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
-        Ok((share, state.shared()?))
+        Ok((share, state.try_clone()?))
     });
     let (share, state) = match kept {
         Ok(kept) => kept,
