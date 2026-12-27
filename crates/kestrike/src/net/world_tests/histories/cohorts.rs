@@ -1183,7 +1183,13 @@ pub(crate) const COHORTS: [History; 19] = [
         Expect::Unsuccessful(C1[1]),
     ),
     history("c2", &C2_STEPS, C2_WITNESSES, C2_JUDGED, Expect::Pass),
-    history("c3", &C3_STEPS, C3_WITNESSES, C3_JUDGED, Expect::Pass),
+    four_slots(history(
+        "c3",
+        &C3_STEPS,
+        C3_WITNESSES,
+        C3_JUDGED,
+        Expect::Pass,
+    )),
     history("c4", &C4_STEPS, C4_WITNESSES, C4_JUDGED, Expect::Pass),
     control(
         history(

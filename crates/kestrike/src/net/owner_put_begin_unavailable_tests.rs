@@ -100,7 +100,7 @@ fn run(fault: Fault, body_len: u32, peers: &[usize]) -> Observed {
         let fresh = peers
             .iter()
             .map(|&peer| {
-                let begin = scene.frame(peer, Kind::PutBegin, request(2, 1), 6, |_| {});
+                let begin = scene.frame(peer, Kind::PutBegin, request(0, 1), 6, |_| {});
                 scene.inject(peer, &begin);
                 scene.turns(4);
                 Fresh {

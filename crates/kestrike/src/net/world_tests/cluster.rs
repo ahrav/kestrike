@@ -126,7 +126,7 @@ use super::super::fetch::Outcome as Fetched;
 use super::super::geometry::FRAGMENT_LEN;
 use super::super::link::{Draws, Faults, LinkLimits, TxRelease};
 use super::super::observe::{Failure, FirstFailure, Lenses, Registry, boundary, conserved};
-use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload};
 use super::super::put_tests::{Drawn, Scene, fenced_coverage, scenes_drawn};
 use super::super::requests::RequestId;
 use super::super::rules::MANIFEST;
@@ -3842,7 +3842,7 @@ fn nest<'c>(
             let mut storage = match setup.attach {
                 None => {
                     let (shape, chunk_len) = Geometry::Fixture.shape();
-                    crate::storage::owner_fixture::storage_shaped_as(shape, chunk_len)
+                    crate::storage::owner_fixture::storage_with_read_share(shape, chunk_len, 8, 3)
                 }
                 Some(attach) => crate::storage::owner_fixture::storage_of_extents(attach),
             };
@@ -3856,7 +3856,8 @@ fn nest<'c>(
             (storage, setup.attach, drawn)
         })
         .collect();
-    scenes_drawn(drawn, OWNER, &PRINCIPALS, |scenes| {
+    // Partitions run under `FOUR_SLOTS`, on the fixture's storage and on an attach shape's alike: a profile's minima need two requests of one client live beside its setup GET.
+    scenes_drawn(drawn, FOUR_SLOTS, &PRINCIPALS, |scenes| {
         let mut cells: Vec<Box<dyn Cell + '_>> = cells;
         for ((cell, setup), mut scene) in numbered().zip(scenes) {
             // `install_coverage` accepts a fencing only before the owner's

@@ -123,7 +123,7 @@ fn a_second_put_in_a_later_poll_ends_at_a_cap_of_one_below_puts() {
         assert_eq!((scene.live(), escrow(&scene)), (1, promise));
 
         // The per-peer cap: the waiter keeps its peer's one PUT.
-        let over = scene.frame(1, Kind::PutBegin, request(2, 1), 12, |_| {});
+        let over = scene.frame(1, Kind::PutBegin, request(0, 1), 12, |_| {});
         assert_eq!(
             error(&scene.one(1, &over)),
             Some(Status::RequestPressure),

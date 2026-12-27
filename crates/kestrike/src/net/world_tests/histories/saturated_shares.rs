@@ -9,19 +9,23 @@
 //! `Obligation::Progress`.
 //!
 //! SS1's histories run the steps of H4 for GET (`histories.rs`, `H4_GET`) with no
-//! link fault. The owner gives each of two peers a share of two requests in a table of four slots.
+//! link fault. The owner gives each of two peers a share of four requests in a table of eight slots.
 //!
-//! - `ss1-get-beside-a-saturated-share`: the device holds every read, the GET client issues two
-//!   GETs of key 1, which fill its share once both reads are held, and a third past the share. The other
+//! - `ss1-get-beside-a-saturated-share`: the device holds every read, the GET client fills its share
+//!   through the step `saturate`, two draining records and two
+//!   GETs of key 1, every read held, and issues a further GET past the share. The other
 //!   peer then issues one GET of the resident object. The judge step fails with the rule unless that GET
 //!   ends `Complete` with the resident's exact bytes within 200 ms of its issue; it runs while the device
 //!   still holds both saturating reads, which STILL_HELD witnesses, and `peer_exact` also requires each
 //!   peer's charge within its own share. The saturated share and its held reads are the history's premise:
 //!   a failure without them ends the run unsuccessful. Released, the saturating GETs read exactly.
 //! - `ss1-get-beside-an-open-share`: the same steps with the device holds never
-//!   armed, so the two GETs complete and no share stays saturated; the other peer's GET meets the same
-//!   bound and exact bytes. The GET client's first two GETs fit its own share whatever the other peer
-//!   holds, so each is an eligible peer's GET as well and is judged by the same rule.
+//!   armed and no draining record, so the GET client's GETs complete and no share is saturated; the other
+//!   peer's GET meets the same bound and exact bytes. The GET client's first two GETs fit its own share
+//!   whatever the other peer holds, so each is an eligible peer's GET as well and is judged by the same rule.
+//!   Its third GET, which the step `third-get` issues in the place of the GET past the share, is the third
+//!   of the four requests its share holds: the client admits it or the premise THIRD_ISSUED stays unformed,
+//!   and it reads the resident exactly or the healed step fails through HEALED_INEXACT, a refusal included.
 //! - `ss1-get-beside-a-drained-share` falsifies STILL_HELD: the history releases both saturating
 //!   reads and waits for device completion before the other peer's GET, and the run ends
 //!   unsuccessful.
@@ -134,14 +138,14 @@ const RULE: &str = "an eligible peer's GET starved behind a saturated share";
 const STILL_HELD: &str = "saturating reads held at the peer's read";
 const NEVER_ARMED: &str = "the device holds were never armed";
 const NOTHING_HELD: &str = "the device held no read";
-const PAST_ISSUED: &str = "a GET past the share waits in the client";
+const THIRD_ISSUED: &str = "a third GET inside the share was issued";
 const HEALED_INEXACT: &str = "a healed saturated GET missed its exact bytes";
-const LATER_SETTLED: &str = "the later GET ended exact or refused";
+const THIRD_EXACT: &str = "the third GET read exactly";
 
 /// Applies `peer_exact`'s check to the other peer's GET only while both saturating reads remain
 /// pending on the device at the judge step.
 fn peer_exact_beside_held(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let held = world.history.held.len() >= 2 && commands_pending(world);
+    let held = reads_held(world, now) && commands_pending(world);
     if premised(world, held, STILL_HELD) == 0 {
         return 0;
     }
@@ -158,6 +162,16 @@ fn unarmed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 fn nothing_held(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let unheld = world.history.held.is_empty();
     premised(world, unheld, NOTHING_HELD)
+}
+
+/// The sibling's step in the place of the GET past the share: a third GET of the GET client, inside its share of
+/// four. The premise forms when the client admits it.
+fn third_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let issued = world.scene.clients[1].get(key(1), 0, 1 << 20, now, super::super::WAIT_US);
+    if let Ok(id) = issued {
+        world.history.ids.push(id);
+    }
+    premised(world, issued.is_ok(), THIRD_ISSUED)
 }
 
 /// The sibling's judge: the other peer's GET ends `Complete` with the resident's exact bytes within the
@@ -192,8 +206,8 @@ fn flip_first(bytes: &mut [u8]) {
 }
 
 /// The sibling's healed step: the GET client's first two GETs, which fit its share, each read the resident
-/// exactly, and a refusal or any other ending of one is the rule; the GET issued past them reads exactly
-/// or is refused with no byte, as `saturated_exact` allows.
+/// exactly, and a refusal or any other ending of one is the rule; its third GET, which fits the share as well,
+/// reads the resident exactly, and a refusal or any other ending of it fails HEALED_INEXACT.
 fn unsaturated_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     judge_unsaturated(world, |_, outcome| outcome)
 }
@@ -207,7 +221,7 @@ fn unsaturated_first_refused(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 fn unsaturated_past_missing(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     if world.history.ids.len() < 3 {
-        return premised(world, false, PAST_ISSUED);
+        return premised(world, false, THIRD_ISSUED);
     }
     judge_unsaturated(world, |at, outcome| match at {
         2 => Some(Outcome::Missing),
@@ -225,11 +239,10 @@ fn judge_unsaturated(
         let outcome = read(at, world.collect_get(1, id));
         let _ = world.scene.clients[1].retire(id);
         let exact = outcome == Some(Outcome::Complete) && bytes == version_a();
-        let refused = matches!(outcome, Some(Outcome::Pressure(_))) && bytes.is_empty();
         if at < 2 {
             eligible &= exact;
         } else {
-            rest &= exact || refused;
+            rest &= exact;
         }
     }
     if !eligible {
@@ -238,7 +251,7 @@ fn judge_unsaturated(
     if !rest {
         return fail(world, Obligation::Resources, HEALED_INEXACT);
     }
-    mark(world, LATER_SETTLED);
+    mark(world, THIRD_EXACT);
     mark(world, "qualified exact read")
 }
 
@@ -251,9 +264,13 @@ const SATURATED: [Step; 10] = replaced(
 const UNSATURATED: [Step; 10] = replaced(
     replaced(
         replaced(
-            replaced(H4_GET, "arm", step("arm", always, unarmed)),
-            "reads-held",
-            step("reads-held", always, nothing_held),
+            replaced(
+                replaced(H4_GET, "arm", step("arm", always, unarmed)),
+                "reads-held",
+                step("reads-held", always, nothing_held),
+            ),
+            "over-share",
+            step("third-get", always, third_get),
         ),
         "peer-read",
         step("peer-read", peer_decided_or_late, peer_exact_unsaturated),
@@ -326,8 +343,9 @@ const SATURATED_WITNESSES: &[&str] = &[
 const UNSATURATED_WITNESSES: &[&str] = &[
     NEVER_ARMED,
     NOTHING_HELD,
+    THIRD_ISSUED,
     "eligible peer progressed",
-    LATER_SETTLED,
+    THIRD_EXACT,
     "qualified exact read",
 ];
 
@@ -338,70 +356,70 @@ const UNSATURATED_JUDGED: &[Obligation] = &[Obligation::Progress, Obligation::Re
 
 /// The obligation each mark of the siblings' healed steps judges.
 pub(super) const CHECKS: [(&str, Obligation); 2] = [
-    (LATER_SETTLED, Obligation::Resources),
+    (THIRD_EXACT, Obligation::Resources),
     (TRADERS_EXACT, Obligation::Resources),
 ];
 
 const UNSATURATED_PREMISE: &[&str] = &[NEVER_ARMED, NOTHING_HELD];
 
-const PAST_PREMISE: &[&str] = &[NEVER_ARMED, NOTHING_HELD, PAST_ISSUED];
+const PAST_PREMISE: &[&str] = &[NEVER_ARMED, NOTHING_HELD, THIRD_ISSUED];
 
 pub(super) const SATURATED_SHARES: [History; 6] = [
     control(
-        history(
+        four_slots(history(
             "ss1-get-beside-a-saturated-share",
             &SATURATED,
             SATURATED_WITNESSES,
             H4,
             Expect::Pass,
-        ),
+        )),
         PREMISE,
     ),
-    history(
+    four_slots(history(
         "ss1-get-beside-an-open-share",
         &UNSATURATED,
         UNSATURATED_WITNESSES,
         UNSATURATED_JUDGED,
         Expect::Pass,
-    ),
+    )),
     control(
-        history(
+        four_slots(history(
             "ss1-open-share-peer-late",
             &UNSATURATED_PEER_LATE,
             UNSATURATED_WITNESSES,
             UNSATURATED_JUDGED,
             Expect::Violation(Obligation::Progress, RULE),
-        ),
+        )),
         UNSATURATED_PREMISE,
     ),
     control(
-        history(
+        four_slots(history(
             "ss1-open-share-get-read-as-refused",
             &UNSATURATED_FIRST_REFUSED,
             UNSATURATED_WITNESSES,
             UNSATURATED_JUDGED,
             Expect::Violation(Obligation::Progress, RULE),
-        ),
+        )),
         UNSATURATED_PREMISE,
     ),
     control(
-        history(
+        four_slots(history(
             "ss1-get-beside-a-drained-share",
             &DRAINED,
             SATURATED_WITNESSES,
             H4,
             Expect::Unsuccessful(STILL_HELD),
-        ),
+        )),
         PREMISE,
     ),
     control(
-        history(
+        four_slots(history(
             "ss1-open-share-get-past-read-as-missing",
             &UNSATURATED_PAST_MISSING,
             UNSATURATED_WITNESSES,
             UNSATURATED_JUDGED,
             Expect::Violation(Obligation::Resources, HEALED_INEXACT),
-        ),
+        )),
         PAST_PREMISE,
     ),
 ];
@@ -442,7 +460,18 @@ fn trader_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> Option<RequestId> {
     Some(id)
 }
 
+/// The GET client's setup GET ended at the client or left its table.
+fn setup_ended(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    let setup = world.scene.template_id(1);
+    let client = &world.scene.clients[1];
+    active_get(world, now) && (client.outcome(setup).is_some() || client.get_wire(setup).is_none())
+}
+
+/// The GET client retires the scene's setup GET, once decided, ahead of its first GET: a trade holds two GETs of
+/// the client live and the session has two wire slots.
 fn first_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let setup = world.scene.template_id(1);
+    let _ = world.scene.clients[1].retire(setup);
     trader_get(world, now).map_or(STAY, |_| 1)
 }
 
@@ -911,7 +940,7 @@ fn peer_wait_counted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 const WAITING: [Step; 10] = [
     step("arm", always, super::pressured_gets::arm_reads),
-    step("first-get", active_get, first_get),
+    step("first-get", setup_ended, first_get),
     step("first-read-held", read_held, mark_first_held),
     step("peer-get", active_put, waiting_peer_get),
     step("peer-read-waited", peer_read_started, peer_waited),
