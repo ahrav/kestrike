@@ -25,6 +25,7 @@ use crate::host::serve::tests::{
 use crate::host::serve::{
     Attachment, Custody, Endpoint, Served, bring_up, serve, start_up, start_up_with_nonce,
 };
+use crate::host::time_namespace::Source;
 use crate::net::link::{Faults, LinkEnd, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, WIDE_OWNER, collect, configured_client};
 use crate::net::{
@@ -190,7 +191,7 @@ fn recovered_as<'a>(
     let fencer = Fencer::new(gate, connected(disk, pair), limits, arena, clock);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     tenure(recover(
-        gate,
+        (gate, &Source::INITIAL),
         (role, reached_over(store)),
         (&inputs(), &[]),
         Sources {
@@ -218,7 +219,7 @@ fn brought_up<'s, 'a, 'm>(
     let link = crate::host::link::Link::default();
     let brought = inline(|| {
         bring_up(
-            gate,
+            (gate, &Source::INITIAL),
             tenure,
             attachment,
             endpoint,
@@ -515,7 +516,7 @@ fn thirty_two_gets_of_one_client_stand_live_at_the_device_under_the_serving_gate
     let link = crate::host::link::Link::default();
     let owner = inline(|| {
         bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attachment(&storage, EBS.table_depth),
             forty,
@@ -1157,7 +1158,7 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
         let brought = catch_unwind(AssertUnwindSafe(|| {
             inline(|| {
                 bring_up(
-                    &gate,
+                    (&gate, &Source::INITIAL),
                     tenure,
                     attachment(&storage, EBS.table_depth),
                     endpoint(&wire, &receive),
@@ -1387,6 +1388,10 @@ impl<'a> Datagrams<'a> for RingUnwinds<'a> {
 
     fn rx_ring(&self) -> u32 {
         std::panic::resume_unwind(Box::new("the transport's ring read unwound"))
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.0.rx_drawn()
     }
 
     fn reclaim(&mut self) {

@@ -75,7 +75,8 @@ pub use acceptance::{
 pub(crate) use bound::complain_within;
 pub(crate) use bound::current_cpu;
 pub use bound::{
-    BoundConfig, SMOKE_BOUND, complain, names_mappings, soak_bound, soak_status, startup_notice,
+    BoundConfig, SMOKE_BOUND, complain, names_mappings, owner_clock_reading, soak_bound,
+    soak_status, startup_notice,
 };
 pub use failure::{FillCause, ReceiptError};
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};
@@ -455,7 +456,7 @@ pub struct Witnesses {
     pub near_capacity: bool,
     /// A fill and its exact read after a pressure's leases released.
     pub healed: bool,
-    /// The serving authority reached `Serving` at some poll.
+    /// A poll ahead of the close observed the serving authority in `Serving`.
     pub served: bool,
 }
 
@@ -517,6 +518,8 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     failure: Option<SoakFailure>,
     replaced: Option<SoakFailure>,
     named: bool,
+    /// `close` waits for the registrant write to finish before writing its own lines to standard error.
+    naming: Option<bound::Complaint>,
     cancelled: u64,
     stalled: u64,
     missing: u64,
@@ -616,6 +619,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             failure: None,
             replaced: None,
             named: false,
+            naming: None,
             cancelled: 0,
             stalled: 0,
             missing: 0,
@@ -1207,7 +1211,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 && let Some(lines) = registrant_lines(outcome, self.volume.foreign_registrants())
             {
                 self.named = true;
-                bound::complain(lines);
+                self.naming = bound::Complaint::begun(lines);
             }
         }
     }
@@ -1836,6 +1840,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             report.metadata_failed,
         );
         self.record(&line, None, false);
+        if let Some(naming) = self.naming.take() {
+            naming.ended();
+        }
         if let Some(replaced) = &self.replaced {
             bound::complain(bound::replaced_line(replaced));
         }

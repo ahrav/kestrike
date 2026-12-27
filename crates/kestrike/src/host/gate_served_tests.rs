@@ -26,7 +26,7 @@ use crate::net::{
 use crate::storage::device::sim::SimControl;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, DEPTH, TICK};
-use crate::storage::warm_sim::{object_key, storage, storage_changed};
+use crate::storage::warm_sim::{object_key, storage, storage_sized};
 use crate::storage::{
     AttachShape, CacheVersion, Crc32c, EXTENT_PAYLOAD, EngineBudget, PoolKind, ShapeMember,
     ShapeRefusal, Storage, TickConfig,
@@ -36,10 +36,12 @@ use crate::storage::{
 const FRAGMENTS: u32 = (EXTENT_PAYLOAD / FRAGMENT_LEN as u64) as u32;
 const _: () = assert!(FRAGMENTS == 31 && EXTENT_PAYLOAD == 31 * FRAGMENT_LEN as u64);
 
+const UNITS: usize = 6 * (EXTENT_PAYLOAD as usize).div_ceil(crate::storage::IO_UNIT);
+
 /// [`storage_of`](super::storage_of) whose caps admit one whole extent's payload as a body and no metadata, so
 /// its largest object is one extent.
 fn storage_holding_an_extent(shape: AttachShape) -> Storage<TestPlatform> {
-    storage_changed(|config| {
+    storage_sized(UNITS, |config| {
         shaped(config, shape);
         config.body_cap = EXTENT_PAYLOAD as usize;
         config.metadata_cap = Some(0);
