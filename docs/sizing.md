@@ -65,20 +65,19 @@ volume reaches: free space in separate runs holds fewer, and no volume was
 filled for this page.
 
 Set `object_bytes` to the largest body that arrives and no higher. The owner
-keeps free runs of that size and makes them by evicting its policy's victims
+keeps one free run, of the longest object that stood at its load or that a
+PUT was refused a run for, and makes it by evicting its policy's victims
 wherever they lie. On a simulated device, on a volume whose units bind,
-objects of one unit under an `object_bytes` of 65,536 or 253,888 held 69 to
-87 percent of the units on average, and a sixth to two thirds at a trough.
-Where the keys bind with room to spare, or every object is of the largest
-size, the count stood.
+objects of one unit under an `object_bytes` of 253,888 held 95 percent of the
+units or more at every publication behind the fill.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 426,567 | 170,622 | 50,178 | 13,535 |
-| 16 GiB | 1,831,821 | 1,831,821 | 799,829 | 235,238 | 63,472 |
-| 20 GiB | 1,830,647 | 1,830,647 | 1,009,567 | 296,926 | 80,117 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 975,491 | 263,222 |
-| 256 GiB | 1,760,879 | 1,760,879 | 1,760,879 | 1,760,879 | 1,062,225 |
+| 4 GiB | 1,834,944 | 426,567 | 170,623 | 50,179 | 13,536 |
+| 16 GiB | 1,831,821 | 1,831,821 | 799,829 | 235,239 | 63,473 |
+| 20 GiB | 1,830,647 | 1,830,647 | 1,009,568 | 296,927 | 80,118 |
+| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 975,492 | 263,223 |
+| 256 GiB | 1,760,879 | 1,760,879 | 1,760,879 | 1,760,879 | 1,062,226 |
 | 1 TiB | 1,533,878 | 1,533,878 | 1,533,878 | 1,533,878 | 1,533,878 |
 
 - **The plan admits a `keys_max` under two million, and a lower one on a
@@ -390,7 +389,8 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **Filling.** Filled by one client behind the log's opening, an owner of
   1,817,612 objects takes at least 111 tenures, and 112 where each rolls
   32 blocks ahead of the last. On a full owner each PUT also brings an
-  eviction: 2 changes an object, so 8,193 PUTs fill a tenure's blocks.
+  eviction, and the two records share a block, so 16,387 PUTs fill a
+  tenure's blocks.
 - **The store table.** [Store reads](agents/reconciler.md#store-reads)
   gives the reads that each shard adds to a tick of the reconciler. No
   document states a figure for the table's writes.

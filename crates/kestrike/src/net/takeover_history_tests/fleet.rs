@@ -213,6 +213,8 @@ mod returned_owner_tests;
 #[cfg(test)]
 mod serving_tests;
 #[cfg(test)]
+mod standby_quorum_tests;
+#[cfg(test)]
 mod successive_tests;
 #[cfg(test)]
 pub(super) mod tests;
@@ -1210,8 +1212,8 @@ impl Config {
         Self::repair(root, Scenario::StoreLatency)
     }
 
-    /// `small` where H5 crashes and the store requests of H4, the replacement standby the loop attaches for s4, fail
-    /// from its attach record for `degraded::STUCK_ROUNDS` rounds.
+    /// In `small`, H5 crashes and the loop attaches H2 as s2's replacement standby. H2's store requests fail.
+    /// The outage runs from H2's attach record for `degraded::STUCK_ROUNDS` rounds.
     pub(crate) fn enroll_outage(root: u64) -> Self {
         Self::repair(root, Scenario::EnrollOutage)
     }

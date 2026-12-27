@@ -2828,7 +2828,12 @@ The files:
   `Protected` has two meanings, by the reach that the shard's record
   states. On a `Shared` shard it says that the record names a standby
   whose host reads live, with a live attach of the active volume and its
-  pair enrolled. On a shard of single reach (`Instance` or `Attached`),
+  pair enrolled. A named standby whose possible probers come to span
+  fewer than two partitions beside a live owner keeps its role and takes
+  no successor, so its row reads `Protected` with no blocker until the
+  owner reads lost or silent and the row names `QuorumUnreachable`
+  (QUORUM-PREMISE in `crates/kestrike/src/failover/zone_loop/plan.rs`).
+  On a shard of single reach (`Instance` or `Attached`),
   whose device one host alone reaches, it says that the shard takes no
   standby: no other host can take it over. The shard's entry in
   `part.rows` tells the two apart: beside the state `Protected`, `standby`
@@ -4665,12 +4670,22 @@ adds one keeps it above what a run takes:
 - Memory. The resident size grows with the directory's shards and with
   every volume and instance the zone's listings return, those of other
   workloads included. A release build on one aarch64 host, run against
-  local stand-ins of the store table and of EC2 for 8 ticks, held 9 MiB at
-  2 shards, 14 MiB at 1,000 shards and 30 MiB at 4,000 shards, and 37 MiB at
-  100 shards in a zone whose listings returned 50,000 other volumes and
-  20,000 other instances: about 9 MiB, 5.3 kB a shard and 0.4 kB a listed
-  volume or instance, the last a figure pooled over the one row that held
-  both. These are resident sizes of the process and no size for
+  local stand-ins of the store table and of EC2 over TLS for 300 ticks,
+  held 11.5 MiB at 2 shards, 16 MiB at 1,000 shards and 28 MiB at 4,000
+  shards, and 28 MiB at 100 shards in a zone whose listings returned
+  50,000 other volumes and 20,000 other instances in pages of 100: about
+  11.5 MiB, 4.5 kB a shard, and 16 MiB for that zone's listed volumes and
+  instances together, with more for each at smaller counts. Those
+  are the sizes most samples of a run read. Its highest size stands above
+  them: 19 MiB at 1,000 shards, 43 MiB at 4,000 shards, 40 of them at the
+  first tick, and 32 MiB in the zone of the large listings. The size
+  follows the zone and holds as the run ages: runs of 180,000 ticks at 2
+  shards, of 45,000 ticks at 70 shards, and of 45,000 to 135,000 ticks
+  under listings whose 500 other volumes or instances changed every ID
+  several times a second, each ended within 130 kB of the size of its
+  first tenth, and so did runs of 70 to 90 minutes whose store reads,
+  listings, credential reads or name lookups failed or went unanswered
+  throughout. These are resident sizes of the process and no size for
   `MemoryMax=`, which limits the whole charge of the unit's cgroup: a site
   that sets it measures that charge on its own unit. A run that the kernel
   ends at `MemoryMax=`

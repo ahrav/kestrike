@@ -12684,8 +12684,14 @@ fn a_clean_stop_that_charges_past_2_pow_28_under_131072_byte_buffers_opens_warm_
     };
     let fills: Vec<Request> = (0..shape.keys).map(fill).collect();
     let run = (SEED, &shape.classes[..]);
-    let acked = drive_with(&mut rig, dir, &mut tenure, run, &fills);
-    assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
+    let prefix = usize::try_from(shape.prefix().unwrap()).unwrap();
+    for part in fills.chunks(100_000) {
+        let mut without_payload = vec![0; rig.media.borrow().len()];
+        without_payload[..prefix].copy_from_slice(&rig.media.borrow()[..prefix]);
+        *rig.media.borrow_mut() = without_payload;
+        let acked = drive_with(&mut rig, dir, &mut tenure, run, part);
+        assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
+    }
     let file = clean_stop(&mut rig, tenure).unwrap();
     let captured = (file.captured.named.units, file.captured.entries as u64);
     let units = super::shape::stop_units(&shape).unwrap();

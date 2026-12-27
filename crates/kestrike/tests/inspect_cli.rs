@@ -3070,7 +3070,7 @@ mod plan_word {
         let units_bind = plan("1073741824", "8192", "253888").1;
         assert_eq!(
             units_bind.lines().last(),
-            Some("rest objects=3880 placed_bytes=253952")
+            Some("rest objects=3881 placed_bytes=253952")
         );
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
