@@ -454,8 +454,15 @@ fn a_takeover_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
         )
     };
     assert!(
-        watch.revalidate(&nominated, 40, clock(40), false).is_none(),
-        "an unhealthy observer mints no witness"
+        watch
+            .revalidate(
+                &nominated,
+                40,
+                crate::failover::arbiter::Clock::Untrusted,
+                true
+            )
+            .is_none(),
+        "an untrusted clock mints no witness"
     );
     assert!(build(witness.until_us).is_none(), "an expired witness");
     let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());

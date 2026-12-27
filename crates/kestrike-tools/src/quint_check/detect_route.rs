@@ -355,7 +355,81 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     cases.extend(temporal()?);
     cases.extend(mutants()?);
     cases.extend(after_prefixes()?);
+    cases.extend(held_observer()?);
     Ok(cases)
+}
+
+const HEARING_RULE: &str = r#"else if (not(e.healthy)) "ObserverUnhealthy""#;
+const CLOCK_RULE: &str =
+    r#"else if (not(e.clock) or e.clockAge > 3 or e.clockAge < 0) "ClockUntrusted""#;
+const QUORUM_RULE: &str = r#"else if (e.dead < 2 or not(e.distinct)) "Quorum""#;
+const BRAKE_RULE: &str =
+    "pure def braked(e: Evidence): bool = e.declarations + (if (e.held) 1 else 0) >= 3";
+
+fn held_observer() -> Result<Vec<Case>, Refusal> {
+    let probed = owned(&[&DECLARED[..], &[r#"probe("a")"#, r#"probe("b")"#]].concat());
+    let silent = |fields: &str| [owned(&PROBED), vec![nominate(fields)]].concat();
+    let declared = |fields: &str| [probed.clone(), vec![nominate(fields)]].concat();
+    let one_vote = [
+        owned(&SUSPECT),
+        vec![
+            r#"probe("a")"#.to_owned(),
+            nominate("held: true, dead: 1, answers: 1"),
+        ],
+    ]
+    .concat();
+    let one_class = "held: true, declaredVotes: true, second: false";
+    let braked = "held: true, declarations: 2, declaredVotes: true, second: false";
+    let reach = |witness: &str, recipe: Vec<String>| {
+        let mut f = forms::reach("detect", witness)?.fields().clone();
+        let len = recipe.len();
+        f.recipe = recipe;
+        Ok::<_, Refusal>(bounded(f, len + 1))
+    };
+    let mutant = |name: &str, invariant: &str, recipe: Vec<String>, mutation: (&str, &str)| {
+        let len = recipe.len();
+        let f = CaseFields {
+            invariant: Some(invariant.into()),
+            expected: Expected::Violation,
+            recipe,
+            mutations: pairs(&[mutation]),
+            ..fields("detect", format!("detect-mutant-{name}"))
+        };
+        bounded(f, len + 1)
+    };
+    let rows = [
+        reach("witnessHeldNominatesSilent", silent("held: true"))?,
+        reach("witnessHeldNominatesDeclared", declared(one_class))?,
+        reach("witnessBrakedByOwnDeclaration", declared(braked))?,
+        mutant(
+            "suspecting-observer-nominates",
+            "NominationNeedsHearing",
+            silent("held: true, healthy: false"),
+            (HEARING_RULE, r#"else if (false) "ObserverUnhealthy""#),
+        ),
+        mutant(
+            "untrusted-clock-nominates",
+            "NominationNeedsTrustedClock",
+            silent("held: true, clock: false"),
+            (CLOCK_RULE, r#"else if (false) "ClockUntrusted""#),
+        ),
+        mutant(
+            "one-vote-nominates",
+            "NominationNeedsQuorum",
+            one_vote,
+            (QUORUM_RULE, r#"else if (e.dead < 1) "Quorum""#),
+        ),
+        mutant(
+            "brake-ignores-the-observer",
+            "BrakedDeclarationNeedsSecondClass",
+            declared(braked),
+            (
+                BRAKE_RULE,
+                "pure def braked(e: Evidence): bool = e.declarations >= 3",
+            ),
+        ),
+    ];
+    rows.into_iter().map(Case::try_from).collect()
 }
 
 fn temporal() -> Result<Vec<Case>, Refusal> {
