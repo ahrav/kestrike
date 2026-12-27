@@ -702,13 +702,13 @@ fn committed(session: u64, root: u64) -> bool {
 }
 
 /// Whether `kept` owns every valid root of the pair, or `None` for a pair with no valid root. `Pending` and
-/// `Committed` own a root of their format ID, and `Unrecorded` owns a root whose generation is [`committed`].
+/// `Committed` own a root of their format ID.
 fn owned(a: &Probed, b: &Probed, session: &Session, kept: StoreLabel) -> Option<bool> {
     let mut roots = [a, b].into_iter().filter_map(valid).peekable();
-    roots.peek()?;
+    let &(first, _) = roots.peek()?;
     Some(roots.all(|(format, root)| match kept {
         StoreLabel::Unstated => true,
-        StoreLabel::Unrecorded => committed(session.get(), root.generation),
+        StoreLabel::Unrecorded => format == first && committed(session.get(), root.generation),
         StoreLabel::Nothing => false,
         StoreLabel::Pending(id) | StoreLabel::Committed(id) => *format == id,
     }))

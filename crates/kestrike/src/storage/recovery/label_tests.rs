@@ -976,7 +976,7 @@ fn every_row_of_the_store_label_table_holds() {
     );
     let pairs = [
         (Unstated, reset(OWN, Slot::B)),
-        (Unrecorded, reset(OWN, Slot::B)),
+        (Unrecorded, refused(FormatMismatch)),
         (Nothing, refused(FormatMismatch)),
         (Pending(OWN), refused(FormatMismatch)),
         (Committed(OWN), refused(FormatMismatch)),
