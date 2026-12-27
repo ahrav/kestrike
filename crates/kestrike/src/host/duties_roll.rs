@@ -675,7 +675,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let spared = record.attempts.saturating_add(2) <= ATTEMPTS_MAX;
         let suffixes = || {
             let session = owner.tenure().get();
-            (holds(record, session) || self.cut_at_handoff(record, session)) != self.unopened()
+            (holds(record, session) || self.cut_at_handoff(record, session)) != self.unopened(owner)
         };
         named
             && aged
@@ -723,9 +723,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     /// Whether the tenure's log has stayed closed since its open, with each predecessor suffix the duties' read
     /// holds certified to the end the warm load established: the open settled closed on a refused reservation, which
     /// follows the predecessor certifies, and no Publish has run the open again.
-    fn unopened(&self) -> bool {
-        let held = self.read.as_ref().zip(self.ends.as_ref());
-        self.open_again && held.is_some_and(|(read, ends)| ends.owed(read.value()).is_empty())
+    fn unopened<'a, D: Disk, T: Datagrams<'a>>(&self, owner: &Owner<'_, 'a, '_, P, D, T>) -> bool {
+        let held = || self.read.as_ref().zip(owner.certified());
+        self.open_again && held().is_some_and(|(read, ends)| ends.owed(read.value()).is_empty())
     }
 
     fn cut_at_handoff(&self, record: &ShardRecord, session: u64) -> bool {
@@ -925,7 +925,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     position.ok().map(Input::Suffix)
                 }
                 3 => None,
-                4 if sealed && self.unopened() => {
+                4 if sealed && self.unopened(owner) => {
                     observed = true;
                     Some(Input::Unopened)
                 }
@@ -976,7 +976,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 false => step,
             };
             if step == Step::StopMutations
-                && self.unopened()
+                && self.unopened(owner)
                 && let Some(planned) = roll.planned.as_mut()
             {
                 observed = true;

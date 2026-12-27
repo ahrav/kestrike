@@ -8912,6 +8912,12 @@ shard to the next generation on an empty listed disk. The steps stand in
 `record_attach_bound` W5 and `supersede` W6 and W7. `retire` makes W8,
 `retire_created` A1 and A2, and `abandon` A3.
 
+The map has no row for the operator's hold. The code can open a receipt held
+or latch one, `create_replacement`, `record_attach_bound`, `supersede` and
+`retire_created` refuse over it, and `release_hold` clears it. R of the model
+holds no such flag, so no history here has a held receipt, a latch or a
+release.
+
 Three store records carry the change:
 
 - S, the shard record: the generation, the active volume, the attempt `E`
