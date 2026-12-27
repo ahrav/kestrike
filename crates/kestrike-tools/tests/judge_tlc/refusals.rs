@@ -207,7 +207,7 @@ fn an_interrupted_run_is_incomplete_and_another_failed_run_a_mismatch() {
 /// case: a tool failure with the completion `tool failure`, whatever `results.json` holds. The
 /// runner's last such write is its closing line, behind a whole `results.json`, so the fixture's
 /// results name each case of the profile as passed. A judge that reads the exit as a refused case
-/// ends at code 1, and one that reads the results ahead of the exit credits the run.
+/// ends at code 1, and one that takes whole results in the place of the exit credits the run.
 #[test]
 fn a_failed_stream_write_of_the_runner_is_a_tool_failure_whatever_its_results_hold() {
     let mut fixture = Fixture::new();
