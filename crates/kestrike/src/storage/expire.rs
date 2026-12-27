@@ -65,19 +65,19 @@
 //! and greatest value of each block of a column to pass the blocks a
 //! predicate excludes (Moerkotte, *Small Materialized Aggregates*, VLDB
 //! 1998). `bind` folds its deadline into the bound of its slot's zone, and
-//! a fold of restored installs, which names no slot, into every zone's. At
-//! a zone's first slot a sample below the zone's bound passes the zone in
-//! one visit, with no record loaded, and the zone's bound stands for its
-//! residents in the pass's running least. A zone whose bound the sample has
-//! reached is scanned as the walk above states, and the visit that leaves
-//! it publishes the scan's least as its bound; `bind` folds a deadline of
-//! the cursor's own zone into that scan's least as well, so every resident
-//! of the zone at that visit was visited in the scan or bound during it. A
-//! removal never raises a zone's bound before the zone's next scan, so a
-//! zone whose least resident left is scanned once more when the sample
-//! reaches the bound it left. A funded loop still reaches every expired
-//! resident: its zone's bound is at or below its deadline, so the sample
-//! that reaches the deadline scans the zone. A flagged, leased or
+//! a fold of restored installs, which names no slot, into every zone's. A
+//! sample below the bound of the cursor's zone passes the zone's slots from
+//! the cursor on in one visit, with no record loaded, and the zone's bound
+//! stands for its residents in the pass's running least. A zone whose bound
+//! the sample has reached is scanned as the walk above states, and the visit
+//! that leaves it publishes the scan's least as its bound; `bind` folds a
+//! deadline of the cursor's own zone into that scan's least as well, so
+//! every resident of the zone at that visit was visited in the scan or
+//! bound during it. A removal never raises a zone's bound before the zone's
+//! next scan, so a zone whose least resident left is scanned once more when
+//! the sample reaches the bound it left. A funded loop still reaches every
+//! expired resident: its zone's bound is at or below its deadline, so the
+//! sample that reaches the deadline scans the zone. A flagged, leased or
 //! unpublished resident of a zone the sample has not reached is neither
 //! sighted nor counted by the sweep.
 
@@ -193,9 +193,9 @@ impl<P: Platform> Storage<P> {
 /// identity is built from its slot and current incarnation; the caller debits the
 /// visits made as one total when the run ends, as a bounded run may. The
 /// cursor is written back past the last slot passed. A sample below the
-/// volume's deadline bound visits nothing. A zone the cursor enters at its
-/// first slot under a sample below the zone's bound costs one visit and
-/// folds that bound into the pass's running least; in every other zone each
+/// volume's deadline bound visits nothing. A zone the cursor stands in
+/// under a sample below the zone's bound costs one visit and folds that
+/// bound into the pass's running least; in every other zone each
 /// resident passed or stopped at folds its deadline into the zone's running
 /// least, which the visit that leaves the zone publishes as the zone's
 /// bound and folds into the pass's, and the wrap publishes the pass's
@@ -241,10 +241,11 @@ pub(super) fn sweep(
         let zone = cursor / ZONE_SLOTS;
         let zone_end = count.min((zone + 1) * ZONE_SLOTS);
         let bound = tables.expiry_zones[zone];
-        if cursor.is_multiple_of(ZONE_SLOTS) && !expired(sample, bound) {
+        if !expired(sample, bound) {
             // No resident of the zone has a deadline below its bound, so
-            // none is expired: one visit passes the zone, the bound stands
-            // for its residents in the pass's least, and the zone keeps it.
+            // none is expired: one visit passes the zone's slots from the
+            // cursor on, the bound stands for the zone's residents in the
+            // pass's least, and the zone keeps it.
             pass_earliest = pass_earliest.min(bound);
             zone_earliest = u32::MAX;
             left -= 1;

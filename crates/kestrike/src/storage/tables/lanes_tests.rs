@@ -15,7 +15,7 @@ use super::super::super::reserve::Restored;
 use super::super::super::seeded::SplitMix64;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::word::{self, INCARNATION, MARKER};
-use super::super::{Naming, SlotState, Tables};
+use super::super::{Naming, SlotState, Tables, ZONE_SLOTS};
 use super::{Folded, lane_len};
 
 const SLOTS: usize = 1024;
@@ -356,6 +356,30 @@ fn a_second_range_split_round_over_folded_tables_equals_the_one_at_a_time_instal
         let (first, second) = restored.split_at(250);
         let (split, one) = rounds(SLOTS, &[first, second], lanes, Plant::None, false);
         assert_eq!(split, one, "{lanes} lanes");
+    }
+}
+
+/// After a fold of restored installs, over one lane and over several, the bound of every expiry zone stands at or
+/// below the deadline of each resident the fold installed in the zone, so the sweep scans the zone once its sample
+/// reaches that resident. A fold that left the zones alone would leave each bound at `u32::MAX`, above every
+/// deadline, and the sweep would pass the restored residents for good.
+#[test]
+fn a_fold_of_restored_installs_leaves_each_zone_s_bound_at_or_below_its_residents_deadlines() {
+    for lanes in [1, 3, 4, 16] {
+        let storage = storage(SLOTS);
+        let restored = bindings(&mut SplitMix64::new(lanes as u64), 300, SLOTS);
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        let mut tables = access.tables();
+        parallel(&mut tables, live, &restored, lanes, (Plant::None, None));
+        for binding in &restored {
+            let slot = binding.id.slot_index();
+            assert!(
+                tables.expiry_zones[slot / ZONE_SLOTS] <= binding.expires_at_s,
+                "{lanes} lanes: the bound of slot {slot}'s zone stands above its deadline"
+            );
+        }
+        access.release();
     }
 }
 
