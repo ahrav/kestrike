@@ -271,7 +271,7 @@ The room holds no value. The polling thread fills each block where it builds it,
 The reservation leaves two things as they were:
 
 - The completion table's own records and buffers, and its lock's waiters, are allocated on the calling thread as well, by allocations that end the process where the allocator refuses them. No native step was taken by then.
-- **What a start still allocates behind the port's start grows with none of those counts**: the driver's hub with its one receive batch, its routes, and the client's key ring, session table, batch scratch and inbox. Each is bounded by the client's `batch` of at most 64, by its session window cap of at most 4,096, or by a constant. An allocation the allocator refuses there still ends the process with the port up.
+- **What a start still allocates behind the port's start grows with none of those counts**: the driver's hub with its one receive batch, its routes, what the driver holds of its one endpoint (the client itself, its policy record, its place in its slot's list and its stops of a turn's offers), and the client's key ring, session table, batch scratch and inbox. Each is bounded by the client's `batch` of at most 64, by its session window cap of at most 4,096, or by a constant. An allocation the allocator refuses there still ends the process with the port up.
 
 A reservation that succeeds says nothing of memory the kernel grants and later cannot back.
 
