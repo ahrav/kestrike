@@ -40,6 +40,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kestrike::bind::HeldDirectory;
 use kestrike::failover::reconcile::Reconciler;
+use kestrike::failover::records::Namespace;
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
@@ -174,6 +175,18 @@ fn late_us(tick_us: u64) -> u64 {
     READ_US.saturating_mul(2).saturating_add(tick_us)
 }
 
+fn table_id(instance: Namespace) -> String {
+    let id = u128::from_be_bytes(instance.bytes());
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        id >> 96,
+        (id >> 80) & 0xffff,
+        (id >> 64) & 0xffff,
+        (id >> 48) & 0xffff,
+        id & 0xffff_ffff_ffff
+    )
+}
+
 /// Microseconds on `clock` since `origin`.
 ///
 /// # Errors
@@ -283,6 +296,7 @@ where
 {
     let marks = Rc::clone(&sources.marks);
     let mut clock = || marks.mark();
+    let instance = exchange.namespace();
     let client = match Client::open(Dynamo(exchange), Timed::new(log, &marks)) {
         Ok(client) => client,
         Err(error) => return Exit::State(StateError::log(error)),
@@ -306,6 +320,12 @@ where
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
     cli::report(format_args!("{}", service.opening()));
+    cli::report(format_args!(
+        "store table {:?} at {}: opened, TableId {}",
+        service.table,
+        service.dynamodb.host(),
+        table_id(instance)
+    ));
     let (last_us, mut unstamped) =
         match status::sealed_stamp(state, service.writer, service.status_key) {
             Ok(last_us) => (Some(last_us), None),

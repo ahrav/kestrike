@@ -165,7 +165,7 @@ use crate::index::ShardIndex;
 
 /// Steps the headroom stage pays to read its predicate under the selection
 /// hold: one comparison.
-const PREDICATE_READ: usize = 1;
+pub(super) const PREDICATE_READ: usize = 1;
 
 /// Steps the certify stage pays before its call: the era, the certificate
 /// and the grace gate word, one visit each.
@@ -370,7 +370,7 @@ impl DomainReport {
         self.free_slots + self.in_flight < self.min_free_slots
     }
 
-    fn short(&self) -> bool {
+    pub(super) fn short(&self) -> bool {
         self.members > 0 && (self.units_short() || self.slots_short())
     }
 }
@@ -665,9 +665,10 @@ impl<P: Platform> Storage<P> {
                 report.more_work = true;
                 break;
             }
+            let deferred = matches!(stage, MaintainStage::Headroom) && report.expired != 0;
             // A stage's operation and byte minima are zero, so only CPU can
             // leave it short.
-            if budget.remaining() < minima[stage as usize] {
+            if !deferred && budget.remaining() < minima[stage as usize] {
                 report.budget_exhausted = true;
                 report.stopped_by = Some(BudgetDimension::Cpu);
                 report.more_work = true;
@@ -687,6 +688,7 @@ impl<P: Platform> Storage<P> {
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => self.reclaim_stage(budget, report),
                 MaintainStage::Expiry => self.expiry_stage(budget, report, removed),
+                MaintainStage::Headroom if deferred => report.more_work = true,
                 MaintainStage::Headroom => {
                     self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
                 }
@@ -772,13 +774,13 @@ impl<P: Platform> Storage<P> {
     /// is configuration read from no mapping, so the minimum is answered in
     /// every phase, a drained owner's included.
     pub(super) fn stage_minima(&self) -> [usize; MaintainStage::ALL.len()] {
-        let removal = SELECT_MIN + self.commit_bundle();
+        let removal = PREDICATE_READ + SELECT_MIN + self.commit_bundle();
         [
             1 + FILL_SERVICE_PER_RECORD,
             CERTIFY_SIGHTING + certify_minimum(self.root_image.registrations.len()),
             self.service_minimum(),
             removal,
-            PREDICATE_READ + removal,
+            removal,
         ]
     }
 
@@ -1185,7 +1187,7 @@ impl<P: Platform> Storage<P> {
 
     /// The domain's exact state under the caller's hold on the pool gate.
     #[inline(always)]
-    fn read_domain(
+    pub(super) fn read_domain(
         &self,
         tables: &mut super::tables::Tables<'_>,
         marks: VolumeWatermarks,

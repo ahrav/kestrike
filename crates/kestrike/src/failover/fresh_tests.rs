@@ -918,7 +918,7 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
             &mut Card::new(&log),
         )
         .unwrap();
-        let coverage = activated.fencing().coverage().unwrap();
+        let coverage = activated.fencing().shared().unwrap();
         for (page, (key, original)) in originals.into_iter().enumerate() {
             let read = client(&store)
                 .read::<CoveragePage>(Key::Page(shard(), page as u16))
@@ -3256,7 +3256,7 @@ fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_ac
             .unwrap();
         assert_eq!(read.value().fence, activated.session().get());
     }
-    let coverage = activated.fencing().coverage().unwrap();
+    let coverage = activated.fencing().shared().unwrap();
     let layout = unactivated_record().layout;
     let warm = crate::storage::WarmSource::new(&confirmed, layout, activated.session(), coverage);
     assert!(warm.is_none(), "the tenure of an unnamed record opens cold");
