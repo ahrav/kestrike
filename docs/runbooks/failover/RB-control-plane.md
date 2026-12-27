@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1125,20 +1125,30 @@
         condition fits, and for `DuplicateDisk(..)` each entry of that volume, since no field of the file shows
         which host holds the disk. Under the line for a file of format 2, take the whole list out and leave
         `format` as it is: format 3 waits until every loop of the zone runs a build that reads it
-        ([the zone's local disks](../../agents/reconciler.md#the-zones-local-disks)). A zone loop that actuates
-        picks the disk of a shard's next generation from the list, so a removal can change a replacement under way.
-        A disk whose volume a receipt records as created, and that is not active yet, is given up while the list
-        still holds the shard's own lost disk: the loop retires its record and takes another listed disk for the shard.
-        Where the removal takes both entries, nothing is given up and the shard waits until the list holds them again. A lost disk that leaves the list ahead of its record's
-        retirement leaves that record short of retired. A disk in service, whose shard names it active, loses
-        nothing by the removal. So ahead of the removal print the list with no key of the file,
-        `sudo -u {reconciler_user} jq -c '(.disks // [])[]' -- {directory_file}`, and keep it with the lines of
-        `kestrike-record 'volume#<volume id>'` for each volume that leaves
-        ([reading a store record](README.md#reading-a-store-record)): one short of
-        `retired` whose `shard:` line names a shard with another volume active is the disk of a replacement under way or
-        a displaced one. No act follows from a record left short of retired: the
-        later edit lists that entry again, also where its disk is gone, and the loop then retires it. No build that the service runs actuates, and there a removal changes no shard. A disk that
-        its host still has goes back into the list behind a reading of the disk there.
+        ([the zone's local disks](../../agents/reconciler.md#the-zones-local-disks)).
+        No build that the service runs actuates, and there a removal changes no shard. A zone loop that actuates takes
+        the disk of a shard's next generation from the list, and there the removal of one entry can give that disk up
+        for good while its shard does not name it active yet. Where the list still holds the shard's own lost disk, the
+        loop retires the record of the disk it created and takes another listed one, and no later entry brings a
+        retired disk back. An empty list gives nothing up by itself: the shard waits until the list holds its disks
+        again. So ahead of the removal read these, and keep what they print:
+        - the list with no key of the file,
+          `sudo -u {reconciler_user} jq -c '(.disks // [])[]' -- {directory_file}`;
+        - `kestrike-record 'volume#<volume id>'` for each volume that leaves
+          ([reading a store record](README.md#reading-a-store-record));
+        - for the shard that its `shard:` line names, `kestrike-record 'shard#<shard>'` and
+          `kestrike-record 'replacement#<shard>'`.
+
+        A volume record short of `retired`, beside a shard record whose `active:` line names another volume, is the
+        disk of a replacement under way or a displaced one, and the receipt's `phase:` line names a created disk.
+        Where a volume that leaves is of that kind, or one of these reads fails, take the whole list out in place of
+        the single entries. One later edit then lists every entry again, with what the line named corrected, since a
+        version that holds the lost disk and not the created one gives the created one up. Until the correction is
+        known the list stays empty: escalate to `{escalation_owner}` with the line and what the reads printed. A disk
+        in service, whose shard names it active, loses nothing by the removal. A lost disk that leaves the list ahead
+        of its record's retirement leaves that record short of retired. No act follows from a record left short of
+        retired: the later edit lists that entry again, also where its disk is gone, and the loop then retires it. A
+        disk that its host still has goes back into the list behind a reading of the disk there.
       - A key error has no repair in this step. It is every error of `report_keys`, of `request_keys` or of
         one of their entries: `the report key of host N` or `the request key of host N` (a key that is not 64
         lowercase hexadecimal digits); a parse error that names `report_keys` or `request_keys`; a missing or

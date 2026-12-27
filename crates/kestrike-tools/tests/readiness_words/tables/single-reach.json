@@ -210,5 +210,14 @@
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"flat": true}],
    "in": ["A receipt beside a shard record of single reach sends no create and waits on a listed disk",
-          "in a build whose gate is open the zone loop replaces the disk on it, under a committed label no sooner than `stopped_dwell_us` (300 s by default) behind its first survey of the tenure"]}
+          "in a build whose gate is open the zone loop replaces the disk on it, under a committed label no sooner than `stopped_dwell_us` (300 s by default) behind its first survey of the tenure"]},
+  {"case": "the_committed_runbooks_name_the_disk_to_bind_where_no_listed_disk_fits",
+   "document": "docs/runbooks/failover/RB-route-store.md",
+   "region": [{"section": "## A record that does not decode"}, {"flat": true}],
+   "in": ["A shard of single reach whose row reads `Replacing` with that blocker was read itself, so the row prints no `source` and no `error`.",
+          "[Step L1 of RB-correlated-hold](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk) finds the key."]},
+  {"case": "the_committed_runbooks_name_the_disk_to_bind_where_no_listed_disk_fits",
+   "document": "docs/runbooks/failover/RB-route-store.md",
+   "region": [{"cells": "store-unread", "cell": 4}],
+   "in": ["For a `Replacing` row, first [step L1 of RB-correlated-hold](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk)"]}
 ]}
