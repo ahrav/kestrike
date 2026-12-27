@@ -76,6 +76,8 @@ const ROW_KEYS: [&str; 15] = [
 ];
 const BASES: [&str; 3] = ["assumed", "owner", "derived"];
 const AGAIN: &str = "again";
+/// The validator refuses a `page` row that reads this signal, because a sender without a key can raise the count.
+const KEYLESS: &str = "other_version_frames";
 /// The conditions a run counts: the row fires when one holds on its window of consecutive records. `flat` holds
 /// on a record of a report counter that shows no rise within its reset identity.
 const RUNS: [&str; 5] = ["in", "positive", "full", "ratio", "flat"];
@@ -522,6 +524,11 @@ fn validate_row(
         Some("page") if assumed(row) => {
             refuse(out, id, "a page row rests on an assumed number".into())
         }
+        Some("page") if row["signal"] == KEYLESS => refuse(
+            out,
+            id,
+            "a page row reads a count that a sender with no key raises".into(),
+        ),
         Some("page" | "ticket") => {}
         _ => refuse(out, id, "severity".into()),
     }
@@ -1974,7 +1981,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 89);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 92);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2600,7 +2607,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 11.into()
+            c["contracts"]["report"]["schema"] = 12.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();
@@ -2748,6 +2755,11 @@ fn each_planted_row_fails_validation() {
             "first-hit-slow",
             "a page row rests on an assumed number",
             &|c| set(c, "first-hit-slow", "severity", "page".into()),
+        ),
+        (
+            "frames-other-version",
+            "a page row reads a count that a sender with no key raises",
+            &|c| set(c, "frames-other-version", "severity", "page".into()),
         ),
         ("head", "stale report contract digest", &|c| {
             c["contracts"]["report"]["sha256"] = "00".repeat(32).into()

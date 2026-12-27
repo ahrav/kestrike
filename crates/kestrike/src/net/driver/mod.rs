@@ -377,7 +377,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             } else {
                 heard
             };
-            router.heard(at, heard);
+            router.heard(at, heard, report.other_version);
             router.begin_asking(at);
             // The peer was heard where the poll accepted a datagram: one the client dropped, whoever sent it, is no word of the owner's.
             if heard > 0 {

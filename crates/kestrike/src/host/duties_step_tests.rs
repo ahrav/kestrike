@@ -2697,10 +2697,12 @@ fn a_step_due_beside_an_outstanding_open_waits_for_the_idle_lane() {
 }
 
 /// Duties with no capture policy cannot publish, so a due publication sets `roll_due`: the tenure's capacity is its
-/// bound.
+/// bound. The recorded suffix ends seven blocks past its start.
 #[test]
 fn a_due_publication_with_no_capture_policy_sets_roll_due() {
-    staged_over(warm_volume_certified(0), |mut stage| {
+    let (store, media, _) =
+        crate::host::serve::tests::warm_volume_holding((0, 7), false, |replace, _| vec![replace]);
+    staged_over((store, media), |mut stage| {
         let mut duties = step_duties_every(&stage, None, ROUND_US);
         let storage = stage.storage;
         let mut churn = Churn::new();

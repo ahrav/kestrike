@@ -1763,3 +1763,48 @@ fn an_incarnation_s_exit_and_the_attach_s_outcome_give_the_owner_state_rows() {
         controls::metadata_unsupported()
     );
 }
+
+#[test]
+fn the_recovery_report_gives_the_two_disputed_rows() {
+    use crate::storage::checkpoint::UnitDamage;
+    let mut report = RecoveryReport {
+        held_units: 48,
+        ..RecoveryReport::default()
+    };
+    report.warm.installed = 12;
+    let mut unit = report;
+    unit.warm.unread_units = 1;
+    unit.warm.first_damage = Some(UnitDamage::Unread { unit: 3 });
+    let failed = Retention::of(&unit);
+    unit.warm.disputed_units = 1;
+    assert_eq!(
+        twin(Some(Retention::of(&unit)), Some(failed)),
+        controls::unit_disputed()
+    );
+    let mut block = report;
+    block.warm.suffix_unread = 1;
+    let failed = Retention::of(&block);
+    block.warm.disputed_blocks = 1;
+    assert_eq!(
+        twin(Some(Retention::of(&block)), Some(failed)),
+        controls::block_disputed()
+    );
+}
+
+#[test]
+fn the_owner_s_drops_under_version_give_the_frames_row() {
+    use crate::net::{DropReason, OwnerReport};
+    let counted = |lone: u64, packed: u64| {
+        let mut report = OwnerReport::default();
+        report.dropped_by[DropReason::Version as usize] = lone;
+        report.packed_dropped_by[DropReason::Version as usize] = packed;
+        report.other_version_frames()
+    };
+    assert_eq!(
+        twin(
+            [counted(2, 1), counted(2, 2)],
+            [counted(2, 1), counted(2, 1)]
+        ),
+        controls::frames_other_version()
+    );
+}
