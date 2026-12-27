@@ -1049,6 +1049,11 @@ impl Watch {
         self.bounds.arbiter.k
     }
 
+    pub(crate) fn confirms(&self, suspect: Host, failure: Failure) -> bool {
+        let own = self.liveness(suspect);
+        matches!(own, Some(Liveness::Dead(own)) if confirms(own, Suspicion { failure, ..own }))
+    }
+
     /// Closes every window due at `now` and publishes the nominations the evidence supports, at most `per_tick`.
     /// A window closes unobserved, at `now`, when `now` is at least one window past its end or an observer pause
     /// preceded it. `healthy` is the observer's own health. Returns the repair demand while the observer suspects

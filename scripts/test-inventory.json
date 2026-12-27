@@ -3932,6 +3932,8 @@
             "host::agent::tests::requests_spread_over_partitions_before_a_second_prober_of_one",
             "host::agent::tests::successive_requests_ask_every_partition_when_more_than_max_probers_are_placed",
             "host::agent::tests::requests_beside_two_kept_probers_still_ask_every_other_host",
+            "host::agent::tests::requests_at_a_quorum_of_max_probers_keep_seven_places_and_rotate_the_eighth",
+            "host::agent::tests::a_quorum_of_max_probers_is_gathered_behind_eight_declared_answers_to_a_silent_suspicion",
             "host::agent::tests::a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_each_of_two_partitions",
             "host::agent::tests::a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_hosts_rank_behind",
             "host::agent::tests::the_control_that_credits_a_final_held_entry_fails_the_held_unsent_case",

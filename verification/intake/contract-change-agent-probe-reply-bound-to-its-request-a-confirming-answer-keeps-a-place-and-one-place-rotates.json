@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-agent-probe-reply-bound-to-its-request-a-confirming-answer-keeps-a-place-and-one-place-rotates",
+  "kind": "contract-change",
+  "changed": "The invariant of agent-probe-reply-bound-to-its-request in verification/obligations.json, with Agent::probers and Agent::received_probe in crates/kestrike/src/host/agent.rs and Watch::confirms in crates/kestrike/src/failover/detect/host.rs. A prober keeps a place only for a DEAD answer that confirms the observer's own suspicion of the suspect, by the test a nomination counts its votes by, so a declared answer beside a silent suspicion keeps none; and at most MAX_PROBERS - 1 places are kept, so one place or more rotates under every quorum.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "agent-probe-reply-bound-to-its-request",
+    "reason": "Its invariant states both rules and lists the cases: host::agent::tests::requests_at_a_quorum_of_max_probers_keep_seven_places_and_rotate_the_eighth holds seven kept places and a rotating eighth under a quorum of MAX_PROBERS, where an agent with no such limit asks the same eight hosts with every request; host::agent::tests::a_quorum_of_max_probers_is_gathered_behind_eight_declared_answers_to_a_silent_suspicion nominates at 90 behind eight probers that answer declared, where an agent that keeps a place for every DEAD answer the detector took never nominates; a row of host::agent::tests::a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_hosts_rank_behind holds the recipients behind one declared answer."
+  }
+}
