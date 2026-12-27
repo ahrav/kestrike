@@ -2360,7 +2360,8 @@ fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_
 /// command writes it, so an entry at its name above the last start is of a tenure this history cannot place,
 /// empty or ending in a cut line. `none_above` refuses it by name, and stop returns that refusal whether it
 /// ended a unit now or not, in the place of the 0 that the last start's clean end gives where no such entry
-/// stands.
+/// stands. The last start's own endings entry is none above it: beside that start's accepted open and clean
+/// end, `none_above` passes it and stop answers 0.
 #[test]
 fn stop_refuses_an_endings_entry_above_the_last_start_ahead_of_that_start_s_clean_end() {
     let scratch = Scratch::new();
@@ -2394,6 +2395,14 @@ fn stop_refuses_an_endings_entry_above_the_last_start_ahead_of_that_start_s_clea
     );
     std::fs::remove_file(above).unwrap();
     assert_eq!(read(), (Ok(()), Ok(0), Ok(0)), "the endings entry gone");
+    // A reader that takes the first endings ordinal it lists for one above the last start, with no comparison,
+    // gives every answer above and refuses this entry, and with it the stop of a clean gated run's one start.
+    std::fs::write(dir.join(record_name("endings", 1)), cut).unwrap();
+    assert_eq!(
+        read(),
+        (Ok(()), Ok(0), Ok(0)),
+        "the start 1's own endings entry"
+    );
 }
 
 #[test]
