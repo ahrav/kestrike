@@ -47,7 +47,7 @@
 //!   rotating with each request about that suspect and with this host's number. Heartbeats go to every placed host,
 //!   which includes every host the records name, so a prober that tracks the suspect hears it. After the turn's tick
 //!   the agent answers an authenticated request about a host its detector tracks with the reading
-//!   [`Watch::liveness`] holds, echoing the request's boot nonce; while it suspects itself or reads itself unhealthy
+//!   [`Watch::liveness`] gives. While the agent suspects itself or distrusts its clock,
 //!   a DEAD reading answers UNKNOWN. It suspects itself from a tick that returns a repair demand until a tick that
 //!   returns none, which is a tick at or after the demand's deadline. An ALIVE reading answers UNKNOWN unless
 //!   [`Watch::hears`] holds at the turn's time: the newest heartbeat the detector admitted from the suspect reported
@@ -124,13 +124,13 @@ use super::link::{Inbound, Incarnation, Status};
 use super::time_namespace;
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
 use crate::failover::attachments::InstanceId;
-use crate::failover::detect::Liveness;
 use crate::failover::detect::beat::{self, BeatError, BeatKey, Entry, Header};
 use crate::failover::detect::host::{
     MAX_PROBERS, Nominated, ProbeReply, ProbeRequest, Reading, RepairDemand, Watch, WatchBounds,
     WatchRefusal,
 };
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
+use crate::failover::detect::{Failure, Liveness};
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, ClockTrust, Detector, Ended, EndedExit, Gauge, Headroom, Health, HeldShape,
@@ -282,6 +282,18 @@ struct Received {
     /// The process published the status after the agent's previous turn. This field records that turn's timestamp,
     /// or zero on the agent's first turn.
     published_after: u64,
+    /// The row retains the volume's latest qualifying Report metadata. A status qualifies when its phase differs
+    /// from `Phase::Standby` and it supplies both an activated tenure and `report_age_us`.
+    reported: Option<Reported>,
+}
+
+/// An owner status's activated tenure and Report age, and the timestamp of the agent's turn before the status
+/// arrived.
+#[derive(Debug, Clone, Copy)]
+struct Reported {
+    tenure: (ShardGeneration, ActivatedEpoch),
+    age_us: u64,
+    published_after: u64,
 }
 
 impl Received {
@@ -330,6 +342,7 @@ struct Baseline {
     tenure: (ShardGeneration, ActivatedEpoch),
     io: u64,
     completions: u64,
+    other_version_frames: u64,
 }
 
 /// A serving process's volume, incarnation and tenure.
@@ -431,6 +444,10 @@ pub struct Agent {
     /// status's increase over the last one of the same incarnation and tenure, and the first status of an
     /// incarnation and tenure adds its whole count, what ended before this agent started among it.
     progress: (u64, u64),
+    /// The host counts frames its processes dropped for another wire version. For each volume, incarnation and
+    /// tenure, the first accepted status adds its full count, and a later status adds its increase above the
+    /// highest accepted count.
+    other_version_frames: u64,
     /// One baseline per volume whose process reported to this agent, replaced by a later incarnation or tenure of
     /// the volume and kept while the agent runs.
     baselines: Vec<Baseline>,
@@ -541,6 +558,7 @@ impl Agent {
             beat_at: 0,
             kept: Vec::new(),
             progress: (0, 0),
+            other_version_frames: 0,
             baselines: Vec::new(),
             peer_read_at: None,
             placed_read_at: None,
@@ -608,7 +626,7 @@ impl Agent {
             }
         }
         for (requester, boot, request) in asked {
-            self.answer((requester, boot), request, now, healthy, &mut out);
+            self.answer((requester, boot), request, now, inputs.clock, &mut out);
         }
         self.nominate(now, inputs.clock, healthy, &mut out.messages);
         if now >= self.beat_at {
@@ -681,26 +699,25 @@ impl Agent {
     }
 
     /// Answers `requester`'s request, echoing the boot nonce it carried, with the detector's reading of its suspect.
-    /// While this host suspects itself or reads itself unhealthy a DEAD reading answers UNKNOWN, so a degraded
-    /// observer lends no DEAD vote and still relays an ALIVE one. It suspects itself from a tick that returns a
-    /// repair demand until a tick that returns none. An ALIVE reading that rests on no recent healthy heartbeat at
-    /// `now` ([`Watch::hears`]) answers UNKNOWN.
     fn answer(
         &mut self,
         (requester, boot): (Host, [u8; 16]),
         request: ProbeRequest,
         now: u64,
-        healthy: bool,
+        clock: Clock,
         out: &mut Outputs,
     ) {
         let Some(liveness) = self.watch.liveness(request.suspect) else {
             return out.probes_refused.push(ProbeError::Untracked);
         };
-        let degraded = !healthy || self.suspecting;
+        let barred = self.suspecting || !self.watch.trusts(now, clock);
+        let hears = self.watch.hears(request.suspect, now);
+        let late = !self.watch.observed(request.suspect, now);
         let reading = match reading(liveness) {
-            Reading::Dead(_) if degraded => Reading::Unknown,
+            Reading::Dead(_) if barred => Reading::Unknown,
             Reading::Dead(_) if self.watch.returning(request.suspect, now) => Reading::Unknown,
-            Reading::Alive if !self.watch.hears(request.suspect, now) => Reading::Unknown,
+            Reading::Dead(Failure::Silent) if hears && late => Reading::Unknown,
+            Reading::Alive if !hears => Reading::Unknown,
             reading => reading,
         };
         let reply = Message::Reply { request, reading };
@@ -930,6 +947,7 @@ impl Agent {
             recovery_io: inputs.host.recovery_io,
             instance: self.instance,
             entries_refused: Some(refused),
+            other_version_frames: Some(self.other_version_frames),
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => out.report = Some(report),
@@ -1145,18 +1163,30 @@ impl Agent {
                         self.progress.0 = (self.progress.0).saturating_add(status.io - io);
                         self.progress.1 =
                             (self.progress.1).saturating_add(status.completions - completions);
+                        let frames = same.map_or(0, |last| last.other_version_frames);
+                        let gained = status.other_version_frames.saturating_sub(frames);
+                        self.other_version_frames =
+                            self.other_version_frames.saturating_add(gained);
                         let next = Baseline {
                             volume: status.volume,
                             incarnation: status.incarnation,
                             tenure,
                             io: status.io,
                             completions: status.completions,
+                            other_version_frames: status.other_version_frames.max(frames),
                         };
                         match baseline {
                             Some(at) => self.baselines[at] = next,
                             None => self.baselines.push(next),
                         }
                     }
+                }
+            }
+            if Self::holds(status) || status.phase == Phase::Parked {
+                let row =
+                    (self.statuses.iter_mut()).find(|kept| kept.status.volume == status.volume);
+                if let Some(kept) = row {
+                    kept.reported = None;
                 }
             }
             // The final status of a hold on a collided or metadata-failed load stops here, behind `latch`: the
@@ -1166,6 +1196,10 @@ impl Agent {
                 continue;
             }
             let row = (self.statuses.iter()).position(|kept| kept.status.volume == status.volume);
+            let last = row
+                .map(|at| &self.statuses[at])
+                .filter(|kept| kept.status.shard == status.shard)
+                .and_then(|kept| kept.reported);
             let mut taken = *status;
             if Self::diagnostic(status) {
                 let own = |at: usize| self.statuses[at].status.incarnation == status.incarnation;
@@ -1178,6 +1212,15 @@ impl Agent {
                 };
             }
             // The row is built behind the checks, so a status they drop is copied nowhere.
+            let activated =
+                (taken.tenure).filter(|(_, a)| a.is_activated() && taken.phase != Phase::Standby);
+            let own = activated
+                .zip(taken.report_age_us)
+                .map(|(tenure, age_us)| Reported {
+                    tenure,
+                    age_us,
+                    published_after: self.turned_at,
+                });
             let role = (status.shard, status.volume);
             let renews = self.renews(status, first, run, now);
             #[cfg(test)]
@@ -1203,6 +1246,7 @@ impl Agent {
                 at: now,
                 since,
                 published_after: self.turned_at,
+                reported: own.or(last),
             };
             match row {
                 Some(at) => {
@@ -1595,8 +1639,7 @@ impl Agent {
         });
         let quiet = |kept: &Received| {
             let status = &kept.status;
-            let held = status.phase == Phase::Held
-                || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
+            let held = Self::holds(status);
             let pauses = matches!(status.phase, Phase::Parked | Phase::Closing);
             let aside = pauses && kept.fresh_at(now, self.stale_us);
             #[cfg(test)]
@@ -1616,6 +1659,11 @@ impl Agent {
 
     fn grace(&self) -> u64 {
         self.grace_us
+    }
+
+    fn holds(status: &Status) -> bool {
+        status.phase == Phase::Held
+            || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving)
     }
 
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
@@ -1705,17 +1753,26 @@ impl Agent {
         }
     }
 
-    /// The heartbeat entry of `received` at `now`, when it holds an activated tenure. The entry's Report and read
-    /// ages grow by the time since [`Received::published_after`]. That span covers the status's wait for the agent's
-    /// turn and its time in the agent's table, so each age is at least the status's age plus the time since its
-    /// publication.
-    fn entry(&self, received: &Received, now: u64) -> Option<Entry> {
+    fn entry(&self, received: &Received, now: u64, healthy: bool) -> Option<Entry> {
         let status = &received.status;
         let waited = now.saturating_sub(received.published_after);
         if status.phase == Phase::Standby {
             return None;
         }
-        let (generation, epoch) = status.tenure.filter(|(_, a)| a.is_activated())?;
+        let kept = !healthy && !Self::holds(status) && status.phase != Phase::Parked;
+        let ((generation, epoch), report_age_us) = match received.reported.filter(|_| kept) {
+            Some(last) => {
+                let since = now.saturating_sub(last.published_after);
+                (last.tenure, last.age_us.saturating_add(since))
+            }
+            None => {
+                let age = status.report_age_us;
+                (
+                    status.tenure.filter(|(_, a)| a.is_activated())?,
+                    age.map_or(u64::MAX, |age| age.saturating_add(waited)),
+                )
+            }
+        };
         // A tenure is retired when its own entry reads its volume from Retired on, or when the last sync names
         // another volume active for a shard this host still holds a role on.
         let displaced = (self.roles.iter())
@@ -1733,8 +1790,7 @@ impl Agent {
             } else {
                 VolumeState::Active
             },
-            report_age_us: (status.report_age_us)
-                .map_or(u64::MAX, |age| age.saturating_add(waited)),
+            report_age_us,
             read_age_us: status.read_age_us.map(|age| age.saturating_add(waited)),
         })
     }
@@ -1749,12 +1805,14 @@ impl Agent {
         let listed = |received: &&Received| {
             planted || (self.roles).contains(&(received.status.shard, received.status.volume))
         };
-        let fresh =
-            || (self.statuses.iter()).filter(|received| received.fresh_at(now, self.stale_us));
         let grace = self.grace();
-        let entries: Vec<_> = (fresh().filter(listed))
-            .chain(fresh().filter(|received| !listed(received)))
-            .filter_map(|received| self.entry(received, now))
+        let rows = || {
+            (self.statuses.iter())
+                .filter(|received| !healthy || received.fresh_at(now, self.stale_us))
+        };
+        let entries: Vec<_> = (rows().filter(listed))
+            .chain(rows().filter(|received| !listed(received)))
+            .filter_map(|received| self.entry(received, now, healthy))
             .filter(|entry| healthy || entry.report_age_us <= grace)
             .take(beat::MAX_ENTRIES)
             .collect();

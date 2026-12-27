@@ -20,7 +20,7 @@
 //! - A turn runs in order: the transport's device returns, closed or not; the PUT core's per-turn command and copy budgets; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then the flush of the payload runs that wait, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, and behind that send the offer of each kept INVALIDATED to its asker's reply ring, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected. A turn whose reclaim recovered the transport's device and left it open ([`Datagrams::recovered`]) ends behind the returns where the turn before it did not end so: it begins no turn of the PUT core, receives, ticks and sends nothing, and the next turn runs at a time read behind the recovery's pause. Where the turn before it did end so, the turn goes on through every stage at its `now_us`, read before its own recovery's pause, so of any two turns in a row at least one runs the stages.
 //! - A frame the owner offers to a transport whose recovery is due is not consumed. Such a transport answers each send with [`DatagramError::RecoveryDue`], as the burst logic does behind a post whose frame its device may hold: it took no frame, posted none and takes none until the recovery ran, which a later turn's device returns run. The owner reads the answer as a send of which the transport took no frame and counts no failed send for it: a control reply stays in its slot, an ownership reply returns to its queue, and the data round ends there with its frames from that one on staged and none of them settled. The refusal spends no send sequence: the frames of a data round's first call and a bound ownership reply give the sequences they took back to their sessions, while a CHALLENGE, a READY and an unbound HOLDER carry the sequence they echo and take none. The owner keeps such a frame while it is still eligible and offers it again at a later poll behind the recovery, under that poll's own checks, which is no promise that it leaves: the turn whose device returns ran the recovery and left the transport open ends behind them and sends nothing, so a frame that waited leaves in a later poll at the earliest, and a spent budget, a closed serving window, a full ring, a deadline, a device loss, a retirement or an ended session can each stand before the offer. The frame of the uncertain post itself is the transport's, counted sent, and its peer's retry covers it where the device did not send it.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
-//! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry. An INVALIDATED the owner keeps for a full reply ring is one that call offered, or one [`Owner::hold_invalidation`] offered for a repeat.
+//! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry or committed the entry's page saturated. An INVALIDATED the owner keeps for a full reply ring is one that call offered, or one [`Owner::hold_invalidation`] offered for a repeat.
 //! - COMMITTED-REPEAT: [`Owner::hold_invalidation`] treats an unmatched wire INVALIDATE as a repeat when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value blocks the entry.
 
 // The tests of this module and of the modules below it build in the
@@ -474,6 +474,14 @@ pub struct OwnerReport {
     pub maintenance_expired: u64,
 }
 
+impl OwnerReport {
+    /// Each datagram and each packed frame dropped under [`DropReason::Version`] adds one, up to `u64::MAX`.
+    pub fn other_version_frames(&self) -> u64 {
+        let version = DropReason::Version as usize;
+        self.dropped_by[version].saturating_add(self.packed_dropped_by[version])
+    }
+}
+
 /// Entries of [`OwnerReport::poll_gaps`]. The last entry starts at `2^23` microseconds, about 8.4 s, so every
 /// longer stall lands in one bucket.
 pub const POLL_GAP_BUCKETS: usize = 24;
@@ -502,7 +510,7 @@ pub struct RetainedCensus {
     pub packets: u32,
 }
 
-/// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest plus the calls its stage needs to reach it. Lookups refuse an object from its deadline on, so an expired object keeps only its units until then.
+/// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest plus the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
 ///
 /// A PUT release (`take_released`), a PUT placement admitted as a run waiter under the cap (`take_run_waiter`), a successful owner-forwarded publish or invalidation, and a `begin_replay` or `complete_replay` reaching `Live` clear the rest deadline. The run-waiter wake clears the rest on a waiter's first registration, so the headroom stage reads the volume within the calls its stage needs to reach it.
 pub(super) const MAINTAIN_REST_US: u64 = 1_000;
@@ -514,10 +522,13 @@ const PLANT_TRIES: usize = 4;
 const PLANT_WORK: usize = 1 << 12;
 
 /// An owner holds up to this many distinct `(entry, asker session)` pairs awaiting page writes and INVALIDATED answers kept for a full reply ring, counted together.
-pub const INVALIDATIONS: usize = 64;
+pub const INVALIDATIONS: usize = 4096;
 
-/// A held INVALIDATE: its entry, and the asker of a wire INVALIDATE, which its INVALIDATED answers.
-type Held = (CoverageEntry, Option<Asker>);
+/// Each coverage page write carries at most `CARRIED` held entries of its page.
+const CARRIED: usize = 64;
+
+/// A held INVALIDATE stores its entry, the wire asker that receives INVALIDATED, if any, and the entry's coverage page.
+type Held = (CoverageEntry, Option<Asker>, u16, bool);
 
 /// The owner keeps `(asker, entry)` when the asker's full reply ring refuses an INVALIDATED that follows a page write's acknowledged commit or a repeat of an acknowledged entry.
 type Kept = (Asker, CoverageEntry);
@@ -2195,7 +2206,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub(crate) fn assume_warm(
         &mut self,
         load: crate::storage::SlotLoad,
-        coverage: crate::storage::page_coverage::Coverage,
+        coverage: std::sync::Arc<crate::storage::page_coverage::Coverage>,
     ) -> Result<(), ()> {
         self.volume.assume_warm(load, coverage)
     }
@@ -4736,6 +4747,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         record: &crate::failover::records::ShardRecord,
     ) -> Result<(), crate::storage::StartRefusal> {
         use crate::storage::StartRefusal;
+        let named = (record.pages.get(), u64::from(record.page_cap.get()));
+        let fenced = (self.coverage.as_ref()).map(Fencing::page_shape);
+        if let Some(serving) = fenced.filter(|serving| *serving != named) {
+            return Err(StartRefusal::Pages {
+                serving,
+                record: named,
+            });
+        }
         let serving = (self.coverage.as_ref()).map(Fencing::interval_bound);
         if let Some(serving) = serving.filter(|serving| next.intervals.max(1) < *serving) {
             return Err(StartRefusal::Plan(crate::storage::PlanShort {
@@ -4748,8 +4767,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let limit = crate::storage::RegisterError::ReaderLimit;
             return Err(StartRefusal::Register(limit));
         }
-        let coverage = (self.coverage.as_ref()).and_then(Fencing::successor_bytes);
-        (self.volume).admit_restart(next, record, coverage)
+        (self.volume).admit_restart(next, record, self.covered())
     }
 
     pub(crate) fn count_members(
@@ -4960,10 +4978,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             return Ok(removal);
         }
-        (self.coverage.as_mut())
-            .expect("the first guard returns Withdrawn while no fencing is installed")
-            .hold(entry);
-        self.invalidations.push((entry, asker));
+        let fencing = (self.coverage.as_mut())
+            .expect("the first guard returns Withdrawn while no fencing is installed");
+        let page = page_of(&entry.0, fencing.pages());
+        fencing.hold(entry);
+        self.invalidations.push((entry, asker, page, pending));
         Ok(removal)
     }
 
@@ -4986,7 +5005,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         (self.hold_invalidation(asker, (header.key, interval), tries, &mut budget)).is_ok()
     }
 
-    /// `cover_pending` runs [`Owner::cover_begin`] and [`Owner::cover_end`] synchronously for each held page while borrowing the owner. It appends entries covered by acknowledged page writes to `acknowledged`, queues INVALIDATED for each covered wire INVALIDATE, or keeps it where the asker's reply ring is full and the asker's session is active, and retains unresolved entries for the next call. Before any store call, it retains all held entries and returns when `mutation_open` succeeds and authority is `PreBoundary` or `Recovering`; it discards all held entries when `mutation_open` fails or authority is `Withdrawn` or `Closed`. An observed newer fence or store regression withdraws the owner's serving authority at `now_us` before return. A page write still in flight from [`Owner::cover_begin`] is abandoned first: its entries stay held for this call's writes, and its reply, should one reach [`Owner::cover_end`], acknowledges nothing.
+    /// `cover_pending` runs [`Owner::cover_begin`] and [`Owner::cover_end`] synchronously for each held page while borrowing the owner. It appends entries covered by acknowledged page writes to `acknowledged`, queues INVALIDATED for each covered wire INVALIDATE, or keeps it where the asker's reply ring is full and the asker's session is active, and retains for the next call the unresolved entries and, behind an unsaturated commit, each held entry beyond the [`CARRIED`] entries of its page's write. Before any store call, it retains all held entries and returns when `mutation_open` succeeds and authority is `PreBoundary` or `Recovering`; it discards all held entries when `mutation_open` fails or authority is `Withdrawn` or `Closed`. An observed newer fence or store regression withdraws the owner's serving authority at `now_us` before return. A page write still in flight from [`Owner::cover_begin`] is abandoned first: its entries stay held for this call's writes, and its reply, should one reach [`Owner::cover_end`], acknowledges nothing.
     ///
     /// # Errors
     ///
@@ -5056,7 +5075,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.page_entries.drain(start..start + len);
     }
 
-    /// Starts the coverage page write of the first held page above `after`, in page order, and returns its request; the caller runs it on the shard's store client and passes the reply to [`Owner::cover_end`], then each `Cover::Next` request in turn, until the step ends. At most one write per page is in flight: from the returned request until [`Owner::cover_end`] ends its step, `cover_begin` passes over that page and starts the write of the next held page with no write in flight, so the writes of several pages are in flight together. Its entries are every entry held on the page when it starts; an entry held on the page later waits for the next write. The write's entries, hull and saturation enter the coverage before the call returns (COVER-BEFORE-SUBMIT).
+    /// Starts the coverage page write of the first held page above `after`, in page order, and returns its request; the caller runs it on the shard's store client and passes the reply to [`Owner::cover_end`], then each `Cover::Next` request in turn, until the step ends. At most one write per page is in flight: from the returned request until [`Owner::cover_end`] ends its step, `cover_begin` passes over that page and starts the write of the next held page with no write in flight, so the writes of several pages are in flight together. Its entries are the first [`CARRIED`] entries held on the page when it starts, in the order they were held; the page's other held entries, and an entry held on the page later, wait for a later write or for this write's commit of a saturated page. The write's entries, hull and saturation enter the coverage before the call returns (COVER-BEFORE-SUBMIT).
     ///
     /// `Ok(None)` when [`Owner::cover_open`] is `false`, no held page without a write in flight lies above `after`, no fencing is installed, or the fencing has a page unfenced, which issues no request.
     ///
@@ -5071,7 +5090,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.cover_begin_past(after, &[], now_us)
     }
 
-    /// `cover_begin_past` follows [`Owner::cover_begin`]'s selection rules and treats pages in `waiting` as having writes in flight for page selection.
+    /// `cover_begin_past` applies [`Owner::cover_begin`]'s selection rules with pages in `waiting` treated as having writes in flight. The write carries the first [`CARRIED`] entries held on the selected page.
     ///
     /// # Errors
     ///
@@ -5088,10 +5107,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let Some(fencing) = self.coverage.as_mut() else {
             return Ok(None);
         };
-        let pages = fencing.pages();
-        let page = |(entry, _): &Held| page_of(&entry.0, pages);
+        let page = |held: &Held| held.2;
         // A stable order: a page's entries reach its write in the order they were held, so the write merges them as the holds did and blocks what the coverage already blocks, no further hull.
         self.invalidations.sort_by_key(page);
+        #[cfg(test)]
+        super::owner_drain_tests::COVER_SORTS.with(|sorts| sorts.set(sorts.get() + 1));
         let flights = &self.flights;
         let next = (self.invalidations.iter()).position(|held| {
             let on = page(held);
@@ -5103,7 +5123,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Ok(None);
         };
         let on = page(&self.invalidations[from]);
-        let end = from + self.invalidations[from..].partition_point(|held| page(held) == on);
+        let run = self.invalidations[from..].partition_point(|held| page(held) == on);
+        let end = from + run.min(CARRIED);
         let start = self.page_entries.len();
         (self.page_entries).extend(self.invalidations[from..end].iter().map(|held| held.0));
         match fencing.cover_begin(&self.page_entries[start..]) {
@@ -5119,7 +5140,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// Applies `reply`, the store's reply to the last request of the write [`Owner::cover_begin`] started, and returns the fencing's decision. `Cover::Next` continues the same write with its next request, returned only while the write is in flight and [`Owner::cover_open`] holds; otherwise the write ends as `Cover::Unresolved` and the continuation is dropped, so no store request leaves the owner after its authority ended. A caller that defers a returned request issues it only while [`Owner::cover_continues`] holds. `Cover::Unresolved`, `Cover::Throttled` and `Cover::Rebased` end the write with its entries still held for a later write, discarded instead when [`Owner::cover_open`] is then `false` under a terminal state. `Cover::Done` reports the write's acknowledged commit, which the fencing adopts: if [`Owner::cover_open`] is then `true`, every held entry the write carried leaves the held list, appended to `acknowledged` once per call however many sessions held it, with INVALIDATED queued for each wire asker, a later asker of a carried entry included; otherwise nothing is acknowledged. So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment. An INVALIDATED its asker's full reply ring refuses is kept while the asker's session is its peer's active one, in the order offered, and each poll offers it again behind its send until a ring takes it or its peer is retired; a refused INVALIDATED of a session that ended while its pair was held is not kept.
+    /// Applies `reply`, the store's reply to the last request of the write [`Owner::cover_begin`] started, and returns the fencing's decision. `Cover::Next` continues the same write with its next request, returned only while the write is in flight and [`Owner::cover_open`] holds; otherwise the write ends as `Cover::Unresolved` and the continuation is dropped, so no store request leaves the owner after its authority ended. A caller that defers a returned request issues it only while [`Owner::cover_continues`] holds. `Cover::Unresolved`, `Cover::Throttled` and `Cover::Rebased` end the write with its entries still held for a later write, discarded instead when [`Owner::cover_open`] is then `false` under a terminal state. `Cover::Done` reports the write's acknowledged commit, which the fencing adopts: if [`Owner::cover_open`] is then `true`, every held entry the write carried, and every entry held on the write's page when the committed value is saturated, leaves the held list, appended to `acknowledged` once per call however many sessions held it, with INVALIDATED queued for each wire asker, a later asker of such an entry included; otherwise nothing is acknowledged. So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment. An INVALIDATED its asker's full reply ring refuses is kept while the asker's session is its peer's active one, in the order offered, and each poll offers it again behind its send until a ring takes it or its peer is retired; a refused INVALIDATED of a session that ended while its pair was held is not kept.
     ///
     /// # Errors
     ///
@@ -5163,29 +5184,32 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         let start: usize = self.flights[..flight].iter().map(|&(_, len)| len).sum();
         let carried = start..start + self.flights[flight].1;
-        let appended_from = acknowledged.len();
+        // A saturated page blocks every key on it, so its commit covers every entry held on the page.
+        let saturated = (self.coverage.as_ref())
+            .is_some_and(|fencing| fencing.known_saturated(&self.page_entries[start].0));
+        #[cfg(test)]
+        let saturated = saturated && {
+            use super::owner_drain_tests::{Plant, planted};
+            !planted(Plant::SaturatedRowsHeld)
+        };
         let (carried, serve, kept) = (&self.page_entries[carried], &mut self.serve, &mut self.kept);
         let sessions = &self.sessions;
         // The write's entries were a run of the held list in its order, so the next held entry it carried is usually the next carried one, and the search of all of them serves an entry held since.
         let mut next = 0;
-        // One bit per key of an acknowledged entry: an entry whose bit is clear was not acknowledged in this call.
-        let mut seen = 0_u128;
-        self.invalidations.retain(|&(entry, asker)| {
-            if carried.get(next) == Some(&entry) {
-                next += 1;
-            } else if !carried.contains(&entry) {
+        self.invalidations.retain(|&(entry, asker, on, repeats)| {
+            if on != page {
                 return true;
             }
-            let (head, _) = entry
-                .0
-                .split_first_chunk::<8>()
-                .expect("a key holds 8 bytes");
-            let bit = 1 << (u64::from_le_bytes(*head).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57);
-            // Several sessions can hold one entry; this write acknowledges the entry once.
-            if seen & bit == 0 || !acknowledged[appended_from..].contains(&entry) {
+            if !saturated {
+                if carried.get(next) == Some(&entry) {
+                    next += 1;
+                } else if !carried.contains(&entry) {
+                    return true;
+                }
+            }
+            if !repeats {
                 acknowledged.push(entry);
             }
-            seen |= bit;
             if let Some(asker) = asker {
                 let taken = serve.queue_invalidated(asker, entry);
                 #[cfg(test)]
@@ -5336,6 +5360,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn volume_first_format_check(&self) -> Option<crate::storage::HeldBack> {
         self.volume.first_format_check()
+    }
+
+    pub(crate) fn volume_zeroed(&self) -> bool {
+        self.volume.zeroed()
     }
 
     /// Replaces every peer's key with `entries` at key epoch `epoch` in place while no request is live, retiring every session and drawing a fresh boot nonce; the bundle, its attachment and every charge stay, so resident objects serve again once peers bootstrap under the new keys.

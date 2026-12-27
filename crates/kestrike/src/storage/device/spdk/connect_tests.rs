@@ -5,11 +5,13 @@ use std::time::{Duration, Instant};
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, bind_driver, script_controller};
 use super::connect::{
-    ConnectError, HELD, Unready, connect_fresh, connect_restart, hold, stop, stop_table,
+    ConnectError, HELD, SCRIPTED_PARK, Unready, connect_fresh, connect_restart, hold, stop,
+    stop_table,
 };
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, SCRIPT, Scripted, ready_masks};
 use crate::bind::authority_tests::{Placement, Setup, owner_records, owner_setup_observing};
+use crate::bind::tool_tests::refuse;
 use crate::bind::{Mappings, Metadata, NvmeBinding};
 use crate::exact_child::{self, ExactChild};
 use crate::failover::admission::AdmissionError;
@@ -662,6 +664,35 @@ fn table_stop(bdf: &str, withheld: bool) {
     ));
 }
 
+#[test]
+fn a_table_still_unquiesced_at_its_patience_parks_the_table_stop_and_names_the_table() {
+    in_child(
+        "a_table_still_unquiesced_at_its_patience_parks_the_table_stop_and_names_the_table",
+        || {
+            let (parking, parked) = std::sync::mpsc::channel();
+            let stopping = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = parking.send(why.to_owned());
+                })));
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let mut registration = registration_tests::ready(&env, &arena);
+                let (table, _read) =
+                    super::outstanding_tests::scripted_table(&arena, &mut registration);
+                drop(stop_table(table, registration, Duration::ZERO));
+            });
+            assert_eq!(
+                parked.recv_timeout(ATTACHED_WITHIN),
+                Ok("the fencer's table stayed unquiesced".to_owned()),
+                "a table that holds a read the device has not answered parks at its first unproven quiesce"
+            );
+            assert!(
+                !stopping.is_finished(),
+                "the table stop returned with its table unquiesced"
+            );
+        },
+    );
+}
+
 /// A native connect that returns no controller refuses `ConnectError::Attach(Connect)` with the address released,
 /// and the fresh path refuses at its host-ID step with no reservation command and no driver to release.
 #[test]
@@ -760,6 +791,52 @@ fn a_stop_whose_detach_is_refused_reports_the_controller_attached() {
                 Some("the controller stayed attached")
             );
             assert!(super::disk::attached().contains(bdf));
+        },
+    );
+}
+
+#[test]
+fn a_stop_whose_registers_never_read_disabled_parks_at_its_patience_and_names_the_stop() {
+    in_child(
+        "a_stop_whose_registers_never_read_disabled_parks_at_its_patience_and_names_the_stop",
+        || {
+            const BDF: &str = "0000:ab:15.0";
+            let (parking, parked) = std::sync::mpsc::channel();
+            let stopping = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let detaches = (super::disk_tests::calls().iter())
+                        .filter(|call| **call == Call::Detach)
+                        .count();
+                    let _ = parking.send((why.to_owned(), detaches));
+                })));
+                let setup = bound(BDF);
+                let (env, arena) = (
+                    Environment::detached(),
+                    crate::storage::gate_fixture::arena(),
+                );
+                let mut registration = registration_tests::registered(&env, &arena);
+                let (disk, _) = connect_fresh::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    &Placement,
+                    &mut registration,
+                    CONFIG,
+                    limits(),
+                )
+                .expect("the connect reaches a ready driver");
+                SCRIPT.with_borrow_mut(|script| script.registers.extend([ready_masks(); 4096]));
+                drop(stop(disk, registration, Duration::from_micros(1)));
+            });
+            assert_eq!(
+                parked.recv_timeout(ATTACHED_WITHIN),
+                Ok(("the controller's stop stayed unproven".to_owned(), 0)),
+                "(the park's reason, the detaches made ahead of the park)"
+            );
+            assert!(
+                !stopping.is_finished(),
+                "the stop returned with its disable unproven"
+            );
+            assert!(super::disk::attached().contains(BDF));
         },
     );
 }
@@ -990,6 +1067,148 @@ fn a_parked_thread_holds_the_three_write_signals_blocked() {
                 blocked(&task),
                 [true; 3],
                 "SIGXFSZ, SIGPIPE and SIGTTOU in the parked thread's mask"
+            );
+        },
+    );
+}
+
+/// Runs `park`, a call that parks the calling thread, over a scripted stream and wait in the place of standard
+/// error and the thread's own wait, and returns the text the stream kept and, for each wait, what it was given
+/// and how many bytes the stream had kept by then. `ahead`
+/// stands in the place of the lines a caller left for the park. The stream refuses its first write where
+/// `refusing` is set and keeps the bytes of every other write. The third wait ends the park by an unwind, which
+/// stops here.
+pub(crate) fn scripted_park(
+    refusing: bool,
+    ahead: Option<&str>,
+    park: impl FnOnce() + std::panic::UnwindSafe,
+) -> (String, Vec<(Option<Duration>, usize)>) {
+    use std::cell::RefCell;
+    use std::io::Write;
+    use std::rc::Rc;
+
+    struct Stream(Rc<RefCell<(bool, Vec<u8>)>>);
+
+    impl Write for Stream {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let (refusing, kept) = &mut *self.0.borrow_mut();
+            if std::mem::take(refusing) {
+                return Err(std::io::Error::other("refused"));
+            }
+            kept.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let stream = Rc::new(RefCell::new((refusing, Vec::new())));
+    let waits = Rc::new(RefCell::new(Vec::new()));
+    let (given, waited, seen) = (Rc::clone(&stream), Rc::clone(&waits), Rc::clone(&stream));
+    SCRIPTED_PARK.set(Some((
+        ahead.map(str::to_owned),
+        Box::new(move || Some(Box::new(Stream(Rc::clone(&given))) as Box<dyn Write>)),
+        Box::new(move |period| {
+            waited.borrow_mut().push((period, seen.borrow().1.len()));
+            if waited.borrow().len() == 3 {
+                std::panic::resume_unwind(Box::new(()));
+            }
+        }),
+    )));
+    let ended = std::panic::catch_unwind(park);
+    assert!(
+        ended.is_err_and(|end| end.is::<()>()),
+        "the park ended otherwise than at its third wait"
+    );
+    let kept = std::mem::take(&mut stream.borrow_mut().1);
+    (String::from_utf8(kept).unwrap(), waits.take())
+}
+
+/// A park of the storage side whose first write of its notice is refused writes the notice again behind each
+/// period, in the same words. The park runs over a stream that refuses its first write and a wait that ends the
+/// case at its third call: the stream then holds the notice twice, written behind the first and the second period,
+/// and each wait was one period of 60 seconds, with no notice, one and two kept by then. A park that makes one
+/// attempt leaves the stream empty, and a park
+/// that a refused write ends reaches no third wait.
+#[test]
+fn a_custody_notice_whose_first_write_is_refused_is_written_again_at_the_next_period() {
+    const NOTICE: &str = "kestrike: the controller's stop stayed unproven; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
+    let (kept, waits) = scripted_park(true, None, || hold("the controller's stop stayed unproven"));
+    assert_eq!(kept, NOTICE.repeat(2));
+    let period = Some(Duration::from_secs(60));
+    assert_eq!(
+        waits,
+        [0, 1, 2].map(|notices| (period, notices * NOTICE.len()))
+    );
+}
+
+/// The lines left for a park are written once, ahead of its first notice, and no later attempt writes them. Over
+/// a stream that keeps every write, a park of the storage side with two lines left for it holds those lines and
+/// then the notice three times, once at the park and once behind each of two periods. A park that writes the
+/// lines at every attempt holds them three times.
+#[test]
+fn the_lines_left_for_a_park_are_written_once_ahead_of_its_first_notice() {
+    const LINES: &str = "kestrike-soak: the soak recorded no failure ahead of this park\nkestrike-soak: remedy: escalate with these lines";
+    const NOTICE: &str = "kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
+    let (kept, _) = scripted_park(false, Some(LINES), || {
+        hold("the volume's stop stayed unproven")
+    });
+    assert_eq!(kept, format!("{LINES}\n{}", NOTICE.repeat(3)));
+}
+
+/// The lines left for a park get one attempt, and a stream that refuses it drops them. Over a stream that refuses
+/// its first write, which is the write of the lines, a park of the storage side with two lines left for it holds
+/// the notice three times and no line of the two: once at the park, behind the refused lines, and once behind
+/// each of two periods. A park that keeps the lines for its next attempt holds them behind its first notice. At
+/// the three waits the stream had kept one notice, two and three: a park that writes both later notices behind
+/// one wait holds the same text at its end and another count at a wait.
+#[test]
+fn the_lines_left_for_a_park_get_one_attempt_and_a_stream_that_refuses_it_holds_the_notices_alone()
+{
+    const LINES: &str = "kestrike-soak: the soak recorded no failure ahead of this park\nkestrike-soak: remedy: escalate with these lines";
+    const NOTICE: &str = "kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
+    let (kept, waits) = scripted_park(true, Some(LINES), || {
+        hold("the volume's stop stayed unproven")
+    });
+    assert_eq!(kept, NOTICE.repeat(3));
+    let kept_at: Vec<usize> = waits.iter().map(|wait| wait.1).collect();
+    assert_eq!(kept_at, [1, 2, 3].map(|notices| notices * NOTICE.len()));
+}
+
+/// A park of the storage side whose wait the host refuses stays a park: it reaches its next wait with no
+/// unwind. A filter answers the two sleep calls and `ppoll` of this thread with `EPERM`, as a host's system call
+/// policy can, so each timed wait the park can take fails. The park's hook answers on the parked thread ahead of
+/// each wait: ahead of the first it leaves the thread's unpark token set, so a wait that falls back to
+/// `std::thread::park` returns once, and ahead of the second it ends the case by an unwind of its own. The park
+/// ends by that unwind and no other. A park that waits in the standard library's sleep panics at the refused
+/// call, and that unwind would end a process with the custody the park keeps.
+#[test]
+fn a_park_whose_wait_the_host_refuses_reaches_its_next_wait_with_no_unwind() {
+    struct SecondWait;
+    exact_child::run(
+        "storage::device::spdk::connect_tests::a_park_whose_wait_the_host_refuses_reaches_its_next_wait_with_no_unwind",
+        DEADLINE,
+        || {
+            refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+            refuse(libc::SYS_nanosleep, libc::EPERM);
+            refuse(libc::SYS_ppoll, libc::EPERM);
+            HELD.set(Some(Box::new(|_: &str| {
+                std::thread::current().unpark();
+                HELD.set(Some(Box::new(|_: &str| {
+                    std::panic::resume_unwind(Box::new(SecondWait));
+                })));
+            })));
+            let ended = std::panic::catch_unwind(|| {
+                hold("a case parked its thread behind a refused wait");
+            });
+            let end = ended.expect_err("a park does not return");
+            let told = (end.downcast_ref::<String>().map(String::as_str))
+                .or_else(|| end.downcast_ref::<&str>().copied());
+            assert!(
+                end.is::<SecondWait>(),
+                "the park unwound ahead of its second wait: {told:?}"
             );
         },
     );

@@ -65,9 +65,9 @@ use super::super::identity::{ring_label, walk_label};
 use super::super::reading_label_tests::printed;
 use super::super::tool_tests::refuse;
 use super::{
-    CLOSINGS, Directory, ENTRY, Facts, LISTING, Listed, Node, Os, Procfs, Queue, RECORDS, ROUNDS,
-    STALLS, Status, TASK_LINKS, Unanswered, Walker, answer, closed, closing, ended, entered,
-    entry_guard, settled, slept,
+    CLOSINGS, Directory, ENTRY, Facts, LISTING, Listed, Node, Os, PLANTED_ENTRY, Procfs, Queue,
+    RECORDS, ROUNDS, STALLS, Status, TASK_LINKS, Unanswered, Walker, answer, closed, closing,
+    ended, entered, entry_guard, settled, slept,
 };
 use crate::exact_child;
 use crate::instrument::{live_bytes, peak_bytes, reset_peak};
@@ -2404,11 +2404,36 @@ fn the_count_of_entered_tasks_is_the_number_on_the_processes_line_of_stat() {
 #[test]
 fn a_walk_over_a_quiet_host_answers_no_sooner_than_the_entry_wait() {
     let fixture = Fixture::new(4096);
+    fixture.file(&format!("proc/{PLANTED_ENTRY}"), "");
     let began = Instant::now();
     let answer = fixture.host.opened(|_| true);
     let took = began.elapsed();
     assert_eq!(answer, Some(Vec::new()), "premise: the walk answers");
     assert!(took >= ENTRY, "the walk answered after {took:?}");
+}
+
+#[test]
+fn a_walk_over_a_fixture_sleeps_behind_its_closing_pass_only_where_the_entry_is_planted() {
+    exact_child::run(
+        "bind::walk::closing_tests::a_walk_over_a_fixture_sleeps_behind_its_closing_pass_only_where_the_entry_is_planted",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+            refuse(libc::SYS_nanosleep, libc::EPERM);
+            assert_eq!(
+                fixture.host.opened(|_| true),
+                Some(Vec::new()),
+                "the walk over a fixture with no planted entry, whose sleep calls fail"
+            );
+            fixture.file(&format!("proc/{PLANTED_ENTRY}"), "");
+            assert_eq!(
+                fixture.host.opened(|_| true),
+                None,
+                "the same walk behind the planted entry"
+            );
+        },
+    );
 }
 
 /// The count a walk and a ring pass read over the running host is the

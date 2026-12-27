@@ -335,6 +335,10 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v116-each-hold-publishes-the-status-the-product-builds-and-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place",
         b"fleet-v116-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal-each-activation-names-how-its-bring-up-ended-no-silent-suspect-heard-again-is-nominated-and-a-returning-cell-s-witness-is-held-by-its-store-outage",
         b"fleet-v117-each-hold-publishes-the-status-the-product-builds-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place-and-no-silent-suspect-heard-again-is-nominated-while-a-returning-cell-s-witness-is-held-by-its-store-outage",
+        b"fleet-v118-each-look-that-ends-a-bring-up-names-the-store-version-of-its-volume-s-record",
+        b"fleet-v119-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended",
+        b"fleet-v120-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended",
+        b"fleet-v121-a-duty-exit-names-the-withdrawal-cause-its-tenure-s-authority-held",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -490,7 +494,7 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_108_110_and_118_to_120()
+fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_108_110_and_118_to_121()
  {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
@@ -500,14 +504,14 @@ fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_1
             71, 72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99,
             100, 101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48,
             49, 60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87,
-            88, 89, 106, 90, 107, 108, 120
+            88, 89, 106, 90, 107, 108, 120, 121
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 93);
+    assert_eq!(identities.len(), 94);
 }
 
 #[test]
@@ -3030,7 +3034,7 @@ fn a_restart_that_unwinds_inside_recover_fails_the_incarnation() {
     let log = crate::storage::store::sim::MemLog::default();
     let mut client =
         crate::storage::store::Client::open(store, log).expect("a host's store client");
-    let mut local = owners::OwnerLocal(Stored(cell.local.0.clone()));
+    let mut local = owners::OwnerLocal(Stored(cell.local.0.clone()), cell.hold.clone());
     let mut plane = crate::failover::fresh::tests::plane();
     let mut refusals = crate::failover::fresh::Refusals::default();
     let _ = owners::incarnate(

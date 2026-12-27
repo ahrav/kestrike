@@ -155,7 +155,7 @@ const RECORD_LIMIT: u64 = SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64;
 /// A staged record is a create: one slot at offset 0 holding [`Version::FIRST`], the file ending where that slot
 /// ends. The sweep keeps a file with a second slot or a later version, since either falls outside that format. The
 /// staged file's name supplies the key for [`names_key`].
-const STORE_RECORDS: [Family<'static>; 1] = [Family {
+const KEYED_RECORD: Family<'static> = Family {
     names: &|name| key_of(name).is_some(),
     bound: (SLOT_HEAD + ITEM_LIMIT) as u64,
     whole: &|stem, file| {
@@ -169,7 +169,9 @@ const STORE_RECORDS: [Family<'static>; 1] = [Family {
                 && names_key(&key, &item.value)
         }))
     },
-}];
+};
+
+const STORE_RECORDS: [Family<'static>; 2] = [KEYED_RECORD, LABEL_RECORD];
 
 pub(crate) fn shard_record() -> String {
     name_of(&Key::Shard(Shard::new(SHARD).expect("nonzero shard")))
@@ -424,9 +426,7 @@ impl LocalStore {
 
     /// DIRECTORY-LOCK: `swept` sweeps the records' staging files while this value holds the directory lock.
     fn swept(&self) -> Vec<KeptStaging> {
-        let mut kept = sweep_at(self.dir.0.as_fd(), &STORE_RECORDS);
-        kept.extend(sweep_at(self.dir.0.as_fd(), &LABEL_RECORD));
-        kept
+        sweep_at(self.dir.0.as_fd(), &STORE_RECORDS)
     }
 
     /// The record file at `path`, open for reading and, with `write`, for writing, or `None` when no file is there.
@@ -2472,7 +2472,7 @@ fn unguarded(
         record: &str,
         (names, listed): (&[std::ffi::OsString], &[(u64, u64)]),
     ) -> io::Result<Option<String>> {
-        let [family] = &STORE_RECORDS;
+        let family = KEYED_RECORD;
         let name = format!("{record}{STAGING_SUFFIX}");
         let file = match (store.held).regular_placed(OsStr::new(&name), false) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -3169,14 +3169,14 @@ const LABEL: &str = "label";
 const LABEL_HEAD: &str = "kestrike-soak-label 1\n";
 const LABEL_BYTES: u64 = (LABEL_HEAD.len() + "committed".len() + 34) as u64;
 
-const LABEL_RECORD: [Family<'static>; 1] = [Family {
+const LABEL_RECORD: Family<'static> = Family {
     names: &|name| name == LABEL.as_bytes(),
     bound: LABEL_BYTES,
     whole: &|_, file| {
         let bytes = crate::bind::Host::bytes_within(file, LABEL_BYTES)?;
         Ok(bytes.is_some_and(|bytes| label_of(&bytes).is_some()))
     },
-}];
+};
 
 fn label_text(kept: StoreLabel) -> Option<String> {
     let (state, id) = match kept {
