@@ -281,10 +281,19 @@ pub(crate) fn observed(var: Var<'_>) -> impl Fn(&str) -> Option<OsString> + '_ {
 /// the value observed here, whatever `var` gives for the name later. Every other variable reads as `var`
 /// gives it.
 pub(crate) fn once(var: Var<'_>, name: String) -> impl Fn(&str) -> Option<OsString> + '_ {
-    let word = var(&name);
-    move |asked| match asked == name {
-        true => word.clone(),
-        false => var(asked),
+    once_each(var, vec![name])
+}
+
+/// `once_each` calls `var` once for each of `names`, in order. For one of those names the returned closure gives
+/// that first result, including `None`; it hands every other name to `var`.
+pub(crate) fn once_each(
+    var: Var<'_>,
+    names: Vec<String>,
+) -> impl Fn(&str) -> Option<OsString> + '_ {
+    let words: Vec<_> = names.iter().map(|name| var(name)).collect();
+    move |asked| match names.iter().position(|name| name == asked) {
+        Some(at) => words[at].clone(),
+        None => var(asked),
     }
 }
 

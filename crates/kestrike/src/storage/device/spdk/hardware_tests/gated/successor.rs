@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{
     Host as CellHost, Manifest, OwnerLock, Recorded, Resolved, Unbound,
 };
-use super::super::cell::commands::{self as cell, Owner, Var, own_euid, pinned, ruled, told};
-use super::super::cell::exercise::{in_host_time, last_start};
+use super::super::cell::commands::{Owner, Var, own_euid, pinned, ruled, told};
+use super::super::cell::exercise::last_start;
 use super::super::cell::inputs::{Base, Placed, Reader, placed};
-use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured, clock_us};
+use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured};
 use super::super::cell::owner::{Cpus, Opened, Refused};
 use super::super::cell::rules::Opening;
 use super::super::cell::state;
@@ -123,43 +123,21 @@ fn listed(text: &str) -> Option<Listed> {
 }
 
 impl Words {
-    /// For each name in [`Words::names`], `once` calls `var` once at construction, in list order. The returned
-    /// closure reuses those results, including `None`, and delegates each other lookup to `var`.
-    pub(crate) fn once(var: Var<'_>) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
-        let observed: Vec<(String, Option<std::ffi::OsString>)> = (Self::names().into_iter())
-            .map(|name| {
-                let word = var(&name);
-                (name, word)
-            })
-            .collect();
-        move |asked| match observed.iter().find(|(name, _)| name == asked) {
-            Some((_, word)) => word.clone(),
-            None => var(asked),
-        }
-    }
+    const SHORT: [&str; 5] = [
+        FORMER_INSTANCE,
+        FORMER_SESSION,
+        DETACHED_US,
+        LISTINGS[0],
+        LISTINGS[1],
+    ];
 
     pub(crate) fn names() -> Vec<String> {
-        [
-            FORMER_INSTANCE,
-            FORMER_SESSION,
-            DETACHED_US,
-            LISTINGS[0],
-            LISTINGS[1],
-        ]
-        .map(Reader::name)
-        .to_vec()
+        Self::SHORT.map(Reader::name).to_vec()
     }
 
     pub(crate) fn passed(var: Var<'_>) -> Result<Vec<(String, String)>, String> {
         let reader = Reader(var);
-        let short = [
-            FORMER_INSTANCE,
-            FORMER_SESSION,
-            DETACHED_US,
-            LISTINGS[0],
-            LISTINGS[1],
-        ];
-        (short.iter())
+        (Self::SHORT.iter())
             .map(|short| Ok((Reader::name(short), reader.text(short)?)))
             .collect()
     }
@@ -1442,23 +1420,22 @@ pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
 }
 
 fn start_of(var: Var<'_>, takes: bool) -> i32 {
-    let host = CellHost::system();
-    let caller = (0, (own_euid(), &host));
-    let units = |base: &Base| Systemd::new(base.limit_s);
-    start_over(var, takes, caller, units, &cell::launched)
+    commands::hosted(var, |var, caller, launch| {
+        let units = |base: &Base| Systemd::new(base.limit_s);
+        start_over(var, takes, caller, units, launch)
+    })
 }
 
 pub(super) fn start_over<U: Units>(
     var: Var<'_>,
     takes: bool,
-    (owner, (euid, host)): (u32, (u32, &CellHost)),
+    caller: (u32, (u32, &CellHost)),
     units: impl FnOnce(&Base) -> U,
-    launched: commands::Launched<'_, U>,
+    launch: commands::Launch<'_, U>,
 ) -> i32 {
-    let var: Var<'_> = &cell::passed_once(var);
     let read = match takes {
         true => {
-            let words: Var<'_> = &Words::once(var);
+            let words: Var<'_> = &super::instant::once_each(var, Words::names());
             Words::read(words).and_then(|_| Words::passed(words))
         }
         false => Ok(Vec::new()),
@@ -1471,22 +1448,15 @@ pub(super) fn start_over<U: Units>(
         true => OWNER_CASE,
         false => RESTART_CASE,
     };
-    let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
-    let clocks = (
-        clock_us(),
-        micros(libc::CLOCK_BOOTTIME),
-        micros(libc::CLOCK_REALTIME),
-    );
-    let host_time = in_host_time(Path::new("/proc")).unwrap_or(false);
     commands::start_under(
         var,
-        (owner, (euid, host)),
+        caller,
         units,
         |exercise, held, manifest, units, binder, workload_sha256| {
             let binder = Succeeding {
                 inner: binder,
                 case,
-                passed: passed.clone(),
+                passed,
             };
             let before = match last_start(&pinned(held)) {
                 Ok(before) => before,
@@ -1494,16 +1464,7 @@ pub(super) fn start_over<U: Units>(
                     return usage(&format!("the start history: {:?}", error.kind()));
                 }
             };
-            let launched = launched(
-                var,
-                held,
-                &binder,
-                (exercise, manifest, workload_sha256),
-                units,
-                (clocks, host_time),
-                (owner, host),
-            );
-            match launched {
+            match launch(exercise, held, manifest, units, &binder, workload_sha256) {
                 0 => recorded(&pinned(held), takes, before),
                 exit => exit,
             }

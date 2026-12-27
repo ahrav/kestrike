@@ -1657,7 +1657,7 @@ pub(super) type Launch<'l, U = Systemd> =
     &'l dyn Fn(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32;
 
 /// `Launched` is the launch callback of a gated start. [`hosted`] passes [`commands::launched`].
-pub(super) type Launched<'l, U = Systemd> = &'l dyn Fn(
+pub(super) type Launched<'l, U> = &'l dyn Fn(
     Var<'_>,
     &std::fs::File,
     &dyn Owner,
