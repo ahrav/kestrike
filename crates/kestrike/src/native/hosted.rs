@@ -332,6 +332,8 @@ mod contained;
 mod handle;
 #[cfg(all(test, not(loom)))]
 mod handle_tests;
+#[cfg(all(test, not(loom)))]
+mod hardware_tests;
 mod lock;
 #[cfg(all(test, not(loom)))]
 mod lock_tests;
