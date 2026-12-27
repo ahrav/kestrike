@@ -128,6 +128,12 @@ fn a_single_reach_start_over_each_image_the_guard_holds_back_is_held_at_a_fresh_
                 changed.len(),
                 changed[0]
             );
+            assert_eq!(
+                volume.shard().label,
+                None,
+                "{}: start {start} wrote a label",
+                image.name
+            );
         }
         kept += 1;
     }
