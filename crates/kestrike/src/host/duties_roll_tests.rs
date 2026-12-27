@@ -1301,11 +1301,12 @@ fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_t
         assert_eq!(rolled.exit, Exit::Rerun(crate::host::Rerun::Planned));
         assert_eq!(next, Ok(()), "{late:?}: the next tenure");
         let above = rolled.above.as_slice();
-        let stands = |start: usize| above.get(start).is_some_and(|&above| above <= 2 * margin);
+        let reach = crate::storage::warm_sim::region() / 2;
+        let stands = |start: usize| above.get(start).is_some_and(|&above| above <= reach);
         match late {
             LatePass::PublishedAtTheBound => assert!(
                 !stands(0) && above.get(1) == Some(&0),
-                "the publication the suffix asked lies beyond twice the margin of {margin}, and the roll's own \
+                "the publication the suffix asked lies beyond half the region, {reach} blocks, and the roll's own \
                  cuts at the bound: {above:?}"
             ),
             LatePass::StandingAtTheBound => assert!(
