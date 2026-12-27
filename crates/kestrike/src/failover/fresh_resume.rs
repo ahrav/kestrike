@@ -2,6 +2,8 @@
 //! Acquire. The shard record then names this host owner of this volume at `E > 0` while the reservation is unheld,
 //! and the restart sequence refuses `Unheld` (NO-HOLDER-HOLD in `failover::restart`).
 //!
+//! `host::recover` calls [`Fresh::resume`] after an `Unheld` restart refusal when `resumes()` returns `true`.
+//!
 //! Invariants:
 //!
 //! - RESUME-UNFENCED: [`Fresh::resume`] issues its bump only after every term of `Fresh::admitted` passes, in
@@ -241,6 +243,7 @@ impl Fresh {
                     _ => refused,
                 })?;
         let volume = self.rebound(client, &record, committed.value())?;
+        self.look(device, &fenced, (volume.layout.units, &session))?;
         let tenure = (&session, own_target, &committed);
         let fencing = self.served(client, local, device, &fenced, tenure, &record)?;
         Ok(Activated::of(

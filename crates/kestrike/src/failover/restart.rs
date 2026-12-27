@@ -210,8 +210,6 @@ use crate::storage::{
     SpdkAttachError, WarmSource, parse_extended_report,
 };
 
-/// Rounds of `Fencing::fence_all` a fresh activation, a restart or a takeover runs before it refuses an unresolved
-/// page.
 pub const FENCE_ROUNDS: usize = 4;
 
 /// The device half of the sequence. Each method issues its step's commands. An `Ok` return follows every command's
@@ -607,7 +605,7 @@ impl Restarted {
         let record = read.value();
         let fencing = Fencing::fenced(client, record, &session, intervals, FENCE_ROUNDS)?;
         let coverage = fencing
-            .coverage()
+            .shared()
             .expect("a complete fencing of a tenure not withdrawn holds its coverage");
         let warm = WarmSource::new(record, volume.layout, &session, coverage);
         let late = recorded.len().saturating_sub(volume.pairs.len());

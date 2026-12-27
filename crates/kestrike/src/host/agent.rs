@@ -20,7 +20,8 @@
 //!   silence rules judge it by its phase and its receipt times. When a status that names another shard replaces a
 //!   role's row, the agent measures that role's wait for its next status from the replaced row's silence anchor.
 //!   A process holds while its status shows the phase `Held`, or carries the exit label `Held` in a phase other
-//!   than `Serving`. For refused-start and rerun exit labels, the `Held` phase determines the hold.
+//!   than `Serving`. A withdrawal label `suspend` in the status's entry overrides both conditions, and the next
+//!   start's `Starting` status, which carries the exit label `Held`, turns the bit. For refused-start and rerun exit labels, the `Held` phase determines the hold.
 //!   A `Parked` or `Closing` row is exempt from silence while its receipt is at most [`STALE_US`] old. A receipt is
 //!   the turn that handed the agent a status its process published since the previous turn. During `Parked` status
 //!   publication and during `Closing`, the process publishes once per status period. At the end of a view period,
@@ -105,6 +106,9 @@
 //!   volume seals no entry, so the latched entry is the volume's one entry in each report unless the report's
 //!   entry cap leaves it out: the report's codec refuses a second
 //!   entry of one volume, and the writer would seal no report that held both.
+//!   The second slot holds the final status of a restart refused at a named check or in its lineage arm
+//!   ([`Agent::follows`]). The agent receives the restart's `Starting` status first and keeps it as the
+//!   volume's row, preserving the `Starting` status's `ended` value.
 //! - INCARNATION-ORDER: the agent keeps, for each volume, the greatest [`Incarnation`] of a status it took, for as
 //!   long as it runs, and drops every later-received status of a lower incarnation before the replay checks: it
 //!   changes no row, latch, baseline or progress total. A predecessor's final held status or `Closing` status that
@@ -135,7 +139,7 @@ use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, ClockTrust, Detector, Ended, EndedExit, Gauge, Headroom, Health, HeldShape,
     HostState, MAX_ENTRIES, Members, Phase, RecordedRole, RecoveryOutcome, SealError, VolumeEntry,
-    Writer, ended, held_tenure, pending, producer_missing, withdrew,
+    Withdrawal, Writer, ended, held_tenure, pending, producer_missing, withdrew,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{Directory, HostEntry, HostProjection, Projection};
@@ -331,6 +335,8 @@ struct Left {
     shard: Shard,
     incarnation: Incarnation,
     exit: EndedExit,
+    /// A sealed report carried the exit in an entry of a later incarnation.
+    sealed: bool,
 }
 
 /// The counts of the last status of a volume's incarnation that added to the progress totals, and the tenure that
@@ -342,6 +348,7 @@ struct Baseline {
     tenure: (ShardGeneration, ActivatedEpoch),
     io: u64,
     completions: u64,
+    other_version_frames: u64,
 }
 
 /// A serving process's volume, incarnation and tenure.
@@ -443,6 +450,10 @@ pub struct Agent {
     /// status's increase over the last one of the same incarnation and tenure, and the first status of an
     /// incarnation and tenure adds its whole count, what ended before this agent started among it.
     progress: (u64, u64),
+    /// The host counts frames its processes dropped for another wire version. For each volume, incarnation and
+    /// tenure, the first accepted status adds its full count, and a later status adds its increase above the
+    /// highest accepted count.
+    other_version_frames: u64,
     /// One baseline per volume whose process reported to this agent, replaced by a later incarnation or tenure of
     /// the volume and kept while the agent runs.
     baselines: Vec<Baseline>,
@@ -553,6 +564,7 @@ impl Agent {
             beat_at: 0,
             kept: Vec::new(),
             progress: (0, 0),
+            other_version_frames: 0,
             baselines: Vec::new(),
             peer_read_at: None,
             placed_read_at: None,
@@ -812,11 +824,7 @@ impl Agent {
                     own.recovery.age_us =
                         (age.filter(|_| kept)).and_then(|(age, waited)| age.checked_add(waited));
                 }
-                let entry = VolumeEntry {
-                    phase: Some(status.phase),
-                    ended: status.ended,
-                    ..own
-                };
+                let entry = Self::stamped(status, own);
                 let left = (self.left.iter()).find(|left| {
                     (left.volume, left.shard) == (status.volume, status.shard)
                         && left.incarnation < status.incarnation
@@ -825,10 +833,9 @@ impl Agent {
                     ended_exit: Some(left.exit),
                     ..entry
                 });
-                let entry = carrying
+                carrying
                     .filter(|entry| entry.encode().is_ok())
-                    .unwrap_or(entry);
-                entry.encode().is_ok().then_some(entry)
+                    .or_else(|| entry.encode().is_ok().then_some(entry))
             };
             // The latch of a hold on a collided or metadata-failed load stands at the place of its volume's fresh row
             // where that row is no final held status and seals an entry: its status took no row, so the latch then
@@ -941,9 +948,18 @@ impl Agent {
             recovery_io: inputs.host.recovery_io,
             instance: self.instance,
             entries_refused: Some(refused),
+            other_version_frames: Some(self.other_version_frames),
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
-            Ok(report) => out.report = Some(report),
+            Ok(report) => {
+                for left in self.left.iter_mut().filter(|left| !left.sealed) {
+                    let carries = |entry: &VolumeEntry| {
+                        entry.volume == left.volume && entry.ended_exit == Some(left.exit)
+                    };
+                    left.sealed = entries.iter().any(carries);
+                }
+                out.report = Some(report);
+            }
             Err(refusal) => out.seal_refused = Some(refusal),
         }
     }
@@ -964,6 +980,15 @@ impl Agent {
         let again = (self.unserved.iter()).any(|kept| kept.role == role && kept.starts > 1);
         let unentered = status.tenure.is_none() && status.entry.is_none();
         owned && early && unentered && (status.ended == Some(Ended::Held) || again)
+    }
+
+    /// A report carries `own` with `status.phase` and `status.ended`.
+    fn stamped(status: &Status, own: VolumeEntry) -> VolumeEntry {
+        VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..own
+        }
     }
 
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
@@ -1018,6 +1043,10 @@ impl Agent {
         let shape = status.entry.and_then(|entry| entry.held_shape());
         let refusal = matches!(shape, Some(HeldShape::Lineage | HeldShape::Refusal));
         refusal && Self::final_held(status)
+    }
+
+    pub(super) fn follows(status: &Status) -> bool {
+        status.phase == Phase::Held && (Self::diagnostic(status) || Self::unrefused_hold(status))
     }
 
     /// HELD-RESTART-LATCH for one received status that passed INCARNATION-ORDER and the replay checks: a final held
@@ -1156,12 +1185,17 @@ impl Agent {
                         self.progress.0 = (self.progress.0).saturating_add(status.io - io);
                         self.progress.1 =
                             (self.progress.1).saturating_add(status.completions - completions);
+                        let frames = same.map_or(0, |last| last.other_version_frames);
+                        let gained = status.other_version_frames.saturating_sub(frames);
+                        self.other_version_frames =
+                            self.other_version_frames.saturating_add(gained);
                         let next = Baseline {
                             volume: status.volume,
                             incarnation: status.incarnation,
                             tenure,
                             io: status.io,
                             completions: status.completions,
+                            other_version_frames: status.other_version_frames.max(frames),
                         };
                         match baseline {
                             Some(at) => self.baselines[at] = next,
@@ -1259,7 +1293,8 @@ impl Agent {
         };
         let at = (self.left.iter()).position(|kept| kept.volume == status.volume);
         let kept = at.map(|at| self.left[at]).filter(|kept| {
-            kept.incarnation == status.incarnation
+            kept.shard == status.shard
+                && kept.incarnation == status.incarnation
                 && Some(kept.exit.tenure) == entry.tenure
                 && kept.exit.exit.operation == exit.operation
         });
@@ -1277,16 +1312,20 @@ impl Agent {
                     tenure,
                     withdrawal: entry.withdrawal,
                 },
+                sealed: false,
             });
         let view = self.synced.as_deref().unwrap_or_default();
-        let left = left.filter(|left| !view.iter().any(|listed| Self::passed(left, listed)));
+        let admitted = |left: &Left| !view.iter().any(|listed| Self::passed(left, listed));
+        let left = left.filter(|left| kept.is_some() || admitted(left));
+        let reported = || Self::stamped(status, entry).encode().is_ok();
         match (left, at) {
+            (None, None) => {}
+            _ if !reported() => {}
             (Some(left), Some(at)) => self.left[at] = left,
             (Some(left), None) => self.left.push(left),
             (None, Some(at)) => {
                 self.left.swap_remove(at);
             }
-            (None, None) => {}
         }
     }
 
@@ -1437,13 +1476,16 @@ impl Agent {
         // latch for it.
         let mut view = self.synced.take().unwrap_or_default();
         view.clear();
-        let listed = |r: &ShardRecord| {
-            let owned = (r.owner == own).then_some(r.active);
-            (r.shard, r.generation, r.attempts, owned)
-        };
-        view.extend(sync.records.iter().map(listed));
+        view.reserve(sync.records.len());
+        for record in sync.records {
+            let owned = (record.owner == own).then_some(record.active);
+            let listed = (record.shard, record.generation, record.attempts, owned);
+            if owned.is_some() {
+                (self.left).retain(|left| !(left.sealed && Self::passed(left, &listed)));
+            }
+            view.push(listed);
+        }
         (self.latched).retain(|held| view.iter().any(|listed| Self::stands(held, listed)));
-        (self.left).retain(|left| !view.iter().any(|listed| Self::passed(left, listed)));
         let latched = &self.latched;
         (self.carried).retain(|&(volume, _)| latched.iter().any(|held| held.volume == volume));
         self.synced = Some(view);
@@ -1608,7 +1650,8 @@ impl Agent {
     }
 
     /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows the phase `Held`, or
-    /// carries the exit label `Held` in a phase other than `Serving`. A process is silent when its row's silence,
+    /// carries the exit label `Held` in a phase other than `Serving`; a withdrawal label `suspend` in its entry
+    /// overrides both. A process is silent when its row's silence,
     /// counted from `Received::since`, exceeds the agent's restart grace, [`RESTART_GRACE_US`] unless a test set
     /// another. A `Parked` or `Closing` row is exempt from silence while its own receipt is at most [`STALE_US`]
     /// old.
@@ -1650,8 +1693,11 @@ impl Agent {
     }
 
     fn holds(status: &Status) -> bool {
-        status.phase == Phase::Held
-            || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving)
+        let suspended =
+            (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend));
+        let held = status.phase == Phase::Held
+            || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
+        held && !suspended
     }
 
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status

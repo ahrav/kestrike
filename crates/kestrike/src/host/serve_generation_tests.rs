@@ -9,7 +9,6 @@ use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::loss::Evidence;
 use crate::failover::loss::tests::single_reach::opened;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::Reconciler;
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{LabelState, Reach, ShardRecord, VolumeId};
 use crate::failover::restart::tests::shard_now;
@@ -136,10 +135,6 @@ fn key_bytes() -> [u8; 32] {
 fn entry(low: u64, high: u64) -> ([u8; 32], Interval) {
     let interval = Interval::new(CacheVersion(low), CacheVersion(high)).unwrap();
     (key_bytes(), interval)
-}
-
-pub(crate) fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
-    Reconciler::new(Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap())
 }
 
 struct Lost {

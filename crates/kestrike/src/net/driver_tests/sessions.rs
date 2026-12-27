@@ -2574,7 +2574,7 @@ fn a_put_ended_not_started_shows_no_silence_and_the_refusal_behind_it_opens_at_o
     }
 }
 
-/// An invalidate the driver holds unoffered shows the session policy no refusal until the turn that offers it. The link loses every INVALIDATED, so a sent invalidate stays pending to its deadline, and the route stops admitting the session behind its send. An invalidate of the sent one's key and interval waits behind it and meets no engine call: the record reads up through every turn of that wait. The turn that ends the sent one at its deadline offers the waiting one, whose `Unrouted` refusal takes the record down for one opening time from that turn. An invalidate of another interval is offered in the turn behind its submit, and its refusal takes the record down there.
+/// With the send sequence at `u64::MAX`, a second invalidate for the same key and interval stays pending and the session policy stays `Up` until the first invalidate expires. A different interval makes the second invalidate eligible on submission. In both cases, the driver reports `OwnerUnavailable` and enters `Opening` one round after the second invalidate becomes eligible.
 #[test]
 fn an_invalidate_held_unoffered_shows_the_policy_no_refusal_until_the_turn_that_offers_it() {
     for same in [true, false] {
@@ -2588,7 +2588,8 @@ fn an_invalidate_held_unoffered_shows_the_policy_no_refusal_until_the_turn_that_
             let deadline_us = scene.now() + 3_000;
             let sent = scene.submit(key(1), asked, &[], 3_000);
             scene.round();
-            scene.withdraw_route();
+            let sessions = scene.driver.client_mut().sessions_mut();
+            sessions.set_send(crate::net::datagram::PeerId(0), u64::MAX);
             let other = Request::Invalidate { low: 10, high: 19 };
             let held = scene.submit(key(1), if same { asked } else { other }, &[], 40_000);
             let offered_us = if same { deadline_us } else { scene.now() };
@@ -2600,18 +2601,23 @@ fn an_invalidate_held_unoffered_shows_the_policy_no_refusal_until_the_turn_that_
                     "an invalidate that waits unoffered showed the policy a refusal"
                 );
             }
-            let refused = scene.end(held, 1);
+            let refused = scene.end(held, 2);
             assert_eq!(
                 (refused.outcome, refused.admitted_us, refused.decided_us),
-                (Outcome::OwnerUnavailable, None, offered_us),
-                "the turn that offers the invalidate refuses it: {same}"
+                (Outcome::OwnerUnavailable, None, offered_us + ROUND_US),
+                "the turn behind the one that left the invalidate unsent refuses it: {same}"
             );
-            let down = Standing::Down {
-                next_open_us: offered_us + OPEN_US,
+            let opening = Standing::Opening {
+                began_us: offered_us + ROUND_US,
             };
-            assert_eq!(scene.driver.record().standing, down, "{same}");
+            assert_eq!(scene.driver.record().standing, opening, "{same}");
             let ended = scene.end(sent, 40).outcome;
-            assert_eq!(ended, Outcome::Expired, "the sent one's deadline ended it");
+            let expected = if same {
+                Outcome::Expired
+            } else {
+                Outcome::Failed
+            };
+            assert_eq!(ended, expected, "the sent one's ending: {same}");
         });
     }
 }
@@ -4336,4 +4342,37 @@ fn at_the_slot_cap_the_driver_opens_two_ladders_behind_the_owners_last_datagram(
         steps.held.map(Some),
         "the third get is admitted in the turn that ends the two gets: {dark:?}"
     );
+}
+
+#[test]
+fn a_row_names_the_other_version_of_an_owner_datagram_until_a_poll_accepts_one() {
+    use crate::net::frame::OtherVersion;
+    scene_built(0x0F9, slot_zero, &[], 0, |mut scene| {
+        scene.open(1);
+        let named = |scene: &Scene<'_, '_>| {
+            let row = scene.driver.peers().next();
+            row.expect("the one endpoint's row").other_version
+        };
+        assert_eq!(named(&scene), None);
+        let mut frame = [0; 192];
+        frame[..8].copy_from_slice(b"IMGNET01");
+        frame[8..10].copy_from_slice(&3u16.to_be_bytes());
+        frame[12..14].copy_from_slice(&192u16.to_be_bytes());
+        scene.silent = true;
+        scene.net.borrow_mut().inject(0, &frame);
+        scene.round();
+        let other = Some(OtherVersion {
+            found: 3,
+            spoken: 4,
+        });
+        assert_eq!(named(&scene), other, "the poll dropped the frame");
+        scene.round();
+        assert_eq!(named(&scene), other, "a poll that hears nothing keeps it");
+        scene.silent = false;
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        let answered = scene.end(id, 40);
+        assert_eq!(answered.outcome, Outcome::Missing);
+        assert_eq!(named(&scene), None, "a poll accepted the owner's answer");
+        scene.drain();
+    });
 }

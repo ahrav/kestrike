@@ -205,7 +205,7 @@ const UNLISTED: &str = "vol-0fedcba9876543210";
 /// Sets the modification time of the entry at `path`, a file, a directory or
 /// a FIFO, to a fixed past instant: a write of the entry in place would move
 /// its modification time off that instant.
-fn aged(path: &Path) {
+pub(super) fn aged(path: &Path) {
     use std::os::unix::fs::OpenOptionsExt;
     use std::time::{Duration, SystemTime};
     let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
@@ -220,7 +220,7 @@ fn aged(path: &Path) {
 
 /// What stands at `path`, following no link there: the entry's inode, its
 /// type and mode, its modification time and, for a regular file, its bytes.
-fn standing(path: &Path) -> (u64, u32, std::time::SystemTime, Option<Vec<u8>>) {
+pub(super) fn standing(path: &Path) -> (u64, u32, std::time::SystemTime, Option<Vec<u8>>) {
     use std::os::unix::fs::MetadataExt;
     let entry = fs::symlink_metadata(path).unwrap();
     let bytes = entry.is_file().then(|| fs::read(path).unwrap());
@@ -8119,7 +8119,7 @@ pub(super) fn rebooted(
     record
 }
 
-fn rewritten(binder: &Binder<FakeKernel>, change: impl FnOnce(&mut Mappings)) {
+pub(super) fn rewritten(binder: &Binder<FakeKernel>, change: impl FnOnce(&mut Mappings)) {
     let path = mappings_path(&binder.state_dir);
     let mut record = Mappings::read(&path).unwrap();
     change(&mut record);

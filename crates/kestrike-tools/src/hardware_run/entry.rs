@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use super::environment::assignments;
 use super::options::{Options, read};
-use super::role::Execution;
+use super::role::{Execution, answer};
 use crate::args::Parsed;
 use crate::environ::Environ;
 use crate::fixtures::close;
@@ -284,7 +284,9 @@ pub(super) fn written(stream: &mut dyn Write, bytes: &[u8], code: u8) -> io::Res
 /// The platform defaults from the environment and the episode from wall time and PID.
 /// Appending `end` can create its directory and log.
 /// A resolver loop or nesting fault returns 1 on `err`. Other preparation errors attempt an `end`
-/// with status 2. An encodable refusal then returns 2 on `out`; an unencodable one returns 1 on `err`.
+/// with status 2. An encodable refusal then returns 2 with `rejected input: <reason>` on `out`,
+/// written through [`say`](crate::python::say), so the refusal is one line whatever a name or a
+/// path in its reason holds; a refusal that [`Text::to_os`] cannot encode returns 1 on `err`.
 /// The manifest, role file and existing observer log must fit in memory. The caller trusts their
 /// directories and ignores `SIGXFSZ` for observer writes. The observer timeout bounds the lock wait.
 /// Behind a successful preparation `run` records SIGTERM and SIGINT into its interrupt, refuses an
@@ -345,15 +347,16 @@ pub fn run<E: std::fmt::Display>(
         "end",
         status,
     );
-    let line = text!("rejected input: ", reason, "\n");
-    match line.to_os() {
-        Some(bytes) => written(out, bytes.as_bytes(), REJECTED),
-        None => written(
+    let line = text!("rejected input: ", reason);
+    if line.to_os().is_none() {
+        return written(
             err,
             b"hardware-lane: the refusal line is not encodable\n",
             1,
-        ),
+        );
     }
+    answer(out, &line)?;
+    Ok(REJECTED)
 }
 
 #[cfg(test)]

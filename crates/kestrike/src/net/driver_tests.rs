@@ -47,13 +47,17 @@ mod ended;
 mod full_volume;
 mod hardware_transport;
 mod invalidates;
+mod linked_owners;
 mod occupied;
 mod offers;
 mod owners;
+mod purges;
 mod questions;
 mod session_limits;
 mod sessions;
 mod waits;
+
+pub(crate) use linked_owners::{LinkedOwners, OwnersSide, linked_owners};
 
 /// The client's shape under the fixtures' session caps: the owner as its one peer, four request slots and a receive reserve of one batch.
 const SHAPE: EndpointConfig = EndpointConfig {
@@ -153,6 +157,20 @@ pub(super) enum Plant {
     /// The driver suppresses WHO HOLDS transmissions.
     NoQuestion,
     HolderHeard,
+    /// The manifest a get's fragment lease gives the driver names allocation zero, as an authenticated START, DATA and COMPLETE can carry it.
+    ZeroAllocation,
+    /// A withheld session keeps its sent invalidates pending.
+    PurgeKeptAtTheRoute,
+    /// Any HOLDER reply ends the endpoint's sent invalidates, even when the poll retains their session.
+    PurgeEndedAtAnyHolder,
+    /// A withheld session ends its sent invalidates `Acknowledged`.
+    RouteEndAcknowledged,
+    RouteEndSilent,
+    RouteEndInTheStep,
+    /// The driver resends an INVALIDATE while the original is pending and unheard.
+    PurgeSentAgain,
+    QuestionEachPurge,
+    HolderInTheRing,
 }
 
 thread_local! {
@@ -237,6 +255,8 @@ struct Scene<'s, 'm> {
     begins: BTreeSet<u64>,
     /// Each PUT BEGIN and each PUT CANCEL frame that stood in the link's queue toward the owner behind a turn of the driver, and none that a link rule or a link fault dropped at its send: its kind, its request field, and its session epoch and send sequence. A session gives each frame it stages a sequence of its own, a resend included, so a resend counts beside the frame it repeats, and a frame that waits on the link at a silent owner's address counts once.
     put_frames: BTreeSet<(u8, u64, u64, u64)>,
+    /// `invalidates` records `(request, epoch, sequence)` for INVALIDATE frames queued toward the owner after a driver turn.
+    invalidates: BTreeSet<(u64, u64, u64)>,
     /// The time of each round whose driver turn left in the link's queue toward the owner a HELLO whose bootstrap sequence stands above that of the last one listed, and that last sequence, by which a HELLO that waits at a silent owner's address counts once. Two HELLOs are not listed: one that a link rule or a link fault dropped at its send, which the link took and never queued, and one sent again under a sequence already listed. The list is no count of sends, which a tap on the link's chain alone sees.
     hellos: Vec<u64>,
     last_hello: u64,
@@ -484,6 +504,7 @@ fn scene_of(
         strays: Vec::new(),
         begins: BTreeSet::new(),
         put_frames: BTreeSet::new(),
+        invalidates: BTreeSet::new(),
         hellos: Vec::new(),
         last_hello: 0,
         allocated: 0,
@@ -792,6 +813,7 @@ impl<'m> Scene<'_, 'm> {
             strays,
             begins,
             put_frames,
+            invalidates,
             hellos,
             last_hello,
             allocated,
@@ -829,6 +851,8 @@ impl<'m> Scene<'_, 'm> {
                 begins.extend(begin.map(|header| header.request));
                 let put = header.filter(|h| matches!(h.kind, Kind::PutBegin | Kind::PutCancel));
                 put_frames.extend(put.map(|h| (h.kind as u8, h.request, h.epoch, h.sequence)));
+                let invalidate = header.filter(|h| h.kind == Kind::Invalidate);
+                invalidates.extend(invalidate.map(|h| (h.request, h.epoch, h.sequence)));
                 let hello = header.filter(|header| header.kind == Kind::Hello);
                 if let Some(sent) = hello.filter(|hello| hello.sequence > *last_hello) {
                     *last_hello = sent.sequence;
@@ -1743,9 +1767,9 @@ fn expected(asked: Asked, ending: Ending) -> (Outcome, Option<Status>) {
         (Ending::ReplacedSession | Ending::WithdrawnRoute | Ending::Cancel, Asked::Put) => {
             (Outcome::Unknown, None)
         }
-        (Ending::ReplacedSession, Asked::Invalidate) => (Outcome::Failed, None),
-        // The session stands, so only the deadline ends an invalidate whose INVALIDATED the route refused.
-        (Ending::WithdrawnRoute, Asked::Invalidate) => (Outcome::Expired, None),
+        (Ending::ReplacedSession | Ending::WithdrawnRoute, Asked::Invalidate) => {
+            (Outcome::Failed, None)
+        }
         (Ending::Cancel, Asked::Get | Asked::Invalidate) => (Outcome::Cancelled, None),
         (Ending::Retire, Asked::Get) => (Outcome::Complete, None),
         (Ending::Retire, Asked::Put) => (Outcome::Published, None),
@@ -1753,7 +1777,7 @@ fn expected(asked: Asked, ending: Ending) -> (Outcome, Option<Status>) {
     }
 }
 
-/// The endings table: a get, a put and an invalidate, each under a silent owner, link loss, a replaced session, a withdrawn route, a cancel and a retire, write exactly one terminal by the first turn at or after the deadline, and the drained driver holds no entry, no engine request and no lease ([`row`]). Each terminal is the row's own: only a retired request names the endpoint, only a complete get names an object, the engine admitted every row, one BEGIN left for a put and none for another operation, and no result was dropped. Three rows also show what a request's ending tells the session policy. A get the withdrawn route ended is a request ended by its session under the standing generation, and the policy opens in that turn. A get the replacing READY ended was admitted under the generation before, and opens nothing. A put the withdrawn route ended `Unknown` shows silence: the one datagram its last poll received is the owner's reply, which the route refused and the client dropped, so the client accepted no datagram since the put's admission, and the deadline stands one floor past that admission.
+/// The endings table: a get, a put and an invalidate, each under a silent owner, link loss, a replaced session, a withdrawn route, a cancel and a retire, write exactly one terminal by the first turn at or after the deadline, and the drained driver holds no entry, no engine request and no lease ([`row`]). Each terminal is the row's own: only a retired request names the endpoint, only a complete get names an object, the engine admitted every row, one BEGIN left for a put and none for another operation, and no result was dropped. Four rows also show what a request's ending tells the session policy. A get the withdrawn route ended is a request ended by its session under the standing generation, and the policy opens in that turn. An invalidate the withdrawn route ended `Failed` shows the same lost session, and the policy opens in that turn. A get the replacing READY ended was admitted under the generation before, and opens nothing. A put the withdrawn route ended `Unknown` shows silence: the one datagram its last poll received is the owner's reply, which the route refused and the client dropped, so the client accepted no datagram since the put's admission, and the deadline stands one floor past that admission.
 #[test]
 fn every_operation_under_every_ending_writes_one_terminal_by_its_deadline() {
     for ending in ENDINGS {
@@ -1761,9 +1785,11 @@ fn every_operation_under_every_ending_writes_one_terminal_by_its_deadline() {
             let row = row(asked, ending);
             let terminal = &row.terminal;
             let shown = match (ending, asked) {
-                (Ending::WithdrawnRoute, Asked::Get) => Some(Standing::Opening {
-                    began_us: terminal.decided_us,
-                }),
+                (Ending::WithdrawnRoute, Asked::Get | Asked::Invalidate) => {
+                    Some(Standing::Opening {
+                        began_us: terminal.decided_us,
+                    })
+                }
                 // A get the caller cancelled shows the policy no silence; behind a replacing READY the record reads up under the next generation.
                 (Ending::ReplacedSession | Ending::Cancel, Asked::Get) => {
                     Some(Standing::Up { silence_us: None })
@@ -3440,6 +3466,59 @@ fn an_empty_objects_completion_carries_no_allocation_beside_one_that_does() {
     });
 }
 
+/// A complete get carries its manifest's allocation exactly as the owner's DATA frames gave it. A get whose manifest names allocation zero, which the wire admits on START, DATA and COMPLETE and no owner gives an object, ends `Failed` under the integrity status with its endpoint, with no object and no byte, and its buffer comes back whole with the copied fragment cleared. The zero is planted where the driver reads the manifest of a fragment's lease.
+#[test]
+fn a_get_whose_manifest_allocates_zero_ends_failed_and_a_positive_allocation_is_carried_exactly() {
+    let stored = payload(100, 5);
+    scene_with(
+        0xA110C,
+        slot_zero,
+        &[(key(2), 0, stored.as_slice())],
+        |mut scene| {
+            scene.open(1);
+            let id = scene.submit(key(2), Request::Get, &[], 40_000);
+            let mut seen = Vec::new();
+            let full = end_noting(&mut scene, id, 100, &mut seen);
+            let data =
+                |frame: &&super::frame::Header| frame.kind == Kind::Data && frame.key == key(2);
+            let sent = seen.iter().find(data).map(|frame| frame.allocation);
+            assert!(
+                sent.is_some_and(|allocation| allocation != 0),
+                "the premise: the owner's DATA frame names a positive allocation"
+            );
+            assert_eq!(
+                (
+                    full.outcome,
+                    full.object.and_then(|object| object.allocation)
+                ),
+                (Outcome::Complete, sent),
+                "a positive allocation is carried exactly"
+            );
+
+            let _zero = plant(Plant::ZeroAllocation);
+            let id = scene.submit(key(2), Request::Get, &[], 40_000);
+            let failed = scene.end(id, 100);
+            assert_eq!(
+                (failed.outcome, failed.status, failed.endpoint),
+                (Outcome::Failed, Some(Status::IntegrityError), Some(0)),
+                "a manifest that allocates zero fails its get"
+            );
+            assert_eq!((failed.object, failed.bytes()), (None, &[][..]));
+            let buffer = failed.into_buffer();
+            assert_eq!(
+                buffer.len(),
+                (LIMITS.metadata_cap + LIMITS.body_cap) as usize,
+                "the get's buffer comes back whole"
+            );
+            assert!(
+                buffer.iter().all(|byte| *byte == 0),
+                "the fragment the get copied is cleared"
+            );
+            scene.drain();
+        },
+    );
+}
+
 /// A turn returns the next time it has work: nothing while the driver is idle; the turn's own time while a cancelled get's request waits behind a transport that refuses its frames to retire; the turn's time plus the interval of the engine's client while an INVALIDATE alone waits for that transport; and the operation's deadline once the INVALIDATE was sent and only the deadline can end it. The INVALIDATED of an owner that answers after that deadline names no pending invalidate and is counted.
 #[test]
 fn a_turn_returns_the_next_time_it_has_work() {
@@ -3746,13 +3825,13 @@ fn a_put_the_owner_settled_as_unknown_names_no_endpoint_and_no_status() {
     });
 }
 
-/// The returned time is no statement about a transport whose receive returned none. An INVALIDATED stands on the link when the driver's receive returns none for one turn, in one run because it would block and in the other because it failed: that turn returns the invalidate's deadline, though the acknowledgment is queued, and counts a failed poll, with the link's error number, behind the failed receive alone. The wait is the caller's to bound: its own next turn reads the INVALIDATED, and the invalidate ends `Acknowledged`.
+/// The returned time is no statement about a transport whose receive returned none. An INVALIDATED stands on the link when the driver's receive returns none for one turn, in one run because it would block and in the other because it failed: that turn returns the time of the invalidate's first WHO HOLDS question, though the acknowledgment is queued, and counts a failed poll, with the link's error number, behind the failed receive alone. The wait is the caller's to bound: its own next turn reads the INVALIDATED, and the invalidate ends `Acknowledged`.
 #[test]
 fn a_receive_that_returned_none_leaves_the_wait_to_the_caller() {
     let none = |faults: super::link::Faults, failed: (u64, Option<Option<i32>>)| {
         scene(0xB10C, |mut scene| {
             scene.open(1);
-            let deadline_us = scene.now() + 40_000;
+            let asks_us = scene.now() + 3 * client_config(0).fetch.retry_us;
             let id = scene.submit(key(1), Request::Invalidate { low: 0, high: 9 }, &[], 40_000);
             scene.round();
             scene.held = true;
@@ -3761,7 +3840,7 @@ fn a_receive_that_returned_none_leaves_the_wait_to_the_caller() {
             let standing = scene.net.borrow().pending(0);
             assert_eq!(standing, 1, "the INVALIDATED stands on the link");
             scene.net.borrow_mut().set_faults(0, faults);
-            assert_eq!(scene.round(), Some(deadline_us), "no datagram was received");
+            assert_eq!(scene.round(), Some(asks_us), "no datagram was received");
             let counters = scene.driver.counters();
             assert_eq!(
                 (
