@@ -1745,8 +1745,9 @@ fn start_hands_its_probe_to_the_act_under_its_locks_and_check_reads_the_record_a
     let source = include_str!("commands.rs");
     let launched = body_of(source, "\npub(crate) fn launched(");
     let probe = concat!(
+        "letprobe=|lock:&OwnerLock|super::measure::device_started(base,binder,lock);",
         "letadmission=admitted_start(base,owner,|lock|{",
-        "letprobed=super::measure::device(base,binder,lock);",
+        "letprobed=probe(lock);",
         "#[cfg(not(test))]",
         "letprobed=probed.and_then(|device|super::replace::unfinished(base).map(|()|device));",
         "#[cfg(test)]letprobed={",
@@ -1845,23 +1846,40 @@ fn the_step_between_the_passes_runs_under_the_lifecycle_lock_and_the_owner_lock(
     let stepped = || between_by(&var, (own_euid(), boot()), Some(first()), &locked).map_err(text);
     let ended = super::measure_steps_tests::freed(stepped);
     assert_eq!((ended, ran.get()), (Ok(()), 1));
-    assert!(
-        !held(LIFECYCLE) && !held(OWNER_LOCK),
-        "both locks end with the step"
-    );
+    // A child that another case forks while a lock is held keeps that lock until its exec.
+    let nap = || std::thread::sleep(std::time::Duration::from_millis(5));
+    let released = (0..400).any(|_| {
+        let released = !held(LIFECYCLE) && !held(OWNER_LOCK);
+        released || {
+            nap();
+            false
+        }
+    });
+    assert!(released, "both locks end with the step");
 
     let taken = lifecycle(&state).unwrap();
     let ended = between_by(&var, (own_euid(), boot()), None, &locked);
     assert_eq!(ended, Err(Unsuperseded::Refused(BUSY.to_owned())));
     drop(taken);
-    let elsewhere = super::inputs::Launch {
-        id: "0123456789abcdef0123456789abcdef".to_owned(),
-        state: (0, 0),
+    let behind = |boot: Option<&str>, elsewhere: bool| {
+        for _ in 0..400 {
+            let launch = elsewhere.then(|| super::inputs::Launch {
+                id: "0123456789abcdef0123456789abcdef".to_owned(),
+                state: (0, 0),
+            });
+            let boot = boot.map(str::to_owned);
+            let ended = between_by(&var, (own_euid(), boot), launch, &locked);
+            if ended != Err(Unsuperseded::Refused(BUSY.to_owned())) {
+                return ended;
+            }
+            nap();
+        }
+        panic!("the lifecycle lock stayed held behind its drop")
     };
-    let ended = between_by(&var, (own_euid(), boot()), Some(elsewhere), &locked);
+    let ended = behind(Some(BOOT), true);
     let other = "the state directory is another than the first owner's start held";
     assert_eq!(ended, Err(Unsuperseded::Refused(other.to_owned())));
-    let ended = between_by(&var, (own_euid(), None), None, &locked);
+    let ended = behind(None, false);
     let unread = "the host's boot id is unreadable";
     assert_eq!(ended, Err(Unsuperseded::Refused(unread.to_owned())));
     assert_eq!(ran.get(), 1, "a refusal ahead of the step runs no step");

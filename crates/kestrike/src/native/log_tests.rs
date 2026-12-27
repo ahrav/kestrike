@@ -288,6 +288,35 @@ fn a_start_that_cannot_duplicate_the_error_stream_is_refused_ahead_of_its_first_
     });
 }
 
+const HELD: &str = "native::log_tests::an_initialization_under_a_hold_keeps_its_lines_in_the_hold_and_builds_no_destination";
+
+/// A hold that opened the shim's stream ahead of the environment stays the
+/// libraries' stream: the first pre-init hook builds no destination under
+/// it. An initialization that holds the native log through its native
+/// steps is refused at the registration of the mempool ops, which DPDK
+/// logs outside every capture. The hold's buffer takes that line, so the
+/// kept log is the line, descriptor 2 holds the fill's line alone, and no
+/// destination stands behind the refusal.
+///
+/// The case rejects a hook that builds the destination under a hold, as a
+/// build that compiles the hook's first branch out does: DPDK's stream is
+/// then the destination's, and the kept log holds nothing.
+#[test]
+fn an_initialization_under_a_hold_keeps_its_lines_in_the_hold_and_builds_no_destination() {
+    crate::exact_child::run(HELD, CHILD, || {
+        let error = Unread::standard_error();
+        let code = ops_table_filled();
+        let mut kept = String::new();
+        let refused = Environment::initialize_held(&valid(), &mut kept).err();
+        let held = error.held();
+        error.restored();
+        assert_eq!(refused, Some(EnvError::PreInit(code)));
+        assert_eq!(kept, REFUSED, "the hold kept the start's refusal line");
+        assert_eq!(held, REFUSED.len(), "the error stream took the fill's line");
+        assert!(super::log::stream().is_none(), "a destination under a hold");
+    });
+}
+
 const COUNTED: &str = "native::log_tests::lines_past_the_queue_s_bound_are_dropped_and_their_count_stands_in_their_place";
 
 /// Walks `text`, the numbered lines of a case's echoes with a count in the

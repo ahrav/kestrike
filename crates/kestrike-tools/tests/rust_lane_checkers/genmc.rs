@@ -717,31 +717,36 @@ fn a_token_and_a_credentialed_proxy_of_the_merged_configuration_reach_no_genmc_e
 
 #[test]
 fn a_configuration_read_that_fails_leaves_no_record_of_an_earlier_run_in_the_evidence() {
-    let chain = genmc_toolchain(&key());
-    let evidence = chain.lane.path("evidence");
-    made(&evidence);
-    written(
-        &evidence.join("cargo-config.json"),
-        format!("{{\"registry\":{{\"token\":\"{}\"}}}}\n", token("earlier")),
-    );
-    let note = planted_note();
-    let ran = chain.run(
-        &["genmc", "pr", "sb_sc"],
-        &[
-            ("STUB_CARGO_CONFIG_EXIT", OsStr::new("101")),
-            ("STUB_CARGO_NOTE", OsStr::new(&note)),
-        ],
-    );
-    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
-    let failure = read_file(&evidence.join("failure.txt"));
-    assert!(
-        failure.contains("cargo-config record") && failure.contains(" exited 101; "),
-        "{failure}"
-    );
-    assert!(!exists(&evidence.join("cargo-config.json")));
-    assert_eq!(holding(&evidence, WORD), Vec::<PathBuf>::new());
-    assert!(!ran.stdout.contains(WORD), "{}", ran.stdout);
-    assert!(!ran.stderr.contains(WORD), "{}", ran.stderr);
+    for words in [&["genmc", "pr", "sb_sc"][..], &["genmc", "pr"]] {
+        let chain = genmc_toolchain(&key());
+        let evidence = chain.lane.path("evidence");
+        made(&evidence);
+        written(
+            &evidence.join("cargo-config.json"),
+            format!("{{\"registry\":{{\"token\":\"{}\"}}}}\n", token("earlier")),
+        );
+        written(&evidence.join("exit.txt"), "0\n");
+        let note = planted_note();
+        let ran = chain.run(
+            words,
+            &[
+                ("STUB_CARGO_CONFIG_EXIT", OsStr::new("101")),
+                ("STUB_CARGO_NOTE", OsStr::new(&note)),
+            ],
+        );
+        assert_eq!(ran.code, Some(1), "{words:?}: {}", ran.stderr);
+        let failure = read_file(&evidence.join("failure.txt"));
+        assert!(
+            failure.contains("cargo-config record") && failure.contains(" exited 101; "),
+            "{words:?}: {failure}"
+        );
+        for name in ["cargo-config.json", "exit.txt"] {
+            assert!(!exists(&evidence.join(name)), "{words:?}: {name}");
+        }
+        assert_eq!(holding(&evidence, WORD), Vec::<PathBuf>::new());
+        assert!(!ran.stdout.contains(WORD), "{}", ran.stdout);
+        assert!(!ran.stderr.contains(WORD), "{}", ran.stderr);
+    }
 }
 
 #[test]

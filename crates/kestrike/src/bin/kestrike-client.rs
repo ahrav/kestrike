@@ -505,11 +505,12 @@
 //! `start-fail`, which runs under no unit, parks until it is killed.
 //!
 //! A start that ends at or behind its environment's native initialization
-//! with no stop of its port proven has its network function's bus
-//! mastering shown off, once, on its polling thread: cleared and read
+//! with no stop of its port proven has its network function shown
+//! stopped, once, on its polling thread: its bus mastering cleared and read
 //! back where the start is shown to control that function, by a port of
 //! its environment at the recorded address, and read, with nothing
-//! written, where it is not. Where that shows bus mastering off, nothing
+//! written, where it is not, and behind either no request of the
+//! function's own pending. Where that shows the function stopped, nothing
 //! of the record changes: `failed` names the stage that refused, or
 //! `none`, and `held` the stage where the release held, or `none`. Where
 //! it does not, the start parks the same way in place of exiting: behind
@@ -529,8 +530,10 @@
 //! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
-//! The parking thread skips its attempt where it cannot block SIGXFSZ and
-//! SIGPIPE, and
+//! The parking thread first blocks SIGXFSZ, SIGPIPE and SIGTTOU on
+//! itself, so the line of a park that runs as a background job goes to
+//! its terminal under the terminal's `TOSTOP` and stops no thread. It
+//! skips its attempt where it cannot block the three, and
 //! a line the error stream refuses is dropped, so a park can stand with
 //! no line, and a `start-fail` run in the foreground has no unit journal.
 //! The runbook of the bind reads either line as a reason to keep custody
@@ -596,7 +599,8 @@
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,
 //! all of which run before the release begins. Then the
-//! port's stop, which waits out the device's own admin timeout and, where
+//! port's stop, which waits about a second at most for the function's
+//! pending requests, then waits out the device's own admin timeout and, where
 //! a reset of the port is pending, the reset's register-read timeouts, and
 //! the pools' release, none under a deadline of the program; the
 //! `--teardown-ms` deadline, which is armed only behind those; up to two

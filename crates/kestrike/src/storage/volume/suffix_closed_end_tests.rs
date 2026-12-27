@@ -305,8 +305,7 @@ impl Stage {
         let (read, mut possible) = tenured(&self.records);
         let own = Target::of(read.value());
         let mut client = client(&self.records);
-        let end = (self.owner, END);
-        let certified = certify(&mut client, &mut possible, (&read, own), end);
+        let certified = certify(&mut client, &mut possible, (&read, own), END);
         certified.expect("premise: the owner certifies its suffix");
     }
 
@@ -700,6 +699,9 @@ impl Arm {
             State::Unwritten => &unwritten[..],
             _ => rest,
         };
+        if self.behind == Cold {
+            stage.land(START, below);
+        }
         stage.land(END, rest);
         let shown = stage.start(true, (self.at, self.state), self.buffer, Then::Answers);
         let ancestry = shown.manifests[0].4;

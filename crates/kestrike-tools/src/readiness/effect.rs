@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::citations::BLOCK;
 use super::{
     CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, blocked, decoded, inset, is_slug, lines,
     unescape, unled, unlinked, unspanned, visible,
@@ -62,6 +63,21 @@ static INLINE: LazyLock<Regex> =
 static MARKUP: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!("<!--.*?-->|{TAGGED}")));
 static UNCLOSED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(TAGGED));
+/// `HTML_OPENS` matches, behind at most three spaces, a line that opens an HTML block: `<!--`,
+/// `<![CDATA[`, `<!` ahead of an ASCII letter, `<?`, a listed tag name behind `<` or `</` and ahead
+/// of a space, a tab, `>`, `/>` or the line's end, and a tag of any name with no attribute that
+/// stands alone on its line.
+static HTML_OPENS: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled(concat!(
+        r"(?i)\A {0,3}<(?:!(?:--|\[CDATA\[|[a-z])|\?",
+        r"|/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup",
+        r"|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset",
+        r"|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol",
+        r"|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td",
+        r"|textarea|tfoot|th|thead|title|tr|track|ul)(?:[ \t>]|/>|\z)",
+        r"|/?[a-z][a-z0-9-]*[ \t]*/?>[ \t]*\z)",
+    ))
+});
 
 /// `MARKUP` and `UNCLOSED` match a tag of one line or one of the marks `*`, `_`, `~` and the backtick
 /// through `TAGGED`.
@@ -208,10 +224,15 @@ fn row_cells(line: &str) -> Vec<&str> {
 /// row order. Blank lines contain only spaces or tabs. The table opens when the input has at least
 /// five lines, the first line starts with `# `, the second line is blank, the third line's cells are
 /// `Row` and `Content`, and the fourth line holds two delimiter cells: hyphens with an optional colon
-/// on either side. Its rows run from the fifth line to the first blank line or the first line that
-/// [`blocked`] assigns a block.
+/// on either side. The table body ends before the first line that has an assigned block or matches
+/// `BLOCK`.
 pub fn stated_status(content: &str) -> Vec<&str> {
     let empty = |line: &str| line.trim_matches([' ', '\t']).is_empty();
+    let tagged = |line: &str| {
+        let rest = line.trim_start_matches(' ');
+        line.len() - rest.len() <= 3 && rest.starts_with('<')
+    };
+    let ends = |line: &str| BLOCK.is_match(line) && (!tagged(line) || HTML_OPENS.is_match(line));
     let ruled = |cell: &str| {
         let cell = cell.strip_prefix(':').unwrap_or(cell);
         let cell = cell.strip_suffix(':').unwrap_or(cell);
@@ -228,7 +249,7 @@ pub fn stated_status(content: &str) -> Vec<&str> {
     }
     lines[4..]
         .iter()
-        .take_while(|(_, line, block)| block.is_none() && line.contains('|'))
+        .take_while(|(_, line, block)| block.is_none() && !ends(line))
         .filter_map(|(_, line, _)| match row_cells(line)[..] {
             ["Status", cell, ..] => Some(cell),
             _ => None,

@@ -29,9 +29,12 @@
 //!   error stream the native lines the call produced. With the stream
 //!   full it costs that time once at each, and the lines the queue then
 //!   still holds are lost with the process. The wait runs at every
-//!   initialization that returns a refusal, `Config` and
+//!   refusal of an initialization that runs under no hold of the native
+//!   log, `Config` and
 //!   `AlreadyInitialized` among them, which a hosted start does not reach:
 //!   its own checks and its reservation stand ahead of the environment's.
+//!   A refusal ahead of the first pre-init hook finds no destination, and
+//!   the wait returns at once.
 //! - COUNTED: a line the queue refuses is counted, and the count goes out
 //!   as one line, `kestrike: dropped N native log lines`, ahead of the next
 //!   line the queue takes, where the dropped lines would have stood, or at
@@ -60,10 +63,14 @@
 //! destination's stream as DPDK's, no line reaches that stream, and the
 //! shim's thread stands idle.
 //!
-//! In test and measure builds a hold of the hardware cell can open the
-//! shim's stream ahead of the environment. Its buffer then takes both
-//! libraries' lines, and [`install`] leaves it in place and builds no
-//! destination.
+//! A hold can open the shim's stream ahead of the environment: an
+//! initialization that holds the native log through its native steps, as
+//! the soak's acceptance mode does, and in test and measure builds a hold
+//! of the hardware cell. The hold's buffer then takes both libraries'
+//! lines, and [`install`] leaves the shim's stream in place and builds no
+//! destination, in every build. Behind such a hold the shim's own queue
+//! takes DPDK's lines, an unheld SPDK line is the shim's write to standard
+//! error on the thread that logs it, and [`written`] waits for nothing.
 
 use std::ffi::{c_char, c_int, c_long, c_void};
 use std::fs::File;
@@ -235,13 +242,12 @@ fn open() -> Result<Destination, i32> {
     Ok(Destination { stream, queue })
 }
 
-/// Sets the destination up, once for the process, as the first pre-init hook of the environment's initialization: ahead of the first native call that can log (FOR THE PROCESS).
+/// Sets the destination up, once for the process, as the first pre-init hook of the environment's initialization: ahead of the first native call that can log (FOR THE PROCESS). Where a hold opened the shim's stream ahead of the environment, that stream stays the libraries' and no destination is built, in every build.
 ///
 /// # Errors
 ///
 /// The error number of a setup that failed, now or at the process's earlier attempt.
 pub(super) fn install() -> Result<(), i32> {
-    #[cfg(any(test, feature = "measure"))]
     // SAFETY: the call reads the shim's own state under the shim's lock.
     if DESTINATION.get().is_none() && !unsafe { sys::spdk_sys_log_stream() }.is_null() {
         return Ok(());
