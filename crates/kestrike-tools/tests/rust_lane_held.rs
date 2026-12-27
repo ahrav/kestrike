@@ -277,17 +277,15 @@ fn the_lane_fails_where_a_case_that_mounts_does_not_run_and_pass_outside_the_hol
     let cases = mount_cases();
     for case in &cases {
         let (module, name) = case.rsplit_once("::").expect("the case lies in a module");
-        let path = top().join("crates/kestrike/src").join(format!(
-            "{}.rs",
-            crate::mount_cases::lane::source_file(module)
-        ));
+        let path = top().join(crate::mount_cases::lane::source_path(module));
         let source =
             fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        first(&format!(r"(?m)^#\[test\]\nfn {name}\(\) \{{$"), &source);
+        first(&format!(r"(?m)^#\[test\]\nfn {name}\(\)\s+\{{$"), &source);
         assert!(
             source.contains("libc::mount(")
                 || source.contains("mounted(")
-                || source.contains("mount_code("),
+                || source.contains("mount_code(")
+                || source.contains("covered("),
             "{}",
             path.display()
         );

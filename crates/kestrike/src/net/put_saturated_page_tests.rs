@@ -126,6 +126,7 @@ fn an_interval_and_a_held_entry_refuse_a_begin_with_contended_beside_a_saturated
 fn a_spent_grant_budget_refuses_a_begin_with_contended_beside_a_saturated_page() {
     let config = OwnerConfig {
         lookup_work: 0,
+        follow: super::parked::FollowConfig::OFF,
         ..OWNER
     };
     scene_with(config, &PRINCIPALS, |mut scene| {

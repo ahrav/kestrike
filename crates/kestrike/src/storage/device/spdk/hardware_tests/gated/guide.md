@@ -5,14 +5,30 @@ of the network-disk kind (`ebs` in the code), or the gate file of an exercise th
 text, which a gated case prints with each exit of 2, states the cell's own variables and records; this guide
 states what the gated module adds. `prepare` prints its own inputs between its reason and that text.
 
+Each exit of 2 that a gated case words, in this module or through the cell's commands, writes its reason as
+the first line of the error stream, `cell: ` and the reason, ahead of the usage text, and ends the stream
+with one line more, `cell: refused with 2: ` and the reason's first line. A reader of the stream's last line
+meets the reason there.
+
+A reason of the cell's reader of the `KESTRIKE_CELL_*` variables (`Reader` in `cell/inputs.rs`) names its
+variable. For a variable that is unset where a case requires it, the reason reads as `KESTRIKE_CELL_RUN is not
+set`. For a value that the reader's own rule refuses (the run's name, a whole number, an absolute path, the
+device's node, the count of bytes, the limit), it reads the variable's name, the value and the rule the value
+breaks, as `KESTRIKE_CELL_STATE: state: an absolute path`. A value that is not UTF-8 reads the same way, by
+its lossy decoding and the rule `a value in UTF-8`. The reason prints at most 200 bytes of the value, with each
+control character escaped, and a value it cut is followed by the count of the bytes printed and of the
+value's bytes. A refusal that a case words itself keeps the case's words.
+
 ## What the cell must supply
 
-A cell starts the gated cases `prepare`, `start`, `check` and, in a cycle of the exercise `replacement`,
+A cell starts the gated cases `wipe`, `prepare`, `start`, `check` and, in a cycle of the exercise `replacement`,
 `replace` with `env`, one `NAME=VALUE` word for each input,
 the test executable of the `kestrike` library target, `--ignored`, `--exact`, the case's full name and
 `--nocapture`. The
 gated `start` runs the case `owner` as its transient unit. An executable that holds no case of the name runs
-none and exits 0, so a step counts as run by what its case prints beside its exit status.
+none and exits 0, so a step counts as run by what its case prints beside its exit status. A start without
+`--ignored` runs none and exits 0 as well. Where the test harness cannot write to standard output ahead of
+the case, a pipe whose reader is gone among them, it runs none and exits 101.
 
 The gate file of the exercise `power-interruption`, which the cell holds outside this repository, lists the
 steps of one cycle. In order they are `wipe`, `prepare`, `start`, `fill@instant`, `!interrupt`, `!await`,
@@ -20,19 +36,23 @@ steps of one cycle. In order they are `wipe`, `prepare`, `start`, `fill@instant`
 takes the same place, behind the wipe and ahead of the first `start`, in a cycle of any exercise that starts
 the cache's own owner.
 
-- **`wipe`** removes every entry of the state directory: the host-local record `authority`, the cache's other
+- **`wipe`** runs the case `storage::device::spdk::hardware_tests::gated::commands::wipe`, which removes every
+  entry of the state directory but its three lock files, `cell-lifecycle.lock`, `bind.lock` and `cell-node.lock`: the host-local record `authority`, the cache's other
   entries beside it (a retained refusal `authority-refused-*` among them), the records `cell-writes`, `cell-trip` and
   `cell-reading`, the mark `cell-trip-pending`, the cell's own records and the soak store's directory. It runs only once no command or owner
   still uses the state directory and the device of an earlier cycle is confirmed handed back, by a `stop` of
   the cell that ended with 0 or by a directory that holds no mappings record; a custody mark of this boot is
-  no wipe's to clear, and the cell answers it with a reboot. No command or owner uses the directory where
+  no wipe's to clear, and the cell answers it with a reboot or with a `start` whose owner makes the proof of a
+  quiet controller. "The crash exercise's cases" states that proof, and a `stop` that ends with 0 follows it.
+  No command or owner uses the directory where
   every command of the cycle has ended, no unit of the cycle is active and no command holds the owner lock: a
   `start` reads the device and binds it for a time in which it holds neither. A directory that no cycle has bound holds
   no mappings record and stays open to a wipe. Where an earlier cycle bound the device, the wipe waits for
   that cycle's `stop` to end with 0: a `stop` whose release did not free the device ends with 1 behind its
   unit's end and keeps the mappings record for its next run, and a wipe there would remove the record of a
   device the host still holds bound. The cell then runs `stop` again, and where a custody mark of this boot
-  holds `stop` at 1 it reboots the host first, as the cell's own text for that mark orders. `stop`'s handback
+  holds `stop` at 1 it first reboots the host, or runs a `start` whose owner makes that proof, as the cell's
+  own text for that mark orders. `stop`'s handback
   of the device is another act than `release`, the cycle's last step, which gives up the reservation that the
   cache's owner left on the volume; the end of a `release` says nothing of the handback. A wipe beside a held
   owner lock removes the lock's name, `bind.lock`, under its holder, and the next command then locks a new
@@ -44,6 +64,23 @@ the cache's own owner.
   under its holder in the same way. No command of
   the cell is started while a wipe runs. Where the cell cannot establish each of these, it leaves every entry as it stands. The state
   directory stands on the host's system disk.
+
+  The case reads `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CYCLE` and `KESTRIKE_CELL_LIMIT_S`.
+  It opens the state directory as `prepare` does, takes the lifecycle lock and then the owner lock, each
+  without waiting, and lists the active units of the run and cycle. It prints `wipe removed nothing: ` and
+  its reason on the error stream, removes no entry and exits 1 where a command holds either lock, where a
+  unit is active or the units do not list, where a mappings record stands or its name does not read, where
+  the host's boot id does not read, and where a custody mark of this boot, or one that holds no boot's id,
+  stands. Otherwise it removes each other entry, a directory with its tree and a link as the link itself,
+  syncs the directory, releases both locks, prints one line, `WIPED` and a JSON object of `removed`, the
+  count of entries, and `kept`, the three names, and exits 0. A custody mark of an earlier boot is removed
+  with the other entries. It exits 1 as well where a removal or the sync fails, with the entries behind that
+  one left, and where its line does not print. It exits 2 with the usage text for a word it cannot take, for
+  a caller that is not root or whose PID namespace does not read as the host's, and for a state directory
+  the cell's rule or the case's hold refuses, as `prepare` does. Taking the locks can create
+  `cell-lifecycle.lock` and `bind.lock`, which stay. The case reads the commands that take one of those two
+  locks and the units of its run's name: a command that holds neither and a unit of another name are the
+  cell's to establish, as the conditions above state them.
 - **`prepare`** runs the case `storage::device::spdk::hardware_tests::gated::commands::prepare` once in a cycle,
   behind `wipe` and ahead of the first `start`. A gated open reads the state directory's host-local record in its
   preflight and is refused `local` without it; this case lays that record for the cycle's first volume, and
@@ -87,13 +124,16 @@ the cache's own owner.
 
   It exits 1 as well where it cannot take the owner lock, where the local record's check refuses the state
   directory, where its look cannot tell whether an entry stands, where the write returns an error, where the
-  record does not read back and where its line does not print. Exit 1 rolls nothing back. Behind a line that
-  does not print the record is laid; behind a record that does not read back, and behind a write error, the
+  record does not read back and where its line does not print. A standard output that is closed is no such
+  case: a write to it returns no error, so the case exits 0 there with the record laid and no line. Exit 1
+  rolls nothing back. Behind a line that does not print the record is laid; behind a record that does not
+  read back, and behind a write error, the
   entry may stand. A second `prepare` then exits 1 beside that entry until `wipe` runs. On an exit of 1 the
   cell cuts the cycle. It begins the next at `wipe` only once no command or owner still uses the state
   directory and the device of an earlier cycle is confirmed handed back, by a `stop` of the cell that ended
   with 0 or by a directory that holds no mappings record; a custody mark of this boot is no wipe's to clear,
-  and the cell answers it with a reboot. That is the whole condition of the step `wipe`, which states its
+  and the cell answers it with a reboot or with a `start` whose owner makes the proof of a quiet controller.
+  That is the whole condition of the step `wipe`, which states its
   grounds. An exit of 1 for an owner lock the case cannot take, which prints
   `the owner lock: WouldBlock`, shows a command or an owner that holds the directory: the cell waits for that
   command, or ends that owner with the cell's `stop`, and wipes nothing while it holds.
@@ -130,6 +170,9 @@ the cache's own owner.
   seeded 187 entries: the 64 keys of the shape (twice the key count), 2 PUTs, 120 slots for retired objects
   and one. A build of this tree needs 193 at the file's concurrency of 8, so its second start of that cycle is
   refused.
+- **`fill`**, the cell's case of that name, prints one line behind its last act, `FILLED` and a JSON object of
+  `acts`, the count of the pattern's acts it wrote, and `session`, the session of the tenure that answered
+  them, and exits 0. A fill that ends with another status prints no such line.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`replace`** runs the case `storage::device::spdk::hardware_tests::gated::commands::replace` in a cycle of
@@ -138,9 +181,9 @@ the cache's own owner.
   and the step that `check` runs under this event.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
   reservation on the volume that no gated case releases.
-- The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill` and
-  `check`. The workload file gives the pattern's classes and weights and no key count. Unset, the count is
-  2048, which a gated `start` refuses with 2.
+- The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill`,
+  `reuse` and `check`. The workload file gives the pattern's classes and weights and no key count. Unset, the
+  count is 2048, which a gated `start` refuses with 2.
 - The workload file's `rates.concurrency` is the tenure's PUT width, and `start` exits 2 for a width above 15,
   ahead of its launch and of the device's bind, as the owner does ahead of its tenure: the arena a gated tenure
   places holds 16 receive-write buffers at every width, and a width needs one for each PUT of its cap, the width
@@ -344,13 +387,13 @@ Each line is one JSON object, appended and synced at the point its row states:
 | --- | --- | --- |
 | header | `record` (`cell-writes`), `form`, `run`, `cycle`, `ordinal`, `started` (the SHA-256 of the start record of the start that creates the record, as it stands at the creation; the owner begins no record where that start record does not read), `authority` (`gated`), `coverage` (`store`), `instant`, `piece` (4096) | at the record's creation; its line feed follows the sync of the file and of the directory |
 | the regions of a hold's arming | `armed` with `instant` (the header's), `delta` and `payload`: the first byte of the delta region and the first byte of the payload under the layout the tenure's hold was armed by | once, where the tenure arms a hold: behind the header and ahead of the first attach's line. A tenure that arms no hold states none |
-| a driver's attach | `attach` (the attach's number in the tenure, from 0), `facts` and `profile`. `facts` is null where the driver states no attach facts, else what the driver stated at the attach, whole: `serial`, `nsid`, `sector_size` and `capacity` (the identity the attach verified; the capacity in bytes), `identified` (the namespace the Identify data describe), `controller` and `namespace` (the two Identify structures of 4096 bytes, each as 8192 characters of lowercase hexadecimal), `namespace_max`, `boundary` and `command` (the transfer limits), `block_write` (`atomic` or `sealed`) and `read_share` (`lent` or `kept`). `profile` is the summary of the persistence profile the cache derives from those facts, null where the driver states none or they support none: `sector` (the logical block's bytes), `unit` and `granularity` (blocks), `boundary` and `vendor_boundary` (each null, or `offset` and `period` in blocks) and `stripe` (the boundary in blocks at which the driver splits its commands; 0 for none). The line is about 16,700 bytes, under 2 per cent of the bound of a line | behind the attach, where the wrapper takes the driver, ahead of every line of that driver's |
+| a driver's attach | `attach` (the attach's number in the tenure, from 0), `facts` and `profile`. `facts` is null where the driver states no attach facts, else what the driver stated at the attach, whole: `serial`, `nsid`, `sector_size` and `capacity` (the identity the attach verified; the capacity in bytes), `identified` (the namespace the Identify data describe), `controller` and `namespace` (the two Identify structures of 4096 bytes, each as 8192 characters of lowercase hexadecimal), `namespace_max`, `boundary` and `command` (the transfer limits), `block_write` (`atomic` or `sealed`), `read_share` (`lent` or `kept`) and `kind` (`ebs`, `nvme` or `hdd`, the kind of the attach's acceptance record). A reader takes `facts` of the twelve members ahead of `kind` as the facts of an `ebs` device. `profile` is the summary of the persistence profile the cache derives from those facts, null where the driver states none or they support none: `sector` (the logical block's bytes), `unit` and `granularity` (blocks), `boundary` and `vendor_boundary` (each null, or `offset` and `period` in blocks) and `stripe` (the boundary in blocks at which the driver splits its commands; 0 for none). The line is about 16,700 bytes, under 2 per cent of the bound of a line | behind the attach, where the wrapper takes the driver, ahead of every line of that driver's |
 | a write passed on | `write` (the write's number in the tenure, from 0), `attach` (the number of the attach whose driver passes the write on), `start` and `len` (bytes on the device), `sha256` (one digest for each piece of 4096 bytes; a last shorter piece has its own), `qualified` (whether the persistence profile of that attach qualifies the write's start and length, so that the write lands whole or not at all; false where the attach gives no profile) | ahead of the write's submission to the device |
 | a refused write | `refused` (the write's number), `reason` (the driver's own name for the refusal, as `QueueFull`; a reader refuses a record that states another) | behind a submission the device refused |
 | a write's completion handed to the cache | `completed` (the write's number), `status` (the device's status as it gave it: `{"nvme": n}` or `{"kernel": n}`), `ok` (whether that status is a whole transfer of the write's `len`) | ahead of the completion's hand-over |
 | a read of the cache's that starts in the root area | `read` with `start` and `len` (bytes on the device) | ahead of the read's submission |
 | a hold that stands | `held` with `instant`, `kept` (whether the write was kept from the device), `start` and `len` of the held write, and `status` (null for a kept write; for a landed one the status of its withheld completion, which states a whole transfer) | once the hold stands, ahead of the trip record; the record's last line |
-| an arming that ended with no hold | `unheld` with `instant`, `start` and `len` of the write the hold had taken, and `why` | where the arming ends: ahead of the read at the hold where the tenure's layout is not the one the hold was armed by, the submit of an earlier write unwound in the driver, or an earlier write over the range is still with the driver; behind the read at the hold that the driver refused or the device failed, or whose trip record would pass the bytes its readers take; behind the refusal's line of a landed write the driver refused; ahead of the completion's line of a landed write whose completion states no whole transfer; at the driver's proven stop ahead of a landed write's completion; and at a later submit under a landed write's token, behind a submit that unwound |
+| an arming that ended with no hold | `unheld` with `instant`, `start` and `len` of the write the hold had taken, and `why` | where the arming ends: ahead of the read at the hold where the tenure's layout is not the one the hold was armed by, the submit of an earlier write unwound in the driver, or an earlier write over the range is still with the driver; behind the read at the hold that the driver refused or the device failed, whose completion finds the driver lost, or whose trip record would pass the bytes its readers take; behind the refusal's line of a landed write the driver refused; ahead of the completion's line of a landed write whose completion states no whole transfer or finds the driver lost; at the driver's proven stop ahead of a landed write's completion; and at a later submit under a landed write's token, behind a submit that unwound |
 
 A reader takes the record by these rules.
 
@@ -460,7 +503,8 @@ A reader takes the record by these rules.
 A line that cannot be appended and synced latches the record, which may then end in that line, whole or in part.
 So does a line due on a record whose name no longer holds its file, alone and at the length its lines left: the
 wrapper reads the name once ahead of each append, so a record moved, unlinked or resized behind a line takes no
-further line. The wrapper then refuses every later command ahead of the device, hands the cache no write's
+further line. So does an unwind out of the wait for the read at the hold, as at a lost driver, with no line of its
+own. The wrapper then refuses every later command ahead of the device, hands the cache no write's
 completion and answers the driver's loss query as lost (the driver's loss word, which other threads read, is
 the inner driver's own and does not carry the latch), and the tenure does not count as served: the owner ends 1. The read and
 the device's refusal whose own line did not sync pass on without it. Where the latch withholds a completion the
@@ -547,14 +591,17 @@ The record is latched from the `held`
 line on, so no later command reaches the device and no write's completion reaches the cache. The hold owns
 its write's range: while a landed write's completion is outstanding, a later write over that range is
 refused as behind a full queue, ahead of the device and with no line, and the cache submits it again. Where
-the read at the hold is refused or fails, where an earlier write over the held range is still with the
+the read at the hold is refused, fails or completes on a driver that is lost by then, where an earlier write
+over the held range is still with the
 driver at the hold, where the hold's trip record would pass the bytes its readers take, which a kept write of
 more than about thirty mebibytes gives and a landed write of more than about 4.7 mebibytes, whose record
 states seven more digests for each piece of 4096 bytes, where the driver refuses a landed write, where a landed write's completion
-states no whole transfer, and where the driver stops ahead of that completion or its token is submitted
+states no whole transfer or comes from a driver that is lost by then, and where the driver stops ahead of that
+completion or its token is submitted
 again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record. Behind
 each but the token's reuse the tenure runs on as one that holds nothing; at the first five the write or its
-completion passes on. A command submitted under the token of a write whose submit unwound, the held write's
+completion passes on. A lost driver refuses the write that passes on, and the tenure ends by that loss. A
+command submitted under the token of a write whose submit unwound, the held write's
 or another's, and whose completion the wrapper has not handed on latches the record, as a line that does
 not sync does: the driver may hold that write, and
 the record keeps its line with no terminal and takes no end of it on the token's reuse. The wrapper refuses
@@ -575,9 +622,13 @@ root states count: a write that starts in the root area and crosses its end is n
 the first slot's still to come. A write
 counts among the writes ahead of the hold's once the driver took its submit: a write the driver refused
 counts for nothing, and a first slot's write that the cache submits again at its start, behind a refusal or
-a failed completion, is not the second slot's. The read at the hold waits on the driver under no bound
-of its own: with no completion the owner stays there, with no line of a hold, until the cell's limit ends
-its unit. A trip record that does not
+a failed completion, is not the second slot's. While the driver runs, the read at the hold waits on it under no
+bound of its own: with no completion the owner stays there, with no line of a hold, until the cell's limit ends
+its unit. The first look that finds the driver lost ahead of the read's completion ends the wait, as where the
+kernel asks for the device: the owner says so in a line, the held write's submit unwinds, the device takes no
+write, no trip record is published and the owner ends 1. Under `activation-write` the fencer's table keeps the
+command, so the driver ends contained with an unproven stop. Under the other states the tenure's end stops the
+driver. A trip record that does not
 publish leaves the latched record and no park: the owner ends 1. The cell's publish renames ahead of its
 directory sync, so behind a failure the record may stand at its name, whole, with no park behind it: the
 wrapper cuts the entry there to no byte, in place, removes the name and tells what each step gave. An entry
@@ -616,6 +667,8 @@ and `sha256` (the SHA-256 of the first `len` bytes of the piece, as the read at 
 of 4096 bytes has seven entries, and a last piece of 512 bytes has none. For a kept hold `prefixes` is
 empty: the medium still holds what the range held. A park is called only behind this record, so a command
 that prints a line for the hold prints it behind the record.
+Under a point of an invalidation the line also holds `removed`, the removals of the held block, as "The
+point of a crash exercise's kill" states them; under every other instant it holds no such member.
 
 A cycle arms once. A tenure arms only as the cycle's first, beside no `cell-writes`, and ahead of its first
 driver's attach: the hold counts the writes a driver took from its arming on, so a record whose driver is
@@ -1390,6 +1443,9 @@ A crash exercise has four cases of its own, in `storage::device::spdk::hardware_
 started as the gated cases above are. `fill` is started behind the first `start` to send the cycle's pattern
 to the instant that start was armed with, and prints `HELD` and `INSTANT` once the owner's record stands.
 `kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
+On a host with no IOMMU a killed tenure stands under the stop mark of its boot, and the release then leaves
+the device bound: `kill` prints `CUSTODY` with both facts, exits 0 behind a signalled unit that ended, and
+the next bind waits for the host's next boot.
 `reuse` is started behind the next `start` to read each filled key and refill the ones that kept their
 bytes, until the ranges that the interrupted start's hold recorded are covered. `check` is started behind
 `reuse`. Two cases are named `check`.
@@ -1409,6 +1465,315 @@ from its `cell-armed.<ordinal>` record under either arm, and reads the last star
 no start was interrupted. The crash exercise's `fill`
 calls the crash exercise's reader by itself, so it refuses a word of the nine with that reader's line, as
 "The two words" states for such a command.
+
+On a host with no IOMMU a `kill` leaves the stop mark of its boot and the device bound, and prints `CUSTODY`
+with both; the word `next_bind` of that line, the host's next boot, holds until a start has made the proof
+below. The next `start` of that boot is admitted: it carries the mark, untouched, through its admission, its
+bind step and its read ahead of its launch, reuses the standing binding, and launches its owner. Under the
+mark a `start` takes no other step: one that would bind is refused by the mark's standing line, and a
+measure, a bind and a release under the mark are refused as before. The owner reads the mark ahead of its
+environment, and that read removes the mark only behind the owner's proof that the volume's
+controller is quiet while it cannot write memory. The owner makes it under the owner lock and the lock of the
+controller's address, ahead of its environment's start, of the first hugepage and of any step that sets bus
+mastering, in this order: it holds the PCI pair of the function at the recorded address to the record's pair, and
+refuses another function untouched; it reads the host's hugepage counts; it opens the function by its `config` file
+alone; it refuses a function whose shape has a function-level reset; it opens the function's device file
+through its group, at which the kernel clears bus mastering; it reads the command register, with memory
+decoding set and bus mastering clear; it reads the controller's capabilities, configuration and status; where
+the enable bit reads set it waits for ready, writes the bit clear and reads the status until ready reads
+clear; it reads the configuration and the status again as a proven disable, unchanged, and then the command
+register with bus mastering still clear; and it closes every descriptor of the function. That proof alone
+removes the mark, by its bytes: no word of this guide, no variable and no option does. Each of the two waits
+is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter.
+
+A refused step leaves the mark, nothing mapped and no environment. The owner's line names the step and ends
+`reboot the host before the next bind`: the cell then reboots the host, by a platform reset and no kexec,
+behind which the mark reads stale and is removed. A function with a function-level reset is refused, and so
+is a host whose hugepage overcommit setting, or whose overcommit or surplus count of a size, reads above 0 or
+as no count; such a host is refused at every start with no IOMMU, a mark or none: by a reason that starts
+with `hugepages` where no mark stands, and under a mark by the mark's line with that reason inside it. A
+release under the mark stays refused until a start's owner has made the proof and ended clean.
+
+The proof covers what the controller writes from then on and undoes no write made before it. The stretch at
+the kill, from the release of the dead owner's memory to the close of its device file, is closed by an IOMMU
+alone, and the hugepage counts bound its harm to the pool that one owner a host maps. That a controller with
+live queues completes the disable and then sends nothing rests on the NVMe specification's text on the enable
+bit. A cycle whose `kill` ran on such a host and whose next `start` opened shows the proof and the start it
+admits; that a killed owner
+restarts and serves in one boot there is shown only by an authorized observation of a kill, a supervised
+restart and service in that boot.
+
+Beside `streaming` the start, its owner and `fill` read two more variables, which no other instant reads:
+
+| Variable | Value |
+| --- | --- |
+| `KESTRIKE_CELL_STREAM_ROUNDS` | the rounds of the stream: a whole number above 0, and 20 where unset or empty. One round refills each key whose last row of the pattern is a fill. |
+| `KESTRIKE_CELL_STREAM_PACE_MS` | the milliseconds between two refills: a whole number of at most 60000, and 5 where unset or empty. |
+
+The stream's refills count among the tenure's fills at the sizing, which admits the pattern's fills and
+invalidations with the refills only up to the slots for retired objects: twice the units of the largest
+class and four more, 120 under `verification/measurement/targets/workload-ebs.json`. The default of 20
+rounds over the pattern of 32 keys passes that count, and `start` exits 2 for it ahead of its launch. A
+cycle of `streaming` sets the rounds so that the pattern's acts and the rounds times the refilled keys
+stay at or below the count.
+
+## The point of a crash exercise's kill
+
+A crash exercise names a point of the owner's own writes with `KESTRIKE_CELL_POINT`. The cell sets the
+variable on both starts of the cycle and on `fill`, and leaves `KESTRIKE_CELL_INSTANT` unset. The commands
+read it under either arm. One cycle is `prepare`, `start`, `fill`, `kill`, the host's restart on a host with
+no IOMMU, `start`, `reuse`, `check` and `stop`. `fill` is run until its `INSTANT` line stands on its output,
+and `kill` is started then. At eight points the hold comes under an act of the pattern, and `fill` ends
+with 0 once the kill ends its channel. At `checkpoint-write` and `checkpoint-landed` the hold comes at the
+next capture, inside one ceiling behind the first publication. Where the pattern's acts end inside that
+ceiling, `fill` has sent every act, waits for the hold, and ends with 0 at its `INSTANT` line, ahead of the
+kill; where they do not, the hold comes under an act there too.
+
+| Variable | Value |
+| --- | --- |
+| `KESTRIKE_CELL_POINT` | unset or empty, or one of `segment-write`, `segment-landed`, `header-write`, `header-landed`, `suffix-write`, `suffix-landed`, `checkpoint-write`, `checkpoint-landed`, `invalidation-write` and `invalidation-landed`. Another word exits 2 with the variable's name and the ten words, and so does a word beside a crash's instant or a state of `KESTRIKE_CELL_INSTANT`. The check of `gated::commands` exits 2 for a set point under either arm. |
+
+A root slot is no point. The cache writes a root slot at a cold open's RESET or format alone, ahead of the
+tenure's first payload write, so no kill behind a publication meets one. `root-slot-write` and
+`root-slot-landed` stay words of `KESTRIKE_CELL_INSTANT`.
+
+A cycle is the variable's that armed it. The `armed` line of `cell-writes` states whether a point armed
+the hold. A later start or owner that names the other variable than that line states exits 2, though the
+word is the same. The check of `gated::commands` under `KESTRIKE_CELL_INSTANT` reads `check:reading` for a
+cycle that a point armed: it takes that record as one that does not replay.
+
+**The hold.** A start under a point arms the writes record's hold as a start under a state does: one hold a
+tenure, by the recording wrapper, with `cell-writes`, `cell-trip` and the mark as "The hold and the trip
+record" states them. A `-write` point keeps its write from the device, and a `-landed` point passes it on
+and withholds its completion. The hold of a point waits for a publication. A publication is a write of one
+unit inside the delta region that a driver took behind a payload write, with no other write into the delta
+region between the two, whose completion states a whole transfer and was handed to the cache: the suffix
+block that carries a fill's insert. From the first publication on, the hold takes the first write its point
+names among the writes a driver takes behind it:
+
+| Point | The held write |
+| --- | --- |
+| `segment-write`, `segment-landed` | the first payload write |
+| `header-write`, `header-landed` | the first payload write that starts below the payload write before it |
+| `suffix-write`, `suffix-landed` | the first write of one unit inside the delta region behind a payload write |
+| `checkpoint-write`, `checkpoint-landed` | the first write inside the checkpoint slots, where a write inside the slots completed whole ahead of the first publication |
+| `invalidation-write`, `invalidation-landed` | the first write of one unit inside the delta region whose block carries an invalidation's removal |
+
+The record's `armed` line states such a hold with a fourth member, `"behind":"publication"`. A replay holds
+the hold to this rule by the record's `write` and `completed` lines in their order, and a record whose hold
+has no publication ahead of it does not replay.
+
+An invalidation's point is told by the block and not by the order of the writes. The suffix log has one
+block write outstanding at a time and a fill is acknowledged ahead of its block, so a fill's insert can
+stand in a block that follows no payload write. The wrapper reads the block it has in hand with the
+cache's own decoder and takes it where a record that stands whole in it is a removal whose cause is an
+invalidation. A block of inserts alone, a removal of an eviction or an expiry, and bytes that are no delta
+block pass on. The trip record of such a hold states `removed`: for each such removal of the block its
+`key`, 64 hexadecimal digits, and its `version`. The replay holds this hold to its region and to a
+publication ahead of it; the ranges of the blocks that passed ahead of it do not show what they carried.
+
+A fill of a class no longer than the shape's buffer, 16,384 bytes by default, is one write command, which
+holds its header. Behind the first publication `segment-*` holds that write where the next fill is of such
+a class, and a later segment where it is longer. `header-*` holds only at a fill of more than one write
+command, so the pattern needs a key of a longer class behind the first publication: under
+`verification/measurement/targets/workload-ebs.json` one class of four is longer.
+
+**The checkpoint's ceiling.** The gated owner captures on a time ceiling of 1 ms into three slots, and a slot
+takes one capture a tenure, so the three captures of a tenure stand ahead of its first fill. Under
+`checkpoint-write` and `checkpoint-landed` the cycle's first tenure captures on a ceiling of one sixteenth
+of `KESTRIKE_CELL_LIMIT_S`, 10 s at a limit of 160. Its open then takes one ceiling. The second capture
+starts one ceiling behind the first and the third one ceiling behind the second, so the hold stands where
+the fill's first publication lands inside two ceilings behind the open. The first capture is whole and
+named ahead of the open: the owner writes its open record only once the store names a checkpoint of its
+session, and a warm attach reads the slot the store names. The held write goes to another slot.
+
+**The acknowledgments.** A fill is acknowledged once the owner published it, which does not wait for the
+suffix block of its insert. An INVALIDATE is acknowledged once the store acknowledged the write of the
+coverage page that carries its entry (`NoAckBeforeAuthoritative` in `crates/kestrike/src/net/owner.rs`),
+which does not wait for the suffix block of its removal either: the duties' turn behind the poll that took
+the INVALIDATE submits the page write to the store's lane, a later duties' turn adopts its completion and
+queues the INVALIDATED, and the poll behind that turn sends it among its replies. A poll's storage tick
+submits the removal's block, and a poll picks the block's completion at its head, ahead of its replies. The
+ledger keeps what was acknowledged at the kill. On the simulated disk, in one run of each point of a fill
+and two of each point of an invalidation:
+
+- at `segment-*` and `header-*` the held fill was unacknowledged; at `suffix-*` it was acknowledged, and
+  missed behind `suffix-write`;
+- at `invalidation-write` the page write was submitted ahead of the held block and adopted behind the
+  park, so the INVALIDATE was unacknowledged. The lane's thread can finish the page write while the owner
+  stands parked; the next tenure then reads the entry from the store and answers a miss for the key,
+  though the block never reached the device;
+- at `invalidation-landed` the page write was adopted ahead of the poll that picked the block's completion,
+  and the INVALIDATED it queued was unsent at the hold, so the INVALIDATE was unacknowledged. On a device
+  the page write and the block's write race: the INVALIDATE is acknowledged where a poll sent the
+  INVALIDATED ahead of the poll that picks the completion, and the ledger states which it was.
+
+The key answered a miss behind both invalidation points, in three runs of each.
+
+**The fill.** `fill` holds the point to the last start's `cell-armed.<ordinal>`, sends the pattern and
+waits for `cell-trip`. A `fill` whose point is another than the last start's, or that names a point or
+none where the start named none or a point, exits 2 with `KESTRIKE_CELL_POINT` named. Once the trip record stands confirmed and states the last start, by its ordinal and
+its start record's digest, and the point, `fill` prints `HELD` with the trip record's line and `INSTANT`
+with the point's word. A trip record of another start or point exits 1.
+
+**The check.** `gated::crash::check` judges the cycle. `check:1` and `check:2` of the standing check, and a
+hit with other bytes in a reuse record, fail the cycle ahead of every rule below. Else the cycle is no
+result, with exit 1, no `RESULT` line and the reason under `no_result` of `cell-check.<ordinal>`, at the
+first of these:
+
+- the judged start stands behind no interrupted start, as behind a clean stop;
+- `cell-writes` does not replay for the judged start, states another start or state than the interrupted
+  start and its point, or states a hold that waited for no publication; no `cell-trip` stands, or it is
+  unconfirmed, of another tenure than `cell-writes` or of another hold than the record's last line;
+- `cell-trip` states one image for the held range ahead of the write and in it: the device held the
+  write's bytes ahead of the hold, so the two ends of the write read alike. A placement repeats, and a
+  suffix block, a removal's block and a checkpoint unit hold no byte of the seed. So a later cycle on one
+  volume takes a fresh volume, or one cleared from unit 9 through the payload range; another seed serves
+  the segment and header points alone;
+- at an invalidation's point, `cell-trip` states a removal that no INVALIDATE which the ledger shows sent
+  asked for: among the pattern's acts up to the first one the ledger lacks, none invalidates that key at
+  or above that version;
+- the judged open is cold or refused;
+- no reuse record of the judged start stands;
+- the ledger holds another count of rows under the judged start's session than the reuse record's exact
+  hits, so a refill stands ahead of a hit;
+- the reuse read no exact hit.
+
+A key that misses fails nothing: a point's session owes no fill. The report gains the member `point`:
+`word`, `kept`, `start`, `len`, `published` (the count of the publications ahead of the hold), `open`,
+`owed` (the keys the reuse read, those whose last ledger row is a fill), `hit`, `missing` and
+`invalidated`. At an invalidation's point `invalidated` lists each removal that `cell-trip` states for the
+held block: `key` (the pattern's key of the removed bytes, null where the pattern has none), `version` (the
+removed version), `acknowledged` (the ledger holds the row of an INVALIDATE of that key at or above that
+version) and `answer` (`miss` or `hit`, the check's first read of the key, null where it read none). Where
+the INVALIDATE was acknowledged, a hit at a covered version is `check:2`; where it was not, either answer
+passes.
+
+A pass shows that a process was killed while the device kept its power, and that the next start opened
+warm and answered a recovered key with its bytes. It shows no torn command, no lost device cache and no
+power cut.
+
+## The cases on a disk that one host reaches
+
+The gated owner and the crash exercise's commands also run on a local NVMe disk (kind `nvme`) and on an `st1`
+volume (kind `hdd`). Their seven
+cases stand in `storage::device::spdk::hardware_tests::cell::binding::kinds`: `gated_prepare`, `gated_start`,
+`gated_owner`, `gated_fill`, `gated_kill`, `gated_reuse` and `gated_check`. A cell starts each as it starts the gated cases above, with
+the same variables and the three of the kind's own entries:
+
+| Kind | What the cell sets |
+| --- | --- |
+| a local NVMe disk | `KESTRIKE_CELL_KIND=nvme`, `KESTRIKE_CELL_SERIAL` with the disk's serial and `KESTRIKE_CELL_VOLUME` with the cache's name |
+| an `st1` volume | `KESTRIKE_CELL_KIND=hdd` and `KESTRIKE_CELL_VOLUME` with the volume's ID, and no `KESTRIKE_CELL_SERIAL` |
+
+`prepare` exits 2, ahead of any write, for kind `hdd` with a stated serial, a directly attached rotating
+disk: these cases run on the two kinds of the table alone. `prepare` and `start` exit 2, ahead of any
+write, where `KESTRIKE_CELL_KIND` is unset, as `fill`, `reuse` and `check` do.
+
+`stop` is the kinds' own case of `storage::device::spdk::hardware_tests::cell::binding::kinds`.
+One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart where `kill` printed `CUSTODY`,
+`start`, `reuse`, `check` and `stop`. The crash's word is one of the three instants of
+`KESTRIKE_CELL_INSTANT` or a point of `KESTRIKE_CELL_POINT`, set as "The crash exercise's cases" and "The
+point of a crash exercise's kill" state. A word of a state of the write path exits 2 at `start` and at
+`owner`: those states are read on the network disk alone.
+
+**The owner.** The shard record states the reach that the bound device's identity gives: the owner seeds
+it so in an empty store and refuses a carried record of another reach ahead of its sequence. The tenure
+runs the cache's single-reach sequences: it sends no reservation command, holds the hold record and the
+enrollment, and opens its serving window by an acknowledged read of the shard record, which each view
+read renews. Each case holds the kind's label on its thread, so the device's own answers decide the
+supply rows S1 and S2. The owner opens the disk with the cell's shape: 4 read commands, no read-ahead,
+16,384-byte buffers, a table depth of 8 and one metadata command.
+
+**The connect.** A start in the role `Fresh` takes its driver from the rig's own bind, with the rig's cap
+and the writes record around it: `admit_fresh` and `connect_single_fresh` take the host key and a signed
+assignment, which a cell lacks. A start in the role `Restart` attaches through the cache: the bind that
+its connector hands the rig's start calls `SpdkDisk::attach_single_restart` with the local record that the
+owner holds, the reach of the shard record as the incarnation read it and the mapped entry, and the
+connector words the comparison with `Compared::assumed()`, since the attach inside that bind made it and
+adds, over the rig's bind, `restart_authority` over the local record, the comparison of the mappings'
+entry with the handed one, the entry's reach against the shard record's, the supply check of the kind,
+and the authority that keeps the medium closed until the sequence's gate pass. A refused attach ends the
+open refused, with the attach's refusal as its reason.
+
+On both roles the tenure matches the local record with the locked mappings in its preflight, by instance
+and volume, and its connector compares the locked entry with the one the fencer kept. What a start skips
+against the cache is therefore this. A fresh start skips `admit_fresh`'s read of the signed assignment,
+the comparison inside `connect_single_fresh` and the authority that the fresh attach installs. A restart
+skips two steps that `connect_single_restart` runs around its attach: its hold of the registration over a
+partial attach, and its read of the controller's readiness ahead of the readiness steps. Behind a partial
+attach the rig's start tries to unregister and leaves the rig marked unstopped. The sequence's own wait
+reads the readiness later.
+
+The record of a start, `cell-gated.<ordinal>`, states under `played` what the harness played in the
+cache's place. A restart whose driver came from the rig's own bind adds `restart-attach` there, at the
+write behind its accepted open. So a restart whose open was accepted and whose record states
+`attachment-listing` alone attached through the cache. The record of a restart whose open was refused, or
+whose owner ended ahead of that write, states nothing of the attach. A record written ahead of this word
+states none either: its restart took the rig's bind.
+
+One switch that only a test build sets stands under the attach of these cases. Supply row S4 is selected
+for both kinds in every build, and `serves_kind` answers for a single-reach kind only in the crate's
+tests, on a thread that holds the kind's label (`assume_label`): a shipped build's serving admission
+accepts neither kind, and of the shipped programs the soak run alone attaches one of the two under an
+authority, `nvme`, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
+switch: the store client's create writes such a record at generation 1 in every build
+(`ShardRecord::creatable`).
+
+**The process record.** `owner` writes `cell-process.<ordinal>` at its entry, ahead of its tenure: one
+line with the form, the run, the cycle, the ordinal, the boot ID, its process ID and its start time, the
+22nd field of `/proc/self/stat`. A record that stands at that name ends the owner with 2.
+
+**kill.** `kill` ends the one process that the record of the cycle's live unit names. It reads the
+unit's main process from the service manager, the unit's `MainPID`, and holds the record's process ID to
+it. It opens a descriptor of that process ID, holds the process to the record's boot ID and start time,
+sends SIGKILL through the descriptor and waits on the descriptor for the process's end. It sends no
+signal to a unit, to a group or by a bare process ID. It then prints, in order:
+
+- `PROCESS` with the unit, the process ID, the start time, `"signal":"SIGKILL"` and `wait_status`: the
+  status the kernel reports of the ended process while its parent has not collected it, 9 for SIGKILL, or
+  `null` once the service manager collected it. A `null` status proves no signal: it says that the process
+  ended and that its status was collected ahead of the read, as it is where the owner was ending by
+  itself as the signal went out. A cycle that counts a kill takes the status 9;
+- `KILL`, as the crash exercise's `kill` prints it, behind a status of 9 alone;
+- `RELEASE`, as the same `kill` prints it, behind every status, once the device's release has run;
+- `CUSTODY` as its last line where the device stays bound under this boot's stop mark, with
+  `"next_bind":"the host's next boot"`.
+
+It exits 2, with no signal sent, for a record that is missing, of another form, run,
+cycle, ordinal or boot, with other members or other text than its one line, for a unit whose `MainPID`
+is unread, zero or another number than the record's process ID, for a process ID that names
+no process, for a process of another start time than the record's, and for a process that the same read of
+its `stat` file shows ended by itself, in state `Z` or `X`. It exits 1 where the process
+outlives the limit behind the signal. It exits 3, with `PROCESS` and no `KILL`, where the process took the
+signal while it was ending by itself: the low seven bits of its wait status then name another signal than 9,
+as 6 or 134 for an abort. It exits 4, with `PROCESS` and no `KILL`, where the wait status reads `null`:
+no status shows which signal ended the process, and the cell runs the cycle again.
+
+`KESTRIKE_CELL_LIMIT_S` on `kill` bounds each of its two waits: the unit's end and the release. On a host
+with no IOMMU the device's kernel node does not return behind a kill, and the release waits one whole
+limit for it. `kill` admits a limit from 1; the floor of 160 is `start`'s and the owner's. A cell that
+sets `KESTRIKE_CELL_LIMIT_S=30` on its `kill` step alone waits 30 s there in place of 160.
+
+**Behind the restart.** The next `start` binds the disk as the kinds' own `start` does and launches the
+owner with no further act: the stop mark is of the earlier boot, and the hold record, the enrollment and
+the local record of the killed tenure are what the restart sequence reads.
+
+**fill, reuse and check.** Each of the three holds the words that the cell states to the cycle's records
+ahead of its first request, and exits 2 on a difference: `KESTRIKE_CELL_KIND` is stated, the stated
+serial is the identity record's, and the kind, the cache's name or volume ID, the serial and the PCI pair
+are those of the mappings record that the cycle's `start` wrote. An identity record or a mappings record
+that does not read refuses the command. Where no mappings record stands, the three hold the kind and the
+identity record's serial, and go on where the last start gave the device back: its open record reads
+refused, or its end record stands. The command then judges that start by its own rules. Behind a refused
+recovery `reuse` exits 1, and `check` reads `check:open` in a cycle with no kill at a point; behind a kill
+at a point it withholds its result, exits 1 and names the reason. Behind an accepted open whose owner has
+ended, `check` exits 1 and names that end. A cycle with no mappings record whose last start still holds the
+device, and an open or an end record that does not read, exit 2. The three also exit 2 where the record of
+the last start states `restart-attach` among its plays: a restart of these cases attaches through the cache.
+
+A pass shows that a process was killed while the device kept its power. It shows no torn command, no lost
+device cache and no power cut.
 
 ## The step replace
 

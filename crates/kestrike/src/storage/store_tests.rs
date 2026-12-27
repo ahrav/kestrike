@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use super::store::dynamo::{Dynamo, Exchange, Fault, classify};
 use super::store::sim::{Arm, MemLog, Point, Shared, hooked};
 use super::store::{
-    AT_ONCE, Bumped, Client, Item, Key, Outcome, Refusal, Regression, Store, StoreError,
-    Unavailable, Version, Watermark, WatermarkLog, Write,
+    AT_ONCE, Bumped, Client, Item, Key, Outcome, ReadFailure, Refusal, Regression, Store,
+    StoreError, Tallied, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 use super::store::{Enrolled, Read};
 use crate::failover::flip::{VolumeMismatch, volume_state};
@@ -45,6 +45,7 @@ pub(crate) fn shard() -> Shard {
 
 thread_local! {
     pub(crate) static PAGES: std::cell::Cell<u16> = const { std::cell::Cell::new(2) };
+    pub(crate) static PAGE_CAP: std::cell::Cell<u32> = const { std::cell::Cell::new(4096) };
 }
 
 pub(crate) fn record() -> ShardRecord {
@@ -58,7 +59,7 @@ pub(crate) fn record() -> ShardRecord {
         checkpoint: None,
         cut: 0,
         pages: NonZeroU16::new(PAGES.with(std::cell::Cell::get)).unwrap(),
-        page_cap: NonZeroU32::new(4096).unwrap(),
+        page_cap: NonZeroU32::new(PAGE_CAP.with(std::cell::Cell::get)).unwrap(),
 
         namespace: crate::storage::store::sim::NAMESPACE,
 
@@ -85,8 +86,8 @@ pub(crate) fn instance_reach(record: ShardRecord) -> ShardRecord {
     }
 }
 
-/// A store holding `record` alone, created by a direct store write. The client's create refuses a single-reach
-/// record, so a test that needs one in a store plants it here.
+/// The helper writes `record` directly to an empty store. The client's create refuses a `Reach::Instance` or
+/// `Reach::Attached` record at generation 2 or above.
 pub(crate) fn planted(record: &ShardRecord) -> Shared {
     let mut store = Shared::new();
     let created = store.write(&Key::Shard(record.shard), &Write::Create(record.encode()));
@@ -275,6 +276,16 @@ pub(crate) fn stored(store: &Shared) -> (Version, ShardRecord) {
         .cloned()
         .unwrap();
     (item.version, ShardRecord::decode(&item.value).unwrap())
+}
+
+pub(crate) fn plant_page(store: &Shared, key: Key, value: &CoveragePage) {
+    let expect = (store.0.borrow().current(&key)).map(|item| item.version);
+    let write = Write::Exact {
+        expect: expect.expect("the store holds the page"),
+        value: value.encode(),
+    };
+    let planted = store.clone().write(&key, &write);
+    assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
 }
 
 pub(crate) fn page(store: &Shared, page: u16) -> CoveragePage {
@@ -1663,12 +1674,15 @@ const DYNAMO_RECORDED: [(&str, Refusal); 3] = [
     ("AccessDeniedException", Refusal::Denied),
 ];
 
-/// Codes that are none of the recorded three: a server error, two throttling codes and a code the qualification
-/// never recorded.
-const DYNAMO_OTHERS: [&str; 4] = [
-    "InternalServerError",
+const DYNAMO_THROTTLED: [&str; 3] = [
     "ProvisionedThroughputExceededException",
+    "RequestLimitExceeded",
     "ThrottlingException",
+];
+
+const DYNAMO_OTHERS: [&str; 3] = [
+    "InternalServerError",
+    "LimitExceededException",
     "UnrecordedException",
 ];
 
@@ -1693,8 +1707,8 @@ struct DynamoTable {
     items: std::collections::BTreeMap<String, Item>,
     /// The reply to the next write, which then commits nothing.
     reply: Option<Result<Version, Fault>>,
-    /// Whether every read fails in transport.
-    down: bool,
+    faults: std::collections::VecDeque<Fault>,
+    nested: Option<Box<dyn FnOnce()>>,
     /// Every write call received, with its key.
     writes: Vec<(String, Write)>,
     /// The read calls received.
@@ -1723,12 +1737,18 @@ impl TableExchange {
 
 impl Exchange for TableExchange {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
-        let mut table = self.0.borrow_mut();
-        table.gets += 1;
-        if table.down {
-            return Err(Fault::Transport);
+        let (fault, nested) = {
+            let mut table = self.0.borrow_mut();
+            table.gets += 1;
+            (table.faults.pop_front(), table.nested.take())
+        };
+        if let Some(nested) = nested {
+            nested();
         }
-        Ok(table.items.get(key).cloned())
+        match fault {
+            Some(fault) => Err(fault),
+            None => Ok(self.0.borrow().items.get(key).cloned()),
+        }
     }
 
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
@@ -1761,7 +1781,7 @@ impl Exchange for TableExchange {
 }
 
 /// The production class maps each error code the store qualification recorded to its outcome, bare or after a `#`
-/// namespace, and every other code and a transport failure to unknown. It makes one exchange call per request, the
+/// namespace, each throttling code to throttled, and every other code and a transport failure to unknown. It makes one exchange call per request, the
 /// write it was given under the key's text, a create of an empty value included, and no read for a write.
 /// It maps [`Fault::Unsent`] to `NotCommitted` with [`Refusal::Unsent`].
 #[test]
@@ -1776,6 +1796,12 @@ fn dynamo_classifies_recorded_errors() {
         for form in dynamo_forms(code) {
             assert_eq!(classify(&form), Outcome::NotCommitted(refusal), "{form}");
             replies.push((Err(Fault::Error(form)), Outcome::NotCommitted(refusal)));
+        }
+    }
+    for code in DYNAMO_THROTTLED {
+        for form in dynamo_forms(code) {
+            assert_eq!(classify(&form), Outcome::Throttled, "{form}");
+            replies.push((Err(Fault::Error(form)), Outcome::Throttled));
         }
     }
     for code in DYNAMO_OTHERS {
@@ -1815,9 +1841,93 @@ fn dynamo_classifies_recorded_errors() {
 
     let table = TableExchange::default();
     let mut store = Dynamo(table.clone());
-    table.0.borrow_mut().down = true;
+    table.0.borrow_mut().faults.push_back(Fault::Transport);
     assert_eq!(store.read(&key), Err(Unavailable));
     assert_eq!(table.0.borrow().gets, 1, "one call per read");
+}
+
+#[test]
+fn dynamo_gives_a_coded_read_fault_the_cause_other_and_a_transport_or_unsent_fault_the_cause_lost()
+{
+    let mut faults = vec![
+        (Fault::Transport, ReadFailure::Lost),
+        (Fault::Unsent, ReadFailure::Lost),
+    ];
+    let recorded = DYNAMO_RECORDED.iter().map(|(code, _)| *code);
+    for code in recorded.chain(DYNAMO_OTHERS) {
+        let coded = |form| (Fault::Error(form), ReadFailure::Other);
+        faults.extend(dynamo_forms(code).into_iter().map(coded));
+    }
+    let key = Key::Shard(shard());
+    for (fault, cause) in faults {
+        let table = TableExchange::default();
+        let mut store = Dynamo(table.clone());
+        table.0.borrow_mut().faults.push_back(fault.clone());
+        assert_eq!(store.read_cause(&key), Err(cause), "{fault:?}");
+        assert_eq!(table.0.borrow().gets, 1, "{fault:?}");
+        table.0.borrow_mut().faults.push_back(fault.clone());
+        assert_eq!(store.read(&key), Err(Unavailable), "{fault:?}");
+        assert_eq!(table.0.borrow().gets, 2, "{fault:?}");
+        assert_eq!(store.read_cause(&key), Ok(None), "{fault:?}");
+    }
+}
+
+#[test]
+fn a_lost_read_takes_one_second_send_from_the_caller_s_count_and_each_failed_send_is_tallied() {
+    let key = Key::Shard(shard());
+    let throttled = Fault::Error("com.amazonaws.dynamodb.v20120810#ThrottlingException".into());
+    let cases = [
+        (vec![Fault::Transport], 1, 0, 2, true),
+        (vec![Fault::Transport], 3, 2, 2, true),
+        (vec![Fault::Unsent, Fault::Transport], 3, 2, 2, false),
+        (vec![Fault::Transport], 0, 0, 1, false),
+        (vec![throttled], 3, 3, 1, false),
+        (vec![], 3, 3, 1, true),
+    ];
+    for (faults, before, behind, sends, read) in cases {
+        let (mut client, table, _) = over_dynamo();
+        let created = client.create(key, record()).unwrap();
+        let failed = faults.len() as u64;
+        table.0.borrow_mut().faults = faults.iter().cloned().collect();
+        let mut resends = before;
+        let result = client.read_resent::<ShardRecord>(key, &mut resends);
+        let expected = if read {
+            Ok(created)
+        } else {
+            Err(StoreError::Unavailable)
+        };
+        assert_eq!(result, expected, "{faults:?} at {before}");
+        assert_eq!(resends, behind, "{faults:?} at {before}");
+        assert_eq!(table.0.borrow().gets, sends, "{faults:?} at {before}");
+        let tallied = client.outcomes().total(Tallied::Unavailable);
+        assert_eq!(tallied, failed, "{faults:?} at {before}");
+    }
+}
+
+#[test]
+fn a_lost_read_keeps_its_cause_across_another_client_s_refused_read_inside_its_send() {
+    let (mut first, table, _) = over_dynamo();
+    let key = Key::Shard(shard());
+    let created = first.create(key, record()).unwrap();
+    let mut second = Client::open(Dynamo(table.clone()), MemLog::default()).unwrap();
+    let throttled = Fault::Error("com.amazonaws.dynamodb.v20120810#ThrottlingException".into());
+    let inside = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = inside.clone();
+    {
+        let mut table = table.0.borrow_mut();
+        table.faults = [Fault::Transport, throttled].into();
+        table.nested = Some(Box::new(move || {
+            let mut resends = 1;
+            let read = second.read_resent::<ShardRecord>(key, &mut resends);
+            *seen.borrow_mut() = Some((read, resends));
+        }));
+    }
+    let mut resends = 1;
+    let read = first.read_resent::<ShardRecord>(key, &mut resends);
+    assert_eq!((read, resends), (Ok(created), 0));
+    let refused = (Err(StoreError::Unavailable), 1);
+    assert_eq!(inside.borrow_mut().take(), Some(refused));
+    assert_eq!(table.0.borrow().gets, 3);
 }
 
 type OverDynamo = Client<Dynamo<TableExchange>, MemLog>;
@@ -1903,7 +2013,7 @@ fn a_client_over_dynamo_adopts_nothing_from_an_unknown_or_refused_write() {
         (Fault::Transport, StoreError::Unknown),
         (Fault::Unsent, StoreError::Refused(Refusal::Unsent)),
     ];
-    for code in DYNAMO_OTHERS {
+    for code in DYNAMO_OTHERS.into_iter().chain(DYNAMO_THROTTLED) {
         for form in dynamo_forms(code) {
             replies.push((Fault::Error(form), StoreError::Unknown));
         }
@@ -2306,7 +2416,7 @@ fn file_log_crash_leaves_previous_or_new_slot() {
 }
 
 #[test]
-fn file_log_reload_keeps_the_file_for_in_place_raises() {
+fn file_log_reload_replaces_the_file_and_keeps_the_new_one_for_in_place_raises() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     use super::store::{FileLog, Watermark, WatermarkLog};
@@ -2329,13 +2439,18 @@ fn file_log_reload_keeps_the_file_for_in_place_raises() {
         .unwrap()
         .read::<ShardRecord>(Key::Shard(shard()))
         .unwrap();
-    let (held, inode) = (
+    let (held, read_file) = (
         std::fs::read(&path).unwrap(),
-        std::fs::metadata(&path).unwrap().ino(),
+        std::fs::File::open(&path).unwrap(),
     );
     let mut owner = Client::open(store.clone(), FileLog::new(path.clone()).unwrap()).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), held);
-    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+    assert_eq!(
+        read_file.metadata().unwrap().nlink(),
+        0,
+        "the file the open read"
+    );
+    let inode = std::fs::metadata(&path).unwrap().ino();
     owner.bump(&read).unwrap();
     let next = std::fs::read(&path).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
@@ -5331,6 +5446,52 @@ fn a_read_step_whose_caller_unwinds_after_a_raise_withdraws_the_client() {
     }
 }
 
+#[test]
+fn a_read_whose_check_refuses_leaves_the_log_as_it_stood_and_withdraws_the_client() {
+    use super::store::Alarm;
+    let mut seen = Vec::new();
+    for verdict in ["admits", "refuses", "unwinds"] {
+        let store = Shared::new();
+        let keys = paged(&store, 1);
+        let log = MemLog::default();
+        let mut reader = Client::open(store.clone(), log.clone()).unwrap();
+        let held = log.held();
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let check = |_: &CoveragePage| match verdict {
+                "admits" => Ok(()),
+                "refuses" => Err("refused"),
+                _ => panic!("the caller's check unwinds"),
+            };
+            reader.read_where(keys[0], check).map(|read| read.map(drop))
+        }));
+        let alarm = reader.alarm();
+        let later = reader.read::<CoveragePage>(keys[0]).map(drop);
+        seen.push((verdict, read.ok(), alarm, later, log.held() == held));
+    }
+    assert_eq!(
+        seen,
+        [
+            ("admits", Some(Ok(Ok(()))), Alarm::Clear, Ok(()), false),
+            (
+                "refuses",
+                Some(Ok(Err("refused"))),
+                Alarm::Log,
+                Err(StoreError::Withdrawn),
+                true
+            ),
+            (
+                "unwinds",
+                None,
+                Alarm::Log,
+                Err(StoreError::Withdrawn),
+                true
+            ),
+        ],
+        "a read whose check admits, refuses and unwinds: the read, the alarm behind it, the next read of the \
+         key, and whether the log holds the watermark it held ahead of both reads"
+    );
+}
+
 /// The batch write as the batch read above (WATERMARK): the first acknowledged write raised its mark in memory and
 /// the second write unwinds before the log write, so the client is withdrawn once the caller catches the unwind.
 /// The sibling writes the same batch with no unwind and the log holds both raised marks.
@@ -5923,8 +6084,8 @@ fn no_client_writer_names_a_second_host_for_a_single_reach_shard() {
     }
 }
 
-/// The unused `Arm::Unavailable` shows that both create paths return `CodecError::Version` for format 4 before the
-/// first store request.
+/// The unused `Arm::Unavailable` shows that both create paths return `CodecError::Version` before the first store
+/// request for a `Reach::Instance` or `Reach::Attached` record at generation 2 or above.
 #[test]
 fn a_create_commits_only_a_format_at_or_below_the_create_ceiling() {
     use crate::failover::records::{Reach, SHARD_CREATE_MAX};
@@ -5933,31 +6094,37 @@ fn a_create_commits_only_a_format_at_or_below_the_create_ceiling() {
         fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
     let key = Key::Shard(shard());
     let (lowest, highest) = FormatSet::current().versions(Family::ShardRecord).writes;
+    assert_eq!(SHARD_CREATE_MAX, 4, "a create introduces formats 2 to 4");
     let designated = ShardRecord {
         standby: Some(Host::new(SPARE).unwrap()),
         ..single_reach(Reach::Shared)
     };
+    let at = |generation: u64, reach| ShardRecord {
+        generation: ShardGeneration::new(generation).unwrap(),
+        ..single_reach(reach)
+    };
+    let last = u64::from(u32::MAX);
     let records = [
-        (2, single_reach(Reach::Shared)),
-        (3, designated),
-        (4, single_reach(Reach::Instance)),
-        (4, single_reach(Reach::Attached)),
+        (2, single_reach(Reach::Shared), true),
+        (3, designated, true),
+        (2, at(last, Reach::Shared), true),
+        (4, at(1, Reach::Instance), true),
+        (4, at(1, Reach::Attached), true),
+        (4, at(2, Reach::Instance), false),
+        (4, at(2, Reach::Attached), false),
+        (4, single_reach(Reach::Instance), false),
+        (4, at(last, Reach::Attached), false),
     ];
     let creates: [Create; 2] = [Client::create_shard, |client, record| {
         client.create(Key::Shard(record.shard), record)
     }];
-    for (version, record) in records {
+    for (version, record, creatable) in records {
+        let (reach, generation) = (record.reach, record.generation.get());
         let encoded = record.encode();
         assert_eq!(u16::from_be_bytes([encoded[4], encoded[5]]), version);
         assert!(
             (lowest..=highest).contains(&u32::from(version)),
             "the declared range holds format {version}"
-        );
-        let creatable = version <= SHARD_CREATE_MAX;
-        assert_eq!(
-            creatable,
-            version < 4,
-            "a create introduces formats 2 and 3"
         );
         for (at, create) in creates.into_iter().enumerate() {
             let store = Shared::new();
@@ -5970,15 +6137,18 @@ fn a_create_commits_only_a_format_at_or_below_the_create_ceiling() {
                 held.keys().map(|key| held.commit_count(key)).sum::<usize>()
             };
             if creatable {
-                assert_eq!(created.map(Read::into_value), Ok(record), "{version} {at}");
+                assert_eq!(
+                    created.map(Read::into_value),
+                    Ok(record),
+                    "{version} {at}: {reach:?} at generation {generation}"
+                );
                 let stored = store.0.borrow().current(&key).cloned().unwrap();
                 assert_eq!(stored.value, encoded, "{version} {at}");
             } else {
                 assert_eq!(
                     created.map(drop),
                     Err(StoreError::Codec(CodecError::Version)),
-                    "{version} {at}: {:?}",
-                    record.reach
+                    "{version} {at}: {reach:?} at generation {generation}"
                 );
                 unused_arm(&store);
                 assert_eq!(commits, 0, "{version} {at}");
@@ -5988,28 +6158,47 @@ fn a_create_commits_only_a_format_at_or_below_the_create_ceiling() {
 }
 
 #[test]
-fn a_format_4_create_is_refused_below_the_end_of_the_declared_write_range() {
-    use crate::failover::records::{Reach, SHARD_CREATE_MAX, SHARD_SUCCESSOR_MAX};
-    use crate::failover::rollout::{Family, FormatSet};
-    let declared = FormatSet::current().versions(Family::ShardRecord).writes;
-    assert_eq!(
-        declared,
-        (2, u32::from(SHARD_SUCCESSOR_MAX)),
-        "premise: the rollout gate declares shard writes up to the successor's format"
-    );
-    assert!(
-        u32::from(SHARD_CREATE_MAX) < declared.1,
-        "the client's create ceiling lies below the end of the declared range"
-    );
-    let store = Shared::new();
-    store.schedule(Arm::Unavailable);
-    assert_eq!(
-        client(&store)
-            .create_shard(single_reach(Reach::Instance))
-            .map(drop),
-        Err(StoreError::Codec(CodecError::Version)),
-        "a format-4 create is refused above the create ceiling"
-    );
-    unused_arm(&store);
-    assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
+fn a_create_commits_only_a_shard_whose_pages_hold_at_most_the_entries_a_start_loads() {
+    use crate::failover::records::Reach;
+    use crate::storage::page_coverage::page_len;
+    type Create =
+        fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
+    let creates: [Create; 2] = [Client::create_shard, |client, record| {
+        client.create(Key::Shard(record.shard), record)
+    }];
+    let paged = |pages: u16, entries: usize| ShardRecord {
+        pages: NonZeroU16::new(pages).unwrap(),
+        page_cap: NonZeroU32::new(u32::try_from(page_len(entries)).unwrap()).unwrap(),
+        ..single_reach(Reach::Shared)
+    };
+    let ceiling = 7 * (1 << 19) - 1;
+    let rows = [
+        (paged(5, 734_003), None),
+        (paged(6, 734_003), Some(4_404_018)),
+        (paged(5, 734_004), Some(3_670_020)),
+        (paged(2_048, 1_792), Some(3_670_016)),
+    ];
+    for (record, over) in rows {
+        let (pages, cap) = (record.pages, record.page_cap);
+        for (at, create) in creates.into_iter().enumerate() {
+            let store = Shared::new();
+            if over.is_some() {
+                store.schedule(Arm::Unavailable);
+            }
+            let created = create(&mut client(&store), record);
+            let Some(entries) = over else {
+                let made = created.map(Read::into_value);
+                assert_eq!(made, Ok(record), "{pages} {cap} {at}");
+                continue;
+            };
+            let refusal = CodecError::Coverage { entries, ceiling };
+            assert_eq!(
+                created.map(drop),
+                Err(StoreError::Codec(refusal)),
+                "{pages} {cap} {at}"
+            );
+            unused_arm(&store);
+            assert_eq!(store.0.borrow().keys().count(), 0, "{pages} {cap} {at}");
+        }
+    }
 }

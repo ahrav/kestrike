@@ -342,6 +342,7 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
     let replayed = reading::record(&dir, by, u64::MAX).ok().filter(|replay| {
         let writer = Armed::Later(instant, replay.header.ordinal);
         replay.header.instant == instant
+            && !replay.pointed
             && written(writer, &base).is_ok()
             && report.writes.as_ref() == Some(&replay.sha256)
             && launch.is_some()

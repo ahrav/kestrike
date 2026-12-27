@@ -1,0 +1,332 @@
+nvme: keep what a failed connect gave a controller until it reads disabled
+
+The line numbers below are those of the pinned commit, ahead of every patch.
+
+nvme_pcie_ctrlr_enable (nvme_pcie.c line 1001) writes the admin queue
+addresses into ASQ and ACQ, and nvme_ctrlr_enable (nvme_ctrlr.c line 1312)
+then sets CC.EN. Where a later step of the initialization fails, by an error
+or by a state past its time, nvme_ctrlr_poll_internal (nvme.c line 698) fails
+the controller and starts its destruction. With the default options the
+pinned commit's shutdown of that destruction writes CC.SHN and leaves CC.EN
+at 1. It ends at once
+where the admin queue pair carries a failure reason (nvme_ctrlr.c line 1208),
+and it ends with status 0 where CSTS.SHST has not read complete inside its
+bound (line 1281). nvme_ctrlr_destruct_poll_async (line 4427) then calls
+nvme_transport_ctrlr_destruct (line 4463), and nvme_pcie_ctrlr_destruct
+(nvme_pcie.c line 1031) frees the rings of the admin queue pair
+(nvme_pcie_common.c lines 1044 and 1047), unmaps the BAR, detaches the
+device and frees the controller. No line on that road reads CC.EN or
+CSTS.RDY, so a controller that still runs can write a completion into memory
+that the process has given to another use.
+
+The patch adds init_gave_adminq to the controller. nvme_pcie_ctrlr_enable
+sets it ahead of its first write, and nvme_ctrlr_process_init clears it
+where the initialization reaches the ready state. While it is set, the
+shutdown reads CSTS ahead of its write. Where CC.EN reads set, and CSTS.RDY
+reads clear or CSTS cannot be read, the enable is not shown complete: a
+CSTS.RDY of 0 behind a clear of CC.EN proves a disable only where CSTS.RDY
+read 1 first, so the shutdown ends there with CC.EN set. In every other case
+that reaches the write, the shutdown writes CC.EN = 0 in place of CC.SHN and
+waits for CSTS.RDY to read clear inside the shutdown's bound, the largest of
+RTD3E, ten seconds and the controller's CAP.TO.
+At the shutdown's end nvme_ctrlr_destruct_poll_async reads CC and CSTS.
+Where CC.EN or CSTS.RDY reads set, it returns -EBUSY ahead of every free of
+its own: the controller, its admin queue pair, its mapped BAR and its claimed
+device stay as they are for the life of the process, and
+spdk_nvme_kept_ctrlr_count() counts one more. A register read that fails
+gives all ones (spdk_nvme_ctrlr_get_regs_cc), which has both bits set.
+spdk_nvme_connect returns null as it does for every failed initialization,
+and its caller reads the count ahead of the connect and behind it. A failure
+ahead of nvme_pcie_ctrlr_enable, and the detach of a controller that reached
+the ready state, take the pinned commit's road.
+
+The re-initialization of a reset sets init_gave_adminq as the first
+initialization does. Where it fails, the detach of the controller takes the
+same shutdown and the same read, and a detach that kept its controller says
+so: spdk_nvme_detach returns -EBUSY, and spdk_nvme_detach_poll_async returns
+-EBUSY once every destruction of its batch has ended. At the pinned commit
+both return 0 for every destruction. The kept controller stays allocated for
+the life of the process, and its handle takes no second detach.
+spdk_nvme_detach_poll returns no result.
+
+spdk_nvme_ctrlr_alloc_io_qpair (nvme_ctrlr.c line 447) connects the queue
+pair it made. The connect fails behind Create I/O Completion Queue where
+Create I/O Submission Queue fails (nvme_completion_create_sq_cb,
+nvme_pcie_common.c line 474), and the deletion of the completion queue that
+follows can fail as well (line 461), so the controller can still hold the
+address of the completion ring. At the pinned commit the function then
+deletes the queue pair (nvme_ctrlr.c line 509), and
+nvme_pcie_ctrlr_delete_io_qpair
+(nvme_pcie_common.c line 1110) frees both rings whatever its two Delete
+commands returned. The patch marks a queue pair once its Create I/O
+Completion Queue command is submitted (ring_given). A connect that fails
+with the mark clear takes the pinned commit's road and returns the queue ID.
+One that fails inside this function with the mark set also returns null, and
+the library keeps the queue pair with its rings and its queue ID until the
+controller reads disabled. A connect of the caller's own behind create_only,
+a connect in async mode and a reset's connect of an active queue pair take
+the pinned commit's road. Two roads would lead a kept queue pair out of that
+rule if it stayed among the active queue pairs: nvme_ctrlr_destruct_async
+frees every active queue pair with no read of a register, and the
+re-initialization of a reset connects every active queue pair again. So the
+kept queue pair moves to a list of its own, kept_io_qpairs, which neither
+road reads.
+nvme_ctrlr_destruct_poll_async frees the kept queue pairs, with no Delete
+command, where CC.EN and CSTS.RDY read clear at the shutdown's end. Where
+they read set at the detach of a ready controller, the kept queue pairs stay
+allocated for the life of the process. Rings that the caller supplied stay
+the caller's: the controller can hold their addresses until it reads
+disabled.
+
+Upstream SPDK holds both roads unchanged at its tag v26.09 (commit
+0bbb7fe4dccf), so the change is ours and takes no upstream hunk.
+
+diff --git a/lib/nvme/nvme.c b/lib/nvme/nvme.c
+--- a/lib/nvme/nvme.c
++++ b/lib/nvme/nvme.c
+@@ -128,7 +128,8 @@ spdk_nvme_detach(struct spdk_nvme_ctrlr *ctrlr)
+ 		nvme_delay(1000);
+ 	}
+ 
+-	return 0;
++	/* -EBUSY: the destruction kept the controller, and this handle takes no second detach. */
++	return rc == -EBUSY ? rc : 0;
+ }
+ 
+ int
+@@ -191,6 +192,8 @@ spdk_nvme_detach_poll_async(struct spdk_nvme_detach_ctx *detach_ctx)
+ 		if (rc == -EAGAIN) {
+ 			/* If not -EAGAIN, ctx was freed by nvme_ctrlr_detach_poll_async(). */
+ 			TAILQ_INSERT_HEAD(&detach_ctx->head, ctx, link);
++		} else if (rc == -EBUSY) {
++			detach_ctx->kept = true;
+ 		}
+ 	}
+ 
+@@ -198,8 +201,9 @@ spdk_nvme_detach_poll_async(struct spdk_nvme_detach_ctx *detach_ctx)
+ 		return -EAGAIN;
+ 	}
+ 
++	rc = detach_ctx->kept ? -EBUSY : 0;
+ 	free(detach_ctx);
+-	return 0;
++	return rc;
+ }
+ 
+ void
+diff --git a/lib/nvme/nvme_ctrlr.c b/lib/nvme/nvme_ctrlr.c
+--- a/lib/nvme/nvme_ctrlr.c
++++ b/lib/nvme/nvme_ctrlr.c
+@@ -505,8 +505,17 @@ spdk_nvme_ctrlr_alloc_io_qpair(struct spdk_nvme_ctrlr *ctrlr,
+ 		NVME_CTRLR_ERRLOG(ctrlr, "nvme_transport_ctrlr_connect_io_qpair() failed\n");
+ 		nvme_ctrlr_proc_remove_io_qpair(qpair);
+ 		TAILQ_REMOVE(&ctrlr->active_io_qpairs, qpair, tailq);
+-		spdk_bit_array_set(ctrlr->free_io_qids, qpair->id);
+-		nvme_transport_ctrlr_delete_io_qpair(ctrlr, qpair);
++		if (qpair->ring_given) {
++			/*
++			 * The controller may hold the address of a ring of this queue pair, so the queue
++			 * pair keeps its rings on the kept list, and its queue ID until a reset. A reset
++			 * connects no kept queue pair, and a destruction frees one only behind a disabled read.
++			 */
++			TAILQ_INSERT_TAIL(&ctrlr->kept_io_qpairs, qpair, tailq);
++		} else {
++			spdk_bit_array_set(ctrlr->free_io_qids, qpair->id);
++			nvme_transport_ctrlr_delete_io_qpair(ctrlr, qpair);
++		}
+ 		qpair = NULL;
+ 		goto unlock;
+ 	}
+@@ -1135,7 +1144,7 @@ nvme_ctrlr_shutdown_set_cc_done(void *_ctx, uint64_t value, const struct spdk_nv
+ 		return;
+ 	}
+ 
+-	if (ctrlr->opts.no_shn_notification) {
++	if (ctrlr->opts.no_shn_notification && !ctrlr->init_gave_adminq) {
+ 		ctx->shutdown_complete = true;
+ 		return;
+ 	}
+@@ -1151,6 +1160,11 @@ nvme_ctrlr_shutdown_set_cc_done(void *_ctx, uint64_t value, const struct spdk_nv
+ 	NVME_CTRLR_DEBUGLOG(ctrlr, "RTD3E = %" PRIu32 " us\n", ctrlr->cdata.rtd3e);
+ 	ctx->shutdown_timeout_ms = SPDK_CEIL_DIV(ctrlr->cdata.rtd3e, 1000);
+ 	ctx->shutdown_timeout_ms = spdk_max(ctx->shutdown_timeout_ms, 10000);
++	if (ctrlr->init_gave_adminq) {
++		/* CAP.TO bounds the time from CC.EN = 0 to CSTS.RDY = 0. */
++		ctx->shutdown_timeout_ms = spdk_max(ctx->shutdown_timeout_ms,
++						    (uint32_t)ctrlr->cap.bits.to * 500);
++	}
+ 	NVME_CTRLR_DEBUGLOG(ctrlr, "shutdown timeout = %" PRIu32 " ms\n", ctx->shutdown_timeout_ms);
+ 
+ 	ctx->shutdown_start_tsc = spdk_get_ticks();
+@@ -1174,7 +1188,21 @@ nvme_ctrlr_shutdown_get_cc_done(void *_ctx, uint64_t value, const struct spdk_nv
+ 	assert(value <= UINT32_MAX);
+ 	cc.raw = (uint32_t)value;
+ 
+-	if (ctrlr->opts.no_shn_notification) {
++	if (ctrlr->init_gave_adminq) {
++		union spdk_nvme_csts_register csts = spdk_nvme_ctrlr_get_regs_csts(ctrlr);
++
++		if (cc.bits.en && (csts.raw == SPDK_NVME_INVALID_REGISTER_VALUE || !csts.bits.rdy)) {
++			/*
++			 * The enable has not completed, or the status is unreadable. A CSTS.RDY of 0
++			 * behind a clear of CC.EN proves a disable only where CSTS.RDY read 1 first,
++			 * so CC.EN stays set and the destruction keeps the controller.
++			 */
++			ctx->shutdown_complete = true;
++			return;
++		}
++		/* A failed initialization ends in a disable, and the poll waits for CSTS.RDY to clear. */
++		cc.bits.en = 0;
++	} else if (ctrlr->opts.no_shn_notification) {
+ 		NVME_CTRLR_INFOLOG(ctrlr, "Disable SSD without shutdown notification\n");
+ 		if (cc.bits.en == 0) {
+ 			ctx->shutdown_complete = true;
+@@ -1269,7 +1297,7 @@ nvme_ctrlr_shutdown_poll_async(struct spdk_nvme_ctrlr *ctrlr,
+ 	ms_waited = (spdk_get_ticks() - ctx->shutdown_start_tsc) * 1000 / spdk_get_ticks_hz();
+ 	csts.raw = ctx->csts.raw;
+ 
+-	if (csts.bits.shst == SPDK_NVME_SHST_COMPLETE) {
++	if (ctrlr->init_gave_adminq ? !csts.bits.rdy : csts.bits.shst == SPDK_NVME_SHST_COMPLETE) {
+ 		NVME_CTRLR_DEBUGLOG(ctrlr, "shutdown complete in %u milliseconds\n", ms_waited);
+ 		return 0;
+ 	}
+@@ -4134,6 +4162,7 @@ nvme_ctrlr_process_init(struct spdk_nvme_ctrlr *ctrlr)
+ 			NVME_CTRLR_ERRLOG(ctrlr, "Transport controller ready step failed: rc %d\n", rc);
+ 			nvme_ctrlr_set_state(ctrlr, NVME_CTRLR_STATE_ERROR, NVME_TIMEOUT_INFINITE);
+ 		} else {
++			ctrlr->init_gave_adminq = false;
+ 			nvme_ctrlr_set_state(ctrlr, NVME_CTRLR_STATE_READY, NVME_TIMEOUT_INFINITE);
+ 		}
+ 		break;
+@@ -4264,6 +4293,7 @@ nvme_ctrlr_construct(struct spdk_nvme_ctrlr *ctrlr)
+ 	ctrlr->is_destructed = false;
+ 
+ 	TAILQ_INIT(&ctrlr->active_io_qpairs);
++	TAILQ_INIT(&ctrlr->kept_io_qpairs);
+ 	STAILQ_INIT(&ctrlr->queued_aborts);
+ 	ctrlr->outstanding_aborts = 0;
+ 
+@@ -4330,6 +4360,15 @@ nvme_ctrlr_destruct_finish(struct spdk_nvme_ctrlr *ctrlr)
+ 	nvme_ctrlr_free_processes(ctrlr);
+ }
+ 
++static uint64_t g_nvme_kept_ctrlrs;
++
++/* The controllers this process kept behind a failed initialization, counted from its start. */
++uint64_t
++spdk_nvme_kept_ctrlr_count(void)
++{
++	return __atomic_load_n(&g_nvme_kept_ctrlrs, __ATOMIC_RELAXED);
++}
++
+ void
+ nvme_ctrlr_destruct_async(struct spdk_nvme_ctrlr *ctrlr,
+ 			  struct nvme_ctrlr_detach_ctx *ctx)
+@@ -4361,6 +4400,7 @@ nvme_ctrlr_destruct_poll_async(struct spdk_nvme_ctrlr *ctrlr,
+ 			       struct nvme_ctrlr_detach_ctx *ctx)
+ {
+ 	struct spdk_nvme_ns *ns, *tmp_ns;
++	struct spdk_nvme_qpair *qpair, *tmp;
+ 	int rc = 0;
+ 
+ 	if (!ctx->shutdown_complete) {
+@@ -4371,6 +4411,26 @@ nvme_ctrlr_destruct_poll_async(struct spdk_nvme_ctrlr *ctrlr,
+ 		/* Destruct ctrlr forcefully for any other error. */
+ 	}
+ 
++	if (ctrlr->init_gave_adminq || !TAILQ_EMPTY(&ctrlr->kept_io_qpairs)) {
++		if (!spdk_nvme_ctrlr_get_regs_cc(ctrlr).bits.en &&
++		    !spdk_nvme_ctrlr_get_regs_csts(ctrlr).bits.rdy) {
++			/* A disabled controller holds no queue, so a kept queue pair is freed with no Delete command. */
++			ctrlr->prepare_for_reset = true;
++			TAILQ_FOREACH_SAFE(qpair, &ctrlr->kept_io_qpairs, tailq, tmp) {
++				TAILQ_REMOVE(&ctrlr->kept_io_qpairs, qpair, tailq);
++				nvme_transport_ctrlr_delete_io_qpair(ctrlr, qpair);
++			}
++		} else if (ctrlr->init_gave_adminq) {
++			/*
++			 * The controller holds the admin queue addresses and reads enabled or ready, so
++			 * the controller, its admin and kept queue pairs and its device stay allocated.
++			 */
++			NVME_CTRLR_ERRLOG(ctrlr, "kept: CC.EN or CSTS.RDY reads set behind a failed initialization\n");
++			__atomic_add_fetch(&g_nvme_kept_ctrlrs, 1, __ATOMIC_RELAXED);
++			return -EBUSY;
++		}
++	}
++
+ 	if (ctx->cb_fn) {
+ 		ctx->cb_fn(ctrlr);
+ 	}
+diff --git a/lib/nvme/nvme_internal.h b/lib/nvme/nvme_internal.h
+--- a/lib/nvme/nvme_internal.h
++++ b/lib/nvme/nvme_internal.h
+@@ -491,6 +491,9 @@ struct spdk_nvme_qpair {
+ 	/* The user is destroying qpair */
+ 	uint8_t					destroy_in_progress: 1;
+ 
++	/* A Create I/O Completion Queue command of this queue pair was submitted. */
++	uint8_t					ring_given: 1;
++
+ 	/* Number of IO outstanding at transport level */
+ 	uint16_t				queue_depth;
+ 
+@@ -996,6 +999,9 @@ struct spdk_nvme_ctrlr {
+ 
+ 	bool				is_disconnecting;
+ 
++	/* An initialization short of the ready state gave the controller the admin queue addresses. */
++	bool				init_gave_adminq;
++
+ 	bool				needs_io_msg_update;
+ 
+ 	uint16_t			max_sges;
+@@ -1073,6 +1079,9 @@ struct spdk_nvme_ctrlr {
+ 	struct spdk_bit_array		*free_io_qids;
+ 	TAILQ_HEAD(, spdk_nvme_qpair)	active_io_qpairs;
+ 
++	/* Queue pairs whose connect failed behind a submitted Create I/O Completion Queue. */
++	TAILQ_HEAD(, spdk_nvme_qpair)	kept_io_qpairs;
++
+ 	struct spdk_nvme_ctrlr_opts	opts;
+ 
+ 	uint64_t			quirks;
+@@ -1137,6 +1146,8 @@ struct spdk_nvme_ctrlr {
+ 
+ struct spdk_nvme_detach_ctx {
+ 	TAILQ_HEAD(, nvme_ctrlr_detach_ctx)	head;
++	/* A destruction of this batch kept its controller. */
++	bool					kept;
+ };
+ 
+ struct spdk_nvme_probe_ctx {
+@@ -1321,6 +1332,7 @@ void	nvme_ctrlr_destruct_async(struct spdk_nvme_ctrlr *ctrlr,
+ int	nvme_ctrlr_destruct_poll_async(struct spdk_nvme_ctrlr *ctrlr,
+ 				       struct nvme_ctrlr_detach_ctx *ctx);
+ void	nvme_ctrlr_fail(struct spdk_nvme_ctrlr *ctrlr, bool hot_remove);
++uint64_t spdk_nvme_kept_ctrlr_count(void);
+ int	nvme_ctrlr_process_init(struct spdk_nvme_ctrlr *ctrlr);
+ void	nvme_ctrlr_disable(struct spdk_nvme_ctrlr *ctrlr);
+ int	nvme_ctrlr_disable_poll(struct spdk_nvme_ctrlr *ctrlr);
+diff --git a/lib/nvme/nvme_pcie.c b/lib/nvme/nvme_pcie.c
+--- a/lib/nvme/nvme_pcie.c
++++ b/lib/nvme/nvme_pcie.c
+@@ -1004,6 +1004,7 @@ nvme_pcie_ctrlr_enable(struct spdk_nvme_ctrlr *ctrlr)
+ 	struct nvme_pcie_qpair *padminq = nvme_pcie_qpair(ctrlr->adminq);
+ 	union spdk_nvme_aqa_register aqa;
+ 
++	ctrlr->init_gave_adminq = true;
+ 	if (nvme_pcie_ctrlr_set_asq(pctrlr, padminq->cmd_bus_addr)) {
+ 		SPDK_ERRLOG("set_asq() failed\n");
+ 		return -EIO;
+diff --git a/lib/nvme/nvme_pcie_common.c b/lib/nvme/nvme_pcie_common.c
+--- a/lib/nvme/nvme_pcie_common.c
++++ b/lib/nvme/nvme_pcie_common.c
+@@ -589,6 +589,8 @@ _nvme_pcie_ctrlr_create_io_qpair(struct spdk_nvme_ctrlr *ctrlr, struct spdk_nvme
+ 		nvme_qpair_set_state(qpair, NVME_QPAIR_DISCONNECTED);
+ 		return rc;
+ 	}
++	/* The admin queue holds a command that names a ring of this queue pair. */
++	qpair->ring_given = 1;
+ 	pqpair->pcie_state = NVME_PCIE_QPAIR_WAIT_FOR_CQ;
+ 	return 0;
+ }

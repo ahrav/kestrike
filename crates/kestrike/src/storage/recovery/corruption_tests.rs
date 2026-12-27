@@ -77,6 +77,7 @@ labels! {
     /// Why the block open rejects a root block.
     UNDECODABLE: Undecodable {
         Invalid => "root-invalid",
+        Blank => "root-invalid",
         Unsupported { .. } => "root-unsupported",
         Foreign { .. } => "root-foreign",
         ForeignLayout => "root-format",
@@ -912,6 +913,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "volume::warm::read_tests",
         include_str!("../volume/warm_read_tests.rs"),
+    ),
+    (
+        "volume::warm::read_tests::lost_unit_tests",
+        include_str!("../volume/warm_lost_unit_tests.rs"),
     ),
     (
         "volume::warm::tests",

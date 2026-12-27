@@ -83,19 +83,23 @@ pub(super) struct Words {
     at: [String; 2],
 }
 
+fn named(short: &str, holds: bool) -> Result<(), String> {
+    holds.then_some(()).ok_or_else(|| Reader::name(short))
+}
+
 pub(super) fn words(var: Var<'_>) -> Result<Words, String> {
     let reader = Reader(var);
     let formed = |short: &str, form: fn(&str) -> bool| {
         let word = reader.text(short)?;
-        Reader::held(short, form(&word)).map(|()| word)
+        named(short, form(&word)).map(|()| word)
     };
     let (former, successor) = (formed(FORMER, celled)?, formed(SUCCESSOR, celled)?);
-    Reader::held(SUCCESSOR, former != successor)?;
+    named(SUCCESSOR, former != successor)?;
     let (asked, detached) = (formed(ASKED, instant)?, formed(DETACHED, instant)?);
-    Reader::held(DETACHED, asked <= detached)?;
+    named(DETACHED, asked <= detached)?;
     let at = [formed(LISTED[0], instant)?, formed(LISTED[1], instant)?];
-    Reader::held(LISTED[0], detached < at[0])?;
-    Reader::held(LISTED[1], at[0] < at[1])?;
+    named(LISTED[0], detached < at[0])?;
+    named(LISTED[1], at[0] < at[1])?;
     if boundary::instance().as_deref() != Some(former.as_str()) {
         let name = Reader::name(FORMER);
         return Err(format!("{name}: it is this host's own instance ID"));
@@ -266,14 +270,14 @@ pub(super) fn refusal(var: Var<'_>) -> Result<Refusal, String> {
     let reader = Reader(var);
     let formed = |short: &str, form: &dyn Fn(&str) -> bool| {
         let word = reader.text(short)?;
-        Reader::held(short, form(&word)).map(|()| word)
+        named(short, form(&word)).map(|()| word)
     };
     let successor = formed(SUCCESSOR, &celled)?;
     let asked = formed(ATTACH_ASKED, &instant)?;
     formed(CODE, &|code| code == PROVIDER_CODE)?;
     let volume = formed(VOLUME, &|volume| VolumeId::new(volume).is_some())?;
     let former = boundary::instance().ok_or("this host's instance ID is unread")?;
-    Reader::held(SUCCESSOR, former != successor)?;
+    named(SUCCESSOR, former != successor)?;
     Ok(Refusal {
         former,
         successor,
@@ -441,8 +445,15 @@ pub(super) fn asked_standby(
     };
     if laid {
         let layout = floor_layout().ok_or("the laid volume record's layout")?;
-        let written = (reconciler.provision(active, layout).map(drop))
-            .and_then(|()| reconciler.record_attach(active, owner, ERA).map(drop));
+        let written = (reconciler
+            .provision(
+                shard,
+                active,
+                layout,
+                crate::failover::records::Reach::Shared,
+            )
+            .map(drop))
+        .and_then(|()| reconciler.record_attach(active, owner, ERA).map(drop));
         written.map_err(|error| shown("laid volume record", &error))?;
     }
     let standby = owner.get().checked_add(1);
@@ -452,6 +463,7 @@ pub(super) fn asked_standby(
         instance: InstanceId::new(successor).ok_or("the successor's instance ID")?,
         unbound: &[],
         listing: None,
+        stated: &[],
     };
     let bounds = Bounds::new(2, 1, 10_000_000, 10, 100_000, 0);
     let bounds = bounds.map_err(|error| shown("bounds", &error))?;

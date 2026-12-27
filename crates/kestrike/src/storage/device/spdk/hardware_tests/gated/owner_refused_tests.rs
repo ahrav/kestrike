@@ -7,6 +7,7 @@ use crate::host::exit_tests::RERUNS;
 use crate::host::fallback::Fallback;
 use crate::host::incarnation::Fell;
 use crate::host::link::Status;
+use crate::host::time_namespace::Refused;
 use crate::host::{Exit, Rerun};
 use crate::storage::store_tests::shard;
 use crate::storage::{AttachError, LoadCause, LoadRefusal, OpenReason};
@@ -50,6 +51,34 @@ fn a_refused_volume_attach_is_coded_by_its_fault_and_a_held_load_by_its_open_rea
     );
 }
 
+#[test]
+fn an_incarnation_its_time_namespace_check_refused_is_coded_by_the_refusal_s_text_with_its_exit() {
+    let refusal = Refused::Unverified {
+        kind: std::io::ErrorKind::PermissionDenied,
+    };
+    let ended = |exit: Exit| {
+        let cause = Cause::TimeNamespace(refusal);
+        refused((&exit, cause, None), (None, Ok(())), (None, None, None))
+    };
+    let text = "time_namespace::Refused::Unverified kind=PermissionDenied path=/proc/thread-self/ns rule=ONE-TIME-NAMESPACE";
+    let ending = ended(Exit::Rerun(Rerun::TimeNamespace));
+    assert_eq!(
+        (ending.code.as_str(), ending.reason.as_deref()),
+        (text, Some("Exit::Rerun(TimeNamespace)"))
+    );
+    assert!(matches!(ending.stopped, Stopped::Clean));
+    let ending = ended(Exit::Rerun(Rerun::Unwound));
+    assert_eq!(
+        (ending.code.as_str(), ending.reason.as_deref()),
+        (text, Some("Exit::Rerun(Unwound)"))
+    );
+    let ending = ended(Exit::Fault("lane".to_owned()));
+    assert_eq!(
+        (ending.code.as_str(), ending.reason.as_deref()),
+        (text, Some("lane"))
+    );
+}
+
 /// The ending of a refused open whose code is its exit's is coded by the rerun's kind, for each kind of the table
 /// the exit's cases keep by hand, so that code tells one rerun from another. An ending that another value codes
 /// keeps the kind elsewhere: a fallen bring-up is coded by its open reason and carries the exit's code as its
@@ -67,10 +96,12 @@ fn a_rerun_is_coded_by_its_kind_for_every_kind_of_the_exit_s_table() {
             Rerun::Unwound => "Exit::Rerun Unwound",
             Rerun::Takeover => "Exit::Rerun Takeover",
             Rerun::RoleChanged => "Exit::Rerun RoleChanged",
+            Rerun::RoleUnsettled => "Exit::Rerun RoleUnsettled",
             Rerun::Records => "Exit::Rerun Records",
             Rerun::Unactivated => "Exit::Rerun Unactivated",
             Rerun::Withdrawn => "Exit::Rerun Withdrawn",
             Rerun::Planned => "Exit::Rerun Planned",
+            Rerun::TimeNamespace => "Exit::Rerun TimeNamespace",
         };
         let exit = Exit::Rerun(kind);
         let cause = Cause::Exit(exit.clone());

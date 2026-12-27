@@ -291,7 +291,7 @@ where
     taken.done("record_attach", "recorded");
     taken.held("add_spare", reconciler.add_spare(shard, target, &attached))?;
     taken.done("add_spare", "named");
-    let witness = reconciler.displacement(&gate, shard, target, (spare, host), &[]);
+    let witness = reconciler.displacement(&gate, shard, target, (spare, host), &[], &[]);
     let witness = taken.held("displacement", witness)?;
     taken.done(
         "displacement",

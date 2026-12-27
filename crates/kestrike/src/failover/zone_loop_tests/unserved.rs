@@ -100,9 +100,13 @@ impl Stopped {
         }
         prepare(&mut fixture);
         let reporting = |number: &u64| !lost.contains(number) && !silent.contains(number);
+        let waiting = VolumeEntry {
+            named: Some(true),
+            ..at_tenure(&record, RecordedRole::Standby, Phase::Standby)
+        };
         Self {
             before,
-            standby: at_tenure(&record, RecordedRole::Standby, Phase::Standby),
+            standby: waiting,
             reporting: (1..=fixture.hosts).filter(reporting).collect(),
             ticks: 0,
             fixture,

@@ -29,7 +29,7 @@ use crate::failover::attachments::Unlisted;
 use crate::failover::loss::{CreateError, Health, ListedLayout, Provider, Receipt};
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{
-    CoveragePage, Layout, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    CoveragePage, Layout, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::restart::LocalSource;
 use crate::storage::owner_fixture::TestPlatform;
@@ -900,7 +900,12 @@ fn a_coverage_page_missing_or_past_its_cap_at_the_change_refuses_the_spare_s_ope
             entries: vec![0; cap],
             ..read.value().clone()
         };
-        client.replace(&read, long).unwrap();
+        crate::soak::planted(
+            &cell.setup.lock,
+            Key::Page(shard, 0),
+            read.version(),
+            long.encode(),
+        );
     };
     let over: Damage = |cell| {
         use crate::storage::page_coverage::{ENTRY_LEN, page_len, page_of};
@@ -925,7 +930,12 @@ fn a_coverage_page_missing_or_past_its_cap_at_the_change_refuses_the_spare_s_ope
         };
         assert!(page_len(count - 1) <= cap && over.encoded_len() == page_len(count));
         assert!(over.encoded_len() > cap, "one entry over the cap");
-        client.replace(&read, over).unwrap();
+        crate::soak::planted(
+            &cell.setup.lock,
+            Key::Page(shard, 0),
+            read.version(),
+            over.encode(),
+        );
     };
     let missing: Damage = |cell| {
         let store = cell.base.state.join(crate::soak::STORE_DIR);
@@ -979,7 +989,13 @@ fn an_invalidation_lost_across_the_change_admits_the_covered_fill_and_fails_rule
             entries: Vec::new(),
             ..read.value().clone()
         };
-        client.replace(&read, emptied).unwrap();
+        let bytes = emptied.encode();
+        crate::soak::planted(
+            &cell.setup.lock,
+            Key::Page(shard, page),
+            read.version(),
+            bytes,
+        );
     }
     drop(client);
     assert!(covering > 0, "premise: the pages held A's invalidations");
@@ -1444,7 +1460,7 @@ fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_sta
         let former = identity(&cell.base, &serial(&cell.ahead_volume()), NODES.0);
         let state = cell.base.state.clone();
         let cut = |volumes, units| {
-            std::fs::write(state.join(staging), b"").unwrap();
+            std::fs::write(state.join(staging), b"x").unwrap();
             faithful(volumes, units)
         };
         let refused = act_with(&mut cell, cut).unwrap_err();

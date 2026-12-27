@@ -10,7 +10,8 @@ row's `runbook` is the `id` of an index entry. A paging alarm is a row with
 
 Read [the header and step contract](#header-and-step-contract) before you write
 or change a runbook. Read [the rules every runbook follows](#rules-every-runbook-follows)
-before you execute one.
+before you execute one. With a host and no page or planned action in hand, start at
+[reading a host you were just given](#reading-a-host-you-were-just-given).
 
 ## Kinds of runbook
 
@@ -66,7 +67,7 @@ Each runbook starts with its title, then a header table with these rows:
 | Row | Content |
 | --- | --- |
 | Owner | The owning role, a parameter. |
-| Revision | The runbook's revision, raised on every change. |
+| Revision | The runbook's revision, raised on every change. A change of a step that another runbook delegates to raises the revision of each runbook that delegates to it as well. |
 | Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status. Write the cell as the plain word: `readiness check` refuses a cell that is, whole, `DRAFT`, `VERIFIED` or `VERIFIED WITH LIMITATIONS` and is not the entry's status, and compares no other cell. |
 | Outcome | The state the procedure ends in. |
 | Applies to / excludes | The conditions it covers, and the nearby ones it hands to another runbook. |
@@ -97,9 +98,22 @@ Each step is a heading `### Step N: <name>` followed by these fields:
 - **Rollback or roll-forward**: how the step is undone, or why it cannot be.
 - **Evidence**: what to record.
 
-Effect classes: READ-ONLY reads state and changes nothing. REVERSIBLE changes
+Effect classes: READ-ONLY reads state and changes no state of the system; where such a step
+saves what it read, its Evidence row names the new private file. REVERSIBLE changes
 state that a later step or a second run can return. IRREVERSIBLE changes state
 that nothing returns, such as a released replacement or a deleted volume.
+
+A REVERSIBLE or IRREVERSIBLE step is an acting step, and its one Effect holds for
+all its lines. **In the Action and the Deviation of an acting step, a line marked
+"Read:" changes nothing, also when it is run alone.** The mark stands directly
+ahead of the command it covers and covers that one command, so a sentence can hold
+a marked read beside an act. A line there with no mark
+counts as an act, and a command that makes a private copy, takes a lock or creates a
+file carries no mark. The fields Target proof, Expected invariant and Evidence hold
+observations by their definition, so their lines take no mark, and a command of
+any other field counts under the step's Effect. RB-bind-volume
+carries the marks. No other runbook carries one, so each command of an Action or a
+Deviation of an acting step counts as an act there.
 
 ## Rehearsal
 
@@ -227,9 +241,11 @@ neither shows that those bytes are the ones the executor met. The recorded
 digests cover the runbook, the parts of this README it links with the sources
 they cite, and each action's source. The other files of the comparison stand
 outside them: a later change of a script, a unit file, a data file or a
-delegated runbook moves no digest and reads no entry `STALE`, so a new
-rehearsal follows such a change by the recorder's word alone. The entry then
-takes these members:
+delegated runbook moves no digest of the entry that delegates to it, and that
+entry reads no `STALE` for the change, so a new rehearsal of it follows such a
+change by the recorder's word alone. A delegated runbook is the file of its own entry, and a
+change of it reads that entry `STALE` where the entry holds a recorded digest.
+The entry of a recorded rehearsal then takes these members:
 
 - `status` reads `VERIFIED`, or `VERIFIED WITH LIMITATIONS` with each limit as
   a text of `limitations`. `VERIFIED` keeps `limitations` empty. A rehearsal
@@ -274,10 +290,13 @@ stands outside the fenced blocks and comments `check`'s scan of the page
 reads. `check` also reads every line of the page as raw text, inside a fence,
 a comment, a quote and a list as well. A line that holds a run of `#` and then
 the word `step` in any case, with no letter and no digit between them, looks
-like a step heading. A run of one or two `#` needs at least one character
-between it and the word, so a link to a `#step-` anchor is no such line. A
-heading whose anchor opens with `step-` looks like a step heading too, so
-markup inside the word does not hide it. Each such line is a step heading the
+like a step heading. A run of one or two `#` needs, directly behind it, a character that is no `#`,
+no letter and no digit, so a link to a `#step-` anchor is no such line. A
+heading whose anchor is `step` or opens with `step-`, its `_` left out, looks like a step heading too, so
+markup inside the word does not hide it. `check` reads such a heading behind quote and list
+markers and on a line that its scan places in a fence or a comment, and it reads so the first line
+of a paragraph directly above a line of `=` or `-`, with each line of that paragraph that opens a
+list item or a deeper quote. It reads each line with its character references decoded as well. Each such line is a step heading the
 rule counts, or `check` refuses the plain `VERIFIED` entry and names the first
 such line by its number and its text. So a step written behind a quote or list
 marker, under emphasis marks, in lower case, with a label of no digit, under
@@ -346,7 +365,13 @@ names the member at fault as a path from the index's top.
   file type: a change of the reconciler's unit file
   `crates/kestrike-reconciler/kestrike-reconciler.service` revises
   RB-control-plane and RB-store-degraded in the same change, as the first rule
-  of this list states for an entry point, and a change of
+  of this list states for an entry point, a change of the owner supervisor's
+  unit file `crates/kestrike-aws/kestrike-owner@.service` revises
+  RB-activation, whose step 1 states that unit's settings, raises its
+  revision and changes the rows of the word table
+  `crates/kestrike-tools/tests/readiness_words/tables/owner-unit.json`, which
+  pairs the unit's lines with the sentences that quote them, in the same
+  change, and a change of
   `scripts/bind-holders.sh`, which step 2 of RB-bind-volume runs, revises
   RB-bind-volume and raises its revision in the same change. So does a
   change of the bind unit `crates/kestrike/kestrike-bind.service`, whose
@@ -469,6 +494,48 @@ names the member at fault as a path from the index's top.
 
 Procedures name these reads instead of repeating them.
 
+### Reading a host you were just given
+
+These reads change nothing on the host. Take them in this order.
+
+1. **The control plane.** The unit's state and its journal come ahead of any read
+   of `status.json`, as
+   [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+   reads them. Where the run that is read has published nothing, by the match
+   that [reading the reconciler status](#reading-the-reconciler-status) states,
+   or where the journal gives no answer, make no read of `status.json` or of any
+   other name in `{state_dir}`, and go by that runbook. Elsewhere take that
+   section's first read of the document twice, over one
+   `tick_us` apart, 10 s by default: a second document that differs from the first
+   shows a service that publishes, and an equal one shows nothing.
+2. **The volume's driver.** As root, the first block of
+   [RB-bind-volume step 1](RB-bind-volume.md#step-1-read-the-volumes-type-and-name-the-controller-and-the-namespace)
+   with `{volume_id}`. A driver link that ends in `/nvme`: the volume is on the
+   kernel's driver. `stop: no controller carries the serial`: it is not
+   attached, or it is bound already. Behind either, that step's Deviation holds
+   the two reads of a standing bind: the addresses on `vfio-pci`, and the state
+   directory's record through `kestrike-inspect bind-record`. A record of another
+   state directory stays unseen.
+3. **The store.** The commands of [reading a store record](#reading-a-store-record)
+   with the key `volume#{volume_id}`: its `shard:` line names the
+   shard. Then with `shard#<shard>`: `owner:` names the owner by its fleet number.
+4. **The clock.** [The clock probe](#reading-the-clock-probe) is the read. Check 12.12
+   of [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)
+   states what a reader trusts on each architecture.
+5. **The programs that run.**
+   `ps -ww -C kestrike-bind,kestrike-client,kestrike-soak -o pid,user,lstart,args`
+   prints one line for each, and its heading alone where none runs. Save or send a
+   `kestrike-client` line up to its `--` alone, as RB-bind-volume's entry
+   conditions state.
+6. **The soak's receipt and the device's acceptance record.** No runbook names
+   where a site keeps them: its operator file names the place, `{soak_receipts}`
+   for its soak receipts and `{acceptance_records}` for its acceptance outputs,
+   and where it names none, ask `{escalation_owner}`.
+   [RB-bind-volume](RB-bind-volume.md#the-soaks-inputs-refusals-and-verdict)
+   states how a receipt is read, and
+   [RB-hold-device](RB-hold-device.md#a-recorded-acceptance-output) how an
+   acceptance output is, which routes no hold.
+
 ### Reading the reconciler status
 
 The zone reconciler service replaces `status.json` in its state directory on
@@ -477,10 +544,10 @@ and prints one status line, as
 [the reconciler guide](../../agents/reconciler.md#status-output) states. The
 document holds the zone's fields, among them `tick`, `observed_us`,
 `observed_at_us`, `run`, `directory_version`, `directory_read`, `client`,
-`store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `owed`, `holds`, `verdicts`,
+`store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `unit_holders`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
-(`shard`, `state` and its fields, `blocker`, `closed`, `target`,
-`exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `class`). The state and blocker names are those of
+(`shard`, `state` and its fields, `blocker`, `limit`, `closed`, `target`,
+`exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `moved`, `class`). The state and blocker names are those of
 `ShardState` and `Blocker` in
 `crates/kestrike/src/failover/zone_loop/status.rs`. A row's `class` is the
 serving class its tick counted for the shard: `Served`, `Recovering`,
@@ -501,26 +568,63 @@ the two bounds as the loop uses them. `directory_read` states what became of the
 with the `kind` of the failed open or read
 ([the reconciler guide](../../agents/reconciler.md#status-output) states both). A document carries `run` and
 `directory_read` from `"format": 8` on; a document below it prints `null` for both, and `null` counts for
-nothing. `status.json` prints variant names
+nothing. A row's `limit` names
+the limit of the configuration that its shard's start or attach step waits
+behind, `AttachStartsPerWindow` or `EnrollInflightMax`, and reads `null` for
+every other row. `unit_holders` lists the shard and host of each unit the
+tick's admission counted against `enroll_inflight_max`
+([the reconciler guide](../../agents/reconciler.md#status-output) states both
+members). A document carries `limit` and
+`unit_holders` from `"format": 9` on. A row's `moved` is `null`, or, while the loop holds the
+shard as moved and unserved, the `count` of owner changes the loop counts for it and the loop time `last_us` of
+the last one (the `moved-unserved` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)); a document
+carries `moved` from `"format": 10` on. `status.json` prints variant names
 (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
 status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook
 names a value in the form of the field it reads.
 
-Read the unit's state and its journal ahead of the reads below, as
+A document counts, and is read, only where the run that is read has
+published. Read the unit's state and its journal ahead of the reads below, as
 [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
-does. Where the unit's last run exited 2, 4 or 126 and no status line of a later
-run stands behind that exit, make no read of `status.json` or of any other
-name in `{state_dir}`, whatever the program's line ahead of that exit reads,
-and go by
+does, and take the proof of a publish from the journal of the invocation
+that is read, the `InvocationID` that `systemctl show` prints for the unit:
+
+```sh
+journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -m 1 '^tick=[0-9][0-9]* zone='
+```
+
+The match takes a status line by its opening words: `tick=`, the tick's
+number, a space and `zone=`. A run prints a status line behind each publish
+and nowhere else
+([the reconciler guide](../../agents/reconciler.md#status-output)), and a
+publish replaces the name `status.json` by the rename of a file the run
+created. A build ahead of this one prints an unknown member's name of a
+refused configuration file as the file spells it, line feeds included, so
+its run that exits 2 can leave a line with those opening words: where the
+invocation that is read ended by exit 2, the match is no proof and no
+document is read. Where the match prints no line, that run has published nothing, and
+the name holds what stood there before the run: an earlier run's document,
+or a file that no run published. Make no read of `status.json` or of any
+other name in `{state_dir}` then, whatever the program's line in the journal
+reads. The one condition covers a run that ended ahead of its first publish
+by exit 1, 2, 4 or 126 or by a signal, a unit whose reply prints no
+`InvocationID`, and a running unit ahead of its first status line, whose
+first document the reading step waits for inside its own timeout. For a run
+that ended, go by
 [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service),
 whose reads of `{state_dir}` for the exit print no content of a file.
-The reads below follow a symbolic link, and a directory file that stands at
-the name `status.json`, or that a link there names, holds the keys of every
-listed host. `init` and `run` refuse such an input by a line of their own
-only where the load passed every earlier check and the state directory
-opened: a start that exits 2 on an earlier check, 4 on the state
-directory, or 126 on the CPU check, finished no comparison and prints no line on it. The comparison
+
+The reads below open the name `status.json` without following a symbolic
+link. At a link there, `dd` prints
+`failed to open '<path>': Too many levels of symbolic links` on standard
+error and exits 1, `jq` prints nothing, and no document was read: escalate
+to `{escalation_owner}` with that line. A directory file that such a link
+names holds the keys of every listed host, and `init` and `run` refuse an
+input that stands in the state directory by a line of their own only where
+the load passed every earlier check and the state directory opened: a start
+that exits 2 on an earlier check, 4 on the state directory, or 126 on the
+CPU check, finished no comparison and prints no line on it. The comparison
 resolves a link at each name the service writes, so a start that made it
 refuses a link at `status.json` that leads to an input. A link placed
 while the unit stands stopped is compared by no start until the next one.
@@ -529,10 +633,10 @@ below choose what a read prints and bound no access: the sudo rule allows
 the file whole.
 
 ```sh
-sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq .
-sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '.shards[] | select(.shard == <shard>)'
-sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '{format, zone, tick, observed_at_us, blocked: [.shards[] | select(.class == "Blocked")]}'
-sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '{format, zone, tick, observed_at_us, part}'
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq .
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '.shards[] | select(.shard == <shard>)'
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_at_us, blocked: [.shards[] | select(.class == "Blocked")]}'
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_at_us, part}'
 journalctl -u kestrike-reconciler --since '{since}'
 ```
 
@@ -551,7 +655,7 @@ the same in every time zone, and records it beside its time in UTC. In a `jq` fi
 `stat -c %Z` or of `systemctl show --timestamp=unix`. This paragraph is the home of that recipe: a step names
 it and gives the reading it applies to.
 
-The read role's one sudo rule allows exactly `/usr/bin/cat -- {state_dir}/status.json`
+The read role's one sudo rule allows exactly `/usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none`
 as `{reconciler_user}`; the directory file, the status key file and `watermark`
 stay unreadable to it. Judge liveness by whether new documents keep arriving:
 `status.json` stays after the service stops, and after a tick whose publish
@@ -590,6 +694,38 @@ run, by the unit's `InvocationID` as
 reads it; a count that fell is a new run's count and shows nothing of the
 events between.
 
+`gate` holds one tick's reading of the deploy gate, or `null` while the loop
+holds no open deploy phase. From `"format": 11` on it carries, beside `state`
+and `reason`: `hold_alarm`, `unreleased`, `transfers`, `moves`, `rebuilt`, `halt`,
+`abandoned` with `abandoned_omitted`, and `release` with its `id`, `target`,
+`until_us`, `on_target`, `canary_released`, `color` and `done`, and from
+`"format": 12` on `abandoned_rows` and `rows_max`, each as
+[the reconciler guide](../../agents/reconciler.md#status-output) defines it.
+Every member is of the tick that gave `state`, and that tick is the last
+deploy phase, or unread survey, before the document's own tick: a command
+that the document's tick decides shows from the next document on. A phase
+that has run neither prints `Held` with `Rebuilding` beside the gate's
+members as they stand. Five rules bound what a
+member shows. Beside `rebuilt` false, a zero in `unreleased`, `transfers`
+or `moves`, an empty `abandoned` and a `null` `release` show nothing of the
+controller's log, which that gate has not taken: record them as unread. A
+document below format 11 holds `state` and `reason` alone:
+read `format` first, and record each other member as unread, never as
+zero, false or empty. A document of format 11 holds neither
+`abandoned_rows` nor `rows_max`: record the two as unread. `release.on_target` and an operation's `exiting` read
+`null` where the tick read no zone or holds no fresh report of the host,
+which is unknown and neither zero nor false. `abandoned` lists at most 32
+operations: where `abandoned_omitted` is above zero the list is cut, and
+the operations it leaves out are read from the controller's action log.
+`abandoned` holds the abandons of the gate that published it and of each
+gate whose record it took: a gate that took the record of the gate before it
+lists that gate's abandons too, and an abandon of a gate whose record was not
+handed on stands in the controller's action log alone.
+
+```sh
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_us, gate}'
+```
+
 ### Reading a host report
 
 A host report entry carries the fields of
@@ -613,7 +749,118 @@ the record's bytes in `val` and its version in `ver`. Read it strongly
 consistent, and take the item's `ver` and its `val` from the same reply
 (`--query 'Item.[ver.N, val.B, wid.B]'`), so the version printed is the version
 of the bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
-decodes the `val` that `base64 -d` gives it on standard input, in bash. Enter
+decodes the `val` that `base64 -d` gives it on standard input, in bash. A read
+has three parts, in this order: the decoder's build, one decode of a record
+this tree tracks, and the commands, the bash block that reads the store.
+
+The block under this paragraph is the build: enter it whole at the checkout's
+root, and enter the command it holds in no other form. Build the
+decoder in a clean checkout of `main`'s head: remove the file
+`target/release/kestrike-record` where the checkout holds one, then run
+`cargo build --release -p kestrike --bin kestrike-record --target-dir target`,
+on a host that holds the native SPDK install the crate links (the build stops and
+names it where it is missing). Give the build the checkout's commit in
+`KESTRIKE_SOURCE_REVISION`, the variable from which the decoder answers
+`--version`: the lines below read the commit as
+`crates/kestrike/help/kestrike-bind.md` reads it for the binder's build, remove
+the file and run that command; the command without the variable builds a
+decoder that records no commit.
+`--target-dir` puts the build under the
+checkout's `target` directory whatever target directory the shell or Cargo's
+configuration names, so behind a build that ends with status 0 a file at
+`target/release/kestrike-record` is the one that build made. Where the build
+fails, or no file stands there behind it, as under a configuration that names a
+build target, stop: correct the configuration and build again.
+
+```sh
+(
+  revision="$(GIT_DIR=.git git rev-parse --verify HEAD 2>/dev/null)" || revision=
+  if [ -n "$revision" ]; then
+    changed="$(GIT_DIR=.git git --no-replace-objects -c core.useReplaceRefs=false --no-optional-locks status --porcelain --untracked-files=no)" || exit
+    [ -z "$changed" ] || revision="$revision-dirty"
+  fi
+  rm -f -- target/release/kestrike-record &&
+    KESTRIKE_SOURCE_REVISION="$revision" cargo build --release -p kestrike --bin kestrike-record --target-dir target
+)
+```
+
+Record that
+checkout's commit (`git rev-parse HEAD`) when it builds, and put the checkout's
+`target/release` directory on `PATH`, since the
+commands call the decoder by its name: at the checkout's root,
+`PATH="$PWD/target/release:$PATH"` puts it ahead of the other entries, in
+each new shell.
+The recorded commit names the decoder that ran only where that name resolved
+to the built file: the commands run what the shell finds under the bare name,
+a function or an alias of that name or an earlier entry of `PATH` among them.
+So ahead of each decode, in the shell that runs the commands, enter
+`hash -r; type -a kestrike-record`, and go on only where its first line names
+the file `kestrike-record` in that checkout's `target/release` directory;
+record that line with the decode. The line shows what the name resolved to
+when it was entered, and a file replaced behind it is not shown. Where it
+names a function, an alias or another file, the decode is of an unknown
+build: correct the shell or `PATH`, and decode again. Behind that line enter
+`kestrike-record --version`, and go on only where it ends with status 0 and
+its first line reads `kestrike-record`, one space and the recorded commit, with
+nothing behind it on that line; record that first line with each decode. The
+lines under it name the record formats the build reads. A first line that
+holds the word `unrecorded` in the commit's place, at status 1, is a build whose
+command gave
+no `KESTRIKE_SOURCE_REVISION`, and a commit with `-dirty` behind it is a build
+of a checkout in which a tracked file differed from that commit: build again
+as above.
+
+A decoder built so runs on a host of the same architecture that holds no such
+install, where that host holds the shared libraries the file names. The file
+names no library of the install: a build on aarch64 names seven,
+`libc.so.6`, `libm.so.6`, `libgcc_s.so.1`, `libcrypto.so.3`, `libssl.so.3`,
+`libuuid.so.1` and `libnuma.so.1`, and the loader takes each from the host
+that runs the file, with what those name in turn, as `libz.so.1` where the
+host's `libcrypto.so.3` names it. On the host that takes the copy, `ldd` on the
+file lists them: go on
+only where it names a file for each. No command of this tree brings the file
+to such a host: copy `target/release/kestrike-record` there, hold `sha256sum`
+of the copy to that of the built file, put the copy's directory on `PATH`, and
+make the reads of `type -a` and of `--version` above on that host, where the
+first line of `type -a` names the copy. A host that lacks one of the libraries
+starts no decoder: the loader names the library on standard error, the
+commands below print that line ahead of `no decoder`, and a step that reads a
+store record there stops at the read and escalates to its runbook's
+escalation owner.
+
+Then, behind the reads of `type -a` and of `--version`, decode once the volume
+record this tree tracks, ahead of any record of the store. At the checkout's
+root the command below
+reads no store, prints the lines under it and ends with status 0; a host that
+holds a copy of the decoder takes a copy of that record's file. Other lines or
+another status show a decoder that is not this build or a file that is not the
+tracked one: stop, and build again.
+
+```sh
+kestrike-record 'volume#vol-0b' < crates/kestrike/src/failover/fixtures/volume-v2.rec
+```
+
+```text
+key: volume#vol-0b
+format: 2
+volume: vol-0b
+state: active
+source: provisioned
+lineage: none
+modification: none
+layout: units 2455207 slots 3 slot_units 818402 entries 33554432
+next: 4
+forced: true
+fence: 12884901898
+shard: none
+pairs: 1
+pair: host 12 exhid e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1 key epoch 3 incarnation 7 attach 3
+events: 2
+event: seq 2 force host 9 era 2 instance none
+event: seq 3 attach host 12 era 8 instance none
+```
+
+The commands below read the store. Enter
 the commands whole, then type or paste the key on one line where they wait.
 The commands read the key in their own subshell, into a name they unset there
 first, as a name reference and then as a variable, so no value, no attribute
@@ -641,9 +888,11 @@ escalation owner.
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
-    1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
-    0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+    1) [ "$refusal" = "$expected: Length" ] || probe='no decoder';;
+    0|2) probe='key refused';; *) probe='no decoder';;
   esac
+  [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
+    printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
   echo "pk: $pk"
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
       get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
@@ -697,7 +946,18 @@ shell holds read-only
 and a key check that ends with status 0 or 2 each print `key refused`: 2 is
 the decoder's status for a key it refuses, and its setup ends with 2 as well
 where it fails, so behind that status the word can name a fault of the host
-and none of the key. A decoder that does not run, or whose key
+and none of the key. Where the key check ran, the commands print on standard
+error, ahead of the word and ahead of `no decoder`, the first line the check
+wrote: a line that quotes the key, as
+`kestrike-record: "shard#7 " is no key of a store record` does for a key with
+a space behind it, is the decoder's refusal of the key as the commands read
+it, and an empty line is a check that wrote nothing, as a failed setup does.
+The first decode above, made again, tells the two apart: where it prints its
+lines at status 0,
+the decoder runs on this host now, and the key's line is at fault or the
+shell is: enter the key again on one whole line in a new shell. Where it
+ends otherwise, the fault is the
+host's or the build's. A decoder that does not run, or whose key
 check ends with a status other than 0, 1 and 2, or with status 1 and another
 message than its refusal of the one byte it is given, prints `no decoder`, each ahead of
 the read; a read that
@@ -742,30 +1002,7 @@ CLI on `PATH` whatever alias or function the shell defines under that name.
 They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with
 `nocasematch` off, so the checks of the reply match ASCII characters alone and
 in their case, and each program the commands start runs under the C locale,
-whatever value, attribute or reference the shell holds under `LC_ALL`. Build the
-decoder in a clean checkout of `main`'s head: remove the file
-`target/release/kestrike-record` where the checkout holds one, then run
-`cargo build --release -p kestrike --bin kestrike-record --target-dir target`,
-on a host that holds the native SPDK install the crate links (the build stops and
-names it where it is missing). `--target-dir` puts the build under the
-checkout's `target` directory whatever target directory the shell or Cargo's
-configuration names, so behind a build that ends with status 0 a file at
-`target/release/kestrike-record` is the one that build made. Where the build
-fails, or no file stands there behind it, as under a configuration that names a
-build target, stop: correct the configuration and build again. Record that
-checkout's commit (`git rev-parse HEAD`) when it builds, put the checkout's
-`target/release` directory on `PATH`, since the
-commands call the decoder by its name, and record the commit with each decode.
-The recorded commit names the decoder that ran only where that name resolved
-to the built file: the commands run what the shell finds under the bare name,
-a function or an alias of that name or an earlier entry of `PATH` among them.
-So ahead of each decode, in the shell that runs the commands, enter
-`hash -r; type -a kestrike-record`, and go on only where its first line names
-the file `kestrike-record` in that checkout's `target/release` directory;
-record that line with the decode. The line shows what the name resolved to
-when it was entered, and a file replaced behind it is not shown. Where it
-names a function, an alias or another file, the decode is of an unknown
-build: correct the shell or `PATH`, and decode again.
+whatever value, attribute or reference the shell holds under `LC_ALL`.
 A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its
@@ -810,7 +1047,7 @@ link's text in quotes, `time-ns=absent` where its process's `ns` directory holds
 `time-ns=unreadable` where the link cannot be read for another cause. The operator compares the link the
 probe printed, and no link of a shell, with the link `ns/time` that `readlink` gives under the process
 directory of the clock daemon, and with the
-link `ns/time_for_children` under that of the process that starts the owner, whose child the owner is; a link
+link `ns/time_for_children` of the process that starts the owner, whose child the owner is, read as RB-activation step 1 reads a starter's link; a link
 that cannot be read, the probe's `time-ns=unreadable` among them, reads the run blocked. An absent `ns/time`
 entry counts as one time namespace only on evidence: where the `ns` directory of the process lists another
 namespace entry and no `time`, which the probe prints for its own process as `time-ns=absent` and the
@@ -936,9 +1173,13 @@ the requester, `{runbook_owner}`, the `{escalation_*}` contacts), places
 (`{reconciler_host}`, `{state_dir}`, `{config}`, `{directory_file}`,
 `{region}`, `{zone_name}`, `{store_table}`, `{evidence_store}`), access
 (`{store_read_role}` and `{ec2_read_role}`, used through the AWS CLI profiles
-`{store_read_profile}` and `{ec2_read_profile}`, and `{directory_lock}`, a
+`{store_read_profile}` and `{ec2_read_profile}`, `{directory_lock}`, a
 lock file the operator file names for one zone's directory file, which an
-edit takes with `flock --nonblock`), tools (`{report_viewer}`) and
+edit takes with `flock --nonblock`, and `{hold_file}`, a file the operator
+file names on each reconciler host for the unit `kestrike-reconciler` of
+that host, which is the lock and the record of the unit's holds as
+[RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
+states them), tools (`{report_viewer}`) and
 the waits, wave values and controller commands each runbook names. A read step
 runs under a read-only role. A runbook that needs a value the operator file
 does not hold stops at that step. For each role slot of RB-activation's step
@@ -964,6 +1205,113 @@ Three rules hold for every runbook:
   `run.directory` of `status.json` is text: it names
   to the operator the file that the unit rereads only under this rule.
 
+Three files go by the words operator file. The operator file of this section
+is the one the runbooks' names resolve from: `activation-records check` reads
+the two role slots' members in it and no other member. The host stop
+controller's `--operator` file and the FIS controller's operator contract are
+two other files, each written for its tool with keys of its own
+([the CI guide](../../agents/ci.md#the-host-stop-controller)); all three tools
+take their file under `--operator`. The game-day catalog
+`verification/readiness/gamedays.json` uses the words in the prerequisite line
+`a staging environment with its accounts, hosts and principals named in the operator file outside the repository`
+and names no file further; for GD-2 the host stop controller's file names the
+caller and the declared instances.
+
+The table lists every parameter the runbooks name. `Kept` says where a value
+comes from. `site`: the site fixes it, and the operator file holds it. `run`:
+one page or one planned action gives it, so the operator file holds no value
+for it and it resolves from that page or action. `record`: it is a reading the
+operator takes and keeps current, on record outside the operator file. A
+length of time, a window, an interval and a deadline are written with their
+unit; a name that ends in `_us` counts microseconds. In a command, a name in
+braces behind `$` or `%` is the shell's or curl's own and no parameter.
+`{directory_edit}` stands in this README alone, which states it where
+[Editing the directory file](#editing-the-directory-file) uses it. So do
+`{soak_receipts}` and `{acceptance_records}`, which
+[reading a host you were just given](#reading-a-host-you-were-just-given)
+states.
+
+Some `site` values are one zone's or one host's, and the operator file holds a
+value for each zone or host. A zone's: `{config}` and the five names of its
+fields, `{zone_name}` among them, `{directory_lock}`, `{reconciler_host}` with
+its `{reconciler_user}` and its `{hold_file}`, `{stall_window}` and, for a zone's return,
+`{instance_control}`, which is one host's for a stop of that host's instance.
+A host's: the names of the two rows on a host that binds a volume. The page or
+the planned action names the zone or the host, and each of these names
+resolves for that one.
+
+A row lifts no block. `{handoff_deadline}`, `{restart_wait}`, `{return_batch}`
+and the three controller names read `TBD - BLOCKS EXECUTION` in their runbooks
+until the owner sets the deadline, the supervisor's rerun period and the batch
+size and fixes the controller's contract: none has a value before that, and a
+step that needs one stops.
+
+| Parameter | What it is | Kept |
+| --- | --- | --- |
+| `{oncall}` | The person on call, who requests and executes. | site |
+| `{approver}` | The second person of a two-person step, a person other than the requester. A role slot of RB-activation's step 13: the help of `activation-records check` states its member of the operator file. | site |
+| `{runbook_owner}` | The owner of the runbooks, each runbook's row Owner, who executes [RB-activation](RB-activation.md). | site |
+| `{escalation_owner}` | The escalation contact for the service. A role slot of RB-activation's step 13 as well, with its member stated by the same help. | site |
+| `{escalation_provider}`, `{escalation_store}`, `{escalation_security}`, `{escalation_network}` | The escalation contacts for the provider, the store, security and the network. | site |
+| `{key_custodian}` | The custodian of the keys, who supplies a host's report and request keys and confirms a key replaced. | site |
+| `{reconciler_host}`, `{reconciler_user}` | The host that runs the zone's reconciler service, and the user that service runs as. | site |
+| `{config}` | The reconciler's configuration file ([the reconciler guide](../../agents/reconciler.md#configuration-file)). | site |
+| `{state_dir}`, `{directory_file}`, `{region}`, `{zone_name}`, `{store_table}` | The reconciler's state directory, the fleet directory file, the AWS region, the availability zone's name and the store's table: the fields `state`, `directory`, `region`, `name` and `table` of `{config}`. | site |
+| `{directory_lock}` | The zone's directory lock: the lock file an edit of `{directory_file}` takes. | site |
+| `{hold_file}` | The lock and the record of the holds of the unit `kestrike-reconciler` on `{reconciler_host}`, which the text below the table provisions. | site |
+| `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
+| `{store_read_profile}`, `{ec2_read_profile}` | The AWS CLI profiles that reach those roles, the value of `--profile`. | site |
+| `{evidence_store}` | Where evidence is recorded. Step C1 of [RB-route-recovery](RB-route-recovery.md) keeps a record there only where the operator file states the store's search by key, its three writes, its record version and its refusals, as that runbook's row Required access names them. | site |
+| `{report_viewer}` | The tool that shows an operator a host report. | site |
+| `{instance_control}` | The instance control of a host or of a zone, which a stop of a host's instance and a zone's return use. | site |
+| `{origin_rate_source}` | The reader of the origin's request rate. | site |
+| `{deploy_controller}`, `{controller_stop}`, `{controller_abandon}` | The deploy controller, its command that stops a zone's deploy dispatch and its command that abandons an action. | site |
+| `{bind_state_dir}`, `{other_state_dir}`, `{client_state_dir}`, `{stray_state_dir}` | On a host that binds a volume: the bind's state directory (`--state-dir`), each other owner's state directory (`--other-state-dir`), where the operator file names one, a client's state directory, and the state directory that the bind of a stray volume was made with, which the evidence of that bind gives as well (step 7 of [RB-retirement](RB-retirement.md)). | site |
+| `{wc_manifest}`, `{bind_checkout}`, `{client_unit}`, `{lock_units}`, `{namespace_units}` | On the same host: the write-combining manifest (`--wc-manifest`), the checkout that holds the commit `kestrike-bind` was built from, a client's unit where the operator file names one, the units that start a process that takes the owner lock of `{bind_state_dir}`, and the units that start the owner of that directory, a hosted client or another process that opens the namespace of `{volume_id}`. | site |
+| `{no_iommu_allowlist}` | The no-IOMMU allowlist: the hosts that bind with no guest IOMMU, for which the bind takes `--allow-no-iommu`. | site |
+| `{bind_host}`, `{volume_id}`, `{since}` | The host and the volume of one bind, and the time a journal read starts from. | run |
+| `{disk_name}`, `{disk_serial}`, `{disk_controller}` | For the bind of an instance's NVMe disk: the name that the operator gives the disk (`--volume`), the serial that the disk's controller reports (`--serial`), and the controller's name under `/sys/class/nvme`. | run |
+| `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` at or above the fit of four checks and three waits for the largest process table of its hosts, which the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states. | site |
+| `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
+| `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
+| `{bypass_review_wait}` | The time within which `{approver}` reviews what `{oncall}` executed in [RB-emergency-stop](RB-emergency-stop.md), whose steps 1 and 2 one person may run under EMERGENCY-BYPASS. | site |
+| `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of step H1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2 and in step K2 of [RB-attach-slots](RB-attach-slots.md). | site |
+| `{store_poll}`, `{zone_hold_review}` | Two intervals: between the reads of RB-store-degraded's step 2, and between the reviews of a zone hold. | site |
+| `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the stall row's window for a zone: six times the zone's configured `report_period_us`, and with another span step 5 of [RB-activation](RB-activation.md) keeps the gate closed. | site |
+| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, and a `{wave_progress_us}` at or below `{wave_window_us}`. | site |
+| `{stall_stop_max}`, `{return_batch}` | Counts: the most other shards of a host that a stop of its owner process may list, and the hosts a zone return starts at a time. | site |
+| `{origin_load_budget}` | The origin request rate a returning zone may add above `{origin_baseline}`. | site |
+| `{security_owner}` | The person who decides that a principal's key is revoked in [RB-client-key](RB-client-key.md), and who holds the principal's new key. | site |
+| `{owner_inventory}`, `{owner_config}` | The operator file's list of the owner configurations that name a client's principal, each with its host, its path and its shard, and the path of one of them on its host. | site |
+| `{client_host}`, `{client_state}` | The host of a principal's service, and the state directory of its `kestrike-client` there (`--state`). `{client_unit}` of RB-client-key is the unit on that host. | site |
+| `{standby_wait}`, `{owner_wait}` | Two waits of RB-client-key: for a restarted standby to wait again, and for the shard of a restarted owner to serve again. | site |
+| `{limit_ms}` | The deadline of a `kestrike-client` request word's request, in milliseconds (`--limit-ms`). The word itself waits up to one minute longer. | site |
+| `{principal}`, `{seed}` | The number of the principal whose key is revoked, and the number that gives a `kestrike-client` request word its keys (`--seed`). | run |
+| `{origin_baseline}`, `{zone_baseline}` | Two readings from before an outage: the zone's origin request rate with its window, and the zone's shard records, with the instance id and the launch time of the owner's host for each record of `Instance` reach and the time of the provider listing that gave them. | record |
+
+`{hold_file}` stands on a local file system that survives a boot, outside
+every directory that a cleaner empties, in a directory that root alone can
+write, and root alone writes the file. The operator provisions it once on
+each reconciler host, as root, ahead of the unit's first start on that host,
+and on a host that takes a zone over ahead of the takeover's first act on
+the former host:
+`( set -o noclobber && printf '%s\n' 'holds kestrike-reconciler v1' > {hold_file} ) && sync {hold_file} && sync "$(dirname {hold_file})"`.
+The `noclobber` option makes the write fail over a file that exists, and the
+two `sync` commands write out the file and its directory entry, which holds
+across a power cut on a file system that honors them. A new unit starts
+behind those three exits of 0. On a host whose unit ran before the file
+existed, the provisioning carries each hold, of step R1 and of a takeover,
+that the evidence of earlier runs shows standing: the one `printf` of the provisioning command
+takes, behind the first line, one `hold` line for each as a further
+argument, the first with the unit's recorded state ahead of the holds and a
+takeover's under a `<run>` word that opens with `to:<host>:` and names the
+host the zone went to, so
+that the file never stands with its first line alone on such a host.
+Where that evidence does not show which holds stand, and where a provisioned
+file is lost, the file stays absent, which stands as a hold, and the
+escalation contact of the runbook that reads it decides the lines of a new
+file and records them. No runbook step writes the first line.
+
 ## Evidence
 
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the
@@ -971,368 +1319,280 @@ names of the persons who acted. Never copy key material: for a key in the
 directory file, record its host and the SHA-256 of the key's 32 bytes, the
 value that `check` prints for it. A step that takes a
 proof of [editing the directory file](#editing-the-directory-file) records
-its readings as read: each reply of the unit, for each document of part 2
-its `tick`, its `run` and `directory_read` members and its whole seconds with
-their time in UTC, for the baseline of part 5 its `tick` and its
-`run.invocation`, and the count of seconds that part 5 prints with its time in UTC
+its readings as read: each reply of the unit, for each document its `tick`, its `run` and `directory_read`
+members and its whole seconds with their time in UTC, which of them was a baseline, and the count of seconds that
+part 5 prints with its time in UTC
 ([the recipe](#reading-the-reconciler-status)).
 
 ## Editing the directory file
 
-Several procedures change the fleet directory file `{directory_file}` (a host's
-`state`, `zone_hold`, a key). Every such edit runs these commands in this
-order on `{reconciler_host}`, in one shell that keeps descriptor 9 open until
-its last line. Run each numbered part by itself and go on only as its comment
-says; write each path parameter as one shell-quoted word:
+Several procedures change the fleet directory file `{directory_file}` (a host's `state`, `zone_hold`, a key). Tell
+two cases apart ahead of part 1:
+
+- **An edit under a running unit** goes by the six parts below, one proof ahead of the change and one end behind it.
+- **The zone's first file** goes by [its own rule](#the-zones-first-file), and only where both of its conditions are
+  shown: the unit has never started on this host for this zone, by the host's change record, and `{state_dir}` holds
+  no `status.json`. A file that is missing under a running unit reads `unread` with `kind` `NotFound` and is never a
+  first file: change nothing and escalate.
+
+A unit that stopped on exit 2 over this file takes neither: [its repair](#a-unit-stopped-over-this-file) changes the
+parts. Run the parts in this order on `{reconciler_host}`, in one bash shell that keeps descriptor 9 open until its
+last line. Run each part by itself, go on only as its comment says, and write each path parameter as one
+shell-quoted word:
 
 ```sh
-# 1. The names and the lock, in bash. Go on only where the first line prints "reset" and the second "locked".
+# 1. The names and the lock. Go on only where this prints "reset" and then "locked".
 unset -n kept new && unset -v kept new && [ -z "${kept+set}${new+set}" ] && echo reset
 exec 9>>{directory_lock} && flock --nonblock 9 && echo locked
-# 2. The target proof's readings. Go on only where the proof below holds and both zones read the same; for a unit stopped on exit 2 over a directory file that fails a check, run the first command alone, which reads no status.json, and go on where the approver's check of RB-control-plane step 3 stands in the proof's place.
-sudo -u {reconciler_user} jq '(.zone, .version) | if type == "number" then . else "not a number" end' -- {directory_file}
+# 2. The file's zone and version, then the reading: the reply, the match on a status line, the document, the reply. Go on only where the target proof holds.
+sudo -u {reconciler_user} jq '(.zone, .version) | if type == "number" and . < 9007199254740992 then . else "no number this edit takes" end' -- {directory_file}
 systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
-  sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .zone, .tick, (.run | tojson), (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)' &&
+  journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -m 1 '^tick=[0-9][0-9]* zone=' &&
+  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)' &&
   systemctl show -p ActiveState -p InvocationID kestrike-reconciler
 # 3. The executable's usage, then the candidate, a new name of mode 0600. Go on only where this prints 1 and then "prepared".
 /usr/local/bin/kestrike-reconciler --help | grep -c '^ *kestrike-reconciler install ' &&
   new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
   sudo -u {reconciler_user} sh -c 'jq -f "$2" -- "$1" > "$3" 2> /dev/null' sh {directory_file} {directory_edit} "$new" &&
   echo "prepared $new"
-# 4. The check, its standard error in a new file of the operator's own. Go on only behind exit 0 and a first line that names this step's edit alone ahead of the count of listed hosts; for a unit stopped on exit 2 over a directory file that fails a check, behind exit 2, a count of 1 and the "uncompared" line that names that file and the journal's error, run this part again with --uncompared and go on behind its exit 0.
+# 4. The check. Go on only behind exit 0 and a first line that names {directory_file} as the file last admitted and holds this step's edit alone.
 refusal=$(mktemp) &&
   checked=$(sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new" 2> "$refusal")
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 printf '%s\n' "$checked"
-# 5. The install and the baseline: the clock, the unit's reply and the document's tick and invocation. Go on only where this prints an "installed" line, exit 0, a count of seconds, a reply that reads active with an InvocationID, a tick and that InvocationID; for a unit stopped on exit 2, run the lines ahead of the last command alone, which read no status.json, and go on where they print the "installed" line, exit 0 and a count of seconds.
+# 5. The install, the clock and the reading. Behind the "installed" line and exit 0, take the reading again until the edit ends.
 refusal=$(mktemp) &&
   sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler install --config {config} --candidate "$new" --sha256 "${checked##* }" --lock {directory_lock} --directory {directory_file} <&9 2> "$refusal"
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 date -u +%s
 systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
-  sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.tick, .run.invocation'
-# 6. The release, behind the expected result, its timeout or a stop.
+  journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -m 1 '^tick=[0-9][0-9]* zone=' &&
+  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)' &&
+  systemctl show -p ActiveState -p InvocationID kestrike-reconciler
+# 6. The release, behind the edit's end or a stop.
 exec 9>&-
 ```
 
-`{directory_edit}` is a file, private to `{reconciler_user}`, that holds the
-jq program of the step's one edit with `.version += 1`, as
-`.version += 1 | .zone_hold = true`. Where the edit writes a key, that file
-is the one place the key stands beside the directory file: no argument
-carries it, and the step removes the file behind the rename.
-The rules below state what each part shows and where the edit stops:
+`{directory_edit}` is a file, private to `{reconciler_user}`, that holds the jq program of the step's one edit with
+`.version += 1`, as `.version += 1 | .zone_hold = true`. Where the edit writes a key, that file is the one place the
+key stands beside the directory file: no argument carries it, and the step removes the file behind the rename.
 
-- Hold the zone's directory lock `{directory_lock}` for the whole edit, so two
-  operators never edit one zone's file at once. Run the block in bash. Part
-  1's first line is the reset of the names `kept` and `new`, which an earlier
-  edit in this shell can have left set: it drops a name reference under
-  either name, then the variable, and prints `reset` only where both names
-  then read unset. Behind `reset`, `new` holds a name only where part 3 of
-  this edit made it, which that part's `prepared` line prints, and `kept`
-  only where this edit recorded it from part 5's `installed` line. Where the line
-  prints no `reset`, as over a read-only `kept`, a name can still hold the
-  file of an earlier edit: remove no file, release the lock where the second
-  line took it, and stop. A repair keeps `$kept` past its own end, so without
-  the reset a stop of a later edit in the same shell could remove, through
-  the stale name, the file that the repair kept. Part 1's second line takes
-  the lock: `flock --nonblock` exits 1 at once and prints nothing while
-  another holds the lock, and the edit then stops. A caller that already
-  holds the lock on descriptor 9 of this shell runs the reset line of part 1
-  alone and starts at part 2 only behind its `reset`. Part 5 hands descriptor
-  9 to `install`, which takes the lock through it: a shell without the
-  descriptor does not start the part, and one whose lock another holds ends
-  at exit 6. So does a `sudo` whose policy puts a pipe of its own in the
-  place of standard input: stop there and keep the lock. Part 6 releases the
-  lock, behind the wait for the
-  expected result; a stop ahead of the rename removes each name that part 3
-  of this edit made, and no other file, and then releases it, unless the
-  calling procedure still needs it. `{directory_lock}` stands ahead of the
-  edit, in no directory that the path of `{config}` passes.
-- Target proof: a document that the running unit published behind the lock admits, at the path that the unit
-  rereads, the `version` that the file on disk holds, and the change from the current file holds only this
-  step's edit and the `version` raised by one. Part 2 reads the file's `zone` and `version`, and then the
-  unit's reply, the document and the reply again. The proof stands on a document of which four things are
-  shown, each by a word of the document and none by a file time. It is the running unit's: both replies read
-  `ActiveState=active` and print one `InvocationID`, and `run.invocation` equals it, as
-  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) compares them;
-  equality shows that the writer's environment held that ID, and the proof does not cover another process of
-  `{reconciler_user}` that writes `{state_dir}`.
-  It read this file: `run.directory` reads `{directory_file}`, character for character, and
-  `{directory_file}` stands where the unit sees the host's files ([Parameters](#parameters)); each tick rereads
-  the path that `run.directory` prints. It admitted the file: `directory_read` reads `admitted` with a
-  `version` equal to the file's `version`, and its `zone` equals the file's `zone`. Its tick read the file
-  behind the lock: its `tick` reads two or more above the `tick` of the first document that part 2 read
-  under the lock, under one `run.invocation`, since the tick one above that first document can have read
-  the file ahead of the lock. Reread the document for such a `tick` for at most three tick periods, or for the
-  timeout of the step that called for this proof where that is longer. Each reread is part 2's second
-  command, run again. Take every value from one read of a
-  document, since a second read can meet a later tick's document. Where one of the four is not shown inside
-  that wait, where a reply fails or names another state or another ID, or where `run.directory` reads `null`
-  or another path, the proof is unmet: stop, change nothing, release `{directory_lock}` and escalate to the
-  contact that the runbook's Escalation row names, with the readings. Record the document's `tick` and its
-  whole seconds with their time in UTC, which part 2's `jq` line prints; the seconds order no document. This
-  proof does not cover a writer that ignores `{directory_lock}`, or the first directory a restarted run
-  admits. A unit whose build writes a format below 8, one not yet upgraded or one rolled back, publishes no
-  document that this proof takes, for as long as that build runs. Where the first document read under the
-  lock and the next tick's document both read a format below 8, stop without the further wait: no edit of
-  the directory file, a zone hold among them, has a proof under that build, so escalate for the upgrade. One
-  document below format 8 behind an upgrade is the earlier run's, which the new run's first publish replaces.
-  Part 2 prints the file's `zone` and `version`
-  only where each is a number, and `"not a number"` in the place of any other
-  value, a missing member among them: the file holds every host's keys, and a
-  value that stands in the wrong place can be one. Under such a reading, or
-  an error of `jq` in its place, the proof is unmet: stop. For a unit stopped
-  on exit 2 over a directory file that fails a check, no tick gives this
-  proof and part 2 reads no document, since behind that exit no name of
-  `{state_dir}` is read ([reading the reconciler status](#reading-the-reconciler-status)):
-  the approver's
-  check of the change against the journal's error and the file as found
-  stands in the proof's place, for the repair that
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
-  approves and for no other edit.
-- Write the new file with mode 0600, owned by `{reconciler_user}`, and let
-  `install` put it in place
-  ([the reconciler guide](../../agents/reconciler.md#commands)). Parts 3
-  to 5 do so. Part 3's first line counts the lines that name `install` in
-  the usage that the executable's `--help` prints on standard output, and
-  the part makes its candidate only behind a count of 1. An executable
-  built before `install` prints no such line there, so the count reads 0 and
-  the part makes no candidate: stop, and escalate to the contact that the
-  runbook's Escalation row names, since the edit by this section takes an
-  executable that holds `install`. `mktemp` makes the name new and at mode 0600 before a byte is
-  written, and
-  `jq`'s own messages, which can quote a key, go nowhere: where
-  part 3 prints no `prepared`, remove the name that `echo "$new"`
-  then prints, and stop. Behind part 1's `reset` this edit's `mktemp` made
-  that name; where part 1 printed no `reset`, remove none. The `sh -c` of part
-  3 takes its three files as arguments in this order: `"$1"` is
-  `{directory_file}`, `"$2"` is `{directory_edit}` and
-  `"$3"` is `$new`. `check` reads `$new` by the
-  loop's own checks and prints what it changes from `{directory_file}`. Go on
-  to part 5 only behind exit 0 and a first line whose phrases are the
-  `version` raised by one and this step's edit alone, each value the
-  approved one: a layout by its values, and a key by the SHA-256 of its 32
-  bytes, which the holder of the approved key reads with
-  `xxd -r -p -- <a private file of its 64 digits> | sha256sum` and hands
-  over alone, so the key stands in no command. The count of listed hosts
-  ends every such line, as `131 of at most 4096 hosts listed`: the hosts
-  that `$new` lists, retired hosts and hosts of other zones among them,
-  beside the most that a directory lists. The loop admits more than this
-  rule allows, a removed shard or a host set from `draining` back to `active`
-  among it, so the phrases, and no exit status, show what the edit changed.
-  A step that retires a host gives parts 4 and 5 `--retire <host>`. With no
-  file at `{directory_file}` the candidate is the zone's first file: part 2
-  is left out, part 3 writes the approved file whole into `$new`, the line
-  lists it whole, and parts 4 and 5 take `--retire <host>` for each host it
-  lists `retired`. Part 4 sends the standard error of `check`, where its exit 2 line
-  stands, to `$refusal`, a new file of the operator's own, and prints the exit
-  status and the count of that file's lines that open with
-  `kestrike-reconciler: candidate`; part 5 does the same for `install`, in
-  a `$refusal` of its own. Each part's second line counts that file's
-  lines that open with `kestrike-reconciler: unknown command` and with
-  `kestrike-reconciler: expected`, the two fixed openings of a command
-  line that the executable refused. Part 5's line `installed` names the copy
-  `install` kept of the former file and its SHA-256: record that path as
-  `$kept` with the digest, keep the copy until part 5 has printed its count
-  and a status document shows the admission of the new version, by the
-  admission rule of the expected result below, and remove it
-  and `$new` then; the syncs of
-  `install` make the edit durable on a file system that honors them. On
-  exit 2, 6, 7 or 9 of part 4 or 5 remove the name that part
-  3's `prepared` line printed and stop: the line names the failed check or
-  the refusal, and the rule for refusal lines below says where it is read.
-  Such a line says that `{directory_file}` holds what it held, behind exit
-  9 with the copy of it that the line names, which goes with `$new`. On exit 10 the new file stands
-  and its rename is not shown durable: record the line's kept path and
-  digest, keep both files, read the expected result, and escalate the open
-  durability to the contact that the runbook's Escalation row names. Where
-  part 5 ends with no line, as behind a lost session, take the lock again
-  and hold `sha256sum` of `{directory_file}`, read as `{reconciler_user}`,
-  against the digest of part 4, recorded outside the shell, ahead of any
-  removal or second run.
-  One exit 2 is no stop: for a unit stopped over
-  a directory file that fails a check,
-  `uncompared: it passes the directory file's checks, and directory file ... fails one: ...`,
-  naming `{directory_file}` and the error its journal names, opens the
-  repair that the rule for a stopped unit below states.
-  A start applies one check more than a tick or `check`: with no
-  `population_cap` in `{config}` it refuses a file that lists no shard.
-- Expected result: the next document reads the new `directory_version`, and
-  `sha256sum` of `{directory_file}`, read as `{reconciler_user}` under the
-  lock, prints the digest of part 5's line. Where the caller reads the
-  journal and the run that held the former file admits the new one, on the
-  build that part 4 ran, its `admitted` line, behind that tick's status
-  line, holds part 4's phrases; a run's first admission names the version
-  alone. A
-  document shows the admission of a written `version` only where three of its
-  words agree: its `run.invocation` equals the `InvocationID` of an `active`
-  reply read with it, its `run.directory` reads `{directory_file}`, and its
-  `directory_read` reads `admitted` with that `version`. The first such
-  document is enough, at any `tick` and under a new `InvocationID` as well,
-  since the raised version stands in the new file alone. Where a document
-  reads the version and one of the three does not agree, keep `$kept`, change
-  nothing more and escalate to the contact that the runbook's Escalation row
-  names. The rule shows that the running unit admitted a file of that version
-  at that path, and no more. A file
-  the loop refuses leaves the shards `Unobserved` with source `Succession` (a
-  succession refusal) or `Directory` (a failed check or a failed read), and
-  `directory_read` of the same document tells the three apart. With
-  `{directory_lock}` held, and behind the rename where this edit
-  made one, read the baseline of this decision, as part 5 does: the unit's
-  `InvocationID` and the `tick` of the document in place, with its
-  `run.invocation`. `tick` is the
-  loop's count of its ticks in one run: a run's first document reads 1 and
-  each tick reads one above the tick before it, so two documents of one run
-  are ordered by their `tick`, on no clock. A refusal is one of this file
-  only on a document whose `tick` reads two or more above the baseline
-  `tick`, read under the baseline `InvocationID`: no rename follows the
-  baseline under the lock, the tick one above it can have read the file ahead
-  of the rename, and each later tick reads the file behind the document of
-  the tick before it. A baseline document whose `run.invocation` differs from
-  the reply's `InvocationID`, or reads `null`, is another process's: wait for
-  the running unit's first document and take its `tick` as the baseline. Read
-  the `InvocationID` and the document together at
-  each reading, as part 2 does. The count of `date -u +%s` that part 5 prints
-  and a document's whole seconds are readings of the wall clock of
-  `{reconciler_host}`, which can step: record each with its time in UTC, and
-  order no document by them. Under another `InvocationID` the unit has
-  started again and counts its ticks from 1: the baseline orders none of its
-  documents, and the Repair rule below reads a new run. Every other refusal
-  changes nothing: read the next tick's document.
-  One deadline holds for every reread of this section: three tick periods behind the reading of part 5's
-  clock, or the timeout of the step that called for this proof where that is longer: a shorter timeout, as
-  one tick, bounds the admission of a good file alone, and the document two above the baseline can come later
-  than that. Three periods leave room for that document where each tick ends inside its period: a period
-  spaces the starts of two ticks and a tick publishes its document at its end, so the document two above the
-  baseline is published up to two periods and that tick's own duration behind the baseline's read. At the
-  deadline release `{directory_lock}`, change nothing, and escalate to the contact that the
-  runbook's Escalation row names, with the baseline, the counts and the last document.
-  The rule for a refused file acts on `directory_read` alone, in a document that counts. The unit: take
-  `ActiveState` and `InvocationID` in one reply of
-  `systemctl show -p ActiveState -p InvocationID kestrike-reconciler`, ahead of the document's read and again
-  ahead of the restore. Both replies read
-  `active` and one `InvocationID`; a reply that lacks either value is a reading
-  that failed, and a unit in another state, or under another ID, is classified
-  by [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
-  ahead of any repair. The second reply shows the unit active at that read and
-  no later. The document counts where its `run.invocation` equals that `InvocationID` and the baseline's, its
-  `run.directory` reads `{directory_file}`, and its `tick` reads two or more above the baseline `tick`.
-  `refused` names the check that this file failed, under `check`, or the succession rule that refused it,
-  under `succession`: record it, restore the previous content at a version above both the admitted version
-  and the refused version, and stop. `unread` names the kind of a failed open or read, under `kind`: the loop
-  read no content of the file, so keep the file as it is, change nothing and escalate the same way. A document
-  that does not count, one that prints `null` for `directory_read` among them, decides nothing, and neither
-  does a `refused` that holds neither or both of `check` and `succession`, or an outcome of another name: read the next
-  tick's document inside the deadline. The journal's line of that tick is evidence of the cause and decides
-  nothing. It reads `tick <n>: directory file <path>: ...` with `<n>` the document's `tick`, and is matched
-  by that number among the lines of the recorded ID,
-  `journalctl _SYSTEMD_INVOCATION_ID=<the recorded ID>`, and by no place in the journal.
-  The reading of part 5's clock stays: a rename keeps the time of the write, so no file time dates the
-  rename, and the reading taken under the lock bounds the wait. Where part 5 printed no count of seconds,
-  that reading was not taken: make no restore, release `{directory_lock}` and escalate with what was read.
-- Repair, while the loop refuses this edit's file: leave the unit running. A
-  restart admits the file on disk with no comparison, a file that the run
-  before it refused by succession among them, and stops on one that fails a
-  check. Under the same lock, run parts 3 to 5 again with two changes. Give
-  `jq` the kept copy, in the place of `{directory_file}`, as its input, with a
-  `{directory_edit}` that sets `.version` above both the kept and the refused
-  version. Give parts 4 and 5
-  `--prior "$kept" --prior-sha256 <the digest recorded with it>`, since with
-  no `--prior` each compares
-  with the refused file. Go on to part 5 only behind exit 0 and a line whose
-  first phrase reads from the kept version to the new one, as
-  `version 4 -> 6`, with no other phrase than the calling step's restore
-  names and the count of listed hosts that ends the line. This holds while
-  the unit reads active under the `InvocationID` read
-  in part 2. Under another value the loop has started again: `$kept` is then
-  no content it holds. A run that holds the file on disk prints
-  `admitted version N as this run's first directory, compared with no earlier directory`
-  once, behind the first tick that admits it: read that line in the new run's
-  journal and compare with the file on disk, with no `--prior`. A run that
-  stopped on the file exited 2 at its start and printed no `admitted` line:
-  read the journal's line of that start, which names the path of `{config}`,
-  then `directory file:` and the failed check, make no repair under this
-  rule, and go by exit 2 of
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service).
-  With no kept copy, with a refused version that cannot be read,
-  or where the document reads `unread`, stop and escalate to the contact
-  that the runbook's Escalation row names. A repair has its own stop, in place
-  of the stops of every rule of this section, the stop behind
-  `exit 2 candidate lines 0`
-  and the stop where `mktemp` gives no `$refusal` file among them: at every
-  stop of a repair remove the
-  candidate that the repair's own run of part 3 made, and no other file, and
-  keep `$kept` until part 5 has printed its count and a status document shows
-  the admission of the repaired version, by the admission rule above.
-  While the refused file stands at `{directory_file}`, `$kept` is the only
-  file that holds the content the loop last admitted. The repair's own
-  `installed` line names a copy of the refused file: record it apart, and
-  leave `$kept` and its digest as they are.
-- Repair of a stopped unit: for a unit stopped over a directory file that
-  fails a check, part 4's exit
-  2 with `uncompared: ...`, naming `{directory_file}` and the error its
-  journal names, opens the repair that
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
-  approves by a comparison of the two files: run parts 4 and 5 again with
-  `--uncompared`, and with `--retire <host>` for each host the candidate
-  lists `retired`, and hold the whole listing that part 4 then prints to
-  the approved file.
-- Refusal lines: a line that names a failed check of a directory file, or
-  its refusal by succession, copies no text of a key. It names the check, with
-  a line and a column, a field's name, or a number of the file (its format,
-  its zone, a host, a shard, a layout's counts). `check` prints such a line
-  behind `candidate` and the candidate's path, and part 4 then prints a count
-  of 1: read `$refusal`, record the line and remove the file. `install`
-  prints each of its stops the same way, and part 5 then prints a count of
-  1. The journal
-  prints such a line behind `directory file`, for a tick and for a start
-  alike. A line that names `configuration file:` behind a path is another
-  kind: it carries the loader's reading of the file that `--config` names.
-  From this build on it quotes no value of that file: it states a data error
-  by its kind and its place, and names an unknown field by the name the file
-  gives it, which is text of the file. A line that an earlier build printed
-  carries the parser's own message, which can quote a value, as the words
-  `invalid type`, `invalid value` and `unknown variant` show, and part 4 does
-  not show which build printed its line. Where
-  the word written for `{config}` names another file, one that holds a key,
-  a quoted value or a field's name can be key material. So where part 4 or
-  part 5
-  prints `exit 2 candidate lines 0`, leave `$refusal` unread and stop. At such a
-  stop of an edit, remove the name that its part 3 made, as on every exit
-  2; at such a stop of a repair keep `$kept`, the only copy of the content
-  the loop last admitted, and remove the repair's own candidate alone. The
-  part's second line then says what the unread file holds. A count of 1
-  for `unknown command`: the
-  executable holds no command of that name, so it read no file, judged
-  nothing and put nothing in place. An executable built before `install`
-  answers part 5 so, and part 3's first line shows it ahead of the
-  candidate. A count of 1 for `expected`: the executable refused the words
-  of the command line ahead of every read of a file, as it does for a word
-  that is missing, misspelled or out of its order and for a digest that is
-  not 64 lowercase hexadecimal digits. An executable built before a word that
-  the part gives, as one whose `check` takes no `--retire`, counts one
-  such line as a slip of the words does: the usage that a run of
-  `/usr/local/bin/kestrike-reconciler --help` prints names each word that
-  executable takes, and so tells the two apart. Behind
-  either count the line quotes the command word or nothing, and no text of
-  a file: record the exit status and both counts, and remove `$refusal`
-  unread. A slip of the words is corrected in a new run of the parts, and
-  an executable that lacks a word goes to the contact that the runbook's
-  Escalation row names. Both counts read so only where the word written
-  for `{config}` opens with `/`: the executable prints a refused
-  configuration behind that word, and a line behind such a word opens
-  with neither counted opening. With both counts at 0, or under another
-  word for `{config}`, the line is of another kind, a refused `{config}`
-  among them: record
-  the exit status and the fixed label
-  `diagnostic withheld`, and send the file whole to `{escalation_security}`
-  alone, by a protected channel, or withhold it where none is at hand, as
-  [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-  rules for a run of `verdict`. Where `mktemp` gives no such file, leave the
-  check or the install out and stop. These rules read no journal line that names
-  `configuration file:`, and a record of this edit copies no word of one.
+To **escalate**, here, is to change nothing more, release the lock by part 6 and go to the contact that the runbook's
+Escalation row names, with every reading taken. To **stop** ahead of the rename is to remove the name that part 3 of
+this edit made, no other file, and release the lock, unless the calling procedure still needs it.
+
+### The lock and the names
+
+Hold the zone's directory lock `{directory_lock}` for the whole edit, so two operators never edit one zone's file at
+once. It excludes only while its name leads to one regular file that nobody removes or replaces. So it stands ahead
+of the edit in a directory in which only root and the operators can make or replace an entry, and which the path of
+`{config}` does not pass. `flock --nonblock` prints nothing and exits 1 while another holds the lock: stop.
+
+`reset` shows that `kept` and `new` name no file of an earlier edit in this shell, whose repair can have kept its
+`$kept`. Without it, as over a read-only `kept`, remove no file, release the lock where it was taken, and stop. A
+caller that already holds the lock on descriptor 9 of this shell runs the reset line alone and goes on at part 2.
+Part 5 hands descriptor 9 to `install`, which takes the lock through it: exit 6 says that another holds the lock, or
+that a `sudo` policy put a pipe of its own in the place of standard input. Stop there, and release no lock to let a
+second run pass: the stop's own release ends this edit, and a new one begins at part 1 once the other holder is gone or
+the policy hands descriptor 9 through.
+
+### The reading, its baseline and its deadline
+
+The last command of parts 2 and 5 is one reading: the unit's reply, the match on the invocation's status line, the
+document and the reply again. The match is the one that
+[reading the reconciler status](#reading-the-reconciler-status) gives. It lets `dd` read the document only behind the
+proof that the invocation of the reply has published: where it prints no line, the command ends ahead of `dd`. Take
+every value from one reading, since a second can meet a later tick's document. A document **counts** where its `format`
+reads 8 or above, both replies read `ActiveState=active` and print one `InvocationID`, its `run.invocation` equals
+that ID ([RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)), and its
+`run.directory` reads `{directory_file}`, character for character. Each tick rereads the path that
+`run.directory` prints
+([Parameters](#parameters) states where the file stands so that the unit sees it). Where the running unit's own
+document prints another path or `null` there, escalate at once: the unit rereads another file.
+
+The **baseline** is the first document read under the lock, and in part 5 behind the rename, whose `run.invocation`
+equals the `InvocationID` of the `active` reply. An earlier run's document is none, and neither is one below format 8,
+which an upgrade leaves until the new run's first publish. Where the match prints no line or the document is none,
+try again, for at most three tick periods, and then escalate. A unit whose build writes a format below 8 gives no
+baseline, so no edit has a proof under it: escalate for the upgrade.
+
+The **deadline** is three tick periods of elapsed time behind the read of the baseline. No later document, reply or
+restart starts it again, and it holds in the place of the calling step's timeout. A document's `tick` is the loop's
+count of its ticks in one run, so it orders two documents of one run on no clock. The tick one above the baseline can
+have read the file ahead of the lock or of the rename; a tick two or more above it, in the same run, read the file as
+it stands. Record the count that `date` prints in part 5 and each document's whole seconds with their time in UTC, as
+evidence: they are readings of a wall clock that can step, and they order nothing.
+
+### The target proof
+
+Go on from part 2 only behind a document that counts, two or more ticks above the baseline and under its
+`InvocationID`, whose `directory_read` reads `admitted` with the `version` that part 2 printed from the file, and whose
+`zone` equals the file's. Take the reading again for it until the deadline. At the deadline, and where a reply fails or
+names another state or another ID, the proof is unmet: escalate. The proof covers no writer that ignores
+`{directory_lock}`, no process of `{reconciler_user}` outside the unit that writes `{state_dir}`, and not the first
+directory that a restarted run admits.
+
+Part 2 prints the file's `zone` and `version` only as numbers up to 2^53 - 1, up to which `jq` keeps every whole
+number, and `"no number this edit takes"` in the place of any other value: the file holds every host's keys, and a
+value in the wrong place can be one. Behind those words, or an error of `jq`, escalate ahead of part 3.
+
+### The candidate, the check and the install
+
+Part 3 makes the candidate only behind a usage that names `install`. Behind a count of 0 the executable holds no such
+command: escalate. `mktemp` makes the name new and at mode 0600 before a byte is written, and `jq`'s own messages,
+which can quote a key, go nowhere. The `sh -c` takes `{directory_file}` as `"$1"`, `{directory_edit}` as `"$2"` and
+`$new` as `"$3"`. Where the part prints no `prepared`, the name that this edit made is the one that `echo "$new"`
+prints: stop.
+
+An edit of `disks` keeps two rules that no check of the file holds. A disk's `units`, of 4,096 bytes each, come to no
+less than the `volume_bytes` that the owner of a shard on it is configured with. Each volume of reach `instance` or
+`attached` in the zone, in service or free, stays in the list until its volume record reads `Retired`, since a disk
+that a create left for a shard is found among the listed disks alone. Step 3 of RB-control-plane still takes entries
+out to repair a refused file, and a later edit lists them again.
+
+Go on from part 4 only behind exit 0 and a first line that holds both of these:
+
+- It names `{directory_file}` as the file last admitted, behind the words `a loop that last admitted directory file`.
+  `check` takes that path from `{config}` as it stands at the read, and the lock covers no change of `{config}`.
+  Phrases over another file say nothing of the one that `install` replaces, and a line that reads, behind
+  `candidate <path>: `, `no directory file stands at` is no line of this case: stop, and escalate. `--prior` is a word
+  of the repair alone.
+- Its phrases are the `version` raised by one and this step's edit alone, ahead of the count of listed hosts. Hold each
+  value to the approved one: a layout by its values, and a key by the SHA-256 of its 32 bytes, which the holder of the
+  approved key reads with `xxd -r -p -- <a private file of its 64 digits> | sha256sum` and hands over alone, so the
+  key stands in no command. The exit status does not show this, since the loop admits more than the rule allows, as a
+  removed shard or a host set from `draining` back to `active`.
+
+The count, as `131 of at most 4096 hosts listed`, takes in retired hosts and hosts of other zones. A step that retires
+a host gives parts 4 and 5 `--retire <host>`. A start applies one check more than a tick or `check`: with no
+`population_cap` in `{config}` it refuses a file that lists no shard.
+
+`install` of part 5 keeps a copy of the former file, puts the judged bytes in place by a rename and syncs both. Its
+`installed` line names the copy with its SHA-256: record that path as `$kept`, and the digest. Exit 2, 6, 7 or 9 of
+part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes with
+`$new`. Behind exit 10 the new file stands and its rename is not shown durable: record as `$kept` the copy that its
+line names, with the digest, take the edit to its end, keep both files, and escalate the open durability. Where part 5
+ends with no line, as behind a lost session, take the lock again and hold `sha256sum` of `{directory_file}`, read as
+`{reconciler_user}`, against the digest of part 4, recorded outside the shell, ahead of any removal or second run.
+
+### The end of an edit
+
+Behind the `installed` line and exit 0, or behind exit 10, take the reading of part 5 again, on each next tick's
+document, until one of four ends:
+
+1. **Admitted.** A document that counts reads `admitted` with the `version` that this edit wrote. One is enough, at any
+   `tick` and under a new `InvocationID` as well, since that version stands in the new file alone. Then `sha256sum` of
+   `{directory_file}`, read as `{reconciler_user}`, prints the digest of part 4: where it prints another, keep `$kept`
+   and escalate. Remove `$kept` and `$new`, and run part 6.
+2. **Refused.** A document that counts, under the baseline's `InvocationID` and two or more ticks above the baseline,
+   reads `refused` and holds one of `check`, the check that this file failed, and `succession`, the rule that refused
+   it. Record it and make [the repair](#the-repair-of-a-refused-edit).
+3. **Unread.** Such a document reads `unread`: the loop read no content of the file, whatever its `kind`, `NotFound`
+   among them. Keep the file and `$kept` as they are, and escalate.
+4. **The deadline** passes: keep `$kept`, and escalate.
+
+Every other document decides nothing, one that prints `null` for `directory_read` among them. Where a reply names
+another state than `active`,
+[RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) classifies the unit ahead
+of any repair.
+
+The journal is evidence of the cause and decides nothing. A line on a file that is refused or not read stands in
+`journalctl _SYSTEMD_INVOCATION_ID=<the recorded ID>` as `tick <n>: directory file <path>: ...`, with the document's
+`tick` for `<n>`. The `admitted` line holds no number and stands behind its tick's status line. In the run that held
+the former file, on the build that part 4 ran, it holds part 4's phrases, and for a change of the version alone the
+version and the count alone; a run's first admission names the version alone.
+
+### The repair of a refused edit
+
+Leave the unit running: a restart admits the file on disk with no comparison, or stops on one that fails a check. The
+repair restores the previous content at a higher version, under the same lock. Take one more reply first, and go on
+only where it reads `active` under the baseline's `InvocationID`. Under another value the loop has started again and
+`$kept` is no content that it holds: make no repair by this rule. A run that admitted the file on disk gives the edit
+its first end, and a unit that stopped on the file goes by exit 2 of
+[RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service). With no kept copy, or with a refused
+version that cannot be read, escalate.
+
+Run parts 3 to 5 again with two changes. `jq` of part 3 takes `$kept` in the place of `{directory_file}`, with a
+`{directory_edit}` that sets `.version` above both the admitted version and the refused version. Parts 4 and 5 take
+`--prior "$kept" --prior-sha256 <the digest recorded with it>`, since without them each compares with the refused
+file. Go on from part 4 only behind exit 0 and a first line that names the path of `$kept` as the file last admitted,
+and whose phrases are the version from the kept one to the new one, as `version 4 -> 6`, and what the calling step's
+restore names. Then take the repair to its own end, by the baseline of its own part 5.
+
+While the refused file stands at `{directory_file}`, `$kept` is the only file that holds the content the loop last
+admitted. So a stop of a repair, whatever rule calls for it, removes the candidate of the repair's own part 3 alone,
+and `$kept` goes only behind an admission of the repaired version. The repair's `installed` line names a copy of the
+refused file, and so does its line of an exit 10: record that copy apart, and leave `$kept` and its digest as they are.
+Behind exit 10 no stop and no end of the repair removes `$new` or `$kept`: a crash can still leave the refused file at
+the name, and `$new` holds the approved restore.
+
+### The lines of a refusal
+
+Parts 4 and 5 send standard error to `$refusal`, a new file of the operator's own, and print the exit status and three
+counts, each of the lines with one fixed opening. Where `mktemp` gives no such file, leave the part out and stop.
+
+- `candidate` 1: the line names the failed check or the refusal, with a line and a column, a field's name or a number
+  of the file, and copies no text of a key. Read `$refusal`, record the line and remove the file.
+- `unknown command` 1: the executable holds no command of that name, so it read no file and put nothing in place.
+  Record the exit status and the counts, remove `$refusal` unread, and escalate.
+- `expected` 1: the executable refused the words of the command line ahead of every read, for a word that is missing,
+  misspelled or out of its order, or a digest that is not 64 lowercase hexadecimal digits. Record and remove as above.
+  Correct a slip in a new run of the parts. A word that the usage of `--help` does not name is one that this build
+  does not take: escalate.
+- All three 0: leave `$refusal` unread and stop. The line can carry the loader's reading of the file that `{config}`
+  names, and a line of an earlier build quotes a value of it, behind `invalid type`, `invalid value` or
+  `unknown variant`. Where the word written for `{config}` names another file, that text can be key material. Record
+  the exit status and the fixed label `diagnostic withheld`, and send the file whole to `{escalation_security}` alone,
+  by a protected channel, or withhold it where none is at hand, as
+  [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage) rules
+  for a run of `verdict`.
+
+The journal prints a line of the first kind behind `directory file`, for a tick and for a start alike. These rules
+read no journal line that names `configuration file:`, and a record of an edit copies no word of one.
+
+### A unit stopped over this file
+
+For a unit that stopped on exit 2 over a directory file that fails a check,
+[RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) approves one repair. Behind that exit
+no tick gives a proof and no name of `{state_dir}` is read
+([reading the reconciler status](#reading-the-reconciler-status)), so the approver's check of the change against the
+journal's error and the file as found stands in the place of the target proof, for this repair and for no other edit.
+The parts change so:
+
+- Parts 2 and 5 leave the reading out.
+- Part 4 first ends at exit 2 with a `candidate` count of 1 and a line that reads, behind `candidate <path>: `,
+  `uncompared: it passes the directory file's checks, and directory file ... fails one: ...`. Only where that line
+  names `{directory_file}` and the error that the journal names, run part 4 again and then part 5, each with
+  `--uncompared` and with `--retire <host>` for each host that the candidate lists `retired`. Go on from part 4 behind
+  exit 0 and a listing that is the approved file's, value by value.
+- The repair ends at the `installed` line, exit 0 and the digest on disk, as a first file does.
+
+### The zone's first file
+
+Run part 1, and leave out part 2 and the reading of part 5. Part 3 writes the approved file whole into `$new`, in the
+place of what `jq` prints. Go on from part 4 only where its first line reads, behind `candidate <path>: `,
+`no directory file stands at`, names `{directory_file}` and lists the candidate whole. Hold every value to the approved
+file, since no later version sets right a host's instance or a host listed `retired`. Parts 4 and 5 take
+`--retire <host>` for each host that the file lists `retired`.
+
+The edit ends at the `installed` line, exit 0, and a `sha256sum` of `{directory_file}`, read as `{reconciler_user}`,
+that prints the digest of that line. Then remove `$new` and run part 6. The first admission is a reading of its own,
+behind the unit's start, by the step that starts the unit.
+
+### Where the file stands
+
+An edit makes and removes names in the directory of `{directory_file}`.
+[RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage) and
+[RB-census step 3](RB-census.md#step-3-raise-the-cap) compare the change of each directory above the one that holds
+`{config}` with the unit's start, and on a file system other than xfs and ext4 the change of that directory as well. So
+`{directory_file}` stands in a directory of its own, which is no parent directory of `{config}`
+([the reconciler guide](../../agents/reconciler.md#directory-file) gives the layout), and `{directory_edit}` and the
+`TMPDIR` of the operator's shell stand in no parent directory of it either. Where the file stands in a directory that
+the comparison reads, an edit leaves the comparison unmet until the unit starts again, and each step that takes it
+stops there. Where it stands beside `{config}` on xfs or ext4, an edit leaves the comparison as it was. The move of the
+file is a change of the deployment and no part of an edit.
 
 ## Production reach on this tree
 
@@ -1341,21 +1601,32 @@ plans. It writes no store record and makes no mutating provider call, as
 [the reconciler guide](../../agents/reconciler.md) states. The reconciler's
 gated steps take a gate (`StandbyGate`, `OperatorRelease`) that test builds
 construct; a lab build under the lab cfg `kestrike_lab`, which no shipped
-binary is, constructs a `StandbyGate` as well. Six of its write steps take no
-gate (`Reconciler::create_shard`,
-`provision`, `record_attach`, `add_spare`, `retire` and `retire_spare`), and
-the service calls none of them. So every step here that drives a reconciler
+binary is, constructs a `StandbyGate` as well. Nine of its write steps take no
+gate (`Reconciler::create_first`, `provision_first`, `create_shard`,
+`provision`, `record_attach`, `record_attach_bound`, `add_spare`, `retire`
+and `retire_spare`), and the service calls none of them. So every step here that drives a reconciler
 write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
-gated step that is the change that opens the production gate. Four of the six
+gated step that is the change that opens the production gate. Seven of the nine
 writes that take no gate take a volume and a shard from their caller as
-separate inputs: `retire`, `retire_spare`, `add_spare` and `create_shard`.
-`retire`, `retire_spare` for a volume short of retired and for a volume its
-shard record names in no role, and
+separate inputs. `create_first`, the act that creates a shard's first records,
+takes both in the shard record it is given: it creates the volume's record
+through `provision_first`, then the coverage pages and the shard record, last,
+through `create_shard`, and where its volume create meets a record it returns
+`VolumeRecorded` with the volume's name and writes nothing. `provision_first`
+names the shard on a volume record it
+creates, on an absent record alone. `provision` names the shard on a record
+it creates and, on shared reach, on a stored record that names no shard and
+equals the record it creates in every other field. Five act on a volume that
+the store already holds: `record_attach_bound`, `retire`, `retire_spare`, `add_spare` and `create_shard`.
+`record_attach_bound`, `retire`, `retire_spare` for a volume short of retired
+and for a volume its shard record names in no role, and
 `add_spare` write only where the volume's own record names that shard;
-`create_shard` pairs the two on its caller's word. For a step that
-drives one of the four it is any change that gives that write a caller outside
+`create_shard` creates a shard record only under the witness of
+`provision_first` for that shard and volume. For a step that
+drives one of the seven it is any change that gives that write a caller outside
 the zone loop's actuation, an operator's retire command among them, whether
-or not it opens a gate.
+or not it opens a gate. A caller of `create_first` is such a caller of
+`provision_first` and of `create_shard`.
 [RB-activation](RB-activation.md) lists the conditions each of those changes
 must meet, and its
 [step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards)

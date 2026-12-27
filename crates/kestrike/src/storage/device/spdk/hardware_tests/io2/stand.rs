@@ -16,7 +16,7 @@ use super::super::cell::measure::{
     Advance, Stopped, Tenures, Untenured, advanced, clock_us, closed, custody_begun, inside,
     stopped,
 };
-use super::super::cell::owner::{Cut, Refused, recover_store, state_admitted};
+use super::super::cell::owner::{Cut, ENGINE_BUDGET, Refused, recover_store, state_admitted};
 use super::super::cell::phases::{Bench, Runner, Stretch as Phase};
 use super::cell_form;
 use super::tenure::{Arm, Stand, Stretch, held_form, held_path, identity, numbers_of};
@@ -72,6 +72,7 @@ impl<'a> Volume<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            budget: ENGINE_BUDGET,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
@@ -105,6 +106,7 @@ impl<'a> Volume<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            budget: ENGINE_BUDGET,
             unstopped: self.unstopped,
             io: self.io.take(),
             started: std::mem::take(&mut self.started),

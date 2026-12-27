@@ -42,7 +42,7 @@ use super::commands::{
 use super::hold;
 use super::instant;
 use super::instants::Given;
-use super::owner::{Direct, Inside, Tenured};
+use super::owner::{Attacher, Direct, Inside, Restarting, Tenured};
 use super::relay::Relayed;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
@@ -650,6 +650,15 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Deposed<'a, W> {
         self.inner.gated(rig)
     }
 
+    fn restart(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        held: Restarting<'_>,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.restart(rig, local, held)
+    }
+
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
         self.inner.binds(rig, local)
     }
@@ -784,7 +793,9 @@ pub(crate) fn placed(var: Var<'_>) -> Result<Placed, String> {
         ));
     }
     let (byte, bytes) = (reader.number(AT)?, reader.bytes()?);
-    Reader::held(AT, byte >= bytes && byte.is_multiple_of(u64::from(BLOCK)))?;
+    if byte < bytes || !byte.is_multiple_of(u64::from(BLOCK)) {
+        return Err(Reader::name(AT));
+    }
     let scope = (reader.run()?, reader.number("CYCLE")?);
     let path = reader.path(SUCCESSOR)?;
     let path = path.into_os_string().into_string();

@@ -3,10 +3,10 @@
 //! and credits it only from its completed one-test run.
 //!
 //! A child of this crate spawns through [`spawn_quiet`] once no fixture or
-//! lock-holding test membership of the parent lives, and the crate opens
-//! every lock close-on-exec. The executed child starts with the crate's lock
-//! descriptors closed. Callers release every fixture and lock-holding test
-//! membership before spawning, because `spawn_quiet` waits for them to end.
+//! test membership of the parent lives, and the crate opens every lock
+//! close-on-exec. The executed child starts with the crate's lock descriptors
+//! closed. Callers release every fixture and test membership before spawning,
+//! because `spawn_quiet` waits for them to end.
 
 use std::ffi::OsStr;
 use std::io;
@@ -20,8 +20,7 @@ use kept_threads::child::{Launch, Launched};
 
 use crate::bind::fixture::spawn_quiet;
 
-/// Spawns `launch` while no fixture or lock-holding test membership
-/// lives.
+/// Spawns `launch` while no fixture or test membership lives.
 fn quiet(launch: &mut Launch) -> io::Result<Launched> {
     let quiet = spawn_quiet();
     let child = launch.spawn();
@@ -30,8 +29,7 @@ fn quiet(launch: &mut Launch) -> io::Result<Launched> {
 }
 
 /// Runs `body` as test `id` in a fresh child, as [`child::run`] does, and
-/// blocks until no fixture or lock-holding test membership lives before
-/// the child spawns.
+/// blocks until no fixture or test membership lives before the child spawns.
 ///
 /// # Panics
 ///
@@ -62,8 +60,8 @@ pub(crate) struct ExactChild(child::ExactChild);
 impl ExactChild {
     /// Starts the current test executable on test `id` alone, with the
     /// marker naming it and `env` added to the child's command. `spawn`
-    /// blocks until no fixture or lock-holding test membership lives, so the
-    /// caller holds none while it calls `spawn`.
+    /// blocks until no fixture or test membership lives, so the caller holds
+    /// none while it calls `spawn`.
     ///
     /// # Errors
     ///

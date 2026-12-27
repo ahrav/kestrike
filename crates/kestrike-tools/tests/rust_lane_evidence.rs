@@ -274,29 +274,16 @@ fn each_tree_a_lane_removes_under_its_evidence_is_removed_on_one_file_system() {
     let removals: Vec<&str> = script
         .lines()
         .map(str::trim_start)
-        .filter(|line| line.starts_with("rm -rf ") && line.contains("EVIDENCE"))
-        .chain(
-            script
-                .lines()
-                .map(str::trim_start)
-                .filter(|line| line.starts_with("rm -rf ") && line.contains("_reports")),
-        )
+        .filter(|line| !line.starts_with('#') && line.contains("rm -rf "))
+        .filter(|line| line.contains("EVIDENCE") || line.contains("_reports"))
         .collect();
     assert_eq!(removals.len(), 5, "{removals:?}");
-    let mut kept_at_a_mount = 0;
     for line in removals {
-        assert!(line.starts_with("rm -rf --one-file-system "), "{line}");
-        if line.ends_with("\"$EVIDENCE/tlc\"") {
-            assert!(script.contains("mountpoint -q -- \"$EVIDENCE/tlc\""));
-        } else {
-            assert!(
-                line.starts_with("rm -rf --one-file-system --preserve-root=all "),
-                "{line}"
-            );
-            kept_at_a_mount += 1;
-        }
+        assert!(
+            line.contains("rm -rf --one-file-system --preserve-root=all "),
+            "{line}"
+        );
     }
-    assert_eq!(kept_at_a_mount, 4);
 }
 
 #[test]

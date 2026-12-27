@@ -76,6 +76,7 @@
 //!   after a Report shows that pair's key absent, under the fence the record holds ([`VolumeRecord::dropped`]), so
 //!   the record check judges the owner's drop by the ended entries and keeps every live attach's pair. A coverage
 //!   page keeps or raises its fence.
+//!   A successor coverage page must block every version its predecessor blocks.
 //!   The pair-identity rule compares consecutive records. Once a write drops a pair, a later write may add its
 //!   EXHID and key again under the same fence; [`VolumeRecord::enroll`] admits that key only on the attach it
 //!   derives from (KEY-PER-ATTACH).
@@ -90,7 +91,9 @@
 //!   record whose reach is not [`Reach::Shared`] names no spare and no standby, and a replacement keeps the record's
 //!   reach, label and binding ([`SuccessorRule::Tenure`]).
 //! - CREATE-WITHIN-WRITES: [`ShardRecord::creatable`] holds for a record whose format is at most
-//!   [`SHARD_CREATE_MAX`], the highest shard version a create introduces into a store. The shard write range
+//!   [`SHARD_CREATE_MAX`], the highest shard version a create introduces into a store: at every generation for a
+//!   [`Reach::Shared`] record, and at generation 1 alone for a record of [`Reach::Instance`] or
+//!   [`Reach::Attached`]. The shard write range
 //!   that `FormatSet::current` declares ends at `SHARD_CREATE_MAX.max(SHARD_SUCCESSOR_MAX)`.
 //!   A successor write preserves format 4 on a stored single-reach record. The store client's
 //!   create refuses every other record before any request: [`CodecError::Version`] for one that has an encoding,
@@ -131,6 +134,7 @@ use crate::failover::identity::{
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::storage::checkpoint::SuffixBounds;
+use crate::storage::page_coverage::blocks_all;
 use crate::storage::{FormatId, LSN_LIMIT, LSN_READ_LIMIT};
 
 /// The largest attempt counter `E`, `2^31 - 2`, whose activated epoch `2E` is `ActivatedEpoch::MAX`.
@@ -180,6 +184,12 @@ pub enum CodecError {
     Field,
     /// The value's digest does not match its body.
     Checksum,
+    /// [`ShardRecord::loadable`] rejects a shard record when its page coverage capacity (`entries`) exceeds
+    /// `ceiling`.
+    Coverage {
+        entries: u64,
+        ceiling: u64,
+    },
 }
 
 /// The successor rule a value broke: an immutable field it changed, a field it changed that only the flip, the `E`
@@ -204,6 +214,8 @@ pub enum SuccessorRule {
     Modification,
     Fence,
     Saturation,
+    /// The coverage page admits a version that its prior page blocked.
+    Blocked,
     /// The shard record's `(g, active volume, owner, E)`, standby, reach, label or binding, which only the flip, the
     /// `E` bump, the takeover, the planned transfer and the designation change.
     Tenure,
@@ -830,7 +842,7 @@ pub struct CoveragePage {
 pub(crate) const SHARD_VERSION: u16 = 2;
 pub(crate) const STANDBY_VERSION: u16 = 3;
 pub(crate) const SINGLE_REACH_VERSION: u16 = 4;
-pub(crate) const SHARD_CREATE_MAX: u16 = STANDBY_VERSION;
+pub(crate) const SHARD_CREATE_MAX: u16 = SINGLE_REACH_VERSION;
 pub(crate) const SHARD_SUCCESSOR_MAX: u16 = WIDE_SINGLE_REACH_VERSION;
 /// The version of a [`SHARD_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
 pub(crate) const WIDE_SHARD_VERSION: u16 = 5;
@@ -1306,8 +1318,20 @@ impl ShardRecord {
         (version, len)
     }
 
+    /// Whether a create may introduce the record (CREATE-WITHIN-WRITES): its format is at most
+    /// [`SHARD_CREATE_MAX`], and a single-reach record has generation 1.
     pub(crate) fn creatable(&self) -> bool {
-        self.format().0 <= SHARD_CREATE_MAX
+        let first = !self.single_reach() || self.generation.get() == 1;
+        self.format().0 <= SHARD_CREATE_MAX && first
+    }
+
+    pub(crate) fn loadable(&self) -> Result<(), CodecError> {
+        let entries = crate::storage::page_coverage::capacity(self);
+        let ceiling = crate::host::plan::coverage_ceiling();
+        match entries > ceiling {
+            true => Err(CodecError::Coverage { entries, ceiling }),
+            false => Ok(()),
+        }
     }
 
     pub(crate) fn storable(&self) -> bool {
@@ -1707,12 +1731,14 @@ impl Record for CoveragePage {
     }
 
     fn succeeds(&self, prior: &Self) -> Result<(), SuccessorRule> {
+        let blocks = self.saturated || blocks_all(&self.entries, &prior.entries);
         first_change(&[
             (self.fence < prior.fence, SuccessorRule::Fence),
             (
                 prior.saturated && !self.saturated,
                 SuccessorRule::Saturation,
             ),
+            (!blocks, SuccessorRule::Blocked),
         ])
     }
 }
@@ -2115,7 +2141,7 @@ impl VolumeRecord {
     /// `attaching`. Shedding such an entry leaves the bare mark as the host's latest event, which `latest_entry` then
     /// reads as a detach, closing the host on this volume to new attaches. The attaching host's own entry reads false:
     /// the same write appends that host's attach behind its mark, and the attach is its latest event.
-    fn shed_closes(&self, at: usize, attaching: Option<Host>) -> bool {
+    pub(crate) fn shed_closes(&self, at: usize, attaching: Option<Host>) -> bool {
         let gone = &self.events[at];
         let seq = |found: Option<(u32, &AttachmentEvent)>| found.map(|(seq, _)| seq);
         let entry = seq(self.latest_entry(gone.host));

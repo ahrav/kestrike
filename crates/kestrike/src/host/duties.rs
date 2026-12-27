@@ -219,7 +219,9 @@ use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
 use crate::storage::store::{
     AT_ONCE, Read, Refusal, Store, StoreError, Tally, Version, WatermarkLog,
 };
-use crate::storage::{CaptureError, Disk, Platform, PolledRefusal, PolledReport, Readiness};
+use crate::storage::{
+    CaptureError, Disk, LoadedEnds, Platform, PolledRefusal, PolledReport, Readiness,
+};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,6 +288,16 @@ enum Judged {
 
 /// The longest view period, half the availability withhold's `W_US`.
 pub const VIEW_US: u64 = W_US / 2;
+
+/// At `row >= THROTTLE_STEPS + 1`, [`throttle_hold`] returns `view_us.max(1)`.
+const THROTTLE_STEPS: u32 = 5;
+
+/// `throttle_hold` returns `(view_us >> THROTTLE_STEPS).max(1)` for `row <= 1`. Each row from `2` through
+/// `THROTTLE_STEPS + 1` reduces the shift by one bit; the shift stays zero thereafter.
+fn throttle_hold(view_us: u64, row: u32) -> u64 {
+    let halvings = THROTTLE_STEPS.saturating_sub(row.saturating_sub(1));
+    (view_us >> halvings).max(1)
+}
 
 /// The assumed attachment-listing period.
 pub const LISTING_US: u64 = 60_000_000;
@@ -453,7 +465,7 @@ pub struct Duties<'l, S, L, P: Platform> {
     periods: Periods,
     open: Open,
     possible: Set,
-    ends: Vec<(u64, u64)>,
+    ends: Option<LoadedEnds>,
     read: Option<Read<ShardRecord>>,
     writing: bool,
     open_at: u64,
@@ -492,9 +504,17 @@ pub struct Duties<'l, S, L, P: Platform> {
     reclaimed: Option<(Read<VolumeRecord>, Vec<Pair>)>,
     page_next: Vec<PageRequest>,
     page_after: Option<u16>,
-    /// An unresolved write in the last adopted page job limits the next page job to at most one request.
+    /// An unresolved reply in the last adopted page job, or a throttled reply in a job whose replies were all
+    /// throttled or unresolved, limits the next page job to one request.
     page_single: bool,
     page_at: u64,
+    /// The pages whose last write the store throttled, in reply order.
+    page_waiting: Vec<u16>,
+    /// `page_until[i]` is the earliest start time of the next write of page `page_waiting[i]`.
+    page_until: Vec<u64>,
+    /// `page_misses` counts adopted page jobs with at least one throttled reply and only throttled or unresolved
+    /// replies since the last `Next`, `Rebased`, or `Done` reply.
+    page_misses: u32,
     acknowledged: Vec<CoverageEntry>,
     capture: Option<capture::Capture>,
     /// The last view read a shard record that names this tenure.
@@ -605,7 +625,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             periods,
             open: Open::Due,
             possible: Set::Unbuilt,
-            ends: Vec::new(),
+            ends: None,
             read: None,
             writing: false,
             open_at: 0,
@@ -631,6 +651,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             page_after: None,
             page_single: false,
             page_at: 0,
+            page_waiting: Vec::new(),
+            page_until: Vec::new(),
+            page_misses: 0,
             acknowledged: Vec::new(),
             capture: None,
             viewed_tenure: false,
@@ -823,8 +846,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let mut requests = std::mem::take(&mut self.page_next);
         requests.retain(|request| owner.cover_continues(request));
         let most = if self.page_single { 1 } else { AT_ONCE };
+        let ended = self.page_until.partition_point(|&until| until <= now);
+        self.page_until.drain(..ended);
+        self.page_waiting.drain(..ended);
         while requests.len() < most {
-            match owner.cover_begin(self.page_after, now) {
+            match owner.cover_begin_past(self.page_after, &self.page_waiting, now) {
                 Ok(Some(request)) => {
                     self.page_after = Some(request.page());
                     requests.push(request);
@@ -939,7 +965,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             } => {
                 let ended = write_withdrew(owner, &confirmed, now);
                 if self.open == Open::Opened {
-                    self.resettled(possible, confirmed);
+                    if self.resettled(possible, confirmed) {
+                        owner.replaced();
+                    }
                 } else {
                     self.returned(possible);
                     let confirmed = confirmed.map(|read| (read, false));
@@ -986,7 +1014,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             } => {
                 let ended = matches!(&published, Err(WriteRefused::Store(error))
                     if client_withdrawn(owner, [error], now));
+                let committed = published.is_ok();
                 self.published(possible, staged, published);
+                if committed {
+                    owner.replaced();
+                }
                 if ended {
                     self.open = Open::Stopped;
                     return Some(Exit::Rerun(Rerun::Withdrawn));
@@ -1035,15 +1067,27 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Done::Page { replies } => {
                 self.paging = false;
                 self.page_single = false;
+                let view_us = self.periods.view_us;
+                let (mut throttled, mut answered) = (false, false);
                 let mut replies = replies.into_iter();
                 while let Some(reply) = replies.next() {
+                    let page = reply.page();
                     match owner.cover_end(reply, &mut self.acknowledged, now) {
-                        Ok(Cover::Next(request)) => self.page_next.push(request),
+                        Ok(Cover::Next(request)) => {
+                            answered = true;
+                            self.page_next.push(request);
+                        }
                         Ok(Cover::Unresolved) => {
-                            self.page_at = now.saturating_add(self.periods.view_us);
+                            self.page_at = now.saturating_add(view_us);
                             self.page_single = true;
                         }
-                        Ok(Cover::Rebased | Cover::Done) => {}
+                        Ok(Cover::Throttled) => {
+                            throttled = true;
+                            self.page_waiting.push(page);
+                            self.page_until
+                                .push(now.saturating_add(throttle_hold(view_us, 1)));
+                        }
+                        Ok(Cover::Rebased | Cover::Done) => answered = true,
                         Err(_) => {
                             for left in replies.as_slice() {
                                 owner.cover_evidence(left, now);
@@ -1051,6 +1095,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                             return withdrawn(owner);
                         }
                     }
+                }
+                if answered {
+                    self.page_misses = 0;
+                } else if throttled {
+                    self.page_misses = self.page_misses.saturating_add(1);
+                    let hold = throttle_hold(view_us, self.page_misses);
+                    self.page_at = self.page_at.max(now.saturating_add(hold));
+                    self.page_single = true;
                 }
             }
             #[cfg(test)]
@@ -1338,13 +1390,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let unbuilt = matches!(self.possible, Set::Unbuilt);
         let attached = !unbuilt || owner.admits_layout(&layout);
         let reconciled = unbuilt || self.reconciles(&shard);
-        if !(names && admits && manifest && bound && attached && reconciled) {
+        self.ends = owner.certified();
+        let loaded = self.ends.is_some();
+        if !(names && admits && manifest && bound && attached && reconciled && loaded) {
             self.open = Open::Stopped;
             return;
         }
         if unbuilt {
             self.layout = Some(layout);
-            self.ends = owner.certified().unwrap_or_default();
             let session = owner.tenure().get();
             let named = record.checkpoint;
             let tenure = (owner.tenure().shard(), session);
@@ -1386,11 +1439,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Verdict::Continue => {}
             Verdict::Unobserved => self.unobserved += 1,
             Verdict::Deposed => {
-                // A view read or a coverage page fence withdraws the owner before the poll returns `Deposed`.
-                debug_assert!(matches!(
-                    owner.authority_state(),
-                    State::Withdrawn | State::Closed
-                ));
+                if !matches!(owner.authority_state(), State::Withdrawn | State::Closed) {
+                    owner.authority_event(Event::Withdraw(Cause::Flipped), now);
+                }
                 if owner.has_successor() {
                     return Some(Exit::Deposed);
                 }
@@ -1427,6 +1478,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// In `Open::Confirming` or `Open::Opening`, an acknowledged write replaces `self.read` and clears `self.unsettled`.
+    /// An open that settles to `Open::Opened` over a record that names no checkpoint sets the capture's first
+    /// publication due.
     ///
     /// `spent` is the decision of the job's opening that the record leaves no LSN for a suffix of the tenure
     /// ([`Done::Open`]), and `false` for a Confirm. It sets `self.spent` in every state of the open and whatever
@@ -1461,6 +1514,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     self.open_at = now.saturating_add(self.periods.view_us);
                 } else {
                     self.reopen(next);
+                }
+                // A cold tenure owes its first publication from its open: its record names no checkpoint, so its log
+                // stays closed until a Publish commits, and a pass that starts now captures what little the tenure
+                // stored. Where a FILL releases that pass, `Duties::finish` places its retry. A record that names
+                // one, a warm tenure's or one behind a committed Publish, owes nothing.
+                if next == Open::Opened
+                    && !named
+                    && let Some(capture) = self.capture.as_mut()
+                {
+                    capture.publish_due = true;
                 }
             }
             Err(WriteRefused::Chain) if next == Open::Opened && self.reopens() => {
@@ -1538,7 +1601,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     .read
                     .take()
                     .expect("an open follows its confirmed read");
-                let ends = uncertified_ends(&self.ends, read.value());
+                let ends =
+                    (self.ends.clone()).expect("an open follows the view that took the ends");
                 Job::Open {
                     possible: self.take_set(),
                     read,
@@ -1710,24 +1774,32 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// served; the monotonic `abandoned` count of [`Duties::captures`] still includes the pass. Otherwise the
     /// publication stays due, and the next step samples the settled floor again. A store error drops the read, and
     /// the next view confirms its read of this tenure again; a tenure mismatch stops the duties' shard-record
-    /// writes.
+    /// writes. `resettled` returns whether the read names a checkpoint in the lost Publish's slot.
     fn resettled(
         &mut self,
         possible: PossiblyNamed,
         confirmed: Result<Read<ShardRecord>, WriteRefused>,
-    ) {
+    ) -> bool {
         self.writing = false;
         self.returned(possible);
         match confirmed {
             Ok(read) => {
                 let slot = read.value().checkpoint.map(|named| named.slot);
-                if slot.is_some() && slot == self.settling {
+                let committed = slot.is_some() && slot == self.settling;
+                if committed {
                     self.fulfilled();
                 }
                 (self.read, self.settling, self.unsettled) = (Some(read), None, None);
+                committed
             }
-            Err(WriteRefused::Tenure) => self.open = Open::Stopped,
-            Err(_) => self.read = None,
+            Err(WriteRefused::Tenure) => {
+                self.open = Open::Stopped;
+                false
+            }
+            Err(_) => {
+                self.read = None;
+                false
+            }
         }
     }
 
@@ -1740,12 +1812,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// A committed Publish settles the publication the tenure owed. It clears the capture's flag and the publication
-    /// bit of the last suffix step's signal: that step sampled the log before the Publish, and the next one samples
-    /// the floor the Publish raised. The handoff bit stays as sampled.
+    /// A committed Publish settles the publication the tenure owed. It clears the capture's flag, with the wait for
+    /// the time ceiling that a retry of that publication held, and the publication bit of the last suffix step's
+    /// signal: that step sampled the log before the Publish, and the next one samples the floor the Publish
+    /// raised. The handoff bit stays as sampled.
     fn publication_settled(&mut self) {
         if let Some(capture) = self.capture.as_mut() {
-            capture.publish_due = false;
+            (capture.publish_due, capture.waits_ceiling) = (false, false);
         }
         if let Some(due) = self.due.as_mut() {
             due.publication = false;
@@ -1842,15 +1915,6 @@ fn closed_to_writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         || owner.readiness() != Readiness::Live
         || owner.lost()
         || owner.poisoned()
-}
-
-fn uncertified_ends(ends: &[(u64, u64)], record: &ShardRecord) -> Vec<(u64, u64)> {
-    let chain = record.ancestry.as_slice();
-    (ends.iter().copied())
-        .filter(|&(session, end)| {
-            (chain.iter()).any(|suffix| suffix.session == session && suffix.certified < end)
-        })
-        .collect()
 }
 
 /// Whether the store error that refused a shard-record job's write withdrew the store client, as

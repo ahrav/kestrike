@@ -27,8 +27,8 @@
 //!   displaced name until that look: a name no staging sweep reads and no record is written under, where no
 //!   write removes an entry but this form's, behind a look that shows the file read or the write's own file.
 //!   Two returns leave an entry it found at the record's name at the displaced name instead, kept and named
-//!   in the write's error: a swap back that fails, and a second entry that takes the record's name between
-//!   the exchange and the swap back.
+//!   in the write's error: a swap back that fails, and a swap back that moves a file other than the written
+//!   file from the record's name to the displaced name.
 //!
 //! The file's `format` field names its format, and a reader refuses a file
 //! with no `format` line naming [`FORMAT`] before it reads any other key.
@@ -49,11 +49,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::behind_open::Opened;
+use super::canonical_number;
 use super::eni::{
-    Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
+    Eni, NetState, format_mac, is_eni_id, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
 };
 use super::held_directory::{HeldDirectory, reopened_regular};
-use super::host::{STATUS_BYTES, serial_of};
+use super::host::{STATUS_BYTES, serial_of, volume_id_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
@@ -130,16 +131,9 @@ pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
     ))
 }
 
-/// `canonical_number` accepts `b"0"` or a sequence of ASCII digits starting with `1`–`9`, provided `T::from_str`
-/// accepts the spelling.
-pub(crate) fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Option<T> {
-    let number: T = std::str::from_utf8(digits).ok()?.parse().ok()?;
-    let spelled = digits.first().is_some_and(u8::is_ascii_digit);
-    (spelled && number.to_string().as_bytes() == digits).then_some(number)
-}
-
 /// An owner's staging sweep uses `names` to select records and `whole` to validate their staged contents: `whole`
 /// takes the record name (the staging name stripped of [`STAGING_SUFFIX`]) and the opened staging file.
+#[derive(Clone, Copy)]
 pub(crate) struct Family<'a> {
     pub(crate) names: &'a dyn Fn(&[u8]) -> bool,
     /// The longest whole record, in bytes.
@@ -242,7 +236,8 @@ pub(crate) fn sweep_at(
 /// `swept` lists `directory` once and acts on each name that [`staged_record`] maps to a record `families`
 /// recognize as they stand or in ASCII lowercase. It reports `Keeping::Spelling` unless the first matching family
 /// recognizes the record bytes as they stand and stripping [`STAGING_SUFFIX`] from the name yields them; for an
-/// exact match it delegates removal to [`removed_staging`]. It reports each retained
+/// exact match it delegates removal to [`removed_staging`]. For each removed entry, `swept` reports the entry's
+/// name, the pinned file's owner UID and the pinned file's length in bytes. It reports each retained
 /// recognized entry and each failed listing, unlink or sync. One directory sync follows the last unlink.
 ///
 /// Where the listing holds a candidate, `swept` reads the kernel's overflow UID and retains each entry whose UID
@@ -278,7 +273,10 @@ pub(crate) fn swept(
             false => Err(Keeping::Spelling),
         };
         match judged {
-            Ok(()) => removed = true,
+            Ok(bytes) => {
+                removed = true;
+                kept.push(KeptStaging(Kept::Removed(name, owner, bytes)));
+            }
             Err(cause) => kept.push(KeptStaging(Kept::Entry(name, cause))),
         }
     }
@@ -295,14 +293,28 @@ fn matched<'n, 'f>(
     families: &'f [Family<'f>],
 ) -> Option<(&'n [u8], &'f Family<'f>, bool)> {
     let record = staged_record(name)?;
-    let folded = record.to_ascii_lowercase();
-    families.iter().find_map(
-        |family| match ((family.names)(record), (family.names)(&folded)) {
-            (true, _) => Some((record, family, true)),
-            (false, true) => Some((record, family, false)),
-            (false, false) => None,
-        },
-    )
+    families
+        .iter()
+        .find_map(|family| spelled(record, family.names).map(|exact| (record, family, exact)))
+}
+
+fn spelled(record: &[u8], names: &dyn Fn(&[u8]) -> bool) -> Option<bool> {
+    match (names(record), names(&record.to_ascii_lowercase())) {
+        (true, _) => Some(true),
+        (false, true) => Some(false),
+        (false, false) => None,
+    }
+}
+
+pub(crate) fn staging_name(name: &[u8], records: &dyn Fn(&[u8]) -> bool) -> bool {
+    staged_record(name).is_some_and(|record| spelled(record, records).is_some())
+}
+
+pub(crate) fn staging_names(
+    directory: &HeldDirectory,
+    records: &dyn Fn(&[u8]) -> bool,
+) -> io::Result<Vec<OsString>> {
+    directory.names_where(|name| staging_name(name, records))
 }
 
 /// `removed_staging` pins `name` once with `O_PATH | O_NOFOLLOW` and attempts to unlink `name` when the pinned
@@ -310,12 +322,37 @@ fn matched<'n, 'f>(
 /// read-only open of the pinned file's `/proc/thread-self/fd` path, passes `family.whole`, and `name` still links
 /// it. `removed_staging` opens the pinned file for reading only after confirming its regular-file type, owner,
 /// single link, and size in `1..=family.bound`. It retains a file whose UID equals `overflow`.
+/// `removed_staging` also retains a file when `family.whole` returns an error carrying [`Foreign`]. After a
+/// successful unlink, `removed_staging` returns the pinned file's length in bytes.
 fn removed_staging(
     directory: &HeldDirectory,
     (name, record): (&OsStr, &[u8]),
     (owner, overflow): (u32, u32),
     family: &Family<'_>,
-) -> Result<(), Keeping> {
+) -> Result<u64, Keeping> {
+    let (pinned, meta) = pinned_own(directory, name, (owner, overflow))?;
+    if meta.len() > family.bound {
+        return Err(Keeping::Bound(meta.len()));
+    }
+    if meta.len() > 0 {
+        let file =
+            super::held_directory::reopened(name, &pinned, false).map_err(Keeping::Unopened)?;
+        let proved = (family.whole)(record, &file).map_err(|error| match Foreign::of(&error) {
+            Some(cause) => Keeping::Foreign(cause),
+            None => Keeping::Unexamined(error),
+        })?;
+        if !proved {
+            return Err(Keeping::Unproved);
+        }
+    }
+    unlinked(directory, name, &pinned).map(|()| meta.len())
+}
+
+fn pinned_own(
+    directory: &HeldDirectory,
+    name: &OsStr,
+    (owner, overflow): (u32, u32),
+) -> Result<(File, fs::Metadata), Keeping> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let pinned = directory.placed(name).map_err(Keeping::Unopened)?;
     let meta = pinned.metadata().map_err(Keeping::Unexamined)?;
@@ -341,30 +378,29 @@ fn removed_staging(
     if meta.nlink() != 1 {
         return Err(Keeping::Linked(meta.nlink()));
     }
-    if meta.len() > family.bound {
-        return Err(Keeping::Bound(meta.len()));
-    }
-    if meta.len() > 0 {
-        let file =
-            super::held_directory::reopened(name, &pinned, false).map_err(Keeping::Unopened)?;
-        if !(family.whole)(record, &file).map_err(Keeping::Unexamined)? {
-            return Err(Keeping::Unproved);
-        }
-    }
-    match directory.links(name, &pinned) {
+    Ok((pinned, meta))
+}
+
+fn unlinked(directory: &HeldDirectory, name: &OsStr, pinned: &File) -> Result<(), Keeping> {
+    match directory.links(name, pinned) {
         Ok(true) => step(RecordStep::Unlink, || directory.unlink(name)).map_err(Keeping::Unlinked),
         Ok(false) => Err(Keeping::Replaced),
         Err(error) => Err(Keeping::Unexamined(error)),
     }
 }
 
-/// The staging sweep reports either a recognized entry it kept or a sweep-level failure.
+/// A `KeptStaging` is one line of a staging sweep's report: a recognized entry the sweep kept, an entry the
+/// sweep removed, or a sweep-level failure.
 #[derive(Debug)]
 pub struct KeptStaging(Kept);
 
 #[derive(Debug)]
 enum Kept {
     Entry(OsString, Keeping),
+    /// `Removed` holds the entry's name, the pinned file's owner UID and the pinned file's length in bytes.
+    /// The sweep unlinked a regular file with one hard link. The file was empty or passed its family's
+    /// `whole` check.
+    Removed(OsString, u32, u64),
     Sweep(Failure),
 }
 
@@ -376,6 +412,9 @@ enum Keeping {
     Linked(u64),
     Bound(u64),
     Unproved,
+    Foreign(Foreign),
+    Bytes(u64),
+    Live,
     Replaced,
     Unopened(io::Error),
     Unexamined(io::Error),
@@ -390,6 +429,17 @@ enum Failure {
 }
 
 impl KeptStaging {
+    /// `parted` returns two vectors: the lines of removed entries, then every other line. Each vector keeps
+    /// the order of `report`. A caller that refuses when the sweep keeps an entry prints the first vector and
+    /// refuses when the second vector is nonempty.
+    pub fn parted(report: Vec<Self>) -> (Vec<Self>, Vec<Self>) {
+        report.into_iter().partition(Self::removed)
+    }
+
+    pub fn removed(&self) -> bool {
+        matches!(self.0, Kept::Removed(..))
+    }
+
     /// If any entry satisfies `misplaced()`, `joined` formats every entry with an empty `act`.
     pub fn joined(kept: &[Self], directory: &Path, act: &str) -> String {
         let act = match kept.iter().any(Self::misplaced) {
@@ -415,7 +465,9 @@ impl KeptStaging {
 
     /// For a kept entry, the display reads `kept the staging entry "<name>" in <directory>: <cause>; <act>`. A
     /// failure of the sweep uses [`KeptStaging`]'s display format.
-    /// If the entry satisfies `misplaced()` or `act` is empty, the display ends at `<cause>`.
+    /// If the entry satisfies `misplaced()` or `act` is empty, the display ends at `<cause>`. For a removed
+    /// entry, the display reads `removed the staging entry "<name>" in <directory>: <proof>`. Both forms escape
+    /// each byte of `directory` outside printable ASCII.
     pub fn located<'a>(&'a self, directory: &'a Path, act: &'a str) -> impl std::fmt::Display + 'a {
         Located {
             kept: self,
@@ -427,7 +479,7 @@ impl KeptStaging {
     pub fn entry(&self) -> Option<&OsStr> {
         match &self.0 {
             Kept::Entry(name, _) => Some(name),
-            Kept::Sweep(_) => None,
+            Kept::Removed(..) | Kept::Sweep(_) => None,
         }
     }
 
@@ -440,7 +492,21 @@ impl KeptStaging {
         };
         match &self.0 {
             Kept::Entry(_, cause) => step(cause),
+            Kept::Removed(..) => false,
             Kept::Sweep(_) => true,
+        }
+    }
+}
+
+struct Proof(u32, u64);
+
+impl std::fmt::Display for Proof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(user, bytes) = self;
+        write!(f, "a file of user {user} with one name, ")?;
+        match bytes {
+            0 => f.write_str("empty"),
+            _ => write!(f, "{bytes} bytes that its record's proof accepts"),
         }
     }
 }
@@ -449,6 +515,10 @@ impl std::fmt::Display for KeptStaging {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (name, cause) = match &self.0 {
             Kept::Entry(name, cause) => (name, cause),
+            Kept::Removed(name, user, bytes) => {
+                let proof = Proof(*user, *bytes);
+                return write!(f, "removed the staging entry {name:?}: {proof}");
+            }
             Kept::Sweep(Failure::Listing(error)) => {
                 return write!(f, "the staging sweep listed no entry: {error}");
             }
@@ -475,6 +545,12 @@ impl std::fmt::Display for Keeping {
             Self::Linked(names) => write!(f, "a file of {names} names"),
             Self::Bound(bytes) => write!(f, "{bytes} bytes, past its record's bound"),
             Self::Unproved => f.write_str("bytes its record's proof refuses"),
+            Self::Foreign(cause) => write!(f, "{cause}"),
+            Self::Bytes(bytes) => write!(
+                f,
+                "a file of {bytes} bytes, where the write removes an empty file alone"
+            ),
+            Self::Live => f.write_str("an empty file that a write in progress holds locked"),
             Self::Replaced => f.write_str("its name links another file than the one opened"),
             Self::Unopened(error) => write!(f, "its open failed: {error}"),
             Self::Unexamined(error) => write!(f, "its read failed: {error}"),
@@ -491,7 +567,7 @@ struct Located<'a> {
 
 impl std::fmt::Display for Located<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (directory, act) = (self.directory.display(), self.act);
+        let (directory, act) = (super::binder::escaped_path(self.directory), self.act);
         match &self.kept.0 {
             Kept::Entry(name, cause) => {
                 write!(f, "kept the staging entry {name:?} in {directory}: {cause}")?;
@@ -499,6 +575,13 @@ impl std::fmt::Display for Located<'_> {
                     true => Ok(()),
                     false => write!(f, "; {act}"),
                 }
+            }
+            Kept::Removed(name, user, bytes) => {
+                let proof = Proof(*user, *bytes);
+                write!(
+                    f,
+                    "removed the staging entry {name:?} in {directory}: {proof}"
+                )
             }
             Kept::Sweep(_) => self.kept.fmt(f),
         }
@@ -575,11 +658,26 @@ pub enum MappingsError {
     Format(&'static str),
     /// The file's format version is not this reader's.
     Version,
+    OtherVersion {
+        record: u32,
+        build: u32,
+    },
     /// The file was written on another instance.
     Instance,
     /// The file was written during another boot.
     Boot,
 }
+
+impl MappingsError {
+    pub fn formats(record: u32, build: u32) -> String {
+        format!(
+            "holds mappings format {record} in its format= line, and this build reads and writes format \
+             {build} alone"
+        )
+    }
+}
+
+pub const CROSSING: &str = "step 9 of RB-wave";
 
 /// The cause a record write carries when the entry it checked is another file than the one it wrote, or than the
 /// one its caller read, or, behind the publication of a write with a file read, no entry. The write
@@ -597,10 +695,10 @@ pub(crate) enum Unconfirmed {
     Installed,
     /// The record's name linked another file than the one the caller read there, or none: at the write's look
     /// ahead of its renames, at its exchange, where the name linked nothing, or behind the exchange, by the look
-    /// at the entry it displaced. The record's name links what it linked: the write renamed nothing there, or
+    /// at the entry it displaced. An unlink of the record's name between the exchange and the probe also yields
+    /// `Displaced`. The write left the binding at the record's name unchanged, or
     /// swapped the two names back. Nothing of the write is left in the directory: it unlinked its own file, or
     /// found the name that file stood at linking nothing or another file.
-    /// Only [`Mappings::write_kept_over`] returns it, in an error of kind `NotFound`.
     Displaced,
     /// The refusal of [`Displaced`](Self::Displaced) with its cleanup unconfirmed: the look at the name the
     /// write's file stood at, or the unlink of that file, failed with the kind this carries. The record's name
@@ -608,8 +706,7 @@ pub(crate) enum Unconfirmed {
     /// ahead of the write's renames, and under the record's displaced name where it came at the exchange or
     /// behind it. A staged watermark that holds marks beside an absent log is kept by the sweep of the log's
     /// next open, which is refused over it. A file at the displaced name is read by no sweep, and the next
-    /// write of this form refuses while it stands. Only [`Mappings::write_kept_over`] returns it, in an error
-    /// of kind `NotFound`.
+    /// write of this form refuses while it stands.
     DisplacedUncleared(io::ErrorKind),
     /// Behind its publication, the write's look at the record's name found no entry: the name was unlinked
     /// or renamed aside behind the exchange, and the written file stands under no name the write knows. The
@@ -667,16 +764,57 @@ impl std::fmt::Display for Unconfirmed {
 
 impl std::error::Error for Unconfirmed {}
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Foreign {
+    Volume,
+    Eni,
+    Controller,
+}
+
+impl Foreign {
+    fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref().copied()
+    }
+}
+
+impl std::fmt::Display for Foreign {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Volume => "a whole record of another volume than the record beside it",
+            Self::Eni => "a whole record of another ENI than the record beside it",
+            Self::Controller => {
+                "a whole record with a volume beside a record with none, or with none beside a record with one"
+            }
+        })
+    }
+}
+
+impl std::error::Error for Foreign {}
+
 #[derive(Debug)]
-pub(crate) struct Unsynced(io::Error);
+pub(crate) struct Unsynced(io::Error, bool);
 
 impl Unsynced {
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the hardware cell reads it, and that module compiles in tests and under the measure feature"
+        )
+    )]
     pub(crate) fn of(error: &io::Error) -> bool {
         (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
     }
 
-    pub(super) fn error(failed: io::Error) -> io::Error {
-        io::Error::new(failed.kind(), Self(failed))
+    pub(crate) fn ran(error: &io::Error) -> bool {
+        let cause = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<Self>());
+        cause.is_some_and(|cause| cause.1)
+    }
+
+    pub(super) fn error(failed: io::Error, ran: bool) -> io::Error {
+        io::Error::new(failed.kind(), Self(failed, ran))
     }
 }
 
@@ -687,6 +825,30 @@ impl std::fmt::Display for Unsynced {
 }
 
 impl std::error::Error for Unsynced {}
+
+#[derive(Debug)]
+pub(crate) struct Unlooked(io::Error, bool);
+
+impl Unlooked {
+    pub(crate) fn ran(error: &io::Error) -> bool {
+        let cause = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<Self>());
+        cause.is_some_and(|cause| cause.1)
+    }
+
+    fn error(failed: io::Error, ran: bool) -> io::Error {
+        io::Error::new(failed.kind(), Self(failed, ran))
+    }
+}
+
+impl std::fmt::Display for Unlooked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Unlooked {}
 
 /// The rename that publishes a record write's staging file `from` onto the record's name `to` in the held
 /// directory: [`HeldDirectory::rename`] for the replacing form, and for the create-only form a rename that
@@ -709,6 +871,19 @@ thread_local! {
     /// A case scripts the errno of the next unlink of the staging file that the same cleanup makes on this
     /// thread: the unlink fails with it ahead of the call, so the staging file stands.
     pub(crate) static CLEANUP_UNLINK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+fn occupied(displaced: &OsStr) -> String {
+    format!(
+        "the displaced name {displaced:?} holds an entry, and this write changed nothing: the record and \
+             that entry stand as they stood. The entry can be an earlier write's own file, the file an \
+             earlier write replaced, a file another party put at the record's name, or a file that stood \
+             under this name before the name was reserved: with no owner started over the directory, \
+             compare it with the record, and move it aside, under a name that is no record's, no staging \
+             name and no displaced name, only once the record is shown to hold what its owner last wrote; \
+             where that is not shown, leave both as they stand and start no owner over the directory. Keep \
+             the moved entry, and remove it only where its own origin shows that nothing else needs it"
+    )
 }
 
 /// The record directory's file system must support `O_TMPFILE`.
@@ -773,7 +948,22 @@ fn unflagged(error: io::Error) -> io::Error {
 /// The format version of the file this reader and writer understand.
 const FORMAT: &str = "4";
 
-pub(crate) const FORMAT_VERSION: u32 = {
+fn other_version(text: &str) -> MappingsError {
+    let mut values = text.lines().filter_map(|line| line.strip_prefix("format="));
+    let named = match (values.next(), values.next()) {
+        (Some(value), None) => canonical_number::<u32>(value.as_bytes()),
+        _ => None,
+    };
+    match named {
+        Some(record) if record >= 1 && record != FORMAT_VERSION => MappingsError::OtherVersion {
+            record,
+            build: FORMAT_VERSION,
+        },
+        _ => MappingsError::Version,
+    }
+}
+
+pub const FORMAT_VERSION: u32 = {
     let digits = FORMAT.as_bytes();
     let mut version = 0;
     let mut at = 0;
@@ -906,6 +1096,10 @@ fn parse<T: std::str::FromStr>(field: Field<'_>) -> Result<T, MappingsError> {
         .map_err(|_| MappingsError::Format(field.0))
 }
 
+fn number<T: std::str::FromStr + ToString>(field: Field<'_>) -> Result<T, MappingsError> {
+    canonical_number(given(field)?.as_bytes()).ok_or(MappingsError::Format(field.0))
+}
+
 /// The field's value when `valid` accepts it; `Format` naming the field
 /// when `valid` refuses it.
 fn checked(field: Field<'_>, valid: fn(&str) -> bool) -> Result<String, MappingsError> {
@@ -934,20 +1128,123 @@ impl Mappings {
     };
 
     fn staged_whole(_: &[u8], file: &File) -> io::Result<bool> {
+        Self::staged(file).map(|staged| staged.is_some())
+    }
+
+    /// `staged` classifies a staged `mappings` file by [`FAMILY`](Self::FAMILY)'s proof. It returns `None`
+    /// when the proof refuses the bytes, `Some(None)` for a first line `format=<n>` with `n` below
+    /// [`FORMAT_VERSION`], and `Some(Some(record))` for a file of `FORMAT_VERSION` that [`Self::parse`] accepts.
+    fn staged(file: &File) -> io::Result<Option<Option<Self>>> {
         let bytes = Self::read_opened(file, MAPPINGS_BYTES, |_| true)?;
-        let Some(end) = bytes.iter().position(|&byte| byte == b'\n') else {
-            return Ok(false);
-        };
-        let version = bytes[..end]
-            .strip_prefix(b"format=")
-            .and_then(canonical_number::<u32>);
-        Ok(match version {
-            Some(FORMAT_VERSION) => {
-                std::str::from_utf8(&bytes).is_ok_and(|text| Self::parse(text).is_ok())
-            }
-            Some(version) => (1..FORMAT_VERSION).contains(&version),
-            None => false,
+        Ok(match Self::stated_format(&bytes) {
+            Some(FORMAT_VERSION) => std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|text| Self::parse(text).ok())
+                .map(Some),
+            Some(version) if (1..FORMAT_VERSION).contains(&version) => Some(None),
+            _ => None,
         })
+    }
+
+    /// OWN-VOLUME: `staged_beside` is the owner lock's proof for a staged `mappings` file. It accepts what
+    /// [`FAMILY`](Self::FAMILY)'s proof accepts, with one added condition for a staged record of
+    /// [`FORMAT_VERSION`]: the `mappings` entry of `directory` is absent, or is a witness whose volume equals
+    /// the staged volume, or whose ENI equals the staged ENI when both records name only an ENI. A witness
+    /// is a regular file on the directory's mount that `owner` or root owns and that neither its group nor
+    /// others can write. The proof checks file type, mount, ownership, and mode on the same descriptor it uses
+    /// to decode the witness. A witness volume ID must use the `vol-` form. A cut write stages the directory's
+    /// own record, so the sweep keeps a complete staged record beside every other `mappings` entry.
+    ///
+    /// # Errors
+    ///
+    /// `staged_beside` returns `InvalidData` carrying [`Foreign`] when the witness names another volume or
+    /// ENI. When an existing `mappings` entry fails a witness check, `staged_beside` returns `InvalidData`
+    /// naming the cause. It propagates the read errors of the staged file.
+    pub(super) fn staged_beside(
+        directory: &HeldDirectory,
+        owner: u32,
+        file: &File,
+    ) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let staged = match Self::staged(file)? {
+            None => return Ok(false),
+            Some(None) => return Ok(true),
+            Some(Some(staged)) => staged,
+        };
+        let unread = |error: MappingsError| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the record beside it does not read: {error:?}"),
+            )
+        };
+        let opened = match directory.regular_placed(OsStr::new(MAPPINGS_NAME), false) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(placed) if super::Misplaced::of(&placed).is_some() => return Err(placed),
+            opened => opened.map_err(|error| unread(MappingsError::Io(error)))?,
+        };
+        let no_witness = |why: String| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the record beside it is no witness: {why}"),
+            )
+        };
+        let mut refused = None;
+        let bytes = Self::read_opened(&opened, MAPPINGS_BYTES, |entry| {
+            let admitted = (entry.uid() == owner || entry.uid() == 0) && entry.mode() & 0o022 == 0;
+            refused = (!admitted).then(|| (entry.uid(), entry.mode() & 0o7777));
+            admitted
+        });
+        if let Some((user, mode)) = refused {
+            return Err(no_witness(format!(
+                "it is user {user}'s, with mode {mode:04o}, where user {owner} or root is to own it and no \
+                 other user is to write it"
+            )));
+        }
+        let (beside, _) = bytes
+            .map_err(MappingsError::Io)
+            .and_then(Self::decoded)
+            .map_err(unread)?;
+        let volume = |record: &Self| record.nvme.as_ref().map(|nvme| nvme.volume.clone());
+        let interface = |record: &Self| record.eni.as_ref().map(|bound| bound.eni.id.clone());
+        let cause = match (volume(&staged), volume(&beside)) {
+            (Some(staged), Some(beside)) => {
+                if volume_id_of(&beside).as_ref() != Some(&beside) {
+                    return Err(no_witness(format!("it names no volume ID: {beside:?}")));
+                }
+                (staged != beside).then_some(Foreign::Volume)
+            }
+            (None, None) => {
+                let beside = interface(&beside).unwrap_or_default();
+                if !is_eni_id(&beside) {
+                    return Err(no_witness(format!("it names no ENI ID: {beside:?}")));
+                }
+                (interface(&staged) != Some(beside)).then_some(Foreign::Eni)
+            }
+            _ => Some(Foreign::Controller),
+        };
+        match cause {
+            None => Ok(true),
+            Some(cause) => Err(io::Error::new(io::ErrorKind::InvalidData, cause)),
+        }
+    }
+
+    /// `stated_format` returns `n` when the first line of `bytes` is `format=<n>` and ends with a line feed.
+    /// It accepts `n` as `0` or as ASCII digits without a leading zero that fit `u32`.
+    pub(crate) fn stated_format(bytes: &[u8]) -> Option<u32> {
+        let end = bytes.iter().position(|&byte| byte == b'\n')?;
+        (bytes[..end].strip_prefix(b"format=")).and_then(canonical_number::<u32>)
+    }
+
+    /// `other_format` returns `Some(format)` when the record at `path` states a positive format version
+    /// distinct from `FORMAT_VERSION`. The function limits the read to `MAPPINGS_BYTES` and returns `None`
+    /// when the open or the read fails.
+    pub fn other_format(path: &Path) -> Option<u32> {
+        let bytes = Self::read_bytes(path, MAPPINGS_BYTES, |_| true).ok()?;
+        Self::other_stated(&bytes)
+    }
+
+    fn other_stated(bytes: &[u8]) -> Option<u32> {
+        Self::stated_format(bytes).filter(|stated| *stated != 0 && *stated != FORMAT_VERSION)
     }
 
     /// The first recorded device's address: the controller's, else the ENI's.
@@ -1044,9 +1341,7 @@ impl Mappings {
     /// failure before the rename leaves `path` unchanged.
     /// The write stages the bytes in an unnamed file of `path`'s directory
     /// and links that file at the staging name `path` plus `.tmp` once it
-    /// is synced. If any entry occupies the staging name, the link fails
-    /// with `AlreadyExists`. The error identifies the staging name; both
-    /// the entry and `path` remain unchanged. If the file system rejects
+    /// is synced. If the file system rejects
     /// `O_TMPFILE`, the write fails with an error identifying `O_TMPFILE`
     /// as the cause. On failure after the link, cleanup unlinks the
     /// staging name if a second lookup still finds the write's file there.
@@ -1170,15 +1465,76 @@ impl Mappings {
     ///
     /// # Errors
     ///
-    /// If [`check_record_name`] rejects the name, `write_kept` returns `InvalidInput`. An entry at the staging name
-    /// causes `write_kept` to return `AlreadyExists` for that name.
+    /// If [`check_record_name`] rejects the name, `write_kept` returns `InvalidInput`.
     /// Beside the errors of its steps, the write refuses with an error that carries [`Unconfirmed::Staging`]
     /// where the staging name links another file ahead of the rename, and one that carries
     /// [`Unconfirmed::Installed`] where the record's name links another file behind it. The second refusal follows
     /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
     /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        Self::kept(path, bytes, false, None)
+        let (parent, name) = HeldDirectory::split(path)?;
+        check_record_name(name)?;
+        let directory = HeldDirectory::open(parent)?;
+        Self::cleared(&directory, name, parent)?;
+        Self::kept_in(directory, name, bytes, false, None)
+    }
+
+    fn cleared(directory: &HeldDirectory, name: &OsStr, shown: &Path) -> io::Result<()> {
+        let mut staging = name.to_owned();
+        staging.push(STAGING_SUFFIX);
+        match directory.link_metadata(&staging) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(()),
+            _ => {}
+        }
+        let judged = filesystem_user()
+            .and_then(|user| Ok((user, super::lock::overflow_uid()?)))
+            .map_err(Keeping::Unexamined)
+            .and_then(|users| {
+                let listed = directory
+                    .names_where(|listed| listed == staging.as_bytes())
+                    .map_err(Keeping::Unexamined)?;
+                if listed.is_empty() {
+                    return Err(Keeping::Spelling);
+                }
+                let (pinned, meta) = pinned_own(directory, &staging, users)?;
+                if meta.len() > 0 {
+                    return Err(Keeping::Bytes(meta.len()));
+                }
+                let held = super::held_directory::reopened(&staging, &pinned, false)
+                    .or_else(|_| super::held_directory::reopened_write_only(&staging, &pinned))
+                    .map_err(Keeping::Unopened)?;
+                match held.try_lock() {
+                    Ok(()) => {}
+                    Err(fs::TryLockError::WouldBlock) => return Err(Keeping::Live),
+                    Err(fs::TryLockError::Error(error)) => return Err(Keeping::Unexamined(error)),
+                }
+                unlinked(directory, &staging, &pinned)
+            });
+        let shown = shown.display();
+        match judged {
+            Ok(()) => Ok(()),
+            Err(Keeping::Unopened(absent) | Keeping::Unlinked(absent))
+                if absent.kind() == io::ErrorKind::NotFound =>
+            {
+                Ok(())
+            }
+            Err(
+                Keeping::Unopened(error) | Keeping::Unexamined(error) | Keeping::Unlinked(error),
+            ) => {
+                let text = format!(
+                    "the entry at the staging name {staging:?} in {shown} could not be judged, and the write \
+                     made no step: {error}"
+                );
+                Err(io::Error::new(error.kind(), text))
+            }
+            Err(cause) => Err(Precondition::error(
+                format!(
+                    "the staging name {staging:?} in {shown} holds an entry this write did not make: {cause}; \
+                     the write leaves that entry and the record as they stand"
+                ),
+                io::Error::from_raw_os_error(libc::EEXIST),
+            )),
+        }
     }
 
     /// `write_private` runs the steps of [`write_kept`](Self::write_kept), which set the unnamed staging file's
@@ -1190,8 +1546,11 @@ impl Mappings {
     /// Beside the errors of [`write_kept`](Self::write_kept), the change of mode's among them, the error of the
     /// read behind that change, and `PermissionDenied` where the mode does not read back as 0600, as on a file
     /// system that takes no mode. Each leaves the record's name as it stood, with nothing staged.
+    #[cfg(test)]
     pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        Self::kept(path, bytes, true, None)
+        let (parent, name) = HeldDirectory::split(path)?;
+        check_record_name(name)?;
+        Self::kept_in(HeldDirectory::open(parent)?, name, bytes, true, None)
     }
 
     /// Replaces the file at `path` with `bytes` as [`write_private`](Self::write_private) does, for a caller that
@@ -1210,11 +1569,13 @@ impl Mappings {
     /// 3. It exchanges the displaced name with the record's name in one call (`RecordStep::Exchange`). The
     ///    record's name then links the written file, and the entry that stood there stands at the displaced
     ///    name, which no staging sweep reads.
-    /// 4. It looks at the displaced name (`RecordStep::Probe`). Where the entry there is `read`, it unlinks
-    ///    that entry (`RecordStep::Unlink`), and the look at the record's name and the directory sync of
-    ///    [`write_kept`](Self::write_kept) follow. Where the entry is another file, or the look fails, it
-    ///    exchanges the two names back, so that entry stands at the record's name again, unlinks its own file
-    ///    where a look finds the displaced name still linking it, and refuses.
+    /// 4. The write probes the displaced name for `read` and the record's name for the written file
+    ///    (`RecordStep::Probe`). If both probes match, the write unlinks the entry at the displaced name
+    ///    (`RecordStep::Unlink`), checks whether the record's name still links the written file, and syncs the
+    ///    directory. If a probe finds another file or fails, the write exchanges the two names a second time,
+    ///    unlinks the displaced name if it links the written file, and refuses. If the record's name links no
+    ///    entry at the second exchange, the write renames the displaced entry to the record's name with
+    ///    `RENAME_NOREPLACE`.
     ///
     /// The move of step 2 renames the write's own file, and nothing of or over the record's name. Where the
     /// directory's file system or the kernel refuses the exchange, the write renames nothing of or over the
@@ -1237,20 +1598,17 @@ impl Mappings {
     /// No rename of the write is synced by itself, so a power cut ahead of the directory sync can leave any
     /// earlier row; a write that refuses makes no directory sync, so behind its return a power cut can leave
     /// any row that stood ahead of the refusal. Behind a crash the owner's next staging sweep removes a whole
-    /// file at the staging name, as
-    /// behind any record write. No sweep, no opener and no write reads or removes an entry at the displaced
-    /// name, and no open is refused for one; the next write of this form refuses at step 2 while an entry
-    /// stands there, with a text that names it, and changes nothing, and every other write of the record runs.
-    /// So a file at the displaced name stands until an operator removes it. It is the write's own file (the
+    /// file at the staging name. While an entry occupies the displaced name, each conversion stops at step 2.
+    /// The entry is the conversion's own file (the
     /// third and the sixth row), the file read (the fourth), or, in the fifth row alone, a file another party
     /// put at the record's name: there the record's name links the written file, and that party's file is
     /// kept at the displaced name and is not lost.
     ///
-    /// The look of step 4 and the unlink behind it are two calls: an entry that takes the displaced name
-    /// between them is unlinked. No write of this crate puts an entry at that name but this one, by its move
-    /// and its exchanges. The swap back exchanges what the two names link by then: a second entry that takes
-    /// the record's name between the exchange and the swap back is displaced in its turn and stands at the
-    /// displaced name, and the write's error names it. The displaced name is the record's name with ten bytes
+    /// The probes of step 4 and the unlink are separate calls. The write unlinks an entry that takes the
+    /// displaced name between the probes and the unlink. If an entry takes the record's name between the probes
+    /// and the unlink, the write returns [`Unconfirmed::Installed`]. The second exchange swaps the two entries
+    /// present at the call. If the record's name links a different file at the second exchange, the write moves
+    /// that file to the displaced name and returns `NotFound`. The displaced name is the record's name with ten bytes
     /// behind it: where the directory cannot hold a name of that length, the move fails with the file
     /// system's error and nothing is renamed at the record's name.
     ///
@@ -1277,8 +1635,8 @@ impl Mappings {
     /// - The error of a swap back that failed, with a text: the record's name may link the written file, and
     ///   the entry it displaced may stand at the displaced name.
     /// - An error of kind `NotFound` with a text and no cause that [`Unconfirmed::of`] reads, where the swap
-    ///   back found a second entry at the record's name: that entry stands at the displaced name, the entry
-    ///   the exchange displaced stands at the record's name, and the written file stands at neither. The
+    ///   back found a file other than the written file at the record's name: that file stands at the displaced
+    ///   name, and the entry the exchange displaced stands at the record's name. The
     ///   text carries [`Unconfirmed::Displaced`] under it, which [`Unconfirmed::under`] reads.
     /// - The error of the unlink of step 4, other than `NotFound`, with a text: the record's name links the
     ///   written file, and the file read stands at the displaced name.
@@ -1293,15 +1651,6 @@ impl Mappings {
         Self::kept_in(directory, name, bytes, true, Some(read))
     }
 
-    /// The write of [`write_kept`](Self::write_kept); with `private` that of
-    /// [`write_private`](Self::write_private), and with `read` as well that of
-    /// [`write_kept_over`](Self::write_kept_over).
-    fn kept(path: &Path, bytes: &[u8], private: bool, read: Option<&File>) -> io::Result<File> {
-        let (parent, name) = HeldDirectory::split(path)?;
-        check_record_name(name)?;
-        Self::kept_in(HeldDirectory::open(parent)?, name, bytes, private, read)
-    }
-
     pub(crate) fn kept_in(
         directory: impl std::borrow::Borrow<HeldDirectory>,
         name: &OsStr,
@@ -1310,21 +1659,63 @@ impl Mappings {
         read: Option<&File>,
     ) -> io::Result<File> {
         let file = Self::installed_in(directory.borrow(), name, bytes, private, read)?;
-        let installed = directory.borrow().links(name, &file);
         // Behind the publication of a write with a file read, a record's name that links nothing is a lost
         // record, and the look's `NotFound` carries that cause.
-        let installed = match installed {
-            Err(absent) if read.is_some() && absent.kind() == io::ErrorKind::NotFound => {
-                Err(Unconfirmed::Absent.error())
-            }
-            installed => installed,
+        let installed = match read {
+            Some(_) => Self::installed(directory.borrow(), name, &file),
+            None => directory.borrow().links(name, &file),
         };
-        // A directory passed by value closes when this closure returns, ahead of the directory's sync.
-        let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
-            directory.borrow().readable()
-        }));
-        Self::confirmed(installed, synced.map_err(Unsynced::error))?;
+        Self::settled(directory, installed)?;
         Ok(file)
+    }
+
+    pub(super) fn settled(
+        directory: impl std::borrow::Borrow<HeldDirectory>,
+        installed: io::Result<bool>,
+    ) -> io::Result<()> {
+        // A directory passed by value closes when this closure returns, ahead of the directory's sync.
+        let opened = step(RecordStep::DirectoryOpen, move || {
+            directory.borrow().readable()
+        });
+        let ran = opened.is_ok();
+        let absent = Some(Unconfirmed::Absent);
+        let unsynced: fn(io::Error, bool) -> io::Error = match &installed {
+            Err(looked) if Unconfirmed::of(looked) != absent => Unlooked::error,
+            _ => Unsynced::error,
+        };
+        let synced = Self::synced(opened).map_err(|failed| unsynced(failed, ran));
+        Self::confirmed(installed, synced)
+    }
+
+    /// The write of [`write_kept`](Self::write_kept) for a caller that needs the written file behind an error
+    /// that follows the rename: the steps of [`kept`](Self::kept) in `kept`'s order, with the written file
+    /// returned beside the answer of [`confirmed`](Self::confirmed). `kept` is the one composition of these steps
+    /// for a path that a shipped build holds. This second one stands because `kept` drops the file where
+    /// `confirmed` refuses, and the measurement cell's seal hands that file to its removal of a record that its
+    /// failed publication installed: the removal takes an entry only while the record's name holds that file.
+    ///
+    /// # Errors
+    ///
+    /// The outer error is an error of `write_kept` ahead of a completed rename: this call obtained no
+    /// successful rename, and it returns no file. The inner result is the answer of `confirmed` behind the
+    /// rename. A look at the record's name that read another file than the returned one gives the error that
+    /// carries [`Unconfirmed::Installed`], whether or not the directory's open or sync failed as well.
+    /// Otherwise a failed open or sync of the directory gives the error that carries [`Unsynced`], and
+    /// [`Unlooked`] where the look failed too. Where the look failed and the sync passed, the inner result is
+    /// the look's own error, `NotFound` for an absent name included, which carries neither cause. The look says
+    /// what it read at the record's name at that moment, and not what the name holds when the call returns.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn write_kept_answered(
+        path: &Path,
+        bytes: &[u8],
+    ) -> io::Result<(File, io::Result<()>)> {
+        let (parent, name) = HeldDirectory::split(path)?;
+        check_record_name(name)?;
+        let directory = HeldDirectory::open(parent)?;
+        Self::cleared(&directory, name, parent)?;
+        let file = Self::installed_in(&directory, name, bytes, false, None)?;
+        let installed = directory.links(name, &file);
+        Ok((file, Self::settled(directory, installed)))
     }
 
     /// Replaces the entry `name` of `directory` with `bytes` through the steps of
@@ -1388,7 +1779,10 @@ impl Mappings {
         private: bool,
         read: Option<&File>,
     ) -> io::Result<File> {
-        Self::published_in(directory, name, bytes, private, read, HeldDirectory::rename)
+        let file =
+            Self::published_in(directory, name, bytes, private, read, HeldDirectory::rename)?;
+        file.unlock()?;
+        Ok(file)
     }
 
     /// The steps of [`installed_in`](Self::installed_in) with `publication` as the rename, for the replacing
@@ -1398,8 +1792,8 @@ impl Mappings {
     ///
     /// With `read`, the write is of the exchanging form and `publication` does not run. The arm that holds
     /// `read` looks at the record's name and moves the staging file to the displaced name
-    /// ([`moved`](Self::moved)), then exchanges that name with the record's and looks at the entry the exchange
-    /// displaced, against `read` ([`exchanged`](Self::exchanged)). The look stays in this arm and the exchange
+    /// ([`moved`](Self::moved)). [`exchanged`](Self::exchanged) then exchanges the displaced name with the
+    /// record's name, then probes the displaced name for `read` and the record's name for the written file. The look stays in this arm and the exchange
     /// follows it there, so the exchange is reached with a file read alone, and `publication` keeps its type
     /// for the two forms that rename.
     ///
@@ -1414,11 +1808,61 @@ impl Mappings {
         read: Option<&File>,
         publication: Publication,
     ) -> io::Result<File> {
+        let (staging, file) = Self::staged_in(directory, (name, STAGING_SUFFIX), bytes, private)?;
+        let renamed = match read {
+            None => step(RecordStep::Rename, || {
+                publication(directory, &staging, name)
+            }),
+            Some(read) => match Self::moved(directory, &staging, name, read) {
+                Ok(displaced) => {
+                    return Self::exchanged(directory, (&displaced, name), read, file);
+                }
+                Err(error) => Err(error),
+            },
+        };
+        if let Err(error) = renamed {
+            return Err(Self::refused(directory, &staging, &file, error));
+        }
+        Ok(file)
+    }
+
+    /// `renewed_in` syncs the directory after exchanging the entry at `name`. A file system can report a failed
+    /// directory writeback once and leave the entry clean, and the exchange makes the entry dirty for the sync.
+    /// `bytes` and `read`, the file at `name`, must hold the same record: a crash leaves either file at `name`.
+    pub(crate) fn renewed_in(
+        directory: &HeldDirectory,
+        (name, suffix): (&OsStr, &str),
+        bytes: &[u8],
+        read: &File,
+    ) -> io::Result<File> {
+        let (staging, file) = Self::staged_in(directory, (name, suffix), bytes, true)?;
+        let file = Self::exchanged(directory, (&staging, name), read, file)?;
+        file.unlock()?;
+        Self::settled(directory, Self::installed(directory, name, &file))?;
+        Ok(file)
+    }
+
+    fn installed(directory: &HeldDirectory, name: &OsStr, file: &File) -> io::Result<bool> {
+        match directory.links(name, file) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                Err(Unconfirmed::Absent.error())
+            }
+            installed => installed,
+        }
+    }
+
+    fn staged_in(
+        directory: &HeldDirectory,
+        (name, suffix): (&OsStr, &str),
+        bytes: &[u8],
+        private: bool,
+    ) -> io::Result<(OsString, File)> {
         HeldDirectory::admits(name)?;
         check_record_name(name)?;
         let mut staging = name.to_owned();
-        staging.push(STAGING_SUFFIX);
+        staging.push(suffix);
         let file = step(RecordStep::Create, || directory.unnamed()).map_err(unnamed_refused)?;
+        file.try_lock()?;
         // The create's mode passes through the process's umask, so `fchmod` sets 0600 under any umask, for every
         // form, ahead of the write and with nothing linked. With `private`, the mode is read back from the same
         // descriptor as well: a change that did not take refuses here.
@@ -1445,25 +1889,12 @@ impl Mappings {
         if let Some(act) = LINKED.take() {
             act();
         }
-        let renamed = match directory.links(&staging, &file) {
-            Ok(true) => match read {
-                None => step(RecordStep::Rename, || {
-                    publication(directory, &staging, name)
-                }),
-                Some(read) => match Self::moved(directory, &staging, name, read) {
-                    Ok(displaced) => {
-                        return Self::exchanged(directory, (&displaced, name), read, file);
-                    }
-                    Err(error) => Err(error),
-                },
-            },
-            Ok(false) => Err(Unconfirmed::Staging.error()),
-            Err(error) => Err(error),
+        let error = match directory.links(&staging, &file) {
+            Ok(true) => return Ok((staging, file)),
+            Ok(false) => Unconfirmed::Staging.error(),
+            Err(error) => error,
         };
-        if let Err(error) = renamed {
-            return Err(Self::refused(directory, &staging, &file, error));
-        }
-        Ok(file)
+        Err(Self::refused(directory, &staging, &file, error))
     }
 
     /// The first half of the publication of a write with `read`, the file its caller read at `name`: the look
@@ -1499,33 +1930,21 @@ impl Mappings {
         match moved {
             Ok(()) => Ok(displaced),
             Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {
-                let text = format!(
-                    "the displaced name {displaced:?} holds an entry, and this write changed nothing: the record and \
-                     that entry stand as they stood. The entry can be an earlier write's own file, the file an \
-                     earlier write replaced, a file another party put at the record's name, or a file that stood \
-                     under this name before the name was reserved: with no owner started over the directory, \
-                     compare it with the record, and move it aside, under a name that is no record's, no staging \
-                     name and no displaced name, only once the record is shown to hold what its owner last wrote; \
-                     where that is not shown, leave both as they stand and start no owner over the directory. Keep \
-                     the moved entry, and remove it only where its own origin shows that nothing else needs it"
-                );
-                Err(Precondition::error(text, taken))
+                Err(Precondition::error(occupied(&displaced), taken))
             }
             Err(error) => Err(unflagged(error)),
         }
     }
 
     /// The second half of the publication of a write with `read`, whose file stands at `displaced`: one call
-    /// exchanges `displaced` with `name`, and a look at `displaced` then reads the entry the exchange took from
-    /// the record's name. Where that entry is `read`, it is unlinked and the written file is returned, with
-    /// `name` linking it. Where it is another file, or the look fails, a second exchange swaps the two names
-    /// back, so the entry stands at `name` as it stood, and the write's file is unlinked where `displaced`
-    /// still links it ([`refused`](Self::refused)).
+    /// exchanges `displaced` with `name`. `exchanged` then probes `displaced` for `read` and `name` for the
+    /// written file. If both probes match, `exchanged` unlinks the entry at `displaced` and returns the written
+    /// file. If a probe finds another file or fails, a second exchange swaps the two names back, and
+    /// [`refused`](Self::refused) unlinks `displaced` if it links the written file. If `name` links no entry at
+    /// the second exchange, `exchanged` renames the entry at `displaced` to `name` with `RENAME_NOREPLACE`.
     ///
-    /// The look and the unlink are two calls: an entry that takes `displaced` between them is unlinked. The
-    /// swap back exchanges what the two names link by then, so a second entry that took `name` behind the
-    /// exchange stands at `displaced` behind it; a look at `displaced` tells that, by the write's own file
-    /// standing there no longer.
+    /// `exchanged` unlinks the entry that `displaced` names at unlink time, even if `displaced` changed after
+    /// the probes. The second exchange swaps the two entries present at the call.
     ///
     /// # Errors
     ///
@@ -1534,7 +1953,8 @@ impl Mappings {
     /// error otherwise, with a text that names the flag where it is `EINVAL` or `ENOSYS`, and the look's own
     /// error behind the swap back: behind each, `name` links what it linked. The error of a swap back that
     /// failed, and of an unlink of `read` that failed other than by `NotFound`, each with a text that says what
-    /// the two names may link. `NotFound` with a text where the swap back displaced a second entry.
+    /// the two names may link. `NotFound` with a text where the swap back moved a file other than the written file to
+    /// `displaced`.
     fn exchanged(
         directory: &HeldDirectory,
         (displaced, name): (&OsStr, &OsStr),
@@ -1542,8 +1962,13 @@ impl Mappings {
         file: File,
     ) -> io::Result<File> {
         let exchange = || step(RecordStep::Exchange, || directory.exchange(displaced, name));
+        let installed = || match directory.links(name, &file) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(false),
+            looked => looked,
+        };
+        let looked = || Ok(directory.links(displaced, read)? && installed()?);
         let error = match exchange() {
-            Ok(()) => match step(RecordStep::Probe, || directory.links(displaced, read)) {
+            Ok(()) => match step(RecordStep::Probe, looked) {
                 Ok(true) => {
                     return match step(RecordStep::Unlink, || directory.unlink(displaced)) {
                         Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -1557,7 +1982,11 @@ impl Mappings {
                     };
                 }
                 looked => {
-                    exchange().map_err(|failed| {
+                    let back = exchange().or_else(|failed| match failed.kind() {
+                        io::ErrorKind::NotFound => directory.rename_noreplace(displaced, name),
+                        _ => Err(failed),
+                    });
+                    back.map_err(|failed| {
                         let text = format!(
                             "the swap back of the record's name and the displaced name {displaced:?} failed: the \
                              record's name may link the written file, and the entry it displaced may stand at \
@@ -1565,14 +1994,13 @@ impl Mappings {
                         );
                         Precondition::error(text, failed)
                     })?;
-                    // The swap back exchanges what the two names link by then. Where the displaced name does
-                    // not link the write's file behind it, a second entry took the record's name behind the
-                    // exchange, and the swap back displaced that entry in its turn.
+                    // If the swap back places a file other than `file` at the displaced name, the record's name
+                    // linked that file immediately before the swap back.
                     if let Ok(false) = directory.links(displaced, &file) {
                         let text = format!(
-                            "a second entry took the record's name behind the exchange: it stands at the \
-                             displaced name {displaced:?}, the entry the exchange displaced stands at the \
-                             record's name, and the written file stands at neither"
+                            "another file than the written one stood at the record's name behind the exchange: \
+                             it stands at the displaced name {displaced:?}, the entry the exchange displaced \
+                             stands at the record's name, and the written file stands at neither"
                         );
                         return Err(Precondition::error(text, Unconfirmed::Displaced.error()));
                     }
@@ -1650,7 +2078,11 @@ impl Mappings {
         if directory.links(staging, file).is_ok_and(|own| own) {
             return Ok(());
         }
+        let displaced = staging
+            .as_encoded_bytes()
+            .ends_with(DISPLACED_SUFFIX.as_bytes());
         let text = match error.raw_os_error() {
+            Some(libc::EEXIST) if displaced => occupied(staging),
             Some(libc::EEXIST) => format!(
                 "the staging name {staging:?} holds an entry this write did not make; the write leaves that entry \
                  and the record as they stand"
@@ -1718,7 +2150,7 @@ impl Mappings {
         Self::synced(step(RecordStep::DirectoryOpen, || directory.readable()))
     }
 
-    pub(super) fn synced(readable: io::Result<File>) -> io::Result<()> {
+    pub(crate) fn synced(readable: io::Result<File>) -> io::Result<()> {
         let readable = readable?;
         super::record_step::sync_directory(&readable)
     }
@@ -1729,6 +2161,13 @@ impl Mappings {
     /// # Errors
     ///
     /// The open or sync error.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the lab provisioning and the hardware cell call it, and those modules compile in tests, in a lab build and under the measure feature"
+        )
+    )]
     pub(crate) fn sync_directory_of(path: &Path) -> io::Result<()> {
         // `Path::parent` of a bare file name is the empty path; the current
         // directory holds the file then.
@@ -1815,7 +2254,7 @@ impl Mappings {
     ) -> Result<Self, MappingsError> {
         let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
         let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
-        Self::decoded(bytes.map_err(MappingsError::Io)?).map(|(record, _)| record)
+        Self::decoded_held(bytes.map_err(MappingsError::Io)?).map(|(record, _)| record)
     }
 
     /// [`read_in_where`](Self::read_in_where) with the SHA-256 of the bytes that read decoded, as
@@ -1832,7 +2271,7 @@ impl Mappings {
     ) -> Result<(Self, String), MappingsError> {
         let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, accept)
             .map_err(MappingsError::Io)?;
-        Self::decoded(bytes)
+        Self::decoded_held(bytes)
     }
 
     /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,
@@ -1853,11 +2292,25 @@ impl Mappings {
     /// decodes, every byte of them as the file held them, and no second read of the file serves it, so a
     /// record and its digest always come from one read. THE RELEASE'S RECORD rests on this pairing. A caller
     /// that wants no digest drops it.
-    fn decoded(bytes: Vec<u8>) -> Result<(Self, String), MappingsError> {
+    pub(crate) fn decoded(bytes: Vec<u8>) -> Result<(Self, String), MappingsError> {
+        Self::decoded_with(bytes, |_| MappingsError::Version)
+    }
+
+    fn decoded_held(bytes: Vec<u8>) -> Result<(Self, String), MappingsError> {
+        Self::decoded_with(bytes, other_version)
+    }
+
+    fn decoded_with(
+        bytes: Vec<u8>,
+        version: impl FnOnce(&str) -> MappingsError,
+    ) -> Result<(Self, String), MappingsError> {
         let text = String::from_utf8(bytes)
             .map_err(|_| MappingsError::Io(io::ErrorKind::InvalidData.into()))?;
-        let record = Self::parse(&text)?;
-        Ok((record, sha256(text.as_bytes())))
+        match Self::parse(&text) {
+            Ok(record) => Ok((record, sha256(text.as_bytes()))),
+            Err(MappingsError::Version) => Err(version(&text)),
+            Err(refused) => Err(refused),
+        }
     }
 
     fn parse(text: &str) -> Result<Self, MappingsError> {
@@ -1898,7 +2351,7 @@ impl Mappings {
                 .iter()
                 .position(|field| *field == key)
                 .ok_or(MappingsError::Format("key"))?;
-            if values[index].replace(value).is_some() {
+            if value.contains('=') || values[index].replace(value).is_some() {
                 return Err(MappingsError::Format(keys[index]));
             }
         }
@@ -1919,9 +2372,9 @@ impl Mappings {
             Some(NvmeBinding {
                 volume: owned(volume)?,
                 bdf: checked(bdf, canonical_bdf)?,
-                nsid: parse(nsid)?,
-                sector_size: parse(sector_size)?,
-                capacity: parse(capacity)?,
+                nsid: number(nsid)?,
+                sector_size: number(sector_size)?,
+                capacity: number(capacity)?,
                 original_driver: checked(original_driver, driver_name)?,
                 original_override: optional(original_override)?,
                 kind: DeviceKind::parse(given(kind)?).ok_or(MappingsError::Format(kind.0))?,
@@ -1969,7 +2422,7 @@ impl Mappings {
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or(MappingsError::Format(next_hops.0))?;
-            let mtu = parse::<NonZeroU32>(mtu)?;
+            let mtu = number::<NonZeroU32>(mtu)?;
             let up = match given(up)? {
                 "1" => true,
                 "0" => false,
@@ -1989,8 +2442,8 @@ impl Mappings {
                         .ok_or(MappingsError::Format(ipv4.0))?,
                     subnet: owned(subnet)?,
                     cidr,
-                    device_number: parse(device_number)?,
-                    network_card: parse(network_card)?,
+                    device_number: number(device_number)?,
+                    network_card: number(network_card)?,
                     netdev: owned(netdev)?,
                     bdf: checked(bdf, canonical_bdf)?,
                 },

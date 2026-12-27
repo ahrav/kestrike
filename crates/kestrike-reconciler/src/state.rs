@@ -2,10 +2,8 @@
 //! files the service publishes there. A [`State`] holds the directory open and its exclusive `flock` for its life,
 //! so one process at a time uses a state directory (ONE-WRITER, which `FileLog` requires of its log).
 //!
-//! LOCKED-DIRECTORY: every file operation in the directory names it through the descriptor `State` holds, the path
-//! `/proc/thread-self/fd/<descriptor>` of the calling thread's descriptor table. While the handle lives and the
-//! calling thread shares the descriptor table the handle was opened in, that path reaches the directory
-//! `State::open` checked and locked, even after the configured path is renamed or rebound. `State` keeps the
+//! LOCKED-DIRECTORY: `State` anchors entry lookups and directory enumeration to its open directory descriptor.
+//! `State` keeps the
 //! configured path for messages. [`State::log`] consumes
 //! the `State` into the [`Watermarks`] that hold the log, so the lock and the descriptor last as long as the log.
 //!
@@ -19,6 +17,7 @@
 //! `init` and for `run` alike. A watermark file that its load or reload refused reads as the file `watermark`
 //! with the condition the read met (`Unloaded`); one of another owner or mode reads in the log's own words.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
@@ -26,6 +25,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use kestrike::bind::HeldDirectory;
 use kestrike::storage::store::{
     FileLog, Key, LogReading, Unloaded, UnreadFormat, Watermark, WatermarkLog,
 };
@@ -98,8 +98,8 @@ impl fmt::Display for StateError {
             ),
             Self::Busy => f.write_str("another process holds the directory's lock"),
             Self::Uninitialized => f.write_str(
-                "no watermark is recorded; run `init` for a new state directory, and restore the watermark of one \
-                 that has run before",
+                "no watermark is recorded; run `init` only for the first reconciler the zone has had, and bring \
+                 the recorded watermark into a directory whose zone has run before, on this host or another",
             ),
             Self::Initialized => f.write_str("a watermark is already recorded"),
             Self::Linked => f.write_str("the watermark file has more than one hard link"),
@@ -145,7 +145,7 @@ pub struct State {
     /// The configured path, for messages.
     path: PathBuf,
     /// The open directory, whose `flock` lasts until this value drops and closes it.
-    handle: File,
+    handle: HeldDirectory,
 }
 
 /// Syncs the directory that holds the entry `path`, so the entry's creation is durable. The root has no parent, and
@@ -159,12 +159,6 @@ fn sync_parent(path: &Path) -> io::Result<()> {
         .custom_flags(libc::O_DIRECTORY)
         .open(parent)?
         .sync_all()
-}
-
-/// The calling thread resolves the descriptor through its own descriptor table. The
-/// `/proc/thread-self/fd/<descriptor>` prefix names `handle`'s directory while `handle` stays open.
-pub(crate) fn within(handle: &File, name: &str) -> PathBuf {
-    PathBuf::from(format!("/proc/thread-self/fd/{}", handle.as_raw_fd())).join(name)
 }
 
 fn opened(path: &Path) -> io::Result<File> {
@@ -198,18 +192,20 @@ impl LockedState {
     /// [`StateError::Io`] for a failed open or metadata read, a symlink or a non-directory at `path` included, then
     /// [`StateError::Shared`], then [`StateError::Busy`] or the lock call's [`StateError::Io`].
     pub fn open(path: &Path) -> Result<Self, StateError> {
-        let handle = opened(path).map_err(StateError::Io)?;
-        let meta = handle.metadata().map_err(StateError::Io)?;
+        let directory = opened(path).map_err(StateError::Io)?;
+        let meta = directory.metadata().map_err(StateError::Io)?;
         if !crate::file::private(&meta).map_err(StateError::Io)? {
             return Err(StateError::Shared);
         }
-        kestrike::bind::reaches_held(&within(&handle, "."), handle.as_fd())
-            .map_err(StateError::Io)?;
-        match handle.try_lock() {
+        let own = format!("/proc/thread-self/fd/{}/.", directory.as_raw_fd());
+        kestrike::bind::reaches_held(Path::new(&own), directory.as_fd()).map_err(StateError::Io)?;
+        match directory.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(StateError::Busy),
             Err(TryLockError::Error(error)) => return Err(StateError::Io(error)),
         }
+        // The duplicate shares the locked open file description, so the `flock` outlives `directory`.
+        let handle = HeldDirectory::duplicate(directory.as_fd()).map_err(StateError::Io)?;
         Ok(Self {
             identity: (meta.dev(), meta.ino()),
             state: State {
@@ -250,8 +246,8 @@ impl LockedState {
             .chain([staging.as_str()])
             .chain(staged.iter().map(String::as_str));
         for name in written {
-            let entry = within(&self.state.handle, name);
-            for looked in [entry.symlink_metadata(), entry.metadata()] {
+            let (held, entry) = (&self.state.handle, OsStr::new(name));
+            for looked in [held.link_metadata(entry), held.target_metadata(entry)] {
                 match looked {
                     Ok(found) if (found.dev(), found.ino()) == file => return Ok(true),
                     Ok(_) => {}
@@ -264,9 +260,25 @@ impl LockedState {
     }
 
     pub fn swept(self) -> Result<State, StateError> {
+        let path = self.state.path.clone();
+        let mut removed = Vec::new();
+        let swept = self.swept_into(&mut removed);
+        for line in &removed {
+            crate::cli::report(format_args!("{}", line.located(&path, "")));
+        }
+        swept
+    }
+
+    /// `swept_into` appends a `KeptStaging` record to `removed` for each entry the watermark's staging sweep
+    /// removes. `init` prints the records after the returned `State` drops and releases the directory's lock.
+    pub fn swept_into(
+        self,
+        removed: &mut Vec<kestrike::bind::KeptStaging>,
+    ) -> Result<State, StateError> {
         let State { path, handle } = &self.state;
         let log = FileLog::in_dir(handle.as_fd(), WATERMARK).map_err(StateError::Io)?;
-        let kept = log.swept(handle.as_fd());
+        let (gone, kept) = log.swept(handle.as_fd());
+        removed.extend(gone);
         if !kept.is_empty() {
             return Err(StateError::Staging(path.clone(), kept, log.load().err()));
         }
@@ -290,17 +302,12 @@ impl State {
 
     /// The returned descriptor shares the locked directory's open file description, so the lock lasts while either
     /// descriptor is open.
-    pub(crate) fn directory(&self) -> Result<File, StateError> {
+    pub(crate) fn directory(&self) -> Result<HeldDirectory, StateError> {
         self.handle.try_clone().map_err(StateError::Io)
     }
 
-    /// The path of `name` in the locked directory.
-    fn at(&self, name: &str) -> PathBuf {
-        within(&self.handle, name)
-    }
-
     fn watermark(&self) -> Result<bool, StateError> {
-        match self.at(WATERMARK).symlink_metadata() {
+        match self.handle.link_metadata(OsStr::new(WATERMARK)) {
             Ok(_) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(StateError::Io(error)),
@@ -308,11 +315,11 @@ impl State {
     }
 
     fn used(&self) -> Result<bool, StateError> {
-        let mut entries = std::fs::read_dir(self.at("")).map_err(StateError::Io)?;
-        match entries.next() {
-            Some(entry) => entry.map(|_| true).map_err(StateError::Io),
-            None => Ok(false),
-        }
+        let mut first = true;
+        let listed = self.handle.names_where(|_| std::mem::take(&mut first));
+        listed
+            .map(|names| !names.is_empty())
+            .map_err(StateError::Io)
     }
 
     /// Records the empty watermark, the one record a host makes before its store client first opens.
@@ -330,7 +337,7 @@ impl State {
             return Err(StateError::Used);
         }
         let mut log = self.file_log()?;
-        log.record(&Watermark::default()).map_err(StateError::Io)
+        log.seed().map_err(StateError::Io)
     }
 
     /// The log of the recorded watermark, for `storage::store::Client::open`, which reloads and checks it. The
@@ -364,33 +371,51 @@ pub struct Watermarks {
 }
 
 impl Watermarks {
-    /// `unshared` returns [`StateError::Linked`] when the watermark entry is a regular file with more than one hard
-    /// link.
-    pub fn unshared(&self) -> Result<(), StateError> {
-        let entry = self.log.entry().map_err(StateError::Io)?;
-        match entry.is_file() && entry.nlink() > 1 {
-            true => Err(StateError::Linked),
-            false => Ok(()),
-        }
+    pub fn looked(&self) -> Result<Watermark, StateError> {
+        let looked = self.log.looked().map_err(named);
+        let (mark, links) = looked.map_err(StateError::log)?;
+        linked(links).map(|()| mark)
+    }
+}
+
+fn linked(links: u64) -> Result<(), StateError> {
+    match links {
+        0 => Err(StateError::Io(io::Error::other(
+            "the watermark file lost its last name while the start read it",
+        ))),
+        1 => Ok(()),
+        _ => Err(StateError::Linked),
+    }
+}
+
+/// `named` identifies `watermark` within the state directory when reporting raw OS errors.
+fn named(error: io::Error) -> io::Error {
+    match error.raw_os_error() {
+        Some(_) => io::Error::new(error.kind(), format!("the file `{WATERMARK}`: {error}")),
+        None => error,
     }
 }
 
 impl WatermarkLog for Watermarks {
     fn load(&self) -> io::Result<Watermark> {
-        self.log.load()
+        self.log.load().map_err(named)
     }
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
-        self.log.record(mark)
+        self.log.record(mark).inspect_err(unrecorded)
     }
 
     fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
-        self.log.raise(mark, keys)
+        self.log.raise(mark, keys).inspect_err(unrecorded)
     }
 
     fn reload(&mut self) -> io::Result<Watermark> {
-        self.log.reload()
+        self.log.reload().map_err(named)
     }
+}
+
+fn unrecorded(error: &io::Error) {
+    crate::cli::report(format_args!("the watermark did not record: {error}"));
 }
 
 #[cfg(test)]

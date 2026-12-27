@@ -38,6 +38,20 @@ impl From<GateError> for CaptureError {
     }
 }
 
+/// For one [`Storage::visit_members`] batch, `stamp` pairs the capture epoch with the insert step, `end` is the exclusive scan bound, and `slots` is the pool's slot count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MembersVisited {
+    pub(crate) stamp: (u64, u64),
+    pub(crate) end: usize,
+    pub(crate) slots: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MembersUnread {
+    Busy,
+    Ended,
+}
+
 #[cfg(test)]
 thread_local! {
     /// A wholesale replacement lands between a capture start's epoch read and its readiness read.
@@ -614,6 +628,42 @@ impl<P: Platform> Storage<P> {
                 std::panic::resume_unwind(payload)
             }
         }
+    }
+    /// `visit_members` scans at most `max` slots starting at `from`. It tries the `capture` mutex and then the pool gate once each. While holding both, it calls `sink` with the direct extent and record tail of each slot with a nonzero step word. The returned `stamp` pairs the capture epoch with the insert step read under both locks.
+    ///
+    /// # Errors
+    ///
+    /// `visit_members` returns `Busy` on contention at either lock. It returns `Ended` if `live_pool()` returns `None`, either lock reports poisoning, or a scanned slot has a nonzero step word and its locator fails to decode as `Held::Direct`.
+    pub(crate) fn visit_members(
+        &self,
+        from: usize,
+        max: usize,
+        mut sink: impl FnMut(super::extent::ExtentLocator, u16),
+    ) -> Result<MembersVisited, MembersUnread> {
+        let held = |gate| match gate {
+            GateError::Contended => MembersUnread::Busy,
+            GateError::Poisoned => MembersUnread::Ended,
+        };
+        let pool = self.live_pool().ok_or(MembersUnread::Ended)?;
+        let _capture = pool.capture_lock_counted().map_err(held)?;
+        let mut access = pool.try_lock_quiet().map_err(held)?;
+        let tables = access.tables();
+        let slots = pool.steps().len();
+        let end = from.saturating_add(max).min(slots);
+        for slot in from.min(end)..end {
+            if pool.steps()[slot].load(Ordering::Relaxed) == 0 {
+                continue;
+            }
+            let Some(Held::Direct(locator)) = Held::decode(tables.held_locator(slot)) else {
+                return Err(MembersUnread::Ended);
+            };
+            sink(locator, tables.tails[slot]);
+        }
+        Ok(MembersVisited {
+            stamp: (pool.epoch().0, pool.insert_step.load(Ordering::Relaxed)),
+            end,
+            slots,
+        })
     }
     /// `capture_side_len` returns the side-list length observed under capture serialization for pass `counter`.
     ///

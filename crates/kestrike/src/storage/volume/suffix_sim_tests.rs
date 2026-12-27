@@ -24,7 +24,8 @@
 //! the late block.
 
 use super::super::super::checkpoint::tests::{
-    open_suffix, open_suffix_under_refused_bounds, suffix_step, suffix_step_under_refused_bounds,
+    open_loaded_under_refused_bounds, open_suffix, open_suffix_under_refused_bounds, suffix_step,
+    suffix_step_under_refused_bounds,
 };
 use super::super::super::checkpoint::{
     LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits,
@@ -86,7 +87,7 @@ pub(super) fn record_changes(storage: &Storage<TestPlatform>, session: u64, layo
 }
 
 /// Ticks until the suffix holds no record and its last write's result was given to the log.
-fn settle<D: Disk>(
+pub(super) fn settle<D: Disk>(
     storage: &Storage<TestPlatform>,
     volume: &mut super::super::Volume<'_, '_, TestPlatform, D>,
     control: &SimControl,
@@ -115,7 +116,7 @@ fn served<'s, D: Disk>(
 
 /// Publishes a fill of `key` with `body`, then services both shards' fill tables so departed fills free their rows
 /// whichever shard the key routes to.
-fn publish<'s, 'a>(
+pub(super) fn publish<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, 'a>,
     key: &[u8; 32],
@@ -187,7 +188,7 @@ fn one_resident<'s, 'a>(
 }
 
 /// Publishes a fill of `key(n)` whose deadline is `expires` ticks, then services the fill tables.
-fn expiring<'s, 'a>(
+pub(super) fn expiring<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, 'a>,
     n: u8,
@@ -231,7 +232,7 @@ pub(in crate::storage::volume) fn first_write(
 }
 
 /// Ticks until the block of LSN `lsn` is submitted, then faults that first write.
-fn fail_first_write(dev: &mut Device<'_, '_>, lsn: u64) {
+pub(super) fn fail_first_write(dev: &mut Device<'_, '_>, lsn: u64) {
     let Some(token) = first_write(dev, lsn) else {
         panic!("the block of LSN {lsn} was submitted");
     };
@@ -651,9 +652,9 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
             );
 
             // The successor certifies the predecessor's suffix, records its own and opens its log.
-            let ends = volume.certified().unwrap_or_default();
+            let ends = (volume.certified()).expect("the load committed");
             assert_eq!(
-                ends,
+                ends.as_slice(),
                 [(session, durable)],
                 "the load read the predecessor's blocks whole to its hole"
             );
@@ -669,7 +670,7 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
                 step: 2,
                 margin: 1,
             };
-            let (read, opened) = open_suffix_under_refused_bounds(
+            let (read, opened) = open_loaded_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (read, own),
@@ -1343,7 +1344,8 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
                 return seen;
             }
             live(storage, volume);
-            seen.raised = volume.certified();
+            let ends = (volume.certified()).map(|ends| ends.as_slice().to_vec());
+            seen.raised = ends.filter(|ends| !ends.is_empty());
             let mut reader = storage.register().unwrap();
             let mut looked = |n: u8| {
                 lookup(&mut reader, &key(n), 4).map(|lease| {
@@ -2073,6 +2075,9 @@ fn an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_dur
         low_units: 4,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = super::sim_tests::storage_with(1, Some(marks));
     let buffers = arena_with(4, 9);
@@ -2800,7 +2805,7 @@ fn late_landing(lands: bool) -> LateLanding {
                 "premise: the successor's load took the late block's unit for the tail and installed neither \
                  record of it"
             );
-            let ends = volume.certified().unwrap_or_default();
+            let ends = (volume.certified()).expect("the load committed");
             let successor = volume.authority.session().get();
             let mut host = client(&records);
             let read = host.read::<ShardRecord>(Key::Shard(shard())).unwrap();
@@ -2812,7 +2817,7 @@ fn late_landing(lands: bool) -> LateLanding {
                 margin: 1,
             };
             let target = Own::of(read.value());
-            let (read, opened) = open_suffix_under_refused_bounds(
+            let (read, opened) = open_loaded_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (read, target),
@@ -2828,7 +2833,7 @@ fn late_landing(lands: bool) -> LateLanding {
             };
             assert!(
                 opened
-                    && ends == [(session, lsn)]
+                    && ends.as_slice() == [(session, lsn)]
                     && matches!(chain, [older, newer] if *older == certified && newer.session == successor),
                 "premise: the successor certifies the first tenure's suffix at the late block, records its own \
                  suffix behind it and opens its log: {ends:?} {chain:?}"
@@ -3088,6 +3093,23 @@ fn a_retired_slot_waiting_for_its_block_is_visited_once_until_the_prefix_moves()
     invalidate(3);
     let walked = service();
     assert_eq!((walked.visited, walked.serviced), (1, 0), "{walked:?}");
+    // On the slot's final visit, `service` counts it as the third slot in `awaiting_journal` because only the
+    // durable prefix still blocks reuse.
+    let mut calls = vec![(walked.visited, walked.awaiting_journal)];
+    for _ in 0..8 {
+        let _ = storage.certify(&mut WorkBudget::new(1 << 10)).unwrap();
+        let pass = service();
+        calls.push((pass.visited, pass.awaiting_journal));
+    }
+    let last = calls
+        .iter()
+        .rposition(|&(visited, _)| visited == 1)
+        .unwrap();
+    assert_eq!(calls[last], (1, 3), "{calls:?}");
+    assert!(
+        calls[last + 1..].iter().all(|&call| call == (0, 3)),
+        "{calls:?}"
+    );
     serve(&storage);
     let idle = service();
     assert_eq!((idle.visited, idle.awaiting_journal), (0, 3));
@@ -3833,6 +3855,9 @@ fn a_headroom_eviction_the_suffix_refuses_ends_the_stage_with_no_more_work() {
         low_units: 4,
         min_free_slots: 63,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = super::sim_tests::storage_with(1, Some(marks));
     let buffers = arena_with(4, 9);
@@ -3870,6 +3895,9 @@ fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
         low_units: 4,
         min_free_slots: 63,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = super::sim_tests::storage_with(1, Some(marks));
     let buffers = arena_with(4, 9);
@@ -4008,6 +4036,9 @@ fn a_suffix_that_closes_behind_the_second_victim_ends_the_stage_and_keeps_the_th
         low_units: 4,
         min_free_slots: 63,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = super::sim_tests::storage_with(1, Some(marks));
     let buffers = arena_with(4, 9);
@@ -4729,7 +4760,7 @@ fn open_below_the_cut(
         ShardRecord {
             checkpoint: Some(checkpoint),
             // A stored ancestry's first suffix ends above the record's cut.
-            cut: earlier.map_or(4, |earlier| earlier.start),
+            cut: earlier.map_or(4, |earlier| earlier.end - 1),
             ancestry: Ancestry::new(&chain).unwrap(),
             ..restart_tests::shard_record(4)
         },
@@ -4876,6 +4907,22 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
         (true, true, true),
     ] {
         let arm = format!("paired {paired}, opening {opening}, certify {certify}");
+        let (earlier, mine) = if certify {
+            let open_end = Suffix {
+                certified: 3,
+                end: 5,
+                ..earlier
+            };
+            let behind = Suffix {
+                start: 5,
+                certified: 5,
+                end: 10,
+                ..mine
+            };
+            (open_end, behind)
+        } else {
+            (earlier, mine)
+        };
         let logged = if paired && certify {
             (shard(), session + 2)
         } else {
@@ -4916,7 +4963,7 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
         let (before, sent) = (whole(), requests());
         assert!(!inherited(), "{arm}: premise: the seeded flag");
         let (returned, due) = if opening {
-            let ends = [(earlier.session, earlier.end)];
+            let ends = [(earlier.session, earlier.end - 1)];
             let opened = open_suffix(
                 &mut host,
                 &mut possible,
@@ -4945,7 +4992,13 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
             assert_eq!(Some(returned.version()), read.version().next(), "{arm}");
             assert_eq!(
                 returned.value().ancestry.as_slice(),
-                &[earlier, mine],
+                &[
+                    Suffix {
+                        certified: 4,
+                        ..earlier
+                    },
+                    mine
+                ],
                 "{arm}"
             );
             assert_eq!(
@@ -6142,13 +6195,13 @@ fn a_taken_delta_block_the_area_qualifies_no_write_of_ends_the_metadata_whatever
 thread_local! {
     /// The barrier a retirement hook shares with its pool-gate holder. Per thread, so tests running in parallel
     /// never share one.
-    static RETIREMENT_BARRIER: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> =
+    pub(super) static RETIREMENT_BARRIER: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Holds the pool gate on another thread from this thread's next retirement, after the commit's removal record was
 /// appended under the gate, until the third wait on [`RETIREMENT_BARRIER`], so the retirement parks.
-fn hold_pool_gate_from_the_retirement(
+pub(super) fn hold_pool_gate_from_the_retirement(
     storage: &'static Storage<TestPlatform>,
 ) -> std::thread::JoinHandle<()> {
     use super::super::super::lease::INTERPOSE_BEFORE_TERMINAL_CLOSE;
@@ -6193,6 +6246,9 @@ fn eviction_awaiting_its_block(parked: bool, low: u64) -> EvictionSeen {
         low_units: low,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage: &'static Storage<TestPlatform> =
         Box::leak(Box::new(super::sim_tests::storage_with(1, Some(marks))));
@@ -6260,6 +6316,9 @@ fn an_eviction_awaiting_its_block_stays_in_flight_when_its_mark_applies_late() {
             low_units: 4,
             min_free_slots: 1,
             retired_units: u64::MAX,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         };
         let storage = super::sim_tests::storage_with(1, Some(marks));
         let buffers = arena_with(4, 9);
@@ -6315,6 +6374,9 @@ fn eviction_a_reader_holds(
         low_units: low,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage: &'static Storage<TestPlatform> =
         Box::leak(Box::new(super::sim_tests::storage_with(1, Some(marks))));
@@ -6402,6 +6464,9 @@ fn low_one_unit_short() -> u64 {
         low_units: 4,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = super::sim_tests::storage_with(1, Some(marks));
     let buffers = arena_with(4, 9);

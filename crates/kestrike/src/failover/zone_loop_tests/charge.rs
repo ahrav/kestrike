@@ -23,6 +23,7 @@ use super::survey::{designate_attached, roomy_fixture, state_of};
 fn fixture() -> Fixture {
     let mut fixture = roomy_fixture(3, 2);
     fixture.headroom.attachments = Gauge::known(1, 2);
+    fixture.waiting = false;
     let listing = fixture.listing.as_mut().unwrap();
     for entry in &mut listing.hosts {
         entry.placement.color = Color(u16::from(entry.host == host(1)));

@@ -15,6 +15,8 @@ pub(super) static WRITERS: Kept<()> = Kept::new();
 
 const PAUSE: Duration = Duration::from_millis(1);
 
+const STEP: Duration = Duration::from_millis(10);
+
 pub(super) trait Output: Write + Send + 'static {
     /// On success, `attempt` returns the length of the prefix of `part` it wrote.
     fn attempt(&mut self, part: &[u8]) -> std::io::Result<usize> {
@@ -72,13 +74,32 @@ pub(super) fn delivered<W: Output>(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Pipe,
+    Socket,
+    Polled,
+}
+
+pub(super) fn writes(flags: libc::c_int) -> bool {
+    matches!(flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR)
+}
+
+pub(super) fn unix_stream(domain: libc::c_int, socket: libc::c_int) -> bool {
+    domain == libc::AF_UNIX && socket == libc::SOCK_STREAM
+}
+
+pub(super) fn poll_wait(left: Duration) -> libc::c_int {
+    libc::c_int::try_from(left.as_micros().div_ceil(1000)).unwrap_or(libc::c_int::MAX)
+}
+
 pub(super) struct Descriptor {
     file: std::fs::File,
-    nowait: Option<bool>,
+    kind: Option<Kind>,
     empties: bool,
     partial: Option<Partial>,
     #[cfg(test)]
-    ahead: Option<Ahead>,
+    ahead: std::cell::RefCell<Option<Ahead>>,
     // Rust drops fields in declaration order, so `file` and `partial` close before `_lock` does.
     _lock: Option<OwnerLockShare>,
 }
@@ -89,6 +110,7 @@ pub(super) enum Attempt {
     Kind,
     Emptying,
     Part,
+    Wait,
     Publish(Step),
 }
 
@@ -104,11 +126,11 @@ impl Descriptor {
     pub(super) fn new(file: std::fs::File) -> Self {
         Self {
             file,
-            nowait: None,
+            kind: None,
             empties: false,
             partial: None,
             #[cfg(test)]
-            ahead: AHEAD.take(),
+            ahead: std::cell::RefCell::new(AHEAD.take()),
             _lock: None,
         }
     }
@@ -135,11 +157,69 @@ impl Descriptor {
     }
 
     #[cfg(test)]
-    fn reached(&mut self, attempt: Attempt) -> std::io::Result<()> {
-        match &mut self.ahead {
+    pub(super) fn kind(&self) -> Option<Kind> {
+        self.kind
+    }
+
+    #[cfg(test)]
+    fn reached(&self, attempt: Attempt) -> std::io::Result<()> {
+        match &mut *self.ahead.borrow_mut() {
             Some(ahead) => ahead(attempt),
             None => Ok(()),
         }
+    }
+
+    fn writable(&self) -> std::io::Result<bool> {
+        // SAFETY: `self.file` supplies a live descriptor, and `fcntl` requires only the descriptor and command for
+        // `F_GETFL`.
+        let flags = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETFL) };
+        if flags == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(writes(flags))
+    }
+
+    fn option(&self, name: libc::c_int) -> std::io::Result<libc::c_int> {
+        let mut value: libc::c_int = 0;
+        let mut length = libc::socklen_t::try_from(size_of::<libc::c_int>())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        // SAFETY: `self.file` supplies a live descriptor, and `value` and `length` remain valid for the call, which
+        // writes at most `length` bytes to `value`.
+        let read = unsafe {
+            libc::getsockopt(
+                self.file.as_raw_fd(),
+                libc::SOL_SOCKET,
+                name,
+                (&raw mut value).cast(),
+                &raw mut length,
+            )
+        };
+        match read {
+            0 => Ok(value),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    }
+
+    pub(super) fn unix_stream(&self) -> std::io::Result<bool> {
+        Ok(unix_stream(
+            self.option(libc::SO_DOMAIN)?,
+            self.option(libc::SO_TYPE)?,
+        ))
+    }
+
+    fn sent(&self, part: &[u8]) -> std::io::Result<usize> {
+        let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
+        // SAFETY: `self.file` supplies a live descriptor, and `part.as_ptr()` remains valid for reads of up to
+        // `part.len()` bytes during the call.
+        let taken = unsafe {
+            libc::send(
+                self.file.as_raw_fd(),
+                part.as_ptr().cast(),
+                part.len(),
+                flags,
+            )
+        };
+        usize::try_from(taken).map_err(|_| std::io::Error::last_os_error())
     }
 
     fn polled(&self, wait: libc::c_int) -> std::io::Result<bool> {
@@ -170,13 +250,22 @@ impl Write for Descriptor {
 impl Output for Descriptor {
     fn attempt(&mut self, part: &[u8]) -> std::io::Result<usize> {
         use std::os::unix::fs::FileTypeExt;
-        let Some(nowait) = self.nowait else {
+        let Some(kind) = self.kind else {
+            if !self.writable()? {
+                return Err(std::io::Error::from_raw_os_error(libc::EBADF));
+            }
             #[cfg(test)]
             self.reached(Attempt::Kind)?;
-            let kind = self.file.metadata()?.file_type();
-            self.nowait = Some(kind.is_fifo());
-            self.empties &= kind.is_file();
-            if !kind.is_file() {
+            let file = self.file.metadata()?.file_type();
+            self.kind = Some(if file.is_fifo() {
+                Kind::Pipe
+            } else if file.is_socket() && self.unix_stream()? {
+                Kind::Socket
+            } else {
+                Kind::Polled
+            });
+            self.empties &= file.is_file();
+            if !file.is_file() {
                 self.partial = None;
             }
             return Err(std::io::ErrorKind::Interrupted.into());
@@ -196,13 +285,17 @@ impl Output for Descriptor {
         }
         #[cfg(test)]
         self.reached(Attempt::Part)?;
-        if nowait {
+        if kind == Kind::Socket {
+            return self.sent(part);
+        }
+        if kind == Kind::Pipe {
             let vector = libc::iovec {
                 iov_base: part.as_ptr().cast_mut().cast(),
                 iov_len: part.len(),
             };
-            // SAFETY: `vector` names the `part.len()` readable bytes of `part`, and `pwritev2` reads that one
-            // `iovec` and those bytes during the call.
+            // SAFETY: `self.file` supplies a live descriptor, and `vector` names the `part.len()` readable bytes of
+            // `part`, which `pwritev2` reads through that one `iovec` during the call. The `iovec` field takes a
+            // mutable pointer, which `pwritev2` uses only to read from `part`.
             let taken = unsafe {
                 libc::pwritev2(
                     self.file.as_raw_fd(),
@@ -219,7 +312,7 @@ impl Output for Descriptor {
             if !matches!(error.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOSYS)) {
                 return Err(error);
             }
-            self.nowait = Some(false);
+            self.kind = Some(Kind::Polled);
         }
         if self.polled(0)? {
             self.file.write(part)
@@ -229,16 +322,30 @@ impl Output for Descriptor {
     }
 
     fn ready(&self, until: Instant) -> std::io::Result<bool> {
+        // A pipe write with `RWF_NOWAIT` can append to a mergeable last page even when every slot is occupied;
+        // `poll` reports `POLLOUT` for a pipe only when a slot is free. A Unix stream socket can accept a send
+        // with `POLLOUT` clear.
+        let unwaited = matches!(self.kind, Some(Kind::Pipe | Kind::Socket));
         loop {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Ok(false);
             }
-            let wait = i32::try_from(left.as_millis().saturating_add(1)).unwrap_or(i32::MAX);
-            match self.polled(wait) {
+            let left = if unwaited { left.min(STEP) } else { left };
+            let wait = poll_wait(left);
+            #[cfg(test)]
+            let reported = self.reached(Attempt::Wait).and_then(|()| self.polled(wait));
+            #[cfg(not(test))]
+            let reported = self.polled(wait);
+            match reported {
                 Ok(true) => return Ok(true),
+                Ok(false) if unwaited => return Ok(true),
                 Ok(false) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                    if unwaited {
+                        return Ok(true);
+                    }
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -249,7 +356,7 @@ impl Output for Descriptor {
             return Ok(());
         };
         #[cfg(test)]
-        let hook = &mut self.ahead;
+        let mut hook = self.ahead.borrow_mut();
         staged.publish(&self.file, |step| {
             #[cfg(test)]
             if let Some(hook) = hook.as_mut() {
@@ -283,10 +390,14 @@ pub(super) trait Sink {
     fn print(&mut self, record: String) -> std::io::Result<()>;
 }
 
+const OUTLASTED: &str = "an earlier write outlasted its bound";
+
+const UNHEARD: &str = "the writer ended with no result";
+
 /// One output thread owns `writer` and drops it on exit. The output thread blocks `SIGXFSZ`, `SIGPIPE` and
 /// `SIGTTOU` before its first write and keeps them blocked until exit.
 pub(super) struct Threaded {
-    records: Option<std::sync::mpsc::Sender<(String, Instant, bool)>>,
+    records: Result<std::sync::mpsc::Sender<(String, Instant, bool)>, &'static str>,
     written: std::sync::mpsc::Receiver<std::io::Result<bool>>,
     patience: Duration,
     commit: Commit,
@@ -324,7 +435,7 @@ impl Threaded {
                 }
             })?;
         Ok(Self {
-            records: Some(records),
+            records: Ok(records),
             written,
             patience,
             commit,
@@ -337,6 +448,8 @@ impl Threaded {
         self.patience
     }
 
+    /// `begin` queues `record` behind every record already begun. The output thread sends one verdict per record
+    /// in that order. When `heard` or `ended` receives a verdict, it consumes the next one in `begin` order.
     pub(super) fn begin(&mut self, record: String) -> std::io::Result<Instant> {
         self.queued(record, false)
     }
@@ -348,13 +461,12 @@ impl Threaded {
     }
 
     fn queued(&mut self, record: String, last: bool) -> std::io::Result<Instant> {
-        let records = (self.records.as_ref())
-            .ok_or_else(|| std::io::Error::other("an earlier write outlasted its bound"))?;
+        let records = (self.records.as_ref()).map_err(|ended| std::io::Error::other(*ended))?;
         let until = Instant::now().checked_add(self.patience).ok_or_else(|| {
             let unbounded = "the write's bound is past the clock's range";
             std::io::Error::new(std::io::ErrorKind::InvalidInput, unbounded)
         })?;
-        let unheard = |_| std::io::Error::other("the writer ended with no result");
+        let unheard = |_| std::io::Error::other(UNHEARD);
         records.send((record, until, last)).map_err(unheard)?;
         Ok(until)
     }
@@ -375,6 +487,12 @@ impl Threaded {
         self.judged(heard)
     }
 
+    fn closed(&mut self, reason: &'static str) {
+        if self.records.is_ok() {
+            self.records = Err(reason);
+        }
+    }
+
     fn judged(
         &mut self,
         heard: Result<std::io::Result<bool>, RecvTimeoutError>,
@@ -383,7 +501,7 @@ impl Threaded {
             Ok(Ok(true)) => Ok(()),
             Ok(Err(error)) => Err(error),
             Ok(Ok(false)) | Err(RecvTimeoutError::Timeout) => {
-                self.records = None;
+                self.closed(OUTLASTED);
                 self.commit.settle(GIVEN_UP);
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
@@ -391,8 +509,8 @@ impl Threaded {
                 ))
             }
             Err(RecvTimeoutError::Disconnected) => {
-                self.records = None;
-                Err(std::io::Error::other("the writer ended with no result"))
+                self.closed(UNHEARD);
+                Err(std::io::Error::other(UNHEARD))
             }
         }
     }
@@ -400,7 +518,7 @@ impl Threaded {
 
 impl Drop for Threaded {
     fn drop(&mut self) {
-        self.records = None;
+        self.records = Err(UNHEARD);
         WRITERS.keep_and_join_finished(self.writer.take(), kept_threads::forget_payload);
     }
 }

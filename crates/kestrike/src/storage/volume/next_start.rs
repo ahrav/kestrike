@@ -10,8 +10,6 @@
 //!   `reservation_limits`, the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
 //!   bounds and label. It allocates the index geometry that `IndexConfig::validate` returns and frees it at
 //!   return. Each charge lands on a copy of the start's storage budget, `next.arena_budget` or `next.budget`.
-//! - INIT-CHARGED: `admit_start` returns [`StartRefusal::Init`] with the error of `StorageCharges::of`, of
-//!   `StorageCharges::charge` over the start's storage budget, or of `arena_charged` over `next.arena_budget`.
 //! - PLAN-KEPT: `admit_start` returns [`StartRefusal::Plan`], with the member and both values, when the start's
 //!   load limits hold fewer object slots, fewer payload units, a lower entry cap or a larger clean reserve than
 //!   the serving volume's, or a record chunk length different from the serving volume's.
@@ -25,22 +23,25 @@
 //!   under the bound layout, and [`StartRefusal::PageCap`] when `Fencing::page_bytes` refuses the record.
 //! - LOAD-ROUTED: with a warm source, `admit_start` returns [`StartRefusal::Load`] with the outcome that
 //!   `warm::destinations` returns for the start's index.
-//! - WARM-HELD: with a warm source, `admit_start` returns [`StartRefusal::Load`] of `Unloadable(Memory)` when
-//!   `next.budget` holds the attach's cold plan and not its warm plan: that start attaches over the cold plan and
-//!   refuses its load ahead of the first slot read. The charges behind the attach, the owner's start share and the
-//!   capture policy's side list, are outside this check.
+//! - WARM-HELD: `admit_start` charges `next.owner_bytes` and `next.side_list_bytes` to its copy of `next.budget` in
+//!   both plans. With a warm source, it returns [`StartRefusal::Load`] of `Unloadable(Memory)` when that budget
+//!   holds the attach's cold plan and is short of its warm plan: that start attaches over the cold plan and
+//!   refuses its load ahead of the first slot read. When the budget is short of both plans, it returns
+//!   [`StartRefusal::Attach`] of `Envelope`.
 //! - UNWIND-REFUSES: `admit_start` returns [`StartRefusal::Unwound`] when the driver's or the clock's code
 //!   unwinds inside a check.
 
+use super::super::capture::MembersUnread;
 use super::super::config::{ConfigError, StorageConfig};
 use super::super::device::{
     AttachShape, BufferConfig, BufferConfigError, Disk, ReservationLimits, ShapeRefusal,
-    arena_charged,
+    arena_admitted,
 };
-use super::super::init::{InitError, StorageCharges};
+use super::super::init::{self, InitError};
 use super::super::ledger::EngineBudget;
 use super::super::mapping::Region;
 use super::super::os::Platform;
+use super::super::placement::PlacementConfig;
 use super::super::portable::{ClockContract, ClockReason, ClockScale, ProviderShape, StartReading};
 use super::super::recovery::{LoadLimits, LoadRefusal, MetadataOutcome};
 use super::super::register::RegisterError;
@@ -57,6 +58,7 @@ use crate::index::{GeometryError, IndexConfig, Ratio, ValidatedIndex};
 #[derive(Clone, Copy)]
 pub struct NextStart<'c> {
     pub storage: StorageConfig,
+    pub placement: PlacementConfig,
     pub index: Option<IndexConfig<'c>>,
     pub buffers: BufferConfig<'c>,
     pub depth: u16,
@@ -65,11 +67,14 @@ pub struct NextStart<'c> {
     pub serving_clock: &'c dyn ServingClock,
     pub arena_budget: EngineBudget,
     pub budget: EngineBudget,
-    /// When `shaped` is true, restart admission returns `StartRefusal::Shape` if
-    /// [`AttachShape::admit_granted_held`] fails.
+    /// The bytes that the start's owner charges to `budget` (`Owner::charges`).
+    pub owner_bytes: usize,
+    /// The bytes that the start's capture policy charges to `budget` for its side list.
+    pub side_list_bytes: usize,
     pub shaped: bool,
     /// [`Disk::reservation_limits`] reports `reservation`.
     pub reservation: Option<ReservationLimits>,
+    pub limits: ReservationLimits,
     /// [`Disk::geometry`] reports `queue_depth`.
     pub queue_depth: u32,
     /// The start's authority serves under `bounds`.
@@ -77,6 +82,48 @@ pub struct NextStart<'c> {
     /// `intervals` bounds the number of intervals per key on a coverage page; 0 counts as 1.
     pub intervals: usize,
     pub reading: StartReading,
+    /// Start admission uses `counted` only when the count is whole and `units` matches the start's `next_units`.
+    pub counted: Option<MemberCount>,
+}
+
+/// The slots one [`Volume::count_members`] call scans at most.
+#[cfg(not(test))]
+pub(crate) const MEMBER_VISITS: usize = 4096;
+#[cfg(test)]
+pub(crate) const MEMBER_VISITS: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemberCount {
+    units: u64,
+    stamp: Option<(u64, u64)>,
+    cursor: usize,
+    whole: bool,
+    members: u64,
+    largest: Option<(u32, Option<u64>)>,
+}
+
+impl MemberCount {
+    pub(crate) fn over(units: u64) -> Self {
+        Self {
+            units,
+            stamp: None,
+            cursor: 0,
+            whole: false,
+            members: 0,
+            largest: None,
+        }
+    }
+
+    pub(crate) fn units(&self) -> u64 {
+        self.units
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Counted {
+    More,
+    Whole { current: bool },
+    Ended,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,12 +243,11 @@ impl PlanShort {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordShort {
-    /// The units of the largest record the serving volume's caps admit.
-    pub serving_units: u64,
+    pub members: u64,
+    pub largest_units: u64,
+    pub largest_bytes: Option<u64>,
     /// The units of the largest record the start's caps admit.
     pub next_units: u64,
-    /// The serving volume's payload cap in bytes.
-    pub serving_bytes: u64,
     /// The start's payload cap in bytes.
     pub next_bytes: u64,
 }
@@ -283,10 +329,19 @@ pub enum StartRefusal {
         waits: bool,
     },
     Record(RecordShort),
+    Uncounted {
+        next_units: u64,
+    },
     /// `Named` reports that `restart::layout_holds` rejected the restart record under the bound layout.
     Named,
     /// `PageCap` reports that `Fencing::page_bytes` rejected the restart record.
     PageCap,
+    /// `Unreserved` reports that `ReservationLimits::reported_by` rejected `driver`, the limits the start's driver
+    /// reports, under `fencer`.
+    Unreserved {
+        driver: Option<ReservationLimits>,
+        fencer: ReservationLimits,
+    },
     /// `Load` carries the error `warm::destinations` returns for the start's index.
     Load(MetadataOutcome),
     Register(RegisterError),
@@ -308,14 +363,25 @@ impl StartRefusal {
                 "attach"
             }
             Self::Plan(_) | Self::Chain(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
-            Self::Record(_) => "record",
+            Self::Record(_) | Self::Uncounted { .. } => "record",
             Self::Named | Self::PageCap => "shard-record",
+            Self::Unreserved { .. } => "ready",
             Self::Load(_) | Self::Clock { .. } => "load",
         }
     }
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+    pub(crate) fn admit_reserving(&self, next: &NextStart<'_>) -> Result<(), StartRefusal> {
+        if !next.limits.reported_by(next.reservation) {
+            return Err(StartRefusal::Unreserved {
+                driver: next.reservation,
+                fencer: next.limits,
+            });
+        }
+        Ok(())
+    }
+
     /// # Errors
     ///
     /// `admit_restart` returns `Named` when `restart::layout_holds` refuses `record` under the bound layout, then
@@ -372,15 +438,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(|index| index.validate(&config))
             .transpose()
             .map_err(StartRefusal::Index)?;
-        let charges = StorageCharges::of(&config, index.as_ref()).map_err(StartRefusal::Init)?;
-        (charges.charge(&mut config.engine_budget())).map_err(StartRefusal::Init)?;
+        init::admitted(
+            &config,
+            index.as_ref(),
+            &next.placement,
+            &self.storage.platform,
+        )
+        .map_err(StartRefusal::Init)?;
         let overflow = InitError::ControlLayoutOverflow {
             region: Region::Root,
         };
         let composed =
             Composed::planned(&config, index.as_ref()).ok_or(StartRefusal::Init(overflow))?;
         let buffers = next.buffers.validate().map_err(StartRefusal::Buffers)?;
-        arena_charged(&buffers, &next.arena_budget).map_err(StartRefusal::Init)?;
+        arena_admitted(&buffers, self.arena.platform(), &next.arena_budget)
+            .map_err(StartRefusal::Init)?;
         let disk = self.table.reached().ok_or(StartRefusal::Stopped)?;
         let authority = &self.authority;
         let lent = Lent {
@@ -395,10 +467,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let driven = contain(|| Driven::planned(disk, next.queue_depth, next.reservation))
             .map_err(|_| StartRefusal::Unwound)?;
         if next.shaped {
+            AttachShape::admit_kind(driven.facts).map_err(StartRefusal::Shape)?;
             let held = composed.shape_held(&pooled);
-            AttachShape::admit_granted_held(&held, driven.geometry, next.depth)
+            let kind = driven.facts.map(|facts| facts.kind);
+            AttachShape::admit_granted_held(&held, driven.geometry, kind, next.depth)
                 .map_err(StartRefusal::Shape)?;
         }
+        let mut budget = next.budget;
+        let shares = next.owner_bytes.saturating_add(next.side_list_bytes);
+        let shares = budget.charge(shares);
         let planned = contain(|| {
             Self::plan(
                 &composed,
@@ -408,8 +485,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 &lent,
                 next.depth,
                 next.tick,
-                (&next.budget, 0),
+                (&budget, 0),
             )
+            .and_then(|plan| shares.map(|()| plan).map_err(AttachError::Envelope))
         });
         match planned {
             Ok(Ok(plan)) if plan.unfit() => {
@@ -453,16 +531,63 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let next_units = composed.largest.units(0);
         if !super::warm::fits_largest(self.max_units, next_units) {
-            return Err(StartRefusal::Record(RecordShort {
-                serving_units: u64::from(self.max_units),
-                next_units,
-                serving_bytes: self.storage.payload_cap() as u64,
-                next_bytes: (config.metadata_cap() as u64).saturating_add(config.body_cap() as u64),
-            }));
+            let counted = next
+                .counted
+                .filter(|count| count.whole && count.units == next_units);
+            let Some(count) = counted else {
+                return Err(StartRefusal::Uncounted { next_units });
+            };
+            if let Some((units, bytes)) = count.largest {
+                return Err(StartRefusal::Record(RecordShort {
+                    members: count.members,
+                    largest_units: u64::from(units),
+                    largest_bytes: bytes,
+                    next_units,
+                    next_bytes: (config.metadata_cap() as u64)
+                        .saturating_add(config.body_cap() as u64),
+                }));
+            }
         }
         match source {
             Some(_) => clock_admits(&composed.clock, &next.reading),
             None => Ok(()),
+        }
+    }
+
+    pub(crate) fn count_members(&self, count: &mut MemberCount) -> Counted {
+        let (bound, record) = (count.units, self.storage.record);
+        let max = match count.whole {
+            true => 0,
+            false => MEMBER_VISITS,
+        };
+        let (mut members, mut largest) = (0_u64, count.largest);
+        let visited = self
+            .storage
+            .visit_members(count.cursor, max, |locator, tail| {
+                let units = locator.len_units();
+                if super::warm::fits_largest(units, bound) {
+                    return;
+                }
+                members += 1;
+                if largest.is_none_or(|(held, _)| units > held) {
+                    let len = super::super::layout::record_len(units, tail);
+                    largest = Some((units, record.payload_of(len)));
+                }
+            });
+        let visited = match visited {
+            Ok(visited) => visited,
+            Err(MembersUnread::Busy) => return Counted::More,
+            Err(MembersUnread::Ended) => return Counted::Ended,
+        };
+        let stamp = *count.stamp.get_or_insert(visited.stamp);
+        count.members = count.members.saturating_add(members);
+        (count.largest, count.cursor) = (largest, visited.end);
+        count.whole = visited.end >= visited.slots;
+        match count.whole {
+            true => Counted::Whole {
+                current: stamp == visited.stamp,
+            },
+            false => Counted::More,
         }
     }
 }

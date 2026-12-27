@@ -120,6 +120,12 @@ impl World {
         ))
     }
 
+    fn first_generation() -> Self {
+        let record =
+            crate::failover::single_reach::tests::first_generation(fresh_tests::shard_record(0));
+        Self::over(fresh_tests::store(record, fresh_tests::volume_record()))
+    }
+
     fn over(store: Shared) -> Self {
         if shard_now(&store).1.reach == crate::failover::records::Reach::Shared {
             rewrite(&store, |record| {

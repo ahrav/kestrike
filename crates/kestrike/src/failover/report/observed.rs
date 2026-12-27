@@ -43,11 +43,13 @@ pub struct Observed {
     /// The tenure's possibly-named set, as [`super::Pressure::unresolved`] reads it.
     pub quarantine: Gauge,
     /// The tenure owes a checkpoint publication. True while the driver holds one due that no Publish has settled: a
-    /// suffix store step sampled the log's publication signal raised, or the tenure's suffix reservation was refused,
-    /// which leaves the log closed until a Publish commits. Otherwise the publication bit of the signal the last
-    /// suffix store step sampled before its writes. `None` when the driver holds neither: it holds no publication
-    /// due and no sampled signal, as before the first step and after a step that found the capture mutex held or
-    /// poisoned, or the storage in finalization.
+    /// suffix store step sampled the log's publication signal raised, the tenure's suffix reservation was refused,
+    /// which leaves the log closed until a Publish commits, or the tenure opened cold, over a record that names no
+    /// checkpoint, and owes its first publication from that open. Otherwise the publication bit of the signal the
+    /// last suffix store step sampled before its writes. `None` when the driver holds neither, no publication due
+    /// and no sampled signal: before the first step of a tenure whose open set none due, between the settlement
+    /// of a cold tenure's first Publish and the first step behind it, and after a step that found the capture
+    /// mutex held or poisoned, or the storage in finalization.
     pub publication_due: Option<bool>,
     /// The tenure stands at a bound that asks for a planned same-host restart: the suffix handoff signal, no free
     /// checkpoint slot, or a stage refused for placement. The driver sets it for each cause.
@@ -168,8 +170,9 @@ impl Retention {
         let warm = &report.warm;
         Self {
             first_damage: warm.first_damage.as_ref().map(Damage::from),
-            installed: warm.installed,
-            omitted: warm.left_out(),
+            installed: Some(warm.installed),
+            omitted: Some(warm.left_out()),
+            expired: None,
             held_units: report.held_units,
             failed_units: warm.failed_units,
             unread_units: warm.unread_units,
