@@ -2695,6 +2695,15 @@ fn capturing_duties<'w, S: Store>(
     duties
 }
 
+type ExitSeen = (
+    (u64, u64),
+    bool,
+    u64,
+    Option<u64>,
+    Option<crate::failover::serving::Cause>,
+    bool,
+);
+
 /// One tenure serving: the owner over the taken volume, a client on one link to it, the device, and the shared
 /// reservation with the tenure's pair.
 struct Serving<'w> {
@@ -2709,7 +2718,10 @@ struct Serving<'w> {
     /// What the shard's records showed in the turn whose duties named `duty_exit`: the `(g, 2 * attempts)` of the
     /// stored shard record, whether a pair other than the tenure's own held the shared reservation, and the stored
     /// shard record's store version. `None` for an exit no duties turn named.
-    exit_seen: Option<((u64, u64), bool, u64)>,
+    exit_seen: Option<ExitSeen>,
+    /// Whether the duties named an exit of their own in the tenure's last serving turn, as they do for a
+    /// store error that withdraws the client.
+    duties_named: bool,
     /// The world's shard records, which `exit_seen` reads with no store request.
     records: Shared,
     client: Client<'w, LinkEnd<'w>>,
@@ -2782,11 +2794,19 @@ struct Serving<'w> {
     renewal: Option<crate::host::Renewal<'static>>,
 }
 
+fn format_fill(target: crate::failover::retire::Target) -> [u8; 16] {
+    let mut fill = [0; 16];
+    fill[..8].copy_from_slice(&target.owner.get().to_le_bytes());
+    fill[8..12].copy_from_slice(&(target.generation.get() as u32).to_le_bytes());
+    fill[12..].copy_from_slice(&target.attempts.to_le_bytes());
+    fill
+}
+
 impl<'w> Serving<'w> {
     /// The shard's records as they stand now, for `exit_seen`: the stored shard record's `(g, 2 * attempts)`, read with
     /// no store request, whether a pair other than the tenure's own holds the shared reservation, and the stored
     /// shard record's store version.
-    fn records_seen(&self) -> ((u64, u64), bool, u64) {
+    fn records_seen(&self) -> ExitSeen {
         let store = self.records.0.borrow();
         let item = store.current(&crate::storage::store::Key::Shard(self.shard));
         let item = item.expect("the shard's record");
@@ -2797,7 +2817,19 @@ impl<'w> Serving<'w> {
         let other = entries
             .into_iter()
             .any(|entry| entry.holder && entry.pair != self.own);
-        (named, other, item.version.get())
+        let withdrawal = self.owner.authority_withdrawal();
+        let conflict = withdrawal
+            == Some(crate::failover::serving::Cause::Status(
+                crate::failover::serving::Deposing::Conflict,
+            ));
+        let fenced = fenced_at(
+            &self.records,
+            self.tenure,
+            &record,
+            conflict.then_some(self.host),
+        );
+        let lapse = self.owner.lapse_verified() && !self.duties_named;
+        (named, other, item.version.get(), fenced, withdrawal, lapse)
     }
 
     /// Whether a takeover's preempt removed the tenure's registration.
@@ -2849,7 +2881,9 @@ impl<'w> Serving<'w> {
                 let gate = crate::host::HostGate::qualified();
                 let now = self.time();
                 let records = self.renewal.as_mut();
-                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, records, || now);
+                let fill = format_fill(self.owner.tenure().target());
+                let turn = || crate::host::serve::turn_up(&gate, &mut self.owner, records, || now);
+                let (risen, _) = crate::entropy::syscall_tests::counted(fill, turn);
                 if risen != crate::host::serve::Rising::Initializing {
                     (self.rising, self.risen, self.renewal) = (None, Some(risen), None);
                 }
@@ -2969,6 +3003,7 @@ impl<'w> Serving<'w> {
         let (records, shard, landed) = (&self.records, self.shard, &*self.landed);
         let (reservation, own) = (&*self.reservation, self.own);
         let withdrawn = &mut self.withdrawn;
+        let by_duties = &mut self.duties_named;
         let duties = self.duties.as_mut().expect("the tenure's serving duties");
         let mut duty = |owner: &mut Owner<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>, at| {
             if let Some(deposed) = rounded {
@@ -2977,6 +3012,7 @@ impl<'w> Serving<'w> {
             }
             owe_when_due(duties, at);
             let named = duties.turn(owner, at);
+            *by_duties = named.is_some();
             sample_units(records, shard, landed);
             let state = owner.authority_report().state;
             if !*withdrawn && state == crate::failover::serving::State::Withdrawn {
@@ -3325,7 +3361,21 @@ impl<'w> Serving<'w> {
         let Ok(fill) = reserved else {
             return false;
         };
-        self.stream(world, n, fill, step)
+        self.stream(world, n, (fill, u64::MAX), step)
+    }
+
+    fn fill_ending(
+        &mut self,
+        world: &mut World,
+        n: u8,
+        expires_at_ticks: u64,
+        step: impl FnMut(&mut Self, &mut World),
+    ) -> bool {
+        let (metadata, body) = (METADATA as usize, BODY as usize);
+        let (key, version) = (object_key(n), crate::storage::CacheVersion(0));
+        let reserved =
+            crate::storage::owner_fixture::reserve_at(self.storage, &key, version, metadata, body);
+        reserved.is_ok_and(|fill| self.stream(world, n, (fill, expires_at_ticks), step))
     }
 
     /// [`Serving::fill`] that publishes nothing and returns `false` when the storage refuses the fill's begin, such
@@ -3340,7 +3390,7 @@ impl<'w> Serving<'w> {
         let key = object_key(n);
         let reserved =
             crate::storage::owner_fixture::try_reserve_at(self.storage, &key, metadata, body);
-        reserved.is_some_and(|fill| self.stream(world, n, fill, step))
+        reserved.is_some_and(|fill| self.stream(world, n, (fill, u64::MAX), step))
     }
 
     /// Streams the reserved `fill` of object `n` under its first label through the owner, with `step` as the round
@@ -3350,7 +3400,10 @@ impl<'w> Serving<'w> {
         &mut self,
         world: &mut World,
         n: u8,
-        mut fill: crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
+        (mut fill, expires_at_ticks): (
+            crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
+            u64,
+        ),
         mut step: impl FnMut(&mut Self, &mut World),
     ) -> bool {
         let label = first(n);
@@ -3373,7 +3426,10 @@ impl<'w> Serving<'w> {
             return false;
         }
         let mut budget = crate::storage::WorkBudget::new(1024);
-        if (self.owner.publish_fill(fill, u64::MAX, 2, &mut budget)).is_err() {
+        let published = self
+            .owner
+            .publish_fill(fill, expires_at_ticks, 2, &mut budget);
+        if published.is_err() {
             return false;
         }
         let tenure = Some(self.tenure);
@@ -3399,6 +3455,24 @@ fn sample_units(records: &Shared, shard: crate::net::ownership::Shard, landed: &
         item.map_or(0, |item| item.version.get())
     };
     landed.borrow_mut().sample(version);
+}
+
+fn fenced_at(
+    records: &Shared,
+    tenure: Tenure,
+    record: &ShardRecord,
+    conflicted: Option<Host>,
+) -> Option<u64> {
+    use crate::failover::records::{EventKind, VolumeRecord};
+    let named = (record.generation.get(), u64::from(record.attempts) * 2);
+    let own = named == (tenure.g, tenure.a);
+    let succeeded = conflicted.filter(|&host| named > (tenure.g, tenure.a) && record.owner != host);
+    let owner = succeeded.unwrap_or(record.owner);
+    let store = records.0.borrow();
+    let item = store.current(&crate::storage::store::Key::Volume(record.active))?;
+    let volume = VolumeRecord::decode(&item.value).ok()?;
+    let (_, entry) = volume.latest_entry(owner)?;
+    ((own || succeeded.is_some()) && entry.kind == EventKind::Ended).then(|| item.version.get())
 }
 
 fn detached_in(held: &crate::failover::records::VolumeRecord, host: Host) -> bool {
@@ -3925,6 +3999,7 @@ impl<'w> Serving<'w> {
             duties: None,
             duty_exit: None,
             exit_seen: None,
+            duties_named: false,
             records: world.records.clone(),
             client,
             net,
@@ -4049,7 +4124,18 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
             "an attach with no warm source opened before it wrote its roots"
         ),
     }
-    let cut = (serving.restores.filter(|_| warm)).map(|named| world.cut_of(named));
+    let held = matches!(
+        serving.risen,
+        Some(crate::host::serve::Rising::Short(
+            crate::host::Exit::Held { .. }
+        ))
+    );
+    let inactive = match outcome {
+        MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice => true,
+        MetadataOutcome::Unformatted => held,
+        _ => false,
+    };
+    let cut = (serving.restores.filter(|_| warm && !inactive)).map(|named| world.cut_of(named));
     // No slot the load installed is retired ahead of the look at the resident slots below. An INVALIDATE reaches
     // the owner through a client's session, which the tenure's client asks for only behind this call, or by a
     // history's own call of the owner, and between a tenure's open and this call a history gives it turns alone.
@@ -4058,14 +4144,18 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
     let seeded = serving.restores == Some(world.a.named);
     let note = report_match::Load::noted(serving, cut, rows, retired, seeded);
-    world.events.push(Event::Activate { tenure, cut });
+    if !inactive {
+        world.events.push(Event::Activate { tenure, cut });
+    }
     (world.events).extend(lied.into_iter().map(|unit| Event::Damaged { unit }));
     if let Some(cut) = cut {
         let refused = note.refused_on(&world.events, outcome).into_iter();
         (world.events).extend(refused.map(|unit| Event::LoadRefused { tenure, cut, unit }));
     }
     world.loads.push(note);
-    (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
+    if !inactive {
+        (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
+    }
     if outcome == MetadataOutcome::Open {
         let mut entries = BTreeSet::new();
         if let Some(cut) = cut {
@@ -7517,10 +7607,12 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
         first_damage: None,
         installed: Some(0),
         omitted: Some(0),
-        expired: None,
+        expired: Some(0),
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
+        disputed_units: Some(0),
+        disputed_blocks: Some(0),
         suffix_damage: 0,
         suffix_tails: 0,
         suffix_dropped: 0,

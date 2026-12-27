@@ -3433,9 +3433,19 @@ fn a_record_step_on_a_volume_that_filled_after_the_survey_waits_owner_not_ready(
         "each refused record counts one conflict"
     );
     assert_eq!(cell.volume(1), before);
-    cell.survey();
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let planned_us = cell.now_us;
+    cell.now_us = planned_us + stuck_us / 2;
+    let next = cell.survey();
+    assert!(!next.failed().contains(&(shard(1), candidate)));
     let slots = &cell.zone.survey.slots;
     assert!(!slots.unready(shard(1), candidate));
+    cell.now_us = planned_us + stuck_us + 1;
+    let late = cell.survey();
+    assert!(
+        late.failed().contains(&(shard(1), candidate)),
+        "a refused record stands no clock of the slot"
+    );
 }
 
 #[test]

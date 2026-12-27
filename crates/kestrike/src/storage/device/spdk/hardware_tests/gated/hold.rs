@@ -293,8 +293,8 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
 /// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
 /// return; and the endings record, which a gated owner whose start's words arm it creates behind its open
 /// record, at the first fill or invalidation it ends. An entry at such a name counts by its presence alone,
-/// whatever it holds, and its absence shows nothing. The first four are the cell's own list for its admission
-/// of an owner. The list is not every record that an owner alone writes: the gated start's record
+/// whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the same five beside
+/// the tenure record. The list is not every record that an owner alone writes: the gated start's record
 /// `cell-gated.<n>` stands outside it, as it stands outside the cell's.
 const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
 

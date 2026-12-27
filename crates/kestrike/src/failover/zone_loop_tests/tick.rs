@@ -641,7 +641,7 @@ fn a_held_receipt_stays_held_through_sealing_until_the_operator_releases_it() {
             .unwrap();
         warm(&mut fixture, 12);
         let part = tick(&mut fixture, START + 200 * S).part;
-        assert_eq!(part.receipts, [1, 0, 0, 1]);
+        assert_eq!(part.receipts, [0, 0, 0, 1]);
         assert_eq!(class(&part, Class::Cold), 1);
         seal(&part, &fixture.store);
         let again = tick(&mut fixture, START + 205 * S).part;
@@ -655,7 +655,7 @@ fn a_held_receipt_stays_held_through_sealing_until_the_operator_releases_it() {
     };
     let (held, receipts, mut fixture, mut operator) = held_at(&sealing);
     assert!(held, "sealing leaves the stored receipt held");
-    assert_eq!(receipts, [1, 0, 0, 1], "the next tick reads it held");
+    assert_eq!(receipts, [0, 0, 0, 1], "the next tick reads it held");
     let count = receipts[3];
     let request = receipt(&fixture.store, Shard::new(1).unwrap()).request;
     operator

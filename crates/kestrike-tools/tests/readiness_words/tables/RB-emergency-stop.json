@@ -357,7 +357,7 @@
    "document": "docs/runbooks/failover/RB-emergency-stop.md",
    "region": [{"step": "2", "field": "Timeout"}],
    "in": ["On a gate that step 4's Timeout proves to hold no authorization, the first of those waits is one tick."]},
-  {"case": "a_committed_emergency_stop_bounds_an_unresolved_submission_and_names_the_send_the_transit_bound_counts_from", "document": "docs/runbooks/failover/RB-emergency-stop.md", "region": [{"row": "Revision"}], "equals": "54"},
+  {"case": "a_committed_emergency_stop_bounds_an_unresolved_submission_and_names_the_send_the_transit_bound_counts_from", "document": "docs/runbooks/failover/RB-emergency-stop.md", "region": [{"row": "Revision"}], "equals": "58"},
   {"case": "a_committed_emergency_stop_bounds_an_unresolved_submission_and_names_the_send_the_transit_bound_counts_from",
    "document": "crates/kestrike/src/failover/zone_loop/deploy.rs",
    "region": [{"after": "pub(super) fn deploy("}, {"before": "\n    }\n"}],
@@ -369,7 +369,7 @@
    "region": [{"after": "pub fn unreleased("}, {"before": "\n    }\n"}],
    "in": [".filter(|admitted| admitted.progress == Progress::Unverified)"]},
   {"case": "a_committed_emergency_stop_reads_the_end_of_the_authorization_the_gate_holds", "document": "docs/runbooks/failover/RB-emergency-stop.md", "region": [{"step": "2", "field": "Evidence"}], "equals": "the documents, the decision of each command sent before the stop, the `until_us` of the authorization the gate held, against which `observed_us` was read, the proof that the document read came from that authorization's run of the loop or that none could be had, or for a wave lapsed at a rebuild the controller's record of that rebuild and of the decision of each command sent since, the abandoned ids, and the page's alarm id or the approver."},
-  {"case": "a_committed_emergency_stop_reads_the_end_of_the_authorization_the_gate_holds", "document": "docs/runbooks/failover/RB-emergency-stop.md", "region": [{"row": "Revision"}], "equals": "54"},
+  {"case": "a_committed_emergency_stop_reads_the_end_of_the_authorization_the_gate_holds", "document": "docs/runbooks/failover/RB-emergency-stop.md", "region": [{"row": "Revision"}], "equals": "58"},
   {"case": "a_committed_emergency_stop_names_every_command_of_the_gate", "document": "docs/runbooks/failover/RB-emergency-stop.md", "region": [{"section": "## What the code does"}], "in": ["(`Command` in `failover/rollout/gate.rs` holds `Start`, `Rollback`, `Handoff`, `Resume`, `Abandon`, `HostMove`, `HostMoved` and `Removed`)"], "out": ["`Resume` and `Abandon`)"]},
   {"case": "a_committed_emergency_stop_names_every_command_of_the_gate", "document": "crates/kestrike/src/failover/rollout/gate.rs", "region": [{"after": "pub enum Command {"}, {"before": "\n}\n"}, {"flat": true}], "equals": "Start { release: Release, authorization: Authorization, order: Order, }, Rollback { release: Release, authorization: Authorization, order: Order, }, Handoff { id: ExitOperation, shard: Shard, generation: ShardGeneration, attempts: u32, }, Resume { order: Order }, Abandon { id: ExitOperation }, HostMove { host: Host, id: MoveId }, HostMoved { host: Host, id: MoveId }, Removed { shard: Shard, directory: u64 },"}
 ]}

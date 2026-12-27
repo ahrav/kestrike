@@ -1762,14 +1762,6 @@ fn a_request_a_dead_incarnation_refuses_counts_as_passed_and_does_not_reach_the_
     assert_eq!(counts.borrow().get(&key), Some(&1));
 }
 
-/// H5, standby of s2 and s4, crashes, and the loop reserves H4 as s4's standby and records its attach. From that
-/// round H4's store requests fail for [`STUCK_ROUNDS`](super::degraded::STUCK_ROUNDS) rounds: the loop's attach
-/// request lands, each period of H4's enrollment wait ends at its role read's first request, which the outage stops,
-/// and the volume record enrolls no pair of H4. After `enroll_stuck_us` the loop ends the attach, and on its next
-/// tick it reads the volume record once for its witness and requests the detach of H4's instance, which the zone
-/// double takes with no order break: the ended entry pins no pair. The loop then plans the release of the entry on
-/// each tick, designates H0 for s4 while the release waits, and releases the entry once, on the tick that holds two
-/// listings a settle time apart with the attach gone, and every shard ends served with an enrolled standby.
 /// Every tick sends on each record exactly the requests of its survey and of its steps other than a waiting
 /// release, the detach and each release that runs among them. The tick that detaches allows the volume record one
 /// read for the detach beside its survey's and its reservation's, and one more read of that record passes the
@@ -1868,11 +1860,6 @@ pub(super) fn a_store_outage_of_an_attached_host_holds_its_enrollment_and_the_lo
     enroll_outage_controls(&report, (detach, release), bound);
 }
 
-/// The controls of the stuck-enrollment judgment over the passing run `report`, whose ticks at `detach` and `release`
-/// first plan the detach and the release: a request of H4 that passed its reach, more requests of H4 than the ticks
-/// of its outage, and a designation of H4 for the shard inside the outage each fail the enrollment rule by its
-/// text `bound`; a window with no closing counts fails the uncounted rule; and each witness reads `Unrun` by name
-/// when its event is removed.
 fn enroll_outage_controls(report: &Report, (detach, release): (usize, usize), bound: &'static str) {
     use super::degraded::{STUCK_CELL, STUCK_HOST, STUCK_HOST_ID};
     use super::reconcile::Reclaim;

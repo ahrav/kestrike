@@ -1822,12 +1822,18 @@ impl<K: Kernel> Binder<K> {
     /// whatever device the route stands, and refuses such a route from
     /// then on. A route of another owner's replay that names
     /// such a source therefore stands at the capture, which refuses the
-    /// bind with the ENI unmoved where its listing shows the route
-    /// ([`HostRoutes`] states what a listing can leave out), or is asked of
+    /// bind with the ENI unmoved where its listings show the route
+    /// ([`HostRoutes`] states what two listings that agree can still leave
+    /// out), or is asked of
     /// the kernel behind the detach, which refuses it, so that the replay
     /// fails its `network` step with its record kept. The lock orders the
     /// replays and the binds that take it and is no snapshot of the host's
-    /// routes: a route that the capture's listing leaves out, and a route
+    /// routes. The capture reads its listings again until two runs in a row
+    /// agree and hold each line of the runs before them
+    /// ([`Kernel::start_settled_listing`]), so no one change of the
+    /// route table between two of the kernel's replies hides a route from
+    /// both, and a route that leaves the table during the read refuses the
+    /// bind with `"ip"`: a route that every run of the read leaves out, and a route
     /// that another program writes, pass the capture. An acquisition that
     /// fails, behind a wait of 180 seconds among others, fails the bind's
     /// `network` step ahead of the capture: the ENI is noted in no `moved`
@@ -2252,7 +2258,8 @@ impl<K: Kernel> Binder<K> {
     /// Restores the recorded MTU, link state, addresses and routes on the
     /// device at interface index `index`. Every command that writes names
     /// the device as `if<index>`. One `ip -batch` sets the MTU, the link
-    /// state and the addresses; one `ip IP_SHOW` then reads the host's IPv4
+    /// state and the addresses; a settled listing run of `ip IP_SHOW` then
+    /// reads the host's IPv4
     /// routes ([`HostRoutes`]), the device's own by the same word, and one
     /// `ip LINKS` behind it lists the host's links again; and one
     /// more `ip -batch` writes the routes, where a route needs a command. Either
@@ -2294,8 +2301,13 @@ impl<K: Kernel> Binder<K> {
     /// `ip` wrote to its standard error, as it does for a dump the kernel
     /// flagged as interrupted and for a reply that reached it cut short,
     /// may lack the device that holds the word, and fails the
-    /// step as a failed read; so does such a read of the routes. Each is a listing
-    /// run ([`Kernel::list`]); the batches that write are not, and no
+    /// step as a failed read; so does such a read of the routes. Each link
+    /// listing is a listing run ([`Kernel::list`]). The route read is a
+    /// settled one ([`Kernel::start_settled_listing`]): `ip` runs again
+    /// until two runs in a row agree and hold each line of the runs before
+    /// them, six runs at the
+    /// most, and a read of which none do fails the step as a failed read.
+    /// The batches that write are neither, and no
     /// text on their standard error fails them.
     ///
     /// `ip` looks the word `all` up among the host's table names before it
@@ -2388,7 +2400,12 @@ impl<K: Kernel> Binder<K> {
         // that waited here then reads the routes this replay wrote. This replay's addresses stand by then:
         // the address batch above runs ahead of the lock.
         let route_step = self.route_step(&binding.eni.bdf)?;
-        let shown = (self.kernel.list("ip", &IP_SHOW, &shows)).map_err(failed)?;
+        // The kernel flags no route listing whose table changed between two of its replies, so the
+        // read is a settled one: `ip` runs again until two runs in a row agree and hold each line of
+        // the runs before them.
+        let shown = (self.kernel.start_settled_listing("ip", &IP_SHOW))
+            .and_then(|read| read.feed(&shows).finish())
+            .map_err(failed)?;
         // The link listing behind the route listings shows the device at the index again, behind the
         // addresses: it is held to the first listing's rule and to the recorded MAC ahead of every
         // route command, and gives the device's name as it then stands.

@@ -51,6 +51,7 @@
 //! - ONE-SPELLING: [`LABELS`] is the one table of the exit labels' words. The record's `label=`, the word a
 //!   starter gives a child for the volume's last end and a reader of the record all take a label's word
 //!   from it.
+//!   Each label word matches `[a-z-]+` ([`label_form`]).
 //!
 //! The record is written with no sync: it is what an operator and a starter read of a running supervisor,
 //! and nothing of it is read back into a start. Each `at_us` is a reading of the boot clock of the boot that
@@ -81,7 +82,7 @@ pub const RECORD_NAME: &str = "supervisor";
 pub const OPEN_NAME: &str = "open";
 
 /// The words of the exit labels, each with the label it names: `none` for a volume with no last end and for
-/// an end that names no label, and the eight labels of the closed set (ONE-SPELLING).
+/// an unlabeled end, and the ten labels of the closed set (ONE-SPELLING).
 pub const LABELS: [(&str, Option<Ended>); 11] = [
     ("none", None),
     ("stopped", Some(Ended::Stopped)),
@@ -102,13 +103,10 @@ pub fn word(label: Option<Ended>) -> &'static str {
     listed.map_or("none", |(word, _)| word)
 }
 
-/// The word a child reads for `label` where its table holds `none` and the first eight labels of [`LABELS`]:
-/// `rerun` for `role-changed` and for `takeover`, and the label's own word for every other label.
-pub fn word_of_eight(label: Option<Ended>) -> &'static str {
-    match label {
-        Some(Ended::RoleChanged | Ended::Takeover) => word(Some(Ended::Rerun)),
-        label => word(label),
-    }
+/// Whether `word` matches `[a-z-]+`, the form of a label's word (ONE-SPELLING).
+pub(super) fn label_form(word: &str) -> bool {
+    let letters = |byte: u8| byte.is_ascii_lowercase() || byte == b'-';
+    !word.is_empty() && word.bytes().all(letters)
 }
 
 pub const TAKEOVERS: [(&str, bool); 2] = [("settled", false), ("unsettled", true)];

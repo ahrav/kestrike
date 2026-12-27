@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
-| Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
+| Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
 | Entry conditions | A store alarm fired. |
 | Global abort | A step would write a store record or reset a watermark. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; on `{reconciler_host}`, for a row that reads `Codec(...)` over records the decoder reads, the reads of a running-file record of RB-activation step 11 (the unit's `systemctl show` reply and the SHA-256 of its running file, read as `{reconciler_user}` and run by no one), and in `{evidence_store}` the records of that step's status reader entry. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
@@ -30,7 +30,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 | `store-instance-change-reconciler` | page | The reconciler's own client read a record naming another store instance (`namespace`); the service exits 3 and stays stopped, as it does under every alarm of its client (`Exit::Withdrawn` in `crates/kestrike-reconciler/src/run.rs`). | the journal's last `ClientWithdrawn` line of the stopped run (a `status.json` that disagrees is stale), then `client` and `store_alarm` | [RB-store-degraded](RB-store-degraded.md#store-restore) |
 | `coverage-page-near-cap` | ticket | The shard's largest coverage page read at or above nine tenths of the page capacity on a report, once the tenure fenced every page. | `entries.coverage.largest`, then `entries.coverage.saturated`, both of the series' entry in the host report. A `largest` below nine tenths is an end only where the same report reads both gauges and `entries.coverage.saturated` reads 0 used: above 0 a page has saturated, so go to [a shard's coverage room](#a-shards-coverage-room) and escalate; a gauge that reads `unavailable` and a report with no entry of the series are no end | Observation ([a shard's coverage room](#a-shards-coverage-room)); escalate to `{escalation_owner}`. |
 | `coverage-saturated` | ticket | One or more of the shard's coverage pages read saturated on a report, once the tenure fenced every page. Each key of a saturated page is refused every later fill, through every restart and every replaced volume. | `entries.coverage.saturated`, then `entries.coverage.largest`, both of the series' entry in the host report. No later read is an end | Observation ([a shard's coverage room](#a-shards-coverage-room)); escalate to `{escalation_owner}`. |
-| `store-unread` | ticket | Shards left `Unobserved` by a store read that failed or a record that does not decode, a census slot with no shard record, or a shard whose active, spare or later-generation replacement volume has no record. | the shard rows with `source` `Store` | [A record that does not decode](#a-record-that-does-not-decode); for failed reads [RB-store-degraded](RB-store-degraded.md). |
+| `store-unread` | ticket | Shards left `Unobserved` by a store read that failed or a record that does not decode, a census slot with no shard record, or a shard whose active, spare or later-generation replacement volume has no record. A shard of single reach whose row reads `Replacing` counts here too while the record of a disk that the directory lists did not read. | the shard rows with `source` `Store`, and each row that reads `Replacing` with the blocker `StoreUnavailable`, which prints no `source` | [A record that does not decode](#a-record-that-does-not-decode); for failed reads [RB-store-degraded](RB-store-degraded.md). For a `Replacing` row, first [step L1 of RB-correlated-hold](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk), which finds the listed disk's key. |
 
 ### Step G1: Read the alarm's series
 
@@ -199,8 +199,9 @@ shard record's `pages:`.
   creation sets both numbers (`Reconciler::create_shard` in `failover/reconcile.rs`), every later write of the
   shard record through the store client keeps them, and the record prints them as `pages:` and `page_cap:`
   ([reading a store record](README.md#reading-a-store-record)). While the entry fits, an acknowledged INVALIDATE
-  of a key that its page does not hold adds 48 bytes to that page, and so does a disjoint interval of a key it
-  holds, up to the host's bound of four intervals a key; every later tenure that fences the page keeps the
+  of a key that its page does not hold adds 48 bytes to that page, and so does an interval of a key it holds
+  that leaves a version between itself and each of that key's intervals on the page, up to the host's bound of
+  four intervals a key; every later tenure that fences the page keeps the
   key's coverage. The room is spent once for the shard's life: a restart, a takeover and a
   replacement volume each start from the pages as the store holds them.
 - **A saturated page.** A coverage write that would take a page past its capacity, or that the store rejects
@@ -265,6 +266,13 @@ record: each such shard row
 reads `state` `Unobserved`, `source` `Store` and an `error` that names the store error, `Codec(...)` for bytes that
 do not decode, `Unavailable` for a read that failed and `Absent` for a census slot with no shard record or for a
 shard whose active, spare or later-generation replacement volume has no record.
+
+One row differs. A shard of single reach whose row reads `Replacing` with that blocker was read itself, so the row
+prints no `source` and no `error`. The record that did not read is `volume#<volume id>` of a disk in the list `disks`
+of the directory file, which the order of keys below does not reach.
+[Step L1 of RB-correlated-hold](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk) finds the key.
+With that key, a read that fails goes by [RB-store-degraded](RB-store-degraded.md), and a value that does not decode is
+escalated to `{escalation_store}` with the lines that its read printed. The other shards of the zone stay planned.
 
 - A shard whose own shard record, active or spare volume record, or replacement receipt, or the volume record of
   the replacement that a later-generation receipt records as created, does not decode stays unread (`Unobserved`,

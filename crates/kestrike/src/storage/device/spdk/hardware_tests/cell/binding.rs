@@ -1555,6 +1555,14 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
         self.kernel.start(program, args)
     }
 
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.kernel.start_settled_listing(program, args)
+    }
+
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
         self.kernel.solicit(netdev, hop)
     }
@@ -2292,7 +2300,7 @@ fn shard_stepped(
             created.0.map_err(failed)?;
             let place = (record.owner, MIN_ERA);
             (step.record_attach_bound(shard, named, place, instance)).map_err(failed)?;
-            step.supersede(&gate, shard).map_err(failed)?;
+            step.supersede(&gate, shard, named).map_err(failed)?;
             let after = step
                 .read::<ShardRecord>(Key::Shard(shard))
                 .map(|read| held(read.value()))

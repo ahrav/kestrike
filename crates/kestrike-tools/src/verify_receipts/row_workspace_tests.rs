@@ -13,9 +13,9 @@ use super::super::row_copy::Scratch;
 use super::super::row_copy_tests::Temporary;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
-    Attempt, Ended, HOMES, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, REQUIRE_BODY, Rerun,
-    STREAM_LIMIT, THREADS, borne, built, child, children, failed, first_ended, halt, held,
-    inherited, pinned, settled, stored, unrerunnable, worded,
+    Attempt, Ended, HOMES, Held, JOBS, LIBRARY_BUILD, LIBRARY_SELECTIONS, LINE_BOUNDS, PROFILE,
+    RECIPE, REQUIRE_BODY, Rerun, STREAM_LIMIT, THREADS, borne, built, child, children, excluded,
+    failed, first_ended, halt, held, inherited, pinned, settled, stored, unrerunnable, worded,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -28,6 +28,17 @@ use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REJECTED, REPRODUCED
 use crate::temp_dir::make_temp_dir;
 use crate::test_run::{Stop, Supervised};
 use crate::text::Text;
+
+/// The lane's pins that are values, as the `env` block of the hosted workflow states them: the
+/// two toolchains, and the native install's two versions and two commits.
+const PINS: [&str; 6] = [
+    "STABLE",
+    "NIGHTLY",
+    "SPDK_VERSION",
+    "DPDK_VERSION",
+    "SPDK_COMMIT",
+    "DPDK_COMMIT",
+];
 
 /// The reproducer's interruption and its watchdog end a rerun as incomplete, each under its
 /// own code; a passed and a failed test are its verdicts, and every other exit is none.
@@ -1630,6 +1641,88 @@ fn a_record_s_test_is_rerun_in_the_one_target_of_its_package_that_bears_the_inve
         let reason = refused.expect_err("no one target the reproducer takes");
         let reason = reason.reason().to_string();
         assert!(reason.starts_with(&why), "{package} {own}: {reason}");
+    }
+}
+
+/// The selections by which a mutant's rerun builds the workspace's library tests are the
+/// lane's own. The case reads the checkout's lane script by its words, with no reader of the
+/// arm's: each array stands there with exactly the words that the arm reads of it, the lane
+/// builds the two by the arm's words of a build and in the arm's order, the first array
+/// leaves the tools crate out and the second does not, and the second leaves out nothing
+/// that the first keeps, so that the second build finds the first's targets built.
+#[test]
+fn a_rerun_s_two_builds_of_library_tests_are_the_lane_script_s_own() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = fs::read_to_string(top.join(LANE_SCRIPT)).expect("the lane script reads");
+    let words: Vec<&str> = script
+        .split_whitespace()
+        .filter(|word| *word != "\\")
+        .collect();
+    let words = format!(" {} ", words.join(" "));
+    let cargo = format!(
+        "\"${{STABLE_CARGO[@]}}\" {})",
+        LIBRARY_BUILD[1..5].join(" ")
+    );
+    assert!(words.contains(&cargo), "the lane builds by: {cargo}");
+    let mut members = Vec::new();
+    let mut behind = 0;
+    for name in LIBRARY_SELECTIONS {
+        let read = excluded(&script, name).expect("the script states the selection");
+        let stated = format!(" {name}=({}) ", read.join(" "));
+        assert!(words.contains(&stated), "the script holds: {stated}");
+        let built = format!(
+            " \"${{built[@]}}\" {} \"${{{name}[@]}}\" ",
+            LIBRARY_BUILD[5]
+        );
+        let at = words[behind..].find(&built);
+        behind += at.unwrap_or_else(|| panic!("the lane builds, in order: {built}"));
+        let names: Vec<&str> = read.chunks(2).map(|pair| pair[1]).collect();
+        members.push(names);
+    }
+    let [first, second] = &members[..] else {
+        panic!("two selections");
+    };
+    assert!(first.contains(&"kestrike-tools") && !second.contains(&"kestrike-tools"));
+    assert!(!first.contains(&"kestrike") && !second.is_empty());
+    assert!(second.iter().all(|member| first.contains(member)));
+}
+
+/// An array of the lane's script is read where it opens a line, through its closing
+/// parenthesis, as pairs of `--exclude` and a member's name, and as nothing else. Each
+/// expected list is written here. The table rejects a reader that takes the array of a
+/// longer name, one that takes the array's first line alone, and one that hands Cargo a word
+/// that is no member's name.
+#[test]
+fn a_selection_is_the_pairs_of_one_array_that_opens_a_line_of_the_script() {
+    let both = "  library=(--exclude one --exclude two-b\n    --exclude three_c)\n  tools_library=(--exclude one)\n";
+    for (script, name, wanted) in [
+        (
+            both,
+            "library",
+            Some("--exclude one --exclude two-b --exclude three_c"),
+        ),
+        (both, "tools_library", Some("--exclude one")),
+        ("library=()\n", "library", Some("")),
+        ("  tools_library=(--exclude one)\n", "library", None),
+        ("  local library=(--exclude one)\n", "library", None),
+        ("  library=(--exclude one\n", "library", None),
+        ("  library=(one)\n", "library", None),
+        ("  library=(--exclude)\n", "library", None),
+        ("  library=(--exclude one two)\n", "library", None),
+        ("  library=(--exclude --exclude)\n", "library", None),
+        ("  library=(--exclude \"${others[@]}\")\n", "library", None),
+        ("  library=(--exclude $(members))\n", "library", None),
+    ] {
+        let read = excluded(script, name).map(|words| words.join(" "));
+        match (read, wanted) {
+            (Ok(read), Some(wanted)) => assert_eq!(read, wanted, "{script:?}"),
+            (Err(refused), None) => {
+                let reason = refused.reason().to_string();
+                let stated = format!("states no array {name} of --exclude and a member's name");
+                assert!(reason.contains(&stated), "{script:?}: {reason}");
+            }
+            (read, wanted) => panic!("{script:?}: {:?}, wanted {wanted:?}", read.ok()),
+        }
     }
 }
 

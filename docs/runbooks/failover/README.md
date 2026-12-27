@@ -751,8 +751,17 @@ for a shard record, `volume#<volume id>` for a volume record,
 the standby census and `page#<shard>#<page>` for a coverage page. The item holds
 the record's bytes in `val` and its version in `ver`. Read it strongly
 consistent, and take the item's `ver` and its `val` from the same reply
-(`--query 'Item.[ver.N, val.B, wid.B]'`), so the version printed is the version
-of the bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
+(`--query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]'`),
+so the version printed is the version of the bytes decoded. The request asks
+for the consumed capacity, and the query takes the table's name from it as
+the reply's first field, so a reply that holds no item still opens with that
+name, and an output that opens with another field is no reply. The query
+takes the item's `pk` behind that name, and the commands hold it to the key
+entered: an item that stands under the key holds its `pk` whatever else it
+holds, so a reply with none of the four is an absent item, and a reply with
+the `pk` and none of the three is an item that cannot be read. The request
+names the table by `{store_table}`, the table's name, and the reply carries
+the name as the request gave it. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
 decodes the `val` that `base64 -d` gives it on standard input, in bash. A read
 has three parts, in this order: the decoder's build, one decode of a record
 this tree tracks, and the commands, the bash block that reads the store.
@@ -900,10 +909,15 @@ escalation owner.
   echo "pk: $pk"
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
       get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
-      --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
-      --query 'Item.[ver.N, val.B, wid.B]' --output text && echo .) ||
+      --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
+      --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
+      --output text && echo .) ||
     { echo 'read failed'; exit 2; }
-  [ "$reply" != $'None\n.' ] || { echo "no item: $pk"; exit 2; }
+  [ "${reply%%$'\t'*}" = '{store_table}' ] || { echo 'item unreadable'; exit 2; }
+  reply=${reply#*$'\t'}
+  [ "$reply" != $'None\tNone\tNone\tNone\n.' ] || { echo "no item: $pk"; exit 2; }
+  [ "${reply%%$'\t'*}" = "$pk" ] || { echo 'item unreadable'; exit 2; }
+  reply=${reply#*$'\t'}
   row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})'
   row+=$'\t[A-Za-z0-9+/]{21}[AQgw]==\n\\.$'
   [[ $reply =~ $row && ${BASH_REMATCH[2]} != None ]] ||
@@ -965,9 +979,11 @@ host's or the build's. A decoder that does not run, or whose key
 check ends with a status other than 0, 1 and 2, or with status 1 and another
 message than its refusal of the one byte it is given, prints `no decoder`, each ahead of
 the read; a read that
-fails prints `read failed`; a reply that is not the one line of a
+fails prints `read failed`; a reply that does not open with the table's name,
+or that is not, behind that name, the one line of the key entered, a
 version, a value and a 16-byte write ID the store writes prints
-`item unreadable`; a value that names another shard, volume or zone than the key
+`item unreadable`, an item that holds its key and none of the three among
+them; a value that names another shard, volume or zone than the key
 exits 1 and names both keys; a value that does not decode as the key's kind
 exits 1 and names the decoder's refusal. None of them prints a field, and
 where the decoder refuses a value the commands print the item's `val` in a
@@ -989,16 +1005,22 @@ message on standard error names: correct it and read again, and take a step's
 path for a failed read where the message names the store or the read's
 deadline. A step that names no path for a record it cannot read or decode
 stops there, takes nothing from the record, and escalates to its runbook's
-escalation owner with the printed lines. A reply that holds no item prints
+escalation owner with the printed lines. A reply that holds its consumed
+capacity under the table's name and no item prints
 `no item:` and the key the read asked for: the strongly consistent read shows
 that no item stands under that key as
 written. A step that states a rule for that absence follows it, and every
-other step takes the reply as it takes a record that cannot be read. The read
+other step takes the reply as it takes a record that cannot be read. On an
+HTTP 200 whose body is cut short, is empty or is a page of a party on the
+path, the AWS CLI ends with status 0 and prints `None` for each field of the
+query: the commands print `item unreadable` for that output, and it shows
+nothing of the key. The read
 ignores the endpoint URLs that the shell's environment and the profile's
 configuration set, so it goes to the own endpoint of `{region}`; that selects
-the endpoint and authenticates no table. The commands check the item's `ver`,
-`val` and `wid` as the store client reads them: a `wid` that does not decode to
-16 bytes prints `item unreadable`. They convert the value twice, once into
+the endpoint and authenticates no table. The commands check the item's `pk`,
+`ver`, `val` and `wid` as the store client reads them: a `pk` that is not the
+key entered and a `wid` that does not decode to
+16 bytes print `item unreadable`. They convert the value twice, once into
 `/dev/null`, which shows that the whole value converts, and once into the
 decoder under `pipefail`, so a conversion that fails there ends the commands
 with a status other than 0. They call `command aws`, so the read runs the AWS
@@ -1266,7 +1288,7 @@ step that needs one stops.
 | `{key_custodian}` | The custodian of the keys, who supplies a host's report and request keys and confirms a key replaced. | site |
 | `{reconciler_host}`, `{reconciler_user}` | The host that runs the zone's reconciler service, and the user that service runs as. | site |
 | `{config}` | The reconciler's configuration file ([the reconciler guide](../../agents/reconciler.md#configuration-file)). | site |
-| `{state_dir}`, `{directory_file}`, `{region}`, `{zone_name}`, `{store_table}` | The reconciler's state directory, the fleet directory file, the AWS region, the availability zone's name and the store's table: the fields `state`, `directory`, `region`, `name` and `table` of `{config}`. | site |
+| `{state_dir}`, `{directory_file}`, `{region}`, `{zone_name}`, `{store_table}` | The reconciler's state directory, the fleet directory file, the AWS region, the availability zone's name and the name of the store's table: the fields `state`, `directory`, `region`, `name` and `table` of `{config}`. | site |
 | `{directory_lock}` | The zone's directory lock: the lock file an edit of `{directory_file}` takes. | site |
 | `{hold_file}` | The lock and the record of the holds of the unit `kestrike-reconciler` on `{reconciler_host}`, which the text below the table provisions. | site |
 | `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
@@ -1305,11 +1327,19 @@ write, and root alone writes the file. The operator provisions it once on
 each reconciler host, as root, ahead of the unit's first start on that host,
 and on a host that takes a zone over ahead of the takeover's first act on
 the former host:
-`( set -o noclobber && printf '%s\n' 'holds kestrike-reconciler v1' > {hold_file} ) && sync {hold_file} && sync "$(dirname {hold_file})"`.
-The `noclobber` option makes the write fail over a file that exists, and the
-two `sync` commands write out the file and its directory entry, which holds
+`( set -o noclobber && printf '%s\n' 'holds kestrike-reconciler v1' > {hold_file}.new ) && sync {hold_file}.new && ln -T -- {hold_file}.new {hold_file} && sync "$(dirname {hold_file})" && rm -- {hold_file}.new`.
+It writes the lines to a new name beside the file and syncs them there,
+since the shell writes each line by a call of its own, and only then
+links that name to `{hold_file}`: a try that is cut ahead of the link
+leaves `{hold_file}` absent, which stands as a hold, and never a file
+that holds its first lines alone. The `ln -T` fails over a `{hold_file}`
+that exists and leaves it as it stands, and the `noclobber` option makes
+the write fail over a new name that an earlier try left. Behind either,
+remove the new name (`rm -- {hold_file}.new`), which no reader reads, and
+make the command again only where `{hold_file}` is absent. The
+two `sync` commands write out the lines and the directory entry, which holds
 across a power cut on a file system that honors them. A new unit starts
-behind those three exits of 0. On a host whose unit ran before the file
+behind that command's exit 0. On a host whose unit ran before the file
 existed, the provisioning carries each hold, of step R1 and of a takeover,
 that the evidence of earlier runs shows standing: the one `printf` of the provisioning command
 takes, behind the first line, one `hold` line for each as a further

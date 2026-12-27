@@ -2093,6 +2093,7 @@ fn an_owner_with_no_earlier_open_exits_2_and_one_that_ends_ahead_of_its_driver_s
         return;
     }
     crate::exact_child::run(OWNER_AHEAD, std::time::Duration::from_secs(120), || {
+        custody::refuse_hugepages();
         let mut cycle = custody::Cycle::new();
         let caller = (super::super::cell::commands::own_euid(), (0, &host));
         let log = custody::Log::default();

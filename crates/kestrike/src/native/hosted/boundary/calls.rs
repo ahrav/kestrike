@@ -6,8 +6,10 @@
 //! - A REFUSAL WRITES NOTHING: every out-parameter is written by [`answer`] alone, once, behind every check and every call of the handle, so a call that returns anything but [`OK`] has written no byte through it. The rows of [`counters_peers`] are the one write beside it: that call writes them behind its last check, where nothing can refuse it any more, and `answer` then writes its count.
 //! - THE HEAD WORDS ARE READ FIRST AND ALONE: a start reads the record's size and then its version, and nothing else of the record, until both are the library's own, and it compares them ahead of every other refusal but one, a record pointer that cannot hold the two words. A start refused there has read no other byte, formed no reference to the record, called no start of the handle and written nothing, and it spends no start of the process.
 //! - THE PLACES STAND AHEAD OF THE NATIVE BRING-UP: a start prepares the places of its runtime's loans and kept completions, and the room of its slot, behind the hosted start's checks and its one reservation and ahead of the completion table, the polling thread and every stage, in the call that holds the reservation. A preparation the allocator refuses returns the number of `entries` with nothing written and nothing kept, and gives the reservation back: no port was started and the process's start is unspent.
+//! - A C HOST READS WHY ITS ENVIRONMENT DID NOT START: a start that ends with its environment's stage not completed echoes the log that stage kept to the stream the native libraries log to and waits that destination's one bounded wait behind it, on the polling thread and ahead of the call's return ([`Refused`]). A start whose environment's stage completed echoes nothing.
 
-use super::super::runtime::{start_launched, start_reserved};
+use super::super::super::bringup;
+use super::super::runtime::{HeldStart, Observer, Rig, launched, native, start_reserved};
 use super::super::{Config, Counters, PeerRow, Runtime, StartError, StopReport};
 use super::abi::{self, OK, PANICKED, REFUSED, START_CONFIG_ENTRIES, START_CONFIG_RECORD};
 use super::{checks, configuration, tables};
@@ -77,15 +79,43 @@ pub fn version() -> u32 {
 /// With a panic of the hosted start, the polling thread's own among them where it unwound during the bring-up: nothing was written and no token was given. An exported item runs this under [`guarded`], which returns [`PANICKED`] for it.
 pub unsafe fn start(config: *const abi::Config, result: *mut abi::StartResult) -> i32 {
     // SAFETY: the caller's contract.
-    unsafe {
-        start_over(
-            config,
-            result,
-            start_reserved,
-            tables::prepare,
-            start_launched,
-        )
+    unsafe { start_over(config, result, start_reserved, tables::prepare, launch) }
+}
+
+/// What the boundary's start watches on its polling thread: whether the environment's stage completed.
+///
+/// A C HOST READS WHY ITS ENVIRONMENT DID NOT START: the start's number for a refused environment stage carries no cause, and the native libraries' own lines of a failed initialization end in the log that stage keeps, which the hosted start writes nowhere. So where the start ends with its environment's stage not completed, the kept log is echoed to the stream the native libraries log to, and the polling thread then waits the destination's one bounded wait, where it polls no port: a host that reads the number has had the lines written to its error stream, where that stream drains, ahead of the call's return. A start whose environment's stage completed echoes nothing, at its refusal and at its stop alike: its log stays kept, as the hosted start keeps it.
+#[derive(Default)]
+struct Refused {
+    environment: bool,
+}
+
+impl Observer for Refused {
+    fn completed(&mut self, stage: bringup::Stage) {
+        self.environment |= stage == bringup::Stage::Environment;
     }
+
+    fn released(&mut self, native_log: Option<String>) {
+        if let (false, Some(log)) = (self.environment, native_log) {
+            crate::native::env::echo(&log);
+            crate::native::log::written();
+        }
+    }
+}
+
+/// The boundary's observer of a start, [`Refused`], which stands in the rig of the boundary's start in the place of the public start's, which watches nothing.
+pub(super) fn observer() -> Box<dyn Observer> {
+    Box::new(Refused::default())
+}
+
+/// The second half of the boundary's start: the hosted start's own, over the process's native rig under the boundary's observer.
+fn launch(held: HeldStart) -> Result<Runtime, StartError> {
+    launched(held, |config| {
+        native(config).map(|rig| Rig {
+            observer: observer(),
+            ..rig
+        })
+    })
 }
 
 /// [`start`] over the two halves of the hosted start the runtime comes from, `reserve` and `launch`, and over `prepare`, which makes the runtime's places between them: the public start's halves and the tables' own preparation, or the crate's own over the scripted stages.
@@ -263,6 +293,7 @@ pub(super) fn row(row: &PeerRow) -> abi::PeerRow {
                 activations,
                 active,
             },
+        other_version: _,
     } = *row;
     let (owner_nonce, shard, generation, epoch, host) = match active {
         Some(ActiveSession {
@@ -299,7 +330,7 @@ pub(super) fn row(row: &PeerRow) -> abi::PeerRow {
     }
 }
 
-/// The record of `counters`. Every field of the handle's counters, of the engine's fetch report and of the request driver's counts of refused gets is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map. The pattern names and does not map the members that rulings on the contract's row of the counters keep out of the record: the client port's seven and the four behind them.
+/// The record of `counters`. Every field of the handle's counters, of the engine's fetch report and of the request driver's counts of refused gets is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map. The pattern names and does not map the members that rulings on the contract's row of the counters keep out of the record, the client port's seven and the four behind them, and the count of the polling thread's turns, for which the record has no member.
 pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
     let Counters {
         fetch,
@@ -321,6 +352,8 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         last_failure: _,
         port_resets: _,
         port_recoveries: _,
+        // The count of the polling thread's turns: the record does not map it and has no member for it.
+        poll_turns: _,
     } = *counters;
     let FetchReport {
         get_retries,
