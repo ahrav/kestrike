@@ -4612,7 +4612,7 @@ fn release_refuses_a_recorded_device_whose_driver_link_it_cannot_read() {
     assert!(mappings_path(&fixture.state_dir()).exists());
 }
 
-/// A missing or zero MTU and a `brd` without a valid address
+/// A missing or zero MTU and a `broadcast` without a valid address
 /// refuse the ENI's bind before any driver write or record.
 #[test]
 fn an_unrecordable_mtu_or_broadcast_address_refuses_before_any_write() {

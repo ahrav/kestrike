@@ -1767,7 +1767,7 @@ fn a_capture_finishes_each_fed_program_and_a_refusal_leaves_none_to_its_drop() {
 }
 
 /// The kernel's `broadcast` entry of an address's prefix broadcast is
-/// derived below a /31 prefix, with or without `brd`, and refuses on a /31,
+/// derived below a /31 prefix, with or without `broadcast`, and refuses on a /31,
 /// whose two addresses are both hosts.
 #[test]
 fn the_prefix_broadcast_entry_is_derived_below_a_31_prefix_alone() {
@@ -1860,8 +1860,8 @@ fn a_local_table_route_is_admitted_only_with_its_derived_scope_and_source() {
 
 /// The capture records the device's MTU as the kernel reports it, 1500 or
 /// 9001, and refuses a missing, zero, malformed or overflowing value; a
-/// `brd` without a valid IPv4 address after it refuses too, while an address
-/// without `brd` keeps none.
+/// `broadcast` that is no string of an IPv4 address refuses too, while an
+/// address without `broadcast` keeps none.
 #[test]
 fn the_mtu_and_broadcast_address_are_captured_or_refused() {
     let fixture = Fixture::new(512);
@@ -4848,15 +4848,15 @@ fn the_capture_admits_a_gateway_whose_lookup_passes_over_a_device_less_route() {
 }
 
 /// The kernel derives a `broadcast` entry of the local table, at scope
-/// link, for each address's `brd` and, below a /31 prefix, for the last
+/// link, for each address's `broadcast` and, below a /31 prefix, for the last
 /// address of its prefix. Its lookup of a gateway returns that entry before
 /// every main-table route and refuses the gateway. Release assigns the
 /// addresses before it replays a route, so the capture must refuse a
-/// gateway at the `brd` of a primary or a secondary address, at the last
-/// address of a prefix whose `brd` is another address or whose address
+/// gateway at the `broadcast` of a primary or a secondary address, at the last
+/// address of a prefix whose `broadcast` is another address or whose address
 /// holds `noprefixroute`, and at one a listed unicast /32 of scope link
 /// also holds. Release assigns the addresses in listed order, so the entry
-/// for an address's `brd` stands before the own entry of a later address
+/// for an address's `broadcast` stands before the own entry of a later address
 /// under it, and the capture must refuse a gateway at that later address.
 #[test]
 fn the_capture_refuses_a_gateway_at_a_broadcast_address_of_the_device() {
@@ -4905,7 +4905,7 @@ fn the_capture_refuses_a_gateway_at_a_broadcast_address_of_the_device() {
 /// over the `broadcast` entry to a unicast route of scope host; and a
 /// gateway at the second address of a /31 prefix, which has no broadcast
 /// address; and a gateway at the last address of a prefix in 0.0.0.0/8, for
-/// which the kernel derives no entry. Where an earlier address's `brd` is a
+/// which the kernel derives no entry. Where an earlier address's `broadcast` is a
 /// later address of the device, a gateway route of scope link through that
 /// address passes over the `broadcast` entry, the earlier address stays a
 /// gateway, and with the two addresses listed the other way the address's
@@ -5330,7 +5330,7 @@ fn the_capture_admits_a_gateway_whose_lookup_passes_the_rules() {
 }
 
 /// The kernel derives no `broadcast` entry for the last address of a prefix
-/// whose network lies in 0.0.0.0/8, and none for a `brd` of
+/// whose network lies in 0.0.0.0/8, and none for a `broadcast` of
 /// 255.255.255.255. Release assigns the address and replays main-table
 /// routes alone, so a listed entry of either shape is one the returned
 /// device would lack, and the capture must refuse it. The address's own
