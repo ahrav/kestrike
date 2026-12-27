@@ -1,6 +1,6 @@
 # Stop: eight rows on frozen files, and the fifteen runs of record go stale
 
-Receipts of record, read at `958c9315b16c19354212880599cff54ca8c48710` on 2026-12-27.
+Receipts of record, read at `958c9315b16c` on 2026-12-27.
 Request: name the run and receipt pairs a session may retire, fifteen pairs with 34
 receipts, for one make of those runs under new run ids behind the sitting that approves
 the change's diff. This note stands ahead of the commits that hold the change, as step 1
