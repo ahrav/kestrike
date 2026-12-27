@@ -1619,7 +1619,7 @@ fn refused_word(quoted: &str) -> String {
 }
 
 /// The set the soak executable under test owes for `format-set`: the form line and the digest line with the
-/// SHA-256 of that executable's bytes, computed here, ahead of the 23 rows of the set this build declares, in
+/// SHA-256 of that executable's bytes, computed here, ahead of the 24 rows of the set this build declares, in
 /// the set's order.
 fn declared_set() -> String {
     use sha2::{Digest, Sha256};

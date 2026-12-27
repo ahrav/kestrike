@@ -513,7 +513,7 @@ configuration, and no command ends by that signal.
   program is started by that executable's path, as 64 lowercase
   hexadecimal digits, then
   one line `family=<name> reads=<low>-<high> writes=<low>-<high>` for each
-  of the 23 format families, in the order of `Family::ALL` in
+  of the 24 format families, in the order of `Family::ALL` in
   `crates/kestrike/src/failover/rollout/formats.rs`, with the versions that
   build reads and writes, each bound a decimal number
   (`set_text` in `crates/kestrike/src/version.rs` writes the text). It

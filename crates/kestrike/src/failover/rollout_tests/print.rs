@@ -16,7 +16,7 @@ fn digest() -> [u8; 32] {
     std::array::from_fn(|at| u8::try_from(at).unwrap())
 }
 
-/// One whole entry: the form line, [`DIGEST`] and a row for each of the 23 families, where the family at
+/// One whole entry: the form line, [`DIGEST`] and a row for each of the 24 families, where the family at
 /// place `at` reads `10 + at` to `30 + at` and writes `20 + at` to `25 + at`, and `AttachmentEra` reads up to
 /// the largest version.
 const SET: &str = "\
@@ -91,7 +91,7 @@ fn an_entry_of_the_declared_set_is_the_text_set_text_writes_and_reads_back_throu
 }
 
 /// A form line with its digest line opens an entry and each row belongs to the entry opened last. An entry
-/// may hold no row, lack a family, name one beyond the 23 or in another case, and repeat an earlier entry's
+/// may hold no row, lack a family, name one beyond the 24 or in another case, and repeat an earlier entry's
 /// digest; the last line's line feed may be absent, and an empty text holds no entry.
 #[test]
 fn entries_reads_each_print_of_a_file_with_the_rows_it_holds() {
@@ -283,7 +283,7 @@ fn entries_refuses_a_row_ahead_of_every_entry() {
 }
 
 /// A family stands once in an entry, whatever its second row's ranges, and a range runs low to high, in a
-/// family of the 23 and beyond them; the range is judged ahead of the repeat. The same family in a second
+/// family of the 24 and beyond them; the range is judged ahead of the repeat. The same family in a second
 /// entry is no repeat.
 #[test]
 fn entries_refuses_a_repeated_family_and_a_range_that_runs_high_to_low() {

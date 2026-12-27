@@ -1744,7 +1744,7 @@ fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_di
 /// The word `format-set` answers with what its word returns, called once: [`DONE`] for a word that printed
 /// its set and [`REFUSED`] for one that printed none. The text the kernel crate writes for the SHA-256 of
 /// this process's executable, computed here from the bytes of the file the kernel names, opens with the form
-/// line and that digest's line ahead of 23 rows and reads back, through the kernel crate's reader of one set,
+/// line and that digest's line ahead of 24 rows and reads back, through the kernel crate's reader of one set,
 /// as that digest and the set the build declares. With a word behind `format-set` the word answers nothing
 /// and prints nothing, so the binary refuses that invocation as it refuses every other.
 ///

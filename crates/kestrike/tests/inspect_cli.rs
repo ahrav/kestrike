@@ -4453,7 +4453,7 @@ mod formats {
     const BUILD_B: &str =
         "executable-sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    /// The 23 rows of a whole set, written out: a fixture, which no case takes from the build under test.
+    /// The 24 rows of a whole set, written out: a fixture, which no case takes from the build under test.
     const ROWS: &str = "\
 family=ShardRecord reads=2-4 writes=2-4
 family=VolumeRecord reads=2-4 writes=2-4
@@ -4587,7 +4587,7 @@ family=GenerationWait reads=1-1 writes=1-1
     const STATUS: &str = "family=Status reads=1-1 writes=1-1";
 
     /// `listed` prints each entry of a file of sets as the word `format-set` prints a set, in the file's
-    /// order, and ends 0: a whole set, an entry that names a family beyond the 23, an entry that lacks one of
+    /// order, and ends 0: a whole set, an entry that names a family beyond the 24, an entry that lacks one of
     /// them, and an entry of one row whose last line has no line feed. A file that holds no line holds no
     /// entry: `listed` prints nothing for it and ends 0 as well, and a `listed` that took such a file for a
     /// failure would end 1.
@@ -4631,10 +4631,10 @@ family=GenerationWait reads=1-1 writes=1-1
 
     /// `compare` ends 1 with the first family in which the two sets differ, in the read range or in the write
     /// range, at a range's low bound or at its high one, and prints the row of each side: the first of two
-    /// changed families is the one that stands first in the set's order. The comparison holds each of the 23
+    /// changed families is the one that stands first in the set's order. The comparison holds each of the 24
     /// families: with the one row of a family changed in its write range's high bound alone, which the case
     /// writes with the digit 1 ahead of the fixture's digits, the verdict names that family with both rows,
-    /// whichever of the 23 it is. A `compare` that passed over one family, or found a family's row by a part
+    /// whichever of the 24 it is. A `compare` that passed over one family, or found a family's row by a part
     /// of its name, would print `equal` for that family's row.
     #[test]
     fn compare_ends_1_with_the_first_family_whose_ranges_differ() {
@@ -4723,7 +4723,7 @@ family=GenerationWait reads=1-1 writes=1-1
         );
     }
 
-    /// A family beyond the 23 that one side alone names is no refused file: `compare` ends 1 and names that
+    /// A family beyond the 24 that one side alone names is no refused file: `compare` ends 1 and names that
     /// family and the side that holds it as the first difference, with that side's row. Where both sides name
     /// the family with other ranges, it is held by both and both rows stand under the verdict, for a read
     /// range that differs and for a write range that alone differs. A name in another case is another family:
@@ -4802,7 +4802,7 @@ family=GenerationWait reads=1-1 writes=1-1
         }
     }
 
-    /// One of the 23 families that one side lacks is no refused file: `compare` ends 1 and names that family
+    /// One of the 24 families that one side lacks is no refused file: `compare` ends 1 and names that family
     /// and the side that holds it as the first difference. A family of the set that one side lacks stands
     /// ahead of a family beyond the set that the same file names.
     #[test]
@@ -4820,7 +4820,7 @@ family=GenerationWait reads=1-1 writes=1-1
         );
     }
 
-    /// One of the 23 families that neither side holds is a difference as well: `compare` ends 1 and names
+    /// One of the 24 families that neither side holds is a difference as well: `compare` ends 1 and names
     /// that family with the side `neither` and no row under it, for two entries that lack the same family
     /// and for two entries of no row, which differ in the set's first family. A `compare` that
     /// took two absent rows for equal rows would end 0 with `equal` over a family it compared no range of.
@@ -4948,8 +4948,8 @@ family=GenerationWait reads=1-1 writes=1-1
         }
     }
 
-    /// `listed` and `compare` read a valid file of sets above a mebibyte: 1,164 whole sets of 1,024 bytes
-    /// each, 1,191,936 bytes, every one of another digest. `listed` prints the file back and ends 0, and
+    /// `listed` and `compare` read a valid file of sets above a mebibyte: 1,164 whole sets of 1,067 bytes
+    /// each, 1,241,988 bytes, every one of another digest. `listed` prints the file back and ends 0, and
     /// `compare` ends 0 with `equal` for the file's last build as the one printed build, and with `equal`
     /// for each of the 1,164 builds where the file is the printed one as well. A word that refused a file
     /// above a mebibyte would end 2 with no entry and no verdict.
@@ -4986,7 +4986,7 @@ family=GenerationWait reads=1-1 writes=1-1
 
     /// `compare` writes each verdict as it decides it and holds no report: over two files within the bound
     /// whose verdicts together exceed the memory the process may hold, it ends 1 with every verdict
-    /// written. The listed entry names a family beyond the 23 by 262,144 letters, and each of the printed
+    /// written. The listed entry names a family beyond the 24 by 262,144 letters, and each of the printed
     /// file's 1,000 builds of that digest differs in it, so each verdict repeats the name twice and the
     /// report holds more than 500 MiB; a shell sets the address space limit of the run to 256 MiB and becomes
     /// the program. A `compare` that gathered its report ahead of the first write would end there by a failed
