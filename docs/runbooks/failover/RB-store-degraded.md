@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 45 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -54,7 +54,7 @@
   frame that the owner answers when it takes it enters the ring in that turn's receive step, so a client's
   resends of committed pairs can fill its ring within one turn, and the ring then drops and counts that
   client's later replies of the turn, its PUT replies among them. At
-  `INVALIDATIONS` (64) held and kept pairs together an owner that otherwise admits a new pair refuses it
+  `INVALIDATIONS` (4,096) held and kept pairs together an owner that otherwise admits a new pair refuses it
   `Contended` (`net/owner.rs`), which the wire path answers by dropping the frame as declined, with no typed
   reply; `mutation-backlog-full` reads that gauge, held plus kept. A spent tenure refuses each new pair
   `History` ahead of that bound, whatever the gauge reads (`Owner::refuse_mutations`), so a place that one of
@@ -65,8 +65,19 @@
   committed pair suffice for that: each one that the owner answers behind a full ring takes a place of its own.
   The client keeps 64
   untaken acknowledgments (`INVALIDATED_INBOX` in `net/client.rs`) and drops the next. So a wire caller cannot
-  tell four cases apart: a hold refused at 64 pairs, a held pair waiting for its page write, a committed pair
+  tell four cases apart: a hold refused at 4,096 pairs, a held pair waiting for its page write, a committed pair
   whose answer waits for room in the reply ring, and a committed pair whose acknowledgment was dropped.
+- A page write carries at most 64 held entries of its page, the ones held first (`CARRIED` in `net/owner.rs`),
+  and one store call carries the writes of at most 16 pages (`AT_ONCE` in `storage/store/contract.rs`). A shard
+  of `P` pages therefore takes up to `P / 16` store calls, rounded up, to write each page that holds an entry
+  once, and an entry waits for its page's next write, or one such round longer for each 64 entries held ahead
+  of it on its page. A write that commits its page saturated answers every pair held on that page
+  (`Owner::cover_end`). A change costs its page's size in kilobytes, rounded up, in write units, shared among the
+  entries that its write carries: one entry on a page of 100 KB costs 100 units, and each of 64 entries on that
+  page under 2. The provider's public figures bound those writes at 1,000 write units a second for the
+  partition that holds a page and, as the default quota of a table in on-demand mode, at 40,000 a second for
+  the table's pages together; a write above either is throttled: the owner writes that page again a
+  thirty-second of the view period later, and its other pages' writes go on (`Done::Page` in `host/duties.rs`).
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
   `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). A bump whose
   reply is unknown pages `unknown-recovery-write`, and a bump that failed with another class pages `hold-store`
@@ -286,7 +297,7 @@
 - **Precondition:** the store answers again (`describe-table` and the reconciler's `complete.store`).
 - **Target proof:** as step 1.
 - **Action:** read `entries.invalidations` on each owner across consecutive reports: the INVALIDATEs held through
-  the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 64) and stays below it.
+  the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 4,096) and stays below it.
   INVALIDATEs of new entries that arrive after the store answers hold until a page write carries them, so a busy
   owner's gauge need
   not reach 0. The gauge also counts each acknowledged INVALIDATE whose INVALIDATED waits for room in its asker's
@@ -849,7 +860,10 @@ them.
   that still run.
 - **Retry or reconcile:** read the list again, then repeat the stop for a process that still runs.
 - **Rollback or roll-forward:** none. The stopped owners serve nothing until the reopen step. A write that a
-  listed process committed between the store's change and its stop stays on the table.
+  listed process committed between the store's change and its stop stays on the table. An owner that stops,
+  hands over or restarts, planned or not, drops every INVALIDATE it still holds, up to 4,096, with no page write
+  and no reply (`Owner::drain` and `Owner::close` in `net/owner.rs`); the hosted client sends each INVALIDATE
+  once, so each of those purges ends without an answer and its service submits it again.
 - **Evidence:** the approver, the observation that met the precondition, the list, each stop's time and, for a
   planned reuse, the time of the rebind.
 

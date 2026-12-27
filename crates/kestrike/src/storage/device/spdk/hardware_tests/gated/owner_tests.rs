@@ -2463,7 +2463,7 @@ fn a_shape_of_one_operation_in_flight_opens_fresh_and_then_warm() {
 fn the_bring_up_charges_the_rig_s_attach_budget() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
-    for (budget, started, charged) in [(1 << 16, 0, false), (1 << 19, 1, true)] {
+    for (budget, started, charged) in [(1 << 16, 0, false), (3 << 19, 1, true)] {
         let (mut rig, drivers) = rig(&arena);
         rig.budget = budget;
         let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
