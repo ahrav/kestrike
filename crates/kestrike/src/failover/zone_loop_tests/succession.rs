@@ -1053,7 +1053,7 @@ fn a_receipt_that_another_loop_moved_on_behind_the_survey_keeps_the_shard_until_
                 ..held
             };
             rewrite::<VolumeRecord>(&store, Key::Volume(first.volume), retired);
-            let made = reconciler(&store).provision_first(id(1), second.volume, layout());
+            let made = reconciler(&store).provision(id(1), second.volume, layout(), reach);
             made.unwrap();
             rewrite::<Receipt>(&store, Key::Replacement(id(1)), |receipt| Receipt {
                 attempt: 2,
