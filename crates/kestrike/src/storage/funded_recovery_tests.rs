@@ -351,7 +351,7 @@ fn the_same_history_recorded_one_action_past_the_bound_breaks_the_rule() {
         Verdict::Violation(Violation {
             obligation: Obligation::Progress,
             op,
-            rule: RULE,
+            rule: rule!(RULE),
         })
     });
     assert_eq!(planted.map(|(verdict, _)| Some(verdict)), Ok(expected));

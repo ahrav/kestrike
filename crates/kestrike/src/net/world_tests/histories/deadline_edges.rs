@@ -113,7 +113,7 @@ fn publish_live(
         Err(_) => fail(
             world,
             Obligation::Progress,
-            "the replacement never published",
+            rule!("the replacement never published"),
         ),
     }
 }

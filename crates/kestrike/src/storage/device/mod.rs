@@ -160,6 +160,7 @@ pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::hdd_on_ebs;
 pub(crate) use acceptance::mechanism;
+pub(crate) use acceptance::one_queue;
 pub(crate) use acceptance::serves_kind;
 pub(crate) use acceptance::soaks_kind;
 pub use acceptance::{
