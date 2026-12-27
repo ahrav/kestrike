@@ -46,9 +46,21 @@ pub(crate) const RENEW: Duration = Duration::from_secs(5);
 #[derive(Debug, Default)]
 struct Kept {
     answer: Option<Answer>,
-    began: Option<Instant>,
+    /// Counts the lookups begun. `begin` gives each lookup the count at its
+    /// start as its number.
+    lookups: u64,
+    /// The number of the lookup that supplied the last kept answer. `found`
+    /// clears an expired answer and leaves this number.
+    began: u64,
     renewing: bool,
     started: Option<Instant>,
+}
+
+impl Kept {
+    fn begin(&mut self) -> u64 {
+        self.lookups += 1;
+        self.lookups
+    }
 }
 
 #[derive(Debug)]
@@ -62,17 +74,19 @@ fn lock(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
     kept.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// `keep` drops the answer from lookup `nth` if a higher-numbered lookup
+/// supplied the last kept answer.
 /// An answer's age starts at `at`. An empty
 /// answer leaves the kept one in place.
-fn keep(kept: &Mutex<Kept>, target: &str, found: &[SocketAddr], began: Instant, at: Instant) {
+fn keep(kept: &Mutex<Kept>, target: &str, found: &[SocketAddr], nth: u64, at: Instant) {
     if found.is_empty() {
         return;
     }
     let mut kept = lock(kept);
-    if kept.began.is_some_and(|last| began < last) {
+    if nth < kept.began {
         return;
     }
-    kept.began = Some(began);
+    kept.began = nth;
     kept.answer = Some(Answer {
         target: target.to_owned(),
         at,
@@ -409,14 +423,13 @@ impl Lookup {
         let (resolve, now) = (self.resolve, self.now);
         let _ = self.helpers.run(move || {
             let renewing = renewing;
-            let began = {
+            let nth = {
                 let mut kept = lock(&renewing.0);
-                let began = now();
-                kept.started = Some(began);
-                began
+                kept.started = Some(now());
+                kept.begin()
             };
             if let Ok(found) = resolve(&target) {
-                keep(&renewing.0, &target, &found, began, now());
+                keep(&renewing.0, &target, &found, nth, now());
             }
         });
     }
@@ -432,10 +445,10 @@ impl Lookup {
         let lost = |kind| unsent(Step::Lookup, kind);
         self.helpers
             .run(move || {
-                let began = now();
+                let nth = lock(&kept).begin();
                 let answer = resolve(&target);
                 if let Ok(found) = &answer {
-                    keep(&kept, &target, found, began, now());
+                    keep(&kept, &target, found, nth, now());
                 }
                 let _ = sender.send(answer);
             })

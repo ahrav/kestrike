@@ -519,13 +519,8 @@ fn a_renewal_whose_helper_starts_late_spaces_the_next_from_its_lookups_start() {
     const LATE: Duration = Duration::from_secs(9);
     let lookup = Lookup::timed(|_| refusing(&RAN), || CLOCK.now());
     let kept_at = CLOCK.now();
-    keep(
-        &lookup.kept,
-        "late.invalid:80",
-        &[local()],
-        kept_at,
-        kept_at,
-    );
+    let first = lock(&lookup.kept).begin();
+    keep(&lookup.kept, "late.invalid:80", &[local()], first, kept_at);
     let send = |age: Duration| {
         CLOCK.set(age);
         let timeout = within(Duration::from_secs(1));
@@ -551,13 +546,8 @@ fn a_renewal_that_no_helper_takes_records_no_start() {
     const S: Duration = Duration::from_secs(1);
     let lookup = Lookup::timed(|_| refusing(&RAN), || CLOCK.now());
     let kept_at = CLOCK.now();
-    keep(
-        &lookup.kept,
-        "busy.invalid:80",
-        &[local()],
-        kept_at,
-        kept_at,
-    );
+    let first = lock(&lookup.kept).begin();
+    keep(&lookup.kept, "busy.invalid:80", &[local()], first, kept_at);
     let send = |age: Duration| {
         CLOCK.set(age);
         let timeout = within(Duration::from_secs(1));
@@ -584,6 +574,7 @@ fn a_renewal_that_no_helper_takes_records_no_start() {
 
 #[test]
 fn an_answer_of_an_earlier_lookup_leaves_a_later_lookups_answer_kept() {
+    static CLOCK: Hand = Hand::new();
     static RAN: AtomicUsize = AtomicUsize::new(0);
     static RELEASED: AtomicBool = AtomicBool::new(false);
     static ANSWERED: AtomicBool = AtomicBool::new(false);
@@ -595,7 +586,7 @@ fn an_answer_of_an_earlier_lookup_leaves_a_later_lookups_answer_kept() {
         ANSWERED.store(true, Ordering::SeqCst);
         Ok(vec![local()])
     }
-    let lookup = Lookup::new(resolve);
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
     let send = |wait| outcome(lookup.found("raced.invalid:80".to_owned(), within(wait)));
     assert_eq!(
         send(Duration::from_millis(50)),
@@ -647,16 +638,18 @@ fn an_answer_of_a_renewal_held_past_30_s_leaves_the_next_lookups_answer_kept() {
 
 #[test]
 fn of_two_overlapping_lookups_the_one_that_began_later_gives_the_kept_answer() {
-    let start = std::time::Instant::now();
-    let at = |ms: u32| start + ms * MS;
-    let (first, second) = ((local(), at(0)), (other(), at(1)));
-    for returns in [[first, second], [second, first]] {
+    let returned = std::time::Instant::now();
+    for later_returns_first in [false, true] {
         let kept = std::sync::Mutex::default();
-        for ((found, began), returned) in returns.into_iter().zip([at(2), at(3)]) {
-            keep(&kept, "overlapping.invalid:80", &[found], began, returned);
+        let mut returns = [local(), other()].map(|found| (found, lock(&kept).begin()));
+        if later_returns_first {
+            returns.reverse();
+        }
+        for (found, nth) in returns {
+            keep(&kept, "overlapping.invalid:80", &[found], nth, returned);
         }
         let answer = lock(&kept).answer.take().unwrap();
-        assert_eq!(answer.found, [other()], "{returns:?}");
+        assert_eq!(answer.found, [other()], "{later_returns_first}");
     }
 }
 
