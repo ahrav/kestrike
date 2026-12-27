@@ -3302,9 +3302,9 @@ so a model or a client that closes a difference fails it.
   and not by `entries`. Both cover every pair of a saturated page, and every
   invariant of the model reads the coverage through `covered`.
 
-The traces take nine of the ten alternatives of `step`, all but `repeat`, or
-eleven of the twelve actions as the model defines them, of which `submit` and
-`withdraw` run inside others:
+The traces take nine of the ten alternatives of `step`, all but `repeat`, or,
+counting the step alternatives plus `submit` and `withdraw`, eleven of twelve,
+of which those two run inside others:
 `fence` 50 times, `invalidate` 17, `applyId` 65, `rejectId` 1, `replyId` 63,
 `timeoutId` 3, `reread` 3, `saturateId` 1 and `fill` 12, with `submit` in 67
 of these steps and `withdraw` in 3. The model has no
