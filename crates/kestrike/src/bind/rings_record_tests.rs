@@ -724,7 +724,9 @@ fn a_table_with_no_slot_that_is_a_root_alone_reads_as_it_did() {
 /// of the cut one and no other. A slot of one component under a root is
 /// held to the carry as any last component is: one of [`CARRY`] bytes is
 /// handed over, and one a byte longer is passed over with no name, and
-/// the record reads whole either way.
+/// the record reads whole either way. The reader here keeps the
+/// namespace's name alone, so the scan's own answer shows which names it
+/// handed over.
 #[test]
 fn a_record_that_ends_in_the_first_bytes_of_a_slot_s_text_reads_as_unread() {
     for cut in [
@@ -759,6 +761,17 @@ fn a_record_that_ends_in_the_first_bytes_of_a_slot_s_text_reads_as_unread() {
         table(&under_a_root(CARRY + 1), RELEASE),
         (Table::Whole, Vec::new()),
         "a component of {} bytes under a root",
+        CARRY + 1
+    );
+    assert_eq!(
+        scanned([under_a_root(CARRY).as_bytes()]),
+        (Table::Whole, vec!["n".repeat(CARRY)]),
+        "the name handed over for a component of {CARRY} bytes under a root"
+    );
+    assert_eq!(
+        scanned([under_a_root(CARRY + 1).as_bytes()]),
+        (Table::Whole, Vec::new()),
+        "the names handed over for a component of {} bytes under a root",
         CARRY + 1
     );
 }
