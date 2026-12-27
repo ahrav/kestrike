@@ -1611,7 +1611,11 @@ entry cap: once the standby's nomination stands, each tick's outcomes read
 names the state: it reads `Protected` with the blocker `AttachClosed` and
 `closed: EntryCap` on every survey that reads the volume's listing and
 finds no row for an owed mark while the owner's attach is live, and the
-status counts it under `attach-closed`. The plan reads no report for
+status counts it under `attach-closed`. Where the owner reads lost and
+its standby's possible probers span fewer partitions than a quorum
+counts, the row keeps `SelfSuspect` or `QuorumUnreachable`, shows
+`closed: EntryCap` alone, and the status counts nothing under
+`attach-closed` for it, so no ticket opens. The plan reads no report for
 this check, so a parked slot stays parked while the survey holds no report
 of its host. A start passes over a host that needs a new attach entry and
 whose instance an attach or ended entry binds; a host that holds its own

@@ -422,7 +422,7 @@ fn a_listing_gap_under_a_standing_loss_ends_no_firing_inside_the_row_s_count_of_
     assert_eq!(fired_on_parts(ROW, &parts), 1, "one firing across the gap");
 }
 
-fn stamp(cell: &Cell, fence: u64) {
+pub(super) fn stamp(cell: &Cell, fence: u64) {
     use crate::failover::records::CoveragePage;
     use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
     let key = Key::Page(shard(1), 0);

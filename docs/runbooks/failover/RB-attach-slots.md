@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 49 |
+| Revision | 50 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -123,7 +123,10 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
 
 - **Effect:** READ-ONLY
 - **Precondition:** `attach-closed` fired, or a shard row reads `Closed`, or reads `Protected` with the blocker
-  `AttachClosed`.
+  `AttachClosed`, or reads `Protected` with `closed` `EntryCap` under the blocker `SelfSuspect` or
+  `QuorumUnreachable`: where the owner reads lost and its standby's possible probers span fewer partitions than
+  a quorum counts, the row keeps that blocker, `zones.blockers.attach-closed` counts nothing for it and no
+  ticket opens, so the row's `closed` alone brings it here.
 - **Target proof:** the shard row and the shard record's active volume.
 - **Action:** read `closed` of the row ([reading the reconciler status](README.md#reading-the-reconciler-status)),
   the volume record (`volume#<volume id>`, [reading a store record](README.md#reading-a-store-record)) and the
@@ -134,7 +137,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
   reads `zones.flags.store` true does (`run` of the reference evaluator in `failover/report/alarm_tests/mod.rs`).
 - **Expected invariant:** the record's live attaches, entries and pairs match the bound named; a row whose
   `closed` reads null names no bound: go on to step 2, which routes it by its blocker. A row that reads
-  `Protected` with `AttachClosed` and `closed` `EntryCap` says that a standby stands by and that the owner could
+  `Protected` with `closed` `EntryCap`, under `AttachClosed` or under a kept `SelfSuspect` or `QuorumUnreachable`, says that a standby stands by and that the owner could
   not be fenced now, so a loss of the owner waits until the record has room: go on to the last `EntryCap` case of
   step 2, which reads what fills the record.
 - **Timeout:** none.
@@ -309,7 +312,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     `DeviceFailureHold`) and of the standby's `SelfSuspect`, so read the owner's entry for a hold beside it
     ([RB-blocker](RB-blocker.md)), and where the owner reads lost and its standby's possible probers span
     fewer partitions than a quorum counts, the row keeps `SelfSuspect` or `QuorumUnreachable` with `closed`
-    `EntryCap`;
+    `EntryCap`, which `attach-closed` neither counts nor tickets (step 1 takes such a row by its `closed`);
     a survey with no listing of the volume names nothing. So for the first
     `FENCE_PERIODS` (3) detach settle times, 900 s at the default, the stop shows in that row and in the volume
     record,

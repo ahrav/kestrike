@@ -12001,6 +12001,33 @@ fn a_first_record_removes_each_gone_entry_the_owner_s_mark_needs_gone_and_no_mor
     assert_eq!(record_the_standby(&store, &listing), Ok(()));
     let after = stored_volume(&store, roomy.volume);
     assert_eq!(after.events.len(), roomy.events.len() + 1);
+    let third = SPARE + 2;
+    let bound = crate::failover::sim::instance_of_host(host(third));
+    let mut held = around_the_owner_s_attach(&[], &[]);
+    held.push(EventKind::Attach, host(third), ERA).unwrap();
+    held.events.last_mut().unwrap().instance = Some(bound);
+    for _ in 0..14 {
+        held.push(EventKind::Attach, host(STANDBY), ERA).unwrap();
+        let entry = held.events.last_mut().unwrap();
+        (entry.kind, entry.instance) = (EventKind::Gone, Some(theirs));
+    }
+    assert_eq!(held.events.len(), MAX_EVENTS);
+    let both = [OWNER_INSTANCE.to_owned(), bound.as_str().to_owned()];
+    let store = seeded_with(held.clone());
+    assert_eq!(record_the_standby(&store, &both), Ok(()));
+    let after = stored_volume(&store, held.volume);
+    assert_eq!(
+        after.events.len(),
+        MAX_EVENTS - 2,
+        "a row for each of the two owed marks"
+    );
+    assert!(fence_room_behind(&after, &both));
+    let gone = held
+        .events
+        .iter()
+        .filter(|entry| entry.host == host(STANDBY));
+    let left: Vec<u32> = gone.take(3).map(|entry| entry.seq).collect();
+    assert!(!left.iter().any(|seq| after.event(*seq).is_some()));
 }
 
 /// FENCE-ROOM over a full record whose candidates exclude each other: the detach of a former host, its gone entry

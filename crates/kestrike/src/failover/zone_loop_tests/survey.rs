@@ -5253,9 +5253,6 @@ fn a_named_standby_s_listed_attach_fails_at_the_bound_through_an_unread_listing_
 
 #[test]
 fn a_reservation_at_a_new_target_starts_the_slot_s_clock_again() {
-    let enrolled = lineage(&[(host(12), c_pair())]);
-    let mut scene = Scene::new(vec![records(1, OWNER, None, enrolled)]);
-    scene.shards[0].active.volume = volume(1);
     let at_attempt = |attempts: u32| {
         let record = ShardRecord {
             attempts,
@@ -5263,15 +5260,33 @@ fn a_reservation_at_a_new_target_starts_the_slot_s_clock_again() {
         };
         census_of(&[(record, 12)])
     };
-    scene.census = at_attempt(1);
-    let mut cell = super::actuate::Cell::new(6, 1);
-    let stuck_us = cell.bounds.config().attach_stuck_us;
-    let mut failed =
-        |scene: &Scene, at_us| cell.zone.slots(&scene.observation(), START + at_us).len();
-    assert_eq!([0, stuck_us].map(|at_us| failed(&scene, at_us)), [0, 0]);
-    scene.census = at_attempt(2);
-    let again = [stuck_us + 1, 2 * stuck_us + 1, 2 * stuck_us + 2];
-    assert_eq!(again.map(|at_us| failed(&scene, at_us)), [0, 0, 1]);
+    // A new live attach for host 12 restarts the slot's clock even when the census target stays the same.
+    for replaced in [false, true] {
+        let enrolled = lineage(&[(host(12), c_pair())]);
+        let mut scene = Scene::new(vec![records(1, OWNER, None, enrolled)]);
+        scene.shards[0].active.volume = volume(1);
+        scene.census = at_attempt(1);
+        let mut cell = super::actuate::Cell::new(6, 1);
+        let stuck_us = cell.bounds.config().attach_stuck_us;
+        let mut failed =
+            |scene: &Scene, at_us| cell.zone.slots(&scene.observation(), START + at_us).len();
+        let first = [0, stuck_us].map(|at_us| failed(&scene, at_us));
+        assert_eq!(first, [0, 0], "{replaced}");
+        if replaced {
+            let active = &mut scene.shards[0].active;
+            let old = active.live(host(12)).unwrap();
+            active.pairs.retain(|pair| pair.attach != old);
+            let mut events = active.events.iter_mut();
+            events.find(|event| event.seq == old).unwrap().kind = EventKind::Gone;
+            live_attach(active, 12, true);
+            assert_ne!(active.live(host(12)), Some(old));
+        } else {
+            scene.census = at_attempt(2);
+        }
+        let again = [stuck_us + 1, 2 * stuck_us + 1, 2 * stuck_us + 2];
+        let later = again.map(|at_us| failed(&scene, at_us));
+        assert_eq!(later, [0, 0, 1], "{replaced}");
+    }
 }
 
 #[test]
@@ -7358,6 +7373,13 @@ fn a_slot_host_that_cannot_progress_gives_its_shard_the_blocker_and_keeps_the_na
     );
     assert_eq!(plan.inflight, 0);
     assert!(plan.steps.is_empty() && stays(&plan), "{:?}", plan.steps);
+    let plan = plan_silent(&held, &BTreeSet::from([shard(1)]));
+    assert_eq!(
+        state_of(&plan, 1),
+        (enrolling, Some(Blocker::StandbySilent)),
+        "the silence stands in place of the slot host's hold"
+    );
+    assert!(plan.steps.is_empty(), "{:?}", plan.steps);
     let mut unnamed = Scene::new(vec![records(1, OWNER, None, volume_record())]);
     unnamed.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
     let hold = owner_entry(1, |entry| entry.phase = Some(OwnerPhase::Held)).1;

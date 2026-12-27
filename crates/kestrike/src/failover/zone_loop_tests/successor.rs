@@ -1436,6 +1436,202 @@ fn a_replaced_standby_with_no_process_takes_no_role_back_behind_a_lost_successor
     }
 }
 
+fn withheld_until_it_waits(cell: &mut Cell, silent: Host, first: Host) {
+    let shard_key = crate::storage::store::Key::Shard(shard(1));
+    cell.faults.borrow_mut().unwritten.push(shard_key);
+    let mut waited = false;
+    for _ in 0..8 {
+        let (survey, named, slot) = tick(cell);
+        assert_eq!((named, slot), (Some(silent), Some(first)));
+        if kinds(&survey).contains(&("designate", first)) {
+            waited = true;
+            break;
+        }
+    }
+    assert!(waited, "the successor seals its wait entry");
+}
+
+#[test]
+fn a_successor_whose_agent_stops_behind_one_wait_entry_yields_its_slot_past_the_attach_bound() {
+    let (mut cell, silent, first) = succeeding(9);
+    withheld_until_it_waits(&mut cell, silent, first);
+    cell.silent.push(first.get());
+    let stuck = (cell.bounds.config().attach_stuck_us / (10 * super::observe::S)) as usize;
+    let (mut failed, mut second) = (None, None);
+    for at in 0..stuck + 20 {
+        let (survey, named, _) = tick(&mut cell);
+        assert_eq!(named, Some(silent), "tick {at}");
+        if survey.failed().contains(&(shard(1), first)) {
+            failed = failed.or(Some(at));
+        }
+        let steps = kinds(&survey);
+        let other = steps
+            .iter()
+            .find(|step| step.0 == "reserve" && step.1 != first);
+        if let Some(&(_, host)) = other {
+            second = Some((at, host));
+            break;
+        }
+    }
+    assert_eq!(
+        failed,
+        Some(2 + stuck + 1),
+        "the host reads live on three surveys behind its last report, and the 91st survey behind the third \
+         fails it"
+    );
+    let (at, second) = second.expect("the plan reserves another host");
+    assert_eq!(
+        Some(at - 1),
+        failed,
+        "one survey ends the failed host's attach"
+    );
+    assert!(second != first && second != silent);
+    cell.faults.borrow_mut().unwritten.clear();
+    for at in 0..20 {
+        let (survey, named, _) = tick(&mut cell);
+        let steps = kinds(&survey);
+        let role = |step: &(&str, Host)| step.0 == "reserve" || step.0 == "designate";
+        let taken = steps.iter().any(|step| step.1 == first && role(step));
+        assert!(!taken, "tick {at}: {steps:?}");
+        if named == Some(second) {
+            return;
+        }
+    }
+    panic!("the record names no second successor");
+}
+
+#[test]
+fn a_successor_whose_wait_entry_left_fails_at_the_attach_bound_beside_an_owner_that_reads_unknown()
+{
+    let (mut cell, silent, first) = succeeding(9);
+    let owner = cell.shard(1).owner;
+    withheld_until_it_waits(&mut cell, silent, first);
+    cell.fixture.stopped.insert((first.get(), 1));
+    cell.silent.push(owner.get());
+    let stuck = (cell.bounds.config().attach_stuck_us / (10 * super::observe::S)) as usize;
+    let unknown = (ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady));
+    let mut failed = None;
+    for at in 0..stuck + 20 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!((named, slot), (Some(silent), Some(first)), "tick {at}");
+        if at >= 3 {
+            assert_eq!(state_of(survey.plan(), 1), unknown, "tick {at}");
+        }
+        if survey.failed().contains(&(shard(1), first)) {
+            failed = Some(at);
+            break;
+        }
+    }
+    assert_eq!(
+        failed,
+        Some(stuck),
+        "the 91st survey behind the last one that read the entry"
+    );
+}
+
+fn stopped_successor_fails(refuses: bool, sick_owner: bool) -> Option<usize> {
+    let mut cell = designated(9);
+    let record = cell.shard(1);
+    let (owner, standby) = (record.owner, record.standby.unwrap());
+    match refuses {
+        true => assert!(cell.fixture.refusing.insert((standby.get(), 1))),
+        false => assert!(
+            cell.fixture
+                .health
+                .insert(standby.get(), UNHEALTHY)
+                .is_none()
+        ),
+    }
+    if sick_owner {
+        cell.fixture.health.insert(owner.get(), UNHEALTHY);
+    }
+    let mut successor = None;
+    for _ in 0..8 {
+        let (survey, ..) = tick(&mut cell);
+        let steps = kinds(&survey);
+        if let Some(&(_, host)) = steps.iter().find(|step| step.0 == "reserve") {
+            successor = Some(host);
+            break;
+        }
+    }
+    let first = successor.expect("the standby's successor is reserved");
+    cell.fixture.stopped.insert((first.get(), 1));
+    for at in 0..30 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!(named, Some(standby), "tick {at}");
+        let steps = kinds(&survey);
+        assert!(!steps.contains(&("designate", first)), "tick {at}");
+        if survey.failed().contains(&(shard(1), first)) {
+            return Some(at);
+        }
+        assert_eq!(slot, Some(first), "tick {at}");
+    }
+    None
+}
+
+#[test]
+fn a_stopped_successor_yields_beside_an_unhealthy_owner_and_a_standby_that_its_own_reports_judge() {
+    for refuses in [true, false] {
+        let healthy = stopped_successor_fails(refuses, false);
+        assert_eq!(
+            healthy,
+            Some(12),
+            "refuses {refuses}: ten ticks behind the survey that read the pair"
+        );
+        let sick = stopped_successor_fails(refuses, true);
+        assert_eq!(sick, healthy, "refuses {refuses}");
+    }
+}
+
+#[test]
+fn a_slot_marked_unready_asks_for_no_unit_behind_a_record_step_that_the_budget_stops() {
+    use crate::failover::zone_loop::actuate::{Reason, Verdict};
+    let mut config = config_of(2);
+    config.enroll_inflight_max = 1;
+    config.writes_per_tick = 1;
+    let mut cell = Cell::with(6, 2, false, config.validate().unwrap());
+    let records =
+        |step: &Step| matches!(step, Step::RecordAttach { shard: of, .. } if *of == shard(1));
+    let reserves = |step: &Step| matches!(step, Step::Reserve { shard: of, .. } if *of == shard(2));
+    let unready = Verdict::Wait(Reason::OwnerNotReady);
+    let mut marked = false;
+    for _ in 0..10 {
+        let (_, outcomes) = cell.tick();
+        let mut ran = outcomes.iter();
+        marked = ran.any(|outcome| records(&outcome.step) && outcome.verdict == unready);
+        if marked {
+            break;
+        }
+    }
+    assert!(marked, "shard 1's record step reads its owner unfenced");
+    let mut survey = cell.survey();
+    assert_eq!(survey.plan().shards[0].unit, Unit::Absent);
+    let steps = &mut survey.edit().plan.steps;
+    assert!(
+        steps.iter().any(records) && steps.iter().any(reserves),
+        "{steps:?}"
+    );
+    steps.sort_by_key(|step| !reserves(step));
+    let outcomes = cell.actuate(&survey);
+    let verdict_of = |of: &dyn Fn(&Step) -> bool| {
+        let ran = outcomes.iter().find(|outcome| of(&outcome.step));
+        ran.map(|outcome| outcome.verdict)
+    };
+    assert_eq!(verdict_of(&reserves), Some(Verdict::Advance));
+    assert_eq!(
+        verdict_of(&records),
+        Some(Verdict::Wait(Reason::Budget)),
+        "shard 2's reservation takes the tick's one write first"
+    );
+    cell.after_actuate();
+    let behind = cell.survey();
+    assert_eq!(
+        behind.plan().shards[0].unit,
+        Unit::Absent,
+        "the record step read no owner, so the slot stays marked"
+    );
+}
+
 mod kept_attach;
 mod run_ends;
 mod share;
