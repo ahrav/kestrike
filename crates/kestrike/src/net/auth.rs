@@ -4,7 +4,7 @@
 //!
 //! - A [`KeyRing`] holds exactly one distinct 32-byte key per configured peer, in arrays allocated and charged once at initialization and rewritten in place by a re-key; loading refuses a missing, malformed, unknown or duplicated principal and two principals sharing one key, and changes nothing on refusal.
 //! - A tag is HMAC-SHA256 (RFC 2104 with FIPS 180-4 SHA-256) over a frame's MAC input, keyed by the peer's key, truncated to its leftmost 16 bytes; verification compares those bytes in constant time.
-//! - A GET DATA frame's tag covers its body through a 16-byte digest that takes the covered body's place in the MAC input. The digest is POLYVAL (RFC 8452) of the body, its two slices read as one stream zero-padded to whole 16-byte blocks, under the session's data key. The data key is the tag, under the peer's key and in the owner-to-client direction, of one 176-byte block taken as a header with an empty covered body: a fixed label, the session's owner and client boot nonces and zero bytes. The label holds `DA` at the version field, so the block is no accepted frame's header. The header carries the object's total length and the fragment's offset, which fix the body length of an accepted frame and so separate bodies that differ only in trailing zeros, and the send sequence; they enter the HMAC beside the digest, so the tag is HMAC applied to a universal hash of the body, and the digest stays inside the tag computation. Each peer key keeps the data key of the last session for which it tagged a DATA frame or authenticated a received one, and derives a new key when a frame names another owner endpoint or session. A received frame's derived key replaces the kept one only after its tag verifies, and a re-key empties the kept key. A received DATA frame whose tag fails costs one POLYVAL pass over its body, plus one derivation when it names an owner endpoint or session other than the kept key's, and leaves the kept key in place. The data key and the digest stay in the peer key's memory and the tag computation; diagnostics and wire bytes carry the tag alone.
+//! - A GET DATA frame's tag covers its body through a 16-byte digest that takes the covered body's place in the MAC input. The digest is POLYVAL (RFC 8452) of the body, its two slices read as one stream zero-padded to whole 16-byte blocks, under the session's data key. The data key is the tag, under the peer's key and in the owner-to-client direction, of one 176-byte block taken as a header with an empty covered body: a fixed label, the session's owner and client boot nonces and zero bytes. The label holds `DA` at the version field, so the block is no accepted frame's header. The header carries the object's total length and the fragment's offset, which fix the body length of an accepted frame and so separate bodies that differ only in trailing zeros, and the send sequence; they enter the HMAC beside the digest, so the tag is HMAC applied to a universal hash of the body, and the digest stays inside the tag computation. Each peer key keeps the data key of the last session for which it tagged a DATA frame or authenticated a received one, and derives a new key when a frame names another owner endpoint or session. A received frame's derived key replaces the kept one only after its tag verifies, and a re-key empties the kept key. A received DATA frame whose tag fails costs one POLYVAL pass over its body, plus one derivation when it names an owner endpoint or session other than the kept key's, and leaves the kept key in place. Through [`KeyRing::authenticate_with_crc`] and [`KeyRing::authenticate_pair`], that pass also folds the body's crc32c where [`DataHash::digest_with_crc`] returns one, and only an [`Authenticated`] frame keeps the checksum. The data key and the digest stay in the peer key's memory and the tag computation; diagnostics and wire bytes carry the tag alone.
 //! - [`Authenticated`] is the only way to read a received frame's header for session and request processing, and only the ring's authenticate methods build one, after the tag verified under the frame's principal and the ring's key epoch. [`KeyRing::authenticate_tagged`] verifies a tag the caller computed over the frame's bytes under the peer's key with [`KeyRing::tag`] or [`KeyRing::tag_pair`], and is callable only within `net`.
 //!
 //!   ```compile_fail,E0624
@@ -27,15 +27,15 @@ use subtle::ConstantTimeEq;
 pub use crate::entropy::EntropyError;
 pub(super) use crate::entropy::{nonce_from, os_entropy};
 use crate::storage::prefetch::{LINE, hint_read};
-use crate::storage::{EngineBudget, EngineBudgetExceeded};
+use crate::storage::{Crc32c, EngineBudget, EngineBudgetExceeded};
 
 use super::data_hash::DataHash;
 use super::datagram::HEADER_LEN;
 use super::datagram::PeerId;
 use super::frame::{
-    AUTHENTICATED_LEN, BODY_CRC_AT, DATA_DIGEST_LEN, DATAGRAM_AT, Direction, Frame, Header, KEY_AT,
-    KIND_AT, Kind, MacInput, Suffix, array, data_mac_input, data_session, digest_direction,
-    mac_input_for,
+    AUTHENTICATED_LEN, BODY_CRC_AT, DATA_DIGEST_LEN, DATAGRAM_AT, Direction, Frame, FrameError,
+    Header, KEY_AT, KIND_AT, Kind, MacInput, Suffix, array, data_mac_input, data_session,
+    digest_direction, mac_input_for,
 };
 use super::linear_probe::{probe, spread, table_len};
 #[cfg(target_arch = "aarch64")]
@@ -200,6 +200,26 @@ impl PeerKey {
         self.derive(endpoint, nonces, body)
     }
 
+    /// The digest matches [`digest`](Self::digest) of `[body, &[]]`. When the kept key names `endpoint` and `nonces`, the second result is the crc32c that [`DataHash::digest_with_crc`] returns, if any. Deriving a data key returns `None` there.
+    fn digest_with_crc(
+        &self,
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        body: &[u8],
+    ) -> (BodyDigest, Option<u32>) {
+        if let Some(data) = self.data.borrow().as_ref()
+            && (data.endpoint, data.nonces) == (endpoint, nonces)
+        {
+            let (bytes, crc) = data.hash.digest_with_crc(body);
+            let digest = BodyDigest {
+                bytes,
+                derived: None,
+            };
+            return (digest, crc);
+        }
+        (self.derive(endpoint, nonces, [body, &[]]), None)
+    }
+
     /// [`digest`](Self::digest) under a data key derived for the session, taken when no key is kept or the kept key names another endpoint or session; out of line so the kept-key path stays small.
     #[cold]
     #[inline(never)]
@@ -328,11 +348,19 @@ impl std::fmt::Debug for KeyRing {
 }
 
 /// A received frame whose tag verified under its principal's key and the ring's epoch, from peer `peer`; it borrows the frame, so a verified view costs no copy of the header.
+///
+/// The `repr(C)` layout keeps `Authenticated` at two words with both `folded` and `body_crc`.
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub struct Authenticated<'f, 'b> {
     frame: &'f Frame<'b>,
     peer: PeerId,
+    /// When `folded` is true, `body_crc` holds the body crc32c that [`PeerKey::digest_with_crc`] computed alongside the digest covered by the verified tag.
+    folded: bool,
+    body_crc: u32,
 }
+
+const _: () = assert!(size_of::<Authenticated<'_, '_>>() == 2 * size_of::<usize>());
 
 impl std::fmt::Debug for Authenticated<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -359,6 +387,23 @@ impl<'f, 'b> Authenticated<'f, 'b> {
 
     pub fn frame(&self) -> &'f Frame<'b> {
         self.frame
+    }
+
+    /// This method checks and returns the body as [`Frame::check_body`] does. When `folded` is true, the check reuses `body_crc`; otherwise, `crc` computes the body's crc32c.
+    ///
+    /// # Errors
+    ///
+    /// The check returns `BodyCrc` when the frame's stored crc differs from the crc32c computed over its body.
+    #[inline]
+    pub(super) fn check_body(&self, crc: Crc32c) -> Result<&'b [u8], FrameError> {
+        if !self.folded {
+            return self.frame.check_body(crc);
+        }
+        let (stored, computed) = (self.frame.body_crc(), self.body_crc);
+        if computed != stored {
+            return Err(FrameError::BodyCrc { stored, computed });
+        }
+        Ok(self.frame.raw_body())
     }
 }
 
@@ -534,6 +579,26 @@ impl KeyRing {
         )
     }
 
+    /// The first result equals [`frame_digest`](Self::frame_digest). For owner-to-client DATA, the second result is the optional body crc32c from [`PeerKey::digest_with_crc`]; otherwise it is `None`.
+    #[inline]
+    fn frame_digest_with_crc(
+        &self,
+        frame: &Frame<'_>,
+        peer: PeerId,
+        endpoint: u32,
+        direction: Direction,
+    ) -> (BodyDigest, Option<u32>) {
+        let header = frame.header();
+        if direction != Direction::OwnerToClient || header.kind != Kind::Data {
+            return (self.frame_digest(frame, peer, endpoint, direction), None);
+        }
+        self.keyed[usize::from(peer.0)].digest_with_crc(
+            endpoint,
+            (header.owner_nonce, header.client_nonce),
+            frame.raw_body(),
+        )
+    }
+
     /// `result`, after `peer`'s key stores the data key `digest` derived when `result` is `Ok`; a frame that fails authentication leaves the kept key in place.
     #[inline]
     fn kept<'f, 'b>(
@@ -703,7 +768,27 @@ impl KeyRing {
         let mut digest = self.frame_digest(frame, peer, endpoint, direction);
         let input = input_of(frame, &digest.bytes, endpoint, direction);
         let tag = truncated(&self.keyed[usize::from(peer.0)], &input, ahead_of(frame));
-        self.kept(verified(tag, frame, peer), peer, &mut digest)
+        self.kept(verified(tag, frame, peer, None), peer, &mut digest)
+    }
+
+    /// This method performs the same checks as [`authenticate`](Self::authenticate) and retains the body crc32c when [`frame_digest_with_crc`](Self::frame_digest_with_crc) returns one.
+    ///
+    /// # Errors
+    ///
+    /// `Principal`, `KeyEpoch` or `Tag`, in that order.
+    #[inline]
+    pub(super) fn authenticate_with_crc<'f, 'b>(
+        &self,
+        frame: &'f Frame<'b>,
+        peer: PeerId,
+        endpoint: u32,
+        direction: Direction,
+    ) -> Result<Authenticated<'f, 'b>, AuthError> {
+        self.admit(frame, peer)?;
+        let (mut digest, body_crc) = self.frame_digest_with_crc(frame, peer, endpoint, direction);
+        let input = input_of(frame, &digest.bytes, endpoint, direction);
+        let tag = truncated(&self.keyed[usize::from(peer.0)], &input, ahead_of(frame));
+        self.kept(verified(tag, frame, peer, body_crc), peer, &mut digest)
     }
 
     /// [`authenticate`](Self::authenticate) given `tag`, which the caller computed over `frame`'s bytes under `peer`'s key with [`tag`](Self::tag) or [`tag_pair`](Self::tag_pair).
@@ -719,7 +804,7 @@ impl KeyRing {
         tag: [u8; TAG_LEN],
     ) -> Result<Authenticated<'f, 'b>, AuthError> {
         self.admit(frame, peer)?;
-        verified(tag, frame, peer)
+        verified(tag, frame, peer, None)
     }
 
     pub(super) fn tag_group<const N: usize>(
@@ -765,11 +850,15 @@ impl KeyRing {
         let tags = laned(self.lanes, keys, inputs.each_ref());
         std::array::from_fn(|at| {
             let (frame, peer) = frames[at];
-            self.kept(verified(tags[at], frame, peer), peer, &mut digests[at])
+            self.kept(
+                verified(tags[at], frame, peer, None),
+                peer,
+                &mut digests[at],
+            )
         })
     }
 
-    /// [`authenticate`](Self::authenticate) for two frames, their tags computed through the group path with two chains; each frame's result is the one `authenticate` gives it alone.
+    /// `authenticate_pair` computes both tags through the two-chain group path. For each frame, the verdict matches [`authenticate`](Self::authenticate), and the retained body crc32c matches [`authenticate_with_crc`](Self::authenticate_with_crc).
     #[inline]
     pub fn authenticate_pair<'f, 'b, 'g, 'c>(
         &self,
@@ -784,18 +873,19 @@ impl KeyRing {
         let admitted = (self.admit(first.0, first.1), self.admit(second.0, second.1));
         let (Ok(()), Ok(())) = admitted else {
             return (
-                admitted
-                    .0
-                    .and_then(|()| self.authenticate(first.0, first.1, endpoint, direction)),
-                admitted
-                    .1
-                    .and_then(|()| self.authenticate(second.0, second.1, endpoint, direction)),
+                admitted.0.and_then(|()| {
+                    self.authenticate_with_crc(first.0, first.1, endpoint, direction)
+                }),
+                admitted.1.and_then(|()| {
+                    self.authenticate_with_crc(second.0, second.1, endpoint, direction)
+                }),
             );
         };
-        let mut digests = (
-            self.frame_digest(first.0, first.1, endpoint, direction),
-            self.frame_digest(second.0, second.1, endpoint, direction),
-        );
+        let (first_digest, first_crc) =
+            self.frame_digest_with_crc(first.0, first.1, endpoint, direction);
+        let (second_digest, second_crc) =
+            self.frame_digest_with_crc(second.0, second.1, endpoint, direction);
+        let mut digests = (first_digest, second_digest);
         let inputs = (
             input_of(first.0, &digests.0.bytes, endpoint, direction),
             input_of(second.0, &digests.1.bytes, endpoint, direction),
@@ -811,9 +901,13 @@ impl KeyRing {
             [&inputs.0, &inputs.1],
         );
         (
-            self.kept(verified(tags[0], first.0, first.1), first.1, &mut digests.0),
             self.kept(
-                verified(tags[1], second.0, second.1),
+                verified(tags[0], first.0, first.1, first_crc),
+                first.1,
+                &mut digests.0,
+            ),
+            self.kept(
+                verified(tags[1], second.0, second.1, second_crc),
                 second.1,
                 &mut digests.1,
             ),
@@ -980,11 +1074,17 @@ fn verified<'f, 'b>(
     tag: [u8; TAG_LEN],
     frame: &'f Frame<'b>,
     peer: PeerId,
+    body_crc: Option<u32>,
 ) -> Result<Authenticated<'f, 'b>, AuthError> {
     if !tags_equal(tag, frame.header().tag) {
         return Err(AuthError::Tag);
     }
-    Ok(Authenticated { frame, peer })
+    Ok(Authenticated {
+        frame,
+        peer,
+        folded: body_crc.is_some(),
+        body_crc: body_crc.unwrap_or(0),
+    })
 }
 
 /// Whole body blocks reach the compression in place, [`RUN`] at a time; the straddling, partial and padding blocks go one at a time.
