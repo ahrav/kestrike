@@ -49,8 +49,8 @@
 //!   where that reading is earlier; the core corrects no other reading. No count of ends stops
 //!   the restarts: the tick at a backoff's end starts the next incarnation. The clock's range does stop them: a
 //!   backoff whose end lies past `u64::MAX` never ends, and [`Incarnation::next`] assigns nothing after
-//!   `u64::MAX`. A planned end or the end of an incarnation that published `Serving` resets the streak to
-//!   zero.
+//!   `u64::MAX`. A planned end resets the streak to zero, and so does the end of an incarnation that published a
+//!   status for which [`Status::served`] holds.
 //! - HAND-OVER-FIRST: the unpublished final status of an ended incarnation is tried at most [`Terms::tries`]
 //!   times, and the tries end, published or abandoned, before the next start.
 //! - STOP-IS-FINAL: after a stop request the core starts nothing. It forwards the request to a running child and
@@ -465,7 +465,7 @@ enum Arm {
     Keep,
     /// A tick with no incarnation running: start the next one once it is due.
     Start,
-    /// A status while an incarnation runs: note a `Serving` status of that incarnation.
+    /// Record a status from the running incarnation when [`Status::served`] holds for that status.
     Note,
     /// An end while the state holds a child. The end that names that child takes the exit behind a forwarded
     /// stop request, and otherwise the hand-over of its final status or the backoff. A planned end uses the

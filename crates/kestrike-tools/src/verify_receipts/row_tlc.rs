@@ -234,7 +234,7 @@ impl Arm for Tlc {
             environ::set(&mut environ, name, pin(&stated, name)?.into());
         }
         unlocked(&environ, &copy.tree())?;
-        stepped(copy, &environ, &HOSTED_STEPS, Some(module))
+        stepped(copy, &environ, &HOSTED_STEPS, Some(module), false)
     }
 
     fn planned(

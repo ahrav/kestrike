@@ -303,7 +303,7 @@ fn priced_through_a_saturation() -> Priced {
     let priced = |world: &World| {
         (
             world.fencing.growth().held_saturated_pages,
-            world.fencing.successor_bytes(),
+            world.fencing.successor_bytes(0),
         )
     };
     let held = priced(&world);

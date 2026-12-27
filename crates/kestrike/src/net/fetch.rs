@@ -464,7 +464,7 @@ pub struct Fetch {
     /// The `now_us` of the request's admission, held until [`FetchCore::taken`] times the request's first taken GET
     /// frame from it. It is part of every request-table entry, so it counts in
     /// [`RequestTable::metadata_bytes`](super::requests::RequestTable::metadata_bytes).
-    admitted_us: Option<u64>,
+    first_get: FirstGet,
     /// The time of the client's latest turn or admission when the outcome was decided, and who decided it;
     /// [`decide`](Self::decide) sets both with the outcome, so they hold their initial 0 and `Owner` while
     /// `outcome` is `None`.
@@ -640,6 +640,15 @@ pub struct FetchReport {
 
 /// Entries of [`FetchReport::first_sends`]. The last entry starts at `2^23` microseconds, about 8.4 s.
 pub const FIRST_SEND_BUCKETS: usize = 24;
+
+/// The state of a request's first GET frame, with the `now_us` at which that state began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstGet {
+    /// `Waiting` holds the admission `now_us` until the transport takes the request's first GET frame.
+    Waiting(u64),
+    /// `Taken` holds the `now_us` of the poll in which the transport took the request's first GET frame.
+    Taken(u64),
+}
 
 /// Who decided a GET's outcome. Every decider except `Owner` ends the request on the client while the owner's
 /// own terminal observation stays unseen.
@@ -929,7 +938,7 @@ impl<'p> FetchCore<'p> {
                     gap_reported: false,
                     gap_ack_due: false,
                     intended_us,
-                    admitted_us: Some(now_us),
+                    first_get: FirstGet::Waiting(now_us),
                     decided_us: 0,
                     decided_by: Decider::Owner,
                     #[cfg(test)]
@@ -1311,7 +1320,23 @@ impl<'p> FetchCore<'p> {
     pub(super) fn first_taken(&self, requests: &ClientRequests<'_>, id: RequestId) -> Option<bool> {
         self.check_pair(requests);
         let fetch = requests.fetch(id)?;
-        fetch.outcome.map(|_| fetch.admitted_us.is_none())
+        fetch
+            .outcome
+            .map(|_| matches!(fetch.first_get, FirstGet::Taken(_)))
+    }
+
+    /// The `now_us` of the poll in which the transport took request `id`'s first GET frame, for a request whose outcome is decided, until it retires.
+    pub(super) fn first_taken_us(
+        &self,
+        requests: &ClientRequests<'_>,
+        id: RequestId,
+    ) -> Option<u64> {
+        self.check_pair(requests);
+        let fetch = requests.fetch(id)?;
+        match (fetch.outcome, fetch.first_get) {
+            (Some(_), FirstGet::Taken(taken_us)) => Some(taken_us),
+            (Some(_), FirstGet::Waiting(_)) | (None, _) => None,
+        }
     }
 
     /// Retires request `id` after its outcome is decided and any CANCEL is sent. Retirement drops unclaimed fragments and frees the wire slot for the peer's next request. Issued leases remain valid. Returns whether the entry was retired.
@@ -1515,11 +1540,12 @@ impl<'p> FetchCore<'p> {
         debug_assert!(gets.iter().all(|frame| frame.kind == Kind::Get));
         self.report.gets_per_datagram[gets.len() - 1] += 1;
         for frame in gets {
-            let admitted = frame
-                .fetch_mut(requests)
-                .and_then(|fetch| fetch.admitted_us.take());
-            if let Some(admitted) = admitted {
-                let waited = now_us.saturating_sub(admitted);
+            let Some(fetch) = frame.fetch_mut(requests) else {
+                continue;
+            };
+            if let FirstGet::Waiting(admitted_us) = fetch.first_get {
+                fetch.first_get = FirstGet::Taken(now_us);
+                let waited = now_us.saturating_sub(admitted_us);
                 self.report.first_send_us = self.report.first_send_us.saturating_add(waited);
                 self.report.first_sends
                     [(waited.max(1).ilog2() as usize).min(FIRST_SEND_BUCKETS - 1)] += 1;
