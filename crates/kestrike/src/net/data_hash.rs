@@ -9,14 +9,34 @@
 use polyval::Polyval;
 use polyval::universal_hash::UniversalHash;
 
+use crate::storage::RunningCrc;
+
 use super::frame::DATA_DIGEST_LEN;
 
 /// Bytes of a POLYVAL block and key.
 const BLOCK: usize = 16;
 
 /// A session's data key as a keyed POLYVAL hash.
-pub(super) struct DataHash {
+pub(crate) struct DataHash {
     engine: Engine,
+}
+
+/// A body's POLYVAL in progress. The default stream is empty. Callers use the same [`DataHash`] for every call on a stream.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the volume's verification walk builds the streams"
+    )
+)]
+#[derive(Default)]
+pub(crate) struct Absorbed {
+    /// The accumulator after the stream's whole blocks.
+    sum: [u8; BLOCK],
+    /// The bytes after the last whole block, in the first `held` places.
+    pending: [u8; BLOCK],
+    /// Bytes of `pending` in use, at most 15.
+    held: usize,
 }
 
 /// The implementation computing a hash's POLYVAL, chosen once when the hash is built.
@@ -76,6 +96,70 @@ impl DataHash {
             #[cfg(target_arch = "aarch64")]
             Engine::Pmull(powers) => powers.digest(body),
         }
+    }
+
+    /// Callers may split the body at any byte boundary.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the volume's verification walk folds and digests in one call"
+        )
+    )]
+    pub(crate) fn absorb_and_fold(
+        &self,
+        absorbed: &mut Absorbed,
+        crc: &mut RunningCrc,
+        bytes: &[u8],
+    ) {
+        crc.update(bytes);
+        self.absorb(absorbed, bytes);
+    }
+
+    /// XORing `absorbed.sum` into the first complete block lets [`digest`](Self::digest) continue the stream from its previous accumulator.
+    fn absorb(&self, absorbed: &mut Absorbed, bytes: &[u8]) {
+        let mut rest = bytes;
+        let mut completed = None;
+        if absorbed.held > 0 {
+            let take = (BLOCK - absorbed.held).min(rest.len());
+            absorbed.pending[absorbed.held..][..take].copy_from_slice(&rest[..take]);
+            absorbed.held += take;
+            rest = &rest[take..];
+            if absorbed.held < BLOCK {
+                return;
+            }
+            completed = Some(std::mem::take(&mut absorbed.pending));
+            absorbed.held = 0;
+        }
+        let (whole, tail) = rest.split_at(rest.len() / BLOCK * BLOCK);
+        let first = match (completed, whole.split_first_chunk::<BLOCK>()) {
+            (Some(block), _) => Some((block, whole)),
+            (None, Some((block, after))) => Some((*block, after)),
+            (None, None) => None,
+        };
+        if let Some((block, after)) = first {
+            let joined = u128::from_le_bytes(block) ^ u128::from_le_bytes(absorbed.sum);
+            absorbed.sum = self.digest([&joined.to_le_bytes(), after]);
+        }
+        absorbed.pending[..tail.len()].copy_from_slice(tail);
+        absorbed.held = tail.len();
+    }
+
+    /// Zero-pads the stream to a whole block and leaves `absorbed` empty.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the volume's verification walk finishes each fragment's stream"
+        )
+    )]
+    pub(crate) fn finish(&self, absorbed: &mut Absorbed) -> [u8; DATA_DIGEST_LEN] {
+        let Absorbed { sum, pending, held } = std::mem::take(absorbed);
+        if held == 0 {
+            return sum;
+        }
+        let joined = u128::from_le_bytes(pending) ^ u128::from_le_bytes(sum);
+        self.digest([&joined.to_le_bytes(), &[]])
     }
 
     /// Whether the hash runs on the vector engine.
