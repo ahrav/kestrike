@@ -427,8 +427,16 @@ fn hooked(at: &'static std::thread::LocalKey<RefCell<Option<Listed>>>, reader: &
 /// open record and that is later than the start it would answer, or where it would answer none. An entry beside
 /// an open record of its start, and one of a start below the start the lookup answers, refuse nothing. A start
 /// that left no open record and no endings record is passed over, whatever other record of its owner stands: a
-/// tenure, took or end record is what an owner leaves that ended ahead of an accepted open. Between its two
-/// listings the lookup runs the thread's [`BETWEEN`] hook.
+/// tenure, took or end record is what an owner leaves that ended ahead of an accepted open.
+///
+/// The lookup lists the endings records first and the open records second, and runs the thread's [`BETWEEN`]
+/// hook between the two listings. A `start` reads the lookup under no lock that holds an owner off, and an owner
+/// publishes its open record ahead of its endings record. Listed in the other order, the open records can miss
+/// the open of a start below `ordinal` whose owner then publishes it and its endings record ahead of the second
+/// listing, and the lookup would refuse a directory that lost no record. In this order an endings entry that the
+/// first listing holds had its open record published ahead of that listing, so the second listing holds that
+/// record wherever no entry was removed meanwhile. The order claims nothing against a removal beside the lookup:
+/// an open record that leaves the directory between the two listings is read as one that was gone ahead of both.
 ///
 /// # Errors
 ///
@@ -449,11 +457,14 @@ pub(crate) fn earlier(
     let listed_of = |kind: &str| {
         ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
     };
+    // Where both listings fail, the lookup returns the open records' failure: its answer on a directory that
+    // no command changes meanwhile does not follow the order of the two listings.
+    let endings = listed_of("endings");
+    hooked(&BETWEEN, "earlier");
     let mut opens = listed_of("open")?;
     opens.retain(|before| *before < ordinal);
     opens.sort_unstable();
-    hooked(&BETWEEN, "earlier");
-    let unopened = listed_of("endings")?
+    let unopened = endings?
         .into_iter()
         .filter(|start| *start < ordinal && opens.binary_search(start).is_err())
         .max();
