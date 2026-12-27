@@ -4950,8 +4950,8 @@ fn a_loop_that_names_volume_impaired_past_the_heal_withholds_the_fence_s_mark_so
 /// fails at s10, and so does the same report with the release taken out of the volume log and s10's receipt
 /// rewritten held and unreleased, because the script releases s10's hold.
 #[test]
-fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clause_has_its_control()
-{
+fn an_impairment_that_stands_to_the_end_excuses_a_shard_altered_to_end_unserved_and_each_clause_has_its_control()
+ {
     use super::cycles::Kind;
     let unexcused = "a shard ended unserved under a volume blocker whose fault was not in force at the run's end";
     assert_eq!(unexcused, oracles::UNEXCUSED);

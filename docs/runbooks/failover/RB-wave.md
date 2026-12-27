@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 153 |
+| Revision | 154 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or either of its lists shows a build that declares writes of shard record format 5, 6 or 7 while the target's declared row for the shard record reads below 7, or its list of the builds that attached a device of the zone shows a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in a format that lies outside the target's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, or a stored replacement receipt's format lies outside the receipt read range of the target or of a reconciler of the zone or cannot be read, or, while a stored shard record states single reach, the target, a planned rollback's artifact or a build that a host of the zone runs or can start is not shown to carry the single-reach window rule, or the record of an active volume names no shard while `{approver}` has accepted no list that holds the volume, or cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the release is installed, or a `Start` or a `Rollback` of the release sent earlier has no decision read and can still install one, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). For a host's crossing (step 9): the controller stands bound under the record of the build crossed to, with the services that step stopped still stopped; or the host is withheld with its record, its binding and its services as they were; or the step stopped between its items 3 and 6, with nothing released, the record in the directory, the services item 3 stopped still stopped, each mask item 5 set still set and the escalation named; or the step stopped behind its release, with the controller on `nvme`, no record in the directory and the escalation named. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. One host's crossing of a mappings format step (step 9), which no wave makes: the gate refuses a `Start` and a `Rollback` across such a step, and the host crosses with its owner stopped. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -254,8 +254,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   entry of that host's last report for the active volume at the record's tenure or one attempt below it,
   whatever the host reads. The record stands one attempt above the entry where an earlier restart's bump of
   unknown outcome commits behind the hold. The view names the hold while that report holds the entry: the
-  agent seals it until a later incarnation's status ends its latch, or the restart grace behind that
-  incarnation's `Starting` status does. The shard's row prints no blocker for that hold
+  agent seals it until a later incarnation's status ends its latch, the restart grace behind that
+  incarnation's `Starting` status does, a sync supports the latch no longer, one that lists no record of the
+  shard among them, or the agent restarts (HELD-RESTART-LATCH in `host/agent.rs`). A later report without the
+  entry shows neither a rerun nor a cleared fault. The shard's row prints no blocker for that hold
   ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)), so the gate halts `restart-refused` on it
   while no row reads `RestartHeld`. Basic evidence frees the restart's slot; the halt rule, the canary and the
   color still wait for its full evidence.
@@ -1353,19 +1355,35 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   end of
   that volume's attachment to the host, for a volume that holds no serving owner role. The detach is
   `{escalation_owner}`'s act, by a procedure of its own, and this step shows its end by two reads, each kept as
-  evidence, beside the gate's own confirmation, which it records as unread. Read 1, the role: read the report
-  the loop holds of each zone host, fresh or stale, a host the directory retired included. Read 1 closes only
-  where one of those reports lists the volume and none lists it with
-  `entries.role` `owner` and `entries.serving` `serving`; where one does, the volume holds a serving owner
-  role, the end of its attachment is outside this step, and the escalation names that entry. Read 1 does not
+  evidence, beside the gate's own confirmation, which it records as unread. Read 1, the role: read the shard
+  record of the volume's shard ([reading a store record](README.md#reading-a-store-record)) and record the time
+  of that read and the host the record names owner; then read the report
+  the loop holds of each zone host, fresh or stale, a host the directory retired included.
+  A listing of the volume whose `entries.serving` reads `null` counts as no listing for read 1. Such listings
+  include a waiting standby's entry, whose `entries.phase` reads `standby`; the entry of a process that has entered
+  no tenure, as the `entries.phase` `starting` entry of a held restart's rerun (`Agent::began_short` in
+  `host/agent.rs`); and the final entry of an owner process that ended held, with `entries.role` `owner`,
+  `entries.phase` `held` and `entries.ended` `held` (`VolumeEntry::held_shape`):
+  a held restart's diagnostic entry, or the final entry of a bring-up held on a warm
+  load, one whose `entries.metadata` reads `collided` or `metadata-failed` among them. A standby's entry is its
+  waiting process's own and shows nothing of an owner on another host. The final entry shows that
+  one process ended held and shows no serving state of the process behind it: the host agent seals it from its
+  latch through the next incarnation's `Starting` status (HELD-RESTART-LATCH in `host/agent.rs`) and can seal
+  that incarnation's `starting` entry once the latch ends, and that
+  incarnation can recover and serve while a held report still carries either entry.
+  Read 1 closes only where the report the loop holds of the host that the shard record names owner, with a
+  `sealed_at_us` later than the time recorded for the read of that record, gives a listing of the volume that
+  counts, and no held report lists the volume with `entries.serving` `pre-boundary` or `recovering`, or with
+  `entries.role` `owner` and `entries.serving` `serving`; where one lists it `serving` under the role `owner`,
+  the volume holds a serving owner
+  role, the end of its attachment is outside this step, and the escalation names that entry. A shard record
+  that is absent or cannot be read names no owner and leaves read 1 open. Read 1 does not
   close while the gate holds the volume's name and no held report lists the volume: the gate keeps a name past
   the entry that gave it, a report can drop the entry of a volume its host still serves, as the report of a
   restarted owner process can, and reports with no entry of the volume show nothing of its role, so the owner
   may be in flight.
-  Read 1 does not close while the gate holds the volume's name and the only listing of that volume in the held
-  reports is the final entry of a bring-up held on a warm load, with `entries.role` `owner`, `entries.serving`
-  `null` and `entries.metadata` either `collided` or `metadata-failed` (`VolumeEntry::held_unrefused_load`).
-  The escalation then records read 1 as open, and the detach route stays closed for that
+  Where read 1 stays open the escalation names each listing of the volume that the held reports give, records
+  read 1 as open, and the detach route stays closed for that
   volume. Read 2, the control
   plane: `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`
   returns the volume with a readable `Attachments` list, in which every record carries an
