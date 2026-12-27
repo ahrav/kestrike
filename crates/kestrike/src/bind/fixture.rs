@@ -38,6 +38,8 @@ use super::fake_disk::Disks;
 #[cfg(test)]
 use super::fake_links;
 #[cfg(test)]
+use super::fake_neighbors;
+#[cfg(test)]
 use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{CHUNK, Fed, Host};
@@ -814,7 +816,8 @@ impl Fixture {
         fixture
     }
 
-    /// Adds `line` to the neighbor entries of `netdev`, as `ip neigh` prints them.
+    /// Adds `line` to the neighbor entries of `netdev`: one entry's JSON
+    /// object and a newline, as [`neighbor_entry`] renders it.
     pub(super) fn neighbor(&self, netdev: &str, line: &str) {
         let path = self.root.join("neigh").join(netdev);
         let table = fs::read_to_string(&path).unwrap_or_default();
@@ -1566,18 +1569,16 @@ pub(super) fn hold_readers(fifos: &[&Path], finished: impl Fn() -> bool) {
     }
 }
 
-/// One neighbor entry as `ip -4 neigh show dev <netdev>` prints it; `ip`
-/// prints kernel state zero, `NONE`, as an empty state list.
+/// One line of a fixture's neighbor table: the entry's JSON object as
+/// `ip -4 -json -N neigh show dev <netdev>` prints it, and a newline. `ip`
+/// prints no `state` member for kernel state zero, `NONE`.
 #[cfg(test)]
-pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &str) -> String {
-    let mut entry = address.to_owned();
-    if let Some(mac) = mac {
-        entry += &format!(" lladdr {mac}");
+pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &'static str) -> String {
+    let entry = fake_neighbors::Entry::at(address).state(state);
+    match mac {
+        Some(mac) => entry.lladdr(mac).line(),
+        None => entry.line(),
     }
-    if state != "NONE" {
-        entry += &format!(" {state}");
-    }
-    entry + "\n"
 }
 
 /// The fixture ENI's address line as `ip -4 -o addr show dev ens6` prints it.
@@ -1843,7 +1844,9 @@ impl FakeKernel {
 impl FakeKernel {
     /// A line in `outputs` or `queued` takes precedence over the fixture's
     /// `neigh/<netdev>` and `proxy/<netdev>` files, so a test can make a
-    /// listing fail or print malformed text. As in the kernel, proxy entries
+    /// listing fail or print a text outside the form. Each file holds one
+    /// entry's JSON object a line, and a listing prints them as one array. As
+    /// in the kernel, proxy entries
     /// are a table of their own: `proxy/<netdev>` answers only
     /// `neigh show proxy`, and `neigh/<netdev>` only the `nud all` listing.
     fn neighbors(&self, line: &str) -> Option<io::Result<String>> {
@@ -1851,24 +1854,34 @@ impl FakeKernel {
         if self.outputs.borrow().contains_key(line) || self.queued.borrow().contains_key(line) {
             return None;
         }
+        let listed = |table: &str, netdev: &str| {
+            let table = fs::read_to_string(self.host.root.join(table).join(netdev));
+            Some(Ok(fake_neighbors::json(&table.unwrap_or_default())))
+        };
         match words[..] {
             [
                 "ip",
                 "-4",
-                "-o",
+                "-json",
+                "-N",
                 "neigh",
                 "show",
                 "dev",
                 netdev,
                 "nud",
                 "all",
-            ] => Some(Ok(fs::read_to_string(
-                self.host.root.join("neigh").join(netdev),
-            )
-            .unwrap_or_default())),
-            ["ip", "-4", "-o", "neigh", "show", "proxy", "dev", netdev] => Some(Ok(
-                fs::read_to_string(self.host.root.join("proxy").join(netdev)).unwrap_or_default(),
-            )),
+            ] => listed("neigh", netdev),
+            [
+                "ip",
+                "-4",
+                "-json",
+                "-N",
+                "neigh",
+                "show",
+                "proxy",
+                "dev",
+                netdev,
+            ] => listed("proxy", netdev),
             ["ip", "-4", "neigh", "flush", "to", hop, "dev", netdev] => {
                 self.remove_neighbor(netdev, hop.parse().unwrap());
                 Some(Ok(String::new()))
@@ -1881,10 +1894,11 @@ impl FakeKernel {
     fn remove_neighbor(&self, netdev: &str, hop: Ipv4Addr) -> bool {
         let path = self.host.root.join("neigh").join(netdev);
         let table = fs::read_to_string(&path).unwrap_or_default();
-        let address = hop.to_string();
+        // Each line is one entry's object, which opens with its address.
+        let own = format!("{{\"dst\":\"{hop}\"");
         let kept: String = table
             .lines()
-            .filter(|entry| entry.split_whitespace().next() != Some(address.as_str()))
+            .filter(|entry| !entry.starts_with(&own))
             .map(|entry| format!("{entry}\n"))
             .collect();
         let removed = kept.len() != table.len();

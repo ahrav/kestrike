@@ -1,5 +1,5 @@
 //! The closed form of `ip`'s texts, row by row: the line of `ip -V`, the
-//! JSON of a listing and a link object.
+//! JSON of a listing, a link object and an entry of a neighbor listing.
 //!
 //! Each case holds one row of the form's table in `listing.rs` to texts in
 //! it and texts outside it. The texts of a listing are written out, since
@@ -8,7 +8,9 @@
 //! printed for an ENA device, with the fixture's names in the place of the
 //! host's.
 
-use super::listing::{FLOOR, Refusal, Value, Version, admitted, arrays, device_at, links};
+use super::listing::{
+    FLOOR, Neighbor, Refusal, Value, Version, admitted, arrays, device_at, links, neighbors,
+};
 
 /// The link listing of iproute2 6.1.0 for a host with a loopback device
 /// and an ENA device with three alternative names. It prints no
@@ -443,4 +445,76 @@ fn a_bridge_s_timers_and_a_link_netnsid_of_minus_one_leave_the_listing_its_devic
         named_in(&[own, &holder]),
         Err(Refusal::Held { index: 6, by: 11 })
     );
+}
+
+/// An entry of a neighbor listing by device gives its address as an IPv4
+/// address, its hardware address as the string the tool printed, its
+/// states as the words of the `state` array, `None` where the entry holds
+/// none, and whether it holds the member `proxy`. A `dev` that names the
+/// device the listing was asked by, a `protocol` string and a member the
+/// row does not name leave the entry as it is. An entry outside the row is
+/// refused by the member that stands outside it, and an element that is no
+/// object by the word `element`, wherever it stands in the listing.
+#[test]
+fn a_neighbor_entry_gives_its_address_its_hardware_address_its_states_and_its_proxy_flag() {
+    type Read = (String, Option<String>, Option<Vec<String>>, bool);
+    let owned = |states: &[&str]| states.iter().map(|state| (*state).to_owned()).collect();
+    let read = |entries: &str| {
+        let [listed] = arrays(&format!("[{entries}]\n")).unwrap();
+        let fields = |entry: &Neighbor<'_>| -> Read {
+            let lladdr = entry.link_address.map(str::to_owned);
+            let states = entry.states.as_deref().map(owned);
+            (entry.address.to_string(), lladdr, states, entry.proxy)
+        };
+        neighbors(&listed, "ens6").map(|entries| entries.iter().map(fields).collect::<Vec<_>>())
+    };
+    let entry = |address: &str, lladdr: Option<&str>, states: Option<&[&str]>, proxy| -> Read {
+        let lladdr = lladdr.map(str::to_owned);
+        (address.to_owned(), lladdr, states.map(owned), proxy)
+    };
+    let reachable =
+        "{\"dst\":\"10.0.1.9\",\"lladdr\":\"0a:00:00:00:01:09\",\"state\":[\"REACHABLE\"]}";
+    assert_eq!(read(""), Ok(vec![]));
+    assert_eq!(
+        read(&format!(
+            "{reachable},{{\"dst\":\"10.0.1.40\",\"proxy\":null}},{{\"dst\":\"10.0.1.20\"}},\
+             {{\"dst\":\"10.0.1.21\",\"dev\":\"ens6\",\"lladdr\":\"x\",\"router\":null,\
+             \"state\":[\"STALE\",\"GONE\"],\"protocol\":\"a b\",\"later\":[7]}},\
+             {{\"dst\":\"10.0.1.22\",\"state\":[]}}"
+        )),
+        Ok(vec![
+            entry(
+                "10.0.1.9",
+                Some("0a:00:00:00:01:09"),
+                Some(&["REACHABLE"]),
+                false
+            ),
+            entry("10.0.1.40", None, None, true),
+            entry("10.0.1.20", None, None, false),
+            entry("10.0.1.21", Some("x"), Some(&["STALE", "GONE"]), false),
+            entry("10.0.1.22", None, Some(&[]), false),
+        ])
+    );
+    let refused = [
+        ("7", "element"),
+        ("[]", "element"),
+        ("{\"lladdr\":\"0a:00:00:00:01:09\"}", "dst"),
+        ("{\"dst\":7}", "dst"),
+        ("{\"dst\":\"10.0.1\"}", "dst"),
+        ("{\"dst\":\"fe80::1\"}", "dst"),
+        ("{\"dst\":\"10.0.1.9\",\"lladdr\":7}", "lladdr"),
+        ("{\"dst\":\"10.0.1.9\",\"state\":\"REACHABLE\"}", "state"),
+        (
+            "{\"dst\":\"10.0.1.9\",\"state\":[\"REACHABLE\",7]}",
+            "state",
+        ),
+        ("{\"dst\":\"10.0.1.9\",\"protocol\":4}", "protocol"),
+        ("{\"dst\":\"10.0.1.9\",\"dev\":6}", "dev"),
+        ("{\"dst\":\"10.0.1.9\",\"dev\":\"ens5\"}", "dev"),
+    ];
+    for (outside, member) in refused {
+        for entries in [outside.to_owned(), format!("{reachable},{outside}")] {
+            assert_eq!(read(&entries), Err(Refusal::Neighbor(member)), "{entries}");
+        }
+    }
 }

@@ -169,6 +169,7 @@ use std::time::{Duration, Instant};
 
 use super::host::{Host, Kernel, Started, SysfsKernel, batch};
 use super::identity::Mounts;
+use super::listing;
 use super::metadata::Metadata;
 
 /// The ENA PCI vendor and device IDs the pinned driver probes.
@@ -187,6 +188,12 @@ pub(crate) const IP_SHOW: [&str; 4] = ["-4", "-o", "-batch", "-"];
 /// without IPv6 it prints the link line alone. The device's IPv6 addresses
 /// come from the kernel's `if_inet6` table.
 const IP_SHOW6: [&str; 4] = ["-6", "-o", "-batch", "-"];
+/// `ip IP_NEIGHBORS` prints one JSON array for each show command on its
+/// standard input, each on a line of its own, which a neighbor read takes
+/// in the closed form of [`listing`]. `-4` holds each listing to the IPv4
+/// entries, and under `-N` the tool prints an entry's protocol as its
+/// number and reads no names file of the host.
+const IP_NEIGHBORS: [&str; 5] = ["-4", "-json", "-N", "-batch", "-"];
 const IFF_UP: u32 = 1;
 /// Listings of one table [`settled_table`] takes before it refuses.
 const TABLE_LISTINGS: usize = 6;
@@ -631,7 +638,8 @@ pub enum EniError {
     NextHop(Ipv4Addr),
     /// The kernel's neighbor entry for this next hop is one the bind refuses
     /// and leaves in place: `NOARP`, a proxy entry, an unknown state, an
-    /// entry with more than one state, an entry whose `lladdr` lacks a
+    /// entry with more than one state or with a state the tool names no
+    /// word for, an entry whose `lladdr` is no
     /// well-formed MAC, or a `REACHABLE` or `PERMANENT` entry with no MAC or
     /// one that is zero, multicast or broadcast.
     Neighbor(Ipv4Addr),
@@ -1708,8 +1716,10 @@ impl Host {
     ///
     /// `NextHop` naming the hop of the first peer without a MAC after the
     /// rounds; `Neighbor` for a hop whose entry the bind refuses as it is;
-    /// `Unverifiable("neighbors")` when the table cannot be read, names an
-    /// entry by a malformed address, or is on a device whose name `batch`
+    /// `Unverifiable("neighbors")` when a listing cannot be read, when its
+    /// output or one of its entries stands outside the closed form of
+    /// [`listing`], as an entry whose address is no IPv4 address does, or
+    /// when the device's name is one `batch`
     /// cannot pass to `ip -batch` as one word.
     pub fn next_hops(
         &self,
@@ -1780,17 +1790,25 @@ impl Host {
 
 /// Reads every proxy entry on `netdev`, then every neighbor entry on it in
 /// any state (`nud all`), no earlier than `at`, and updates each unresolved
-/// hop of `hops` from its entries. `ip` prints proxy entries only for
-/// `neigh show proxy`, as the address and the word `proxy`, so that listing
+/// hop of `hops` from its entries. Both listings come from one
+/// `ip IP_NEIGHBORS` as JSON and are read as members, in the closed form
+/// of [`listing`]: a name that holds a space or spells a word of the tool
+/// is one string of one member. `ip` lists proxy entries only for
+/// `neigh show proxy`, so that listing
 /// runs first in the same batch: a hop with a proxy entry refuses before an
 /// ordinary entry could resolve it. A hop absent from both listings stays
 /// unresolved, as does one whose
-/// entry is `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or `NONE`;
-/// `ip` prints kernel state zero, `NONE`, as an empty state list. A refused
-/// entry returns `Neighbor`. An unreadable listing, one `ip` flags as
+/// entry is `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or in the
+/// kernel's state zero, `NONE`, for which `ip` prints no `state` member. A
+/// refused entry returns `Neighbor`: one with the member `proxy`, with a
+/// `state` of another count of words than one, or of a word outside the
+/// two that resolve and the five that do not, with a `lladdr` that is no
+/// MAC, or resolved to a MAC that names no one station. The
+/// whole output is held to the form ahead of any entry's judgment: an
+/// unreadable listing, one `ip` flags as
 /// interrupted among them (the read is a listing run, [`Kernel::list_at`]),
-/// an entry named by a
-/// malformed address, or a `netdev` that `batch` cannot pass as one word
+/// an output outside the form, an entry outside its row, or a `netdev`
+/// that `batch` cannot pass as one word
 /// returns `Unverifiable("neighbors")`.
 fn read_neighbors(
     kernel: &dyn Kernel,
@@ -1803,18 +1821,14 @@ fn read_neighbors(
     let entries = ["neigh", "show", "dev", netdev, "nud", "all"];
     let show = batch([&proxies[..], &entries[..]].map(|command| command.iter().copied()))
         .ok_or_else(unreadable)?;
-    let table = kernel
-        .list_at("ip", &["-4", "-o", "-batch", "-"], &show, at)
+    let output = kernel
+        .list_at("ip", &IP_NEIGHBORS, &show, at)
         .map_err(|_| unreadable())?;
-    for line in table.lines().filter(|line| !line.trim().is_empty()) {
-        // `ip` ends a word at ASCII whitespace alone, so a protocol name holding
-        // a space outside ASCII stays one word and gives the entry no second
-        // `lladdr` or state.
-        let mut words = line.split_ascii_whitespace();
-        let address: Ipv4Addr = words
-            .next()
-            .and_then(|word| word.parse().ok())
-            .ok_or_else(unreadable)?;
+    let [proxies, entries] = listing::arrays(&output).map_err(|_| unreadable())?;
+    let listed = |listing| listing::neighbors(listing, netdev).map_err(|_| unreadable());
+    let (proxies, entries) = (listed(&proxies)?, listed(&entries)?);
+    for entry in proxies.iter().chain(&entries) {
+        let address = entry.address;
         let Some(hop) = hops
             .iter_mut()
             .find(|hop| hop.address == address && hop.mac.is_none())
@@ -1822,34 +1836,27 @@ fn read_neighbors(
             continue;
         };
         let refused = || EniError::Neighbor(address);
-        let (mut mac, mut proxy, mut states) = (None, false, Vec::new());
-        while let Some(word) = words.next() {
-            match word {
-                "lladdr" => mac = Some(words.next().and_then(parse_mac).ok_or_else(refused)?),
-                "proxy" => proxy = true,
-                "router" | "extern_learn" | "offload" | "managed" | "extern_valid" => {}
-                "proto" => {
-                    words.next().ok_or_else(refused)?;
-                }
-                state => states.push(state),
-            }
-        }
-        // An empty state list is how `ip` prints kernel state zero, `NONE`.
-        let state = match states[..] {
-            [] => "NONE",
-            [state] => state,
-            _ => return Err(refused()),
+        let mac = match entry.link_address {
+            Some(text) => Some(parse_mac(text).ok_or_else(refused)?),
+            None => None,
         };
-        if proxy {
+        // An entry with no `state` member is in the kernel's state zero, `NONE`. An entry whose
+        // member holds no word is in a state the tool names none for.
+        let state = match entry.states.as_deref() {
+            None => None,
+            Some([state]) => Some(*state),
+            Some(_) => return Err(refused()),
+        };
+        if entry.proxy {
             return Err(refused());
         }
         hop.stale = false;
         match state {
-            "REACHABLE" | "PERMANENT" => {
+            Some("REACHABLE" | "PERMANENT") => {
                 hop.mac = Some(mac.filter(|&mac| unicast(mac)).ok_or_else(refused)?);
             }
-            "STALE" | "DELAY" | "PROBE" | "FAILED" | "INCOMPLETE" | "NONE" => hop.stale = true,
-            _ => return Err(refused()),
+            None | Some("STALE" | "DELAY" | "PROBE" | "FAILED" | "INCOMPLETE") => hop.stale = true,
+            Some(_) => return Err(refused()),
         }
     }
     Ok(())

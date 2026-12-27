@@ -4,7 +4,8 @@
 //! One check refuses every text outside the form ahead of any reading:
 //! [`admitted`] for the tool's version and [`arrays`] for a listing's
 //! output. A text the check refuses is read for nothing. A bind reads the
-//! version's line alone and fails closed on it; a release reads that line
+//! version's line and each listing of the ENI's neighbor entries, and fails
+//! closed on either; a release reads that line
 //! and each of its two link listings, and fails its `network` step on any
 //! of them with the
 //! record kept. The form is narrower than JSON: it is what the JSON writer
@@ -17,6 +18,7 @@
 //! | A listing's output | one array for each command the process was fed, each closed by one newline; arrays, objects, strings, numbers in JSON's form, `true`, `false` and `null`, with no space between them, nested [`DEPTH`] deep at most | a raw control byte in a string; an escape other than the seven the tool prints (`\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`); a member name twice in one object; a number with a leading zero or a plus sign, and a word that is no number, as a bare hexadecimal word; text behind an array's close; deeper nesting; another count of arrays |
 //! | A link object | `ifindex` an unsigned whole number that fits 32 bits, `ifname` a string, `altnames` absent or an array of strings; every other member unread | one of the three of another type, or `ifindex` or `ifname` absent; an `ifindex` with a sign, a fraction or an exponent; an element that is no object; two objects with one `ifindex` |
 //! | The link object at a release's interface index | as every link object, and `link_type` and `address`, each a string | one of the two absent or of another type |
+//! | An entry of a neighbor listing by device | `dst` an IPv4 address in a string; `lladdr` absent or a string; `state` absent or an array of strings; `protocol` absent or a string; `dev` absent, as the tool prints none in a listing by device, or the name the listing was asked by; `proxy` read by its presence, whatever it holds; every other member unread | an element that is no object; `dst` absent, of another type or no IPv4 address; `lladdr`, `state`, `protocol` or `dev` of another type; a `dev` of another name |
 //!
 //! A number the binder reads is an unsigned whole number. A member it does
 //! not read may hold any number of JSON's form: the tool prints a bridge's
@@ -42,7 +44,8 @@
 //! its `tdc` object and inside that an object for each of `tdcv`, `tdco`
 //! and `tdcf`. A release on a host with such a device fails its `network`
 //! step at the first listing, with the record kept, while the device
-//! stands.
+//! stands. A neighbor listing nests three deep: the array of entries, an
+//! entry and its `state` array.
 //!
 //! One more text the tool prints for a valid host stands outside the form,
 //! and a release on a host that holds it fails its `network` step at the
@@ -52,6 +55,7 @@
 
 use std::fmt;
 use std::io;
+use std::net::Ipv4Addr;
 
 use super::canonical_number;
 use super::eni::parse_mac;
@@ -88,6 +92,10 @@ pub(crate) enum Refusal {
     /// The device at the interface index `by` holds the word `if<index>`
     /// as its name or among its alternative names.
     Held { index: u32, by: u32 },
+    /// An entry of a neighbor listing stands outside its row of the form:
+    /// the word is the member that does, and `element` for an entry that
+    /// is no object.
+    Neighbor(&'static str),
 }
 
 impl fmt::Display for Refusal {
@@ -128,6 +136,10 @@ impl fmt::Display for Refusal {
                 f,
                 "the link at the interface index {by} holds the word if{index}"
             ),
+            Self::Neighbor(member) => write!(
+                f,
+                "an entry of the neighbor listing stands outside its row: `{member}`"
+            ),
         }
     }
 }
@@ -147,7 +159,8 @@ impl From<Refusal> for io::Error {
             | Refusal::Below(_)
             | Refusal::Form { .. }
             | Refusal::Element
-            | Refusal::Member(_) => io::ErrorKind::InvalidData,
+            | Refusal::Member(_)
+            | Refusal::Neighbor(_) => io::ErrorKind::InvalidData,
         };
         io::Error::new(kind, refusal)
     }
@@ -436,6 +449,26 @@ fn string<'v>(members: &'v [(String, Value)], name: &'static str) -> Result<&'v 
     }
 }
 
+/// The strings of the array member `name` of an object's `members`, and
+/// `None` for an object that holds no such member.
+///
+/// # Errors
+///
+/// `Err` where the member is no array or holds an element that is no
+/// string.
+fn strings<'v>(members: &'v [(String, Value)], name: &str) -> Result<Option<Vec<&'v str>>, ()> {
+    let elements = match member(members, name) {
+        None => return Ok(None),
+        Some(Value::Array(elements)) => elements,
+        Some(_) => return Err(()),
+    };
+    let strings = elements.iter().map(|element| match element {
+        Value::String(text) => Ok(text.as_str()),
+        _ => Err(()),
+    });
+    strings.collect::<Result<_, _>>().map(Some)
+}
+
 /// One device of a link listing: the members the binder decides from.
 #[derive(Debug)]
 pub(crate) struct Link<'v> {
@@ -456,20 +489,11 @@ impl<'v> Link<'v> {
             Some(Value::Number(index)) => u32::try_from(*index).ok(),
             _ => None,
         };
-        let altnames = match member(members, "altnames") {
-            None => Vec::new(),
-            Some(Value::Array(names)) => (names.iter())
-                .map(|name| match name {
-                    Value::String(name) => Ok(name.as_str()),
-                    _ => Err(Refusal::Member("altnames")),
-                })
-                .collect::<Result<_, _>>()?,
-            Some(_) => return Err(Refusal::Member("altnames")),
-        };
+        let altnames = strings(members, "altnames").map_err(|()| Refusal::Member("altnames"))?;
         Ok(Self {
             index: index.ok_or(Refusal::Member("ifindex"))?,
             name: string(members, "ifname")?,
-            altnames,
+            altnames: altnames.unwrap_or_default(),
             members,
         })
     }
@@ -545,4 +569,65 @@ pub(crate) fn device_at<'l, 'v>(
 pub(crate) fn sole_name<'v>(links: &[Link<'v>], own: &Link<'v>) -> Option<&'v str> {
     let mut others = links.iter().filter(|link| link.index != own.index);
     (!others.any(|link| link.name == own.name)).then_some(own.name)
+}
+
+/// One entry of a neighbor listing by device: the members the binder
+/// decides from.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Neighbor<'v> {
+    /// The entry's address, the member `dst`.
+    pub(crate) address: Ipv4Addr,
+    /// The entry's hardware address as the tool prints it, the member
+    /// `lladdr`, where the entry holds one.
+    pub(crate) link_address: Option<&'v str>,
+    /// The words of the member `state`, one for each state the tool names
+    /// of the entry, and `None` for an entry with no such member: the tool
+    /// prints none for an entry in the kernel's state zero.
+    pub(crate) states: Option<Vec<&'v str>>,
+    /// Whether the entry holds the member `proxy`, whatever it holds.
+    pub(crate) proxy: bool,
+}
+
+impl<'v> Neighbor<'v> {
+    /// The entry `object` describes, an element of a neighbor listing asked
+    /// by the device name `device`.
+    fn read(object: &'v Value, device: &str) -> Result<Self, Refusal> {
+        let Value::Object(members) = object else {
+            return Err(Refusal::Neighbor("element"));
+        };
+        // The string member `name`, where the entry holds it.
+        let text = |name: &'static str| match member(members, name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.as_str())),
+            Some(_) => Err(Refusal::Neighbor(name)),
+        };
+        let address = text("dst")?.and_then(|address| address.parse().ok());
+        // The tool prints an entry's device only in a listing asked by no device, so an entry that
+        // names another device stands in another listing than the one asked for.
+        if text("dev")?.is_some_and(|named| named != device) {
+            return Err(Refusal::Neighbor("dev"));
+        }
+        text("protocol")?;
+        Ok(Self {
+            address: address.ok_or(Refusal::Neighbor("dst"))?,
+            link_address: text("lladdr")?,
+            states: strings(members, "state").map_err(|()| Refusal::Neighbor("state"))?,
+            proxy: member(members, "proxy").is_some(),
+        })
+    }
+}
+
+/// The entries of `listing`, the array `ip -4 -json -N` printed for a
+/// `neigh show` asked by the device name `device`, in listed order.
+///
+/// # Errors
+///
+/// [`Refusal::Neighbor`] for an entry outside its row of the form.
+pub(crate) fn neighbors<'v>(
+    listing: &'v [Value],
+    device: &str,
+) -> Result<Vec<Neighbor<'v>>, Refusal> {
+    (listing.iter())
+        .map(|entry| Neighbor::read(entry, device))
+        .collect()
 }
