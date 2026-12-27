@@ -16,16 +16,23 @@
 //! A stall starts behind the Report that the status round submitted, so the stalled statuses read Report ages of
 //! whole status periods: the status at the row's number is the last one of the shorter stall, and the next one is
 //! the first behind the bound.
+//!
+//! The histories seal each status's entry as one report and run no host agent, as the parent module's do. A
+//! sealed entry carries no phase, so a row that filters on the phase reads nothing here: `owner-stalled` is such a
+//! row, and under a host agent's seal it tickets a tenure whose count of reads stays flat, a stalled one as an idle
+//! one. A host agent seals one report a report period from each volume's newest status, so a firing these
+//! histories date to a status falls in a deployment on the first report sealed from such a status.
 
 use super::*;
-use crate::failover::report::Refusal;
+use crate::failover::report::{Backlog, Refusal};
 use crate::failover::serving::State;
 use crate::host::duties::STATUS_US;
 use crate::storage::device::DeviceStatus;
-use crate::storage::device::sim::{Fault, Stage};
 
 const STALE: &str = "owner-report-stale";
 const LAG: &str = "suffix-flush-lag";
+/// No firing.
+const QUIET: [&str; 0] = [];
 
 /// The serving window of these histories, the largest a configuration of the tree holds.
 const WINDOW_US: u64 = 10_000_000;
@@ -41,8 +48,8 @@ const FAILED: DeviceStatus = DeviceStatus::Nvme(0x06 << 1);
 enum Stall {
     /// It ends no command: no reservation completion is delivered, and it executes and posts no medium command.
     Silent,
-    /// It ends each Report, and each medium command it holds, with [`FAILED`] or an I/O error. The stalled tenure
-    /// serves nothing, so it has no suffix block to write: one that has a block inside its window ends by itself
+    /// It ends each Report with [`FAILED`]. The stalled tenure of [`over_a_stall`] serves nothing and submits no
+    /// medium command, so it has no suffix block to write: one that has a block inside its window ends by itself
     /// once the block's writes have failed past the volume's retries.
     Failing,
 }
@@ -74,16 +81,12 @@ struct Tenure<'t, 'w> {
 
 impl Tenure<'_, '_> {
     /// One round of the tenure without its client and one turn of its duties, with the storage clock at the
-    /// round's time. Under a failing stall the device fails the round's Report and each medium command it holds.
+    /// round's time. Under a failing stall the device fails the round's Report.
     /// The turn names no exit and the owner's state names none. Seals the entry of the status the turn published,
     /// if it published one, and returns it.
     fn round(&mut self) -> Option<VolumeEntry> {
         if self.stall == Some(Stall::Failing) {
             self.serving.registry.borrow_mut().report_status = Some(FAILED);
-            for token in self.serving.control.ready(Stage::Execute) {
-                let failed = Fault::Status(DeviceStatus::Kernel(-5));
-                let _ = self.serving.control.try_fault(token, failed);
-            }
         }
         let ticks = (1 << 30) + self.serving.time() * 1_000;
         crate::storage::owner_fixture::set_clock(self.serving.storage, &[Some(ticks)]);
@@ -116,15 +119,15 @@ impl Tenure<'_, '_> {
     fn period(&mut self, due: u64) -> Option<VolumeEntry> {
         self.due = due;
         self.serving.turn = due / ROUND_US;
-        let (mut published, mut submitted, mut rounds) = (None, true, 0);
-        while rounds < 2 || submitted {
-            let logged = self.serving.registry.borrow().reports();
+        let mut published = None;
+        for round in 1..=8 {
+            let logged = reports(self.serving);
             published = self.round().or(published);
-            submitted = self.serving.registry.borrow().reports() > logged;
-            rounds += 1;
-            assert!(rounds <= 8, "a period submits a Report on fewer rounds");
+            if round >= 2 && reports(self.serving) == logged {
+                return published;
+            }
         }
-        published
+        panic!("a period submits a Report on fewer rounds");
     }
 
     /// Polls the tenure period by period until its duties publish a status, and returns that status's entry.
@@ -136,6 +139,18 @@ impl Tenure<'_, '_> {
             }
         }
         panic!("the duties publish a status every status period");
+    }
+
+    /// The entries of the tenure's next `count` statuses.
+    fn statuses(&mut self, count: u64) -> Vec<VolumeEntry> {
+        (0..count).map(|_| self.status()).collect()
+    }
+
+    /// Polls the tenure until a status shows its suffix log open, which the duties' first turns bring about.
+    fn opened(&mut self) {
+        let open = |entry: &VolumeEntry| entry.suffix != Backlog::UNAVAILABLE;
+        let opened = self.statuses(8).iter().any(open);
+        assert!(opened, "the duties open the tenure's suffix log");
     }
 
     /// The process takes no turn for `us` microseconds past the start of its next Report period. Its first round
@@ -150,7 +165,9 @@ impl Tenure<'_, '_> {
     fn set_stall(&mut self, stall: Option<Stall>) {
         let silent = stall == Some(Stall::Silent);
         self.serving.control.set_halted(silent);
-        self.serving.registry.borrow_mut().budget = silent.then_some(0);
+        let mut registry = self.serving.registry.borrow_mut();
+        registry.budget = silent.then_some(0);
+        registry.report_status = None;
         self.stall = stall;
     }
 
@@ -212,7 +229,14 @@ fn tenure<R>(
             let _inline = Inline::set();
             let named = |world: &World| {
                 let record = restart_tests::shard_now_of(&world.records, world.shard);
-                (record.generation, record.owner, record.attempts)
+                let named = (record.generation, record.owner, record.attempts);
+                (named, record.active)
+            };
+            // The reservation's registrants, its holder among them, and its commands other than Reports.
+            let custody = |serving: &Serving<'_>| {
+                let registry = serving.registry.borrow();
+                let others = registry.log.len() - registry.reports();
+                (registry.entries.clone(), others)
             };
             let ahead = named(world);
             let log = crate::storage::store::sim::MemLog::default();
@@ -237,6 +261,7 @@ fn tenure<R>(
                 renewed(serving),
                 "the bring-up's device answers its Reports"
             );
+            let held = custody(serving);
             let mut tenure = Tenure {
                 due: serving.now.get(),
                 objects: world.objects.iter().map(|object| object.n).collect(),
@@ -247,6 +272,11 @@ fn tenure<R>(
                 stall: None,
             };
             let played = script(&mut tenure);
+            let kept = custody(tenure.serving);
+            assert_eq!(
+                kept, held,
+                "the tenure keeps custody and sends Reports alone"
+            );
             assert_eq!(named(world), ahead, "the record names the tenure it named");
             played
         },
@@ -271,18 +301,21 @@ struct Stalled {
 const PAST: u64 = 4;
 
 /// Stalls the device of a tenure that serves nothing behind one of its statuses, for the status periods the row's
-/// number holds and [`PAST`] more, then lets the device answer and polls until a status carries no refusal.
+/// number holds and [`PAST`] more, then lets the device answer and polls until a status carries no refusal. The
+/// stalled tenure submits no medium command.
 fn over_a_stall(stall: Stall) -> Stalled {
     let periods = number() / STATUS_US + PAST;
     let (driver, (ahead, sealed_ahead, stalled, behind)) = tenure(4, |tenure| {
         tenure.status();
         let ahead = tenure.status();
         let sealed_ahead = tenure.driver.sealed.len();
+        let medium = tenure.serving.registry.borrow().medium;
         tenure.set_stall(Some(stall));
-        let stalled: Vec<VolumeEntry> = (0..periods).map(|_| tenure.status()).collect();
+        let stalled = tenure.statuses(periods);
+        let submitted = tenure.serving.registry.borrow().medium;
+        assert_eq!(submitted, medium, "{stall:?}: no medium command");
         tenure.set_stall(None);
-        let answered = (0..4).map(|_| tenure.status());
-        let behind = answered.into_iter().find(|entry| entry.refusal.is_none());
+        let behind = (tenure.statuses(4).into_iter()).find(|entry| entry.refusal.is_none());
         let behind = behind.expect("a status with no refusal");
         (ahead, sealed_ahead, stalled, behind)
     });
@@ -315,17 +348,14 @@ fn fired_over(shipped: &serde_json::Value, driver: &Driver, reports: usize) -> V
 /// the last Report that showed the tenure holding, whatever the tenure served since. Its open suffix log reads no
 /// block pending and a lag of 0 while nothing is appended. Each INVALIDATE's removal takes a block, each status
 /// under them reads a lag inside two Report periods, which is one period of this driver's polls behind the
-/// block's write, and the log ends with every block durable. No row of the catalog fires.
+/// block's write, and the log ends with every block durable. No row that reads these entries fires.
 #[test]
 fn a_tenure_whose_device_answers_fires_no_row_while_it_serves_nothing_and_under_invalidates() {
-    use crate::failover::report::Backlog;
     const IDLE: u64 = 120;
     const WRITES: u8 = 16;
     let (driver, (idle, written, journal)) = tenure(WRITES, |tenure| {
-        let opened = |entry: &VolumeEntry| entry.suffix != Backlog::UNAVAILABLE;
-        let open = (0..8).map(|_| tenure.status()).find(opened);
-        assert!(open.is_some(), "the duties open the tenure's suffix log");
-        let idle: Vec<VolumeEntry> = (0..IDLE).map(|_| tenure.status()).collect();
+        tenure.opened();
+        let idle = tenure.statuses(IDLE);
         let ahead = tenure.journal();
         let written: Vec<VolumeEntry> = (0..WRITES)
             .map(|_| {
@@ -356,18 +386,17 @@ fn a_tenure_whose_device_answers_fires_no_row_while_it_serves_nothing_and_under_
     let ((ahead, _), (head, durable)) = journal;
     assert_eq!(head - ahead, u64::from(WRITES), "a block a removal");
     assert_eq!(durable, head, "every block is durable");
-    let quiet: [&str; 0] = [];
-    assert_eq!(listed(&driver.fired(&catalog())), quiet);
+    assert_eq!(listed(&driver.fired(&catalog())), QUIET);
 }
 
 /// Every status of a stall, in both forms, reads the serving state `serving` under the tenure of the status ahead
 /// of it, with no withdrawal and no exit, and a Report older by one status period than the status before read.
 /// Each carries the stall's refusal, `report-timeout` where the device ends no Report and `report-malformed`
 /// where it fails each one: the first Report that passes its deadline, or ends with such a status, closes the
-/// window, no later than a Report period and its deadline behind the stall. Once the device answers again the
-/// tenure serves on: a status reads no refusal and a Report no older than one period and its deadline, under the
-/// same tenure. The duties name no exit on any round, and the stored record names the tenure it named, as
-/// [`tenure`] holds for every history.
+/// window. Once the device answers again the tenure serves on: a status reads no refusal and a Report no older
+/// than one period and its deadline, under the same tenure. The duties name no exit on any round, the reservation
+/// keeps its registrants and takes Reports alone, and the stored record names the tenure and the volume it named,
+/// as [`tenure`] holds for every history.
 #[test]
 fn a_serving_owner_whose_device_stalls_keeps_its_tenure_and_serves_on_once_the_device_answers() {
     for stall in [Stall::Silent, Stall::Failing] {
@@ -397,20 +426,19 @@ fn a_serving_owner_whose_device_stalls_keeps_its_tenure_and_serves_on_once_the_d
     }
 }
 
-/// The status at the row's number is the last one of the shorter stall, and no row of the catalog has fired
-/// through it, in both forms of the stall. The next status, one status period behind the number, fires the row,
-/// and the row fires no second time through the rest of the stall and behind it. No other row fires: the tenure
-/// serves nothing, so its suffix log holds no block that could wait. A planted row with the comparison turned,
-/// which reads a Report at the number as stale where the shipped row reads one above it, fires at the status the
-/// shorter stall ends on.
+/// The status at the row's number is the last one of the shorter stall, and no row that reads these entries has
+/// fired through it, in both forms of the stall. The next status, one status period behind the number, fires the
+/// row, and the row fires no second time through the rest of the stall and behind it. No other such row fires:
+/// the tenure serves nothing, so its suffix log holds no block that could wait. A planted row with the comparison
+/// turned, which reads a Report at the number as stale where the shipped row reads one above it, fires at the
+/// status the shorter stall ends on.
 #[test]
 fn the_page_fires_one_status_period_behind_its_number_for_both_stalls_and_for_no_shorter_one() {
     let shipped = catalog();
     let number = number();
-    let rows = shipped["rows"].as_array().expect("the catalog's rows");
-    let at = rows.iter().position(|row| row["id"] == STALE);
+    let at = crate::failover::report::alarm_tests::row_at(&shipped, STALE);
     let mut planted = shipped.clone();
-    planted["rows"][at.expect("the row")]["condition"]["value"] = (number - 1).into();
+    planted["rows"][at]["condition"]["value"] = (number - 1).into();
     for stall in [Stall::Silent, Stall::Failing] {
         let played = over_a_stall(stall);
         let at_number = |entry: &VolumeEntry| entry.report_age_us == Some(number);
@@ -423,29 +451,49 @@ fn the_page_fires_one_status_period_behind_its_number_for_both_stalls_and_for_no
             "{stall:?}: the status behind it"
         );
         let shorter = played.sealed_ahead + last + 1;
-        let quiet: [&str; 0] = [];
-        assert_eq!(
-            fired_over(&shipped, &played.driver, shorter),
-            quiet,
-            "{stall:?}"
-        );
-        assert_eq!(
-            fired_over(&shipped, &played.driver, shorter + 1),
-            [STALE],
-            "{stall:?}"
-        );
-        let whole = played.driver.sealed.len();
-        assert_eq!(
-            fired_over(&shipped, &played.driver, whole),
-            [STALE],
-            "{stall:?}"
-        );
-        assert_eq!(
-            fired_over(&planted, &played.driver, shorter),
-            [STALE],
-            "{stall:?}"
-        );
+        let fired = |catalog, reports| fired_over(catalog, &played.driver, reports);
+        assert_eq!(fired(&shipped, shorter), QUIET, "{stall:?}");
+        assert_eq!(fired(&shipped, shorter + 1), [STALE], "{stall:?}");
+        let whole = listed(&played.driver.fired(&shipped));
+        assert_eq!(whole, [STALE], "{stall:?}");
+        assert_eq!(fired(&planted, shorter), [STALE], "{stall:?}");
     }
+}
+
+/// A suffix block that waits when a silent stall starts waits through it: a closed window takes no block for
+/// writing. Every status of the stall reads the one block pending and a lag older by one status period than the
+/// status before read, counted from the block's first record, which the INVALIDATE appended inside the Report
+/// period ahead of the stall. Neither row has fired through the status at the page's number, where the lag reads
+/// below it; the next status fires both, `suffix-flush-lag` beside the page.
+#[test]
+fn a_block_that_waits_when_a_silent_stall_starts_tickets_beside_the_page() {
+    let shipped = catalog();
+    let number = number();
+    let (driver, (sealed_ahead, stalled)) = tenure(4, |tenure| {
+        tenure.opened();
+        tenure.invalidate();
+        tenure.set_stall(Some(Stall::Silent));
+        let sealed_ahead = tenure.driver.sealed.len();
+        (sealed_ahead, tenure.statuses(number / STATUS_US + PAST))
+    });
+    for (at, entry) in stalled.iter().enumerate() {
+        let age = (at as u64 + 1) * STATUS_US;
+        let read = (entry.serving, entry.report_age_us, entry.refusal);
+        let stalled = (
+            Some(State::Serving),
+            Some(age),
+            Some(Refusal::ReportTimeout),
+        );
+        assert_eq!(read, stalled, "status {at}");
+        assert_eq!(entry.suffix.blocks, Gauge::known(1, 8), "status {at}");
+        let lag = entry.suffix.flush_lag_us.expect("a lag");
+        assert!(age - PERIOD_US < lag && lag < age, "status {at}: {lag}");
+    }
+    let at_number = (number / STATUS_US) as usize;
+    let through = sealed_ahead + at_number;
+    assert_eq!(fired_over(&shipped, &driver, through), QUIET);
+    assert_eq!(fired_over(&shipped, &driver, through + 1), [STALE, LAG]);
+    assert_eq!(listed(&driver.fired(&shipped)), [STALE, LAG]);
 }
 
 /// The first status behind a stop over a device that answers is built on the round that submits the next Report,
@@ -457,14 +505,12 @@ fn the_page_fires_one_status_period_behind_its_number_for_both_stalls_and_for_no
 fn a_process_that_stood_still_past_the_number_pages_once_and_spends_its_tenure_s_page() {
     let number = number();
     let (driver, (stopped, sealed_stopped, resumed, stalled)) = tenure(4, |tenure| {
-        tenure.status();
-        tenure.status();
+        tenure.statuses(2);
         let stopped = tenure.resumed_behind(number + STATUS_US);
         let sealed_stopped = tenure.driver.sealed.len();
         let resumed = tenure.status();
         tenure.set_stall(Some(Stall::Silent));
-        let periods = number / STATUS_US + PAST;
-        let stalled: Vec<VolumeEntry> = (0..periods).map(|_| tenure.status()).collect();
+        let stalled = tenure.statuses(number / STATUS_US + PAST);
         (stopped, sealed_stopped, resumed, stalled)
     });
     let read = (stopped.serving, stopped.refusal);
@@ -472,8 +518,7 @@ fn a_process_that_stood_still_past_the_number_pages_once_and_spends_its_tenure_s
     let age = stopped.report_age_us;
     assert!(age.is_some_and(|age| age > number), "{age:?}");
     let shipped = catalog();
-    let quiet: [&str; 0] = [];
-    assert_eq!(fired_over(&shipped, &driver, sealed_stopped - 1), quiet);
+    assert_eq!(fired_over(&shipped, &driver, sealed_stopped - 1), QUIET);
     assert_eq!(fired_over(&shipped, &driver, sealed_stopped), [STALE]);
     let served = (resumed.serving, resumed.tenure, resumed.refusal);
     assert_eq!(served, (Some(State::Serving), stopped.tenure, None));

@@ -3182,7 +3182,8 @@ fn the_counters_follow_each_contract_resets_table() {
     assert_eq!(refusals(named), []);
 }
 
-fn row_at(catalog: &Value, id: &str) -> usize {
+/// The index of the row `id` among `catalog`'s rows.
+pub(crate) fn row_at(catalog: &Value, id: &str) -> usize {
     let rows = catalog["rows"].as_array().unwrap();
     rows.iter().position(|row| row["id"] == id).unwrap()
 }

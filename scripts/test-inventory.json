@@ -5663,6 +5663,7 @@
             "net::takeover_history_tests::activate_stops_an_attach_that_opened_with_no_write_under_no_source",
             "net::takeover_history_tests::alarm_histories::a_duties_run_tenure_at_a_full_chain_fires_publication_stuck_while_its_publication_is_held",
             "net::takeover_history_tests::alarm_histories::each_single_shard_history_fires_exactly_its_expected_alarm_rows",
+            "net::takeover_history_tests::alarm_histories::device::a_block_that_waits_when_a_silent_stall_starts_tickets_beside_the_page",
             "net::takeover_history_tests::alarm_histories::device::a_process_that_stood_still_past_the_number_pages_once_and_spends_its_tenure_s_page",
             "net::takeover_history_tests::alarm_histories::device::a_serving_owner_whose_device_stalls_keeps_its_tenure_and_serves_on_once_the_device_answers",
             "net::takeover_history_tests::alarm_histories::device::a_tenure_whose_device_answers_fires_no_row_while_it_serves_nothing_and_under_invalidates",

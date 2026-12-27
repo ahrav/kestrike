@@ -33,7 +33,7 @@ shard, and every shard of the host moves once its heartbeats stop.
 | --- | --- | --- | --- | --- |
 | `volume-lost` | page | The loop reads an active volume lost: EC2 state `error` on `loss_ticks` (2) consecutive complete observations. For a record of shared reach, a loss alone provisions a replacement while the shard's generation is below the last one a replacement can activate, and none at that generation, and a loss beside another impaired or lost volume holds it; a record of `Instance` or `Attached` reach is retained for every evidence (`loss::decide`): its row reads `LossUnconfirmed` until the loss is decided and then, while its owner's host answers, `Protected`, or `Initial` at `E = 0`; while that host does not answer, outside the loop's warm-up, the row stays at `LossUnconfirmed`. The alarm reads a zone count (`zones.volumes.lost`), which counts each of these cases, and names no volume. The count takes the active volume of every shard the tick read by that volume's health, whatever state the shard's row reads (`Builder::shard` in `failover/report/status/build.rs`), and the plan reads a retirement request ahead of the receipt and of the volume's health (`assess` in `failover/zone_loop/plan.rs`). So a lost volume whose owner's entry requests retirement counts here while its row reads `RetirementRequested`, and while the row reads so the plan advances no replacement for the shard (`replacements` in the same file). | the shard rows' `state` (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, or `RetirementRequested` in front of a lost volume); the zone's volumes joined with their status checks, and the id of each one in state `error` (step G1); the rows of the table in step G1's Deviation, which judge each recorded volume; the count is `zones.volumes.lost`, which `status.json` prints as `part.volumes.lost` beside the other three counts of volumes by health ([reading the reconciler status](README.md#reading-the-reconciler-status)) | A row that reads `Replacing` or `LossUnconfirmed`: [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone). A row that reads `ReplacementHeld`: [RB-correlated-hold](RB-correlated-hold.md), from its step 1. A row that reads `ReplacementExhausted`, which `replacement-exhausted` pages as well: [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation). Each recorded volume goes by the table in step G1's Deviation, behind the row's procedure: where a row of that table says lone loss, [RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies. A row that reads `RetirementRequested`: the lost volume can be its active volume, and no replacement advances while the request stands, so [RB-retirement](RB-retirement.md) serves the request, which its Entry conditions admit by the row's state, and whose step 3 first holds, at no exit and whatever the list reads, a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds. Step 1 of [RB-correlated-hold](RB-correlated-hold.md) lists the row with the zone's impaired and lost volumes and reads `replacement#<shard>` behind it: for a request that step 3's first decision holds, that procedure's steps 1 and 2 read and record only, release nothing and escalate, and its step 4 leaves the shard's receipt held; for every other request, with two or more volumes in that list, or with a receipt that reads `held: true`, that procedure goes on from its step 1 beside the retirement. Behind the `RetirementRequested` row its steps 1 to 3, which write nothing, run as they stand, and [its step 4](RB-correlated-hold.md#step-4-release-the-hold), the release, runs on shared reach for every held receipt one generation above the shard record once its step 3 found the shard's active volume lost and the Target proof holds: the retirement takes no exit beside a held receipt until that release, and where no diagnosis found the active volume lost the hold stays and the request goes to that procedure's escalation. With the row's volume alone in the list and no held receipt, step 1's invariant of two volumes does not hold and its Deviation, which speaks of a held replacement, does not apply: record the list, stop that procedure there and follow [RB-retirement](RB-retirement.md) alone, beside the rows of step G1's table for the volume. |
 | `read-defect` | ticket | A read of the tenure failed its header or chunk check, and the count rose once for that read. A rise can be a read the client saw as a miss: a get that finds at its object's first extent a header of another key's record of its own extent's length and of the object's count of extents ends `Missing` and counts here; one of another count of extents fails its length check ahead of the key's comparison, ends `IntegrityError` and counts here too. Such a record has four causes: a write the device acknowledged and did not keep, or laid elsewhere; a warm load that restored the object's index entry over a unit a later fill took; a write of a deposed owner that the device served behind the fence; and a collision of two keys' fingerprints, where a get of one key reads the other's record and counts once. A read that the device answered from another extent can give the same reading and leaves both records as they were: a later read of the object can complete, and that does not clear the rise. `{oncall}` reads a rise as a defect of the volume until a read of the volume shows otherwise, records the rising series with its tenure (`entries.tenure`) and its volume, and neither dismisses a first-extent miss as a collision nor reads every rise as a lost write. The report entry's warm-load account (`entries.retention`), which is fixed for the tenure, and its last recovery attempt (`entries.recovery`) are context for the causes: neither attributes one rise, and neither clears a rise by itself. The volume status that step G1 reads does not show which key's record an extent holds and does not by itself clear a rise, and a read of that record on the serving device is `TBD - BLOCKS EXECUTION`, so a rise that continues is escalated with the volume, as the procedure says. A tenure's first reading above zero counts as a rise where the monitor holds no earlier reading of the count for that host, shard and volume at the tenure, and holds the report of the same writer boot one sequence below it with no entry of the shard at the tenure on any volume; that rise starts a firing unless the row is already firing for that host, shard and volume. The whole reading is then the tenure's failed reads up to that report: behind a restart or a takeover it can be the reads that failed between the tenure's first serving turn and its first sealed report, and the reading does not date them. No entry in the report below does not show that the tenure is new: a monitor that holds no earlier report of the tenure can raise in this way defects that an earlier report carried. In every other case with no earlier reading held, the first reading is the series' baseline and fires nothing: on the first report of a writer boot, where the monitor does not hold the report one sequence below, and where that report held an entry of the tenure, whatever its counts read. So where this guide is open behind a restart or a takeover, `{oncall}` reads the earliest entry of the new tenure that the reports at hand show with a count, whether or not the row fired on it: a count above zero of `entries.read_defects` there, read beside `entries.served` and `entries.tenure`, is defects of that tenure, since the count starts at zero with the tenure and never falls; where no report at hand shows such an entry, `{oncall}` records that. | `entries.read_defects` | Observation; escalate to `{escalation_provider}` with the volume when the count keeps rising. Behind the escalation, step G3 scans an image of the volume; its report neither names the record a counted read failed on nor clears the rise. A shard row that reads `VolumeImpaired`: [RB-hold-device](RB-hold-device.md#an-impaired-volume). |
-| `owner-report-stale` | page | The last Report that showed a serving owner holding is more than 60 s old (the owner's number, once per tenure). `entries.report_age_us` counts on the owner's serving clock from the submission of that Report, on an entry whose `entries.serving` reads `serving`, and each such Report starts it again (`authority_report_on` in `storage/volume/authority.rs`). A serving owner submits a Report every Report period whatever it serves, so the age stays below its period plus one Report's answer while its device answers. Where a serving owner's device completes no commands, or fails every command including the reservation's Reports with a status that neither aborts nor deposes, the window closes and the owner keeps custody and its tenure; when the Report's age stays above the page's bound the alarm pages, and the event is no recovery event of the product until a person acts on the page. The row fires once for the tenure, on the first report whose age stands above the number: a second stall of the same tenure raises nothing more. It also fires on the first report behind a stop of the owner's process that outlasted the number over a device that answers, since that report is built ahead of the next Report's answer: the operator finds the next report with no refusal and a young age, and the page has spent the tenure's one firing. [Its section](#a-serving-owner-whose-report-has-aged-past-the-bound) states the premise of the number and for whom the row is silent. | `entries.report_age_us`, `entries.serving`, `entries.refusal`, `entries.tenure`, `entries.withdrawal` and `entries.exit` across reports of the tenure | [Its section](#a-serving-owner-whose-report-has-aged-past-the-bound), from step R1: it reads and escalates, and this page licenses no act; the stop its step R3 names is [step T2 of RB-blocker](RB-blocker.md#step-t2-stop-the-stalled-owner-process), under that step's own authority, which this page's reading does not meet. A shard row that reads `VolumeImpaired`: [RB-hold-device](RB-hold-device.md#an-impaired-volume). |
+| `owner-report-stale` | page | The last Report that showed a serving owner holding is more than 60 s old (the owner's number, once per tenure). `entries.report_age_us` counts on the owner's serving clock from the submission of that Report, on an entry whose `entries.serving` reads `serving`, and each such Report starts it again (`authority_report_on` in `storage/volume/authority.rs`). A serving owner submits a Report every Report period whatever it serves, so while its device answers the age stays within the larger of its Report period and its Report deadline, plus one deadline. Where a serving owner's device completes no commands, or fails every command including the reservation's Reports with a status that neither aborts nor deposes, the window closes and the owner keeps custody and its tenure; when the Report's age stays above the page's bound the alarm pages, and the event is no recovery event of the product until a person acts on the page. The row fires once for the tenure, on the first report whose age stands above the number: a second stall of the same tenure raises nothing more. It can also fire behind a stop of the owner's process that outlasted the number over a device that answers, on a report sealed from the first status behind the stop, which is built ahead of the next Report's answer: that report reads `entries.refusal` `admission`, the operator finds the next report with no refusal and a young age, and the page has spent the tenure's one firing. [Its section](#a-serving-owner-whose-report-has-aged-past-the-bound) states the premise of the number and for whom the row is silent. | `entries.report_age_us`, `entries.serving`, `entries.refusal`, `entries.tenure`, `entries.withdrawal` and `entries.exit` across reports of the tenure | [Its section](#a-serving-owner-whose-report-has-aged-past-the-bound), from step R1: it reads and escalates, and this page licenses no act; the stop its step R3 names is [step T2 of RB-blocker](RB-blocker.md#step-t2-stop-the-stalled-owner-process), under that step's own authority, which this page's reading does not meet. A shard row that reads `VolumeImpaired`: [RB-hold-device](RB-hold-device.md#an-impaired-volume). |
 
 ### Step G1: Read the alarm's series
 
@@ -231,8 +231,8 @@ shard, and every shard of the host moves once its heartbeats stop.
 the time on the owner's serving clock since the submission of the last Report that showed the owner's own pair
 holding (`authority_report_on` in `storage/volume/authority.rs`). Each such Report starts the owner's serving
 window anew. A serving owner submits a Report every Report period whatever it serves (`authority_report_due` in
-the same file), so while its device answers the age stays below its Report period plus one Report's answer, for
-a tenure that serves nothing as for one under writes.
+the same file), so while its device answers the age stays within the larger of its Report period and its Report
+deadline, plus one deadline, for a tenure that serves nothing as for one under writes.
 
 Where a serving owner's device completes no commands, or fails every command including the reservation's
 Reports with a status that neither aborts nor deposes, the window closes and the owner keeps custody and its
@@ -273,22 +273,27 @@ The row is silent for:
   The ticket `owner-stalled` reads such a tenure's flat count of reads
   ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true)).
 
-Two tickets can read the same event beside the page. Where the reconciler reads host reports, `shard-recovering`
+Three tickets can read the same event beside the page. Where the reconciler reads host reports, `shard-recovering`
 counts the shard in class `recovering`, by zone and with no shard named
-([RB-blocker](RB-blocker.md#a-shard-that-stays-recovering)). Where a suffix block waited when the window closed,
+([RB-blocker](RB-blocker.md#a-shard-that-stays-recovering)). `owner-stalled` tickets the tenure once six of its
+reports show no rise of its completed reads, as it does for an idle owner; step T1 of
+[its section](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true) reads an owner that answers
+each read with an error as no stall of that procedure. Where a suffix block waited when the window closed,
 `suffix-flush-lag` tickets the tenure ([RB-route-recovery](RB-route-recovery.md)).
 
 ### Step R1: Compare the installed row with the owner's configuration
 
 - **Effect:** READ-ONLY
 - **Precondition:** the page fired. The step is taken again, with no page, behind each change of an owner's
-  configuration, of the alarm catalog or of the status period.
+  configuration, of the alarm catalog or of the status period, for each owner that `{owner_inventory}` names;
+  steps R2 and R3 are taken on a page alone.
 - **Target proof:** the alarm's series names the host, the shard and the volume, and `{owner_inventory}` names
   that owner's configuration on that host.
 - **Action:** read the row as the deployment's evaluator holds it, its `where`, its `condition`, its `window`
   and its `severity`. The command that prints an installed row: `TBD - BLOCKS EXECUTION` (no evaluator ships on
   this tree; the tree's row stands in `crates/kestrike/src/failover/report/alarms.json`). Read the owner's
-  bounds on its host:
+  bounds on its host, as the owner's user or as root, since the owner refuses a configuration that its group or
+  others can read:
   `grep -E '^(window_us|report_period_us|report_deadline_us|clock_error_us)=' {owner_config}`.
   Hold the row's number against them: it stands at or above the four figures together plus the staleness bound
   of 3 s, which twice `window_us` plus 3 s covers.
@@ -298,8 +303,10 @@ counts the shard in class `recovering`, by zone and with no shard named
 - **Deviation:** the number stands below what the owner's window needs: a Report answered inside its deadline
   can renew the window while the page fires, so the page does not show the event of this section. Record the
   figures and escalate to `{escalation_owner}`: the number is raised by a change of the catalog ahead of serving
-  with that window, and nobody shortens a serving window to fit the catalog. The installed row differs from the
-  tree's: record both and escalate the same way.
+  with that window, and nobody shortens a serving window to fit the catalog. The installed row is unread, or
+  differs from the tree's: record which, hold the tree's row against the figures and escalate the same way. The
+  file prints fewer than the four figures: it is no whole configuration of this owner; record what it prints
+  and escalate the same way. On a page, each of these is recorded and the reading goes on at step R2.
 - **Retry or reconcile:** read both again behind a change of either.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the row as read, the four figures and the comparison.
@@ -307,20 +314,24 @@ counts the shard in class `recovering`, by zone and with no shard named
 ### Step R2: Read the owner's entry
 
 - **Effect:** READ-ONLY
-- **Precondition:** step R1 holds.
+- **Precondition:** the page fired and step R1 was taken.
 - **Target proof:** the owner entry of the alarm's series, on reports of one `writer.boot` and one
   `entries.tenure`.
-- **Action:** read the fields of the table's "Read first" column on the firing report and on each later report
+- **Action:** read the fields of the table's "Read first" column on the firing report and on the next report
   of the tenure ([reading a host report](README.md#reading-a-host-report)), and the volume's status checks:
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`.
-- **Expected invariant:** the entry reads `serving`, the firing tenure and a refusal, and its age rises by the
-  time between two reports.
+- **Expected invariant:** both reports read `serving`, the firing tenure and a refusal, `report-timeout` or
+  `report-malformed`, and the age rises by the time between them.
 - **Timeout:** none.
-- **Deviation:** a later report reads no refusal and an age below the number: a Report showed the owner holding
-  again, the window renewed and the event ended with no act; record both reports. The entry reads another
-  tenure, a withdrawal or an exit: the tenure ended; read the row that fired on its end. The age reads null: one
-  of the first three silences holds now; record the report. A shard row that reads `VolumeImpaired`:
-  [RB-hold-device](RB-hold-device.md#an-impaired-volume).
+- **Deviation:** the next report reads no refusal and an age below the number: a Report showed the owner holding
+  again, the window renewed and the event ended with no act. Where the firing report's refusal reads
+  `admission`, it is the late page behind a stop of the owner's process, which the table's line states. In both
+  cases record both reports and that the tenure's page is spent, and tell `{escalation_owner}` the series: a
+  later stall of this tenure pages nothing. The entry reads another tenure, a withdrawal or an exit: the tenure
+  ended and this section ends; the alarm that fired on its end leads by its own guide's line, and where none
+  fired, escalate to `{escalation_owner}` with the reports. The age reads null: one of the first three silences
+  holds now; record the report. No next report of the tenure arrives: record the firing report and escalate to
+  `{escalation_owner}`.
 - **Retry or reconcile:** read the next report.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the reports read and the EC2 reply.
@@ -328,7 +339,7 @@ counts the shard in class `recovering`, by zone and with no shard named
 ### Step R3: Name the act and escalate
 
 - **Effect:** READ-ONLY
-- **Precondition:** step R2: the entry still reads `serving`, the firing tenure and a refusal.
+- **Precondition:** step R2: both reports read `serving`, the firing tenure and a refusal.
 - **Target proof:** the reports step R2 read.
 - **Action:** escalate to `{escalation_provider}` with the volume and the EC2 reply, and to `{escalation_owner}`
   with the reports. An alarm confers no authority, and this section licenses no act. The act that ends the
@@ -337,9 +348,10 @@ counts the shard in class `recovering`, by zone and with no shard named
   [step T2 of RB-blocker](RB-blocker.md#step-t2-stop-the-stalled-owner-process) marks the stop of a stalled
   owner's process with its effect class and as TWO-PERSON-REQUIRED, with `{oncall}` as requester and
   `{approver}`. It is a stop request, which the serving loop of such an owner reads at its next turn, and no
-  end of the owner's child from outside its supervisor. Step T2 proves its stall by reads that stay unanswered,
-  where this owner answers each read with a refusal, so that step does not license the stop on this page. The
-  command and the authority for it: `TBD - BLOCKS EXECUTION`.
+  end of the owner's child from outside its supervisor. Step T2's authority covers the stall that its step T1
+  proves, by reads that stay unanswered, and no other: this owner answers each read with a refusal, so that
+  step does not run on this page. The command and the authority for a stop on this page's reading:
+  `TBD - BLOCKS EXECUTION`.
 - **Expected invariant:** ownership stays as the records name it, and the owner keeps custody and its tenure.
 - **Timeout:** none.
 - **Deviation:** the device answers again while the escalation stands: step R2's first deviation.

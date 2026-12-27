@@ -14,7 +14,9 @@ const LAG: &str = "suffix-flush-lag";
 /// The serving windows the tree's configurations hold, in microseconds. The configuration reader's sample states
 /// its own. The other two stand in modules this one cannot name, so each is a mirrored figure: the gated owner's
 /// `WINDOW_US` of `storage/device/spdk/hardware_tests/gated/owner.rs` and the soak store's `TENANCY_WINDOW_US` of
-/// `soak/store.rs`. A fixture's window is no configuration.
+/// `soak/store.rs`. This case reads no change of either; the word table of the route guides holds both lines
+/// beside the guide's sentence on the window. The lab owner's cases write a configuration text of their own with
+/// the same window, in another crate, which no check holds to the number. A fixture's window is no configuration.
 fn configured_windows() -> [u64; 3] {
     let sample = (crate::host::config::tests::VALID.lines())
         .find_map(|line| line.strip_prefix("window_us="))
@@ -64,8 +66,7 @@ fn the_page_on_a_report_s_age_covers_twice_the_largest_configured_window_and_the
 /// the one row of the catalog that reads the field, on a number labelled assumed, at ticket severity.
 #[test]
 fn the_flush_lag_alarm_the_contract_s_omitted_list_names_is_the_one_row_on_the_field() {
-    let contract: Value =
-        serde_json::from_str(super::REPORT_CONTRACT).expect("the report contract");
+    let contract = super::report_contract();
     let omitted = contract["omitted"].as_array().expect("the omitted list");
     let named: Vec<&str> = (omitted.iter().filter_map(Value::as_str))
         .filter(|line| line.contains("an alarm on entries.suffix.flush_lag_us"))
