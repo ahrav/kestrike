@@ -657,12 +657,8 @@ fn mounted(host: &Host, table: &str) {
 /// A state of [`UNSHOWN`] by its name, with whether every record of the state's table parses, and the step that takes a scratch host there from its plain table. A hosted start's check of its paths holds the table to that reading record by record ([`Host::proc_mounts`]), ahead of the host's check.
 type Unshown = (&'static str, bool, fn(&Host));
 
-/// Four states of a scratch host in which its two ID files read as [`host`] wrote them and the bind module's reading shows no instance and boot IDs: a `tmpfs` mount at the board asset tag's file; no mount table; the plain table ahead of a record that is cut ahead of its ` - ` separator, at a place beside both files, which the table's check rejects; and the plain table ahead of [`SHARED_ID`], whose records all parse and which the check rejects. The first state rejects a check that judges the boot ID's cover alone; the second rejects one that takes the files as they stand where the mount table cannot be read, the third one that takes them where a record does not parse, and the fourth one that takes them where every record parses and the table fails its check, as a reading of the table record by record does.
-pub(super) const UNSHOWN: [Unshown; 4] = [
-    ("a mount at the board asset tag", true, |host| {
-        let line = "tmpfs /sys/devices/virtual/dmi/id/board_asset_tag tmpfs rw 0 0\n";
-        mounted(host, &format!("{TABLE}{line}"));
-    }),
+/// Three states of a scratch host in which its two ID files read as [`host`] wrote them and the bind module's reading shows no instance and boot IDs: no mount table; the plain table ahead of a record that is cut ahead of its ` - ` separator, at a place beside both files, which the table's check rejects; and the plain table ahead of [`SHARED_ID`], whose records all parse and which the check rejects. The first state rejects a check that takes the files as they stand where the mount table cannot be read, the second one that takes them where a record does not parse, and the third one that takes them where every record parses and the table fails its check, as a reading of the table record by record does. A mount over an ID's file, under which a host shows no IDs as well, is a row of [`COVERS`].
+pub(super) const UNSHOWN: [Unshown; 3] = [
     ("no mount table", false, |host| {
         std::fs::remove_file(host.proc.join("thread-self/mountinfo")).unwrap();
     }),
@@ -888,7 +884,7 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// The port attaches only from an inventory of this instance and boot that records an ENI, and only on a host that shows its instance and boot IDs. Under each state of [`UNSHOWN`] the two files read as the inventory records them and the host's check refuses the inventory that attached. Each state's table parses record by record exactly where the state says so, which tells a table that fails its check from one that holds a cut record.
+/// The port attaches only from an inventory of this instance and boot that records an ENI, and only on a host that shows its instance and boot IDs. Under each mount of [`COVERS`] and each state of [`UNSHOWN`] the two files read as the inventory records them and the host's check refuses the inventory that attached. Each state's table parses record by record exactly where the state says so, which tells a table that fails its check from one that holds a cut record.
 #[test]
 fn only_a_current_inventory_with_an_eni_attaches() {
     let (host, root) = host();
@@ -934,12 +930,6 @@ fn only_a_current_inventory_with_an_eni_attaches() {
             "a mount over {file}"
         );
     }
-    std::fs::remove_file(&table).unwrap();
-    assert_eq!(
-        current_eni(&host, &current).err(),
-        Some(DataplaneError::Inventory("host")),
-        "no mount table"
-    );
     std::fs::write(&table, MOUNTS).unwrap();
     assert!(current_eni(&host, &current).is_ok(), "the table restored");
     let unshown = Some(DataplaneError::Inventory("host"));

@@ -2343,7 +2343,8 @@ fn a_start_that_overlaps_another_is_refused_and_reaches_no_stage() {
 /// the process's one environment is not reserved, so a start with this
 /// boot's inventory runs behind a stale inventory's refusal. A host shows
 /// no IDs where the boot ID's file cannot be read and, with both files
-/// reading as the inventory records them, under each state of [`UNSHOWN`].
+/// reading as the inventory records them, under each mount of [`COVERS`]
+/// and each state of [`UNSHOWN`].
 /// Under a check that passes one of those states, the start runs its
 /// stages over an inventory that is not shown to be this boot's.
 #[cfg_attr(
