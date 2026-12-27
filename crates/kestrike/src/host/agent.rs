@@ -366,6 +366,7 @@ struct Acked {
     boot: [u8; 16],
     highest_stamp: u64,
     sequence: u64,
+    at: u64,
 }
 
 struct Prepared {
@@ -442,6 +443,7 @@ pub struct Agent {
     roster: Vec<Host>,
     /// The other hosts of the last sync's placement, in host order.
     placed: Vec<Host>,
+    zone: Vec<(Host, Partition)>,
     retired: Vec<Host>,
     /// `acked` stores one entry per host in `placed` with a verified heartbeat, in host order.
     acked: Vec<Acked>,
@@ -569,6 +571,7 @@ impl Agent {
             owned: None,
             roster: Vec::new(),
             placed: Vec::new(),
+            zone: Vec::new(),
             retired: Vec::new(),
             acked: Vec::new(),
             sequence: 0,
@@ -778,13 +781,20 @@ impl Agent {
             }
         }
         let free = MAX_PROBERS.saturating_sub(kept.len());
-        let unit = |&(host, partition): &(Host, Partition)| {
-            (self.retired.binary_search(&host).is_ok(), partition.0)
+        let recent = |host: Host| {
+            let acked = self.acked.binary_search_by_key(&host, |acked| acked.host);
+            acked.is_ok_and(|at| {
+                self.turned_at.saturating_sub(self.acked[at].at) <= self.watch.reach()
+            })
         };
-        let mut units: BTreeMap<(bool, u32), (usize, usize)> = BTreeMap::new();
-        for retired in [false, true] {
+        let unit = |&(host, partition): &(Host, Partition)| {
+            let retired = self.retired.binary_search(&host).is_ok();
+            (2 * u8::from(retired) + u8::from(!recent(host)), partition.0)
+        };
+        let mut units: BTreeMap<(u8, u32), (usize, usize)> = BTreeMap::new();
+        for class in 0..4 {
             let listed = candidates.iter().map(unit);
-            for unit in listed.filter(|unit| unit.0 == retired) {
+            for unit in listed.filter(|unit| unit.0 == class) {
                 let order = units.len();
                 units.entry(unit).or_insert((order, 0)).1 += 1;
             }
@@ -1427,11 +1437,7 @@ impl Agent {
         }
     }
 
-    fn judge(
-        &self,
-        directory: &Directory<HostProjection>,
-        placement: &[(Host, Partition)],
-    ) -> Result<Judged, WatchRefusal> {
+    fn judge(&self, directory: &Directory<HostProjection>) -> Result<Judged, WatchRefusal> {
         let (own, held) = (&self.keys.own, self.version);
         if held.is_some_and(|held| directory.version() < held) {
             return Err(WatchRefusal::Version);
@@ -1450,7 +1456,8 @@ impl Agent {
                 peer.is_some_and(|peer| peer.beats_under(&beat) && peer.probes_under(&probe))
             });
             let same = repeats && peers.next().is_none() && keys(own.host).is_some() == self.listed;
-            return match same && placement == self.watch.placement() {
+            let zone = directory.zone_hosts().map(Self::listed);
+            return match same && zone.eq(self.zone.iter().copied()) {
                 true => Ok(Judged::Repeats),
                 false => Err(WatchRefusal::Divergent),
             };
@@ -1475,6 +1482,8 @@ impl Agent {
     fn take(&mut self, directory: &Directory<HostProjection>, beats: &[Host]) {
         self.version = Some(directory.version());
         self.listed = directory.keys().heartbeat(self.own).is_some();
+        self.zone.clear();
+        (self.zone).extend(directory.zone_hosts().map(Self::listed));
         self.keys.peers.clear();
         let taken = others(directory.keys(), self.own).map(|(host, beat, probe)| PeerKeys {
             host,
@@ -1486,10 +1495,19 @@ impl Agent {
         (self.acked).retain(|acked| beats.binary_search(&acked.host).is_err());
     }
 
+    fn listed(entry: &HostEntry) -> (Host, Partition) {
+        (entry.host, entry.placement.partition)
+    }
+
     fn sync(&mut self, sync: Synced<'_>, now: u64) -> Result<(), WatchRefusal> {
-        let placed = |entry: &HostEntry| (entry.host, entry.placement.partition);
-        let placement: Vec<(Host, Partition)> = sync.directory.zone_hosts().map(placed).collect();
-        let judged = self.judge(sync.directory, &placement)?;
+        let named = sync.records.iter().flat_map(|r| [Some(r.owner), r.standby]);
+        let mut named: Vec<Host> = named.flatten().collect();
+        named.sort_unstable();
+        let placement: Vec<(Host, Partition)> = (sync.directory.zone_hosts())
+            .filter(|entry| entry.placed(named.binary_search(&entry.host).is_ok()))
+            .map(Self::listed)
+            .collect();
+        let judged = self.judge(sync.directory)?;
         let (beats, probes): (&[Host], &[Host]) = match &judged {
             Judged::Repeats => (&[], &[]),
             Judged::Takes { beats, probes } => (beats, probes),
@@ -1653,6 +1671,7 @@ impl Agent {
             boot,
             highest_stamp,
             sequence,
+            at: now,
         };
         let (acked, outside) = match self.watch.admit(bytes, key, now) {
             Ok(h) => (kept(h.host, h.boot, h.booted_at_us, h.sequence), None),
@@ -1673,6 +1692,7 @@ impl Agent {
                 if kept.boot == acked.boot {
                     let raised = acked.sequence > kept.sequence;
                     kept.sequence = kept.sequence.max(acked.sequence);
+                    kept.at = if raised { now } else { kept.at };
                     raised
                 } else if admitted_by_table || later_boot || acks_recent_heartbeat {
                     *kept = Acked {

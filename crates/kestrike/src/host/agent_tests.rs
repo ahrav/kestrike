@@ -4226,14 +4226,18 @@ fn sparse_placement(partitions: u64) -> Vec<(Host, Partition)> {
     placement
 }
 
-fn standby_over(
-    placement: &[(Host, Partition)],
-    retired: &[u64],
-    (owner, rounds): (u64, u32),
-) -> Agent {
+fn wide(rounds: u32) -> WatchBounds {
     let mut watch = bounds();
     watch.detect.hosts = 64;
     watch.arbiter.rounds = rounds;
+    watch
+}
+
+fn standby_over(
+    placement: &[(Host, Partition)],
+    retired: &[u64],
+    (owner, watch): (u64, WatchBounds),
+) -> Agent {
     let records = [record(1, owner, Some(OWN))];
     let mut agent = Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
@@ -4266,9 +4270,29 @@ fn asked_by(out: &Outputs) -> Vec<u64> {
 }
 
 fn nominated_by(agent: &mut Agent, answering: [u64; 2], until: u64) -> Option<u64> {
+    nominated_beside(agent, answering, &[], until)
+}
+
+fn nominated_beside(
+    agent: &mut Agent,
+    answering: [u64; 2],
+    beating: &[u64],
+    until: u64,
+) -> Option<u64> {
     let mut replies = Vec::new();
     for now in (10..=until).step_by(10) {
-        let out = at(agent, now, &replies);
+        let beats: Vec<Vec<u8>> = (beating.iter())
+            .map(|&sender| sealed(&header(sender, 7, now), &[], OWN))
+            .collect();
+        let out = agent.turn(
+            now,
+            Inputs {
+                heartbeats: &slices(&beats),
+                probes: &slices(&replies),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
         if !nominations(&out).is_empty() {
             return Some(now);
         }
@@ -4291,12 +4315,37 @@ fn a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_
     // probers answer the same request by 280, so the next tick nominates the owner by 290 for every pair of
     // places among the 30 silent hosts.
     let nominated_at = |a: u64, b: u64| {
-        let mut agent = standby_over(&sparse_placement(2), &[], (11, 3));
+        let mut agent = standby_over(&sparse_placement(2), &[], (11, wide(3)));
         nominated_by(&mut agent, [40 + a, 60 + b], 290)
     };
     for (a, b) in (0..16).flat_map(|a| (0..16).map(move |b| (a, b))) {
         assert!(nominated_at(a, b).is_some(), "places {a} and {b}");
+        let mut agent = standby_over(&sparse_placement(2), &[], (11, wide(3)));
+        let probers = [40 + a, 60 + b];
+        assert_eq!(
+            nominated_beside(&mut agent, probers, &probers, 40),
+            Some(40),
+            "places {a} and {b}: the two probers' heartbeats of each window rank them ahead of the 30 silent \
+             hosts, so the request of 30 asks both"
+        );
     }
+    let mut agent = standby_over(&sparse_placement(2), &[], (11, wide(3)));
+    assert_eq!(nominated_beside(&mut agent, [0, 0], &[50, 70], 20), None);
+    let beats = [50, 70].map(|sender| sealed(&header(sender, 7, 30), &[], OWN));
+    let first = agent.turn(
+        30,
+        Inputs {
+            heartbeats: &slices(&beats),
+            clock: clock(30),
+            ..Inputs::NONE
+        },
+    );
+    assert_eq!(
+        asked_by(&first),
+        [41, 42, 43, 50, 61, 62, 63, 70],
+        "hosts 50 and 70 sent a heartbeat in each window: the request asks them and, behind them, the three \
+         silent hosts of each partition that the rotation has reached"
+    );
     assert_eq!(
         nominated_at(1, 4),
         Some(40),
@@ -4309,7 +4358,7 @@ fn a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_
     );
     let apart: Vec<(Host, Partition)> = (1..=11).map(|h| (host(h), Partition(h as u32))).collect();
     for (a, b) in (3..=11).flat_map(|a| (a + 1..=11).map(move |b| (a, b))) {
-        let mut agent = standby_over(&apart, &[], (2, 1));
+        let mut agent = standby_over(&apart, &[], (2, wide(1)));
         assert!(
             nominated_by(&mut agent, [a, b], 70).is_some(),
             "hosts {a} and {b}: nine prober partitions of one host and eight places, so the request of 30 asks \
@@ -4323,57 +4372,48 @@ fn a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_ho
     use Reading::{Alive, Unknown};
     type Row = (
         &'static str,
-        (u64, u64),
+        u64,
         &'static [&'static [(u64, Reading)]],
         [u64; 8],
     );
     let rotation = [42, 43, 44, 45, 62, 63, 64, 65];
-    let rows: [Row; 9] = [
-        ("no answer", (2, 0), &[&[]], rotation),
-        ("an UNKNOWN answer", (2, 0), &[&[(41, Unknown)]], rotation),
-        ("an ALIVE answer", (2, 0), &[&[(41, Alive)]], rotation),
+    let rows: [Row; 8] = [
+        ("no answer", 2, &[&[]], rotation),
+        ("an UNKNOWN answer", 2, &[&[(41, Unknown)]], rotation),
+        ("an ALIVE answer", 2, &[&[(41, Alive)]], rotation),
         (
             "a DEAD answer",
-            (2, 0),
+            2,
             &[&[(41, SILENT)]],
             [41, 42, 43, 44, 45, 62, 63, 64],
         ),
         (
             "two DEAD answers of one partition",
-            (2, 0),
+            2,
             &[&[(41, SILENT), (42, SILENT)], &[(41, SILENT), (42, SILENT)]],
             [41, 43, 44, 45, 46, 63, 64, 65],
         ),
         (
             "a DEAD answer and then none",
-            (2, 0),
+            2,
             &[&[(41, SILENT)], &[]],
             [43, 44, 45, 46, 63, 64, 65, 66],
         ),
         (
             "a DEAD answerer that a sync moves beside the suspect",
-            (2, 0),
+            2,
             &[&[(41, SILENT)]],
             [43, 44, 45, 46, 62, 63, 64, 65],
         ),
         (
             "DEAD answers of three partitions under a quorum of two",
-            (3, 0),
+            3,
             &[&[(41, SILENT), (61, SILENT), (81, SILENT)]],
             [41, 42, 43, 61, 62, 63, 82, 83],
         ),
-        (
-            "fifteen retired hosts ahead of each partition's one other host",
-            (2, 15),
-            &[],
-            [41, 42, 43, 55, 61, 62, 63, 75],
-        ),
     ];
-    for (name, (partitions, retired), answers, expected) in rows {
-        let retired: Vec<u64> = (2..2 + partitions)
-            .flat_map(|p| 20 * p..20 * p + retired)
-            .collect();
-        let mut agent = standby_over(&sparse_placement(partitions), &retired, (11, 3));
+    for (name, partitions, answers, expected) in rows {
+        let mut agent = standby_over(&sparse_placement(partitions), &[], (11, wide(3)));
         let mut now = 0;
         let mut request = |agent: &mut Agent| loop {
             now += 10;
@@ -4423,28 +4463,59 @@ fn a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_ho
     }
     let mut apart = vec![(host(OWN), Partition(9)), (host(11), Partition(1))];
     apart.extend((100..148).map(|h| (host(h), Partition(h as u32))));
-    let retired: Vec<u64> = (100..148).filter(|h| ![120, 147].contains(h)).collect();
-    let mut agent = standby_over(&apart, &[], (11, 3));
+    let listed = |retired: &[u64]| directory_stated(1, (&apart, &[]), retired, host_key, host_key);
+    let retired: Vec<u64> = (100..148).filter(|h| *h != 120).collect();
+    let mut agent = standby_over(&apart, &retired, (11, bounds()));
+    let mut records = vec![record(1, 11, Some(OWN))];
+    records.extend([2, 3].map(|shard| record(shard, 98 + u64::from(shard), None)));
+    for now in [10, 20] {
+        at(&mut agent, now, &[]);
+    }
     let again = agent.turn(
-        1,
+        21,
         Inputs {
             sync: Some(Synced {
-                records: &[record(1, 11, Some(OWN))],
-                directory: &directory_stated(1, (&apart, &[]), &retired, host_key, host_key),
+                records: &records,
+                directory: &listed(&retired[..46]),
             }),
-            clock: clock(1),
+            clock: clock(21),
             ..Inputs::NONE
         },
     );
     assert!(again.refused.is_empty(), "{:?}", again.refused);
-    for now in [10, 20] {
-        at(&mut agent, now, &[]);
-    }
+    let placed: Vec<u64> = (agent.watch().placement().iter())
+        .map(|(host, _)| host.get())
+        .collect();
     assert_eq!(
-        asked_by(&at(&mut agent, 30, &[])),
-        [100, 101, 102, 103, 104, 105, 120, 147],
-        "48 partitions of one host, 46 of them listed retired by a second directory of the version in force: \
-         the first request asks the two other hosts and six retired ones"
+        placed,
+        [OWN, 11, 100, 101, 120, 147],
+        "50 listed hosts under a bound of 12: the 44 retired hosts that no record names take no place, the \
+         owners 100 and 101 of shards 2 and 3 keep theirs, and host 147 takes one with the second directory of \
+         version 1, which lists it active"
+    );
+    let asked = at(&mut agent, 30, &[]);
+    let order: Vec<u64> = asked.probes.iter().map(|(to, _)| to.get()).collect();
+    assert_eq!(
+        order,
+        [120, 147, 100, 101],
+        "the request names the two hosts short of retired ahead of the two retired owners"
+    );
+    records.extend((4..11).map(|shard| record(shard, 98 + u64::from(shard), None)));
+    let over = agent.turn(
+        31,
+        Inputs {
+            sync: Some(Synced {
+                records: &records,
+                directory: &listed(&retired[..46]),
+            }),
+            clock: clock(31),
+            ..Inputs::NONE
+        },
+    );
+    assert_eq!(
+        over.refused,
+        [WatchRefusal::Placement],
+        "nine retired owners that records name stand in the placement: 13 hosts against the bound of 12"
     );
 }
 

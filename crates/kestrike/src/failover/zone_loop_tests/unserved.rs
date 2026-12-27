@@ -56,7 +56,17 @@ fn stop_after(
     owner: &[VolumeEntry],
     prepare: impl FnOnce(&mut Fixture),
 ) -> Run {
-    let mut stopped = Stopped::new(lost, silent, owner, prepare);
+    stop_among(1, lost, silent, owner, prepare)
+}
+
+fn stop_among(
+    shards: u32,
+    lost: &[u64],
+    silent: &[u64],
+    owner: &[VolumeEntry],
+    prepare: impl FnOnce(&mut Fixture),
+) -> Run {
+    let mut stopped = Stopped::new(shards, lost, silent, owner, prepare);
     let tick = stopped.run();
     Run {
         tick,
@@ -77,12 +87,13 @@ struct Stopped {
 
 impl Stopped {
     fn new(
+        shards: u32,
         lost: &[u64],
         silent: &[u64],
         owner: &[VolumeEntry],
         prepare: impl FnOnce(&mut Fixture),
     ) -> Self {
-        let mut fixture = Fixture::new(6, 1);
+        let mut fixture = Fixture::new(6, shards);
         warm(&mut fixture, 12);
         designate_all(&mut fixture);
         let record = record(&fixture);
@@ -237,9 +248,9 @@ struct Prober {
 }
 
 /// `lost_prober` loses the owner H2 and gives H6 the evidence of `prober`.
-fn lost_prober(prober: Prober) -> Run {
+fn lost_prober(prober: Prober, shards: u32) -> Run {
     let silent: &[u64] = if prober.silent { &[6] } else { &[] };
-    stop_after(&[2], silent, &[], |fixture| {
+    stop_among(shards, &[2], silent, &[], |fixture| {
         let listed = (fixture.world.instances.iter_mut())
             .find(|listed| listed.instance == instance(6))
             .unwrap();
@@ -308,9 +319,15 @@ fn a_retired_prober_counts_as_a_possible_prober_while_its_instance_runs() {
             unreachable,
         ),
     ] {
-        let run = lost_prober(prober);
+        let run = lost_prober(prober, 5);
         assert_eq!(run.tick.part.hosts.verdicts, [4, 2, 0, 0], "{prober:?}");
         assert_eq!(row(&run), expected, "{prober:?}");
+        let unnamed = lost_prober(prober, 1);
+        let read = match prober.retired {
+            true => unreachable,
+            false => expected,
+        };
+        assert_eq!(row(&unnamed), read, "no record names H6: {prober:?}");
     }
 }
 
@@ -320,10 +337,13 @@ fn a_retired_prober_counts_as_a_possible_prober_while_its_instance_runs() {
 fn the_control_that_reads_a_running_retired_prober_as_silent_reads_quorum_unreachable() {
     use crate::failover::zone_loop::plan::RUNNING_RETIRED_SILENT;
     RUNNING_RETIRED_SILENT.set(true);
-    let planted = lost_prober(Prober {
-        retired: true,
-        ..Prober::default()
-    });
+    let planted = lost_prober(
+        Prober {
+            retired: true,
+            ..Prober::default()
+        },
+        5,
+    );
     RUNNING_RETIRED_SILENT.set(false);
     assert_eq!(
         row(&planted),
@@ -363,17 +383,17 @@ fn quorum_unreachable_pages_for_a_silent_owner_and_for_no_outage_of_the_report_s
     let at = Blocker::QuorumUnreachable.position();
     let parts = |mut zone: Stopped| -> Vec<_> { (0..=30).map(|_| zone.tick().part).collect() };
     let fired = |parts: &[_]| fired_on_parts("quorum-unreachable", parts);
-    let silent = parts(Stopped::new(&[6], &[2], &[], |_| {}));
+    let silent = parts(Stopped::new(1, &[6], &[2], &[], |_| {}));
     assert!(silent.iter().all(|part| part.flags.reports));
     assert_eq!((silent[30].blockers[at], fired(&silent)), (1, 1));
-    let dark = parts(Stopped::new(&[6], &[], &[], |fixture| {
+    let dark = parts(Stopped::new(1, &[6], &[], &[], |fixture| {
         (fixture.world.faults.reports).extend((1..=6).map(host));
     }));
     assert!(dark.iter().all(|part| !part.flags.reports));
     assert_eq!(dark[30].hosts.verdicts, [0, 0, 0, 6]);
     assert!(dark.iter().all(|part| part.blockers[at] == 0));
     assert_eq!(fired(&dark), 0);
-    let unread = parts(Stopped::new(&[6], &[], &[], |fixture| {
+    let unread = parts(Stopped::new(1, &[6], &[], &[], |fixture| {
         let mut listing = listing(fixture.hosts, fixture.shards);
         listing.version += 1;
         listing.hosts[5].state = DirectoryState::Retired;
@@ -458,7 +478,7 @@ fn a_failed_instance_listing_reads_the_standby_unknown_ahead_of_the_quorum_premi
         (&[2][..], Blocker::StandbyStalled),
         (&[2, 6][..], Blocker::QuorumUnreachable),
     ] {
-        let mut stopped = Stopped::new(lost, &[], &[], retire);
+        let mut stopped = Stopped::new(5, lost, &[], &[], retire);
         let before = stopped.run();
         assert_eq!(before.part.hosts.verdicts, [4, 2, 0, 0], "{lost:?}");
         let complete = (ShardState::Protected, Some(complete));

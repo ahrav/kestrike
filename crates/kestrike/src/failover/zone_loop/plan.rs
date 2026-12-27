@@ -1215,12 +1215,13 @@ impl Tally {
     }
 }
 
-fn probes(view: &HostView) -> bool {
+fn probes(view: &HostView, named: bool) -> bool {
     #[cfg(test)]
     let (counted, retired_silent) = (LOST_PROBERS_COUNTED.get(), RUNNING_RETIRED_SILENT.get());
     #[cfg(not(test))]
     let (counted, retired_silent) = (false, false);
-    let retired_prober = view.entry.state == DirectoryState::Retired && !view.down;
+    let retired = view.entry.state == DirectoryState::Retired;
+    let retired_prober = retired && view.entry.placed(named) && !view.down;
     let silent = view.verdict == HostEvidence::Lost && !(retired_prober && !retired_silent);
     !silent || counted
 }
@@ -1234,6 +1235,7 @@ pub(super) struct Zone<'a> {
     warming: bool,
     hosts: BTreeMap<Host, &'a HostView>,
     probers: BTreeMap<u32, u32>,
+    recorded: BTreeSet<Host>,
     roles: BTreeMap<Host, Roles>,
     /// The shards whose record names a standby that their census entry does not name, with that standby.
     designations: BTreeSet<(Shard, Host)>,
@@ -1294,6 +1296,7 @@ impl<'a> Zone<'a> {
         }
         let mut designations = BTreeSet::new();
         let mut displaced = BTreeSet::new();
+        let mut recorded = BTreeSet::new();
         let mut unread = 0;
         for shard in &view.shards {
             unread += usize::from(shard.unread(census));
@@ -1301,6 +1304,7 @@ impl<'a> Zone<'a> {
                 continue;
             };
             let record = &records.record;
+            recorded.extend([Some(record.owner), record.standby].into_iter().flatten());
             roles.entry(record.owner).or_default().owned += 1;
             let slot = census.slot(record.shard).map(|slot| slot.host);
             if let Some(standby) = record.standby.filter(|&standby| slot != Some(standby)) {
@@ -1322,7 +1326,8 @@ impl<'a> Zone<'a> {
             .map(|host| (host.entry.host, host))
             .collect();
         let mut probers: BTreeMap<u32, u32> = BTreeMap::new();
-        for host in view.hosts.iter().filter(|host| probes(host)) {
+        let named = |host: &HostView| unread > 0 || recorded.contains(&host.entry.host);
+        for host in view.hosts.iter().filter(|host| probes(host, named(host))) {
             *probers.entry(host.entry.placement.partition.0).or_default() += 1;
         }
         Self {
@@ -1333,6 +1338,7 @@ impl<'a> Zone<'a> {
             warming: context.warming,
             hosts,
             probers,
+            recorded,
             roles,
             designations,
             displaced,
@@ -1924,7 +1930,9 @@ impl<'a> Zone<'a> {
         };
         let partition = |view: &&HostView| view.entry.placement.partition.0;
         let apart = partition(owner);
-        let standby = self.hosts.get(&standby).filter(|view| probes(view));
+        let named = |view: &&HostView| self.unread > 0 || self.recorded.contains(&view.entry.host);
+        let standby = self.hosts.get(&standby);
+        let standby = standby.filter(|view| probes(view, named(view)));
         let own = standby.map(partition);
         let spans = |(&at, &hosts): (&u32, &u32)| at != apart && hosts > u32::from(own == Some(at));
         let spanned = self.probers.iter().filter(|&entry| spans(entry));

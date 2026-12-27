@@ -3899,6 +3899,8 @@
             "host::agent::keys_tests::a_prober_whose_key_changes_votes_again_under_its_new_key",
             "host::agent::keys_tests::a_reply_to_a_request_sent_before_its_prober_s_probe_key_changed_is_unrequested",
             "host::agent::keys_tests::a_veto_cast_under_a_prober_s_earlier_probe_key_ends_with_that_key",
+            "host::agent::keys_tests::a_veto_stands_while_one_of_its_probers_stands_and_its_end_leaves_a_newer_cycle_open",
+            "host::agent::keys_tests::a_sync_ends_the_votes_and_bindings_of_the_probers_whose_probe_key_it_changes_and_no_others",
             "host::agent::keys_tests::a_running_host_whose_key_changes_reads_silent_until_both_sides_hold_the_new_key",
             "host::agent::keys_tests::a_sync_below_the_version_in_force_changes_nothing",
             "host::agent::keys_tests::the_version_in_force_is_the_last_accepted_one",
