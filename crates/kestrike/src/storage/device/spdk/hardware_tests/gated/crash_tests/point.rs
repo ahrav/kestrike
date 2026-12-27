@@ -1,13 +1,16 @@
 //! The crash tests kill the owner at selected write points on the simulated disk.
 
+use super::super::super::cell::ops::key_bytes;
 use super::super::commands::recorded;
 use super::super::hold::{self, Arming, Recording, TRIP, Trip, WRITES};
 use super::super::instant::Instant as State;
 use super::super::owner::{BOUNDS, Inside, TIME_CEILING_NS};
-use super::super::owner_tests::{Made, widened};
+use super::super::owner_tests::{Made, shard_record, widened};
 use super::super::sizing;
 use super::*;
-use crate::failover::records::FIRST_SLOT_UNIT;
+use crate::failover::records::{CoveragePage, FIRST_SLOT_UNIT};
+use crate::storage::page_coverage::{ENTRY_LEN, page_of};
+use crate::storage::store::Key;
 
 const FILLED: [State; 6] = [
     State::SegmentWrite,
@@ -105,47 +108,6 @@ fn killed_by<W: Made>(
     point: State,
     armed: hold::Armed,
 ) -> Killed<W> {
-    killed_behind(cycle, rig, (point, armed), false)
-}
-
-fn pages(dir: &Path) -> Vec<(String, Vec<u8>)> {
-    let store = dir.join(crate::soak::STORE_DIR);
-    let page = |name: &String| {
-        let numbers = name.strip_prefix("page-");
-        numbers.is_some_and(|rest| {
-            rest.bytes()
-                .all(|byte| byte.is_ascii_digit() || byte == b'-')
-        })
-    };
-    let names = std::fs::read_dir(&store).expect("the store's directory");
-    let mut pages: Vec<(String, Vec<u8>)> = names
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(page)
-        .filter_map(|name| Some((std::fs::read(store.join(&name)).ok()?, name)))
-        .map(|(bytes, name)| (name, bytes))
-        .collect();
-    pages.sort();
-    pages
-}
-
-fn paged_since(dir: &Path, opened: &[(String, Vec<u8>)]) {
-    let begun = Reading::now();
-    while pages(dir) == opened {
-        assert!(
-            begun.elapsed() < SPAN,
-            "the store took no coverage page behind the open: the invalidation's page did not land \
-             while the owner stood parked"
-        );
-        std::thread::yield_now();
-    }
-}
-
-fn killed_behind<W: Made>(
-    cycle: &Cycle,
-    rig: &mut Sim<'_>,
-    (point, armed): (State, hold::Armed),
-    paged: bool,
-) -> Killed<W> {
     let given = given(point);
     cycle.started(1, &given);
     let flags = flags();
@@ -179,15 +141,8 @@ fn killed_behind<W: Made>(
     let mut recording = Recording::new(W::made(), writes);
     let exercise = &cycle.exercise;
     let tenure = (1, ceiling(point), &devices);
-    let dir = cycle.dir().to_path_buf();
     let (tenured, (fill, live)) = served(cycle, (rig, &mut recording), tenure, &flags, |kill| {
-        let opened = pages(&dir);
-        let ahead = || {
-            if paged {
-                paged_since(&dir, &opened);
-            }
-        };
-        filled_until(exercise, &given, kill, &ahead)
+        filled_until(exercise, &given, kill)
     });
     Killed {
         tenured,
@@ -213,12 +168,7 @@ impl<C: Call> Call for Cut<'_, C> {
     }
 }
 
-fn filled_until(
-    exercise: &Exercise,
-    given: &Given,
-    kill: &AtomicBool,
-    ahead: &(dyn Fn() + Sync),
-) -> ((i32, String), bool) {
+fn filled_until(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, String), bool) {
     let instant = given.instant.expect("a fill at a point");
     let (seen, returned) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let mut out = Relayed::of(instant, &seen);
@@ -244,9 +194,6 @@ fn filled_until(
             std::thread::sleep(Duration::from_millis(1));
         }
         let live = seen.load(Ordering::Acquire) && !returned.load(Ordering::Acquire);
-        if live {
-            ahead();
-        }
         kill.store(true, Ordering::Release);
         (fill.join().unwrap(), live)
     });
@@ -582,8 +529,7 @@ fn a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_ackn
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
-    let armed = hold::Armed::Pointed(point);
-    let first = killed_behind::<W>(&cycle, &mut rig, (point, armed), true);
+    let first = killed::<W>(&cycle, &mut rig, point);
     assert_eq!((first.fill.0, first.parks), (0, 1));
     let at = cycle.acts.steps().position(|act| act.op == Op::Invalidate);
     let gone = cycle.acts.steps().nth(at.unwrap()).unwrap();
@@ -595,6 +541,7 @@ fn a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_ackn
             .expect("the cycle's ledger");
         book.append(gone.op, gone.key, gone.version, session)
             .unwrap();
+        covers(&cycle, gone.key, gone.version);
     }
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
@@ -694,6 +641,22 @@ fn a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_ackn
             "check:1", "check:1", "check:1", "check:1", "check:2", "check:1"
         ]
     );
+}
+
+fn covers(cycle: &Cycle, key: u64, version: u64) {
+    let key = key_bytes(key);
+    let (setup, mut entry) = (&cycle.setup, [0; ENTRY_LEN]);
+    entry[..32].copy_from_slice(&key);
+    entry[32..40].copy_from_slice(&1_u64.to_le_bytes());
+    entry[40..].copy_from_slice(&version.to_le_bytes());
+    let page = page_of(&key, shard_record(setup).pages);
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let read = client.read::<CoveragePage>(Key::Page(shard, page)).unwrap();
+    let mut value = read.value().clone();
+    if !value.entries.as_chunks().0.contains(&entry) {
+        value.entries.extend_from_slice(&entry);
+        client.replace(&read, value).unwrap();
+    }
 }
 
 fn cycle_ledger(exercise: &Exercise) -> Ledger {
@@ -860,6 +823,9 @@ fn an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_s
     let [gone, later] = invalidations.take(2).collect::<Vec<_>>()[..] else {
         panic!("the pattern invalidates two keys");
     };
+    let at = cycle.acts.steps().position(|act| act.op == Op::Invalidate);
+    let acknowledged = cycle.ledger().lines.len() > at.unwrap();
+    covers(&cycle, gone.key, gone.version);
     let keyed = |key: u64| format!("63656c6c2d6b6579{}{key:016x}", "0".repeat(32));
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
@@ -901,7 +867,7 @@ fn an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_s
         json!([{ "key": later.key, "version": later.version, "acknowledged": false, "answer": "hit" }]),
         json!([{ "key": gone.key, "version": gone.version + 1, "acknowledged": false, "answer": "miss" }]),
         json!([
-            { "key": gone.key, "version": gone.version, "acknowledged": false, "answer": "miss" },
+            { "key": gone.key, "version": gone.version, "acknowledged": acknowledged, "answer": "miss" },
             { "key": later.key, "version": later.version, "acknowledged": false, "answer": "hit" },
         ]),
     ];

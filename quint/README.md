@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,980 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 2,985 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -2867,10 +2867,20 @@ The instance has three keys of one version each, so an entry is a point
 version; a page holds at most `CPAGE = 1` entry, and a second entry saturates
 it. Each tenure keeps at most one request per page awaiting its reply, and the
 model issues at most `REQUESTS = 6` requests in a run; the fenced-first start
-uses two of them, and raising `BOUND` leaves the budget unchanged. The
-model always submits the coverage write, including on a saturated page or one
-that already blocks the entry, as the implementation does; per-key interval
-hulls lie outside the model and are covered by the implementation's tests.
+uses two of them, and raising `BOUND` leaves the budget unchanged. An
+`invalidate` always submits the coverage write, including on a saturated page
+or one that already blocks the entry. A `repeat` answers INVALIDATE(k, v) with
+no request: it is enabled where the page value the tenure holds is the value
+of its own coverage write whose success it learned from the reply and that
+value blocks the entry, and its acknowledgment names that write, which
+`NoAckBeforeAuthoritative` judges as it judges a reply's. An answer with no
+such write would name request 0, which no reply names; the guard keeps the
+unmutated model from that step. The guard reads the
+held value alone, so the model also answers behind a re-read that shows that
+value again; the implementation answers only until a re-read or a fence write
+replaces the value, so each of its answers is one of the model's. Per-key
+interval hulls lie outside the model and are covered by the implementation's
+tests.
 
 | Property | Guarantee |
 |---|---|
@@ -2887,14 +2897,29 @@ with tenure 1's pages fenced, and `coverage-safety-unfenced` repeats the
 safety check unfenced, as the `fence-unconditional` and
 `invalidate-before-fenced` mutations do. The cases are each property and their conjunction,
 eight reachability witnesses checked as the inverted invariant
-`not(witness)`, fifteen directed runs checked with `BOUND` set to the recipe's
+`not(witness)`, seventeen directed runs checked with `BOUND` set to the recipe's
 length (`successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`,
 `coverLosesToSuccessorFence`, `confirmAfterFenceTimeout`, `newerFenceWithdraws`,
 `saturationCoveredInFlight`, `ackBeforeSuccessorFence`,
 `successorFenceBeforeCover`, `rereadAfterCondition`, `saturateAfterReject`,
-`carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill`), and twelve
-mutations that must each break one property; the module docstring states each
-run. These are finite checks at the stated bounds.
+`carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey`,
+`fencedBeforeFirstFill`, `repeatRestsOnAcknowledgedWrite` and
+`repeatBesideSuccessorsFences`), and fifteen
+mutations that must each break one property. In
+`repeatRestsOnAcknowledgedWrite` the tenure answers two repeats of an
+acknowledged INVALIDATE with no request: the first rests on the write whose
+page value holds the entry, and the second on a later write that saturated
+the page. In `repeatBesideSuccessorsFences` tenure 1's saturated write of
+page 0 is acknowledged, tenure 2 fences both pages, tenure 1 then answers a
+repeat of key 1 on that write, and tenure 2 refuses the FILL of key 1. Three
+of the mutations plant a repeat that `NoAckBeforeAuthoritative` refuses:
+`repeat-from-coverage` answers where the tenure's in-memory coverage covers
+the entry and the tenure holds the value of an acknowledged write of the
+page, `repeat-on-committed-timeout` answers on the value of a write that
+committed and whose reply timed out, and `repeat-without-acknowledged-write`
+answers on a held value that blocks the entry with no acknowledged write of
+the tenure behind it, a fence write's value or a re-read's. These are finite
+checks at the stated bounds.
 
 ## Capture model
 
