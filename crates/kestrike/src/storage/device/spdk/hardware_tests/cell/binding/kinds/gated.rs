@@ -524,6 +524,7 @@ pub(super) fn exit_of(noted: &Noted, exit: i32) -> i32 {
 }
 
 pub(super) fn held_to_cycle(var: Var<'_>, base: &Base, binder: Binder) -> Result<(), String> {
+    let var: Var<'_> = &once(var, Reader::name(KIND));
     kind_stated(var)?;
     let local = Local::of(var, binder)?;
     if identity_serial(local.state_dir(), base)? != local.stated.serial {

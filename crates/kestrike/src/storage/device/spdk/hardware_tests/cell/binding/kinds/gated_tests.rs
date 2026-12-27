@@ -749,6 +749,11 @@ fn a_start_builds_its_owner_for_a_stated_kind_alone() {
     let given = |words: &[(&str, &str)]| Given::read(&var(words)).expect("a crash's word");
     let owner = started(&var(&stated), binder(), Some("nvme"), given(&stated));
     assert_eq!(owner.map(|owner| owner.case()), Ok(OWNER_CASE));
+    let mut state = stated;
+    state[3] = ("INSTANT", "segment-write");
+    let refused = started(&var(&state), binder(), Some("nvme"), Given::default());
+    let refused = refused.map(|owner| owner.case()).unwrap_err();
+    assert!(refused.contains("the network-disk kind alone"), "{refused}");
     let unstated = [NVME[0], NVME[1], crash, ("RUN", "run-1"), ("CYCLE", "7")];
     let refused = started(&var(&unstated), binder(), Some("nvme"), given(&unstated));
     let Err(refused) = refused else {
