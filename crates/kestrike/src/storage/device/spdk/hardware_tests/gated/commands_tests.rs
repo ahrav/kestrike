@@ -3899,6 +3899,53 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
     }
 }
 
+/// Each start uses the same snapshot of ten variables for admission and unit launch.
+#[test]
+fn each_gated_start_reads_the_values_it_passes_to_its_unit_once() {
+    use super::super::cell::commands::{Var, unit_env};
+    use std::collections::HashMap;
+    type Command = fn(Var<'_>) -> i32;
+    let set = unit_env(&|_| Some("set".into()), 1, "digest");
+    let passed: Vec<String> = (set.into_iter())
+        .filter(|(_, value)| value == "set")
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(passed.len(), 10, "premise: {passed:?}");
+    let asked = RefCell::new(HashMap::<String, u32>::new());
+    let changing = |name: &str| -> Option<std::ffi::OsString> {
+        let mut asked = asked.borrow_mut();
+        let count = asked.entry(name.to_owned()).or_default();
+        *count += 1;
+        Some(format!("reading {count}").into())
+    };
+    let read_once = |row: &str| {
+        let counted = asked.take();
+        let counts: Vec<_> = passed.iter().map(|name| counted.get(name)).collect();
+        assert_eq!(counts, [Some(&1); 10], "{row}: {counted:?}");
+    };
+    let exit = super::commands::hosted(&changing, |var, _, _| {
+        let [admitted, launched] = [unit_env(var, 1, "digest"), unit_env(var, 1, "digest")];
+        assert_eq!(admitted, launched, "the start's values and the unit's");
+        let first = admitted.iter().filter(|(_, value)| value == "reading 1");
+        assert_eq!(first.count(), 10, "{admitted:?}");
+        7
+    });
+    assert_eq!(exit, 7, "premise: the start ran");
+    read_once("hosted");
+    let crashed: Command =
+        |var| super::commands::start_with(var, &|_, _, _, _| unreachable!("no owner is made"));
+    let starts: [(&str, Command); 4] = [
+        ("the gated start", crashed),
+        ("the returned owner's start", super::returned::start_command),
+        ("the successor's start", super::successor::start_command),
+        ("the successor's restart", super::successor::restart_command),
+    ];
+    for (row, start) in starts {
+        assert_eq!(start(&changing), 2, "{row}: no value of a reading parses");
+        read_once(row);
+    }
+}
+
 /// A gated start refuses, ahead of its launch, a workload whose PUT width the tenure's arena cannot hold. The
 /// tenure places the arena of the serial exercise shape at every width: 2 read operations at a read-ahead of 0
 /// give `max(2 * 1, 4) + 4 = 8` read-response buffers and twice that, 16, receive-write buffers, and a width

@@ -794,14 +794,15 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
     let command = &source[source.find("\npub(crate) fn start_with(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     assert_eq!(command.matches("start_kinded(").count(), 1, "{command}");
-    let own = &source[source.find("\nfn start_command(").unwrap()..];
-    let own = &own[..own.find("\n}\n").unwrap()];
+    assert_eq!(command.matches("    hosted(var, |").count(), 1, "{command}");
+    let hosted = &source[source.find("\npub(super) fn hosted(").unwrap()..];
+    let hosted = &hosted[..hosted.find("\n}\n").unwrap()];
     let once = "    let var: Var<'_> = &commands::passed_once(var);\n";
-    let wrapped = own
+    let wrapped = hosted
         .find(once)
         .expect("the start's one reading of its variables");
-    assert!(wrapped < own.find("start_with(").unwrap(), "{own}");
-    assert_eq!(own.matches("passed_once(").count(), 1, "{own}");
+    assert!(wrapped < hosted.find("    start(\n").unwrap(), "{hosted}");
+    assert_eq!(hosted.matches("let var").count(), 1, "{hosted}");
     for kind in ["worded(", "ebs", "Kind"] {
         assert!(!command.contains(kind), "{kind}: {command}");
     }

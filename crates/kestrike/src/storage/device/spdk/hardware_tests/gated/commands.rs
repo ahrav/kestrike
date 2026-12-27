@@ -1568,7 +1568,6 @@ pub(crate) fn tenure_served(
 
 /// The gated start's command: [`start_under`] over [`hosted`]'s caller and launch and the host's service manager.
 fn start_command(var: Var<'_>) -> i32 {
-    let var: Var<'_> = &commands::passed_once(var);
     start_with(var, &networked)
 }
 
@@ -1608,14 +1607,13 @@ pub(crate) fn start_with(var: Var<'_>, kinded: Crashed<'_>) -> i32 {
 pub(super) type Launch<'l> =
     &'l dyn Fn(&Exercise, &std::fs::File, &Manifest, &mut Systemd, &dyn Owner, &str) -> i32;
 
-/// `hosted` runs `start` as the host's root over the cell's launch. It observes the count of the device's
-/// bytes once, so that the cell's launch, which reads the owner unit's settings from the command's words, hands
-/// that unit the count `start` admitted.
+/// `hosted` reads each variable that the launch passes to the owner's unit once, so the unit gets the values
+/// that `start` admitted.
 pub(super) fn hosted(
     var: Var<'_>,
     start: impl FnOnce(Var<'_>, (u32, (u32, &Host)), Launch<'_>) -> i32,
 ) -> i32 {
-    let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
+    let var: Var<'_> = &commands::passed_once(var);
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
