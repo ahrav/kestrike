@@ -1193,7 +1193,10 @@ fn a_byte_inside_the_cell_s_bytes_or_off_a_block_an_instant_and_no_successor_s_r
     }
     let set = [("BYTES", bytes.to_string())];
     let unset = words(&set);
-    assert_eq!(placed(&unset).unwrap_err(), "KESTRIKE_CELL_RETURNED_AT");
+    assert_eq!(
+        placed(&unset).unwrap_err(),
+        "KESTRIKE_CELL_RETURNED_AT is not set"
+    );
     let unnamed = [
         ("RUN", RUN.to_owned()),
         ("CYCLE", CYCLE.to_string()),
@@ -1203,7 +1206,7 @@ fn a_byte_inside_the_cell_s_bytes_or_off_a_block_an_instant_and_no_successor_s_r
     let unnamed = words(&unnamed);
     assert_eq!(
         placed(&unnamed).unwrap_err(),
-        "KESTRIKE_CELL_PEER_SUCCESSOR"
+        "KESTRIKE_CELL_PEER_SUCCESSOR is not set"
     );
 }
 

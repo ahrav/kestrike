@@ -159,7 +159,7 @@ pub use headroom::{
 pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
-pub const SCHEMA: u16 = 9;
+pub const SCHEMA: u16 = 10;
 pub const READS: (u16, u16) = (9, 10);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
@@ -2505,6 +2505,11 @@ fn take_retention<const N: usize>(
             (installed, omitted, expired)
         }
     };
+    field(
+        omitted
+            .zip(expired)
+            .is_none_or(|(omitted, expired)| expired <= omitted),
+    )?;
     let held_units = f.u64();
     let (failed_units, unread_units) = (f.u32(), f.u32());
     field(match first_damage {
@@ -2982,6 +2987,7 @@ pub struct ExitTracker {
     host: Host,
     /// The request, and the shard generation and attempt counter `E` it was received at.
     last: Option<(Exit, (ShardGeneration, u32))>,
+    refused: Option<bool>,
 }
 
 impl ExitTracker {
@@ -2991,6 +2997,7 @@ impl ExitTracker {
             shard,
             host,
             last: None,
+            refused: None,
         }
     }
 
@@ -3007,7 +3014,12 @@ impl ExitTracker {
             };
             let (g, a) = authority.tenure;
             self.last = Some((exit, (g, a.get() / 2)));
+            self.refused = None;
         }
+    }
+
+    pub fn transfer_answered(&mut self, refused: bool) {
+        self.refused.get_or_insert(refused);
     }
 
     /// Records that retirement admission refused `operation`, while it is the last request and not ended.
@@ -3057,14 +3069,22 @@ impl ExitTracker {
     /// stays until a successor record exits it or [`ExitTracker::restarting`] or [`ExitTracker::refused`] restarts
     /// it.
     pub fn observe(&mut self, authority: &AuthorityReport, shard: Option<&ShardRecord>) {
-        self.observe_with(authority, shard, false);
+        self.observe_with(authority, shard, false, false);
     }
 
     /// [`ExitTracker::observe`] while the owner's planned transfer is outstanding or committed: every record of the
     /// tracked shard at a later `(g, E)` than the receipt's is a successor, whatever host it names, and only a record
     /// at the receipt's `(g, owner, E)` sets a withdrawn request waiting.
     pub fn observe_handoff(&mut self, authority: &AuthorityReport, shard: Option<&ShardRecord>) {
-        self.observe_with(authority, shard, true);
+        self.observe_with(authority, shard, true, false);
+    }
+
+    pub fn observe_outstanding(
+        &mut self,
+        authority: &AuthorityReport,
+        shard: Option<&ShardRecord>,
+    ) {
+        self.observe_with(authority, shard, true, self.refused.is_none());
     }
 
     fn observe_with(
@@ -3072,7 +3092,9 @@ impl ExitTracker {
         authority: &AuthorityReport,
         shard: Option<&ShardRecord>,
         handoff: bool,
+        unanswered: bool,
     ) {
+        let overtaken = unanswered || self.refused == Some(true);
         let Some((exit, (generation, attempts))) =
             self.last.as_mut().filter(|(exit, ..)| !ended(exit))
         else {
@@ -3096,6 +3118,7 @@ impl ExitTracker {
             serving::State::Withdrawn | serving::State::Closed
         );
         exit.status = match exit.status {
+            _ if successor && withdrawn && overtaken => ExitStatus::Overtaken,
             _ if successor && withdrawn => ExitStatus::Exited,
             status if withdrawn && pending(status) => ExitStatus::Withdrawn,
             ExitStatus::Withdrawn if at_receipt => ExitStatus::Waiting,
@@ -3109,16 +3132,16 @@ impl ExitTracker {
 }
 
 /// Whether the request precedes the withdrawal: received, or draining in place.
-fn pending(status: ExitStatus) -> bool {
+pub(crate) fn pending(status: ExitStatus) -> bool {
     matches!(status, ExitStatus::Received | ExitStatus::Draining)
 }
 
-fn withdrew(status: ExitStatus) -> bool {
+pub(crate) fn withdrew(status: ExitStatus) -> bool {
     !pending(status) && !matches!(status, ExitStatus::Resumed(_))
 }
 
 /// Whether the request ended: it exited, resumed in place or restarts.
-fn ended(exit: &Exit) -> bool {
+pub(crate) fn ended(exit: &Exit) -> bool {
     matches!(
         exit.status,
         ExitStatus::Exited

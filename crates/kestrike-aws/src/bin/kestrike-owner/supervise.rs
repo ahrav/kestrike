@@ -8,13 +8,13 @@
 //!   state directory private to its user, reads the volume the state directory's mappings record, makes
 //!   the handoff in front of standard error, installs the stop guard and runs the shell over this
 //!   executable's word `run`, under the shell's policy. The shell starts each incarnation as
-//!   `run --config FILE --incarnation N --ended LABEL --status-fd D`, with the label of the last end this
-//!   supervision read, `none` for its first child, by the one table of the labels' words, and the number
-//!   under which the shell leaves the write end of that child's status pipe open, and reads each end
-//!   against the table of the statuses of `run` (`run::exited`). The volume's status cell is this process's
-//!   own: the shell publishes each status of the running child to it and hands a final status over to it,
-//!   and no host agent of this tree takes from it. Every end is followed by the next start, behind the
-//!   policy's backoff, but two: a
+//!   `run --config FILE --incarnation N --ended LABEL --takeover STATE --status-fd D`, with the label of
+//!   the last end this supervision read, `none` for its first child, by the one table of the labels' words,
+//!   and the number under which the shell leaves the write end of that child's status pipe open, and reads
+//!   each end against the table of the statuses of `run` (`run::exited`). The volume's status cell is this
+//!   process's own: the shell publishes each status of the running child to it and hands a final status
+//!   over to it, and no host agent of this tree takes from it. Every end is followed by the next start,
+//!   behind the policy's backoff, but two: a
 //!   refusal of the child's command line, configuration, key file or a value of its start, and the end of
 //!   its store cycle. Behind either the supervision ends with the child's status, and the next start is an
 //!   operator's. A child runs the executable that stands at this executable's path at that start. The shell
@@ -235,11 +235,12 @@ impl Supervise<'_> {
             said(err, "supervise: the mappings record no volume");
             return FAILED;
         };
-        let words = |incarnation, ended, status| {
+        let words = |incarnation, ended, unsettled, status| {
             let words = Words {
                 config: path.to_owned(),
                 incarnation,
                 ended,
+                unsettled,
             };
             words.written_for(status)
         };

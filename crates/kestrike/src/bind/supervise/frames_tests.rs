@@ -115,7 +115,7 @@ fn refused_rows() -> Result<(), String> {
     foreign[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
     let mut peer = vec![0; PEER_LEN];
     assert_eq!(
-        encode(&Inbound::Peer { read_at: Some(1) }, &mut peer),
+        encode(&Inbound::Peer { read_at: Some(1) }, VERSION, &mut peer),
         Ok(PEER_LEN)
     );
     let rows = [
@@ -153,9 +153,9 @@ fn refused_rows() -> Result<(), String> {
     }
 }
 
-/// A frame that is cut short, one that is too long and one of another link version are each refused with
-/// the decoder's error, a message that is no status is refused as one, and the frame behind them reads
-/// whole: a refused frame takes nothing of the next.
+/// A frame that is cut short, one that is too long and one of a link version the decoder does not read are
+/// each refused with the decoder's error, a message that is no status is refused as one, and the frame
+/// behind them reads whole: a refused frame takes nothing of the next.
 #[test]
 fn a_truncated_an_oversized_and_a_foreign_version_frame_are_each_refused_and_the_next_frame_reads()
 {

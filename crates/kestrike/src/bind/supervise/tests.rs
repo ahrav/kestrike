@@ -45,7 +45,7 @@ use super::record::Record;
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
     Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision, Waited,
-    newest, supervise, word,
+    newest, supervise, word, word_of_eight,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -392,7 +392,7 @@ fn ran(
     let stop = AtomicBool::new(false);
     let mut err = Said(Vec::new(), staging.said);
     let started = Cell::new(0);
-    let words = |incarnation: Incarnation, ended: Option<Ended>, status: RawFd| {
+    let words = |incarnation: Incarnation, ended: Option<Ended>, _: bool, status: RawFd| {
         (staging.ahead)(started.get());
         let act = acts[started.get().min(acts.len() - 1)];
         started.set(started.get() + 1);
@@ -982,7 +982,7 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
     std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
     let stop = AtomicBool::new(false);
     let asked = RefCell::new(Vec::new());
-    let words = |incarnation: Incarnation, ended: Option<Ended>, status: RawFd| {
+    let words = |incarnation: Incarnation, ended: Option<Ended>, _: bool, status: RawFd| {
         let mut asked = asked.borrow_mut();
         asked.push((incarnation.get(), ended));
         if asked.len() == 2 {
@@ -1086,6 +1086,70 @@ fn starts_that_make_no_child_behind_a_planned_end_double_their_backoff() {
                 assert!(*wait >= least * BACKOFF_US, "{waits_us:?}");
             }
             assert_eq!(waits_us.len(), 4);
+        },
+    );
+}
+
+#[test]
+fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
+    exact_child::run(
+        "bind::supervise::tests::each_start_s_words_take_the_core_s_label_and_its_unsettled_state",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-unsettled");
+            let stop = AtomicBool::new(false);
+            let asked = RefCell::new(Vec::new());
+            let acts = ["exit-11", "exit-12", "exit-4", "exit-4"];
+            let labelled = |code: i32, carried: Option<Ended>| {
+                let label = match code {
+                    11 => Some(Ended::RoleChanged),
+                    12 => Some(Ended::Takeover),
+                    code => return exited(code, carried),
+                };
+                Exited {
+                    label,
+                    last: false,
+                    planned: false,
+                }
+            };
+            let words =
+                |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool, status: RawFd| {
+                    let mut asked = asked.borrow_mut();
+                    asked.push((ended, unsettled));
+                    if asked.len() == acts.len() {
+                        stop.store(true, Ordering::Release);
+                    }
+                    let act = acts[asked.len().min(acts.len()) - 1];
+                    let dir = stage.dir.as_os_str().to_owned();
+                    let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
+                    let (incarnation, status) = (incarnation.get().to_string(), status.to_string());
+                    let own = [incarnation.as_str(), word(ended), act, status.as_str()];
+                    words.chain([dir]).chain(own.map(OsString::from)).collect()
+                };
+            let mut err = Vec::new();
+            let ended = supervise(Supervision {
+                state: &stage.state,
+                volume: VolumeId::new("vol-0a").unwrap(),
+                program: Program {
+                    path: Path::new("/bin/sh"),
+                    words: &words,
+                    exited: &labelled,
+                },
+                policy: policy(),
+                time: &Source::INITIAL,
+                cell: &StatusCell::default(),
+                stop: &stop,
+                err: &mut err,
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let expected = [
+                (None, true),
+                (Some(Ended::RoleChanged), false),
+                (Some(Ended::Takeover), true),
+                (Some(Ended::Held), true),
+            ];
+            assert_eq!(asked.into_inner(), expected);
+            assert_eq!(no_child_stands(&stage), Ok(()));
         },
     );
 }
@@ -1200,7 +1264,7 @@ fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_chil
                     volume,
                     program: Program {
                         path: Path::new("/bin/sh"),
-                        words: &|_, _, _| panic!("a refused supervisor starts no child"),
+                        words: &|_, _, _, _| panic!("a refused supervisor starts no child"),
                         exited: &exited,
                     },
                     policy: policy(),
@@ -1239,7 +1303,7 @@ fn a_supervisor_in_another_time_namespace_is_refused_ahead_of_its_record() {
         volume: VolumeId::new("vol-0a").unwrap(),
         program: Program {
             path: Path::new("/bin/sh"),
-            words: &|_, _, _| panic!("a refused supervisor starts no child"),
+            words: &|_, _, _, _| panic!("a refused supervisor starts no child"),
             exited: &exited,
         },
         policy: policy(),
@@ -1626,7 +1690,8 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
         Ended::Refused => "refused",
         Ended::Retired => "retired",
         Ended::Fault => "fault",
-        Ended::RoleChanged | Ended::Takeover => "none",
+        Ended::RoleChanged => "role-changed",
+        Ended::Takeover => "takeover",
     };
     let labels = [
         Ended::Stopped,
@@ -1647,7 +1712,19 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
     let mut words: Vec<&str> = LABELS.iter().map(|(word, _)| *word).collect();
     words.sort_unstable();
     words.dedup();
-    assert_eq!(words.len(), 9, "{words:?}");
+    assert_eq!(words.len(), 11, "{words:?}");
+    let eight = [
+        "none", "stopped", "rerun", "held", "deposed", "retire", "refused", "retired", "fault",
+    ];
+    for label in labels {
+        let read = word_of_eight(Some(label));
+        assert!(eight.contains(&read), "{label:?}: {read}");
+        let same = !matches!(label, Ended::RoleChanged | Ended::Takeover);
+        assert_eq!(read == word(Some(label)), same, "{label:?}");
+    }
+    assert_eq!(word_of_eight(Some(Ended::RoleChanged)), "rerun");
+    assert_eq!(word_of_eight(Some(Ended::Takeover)), "rerun");
+    assert_eq!(word_of_eight(None), "none");
 }
 
 /// The frames of a start that reaches a tenure: its `Starting` status and its `Serving` status, each with
@@ -2073,7 +2150,7 @@ fn a_second_supervisor_is_refused_while_the_first_one_s_child_serves_and_that_ch
                     volume: VolumeId::new("vol-0a").unwrap(),
                     program: Program {
                         path: Path::new("/bin/sh"),
-                        words: &|_, _, _| panic!("a refused supervisor starts no child"),
+                        words: &|_, _, _, _| panic!("a refused supervisor starts no child"),
                         exited: &exited,
                     },
                     policy: policy(),

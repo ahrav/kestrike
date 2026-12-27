@@ -14,7 +14,7 @@ fn flying(gate: &Gate, world: &mut World) -> (Vec<u64>, usize) {
     (hosts, flight.transfers)
 }
 
-fn cancel_resumed(world: &mut World, action: &Action) {
+pub(super) fn cancel_resumed(world: &mut World, action: &Action) {
     resumed_in_place(world, action, cancel_identity(action.id));
 }
 
@@ -22,7 +22,7 @@ fn operation_resumed(world: &mut World, action: &Action) {
     resumed_in_place(world, action, action.id);
 }
 
-fn record_past_the_tenure(world: &mut World, action: &Action) {
+pub(super) fn record_past_the_tenure(world: &mut World, action: &Action) {
     let record = world.records.get_mut(&action.shard.0).unwrap();
     record.attempts += 1;
     let record = *record;
@@ -37,7 +37,7 @@ fn record_under_another_owner(world: &mut World, action: &Action) {
     world.entries.insert(record.shard, serving_entry(&record));
 }
 
-fn owner_recovering_past_the_tenure(world: &mut World, action: &Action) {
+pub(super) fn owner_recovering_past_the_tenure(world: &mut World, action: &Action) {
     record_past_the_tenure(world, action);
     world.entry(action.shard.0.get()).serving = Some(Serving::Recovering);
 }
@@ -88,7 +88,7 @@ fn record_unread(world: &mut World, action: &Action) {
     world.unread.push(action.shard.0);
 }
 
-fn abandoned_handoff() -> (Gate, World, Action) {
+pub(super) fn abandoned_handoff() -> (Gate, World, Action) {
     let mut world = World::new();
     let mut gate = gate();
     let command = handoff(&world, 1, 7);
@@ -301,6 +301,7 @@ fn a_rollback_behind_an_abandon_is_installed_and_restarts_the_held_host_only_beh
     let action = first.admitted[0];
     world.later(20);
     let rollback = Command::Rollback {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -353,12 +354,15 @@ fn an_exit_at_another_tenure_than_a_row_s_own_is_no_exit_of_that_row_or_of_its_c
     assert_eq!(flying(&gate, &mut world).1, before);
 
     let (mut gate, mut world, handoff) = abandoned_handoff();
-    record_past_the_tenure(&mut world, &handoff);
+    cancel_resumed(&mut world, &handoff);
     world.later(20);
     let ended = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(ended.abandoned, []);
     assert_eq!(flying(&gate, &mut world).1, 0);
     cancel_received(&mut world, &handoff);
+    assert_eq!(flying(&gate, &mut world).1, 0);
+    world.entry(handoff.shard.0.get()).tenure = tenure(&handoff, 1);
+    assert_eq!(gate.handover().abandoned(), [handoff]);
     assert_eq!(flying(&gate, &mut world).1, 1);
 }
 

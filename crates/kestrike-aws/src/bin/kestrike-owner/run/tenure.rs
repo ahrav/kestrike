@@ -149,6 +149,7 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) keys: Keys<'p>,
     pub(crate) run: Run,
     pub(crate) ended: Option<Label>,
+    pub(crate) unsettled: bool,
     pub(crate) inputs: Inputs,
     pub(crate) client: Client<S, L>,
     pub(crate) local: FreshRecords<'l>,
@@ -378,6 +379,7 @@ where
         keys,
         run,
         ended,
+        unsettled,
         inputs,
         client,
         mut local,
@@ -447,6 +449,7 @@ where
             link: &link,
             run,
             ended,
+            unsettled,
             tries: TRIES,
             // A relayed run waits for the relay's take of its `Starting` status (STATUSES-RELAYED).
             taken_us: status.map_or(0, |_| STATUS_US),

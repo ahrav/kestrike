@@ -154,9 +154,10 @@ pub struct Exited {
 pub struct Program<'p> {
     pub path: &'p Path,
     /// The words of the command line, behind the program's name, of the child the shell starts as an
-    /// incarnation, with the exit label of the volume's last end and the number of the descriptor the
-    /// child writes its statuses to, the write end of its status pipe.
-    pub words: &'p dyn Fn(Incarnation, Option<Ended>, RawFd) -> Vec<OsString>,
+    /// incarnation, with the exit label of the volume's last end, whether the start's takeover state reads
+    /// unsettled, and the number of the descriptor the child writes its statuses to, the write end of its
+    /// status pipe.
+    pub words: &'p dyn Fn(Incarnation, Option<Ended>, bool, RawFd) -> Vec<OsString>,
     /// What an exit code of a child names, where that child's start carried the given label.
     pub exited: &'p dyn Fn(i32, Option<Ended>) -> Exited,
 }
@@ -347,7 +348,11 @@ impl Shell<'_> {
         loop {
             while let Some(carried) = output.take() {
                 output = match carried {
-                    Output::Start { incarnation, ended } => self.start(incarnation, ended)?,
+                    Output::Start {
+                        incarnation,
+                        ended,
+                        unsettled,
+                    } => self.start(incarnation, ended, unsettled)?,
                     // HAND-OVER-BY-THE-KEEPER: the keeper says which status the publish carries, and a
                     // publish it names none for is a refused try. A cell refuses a publication only while
                     // its other side holds it for a take, so the thread yields behind a refused try, ahead
@@ -447,8 +452,9 @@ impl Shell<'_> {
         &mut self,
         incarnation: Incarnation,
         ended: Option<Ended>,
+        unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
-        let words = |status: RawFd| (self.program.words)(incarnation, ended, status);
+        let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
         match launch(self.program.path, &words, incarnation, ended) {
             Launch::Started(child) => {
                 let at_us = self.now_us();

@@ -10,9 +10,9 @@
 //!   codec's status length, which the pipe takes whole or refuses, and one `read` returns one frame, whatever
 //!   the frames around it hold: a frame that is cut short or too long is one refused frame, and the next read
 //!   starts at the next frame. A frame the pipe refused is not offered again; the next status says more.
-//! - LINK-CODEC-ONLY: a frame is read by the link's decoder, which refuses another version before it reads a
-//!   field, a length that is not the status's and a byte outside its encoding. This module adds the refusal
-//!   of a message that is no status, and no layout of its own.
+//! - LINK-CODEC-ONLY: a frame is read by the link's decoder, which refuses a link version it does not read
+//!   before it reads a field, a length that is not the status's and a byte outside its encoding. This module
+//!   adds the refusal of a message that is no status, and no layout of its own.
 //! - WRITE-END-BY-NUMBER: the supervisor leaves the pipe's write end open across its child's exec under the
 //!   number it has in the supervisor, names that number on the child's command line and closes its own copy
 //!   behind the spawn. The child takes a descriptor of its own on that end ([`sink`]) once the number reads as
@@ -107,9 +107,9 @@ pub fn sink(number: RawFd) -> io::Result<File> {
 ///
 /// # Errors
 ///
-/// The link decoder's refusal: `Version` for a frame of another link version, `Length` for a frame that is
-/// shorter or longer than a status, `Field` or `Entry` for a byte outside its encoding; and `Kind` for a
-/// message that is no status.
+/// The link decoder's refusal: `Version` for a frame of a link version the decoder does not read, `Length`
+/// for a frame that is shorter or longer than a status, `Field` or `Entry` for a byte outside its encoding;
+/// and `Kind` for a message that is no status.
 pub fn decode(frame: &[u8]) -> Result<Box<Status>, LinkError> {
     #[cfg(test)]
     let planted = tests::versioned(frame);
