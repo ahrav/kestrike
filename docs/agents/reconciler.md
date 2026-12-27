@@ -1549,8 +1549,14 @@ that `kestrike-record` prints for the lost volume. The same count rises, with
 the same row, where the adapter's volume spec refuses the layout
 (`Provider::admits`): the step asks the adapter ahead of its write credit and
 of the receipt, and starts the replacement on the first tick the adapter
-admits the layout. Beside another impaired volume the step writes the
-receipt held under the record's layout ahead of both stops, so the shard
+admits the layout. A shard that stands at either stop holds no receipt, and
+the loop keeps its refusal: from the survey behind the first alarm on, the
+shard's step takes no unit of `replacements_inflight_max`, so another shard's
+replacement starts beside it, and the step raises the alarm on each tick, a
+tick whose budgets are spent included. Beside another impaired volume the step writes the
+receipt held under the layout it takes, the record's or, for a record whose
+own layout can be created for no volume, the directory's, ahead of both
+stops and whatever the adapter answers for it, so the shard
 reads `ReplacementHeld` and no create leaves ahead of the operator's
 release ([RB-correlated-hold](../runbooks/failover/RB-correlated-hold.md)).
 The load holds each layout to the
@@ -1889,8 +1895,10 @@ reserved on it keeps its host and parks its first record in
 `Plan::mismatched`, so each tick reads `Alarm(RowMismatch)` on its
 `RecordAttach` while the shard's row reads `NoEligibleHost`, the blocker
 that the published status carries (`Zone::enroll`). The slot keeps that
-host until its clock passes `attach_stuck_us`, when the slot moves to
-another host (`ZoneLoop::slots`), which the shard then names its standby. The slot's earlier
+host until its clock passes `attach_stuck_us`, when the plan passes that host
+over for the shard (`ZoneLoop::slots`) and gives the slot to another host that
+passes its checks, where the zone holds one, which the shard then names its
+standby. The slot's earlier
 checks stand first: a slot host whose instance the listing shows, or whose
 report's era is below `MIN_ERA`, reads `NoEligibleHost` with no line
 (`Zone::vacant`), and a record that the listing refuses as well reads
@@ -1937,7 +1945,8 @@ older than the fresh window.
 What the rule leaves: a host whose reports stop is judged by the listing
 alone once its statement has expired, so the two wrong facts above bind
 again once every host that could refuse them is silent, while its last
-statement still holds each detach of the instance it named. The loop reads the
+statement still holds each detach of the instance it named and still gives
+the loss fence its sighting of that instance. The loop reads the
 reports of its own zone's hosts alone, so a row of a host that the
 directory places in another zone is judged by the listing alone. A report
 states what its writer read, so a key on another machine refuses a true
@@ -1955,7 +1964,11 @@ with no write, which the step reads as an alarm (`ZoneLoop::end`). The
 mark (`Reconciler::mark_deposed`) asks the same second question of each of
 its two listings and of the newest one it reads, and refuses `RowMismatch` with no write: the release step
 alarms `RowMismatch`, returns its write to the tick, drops its kept listing and starts its pair of
-listings again. This costs the true state that the two other writers pay
+listings again. The plan asks the listing's question a third time for a host
+outside the owner and standby roles whose end or mark the fence waits for:
+while the listing omits the instance of that host's ended entry and
+`fence_misstated` holds, its `ReleaseAttach` stands in `Plan::mismatched` and
+reads `Alarm(RowMismatch)` (`Zone::unwinds`). This costs the true state that the two other writers pay
 for: an older row that is true for a listed attachment whose host has
 since moved holds the fence until that attachment detaches or the
 statement expires. While the refusal holds the end, each tick outside
@@ -1974,8 +1987,8 @@ standby's own fresh report states, and with no such report the instance of
 its row where no report of another host states that instance. A row that
 a report contradicts proves nothing. Where the standby states an instance
 that the listing shows, the end asks nothing of the row. It still refuses
-`Conflict` there where an entry of another host binds that instance,
-ended or behind its mark (`set_barred` in
+`Conflict` there where a host's latest entry binds that instance and stands
+ended behind its mark (`set_barred` in
 `crates/kestrike/src/failover/reconcile.rs`), since the listed attachment
 can be that host's. Where the row
 alone would prove the standby attached, `Reconciler::end_deposed` refuses
@@ -2016,11 +2029,17 @@ the instance that each host of a contradicted row states
 sighting of the witness's own instances does, so a flip parked at its
 commit fails its condition, and no detach takes it. The loop counts a
 third sighting from the survey's own statements (`reclaim::sights`): a
-listed instance that a fresh report gives to any host with an entry in
-the displaced record, whatever that entry binds. It writes the barrier
-for it as for the two others, alarms `Foreign` and sends no detach of it,
-also on a tick that reads no record of the shard and so asks the fence's
-kept witness (`ZoneLoop::unread_bar`). So the instance that a displaced
+listed instance that a report gives to a host with an attach, ended or
+gone entry in the displaced record, whatever that entry binds. The
+statement is the host's fresh one or, behind the fresh window, its last
+one, so a host that went silent with its volume still gives the sighting,
+and a host that left a detach marker alone gives none. The loop writes the
+barrier for it as for the two others, also on a tick that reads no record
+of the shard and so asks the fence's kept witness
+(`ZoneLoop::unread_bar`). Where no entry of the displaced record accounts
+for the instance, the step alarms `Foreign` and sends no detach of it;
+where an entry binds it, the step goes the listed instance's road, with its
+detach. So the instance that a displaced
 host states stands in no listing of the displaced volume when the flip
 commits. The refusal ends when the host's report states its row's
 instance, when the listed instance of a contradicted row detaches, when a
