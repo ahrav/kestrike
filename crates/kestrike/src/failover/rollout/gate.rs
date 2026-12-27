@@ -1225,12 +1225,8 @@ impl Debt {
 
 impl Admitted {
     fn completes(&self, grade: Grade, observation: &Observation<'_>, backed: bool) -> bool {
-        let Some(to) = target(&self.action) else {
-            return false;
-        };
-        let (shard, generation, attempts) = self.action.shard;
+        let (shard, _, attempts) = self.action.shard;
         let record = observation.shard(shard).and_then(|fact| fact.record);
-        let moved = |record: &ShardRecord| record.owner == to && record.generation == generation;
         let bumped = |record: &ShardRecord| {
             (attempts.checked_add(2)).is_some_and(|floor| record.attempts >= floor)
         };
@@ -1239,7 +1235,7 @@ impl Admitted {
             && self.clean()
             && !resumed(&self.action, observation)
             && !matches!(grade, Grade::Unhealthy(_))
-            && record.is_some_and(|read| moved(read) && bumped(read) && standby(read))
+            && record.is_some_and(|read| bumped(read) && standby(read))
             && serving_target(&self.action, observation)
     }
 
