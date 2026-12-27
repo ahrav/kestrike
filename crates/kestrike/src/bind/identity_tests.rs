@@ -285,6 +285,20 @@ fn an_unreadable_serial_on_any_controller_refuses_resolution() {
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
         Err(IdentityError::Attribute("serial"))
     );
+    // Space padding keeps the serial text fixed while the test varies the file length across the 64 KiB boundary.
+    fs::remove_dir(&serial).unwrap();
+    for (bytes, resolves) in [(65_536, true), (65_537, false)] {
+        let name = "vol0aaaaaaaaaaaaaaaaa";
+        let text = format!("{name}{}\n", " ".repeat(bytes - name.len() - 1));
+        assert_eq!(text.len(), bytes, "premise");
+        fs::write(&serial, text).unwrap();
+        let resolved = fixture.host.resolve(&DeviceRequest::ebs(VOLUME)).map(drop);
+        let expected = match resolves {
+            true => Ok(()),
+            false => Err(IdentityError::Attribute("serial")),
+        };
+        assert_eq!(resolved, expected, "a serial file of {bytes} bytes");
+    }
 }
 
 #[test]
