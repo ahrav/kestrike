@@ -3096,9 +3096,18 @@ refuses the record in its first step with no write, so the shard stays unavailab
 rewritten. A check that stands ahead of the two keeps its own exit and its own section: the restart reads its
 host-local record first, and a retained refusal there requests the retirement over the same record. The
 refusing attempts write no assignment, and the reconciler can still name another standby meanwhile, so reread
-the current records ahead of each act. One more road gives the same entry: a `page_cap` that falls below the
+the current records ahead of each act. Three more roads give the same entry, each behind a write of the
+sequence whose last shard read met the defect (LAST-READ-JUDGED in `failover/restart.rs` and
+`failover/takeover.rs`). The first: a `page_cap` that falls below the
 empty page between a restart's first read and the reread of its lineage arm is refused behind that restart's
-bump, so a parked `coverage` entry alone does not show that `E` stands as the restart first read it.
+bump, so a parked `coverage` entry alone does not show that `E` stands as the restart first read it. The second:
+a checkpoint that the layout cannot hold on that reread ends that restart held, as the arm's confirmation
+(`Lineage::Confirm` of `Check::Named`), and its rerun, where it passes step 1 and the read of its host-local
+record, refuses `named` at step 2 ahead of a further bump, so that rerun's park publishes this entry behind the
+held attempt's bump. The third: a takeover whose final shard read returns a record that was replaced behind its
+compare-and-swap with either defect refuses it with its own tenure as the recovery hint, and the same-host
+restart that follows, where it passes the same two steps, refuses the record at its step 2, so its park
+publishes this entry on the host that took over.
 
 The host parks that refusal and publishes it as the park begins and again ahead of each status period
 (`uncompletable_status` in `host/recover.rs`). A report of the host seals the owner's entry from that status
@@ -3126,9 +3135,12 @@ for this park:
   the host. An admitted restart of another shard of the host does not halt on it.
 - `standby-silent` can fire for the shard where its named standby's host reports no wait entry: the owner's host
   reads healthy, so the reconciler counts the silent standby.
+- `shard-unserved` pages once nobody has served the shard for longer than its bound, where the reconciler has a
+  source of host reports: a parked owner does not serve, and this entry, which carries no tenure, changes
+  nothing of that count ([RB-shard-unserved](RB-shard-unserved.md) states the clock and the bound).
 
 The supervisor that hands such a status to a host agent ships on no tree: the callers of `incarnate` are test
-code and the gated hardware test
+code, the gated hardware test and a lab build of the owner binary (its word `run`)
 ([RB-activation step 1](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying)), so
 `record-uncompletable` fires in no deployment until a build seals the entry.
 
@@ -3141,7 +3153,8 @@ Read the two records ahead of any act ([reading a store record](README.md#readin
   keep the entry as evidence,
   repair nothing on its word and take the shard through step 1 at its current owner and active volume. Where
   the volume record names another shard, the park reads a retired role as well, and a repair of the shard record
-  does not end it while that name stands.
+  does not end it while that name stands. The shard's row then carries the blocker `ForeignVolume`
+  ([RB-shard-unserved step 3](RB-shard-unserved.md#step-3-read-a-volume-record-that-names-another-shard)).
 - The checkpoint's slot and unit count against the layout's `slots` and `slot_units`, and `page_cap`. Read both
   whichever check the entry names: the restart judges the checkpoint first, the entry keeps the check that
   restart refused for the park's life, and a repair ends the park only when both pass, so a record with both

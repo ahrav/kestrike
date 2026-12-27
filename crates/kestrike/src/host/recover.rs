@@ -1487,12 +1487,14 @@ pub(super) fn fresh_rerun_status(
     (refused && reruns).then(|| early_end(key, (Phase::Starting, exit), None, (None, part)))
 }
 
-/// Whether `exit` parks a restart on a shard record that no host can complete on: the restart refused the record's
-/// named checkpoint, which the volume's layout cannot hold ([`Check::Named`]), or its page cap, which lies below
-/// the encoded empty coverage page (the `PageCap` of [`Check::Coverage`]). Both are the checks of
+/// Whether `exit` parks a shared-reach restart on a shard record that no host can complete on: the restart refused
+/// the record's named checkpoint, which the volume's layout cannot hold ([`Check::Named`]), or its page cap, which
+/// lies below the encoded empty coverage page (the `PageCap` of [`Check::Coverage`]). Both are the checks of
 /// [`restart::completable`], which a restart that reaches them and a takeover's first step refuse until the
-/// record is rewritten; the restart's last step refuses the page cap the same way where the lineage arm's reread
-/// brings it. The host knows such a refusal as a fact of the record, so the park behind the end that holds its
+/// record is rewritten; the lineage arm judges the record of its last shard read by them again, behind its bump
+/// (LAST-READ-JUDGED in `failover::restart`): a page cap it refuses there takes the same exit and this park, and a
+/// checkpoint it refuses there ends held as the arm's confirmation, whose rerun refuses `Named` at step 2. The
+/// host knows such a refusal as a fact of the record, so the park behind the end that holds its
 /// status publishes ([`uncompletable_status`]) and ends once a read of the restart role returns a record that
 /// passes both checks (ONE-EXIT in `incarnation`).
 pub(super) fn uncompletable(exit: &Exit) -> bool {
@@ -1506,15 +1508,16 @@ pub(super) fn uncompletable(exit: &Exit) -> bool {
     )
 }
 
-/// The parked status of a restart refused on a shard record that no host can complete on ([`uncompletable`]), for
+/// The parked status of a shared-reach restart refused on a shard record that no host can complete on
+/// ([`uncompletable`]), for
 /// the volume of `holder` and the run `run`: phase `Parked` with the label of `exit`, no tenure and no target, since
 /// the status stands for no session and the park for no `(g, owner, E)`. Its entry holds the role `Owner`, as the
 /// role read gave it, and the recovery part of `recovery`, as [`recover`] left it for the
 /// incarnation that ended with `exit`: kind `restart`, outcome `refused`, the label of the refused check (`named`
 /// or `coverage`) and its next step (`stop` for the named checkpoint, `hold` for the page cap, whose refusal
 /// names its read tenure as the recovery hint), with no age, since the park publishes this one status for its
-/// life. The phase states a process that still runs, so the agent's silence
-/// rule exempts it, and the entry gives a report the check the restart refused. `None` for every other exit.
+/// life. The agent's silence rule exempts this status: its phase is `Parked` and its entry's check is not `unheld`
+/// (`Agent::healthy`), and the entry gives a report the check the restart refused. `None` for every other exit.
 pub(super) fn uncompletable_status(
     key: (&Holder, Shard, Run),
     exit: &Exit,
