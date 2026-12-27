@@ -35,6 +35,7 @@ use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event as Supervised, Output, PUBLISH_TRIES, Policy, Terms,
     Unpublished,
 };
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
@@ -1506,7 +1507,7 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         start_us: 40 * S,
         tries: PUBLISH_TRIES,
     };
-    let mut core = Core::new(Policy::new(terms, None).unwrap(), None);
+    let mut core = Core::new(Policy::new(terms, None).unwrap(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     let mut world = World::seeded(1);
     let always = ROLLS.failing(Class::Journal, 1, Span::Burst { turns: 1 << 40 });
@@ -1525,8 +1526,11 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{restart}");
         for status in &ran.statuses {
             assert_eq!(status.ended, label, "{restart}");
-            let phase = status.phase;
-            let _ = core.step(Supervised::Status { incarnation, phase });
+            let served = status.served();
+            let _ = core.step(Supervised::Status {
+                incarnation,
+                served,
+            });
         }
         now += S / 2;
         label = Some(Ended::from(&ran.exit));
@@ -1546,8 +1550,10 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         let Some(Output::Start { incarnation, .. }) = started else {
             panic!("the tick at the backoff's end answered {started:?}");
         };
-        let phase = Phase::Starting;
-        let _ = core.step(Supervised::Status { incarnation, phase });
+        let _ = core.step(Supervised::Status {
+            incarnation,
+            served: false,
+        });
         now += S / 2;
         let wake = Some(Output::Wake {
             at_us: now + backoff,

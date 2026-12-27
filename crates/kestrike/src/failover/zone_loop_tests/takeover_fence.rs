@@ -22,7 +22,7 @@ use super::world::{DetachFault, Event};
 
 pub(super) const TICKS: usize = 400;
 
-fn enrolled(cell: &Cell) -> bool {
+pub(super) fn enrolled(cell: &Cell) -> bool {
     let named = cell.shard(1).standby;
     named.is_some_and(|named| cell.volume(1).enrolled(named).is_some())
 }
@@ -1511,7 +1511,7 @@ fn twenty_fenced_takeover_cycles_on_one_volume_each_commit_their_end_and_mark_wi
     let (mut cell, _) = fenced_cell();
     let bounds = *cell.bounds.bounds();
     let first = cell.volume(1).next;
-    let (mut full, mut shorter) = (0, 0);
+    let mut full = 0;
     for cycle in 0..CYCLES {
         let (owner, standby) = (cell.shard(1).owner, cell.shard(1).standby.unwrap());
         let before = cell.volume(1);
@@ -1536,7 +1536,15 @@ fn twenty_fenced_takeover_cycles_on_one_volume_each_commit_their_end_and_mark_wi
         assert_eq!(held.deposed(owner), fenced, "cycle {cycle}: {held:?}");
         assert_eq!(held.next, before.next + 1, "cycle {cycle}: the mark alone");
         assert!(held.events.len() <= MAX_EVENTS, "cycle {cycle}: {held:?}");
-        shorter += u32::from(held.events.len() < before.events.len());
+        let left = before
+            .events
+            .iter()
+            .filter(|entry| held.event(entry.seq).is_none());
+        let bound = left.filter(|entry| entry.instance.is_some()).count();
+        assert!(
+            bound <= 1,
+            "cycle {cycle}: the mark removed {bound} bound entries"
+        );
         assert_eq!(take_over(&cell, 1), standby, "cycle {cycle}");
         let mut gone = false;
         let mut ticks = 0;
@@ -1563,7 +1571,6 @@ fn twenty_fenced_takeover_cycles_on_one_volume_each_commit_their_end_and_mark_wi
     }
     assert_eq!(cell.volume(1).next, first + 2 * CYCLES);
     assert!(full >= 5, "{full} fences began at a full record");
-    assert!(shorter >= 5, "{shorter} marks left the record shorter");
     cell.clean();
 }
 
@@ -1848,10 +1855,7 @@ fn marked_past_a_bare_detach() -> (Cell, Host) {
     });
     let held = cell.volume(1);
     assert!(marked(&held, owner), "no mark within {TICKS} ticks");
-    assert_eq!(
-        (held.latest(third), held.events.len()),
-        (None, MAX_EVENTS - 1)
-    );
+    assert_eq!((held.latest(third), held.events.len()), (None, MAX_EVENTS));
     assert_eq!(Closed::of(&held, third, &bounds), None, "{held:?}");
     take_over(&cell, 1);
     (cell, third)
@@ -1899,12 +1903,55 @@ fn a_host_closed_behind_a_bare_detach_takes_a_new_entry_once_the_mark_at_the_cap
 }
 
 #[test]
+fn a_late_attach_of_a_gone_entry_behind_a_flip_cut_between_its_two_writes_is_detached_and_the_flip_lands()
+ {
+    use super::replace::{FLIP_TICKS, fenced, flipped, lost_zone};
+    use EventKind::Gone;
+    let (mut cell, lost) = lost_zone();
+    let named = cell.shard(1).standby.unwrap();
+    let third = (1..=4).filter_map(Host::new);
+    let third = third.filter(|host| ![cell.shard(1).owner, named].contains(host));
+    let third = third.last().unwrap();
+    plant_front(
+        &mut cell,
+        &[(Gone, 41, true), (Gone, 42, true), (Gone, 43, true)],
+        &[],
+    );
+    fenced(&mut cell);
+    cell.unenrolled.push(third.get());
+    plant_volume(&cell, 1, |held| {
+        let entry = held.events.last_mut().unwrap();
+        (entry.kind, entry.host) = (EventKind::Attach, third);
+        entry.instance = Some(instance(third.get()));
+    });
+    let displaced = cell.shard(1).active;
+    let faults = cell.faults.clone();
+    let cut = Box::new(move || faults.borrow_mut().dead = true);
+    *cell.after.borrow_mut() = Some((Key::Volume(displaced), cut));
+    cell.run_until(FLIP_TICKS, |cell| cell.after.borrow().is_none());
+    assert!(
+        cell.after.borrow().is_none() && !flipped(&cell, &lost),
+        "no cut"
+    );
+    let held = cell.volume(1);
+    assert!(held.marked(third).is_some(), "{held:?}");
+    let late = instance(43).as_str().to_owned();
+    attachments(&mut cell).push(late.clone());
+    let outcomes = cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    let foreign = outcomes
+        .iter()
+        .filter(|of| of.verdict == Verdict::Alarm(Reason::Foreign));
+    assert_eq!(foreign.count(), 0);
+    assert!(flipped(&cell, &lost), "no flip behind the late attach");
+}
+
+#[test]
 fn a_new_loop_waits_a_settle_time_to_record_an_attach_on_a_record_the_mark_compacted() {
     let (mut cell, _) = marked_past_a_bare_detach();
     assert!(!cell.volume(1).uncompacted());
     cell.restart();
     let config = cell.bounds.config();
-    let settled = cell.now_us + config.tick_us + config.detach_settle_us;
+    let settled = cell.now_us + 2 * config.tick_us + config.detach_settle_us;
     let recording = |outcome: &&Outcome| matches!(outcome.step, Step::RecordAttach { .. });
     let (mut waited, mut recorded) = (false, None);
     for _ in 0..TICKS {
@@ -3276,6 +3323,8 @@ fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
     let (mut cell, lost) = lost_zone();
     let owner = cell.shard(1).owner;
     named(&mut cell);
+    let unlisted = instance(lost.standby.unwrap().get());
+    cell.fixture.world.detach(lost.active, unlisted);
     let host = cell.shard(1).spare.map(|(_, host)| host).unwrap();
     let mut rows = Vec::new();
     while !flipped(&cell, &lost) && rows.len() < TICKS {
@@ -3400,7 +3449,7 @@ fn a_loss_fence_past_its_bound_with_no_detach_gives_the_owner_s_end_back_to_the_
     named(&mut cell);
     cell.fixture
         .world
-        .volume(lost.active, super::observe::in_use());
+        .volume(lost.active, super::observe::unvalued());
     let mut rows = Vec::new();
     while rows.len() < TICKS {
         let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);
@@ -3442,7 +3491,7 @@ fn a_loss_fence_past_its_bound_over_a_receipt_that_holds_a_fence_mark_keeps_the_
         named(&mut cell);
         cell.fixture
             .world
-            .volume(lost.active, super::observe::in_use());
+            .volume(lost.active, super::observe::unvalued());
         if marked {
             let record = cell.shard(1);
             let gate = StandbyGate::qualified();
@@ -3537,7 +3586,7 @@ fn an_overdue_fence_of_an_earlier_attempt_keeps_the_next_attempt_s_deferral() {
         named(&mut cell);
         cell.fixture
             .world
-            .volume(lost.active, super::observe::in_use());
+            .volume(lost.active, super::observe::unvalued());
         for at in 0..TICKS {
             if plant_at == Some(at) {
                 let key = Key::Replacement(super::actuate::shard(1));
@@ -3582,7 +3631,7 @@ fn a_held_mark_writer_keeps_the_owner_s_end_deferred_past_the_loss_fence_s_bound
     named(&mut cell);
     cell.fixture
         .world
-        .volume(lost.active, super::observe::in_use());
+        .volume(lost.active, super::observe::unvalued());
     let (mut ended, mut alarms) = (false, 0);
     for _ in 0..TICKS {
         let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);

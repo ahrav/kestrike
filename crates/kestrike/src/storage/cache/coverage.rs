@@ -19,6 +19,8 @@
 //!   the acknowledged success of its own compare-and-swap with the page's fence equal to the tenure's session.
 //!   [`Fencing::cover_begin`] and [`Fencing::cover_end`] split that step at its store request, and `cover_end`
 //!   returns [`Cover::Done`] under the same rule; `cover_page` runs the two halves.
+//! - COMMITTED-REPEAT: [`Fencing::acknowledged_blocks`] answers `true` for an entry only when the page's known value
+//!   comes from the tenure's acknowledged coverage write and blocks the entry.
 //! - PAGE-CAP: a merge whose page would exceed `C_page` is written saturated, and a size rejection re-reads the page
 //!   and writes it saturated. A read page above `C_page` is refused: the fence checks each page as its read returns,
 //!   with the length compare ahead of the pass over the page's keys, and reads no later page behind a refusal; a
@@ -99,6 +101,41 @@ pub const fn fence_calls(pages: NonZeroU16) -> u64 {
 /// [`FENCE_SPAN_US`].
 pub const fn fence_fits(pages: NonZeroU16) -> bool {
     fence_calls(pages) * FENCE_CALL_US <= FENCE_SPAN_US
+}
+
+pub fn capacity(record: &ShardRecord) -> u64 {
+    let cap = u64::from(record.page_cap.get());
+    let page = cap.saturating_sub(page_len(0) as u64) / ENTRY_LEN as u64;
+    u64::from(record.pages.get()) * page
+}
+
+/// The table for `entries` fits when its group count times `GROUP_BYTES` fits in `usize` and is at most `room`.
+const fn table_within(entries: usize, room: usize) -> bool {
+    match groups_for(entries).checked_mul(GROUP_BYTES) {
+        Some(table) => table <= room,
+        None => false,
+    }
+}
+
+/// Returns the largest entry count that fits in `bytes` after budgeting for the per-page vectors of `u16::MAX`
+/// pages, or 0 when no count fits.
+pub const fn loaded_within(bytes: usize) -> usize {
+    let pages = u16::MAX as usize * (size_of::<usize>() + size_of::<bool>());
+    let room = bytes.saturating_sub(pages);
+    if !table_within(0, room) {
+        return 0;
+    }
+    let (mut within, mut past) = (0, room / size_of::<Entry>() + 1);
+    assert!(!table_within(past, room));
+    while past - within > 1 {
+        let entries = within + (past - within) / 2;
+        if table_within(entries, room) {
+            within = entries;
+        } else {
+            past = entries;
+        }
+    }
+    within
 }
 
 /// An inclusive interval of one key's versions, with `low <= high`.
@@ -701,11 +738,14 @@ const DELETED: u8 = 0x80;
 const LANES: u64 = 0x0101_0101_0101_0101;
 const HIGH: u64 = 0x8080_8080_8080_8080;
 const REMOVAL_SHARE: usize = 16;
+/// The heap bytes of one table group: one control word and eight slots.
+const GROUP_BYTES: usize = size_of::<u64>() + 8 * size_of::<Entry>();
 
 /// `groups_for` returns the group count, a power of two of at least 2, whose slots hold `entries` entries within
 /// seven eighths.
-fn groups_for(entries: usize) -> usize {
-    (entries * 8 / 7 + 1).div_ceil(8).next_power_of_two().max(2)
+const fn groups_for(entries: usize) -> usize {
+    let groups = (entries * 8 / 7 + 1).div_ceil(8).next_power_of_two();
+    if groups < 2 { 2 } else { groups }
 }
 
 /// The 64-bit keyed hash of a key: its top 32 bits choose the key's first group and bits 24 to 30 are its control
@@ -1763,6 +1803,9 @@ pub struct Fencing {
     shard: Shard,
     own: u64,
     known: Vec<Option<Arc<Read<CoveragePage>>>>,
+    /// `acknowledged[p]` is true when `known[p]` comes from the tenure's acknowledged coverage write, and false when
+    /// it comes from a fence write or a read.
+    acknowledged: Vec<bool>,
     marks: Vec<Marks>,
     index: Vec<Option<Box<KeyIndex>>>,
     fenced: usize,
@@ -1848,6 +1891,7 @@ impl Fencing {
             shard: record.shard,
             own: session.get(),
             known: vec![None; usize::from(record.pages.get())],
+            acknowledged: vec![false; usize::from(record.pages.get())],
             marks: vec![Marks::default(); usize::from(record.pages.get())],
             index: vec![None; usize::from(record.pages.get())],
             fenced: 0,
@@ -2025,8 +2069,10 @@ impl Fencing {
     /// page's length can fall, as when a merge replaces a key's intervals with their hull or the page is written
     /// saturated, so each ancestor is recomputed from both children. Debug builds compare the kept figures with
     /// [`Fencing::recounted`] for a shard of at most [`RECOUNTED_PAGES`] pages, where that pass is cheap. The caller
-    /// keeps `marks[page]` holding the mark of every key of `read`.
-    fn install(&mut self, page: u16, read: Read<CoveragePage>) {
+    /// keeps `marks[page]` holding the mark of every key of `read`. `acknowledged` states whether `read` comes from
+    /// the tenure's acknowledged coverage write.
+    fn install(&mut self, page: u16, read: Read<CoveragePage>, acknowledged: bool) {
+        self.acknowledged[usize::from(page)] = acknowledged;
         let value = read.value();
         let (saturated, pairs, length) = (
             usize::from(value.saturated),
@@ -2063,7 +2109,7 @@ impl Fencing {
     /// Takes `read`, a value the store returned for page `page`, as the page's known value, and marks its keys.
     fn set_known(&mut self, page: u16, read: Read<CoveragePage>) {
         self.marks[usize::from(page)] = Marks::of(read.value(), &self.coverage);
-        self.install(page, read);
+        self.install(page, read, false);
     }
 
     /// Page `page`'s [`KeyIndex`] for a request of the page: the one the fencing holds, or a new one that names no
@@ -2456,6 +2502,44 @@ impl Fencing {
         self.coverage().is_some() && self.known(page).is_some_and(|read| read.value().saturated)
     }
 
+    /// `acknowledged_blocks` returns `true` only when [`Fencing::coverage`] returns `Some` and the known value for
+    /// `key`'s page comes from the tenure's acknowledged coverage write. That value must be saturated or hold one
+    /// interval of `key` that contains `interval`, the condition ACK-ON-COMMIT sets for an acknowledgment of
+    /// `(key, interval)`. In-memory coverage includes an entry before its write (COVER-BEFORE-SUBMIT), so
+    /// `acknowledged_blocks` tests the known page value. An interval that two or more of the key's intervals
+    /// contain only together yields `false`.
+    pub fn acknowledged_blocks(&self, (key, interval): Entry) -> bool {
+        if self.coverage().is_none() {
+            return false;
+        }
+        let page = usize::from(page_of(&key, self.coverage.pages));
+        let Some(known) = self.known[page]
+            .as_deref()
+            .filter(|_| self.acknowledged[page])
+        else {
+            return false;
+        };
+        let value = known.value();
+        if value.saturated {
+            return true;
+        }
+        let hash = self.coverage.hash(&key);
+        let inside = |held: Interval| interval.within(held);
+        if !self.coverage.saturated[page] && self.coverage.find(&key, hash, inside).is_none() {
+            return false;
+        }
+        let asked = [(key, interval)];
+        let mut held = vec![Some(Vec::new())];
+        let indexed = (self.index[page].as_deref())
+            .map(|index| index.found(&value.entries, known.version(), &asked, &[false], &mut held));
+        match indexed {
+            Some(Ok(())) => {}
+            Some(Err(Unindexed::Miss)) => return false,
+            _ => held = keyed(&value.entries, &asked, &[false], None),
+        }
+        (held[0].iter().flatten()).any(|&(_, held)| inside(held))
+    }
+
     /// Settles a coverage write of page `page`, whose value the caller covered before submitting it: adopts the
     /// committed value on an acknowledged success, requests a re-read after a failed condition, and keeps the basis
     /// after an unknown outcome, which leaves the write's commit status unresolved, and after [`Refusal::Unsent`].
@@ -2475,7 +2559,7 @@ impl Fencing {
                 if written.value().saturated {
                     self.marks[usize::from(page)] = Marks::default();
                 }
-                self.install(page, written);
+                self.install(page, written, true);
                 Ok(Cover::Done)
             }
             Err(StoreError::Refused(Refusal::Condition)) => Ok(Cover::Next(

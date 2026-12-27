@@ -411,9 +411,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         if matches!(capture.pass, Pass::Idle) {
             // The idle pass stays in place: a turn with no start due moves no pass state.
-            let started = self.start(owner, now);
-            if !matches!(started, Pass::Idle) {
-                self.counts().pass = started;
+            match self.start(owner, now) {
+                Ok(Pass::Idle) => {}
+                Ok(started) => self.counts().pass = started,
+                Err(exit) => {
+                    self.open = Open::Stopped;
+                    return Some(exit);
+                }
             }
             return None;
         }
@@ -468,8 +472,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
-    ) -> Pass {
+    ) -> Result<Pass, Exit> {
         let planned = self.roll_asks_start();
+        if owner.replacing() {
+            self.counts().publish_due = true;
+        }
         // Most turns end here: no start is due until the policy's triggers, a due publication or the roll say so.
         if !planned {
             let capture = self.counts();
@@ -477,7 +484,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let held = now < capture.start_at && !(capture.ceiling_ends_hold && policy_due);
             let owed = capture.publish_due && !capture.waits_ceiling;
             if held || !(owed || policy_due) {
-                return Pass::Idle;
+                return Ok(Pass::Idle);
             }
         }
         if self.halted(owner) {
@@ -486,11 +493,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         if self.counts().start_at == u64::MAX {
             self.planned_pass(None, Published::Refused);
-            return Pass::Idle;
+            let exiting = self.roll_active() || self.restart_accepted();
+            return self.unreplaced(owner, planned || exiting);
         }
         // A planned exit under way and an accepted restart each hold the elective starts.
         if (self.roll_active() || self.restart_accepted()) && !planned {
-            return Pass::Idle;
+            return Ok(Pass::Idle);
         }
         let (planned_restart, fill_stopped) = (planned, planned);
         let ready = self.open == Open::Opened
@@ -518,19 +526,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     let capture = self.counts();
                     capture.policy.unchanged(nanos(now));
                     capture.idled = true;
-                    return Pass::Idle;
+                    return Ok(Pass::Idle);
                 }
-                Err(CaptureError::Unavailable) => return Pass::Idle,
-                Ok(false) if free && !self.viewed_behind_look() => return Pass::Idle,
+                Err(CaptureError::Unavailable) => return Ok(Pass::Idle),
+                Ok(false) if free && !self.viewed_behind_look() => return Ok(Pass::Idle),
                 // The start path handles `Poisoned` and `Closed`.
                 Ok(false) | Err(_) => {}
             }
         }
         let Set::Here(possible) = &self.possible else {
-            return Pass::Idle;
+            return Ok(Pass::Idle);
         };
         if !ready || !due {
-            return Pass::Idle;
+            return Ok(Pass::Idle);
         }
         let free = possible.free_slot().is_some();
         let view_us = self.periods.view_us;
@@ -561,19 +569,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.start_at = 0;
                 let cut = std::mem::take(&mut capture.spare);
                 self.roll_pass(started.counter);
-                Pass::Walking {
+                Ok(Pass::Walking {
                     counter: started.counter,
                     cut,
-                }
+                })
             }
-            Ok(None) | Err(CaptureError::Unavailable) => Pass::Idle,
+            Ok(None) | Err(CaptureError::Unavailable) => Ok(Pass::Idle),
             // A poisoned capture mutex, a closed storage and a drained one, at the placement or at the start, refuse
             // every later start.
             Err(CaptureError::Poisoned | CaptureError::Closed | CaptureError::Drained) => {
                 capture.start_at = u64::MAX;
                 self.release(owner);
                 self.planned_pass(None, Published::Refused);
-                Pass::Idle
+                self.unreplaced(owner, planned)
             }
             Err(refusal) => {
                 capture.refused += 1;
@@ -581,8 +589,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.ceiling_ends_hold = false;
                 let slot = refusal == CaptureError::NoFreeCheckpointSlot;
                 self.bound_refused(None, slot);
-                Pass::Idle
+                match slot {
+                    true => self.unreplaced(owner, planned),
+                    false => Ok(Pass::Idle),
+                }
             }
+        }
+    }
+
+    fn unreplaced<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        planned: bool,
+    ) -> Result<Pass, Exit> {
+        match owner.replacing() && !planned && !closed_to_writes(owner) {
+            true => Err(Exit::Rerun(Rerun::Withdrawn)),
+            false => Ok(Pass::Idle),
         }
     }
 

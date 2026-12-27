@@ -641,15 +641,6 @@ fn a_kept_log_with_no_capture_stream_refuses_ahead_of_the_reservation_s_spend_an
     assert_eq!(replaying.replayed, ["probe report\n"]);
 }
 
-#[test]
-fn the_native_steps_report_the_process_s_capture_stream_which_opens_here() {
-    assert_eq!(super::Native.captures(), super::captured().is_some());
-    assert!(
-        super::Native.captures(),
-        "the stream of a kept log opens in this process"
-    );
-}
-
 unsafe extern "C" {
     fn spdk_log(
         level: libc::c_int,

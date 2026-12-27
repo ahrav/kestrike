@@ -400,7 +400,14 @@ fn own_spare_on(cell: &Cell, host: Host) -> VolumeId {
     let spare = VolumeId::new("vol-0f").unwrap();
     let mut reconciler = Reconciler::new(reconciler_client(cell.store()));
     let layout = crate::failover::sim::layout();
-    reconciler.provision_for(shard(1), spare, layout).unwrap();
+    reconciler
+        .provision(
+            shard(1),
+            spare,
+            layout,
+            crate::failover::records::Reach::Shared,
+        )
+        .unwrap();
     let attached = reconciler.record_attach(spare, host, crate::failover::records::ERA);
     let target = crate::failover::retire::Target::of(&cell.shard(1));
     reconciler
@@ -5346,12 +5353,19 @@ fn survey_reads(cell: &mut Cell) -> (Survey, Vec<Key>) {
 
 /// A healthy listed volume with a layout tag. `Some(host)` gives it a record that names shard 1 and holds
 /// `host`'s one attach event; `None` leaves it with no record.
-fn tagged_volume(cell: &mut Cell, name: &str, attached: Option<Host>) -> VolumeId {
+pub(super) fn tagged_volume(cell: &mut Cell, name: &str, attached: Option<Host>) -> VolumeId {
     let volume = VolumeId::new(name).unwrap();
     let layout = crate::failover::sim::layout();
     if let Some(host) = attached {
         let mut reconciler = peer(cell);
-        reconciler.provision_for(shard(1), volume, layout).unwrap();
+        reconciler
+            .provision(
+                shard(1),
+                volume,
+                layout,
+                crate::failover::records::Reach::Shared,
+            )
+            .unwrap();
         let era = crate::failover::records::ERA;
         reconciler.record_attach(volume, host, era).unwrap();
     }
@@ -7083,7 +7097,9 @@ fn a_second_flip_keeps_the_first_displaced_volume_s_retirement() {
     let (mut cell, lost) = lost_zone();
     let first = lost.active;
     for _ in 0..FLIP_TICKS {
-        fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        }
         cell.tick();
         if flipped(&cell, &lost) {
             break;
@@ -7276,7 +7292,7 @@ fn a_kept_slot_outside_the_view_leaves_the_ticks_one_write_to_a_displaced_volume
         if flipped(&cell, &lost) {
             break;
         }
-        if cell.shard(1).spare.is_some() {
+        if cell.zone.fence_kept(shard(1)).is_some() {
             fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
         }
         cell.tick();
@@ -7712,7 +7728,10 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
                     assert!(released.unwrap().value().released);
                 }
             }
-            if !moved(&cell, 1) {
+            if !moved(&cell, 1) && cell.zone.fence_kept(shard(1)).is_none() {
+                *cell.hook.borrow_mut() = None;
+                *cell.after.borrow_mut() = None;
+            } else if !moved(&cell, 1) {
                 let first = Some(Key::Shard(shard(1)));
                 fail_next_write_to(&cell, Key::Volume(before[0].active), first);
             } else {
@@ -8048,7 +8067,12 @@ fn the_loop_flips_only_to_the_spare_it_verified() {
         let other = VolumeId::new("vol-0f").unwrap();
         let mut second = peer(&cell);
         second
-            .provision(other, crate::failover::sim::layout())
+            .provision(
+                shard(1),
+                other,
+                crate::failover::sim::layout(),
+                crate::failover::records::Reach::Shared,
+            )
             .unwrap();
         second.record_attach(other, host, era).unwrap();
         let mut client = reconciler_client(cell.store());
@@ -8568,6 +8592,8 @@ mod attach_host;
 mod barrier;
 #[path = "replace_fence.rs"]
 pub(super) mod fence;
+#[path = "replace_foreign.rs"]
+mod foreign;
 #[path = "replace_stage.rs"]
 mod stage;
 

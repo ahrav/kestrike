@@ -17,7 +17,7 @@
 //!   the tag verifies in constant time, and reads the zone count after it.
 //! - STATUS-BOUNDED: a status holds at most [`MAX_ZONES`] parts and each part at most [`MAX_ROWS`] exception rows,
 //!   with [`ZonePart::omitted`] counting the remaining rows,
-//!   so a status is at most [`MAX_LEN`] bytes, which a compile-time assertion holds within 17 KiB.
+//!   so a status is at most [`MAX_LEN`] bytes, which a compile-time assertion holds within 18 × 1,024 bytes.
 //! - CLOSED-LABELS: every label byte selects from a closed table and the decoder refuses any other byte; each
 //!   count array is indexed by a closed table (`part`), and the conversions from the steps' types match
 //!   exhaustively (`events`). A shard is a field.
@@ -51,14 +51,15 @@ pub use build::{Builder, CLEAR_TICKS, Clock, Memory, STANDING_US};
 pub use codec::{StatusKey, StatusReader, StatusWriter};
 pub use part::{
     ALARMS, ATTACHES, Alarmed, AttachOutcome, Attaches, BLOCKERS, Budgets, CLASSES, CREATES, Class,
-    Create, DECISIONS, Decided, ENROLLMENTS, Enrollment, Events, ExceptionRow, Flags, Hosts,
-    LSN_END_LIMITS, LSN_END_MAX, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS, ReceiptCount, Reclaim,
-    Refused, Reservation, STANDBYS, STEP_ERRORS, STORE_ALARMS, Standby, StepError, StoreAlarm,
-    StoreState, ZonePart, closed_at, health_at, need_at, positions, verdict_at,
+    Create, DECISIONS, Decided, ENROLLMENTS, Enrollment, Events, ExceptionRow, Flags, HOLD_ALARMS,
+    HoldAlarm, Hosts, LSN_END_LIMITS, LSN_END_MAX, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS,
+    ReceiptCount, Reclaim, Refused, Reservation, STANDBYS, STEP_ERRORS, STORE_ALARMS, Standby,
+    StepError, StoreAlarm, StoreState, ZonePart, closed_at, health_at, need_at, positions,
+    verdict_at,
 };
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 8;
+pub const SCHEMA: u16 = 10;
 /// The most zone parts one status holds.
 pub const MAX_ZONES: usize = 16;
 /// The most exception rows one zone part holds.
@@ -72,7 +73,7 @@ pub const MAX_LEN: usize =
     super::HEADER_LEN + MAX_ZONES * (PART_LEN + MAX_ROWS * ROW_LEN) + super::TAG_LEN;
 
 const _: () =
-    assert!(MAX_LEN <= 17 * 1024 && MAX_ZONES <= u8::MAX as usize && MAX_ROWS <= u8::MAX as usize);
+    assert!(MAX_LEN <= 18 * 1024 && MAX_ZONES <= u8::MAX as usize && MAX_ROWS <= u8::MAX as usize);
 
 /// One decoded status: its writer metadata and one part per zone, in ascending zone order.
 #[derive(Debug, Clone, PartialEq, Eq)]

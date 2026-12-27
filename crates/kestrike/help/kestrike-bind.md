@@ -67,6 +67,11 @@ fi
 KESTRIKE_SOURCE_REVISION="$revision" cargo build --locked --release -p kestrike --bin kestrike-bind
 ```
 
+A `cargo build` that is given no `KESTRIKE_SOURCE_REVISION` builds each
+program it builds `unrecorded`: beside this command it leaves every other
+program so, and where it runs later it builds `kestrike-bind` again without
+its revision.
+
 The build checks the value's form alone, and the tool prints it as given:
 the revision is the builder's statement of the source. The command reads
 the checkout once, ahead of the build, through the index, and compares it
@@ -189,8 +194,9 @@ must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs,
 F2FS, bcachefs or overlayfs. The manifest must be a regular file on one of
 those file system types: the tool refuses with `Manifest("file system")` a
 manifest on another type, and with `Manifest("file")` a path that names a
-symbolic link, a FIFO, a directory or a device, and a manifest whose open,
-file system type read, `fstat` or read fails. The state directory's file system must take
+symbolic link, a FIFO, a directory or a device, a manifest whose open,
+file system type read, `fstat` or read fails, and one that holds more than
+1,048,576 bytes. The state directory's file system must take
 an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one,
 and refuses at its `mappings` step, before any driver write, where the
 file system refuses that open. A volume owner gives `--state-dir` a 0700
@@ -510,7 +516,9 @@ reaches the function that was resolved or fails with
 `override failed`. Behind a device's `bind` step, and once more ahead
 of its return, the bind refuses with `Changed` unless the device's
 address still names that directory. The rollback of a bind writes to a
-device only while its address names that directory. Where the address
+device only while its address names that directory: it compares ahead
+of each write, and its `unbind` and `bind` writes behind a comparison
+that held go by the address. Where the address
 names another function or none, the rollback writes nothing there, the
 bind answers `Unrestored` with `Changed` as its second code, and the
 record stays for a release. One limit stands. A driver's `unbind` and
@@ -640,9 +648,12 @@ rest, and `and the rest unread` behind them where the run read it in
 part; `none` where the run read it whole and found no entry; and
 `unread` where it found none and did not read it whole. The act is the
 escalation, which RB-bind-volume step 3 states for a bind of an `ebs`
-volume: a bind takes the ENI only while no class holds an entry, and
-what keeps a network service from writing the routes and the rule again
-is not yet shown. Where all three classes read `none`, the listings of
+volume: a bind takes the ENI only while no class holds an entry. A
+network service that configures every `ena` device, as
+`amazon-ec2-net-utils` does on Amazon Linux 2023, writes such entries
+and writes them again when the ENI returns to `ena` at a release, until
+the deployment takes the ENI out of that service, as RB-bind-volume
+states. Where all three classes read `none`, the listings of
 that run held no entry of them, and the act is the same escalation.
 
 Release replays the recorded MTU, link state, addresses and main-table
@@ -823,19 +834,23 @@ lines: `choose one action`, whose two lines stand behind its usage line
 and, as that line does, ahead of the privilege check; a state directory, or
 an entry on the way to it,
 that another user owns or can write, whose owner reads as the overflow user
-ID, that stands on a file system type outside the tool's list or cannot be
-opened, whose path does not resolve, or that is no directory; a manifest
+ID, that stands on a file system type outside the tool's list, that a call
+could not examine, whose error the cause repeats, whose path does not
+resolve, or that is no directory; a manifest
 that is absent, a symbolic link or behind more links than the kernel
 follows, a directory, a FIFO, a socket or a device, below an entry that is no
 directory or named with a trailing separator, opened with a device, an inode
 or a mount ID that the tool could not read, denied permission at its
-open, file system type read, `fstat` or read, not UTF-8, owned by another
+open, file system type read, `fstat` or read, not UTF-8, longer than
+1,048,576 bytes, owned by another
 user than root or writable by others, or whose line the parser refuses,
 while another error of its open, file system type read, `fstat` or read
-prints `Manifest("file")` alone and a manifest on a file system type
-outside the list prints `Manifest("file system")` alone; a module file that is absent or unreadable, owned by
+prints the failed call and its error as the cause and a manifest on a file
+system type outside the list prints `Manifest("file system")` alone;
+a module file that is absent or unreadable, owned by
 another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
+`Lock(Kind(WouldBlock))`;
 `Request` for more
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
@@ -849,11 +864,14 @@ at every bind; a record of
 another instance or of another boot at a release and at a bind with
 `--earlier-boot` (`Mappings(Instance)`, `Mappings(Boot)`);
 `EarlierRecord(..)`; the identity codes
-`not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
+`not-found`, `duplicate`, `serial-stated`, `serial-missing` and
+`inotify-instance`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
-`Eni(NotFound)`, `Eni(Primary)`, `Eni(NextHop(..))`, `Eni(Management)`
+`Eni(NotFound)`, `Eni(Primary)`, `Eni(NextHop(..))`, `Eni(Management)`,
+`Eni(Attribute("local-ipv4s"))`
 and `Eni(Unverifiable(..))`, the last with the condition its word stands
-for. Every other
+for and, for a word of the ENI's addresses, its master or its upper
+devices, the listing that shows it. Every other
 refusal prints its first line alone. The exit status is the code's with
 the two lines or without them, and, as for the first line, whether or not
 standard error takes each of them. A remedy names no removal of a record
@@ -899,6 +917,13 @@ lines:
   the state directory, or an entry on the way to it, failed its check. A
   state directory the tool could not create prints the error of its
   creation.
+- `<path>: <error>`: a call could not examine the state directory or an
+  entry on the way to it, and the line holds that call's error: the lookup
+  of a level, the open of an entry, the read of its file system type or of
+  its metadata, or the read of the path's canonical form, of the current
+  directory or of a link's target. Only a lookup that answers
+  `No such file or directory` reads as a level to create; a lookup that
+  answers another error refuses the level ahead of every creation.
 - `write-combining manifest <file>: Manifest("<what>")`: the manifest
   could not be opened or read (`file`), stands on a file system type
   outside the list above (`file system`), grants its group or other users
@@ -932,7 +957,14 @@ these codes:
 
 - `Lock(<error>)`: the state directory's lock or a device's lock was not
   taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner
-  that holds it. Any other error stands for a check, a read or a create
+  that holds it, and its cause names the state directory's lock file,
+  `bind.lock`, with the commands that keep that lock until their process
+  exits: a bind or a release of the directory, a `kestrike-client` started
+  with its mappings file and a `kestrike-soak` run. Its remedy leaves
+  `bind.lock` in place. It names a further bind only once a holder that
+  is a bind or a release of the directory has ended, and the escalation
+  behind any other holder and for a refused release. Any other error
+  stands for a check, a read or a create
   that failed on the way to the lock. An error that carries a text
   names the check in it, as a lock directory of another owner does. A
   bare kind or operating system error names none:
@@ -960,7 +992,17 @@ these codes:
   `in-use device=<name>`: the namespace or a partition of it is mounted,
   swapped on, held or open. `unverifiable what=<label>`: a check of the
   volume's identity or use had no answer, and `<label>` names the
-  reading. `substituted namespace=<name>`: the device
+  reading.
+  `inotify-instance bound=fs.inotify.max_user_instances error=<error>`:
+  the kernel granted the check no inotify instance, which it watches its
+  configfs readings with, and `<error>` is the kernel's.
+  `Too many open files` stands for that setting, the bound the kernel
+  holds on the instances of one user across all of that user's processes,
+  and for this process's own descriptor limit; a further bind is the act
+  once instances are free. `Too many open files in system` and
+  `Cannot allocate memory` are states of the host, and the act is the
+  escalation. The refusal comes ahead of any driver write.
+  `substituted namespace=<name>`: the device
   the bind's claim opened is another than the namespace's sysfs entry
   names. A kernel count of an open file prints
   `Identity(OpenFile("<namespace>"))` with its words.
@@ -991,9 +1033,13 @@ these codes:
   the bind refuses and leaves in place. `Limit("<what>")`: the metadata
   lists more interfaces than the bind reads (`listing`), or its requests
   ended past their bound (`deadline`).
-- `Changed`: at a bind, as the second code of `Unrestored`, a
-  device's address names another function than the one the bind
-  held, or none, and the rollback wrote nothing there. At a bind, the
+- `Changed`: at a bind, as the second code of `Unrestored`, the
+  rollback left a device where it stood. Its address names another
+  function than the one the bind held, or none, and the rollback wrote
+  nothing there; or the device stands on a third driver, its driver
+  could not be read, or another hand bound it behind the rollback's
+  unbind, and there the rollback first writes the recorded override
+  back where the device still carries the bind's. At a bind, the
   request named another controller, or the same controller with another
   block size or size of its namespace, once a
   check of the volume's use had passed, in either of the bind's two
@@ -1207,7 +1253,8 @@ reaches this far for each kind a bind takes:
   the label that an owner reads at its open, in every build: the mode
   reads no label. A verdict of `accepted` states that
   the four supplies judged the device. It does not state that a build
-  serves it: no shipped build serves either.
+  serves it: the soak run opens kind `nvme` alone, and no other
+  shipped program serves either.
 - `hdd` on a directly attached disk (PCI pair `1d0f:cd02`): it judges
   S1, S2 and, of S3, `shared_namespace=`. S4 refuses for want of a
   mechanism in every shipped build, so no attach of such a disk reads

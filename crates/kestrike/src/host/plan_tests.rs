@@ -7,25 +7,28 @@
 
 use std::cell::{Cell, RefCell};
 use std::net::Ipv4Addr;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{BUDGET, Plan, Refused, SUFFIX, TICK, recovery_cpus};
+use super::{
+    BUDGET, COVERAGE_SHARE, INTERVALS, Plan, Refused, SUFFIX, TICK, coverage_ceiling, recovery_cpus,
+};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
-use crate::failover::reconcile::StandbyGate;
+use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
-    Ancestry, CoveragePage, Host, MAX_ROOT_UNIT, NamedCheckpoint, Reach, ShardRecord, Suffix,
-    VolumeRecord, delta_blocks,
+    Ancestry, CodecError, CoveragePage, ERA, Host, MAX_ROOT_UNIT, NamedCheckpoint, Reach, Record,
+    ShardRecord, Suffix, VolumeRecord, delta_blocks,
 };
 use crate::failover::report::RecoveryStatus;
-use crate::failover::single_reach::tests::{created, single};
+use crate::failover::restart::FENCE_ROUNDS;
+use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::host::config::{Client as Peer, Config, RESERVATION_COMMANDS};
 use crate::host::duties::{Duties, Periods, Records};
 use crate::host::fencer::{Admitted, Fencer};
@@ -39,6 +42,7 @@ use crate::host::renewal::Renewal;
 use crate::host::serve::loop_tests::ROUND_US;
 use crate::host::serve::tests::{Wire, inline, unread};
 use crate::host::serve::{Attachment, Endpoint, Served, bring_up, serve};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::index::KeyHasher;
 use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
@@ -56,18 +60,20 @@ use crate::storage::device::sim::{
 use crate::storage::device::{DeviceAcceptance, assume_label};
 use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
 use crate::storage::owner_fixture::{set_clock, storage_watched};
-use crate::storage::page_coverage::{Coverage, ENTRY_LEN};
+use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, page_len};
 use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::store::Client as StoreClient;
-use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::store_tests::client;
+use crate::storage::store::sim::{AsProvisioner, MemLog, Shared};
+use crate::storage::store::{
+    Client as StoreClient, ITEM_LIMIT, Key, Outcome, Store, StoreError, Version, Write,
+};
+use crate::storage::store_tests::{client, record as store_record};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{MEDIA, arena_with, attached, facts_for};
 use crate::storage::warm_sim::{carrying, object_key};
 use crate::storage::{
-    AttachFacts, AttachShape, BufferArena, CacheVersion, CapturePolicy, CpuSet, Disk, EngineBudget,
-    IO_UNIT, LoadLimits, PoolKind, Readiness, ReservationLimits, ServingAuthority, ShapeMember,
-    ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks, WarmSource,
+    AttachError, AttachFacts, AttachShape, BufferArena, CacheVersion, CapturePolicy, CpuSet, Disk,
+    EngineBudget, IO_UNIT, LoadLimits, PoolKind, Readiness, ReservationLimits, ServingAuthority,
+    ShapeMember, ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks, WarmSource,
 };
 
 /// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls, with the
@@ -225,11 +231,7 @@ struct Composed {
 
 impl Composed {
     fn of(kind: DeviceKind) -> Self {
-        Self::sized(&configured(), kind)
-    }
-
-    fn sized(config: &Config, kind: DeviceKind) -> Self {
-        Self::over(config, &mapped(kind))
+        Self::over(&configured(), &mapped(kind))
     }
 
     fn over(config: &Config, entry: &NvmeBinding) -> Self {
@@ -1235,7 +1237,7 @@ fn tenure(
     );
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     let recovered = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (role, reached_over(&volume.store)),
         (&inputs(), &[]),
         Sources {
@@ -1378,7 +1380,7 @@ fn served<D: Disk>(
     let unread = unread(&link);
     let owner = inline(|| {
         bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             recovered,
             attachment,
             endpoint,
@@ -1598,7 +1600,7 @@ fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put
         layout: plan.layout(),
         ..volume_record()
     };
-    let shard = single(fresh_tests::shard_record(0), Reach::Instance);
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
     let volume = Volume {
         store: created(shard, |shared| fresh_tests::store(shared, record)),
         media: media(config.volume_bytes),
@@ -2292,7 +2294,10 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         .expect("the arena validates")
         .pool(PoolKind::Maintenance);
     assert_eq!(window.buffer_len, 16_384);
-    let read = SlotReader::estimate(&layout, manifest, (&limits, 1), 16_384);
+    // The plan budgets two 16 KiB input windows at 24 output bytes per input byte.
+    let funds = super::recovery(cpus(), 12, 0).expect("the smallest guard");
+    assert_eq!((funds.input_bytes, funds.output_bytes), (32_768, 786_432));
+    let read = SlotReader::estimate(&layout, manifest, (&limits, 1), (16_384, 2));
     let read = read.expect("an estimate inside its type");
     // The warm attach's own estimate at 136 bytes an entry, and two guards more of the plan's limit.
     let warm = 1_835_008 * 136 + 2 * (1 << 26);
@@ -2313,31 +2318,69 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     assert!(BUDGET - sum < 160 << 20, "{sum}");
 }
 
+fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
+    let pages = u64::from(record.pages.get());
+    let cap = usize::try_from(record.page_cap.get()).unwrap();
+    let entries = (cap - page_len(0)) / ENTRY_LEN;
+    let full = |page: u64| {
+        let mut bytes = Vec::with_capacity(entries * ENTRY_LEN);
+        for entry in 0..entries as u64 {
+            let mut chunk = [0; ENTRY_LEN];
+            chunk[..8].copy_from_slice(&(entry * pages + page).to_le_bytes());
+            chunk[32..40].copy_from_slice(&1_u64.to_le_bytes());
+            chunk[40..].copy_from_slice(&1_u64.to_le_bytes());
+            bytes.extend_from_slice(&chunk);
+        }
+        let value = CoveragePage {
+            entries: bytes,
+            ..CoveragePage::default()
+        };
+        let encoded = value.encode();
+        assert_eq!(encoded.len(), cap, "page {page} is full");
+        encoded
+    };
+    (0..pages).map(full).collect()
+}
+
 #[test]
-fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_its_budget() {
+fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_starts_budget() {
+    let ceiling: u64 = 7 * (1 << 19) - 1;
+    let products = (5 * 734_003, 2_048 * 1_792);
+    assert_eq!(
+        (coverage_ceiling(), products),
+        (ceiling, (ceiling, ceiling + 1))
+    );
     let sized = |keys_max| Config {
         keys_max,
         ..configured()
     };
-    let over = planned_on(&sized(917_505), DeviceKind::Nvme).expect_err("one key more");
-    assert!(over.refusal.contains("EngineBudgetExceeded"), "{over}");
-    let Composed {
-        plan,
-        storage,
-        arena,
-    } = Composed::sized(&sized(917_504), DeviceKind::Nvme);
+    let (_, words) = refusal(&sized(917_505));
+    assert!(words.contains("EngineBudgetExceeded"), "{words}");
+    let plan = planned(&sized(917_504)).expect("the largest sizing plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    let pools = plan.dataplane().arena.validate();
+    let mut unbounded = EngineBudget::new(usize::MAX);
+    let arena = BufferArena::initialize(
+        &pools.expect("the arena validates"),
+        TestPlatform::heap(4096),
+        &mut unbounded,
+    );
+    let arena = arena.expect("the arena initializes");
     let bytes = configured().volume_bytes;
-    let config = SimConfig {
-        seed: 7,
-        capacity: bytes,
-        queue_depth: 24,
-        max_transfer: 131_072,
-        form: StatusForm::Kernel,
-        mode: Mode::Direct,
-        script: SCRIPT,
+    let device = || {
+        let sim = SimConfig {
+            seed: 7,
+            capacity: bytes,
+            queue_depth: 16,
+            max_transfer: 262_144,
+            form: StatusForm::Kernel,
+            mode: Mode::Direct,
+            script: SCRIPT,
+        };
+        sim_attached(sim, media(bytes), facts_for(bytes, 262_144)).0
     };
-    let facts = nvme_facts(bytes);
-    let (disk, _control) = sim_attached(config, media(bytes), facts);
+    let disk = device();
     let layout = plan.layout();
     let blocks = delta_blocks(&layout);
     let journal = Suffix {
@@ -2347,35 +2390,83 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         end: blocks,
     };
     let clock = ScriptedClock::trusted();
-    let warm_charge = |coverage: &Coverage| {
+    let opened = |pages: u16, entries: usize| {
         let authority = ServingAuthority::fixture();
         let session = authority.session();
         let record = ShardRecord {
             shard: session.shard(),
             generation: session.generation(),
+            spare: None,
+            pages: NonZeroU16::new(pages).unwrap(),
+            page_cap: NonZeroU32::new(u32::try_from(page_len(entries)).unwrap()).unwrap(),
+            ..store_record()
+        };
+        let store = Shared::new();
+        let limit = store.0.borrow().limit.max(page_len(entries));
+        store.0.borrow_mut().limit = limit;
+        let provisioner = StoreClient::open(AsProvisioner(store.clone()), MemLog::default());
+        let created = Reconciler::new(provisioner.unwrap()).create_first(record, layout, ERA);
+        let created = created.map(|read| *read.value());
+        let mut raw = store.clone();
+        let mut commit = |key, write: Write| {
+            let written = raw.write(&key, &write);
+            assert!(
+                matches!(written, Outcome::Committed(_)),
+                "{key:?}: {written:?} behind {created:?}"
+            );
+        };
+        for (page, value) in (0..).zip(full_pages(&record)) {
+            let expect = Version::FIRST;
+            let write = match created {
+                Ok(_) => Write::Exact { expect, value },
+                Err(_) => Write::Create(value),
+            };
+            commit(Key::Page(record.shard, page), write);
+        }
+        if created.is_err() {
+            commit(Key::Shard(record.shard), Write::Create(record.encode()));
+        }
+        let mut reader = client(&store);
+        let fenced = Fencing::fenced(&mut reader, &record, session, INTERVALS, FENCE_ROUNDS);
+        let fencing = fenced.expect("the fence completes");
+        let coverage = fencing.coverage().expect("a complete fencing");
+        let manifest = ShardRecord {
             checkpoint: Some(NamedCheckpoint {
                 units: layout.slot_units,
                 ..NamedCheckpoint::default()
             }),
             ancestry: Ancestry::new(&[journal]).unwrap(),
-            ..fresh_tests::shard_record(0)
+            ..record
         };
-        let source = WarmSource::new(&record, layout, session, coverage).unwrap();
+        let source = WarmSource::new(&manifest, layout, session, coverage).unwrap();
+        let heap = coverage.heap_bytes();
         let authority = carrying(authority, source);
-        let depth = plan.depth();
-        Attached::attach_charge(&storage, &arena, &disk, &*clock, &authority, depth, TICK).unwrap()
+        let charge = Attached::attach_charge(
+            &storage,
+            &arena,
+            &disk,
+            &*clock,
+            &authority,
+            plan.depth(),
+            TICK,
+        );
+        (created, heap, charge.unwrap(), authority)
     };
-    let pages = NonZeroU16::new(2_691).unwrap();
-    let reserved = |entries: u64| {
-        let mut page = CoveragePage::default();
-        for entry in 0..entries {
-            let mut bytes = [0; ENTRY_LEN];
-            bytes[8..16].copy_from_slice(&entry.to_le_bytes());
-            page.entries.extend_from_slice(&bytes);
-        }
-        warm_charge(&Coverage::of_pages(pages, &[page]))
+    let (created, heap, full, _) = opened(5, 734_003);
+    assert_eq!(created.map(|record| record.pages.get()), Ok(5));
+    assert_eq!(heap, (1 << 19) * 392 + 5 * 9);
+    let (stored, held, within, _) = opened(678, 5_413);
+    assert!(page_len(5_413) <= ITEM_LIMIT && page_len(734_003) > ITEM_LIMIT);
+    assert_eq!(stored.map(|record| record.pages.get()), Ok(678));
+    assert_eq!(held, (1 << 19) * 392 + 678 * 9);
+    let (refused, doubled, past, stale) = opened(2_048, 1_792);
+    let over = CodecError::Coverage {
+        entries: ceiling + 1,
+        ceiling,
     };
-    let (full, past) = (reserved(3_670_015), reserved(3_670_016));
+    let over = ReconcileError::Store(StoreError::Codec(over));
+    assert_eq!(refused.map(drop), Err(over));
+    assert_eq!(doubled, (1 << 20) * 392 + 2_048 * 9);
 
     let mut side = EngineBudget::new(BUDGET);
     CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
@@ -2393,8 +2484,129 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
     let caps = plan.owner(&storage).expect("the plan's caps");
     let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &volume, 2);
     let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
+    let beside = arena.config().charge() + endpoint + side.used();
+    assert!(full + beside <= BUDGET, "{full} + {beside}");
+    assert!(within + beside <= BUDGET, "{within} + {beside}");
+    assert!(past + beside > BUDGET, "{past} + {beside}");
+    let again = plan.storage(TestPlatform::heap(4096));
+    let again = again.expect("a second storage initializes");
+    let unsourced = ServingAuthority::fixture();
+    let cold = Attached::attach_charge(
+        &again,
+        &arena,
+        &device(),
+        &*clock,
+        &unsourced,
+        plan.depth(),
+        TICK,
+    );
+    let mut left = EngineBudget::new(BUDGET - beside);
+    let clock = ScriptedClock::trusted();
+    let start = Attached::attach(
+        &again,
+        &arena,
+        device(),
+        clock,
+        stale,
+        plan.depth(),
+        TICK,
+        &mut left,
+    );
+    let start = start.map(drop).map_err(|(error, _)| error);
+    assert_eq!((start, Ok(left.used())), (Ok(()), cold), "the cold plan");
+    assert!(left.used() < past, "{} < {past}", left.used());
+    let other = full - heap + beside;
+    assert!(other <= BUDGET - BUDGET / COVERAGE_SHARE, "{other}");
+}
+
+#[test]
+fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_its_budget() {
+    let sized = |keys_max| Config {
+        keys_max,
+        ..configured()
+    };
+    let over = planned_on(&sized(917_505), DeviceKind::Nvme).expect_err("one key more");
+    assert!(over.refusal.contains("EngineBudgetExceeded"), "{over}");
+    let Composed {
+        plan,
+        storage,
+        arena,
+    } = Composed::over(&sized(917_504), &mapped(DeviceKind::Nvme));
+    let bytes = configured().volume_bytes;
+    let config = SimConfig {
+        seed: 7,
+        capacity: bytes,
+        queue_depth: 24,
+        max_transfer: 131_072,
+        form: StatusForm::Kernel,
+        mode: Mode::Direct,
+        script: SCRIPT,
+    };
+    let facts = nvme_facts(bytes);
+    let device = || sim_attached(config, media(bytes), facts.clone()).0;
+    let disk = device();
+    let layout = plan.layout();
+    let blocks = delta_blocks(&layout);
+    let journal = Suffix {
+        session: 1,
+        start: 0,
+        certified: blocks,
+        end: blocks,
+    };
+    let clock = ScriptedClock::trusted();
+    let warm = |coverage: &Coverage| {
+        let authority = ServingAuthority::fixture();
+        let session = authority.session();
+        let record = ShardRecord {
+            shard: session.shard(),
+            generation: session.generation(),
+            checkpoint: Some(NamedCheckpoint {
+                units: layout.slot_units,
+                ..NamedCheckpoint::default()
+            }),
+            ancestry: Ancestry::new(&[journal]).unwrap(),
+            ..fresh_tests::shard_record(0)
+        };
+        let source = WarmSource::new(&record, layout, session, coverage).unwrap();
+        carrying(authority, source)
+    };
+    let charge = |authority: &ServingAuthority| {
+        let depth = plan.depth();
+        Attached::attach_charge(&storage, &arena, &disk, &*clock, authority, depth, TICK).unwrap()
+    };
+    let pages = NonZeroU16::new(2_691).unwrap();
+    let reserved = |entries: u64| {
+        let mut page = CoveragePage::default();
+        for entry in 0..entries {
+            let mut bytes = [0; ENTRY_LEN];
+            bytes[8..16].copy_from_slice(&entry.to_le_bytes());
+            page.entries.extend_from_slice(&bytes);
+        }
+        warm(&Coverage::of_pages(pages, &[page]))
+    };
+    let (held, over) = (reserved(3_670_015), reserved(3_670_016));
+    let (full, past) = (charge(&held), charge(&over));
+    let cold = charge(&ServingAuthority::fixture());
+
+    let mut side = EngineBudget::new(BUDGET);
+    CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
+    let volume = Attached::attach(
+        &storage,
+        &arena,
+        disk,
+        ScriptedClock::trusted(),
+        ServingAuthority::fixture(),
+        plan.depth(),
+        TICK,
+        &mut EngineBudget::new(BUDGET),
+    );
+    let volume = volume.map_err(|(error, _)| error).expect("a cold attach");
     let dataplane = plan.dataplane();
     let peers = dataplane.peers.len();
+    let clients = u16::try_from(peers).unwrap();
+    let caps = plan.owner(&storage).expect("the plan's caps");
+    let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &volume, clients);
+    let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
     let responses = arena.config().pool(PoolKind::ReadResponse).count as usize;
     let native = 2 * PacketMempool::ARENA_CHARGE
         + PacketMempool::payload_charge(dataplane.descriptors).unwrap()
@@ -2404,6 +2616,23 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
     let beside = arena.config().charge() + native + endpoint + side.used();
     assert!(full + beside <= BUDGET, "{full} + {beside}");
     assert!(past + beside > BUDGET, "{past} + {beside}");
+    let started = |authority: ServingAuthority| {
+        let storage = plan.storage(TestPlatform::heap(4096));
+        let storage = storage.expect("the storage of a start");
+        let mut left = EngineBudget::new(BUDGET - beside);
+        let (clock, depth) = (ScriptedClock::trusted(), plan.depth());
+        let device = device();
+        let volume = Attached::attach(
+            &storage, &arena, device, clock, authority, depth, TICK, &mut left,
+        );
+        volume
+            .map_err(|(error, _)| error)
+            .expect("the start attaches");
+        left.used()
+    };
+    let (warm, unfit) = (started(held), started(over));
+    assert!(warm > cold, "the warm plan: {warm} over {cold}");
+    assert_eq!(unfit, cold, "the cold plan");
 }
 
 /// Two clients that each keep four GETs in flight are refused none. A session holds four request slots, and
@@ -2465,4 +2694,128 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
         assert!(ends.len() > 100, "{}", ends.len());
         assert_eq!(*ends, vec![Fetched::Complete; ends.len()]);
     }
+}
+
+const KIB: u64 = 1 << 10;
+const MIB: u64 = 1 << 20;
+const TIB: u64 = 1 << 40;
+const ENGINE: &str = "storage: EngineBudgetExceeded { limit: 268435456, ";
+const GUARD: &str = "the warm load's guard for ";
+const OWNER_KEYS_AT_ONE_TIB: [(u64, u64); 3] =
+    [(4 * KIB, 766_961), (64 * KIB, 766_961), (MIB, 255_653)];
+const OWNERS_OF_TEN_MILLION_KEYS: [u64; 2] = [14, 40];
+const GUARD_PAYLOAD_UNITS: usize = (1 << 29) - 64;
+const START_COVERAGE_ENTRIES: usize = 3_670_015;
+const WARM_ATTACH_BYTES_AN_ENTRY: usize = 136;
+
+fn sized(volume_bytes: u64, object_bytes: u64, keys_max: u64) -> Result<Plan, Refused> {
+    planned(&Config {
+        volume_bytes,
+        keys_max,
+        object_bytes,
+        ..configured()
+    })
+}
+
+#[test]
+fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_guard_s() {
+    for (object, keys) in OWNER_KEYS_AT_ONE_TIB {
+        let (mut admitted, mut refused) = (3_u64, 1_u64 << 32);
+        assert!(sized(TIB, object, admitted).is_ok(), "{object}");
+        while refused - admitted > 1 {
+            let middle = admitted + (refused - admitted) / 2;
+            match sized(TIB, object, middle) {
+                Ok(_) => admitted = middle,
+                Err(_) => refused = middle,
+            }
+        }
+        assert_eq!(admitted, keys, "{object}");
+        let past = sized(TIB, object, keys + 1).expect_err("one key more");
+        assert_eq!(past.keys, ["volume_bytes", "keys_max", "object_bytes"]);
+        assert!(past.refusal.starts_with(ENGINE), "{}", past.refusal);
+        for more in (2..=4096).chain((13..32).map(|step| 1 << step)) {
+            let plans = sized(TIB, object, keys + more).is_ok();
+            assert!(!plans, "{object}: {keys} keys and {more} more plan");
+        }
+    }
+    let guard = |payload| super::recovery(cpus(), 1, payload).is_ok();
+    assert!(guard(GUARD_PAYLOAD_UNITS) && !guard(GUARD_PAYLOAD_UNITS + 1));
+    assert_eq!((GUARD_PAYLOAD_UNITS * IO_UNIT) as u64, 2 * TIB - 256 * KIB);
+    for keys in (3..=4096).chain((13..29).map(|step| 1 << step)) {
+        let wide =
+            sized(2 * TIB + (1 << 30), 4 * KIB, keys).expect_err("a payload past the guard's");
+        assert!(wide.refusal.starts_with(GUARD), "{keys}: {}", wide.refusal);
+    }
+    let owners = [OWNER_KEYS_AT_ONE_TIB[0].1, OWNER_KEYS_AT_ONE_TIB[2].1]
+        .map(|keys| 10_000_000_u64.div_ceil(keys));
+    assert_eq!(owners, OWNERS_OF_TEN_MILLION_KEYS);
+}
+
+#[test]
+fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_the_engine_budget_and_none_of_one_more()
+ {
+    let largest = [
+        (1 << 30, KIB, 917_504),
+        (TIB, 4 * KIB, 766_961),
+        (TIB, MIB, 255_653),
+    ];
+    let empty = crate::storage::volume_fixture::fenced(&[]);
+    let copy = |entries| empty.successor_bytes(entries, false);
+    let page_len = crate::storage::page_coverage::page_len;
+    assert_eq!(page_len(0), 19);
+    assert!(page_len(1_364) <= 65_536 && 65_536 < page_len(1_365));
+    for (volume, object, keys) in largest {
+        let plan = sized(volume, object, keys).expect("the sizing plans");
+        assert!(
+            sized(volume, object, keys + 1).is_err(),
+            "{volume} {object}"
+        );
+        let layout = plan.layout();
+        let (entries, blocks) = (layout.entries as usize, delta_blocks(&layout));
+        let limits = LoadLimits {
+            payload_start: 0,
+            payload_end: (volume / IO_UNIT as u64)
+                .checked_sub(layout.units)
+                .expect("the layout fits the volume"),
+            reserve_units: 1,
+            slot_count: entries,
+            n_max: entries,
+            record_chunk_len: 8192,
+        };
+        let named = NamedCheckpoint {
+            units: layout.slot_units,
+            ..NamedCheckpoint::default()
+        };
+        let full = Suffix {
+            session: 1,
+            start: 0,
+            certified: blocks,
+            end: blocks,
+        };
+        let read =
+            SlotReader::estimate(&layout, (named, 0, &[full][..]), (&limits, 1), (16_384, 2));
+        let read = read.expect("an estimate inside its type");
+        let guard = super::recovery(cpus(), entries, limits.payload_end as usize);
+        let guard = guard.expect("the plan's own guard").input_bytes;
+        let mut side = EngineBudget::new(BUDGET);
+        CapturePolicy::new(plan.capture, 0, &mut side).expect("the plan's side list alone");
+        let sum = read + entries * WARM_ATTACH_BYTES_AN_ENTRY + 2 * guard + side.used();
+        let room = BUDGET.checked_sub(sum);
+        let room = room.expect("the summed terms fit the start's budget");
+        assert!(
+            copy(START_COVERAGE_ENTRIES) <= room && room < copy(START_COVERAGE_ENTRIES + 1),
+            "{volume} {object}: {room} bytes beside {sum}"
+        );
+        let at_the_limit = BUDGET.checked_sub(sum - 2 * guard + 2 * (1 << 26));
+        let at_the_limit =
+            at_the_limit.expect("the terms fit with both guards at the plan's limit");
+        assert!(
+            copy(START_COVERAGE_ENTRIES) <= at_the_limit,
+            "{volume} {object}: {at_the_limit}"
+        );
+    }
+    assert_eq!(
+        copy(START_COVERAGE_ENTRIES + 1) - copy(0),
+        2 * (copy(START_COVERAGE_ENTRIES) - copy(0))
+    );
 }

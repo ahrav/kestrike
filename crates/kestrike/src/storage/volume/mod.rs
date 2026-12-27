@@ -103,6 +103,8 @@ mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
 #[cfg(test)]
+pub(crate) use label_tests::place_lower_root;
+#[cfg(test)]
 mod fenced_invalidation_tests;
 mod following;
 #[cfg(test)]
@@ -113,6 +115,8 @@ mod gate_command_wait_tests;
 pub(crate) mod gate_fixture;
 #[cfg(test)]
 mod generation_tests;
+#[cfg(test)]
+mod generation_wait_tests;
 #[cfg(test)]
 mod grant_exhausted_tests;
 #[cfg(test)]

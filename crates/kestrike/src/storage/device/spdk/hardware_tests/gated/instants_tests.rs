@@ -158,6 +158,19 @@ struct Parked {
     decided: Cell<u32>,
 }
 
+impl Parked {
+    /// The byte ranges of the held writes in the payload, which follows the delta region. The owner's turns
+    /// submit journal and checkpoint writes, so one of them may be held beside a fill's payload write.
+    fn payloads(&self) -> Vec<[u64; 2]> {
+        let payload = delta_region(&acts()).end;
+        let (writes, lengths) = (self.writes.borrow(), self.lengths.borrow());
+        let held = writes.iter().zip(lengths.iter());
+        held.filter(|(unit, _)| **unit >= payload)
+            .map(|(unit, length)| [unit * 4096, unit * 4096 + length])
+            .collect()
+    }
+}
+
 /// How the publications of the owner's record fail, each with an error that carries no conflict of names.
 #[derive(Clone, Copy, PartialEq)]
 enum Failing {
@@ -430,11 +443,10 @@ fn each_held_instant_parks_the_owner_behind_a_record_of_its_outstanding_write() 
                 assert_eq!(record.ranges.len(), 1, "the fill's one extent: {record:?}");
                 let [start, end] = record.ranges[0];
                 assert!(start < end && (end - start).is_multiple_of(4096));
-                let writes = parked.writes.borrow();
-                let held = |unit: &u64| (start / 4096..end / 4096).contains(unit);
+                let writes = parked.payloads();
                 assert!(
-                    writes.len() == 1 && writes.iter().all(held),
-                    "the device holds one write unexecuted, inside the recorded range: {writes:?}"
+                    writes.len() == 1 && start <= writes[0][0] && writes[0][1] <= end,
+                    "the device holds one payload write unexecuted, inside the recorded range: {writes:?}"
                 );
             }
             _ => {
@@ -472,11 +484,7 @@ fn a_hold_at_a_fill_of_one_transfer_records_the_device_range_of_the_pending_writ
         (key, key),
         "the hold arms at the small key's first fill"
     );
-    let (writes, lengths) = (parked.writes.borrow(), parked.lengths.borrow());
-    let pending = writes.iter().zip(lengths.iter());
-    let pending: Vec<_> = pending
-        .map(|(unit, length)| [unit * 4096, unit * 4096 + length])
-        .collect();
+    let pending = parked.payloads();
     assert_eq!(
         pending.len(),
         1,
@@ -516,11 +524,7 @@ fn a_hold_parks_the_owner_behind_a_publication_that_failed_ahead_of_its_rename_o
             filled.unwrap().is_err(),
             "{behind}: the act in flight at the hold has no reply"
         );
-        assert_eq!(
-            parked.writes.borrow().len(),
-            1,
-            "{behind}: the write stays held"
-        );
+        assert_eq!(parked.payloads().len(), 1, "{behind}: the write stays held");
         let seen = parked.record.borrow().clone();
         let left = Record::read(&setup.state, &based(&setup.state), 1).unwrap();
         assert_eq!(seen, left, "{behind}: no publication follows the park");
