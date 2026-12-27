@@ -421,6 +421,40 @@
     "Escalate to `{escalation_owner}` with the readings and the time of the journal's last line of the unit; a restart of the unit gives the next run a new stream, and this branch gives none. Leave the unit running."
    ],
    "out": ["where the journal holds no status line of the later tick, escalate to `{escalation_owner}` with the readings."]
+  },
+  {
+   "case": "a_running_unit_with_no_status_line_of_its_invocation_takes_no_read_of_status_json",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": [
+    "Where that proof prints no status line, make no read of `status.json` or of any other name in `{state_dir}`, in this step, in a later one or for the Verification row, whatever the program's line in the journal reads."
+   ]
+  },
+  {
+   "case": "a_running_unit_with_no_status_line_of_its_invocation_takes_no_read_of_status_json",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}, {"after": "A running unit that prints no line (step 1)"}, {"before": "Read two ages at one moment"}],
+   "in": [
+    "This branch reads `status.json` by step 1's rule, on what the journal proves of the file.",
+    "Where the journal of the running invocation holds a status line, the run has published, and each publish puts a file that the run created under the name: `observed_at_us` and `tick` below are then that run's own, also where the journal fell silent behind the line.",
+    "Where that journal holds no status line, as ahead of a long first tick's publish and under a stream that refused from the unit's start, which read alike, nothing proves whose file stands under the name: make neither read of `status.json`, read the age of the journal's last line alone",
+    "A status line then is the proof, and step 1's Action reads the unit from there.",
+    "No line then, behind two replies that read `active` under one `InvocationID`: record the cause as unknown, leave the unit running and escalate to `{escalation_owner}` with both replies, what both matches printed, that age, `tick_us` and the interval."
+   ]
+  },
+  {
+   "case": "a_running_unit_with_no_status_line_of_its_invocation_takes_no_read_of_status_json",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Evidence"}],
+   "in": ["where the invocation's journal holds no status line, what both matches printed in the place of the document's readings."]
+  },
+  {
+   "case": "a_running_unit_with_no_status_line_of_its_invocation_takes_no_read_of_status_json",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "### Reading the reconciler status"}],
+   "in": [
+    "Where the match prints no line, the journal holds no proof that the run has published, and the name can hold what stood there before the run: an earlier run's document, or a file that no run published."
+   ]
   }
  ]
 }
