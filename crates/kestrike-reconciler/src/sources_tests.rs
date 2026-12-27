@@ -6,13 +6,13 @@ use std::io;
 use std::rc::Rc;
 
 use kestrike::failover::attachments::Unlisted;
+use kestrike::failover::records::Namespace;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::Instance;
 use kestrike::failover::zone_loop::sources::{InstanceSource, ListedVolume, VolumeSource};
-
-use kestrike::failover::records::Namespace;
-use kestrike::storage::store::dynamo::{Exchange, Fault};
-use kestrike::storage::store::{Item, Version, Write};
+use kestrike::net::ownership::Shard;
+use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault};
+use kestrike::storage::store::{Item, Key, Store, Version, Write};
 
 use super::{Failures, Marks, NoReports, Noted, Refused, Sources};
 
@@ -161,6 +161,34 @@ fn a_clock_reading_that_fails_at_a_listing_s_mark_reads_late_at_every_bound() {
         (false, false),
         "the tick behind a failed reading"
     );
+}
+
+struct Short(usize);
+
+impl Exchange for Short {
+    fn get(&mut self, _: &str) -> Result<Option<Item>, Fault> {
+        Ok(None)
+    }
+
+    fn write(&mut self, _: &str, _: &Write) -> Result<Version, Fault> {
+        Err(Fault::Transport)
+    }
+
+    fn limit(&self, key: &str) -> usize {
+        self.0 - key.len()
+    }
+
+    fn namespace(&self) -> Namespace {
+        Namespace::new([7; 16]).unwrap()
+    }
+}
+
+#[test]
+fn the_store_class_over_a_noting_exchange_states_the_limit_its_exchange_states_for_the_key() {
+    let clock: Clock = Box::new(|| Ok(7));
+    let noted = Noted::new(Short(1_000), &Failures::default(), &Marks::new(clock));
+    let page = Key::Page(Shard::new(7).unwrap(), 10);
+    assert_eq!(Dynamo(noted).limit(&page), 1_000 - "page#7#10".len());
 }
 
 struct Answers(Vec<Result<Option<Item>, Fault>>);

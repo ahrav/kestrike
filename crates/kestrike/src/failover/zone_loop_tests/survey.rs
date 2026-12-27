@@ -734,6 +734,19 @@ fn a_need_whose_candidates_that_keep_two_partitions_are_refused_reserves_one_tha
     assert_eq!(reserves(&scene.plan()), [(1, 12)]);
 }
 
+#[test]
+fn a_need_reserves_a_candidate_that_suspects_itself_behind_each_that_does_not() {
+    let reserved = |lost: &[u64]| {
+        let mut scene = needing(lost);
+        let report = scene.reports.get_mut(&12).unwrap();
+        report.host.detector.self_suspect_us = Some(5 * S);
+        reserves(&scene.plan())
+    };
+    assert_eq!(reserved(&[]), [(1, 16)]);
+    assert_eq!(reserved(&[13, 18, 19]), [(1, 16)]);
+    assert_eq!(reserved(&[16, 18]), [(1, 12)]);
+}
+
 /// Host 12 is the one host the start may reserve, and its possible probers span one partition beside host 16's two.
 #[test]
 fn a_fixed_host_whose_probers_span_one_partition_keeps_its_shard_s_start() {

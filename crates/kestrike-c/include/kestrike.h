@@ -1245,6 +1245,19 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
  * replaces. An interval whose `high` is UINT64_MAX fences every version
  * from its `low` up: with a `low` of 0 or 1 it ends the caching of the key
  * for good.
+ *
+ * A sent invalidate ends KESTRIKE_OUTCOME_FAILED where its session ends at
+ * the client ahead of its receipt: a later session becomes active, or the
+ * shard's route leaves the session's tenure, as behind the owner's answer
+ * that names a later tenure. No receipt follows. The owner whose tenure
+ * ended wrote the purge or dropped it, so it may have applied, and the
+ * caller submits it again at once. KESTRIKE_OUTCOME_EXPIRED says that the
+ * deadline came first: the purge may never have left, the owner may hold it
+ * or may have dropped it, or the owner may be gone; the caller submits it
+ * again within its own bound. Under either outcome the client sends no
+ * invalidate again by itself. An invalidate never ends
+ * KESTRIKE_OUTCOME_UNKNOWN: that is a put's outcome, for an object that may
+ * be published and that the caller reconciles before it puts again.
  */
 int32_t kestrike_invalidate(kestrike_handle_token handle, const uint8_t *key,
 			    uint64_t low, uint64_t high, uint64_t intended_us,
@@ -1322,10 +1335,17 @@ int32_t kestrike_take(kestrike_handle_token handle, kestrike_ticket ticket,
  * then answers as kestrike_take does; it never writes
  * KESTRIKE_TAKEN_PENDING. A stop that gave its outcome and a cancel of the
  * request wake it; behind a stop whose report holds no outcome, and while a
- * stop does not return, a pending wait lasts to its request's deadline. A
- * caller held to the product's latency polls kestrike_take up to the
- * request's deadline, where the take writes the terminal: a get that ends
- * there is one its own wait ended, which kestrike_cancel tells from a
+ * stop does not return, a pending wait lasts to its request's deadline. The
+ * runtime's polling thread makes the wake of a caller that slept for its
+ * completion, at the end of the turn that published it, and every other
+ * request of the runtime waits for that wake. A caller that polls
+ * kestrike_take spares itself its own wake and not another caller's. A
+ * program held to the product's latency has every caller of the runtime
+ * poll kestrike_take, on every thread that uses the runtime's handle. A
+ * caller that must sleep polls kestrike_take up to a bound of its own and
+ * then calls kestrike_wait. A caller that polls and never waits polls up to
+ * the request's deadline, where the take writes the terminal: a get that
+ * ends there is one its own wait ended, which kestrike_cancel tells from a
  * cancelled one.
  */
 int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
@@ -1356,10 +1376,11 @@ int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
  * intervals, three times the larger of `fetch_retry_us` and
  * `upload_retry_us` and 9 ms under the shipped values, as 5 ms behind the
  * submit, can therefore stay on the session of the owner that left, for
- * as long as it cancels so: its later gets draw no answer and its
- * invalidates end KESTRIKE_OUTCOME_EXPIRED. A get or a put that waits
- * three retry intervals with zero datagrams of the owner accepted since
- * its admission has the client ask its owner which tenure holds the
+ * as long as it cancels so: its later gets draw no answer, and each of its
+ * invalidates whose deadline is shorter than those three retry intervals
+ * ends KESTRIKE_OUTCOME_EXPIRED. A get, a put or a sent invalidate that
+ * waits three retry intervals with zero datagrams of the owner accepted
+ * since its admission has the client ask its owner which tenure holds the
  * shard, and an answer that names a later tenure opens a session too.
  * Where no such answer comes, the floor is the boundary. A caller gives
  * each get the deadline it is willing to wait and lets the get end there.
