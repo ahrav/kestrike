@@ -1961,8 +1961,8 @@ of the new generation holds no label. Each span that a `check` counts from that 
 
 A `check` of a replacement passes a first open refused `MetadataOutcome::BlankDevice`, and
 `MetadataOutcome::OtherDevice` where the generation record names the other volume. A `check` of a returned
-disk passes the one code that `RETIRED` in `cell/returned.rs` states. This build states none: the check names
-the code it met on its error stream and reads `check:5`.
+disk passes the one code that `RETIRED` in `cell/returned.rs` states, `Exit::Retired`. A returned `nvme` disk and
+a returned `st1` volume each gave it.
 
 ## The step replace
 

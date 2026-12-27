@@ -708,7 +708,7 @@ fn a_return_refused_by_the_store_passes_shown_where_both_patterns_stand_whole() 
 }
 
 #[test]
-fn a_return_to_the_gated_owner_passes_its_stated_code_alone_and_none_until_one_is_stated() {
+fn a_return_to_the_gated_owner_passes_its_stated_code_alone() {
     let _quiet = super::binding::spawn_quiet();
     let reach = REACHES[0];
     let last = reach.recorded() + 1;
@@ -731,9 +731,8 @@ fn a_return_to_the_gated_owner_passes_its_stated_code_alone_and_none_until_one_i
     };
     let (cycle, exercise, open, changed) = judged(retired, (2, 1));
     let stated = |code| recorded_as(&exercise, last, (&open, code), changed.as_ref());
-    assert_eq!(stated(Some(retired)), Some(true));
-    assert_eq!(stated(Some("Recovery::Waits")), Some(false), "another code");
-    assert_eq!(stated(None), Some(false), "no stated code");
+    assert_eq!(stated(retired), Some(true));
+    assert_eq!(stated("Recovery::Waits"), Some(false), "another code");
     let read = tenured(&exercise, open.clone(), changed.as_ref());
     assert_eq!(
         (read.generation, read.session),
@@ -744,12 +743,11 @@ fn a_return_to_the_gated_owner_passes_its_stated_code_alone_and_none_until_one_i
     let (exit, result) = cycle.check(Arm::Event, None);
     assert_eq!(
         (exit, verdict(&result)),
-        (0, FAILED),
-        "this build states no code"
+        (0, (true, retired, Some("shown")))
     );
 
     let (_cycle, exercise, former, changed) = judged(retired, (1, 2));
-    let read = recorded_as(&exercise, last, (&former, Some(retired)), changed.as_ref());
+    let read = recorded_as(&exercise, last, (&former, retired), changed.as_ref());
     assert_eq!(read, Some(false), "a role read of the former's tenure");
 }
 

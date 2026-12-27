@@ -14,11 +14,11 @@ use super::rules::{Arm, Composition, Event, Opening, follows};
 
 pub(crate) const SUPERSEDED: &str = "store-superseded";
 
-pub(crate) const RETIRED: Option<&str> = None;
+pub(crate) const RETIRED: &str = "Exit::Retired";
 
-pub(crate) fn code_of(composition: Composition) -> Option<&'static str> {
+pub(crate) fn code_of(composition: Composition) -> &'static str {
     match composition {
-        Composition::Fixture => Some(SUPERSEDED),
+        Composition::Fixture => SUPERSEDED,
         Composition::Cache { .. } => RETIRED,
     }
 }
@@ -211,33 +211,22 @@ pub(crate) fn recorded(
     changed: Option<&Changed>,
 ) -> Option<bool> {
     let code = code_of(open.composition);
-    let returned = recorded_as(exercise, last, (open, code), changed)?;
-    if code.is_none() && open.open == Opened::Refused {
-        super::commands::told(format_args!(
-            "start {last} of the returned disk ended refused as {}, and no code is stated for this owner",
-            open.reason_code
-        ));
-    }
-    Some(returned)
+    recorded_as(exercise, last, (open, code), changed)
 }
 
 pub(crate) fn recorded_as(
     exercise: &Exercise,
     last: u64,
-    (open, code): (&Opening, Option<&str>),
+    (open, code): (&Opening, &str),
     changed: Option<&Changed>,
 ) -> Option<bool> {
     if exercise.event != Event::Return || exercise.arm == Arm::Control {
         return None;
     }
-    let named = |code: &&str| open.open == Opened::Refused && open.reason_code == *code;
-    match (changed, code) {
-        (None, Some(_)) => code.filter(named).map(|_| false),
-        (None, None) => None,
-        (Some(changed), _) => Some(
-            code.filter(named)
-                .is_some_and(|code| held(exercise, last, (open, code), changed)),
-        ),
+    let named = open.open == Opened::Refused && open.reason_code == code;
+    match changed {
+        None => named.then_some(false),
+        Some(changed) => Some(named && held(exercise, last, (open, code), changed)),
     }
 }
 

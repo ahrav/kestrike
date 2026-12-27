@@ -182,18 +182,17 @@ shard record names the successor's volume active. The gated owner reads the same
 open refused, ahead of its connect; its open record names the tenure of the shard record, which is the
 successor's.
 Rule 5 takes store-superseded as the fixture owner's second code of a return, and no start of this build
-records it. For the gated owner this build states no code of a returned disk: check names on its error stream
-the code it met and reads check:5. Behind a generation change the
-event arm of a check of a return passes one history alone: the judged open reads store-superseded with that
+records it. The gated owner's code of a returned disk is Exit::Retired. Behind a generation change the
+event arm of a check of a return passes one history alone: the judged open reads its owner's code with that
 generation and session, the identity record names the generation record's former serial, the first start at
 or behind the record's ordinal left an accepted open at the successor generation and each later one a refused
-open of the code store-superseded, the first pattern stands whole in the ledger under the session of the last
+open of that code, the first pattern stands whole in the ledger under the session of the last
 accepted open ahead of that ordinal, at generation g, and the second pattern stands whole behind it under the
 session of the successor's open. A start is passed over in these readings where its start record reads whole
 and it left no tenure, open, ready, took or end record, as a start refused at its bind does. RESULT then
 reads order shown. Every other check of a return behind a generation change reads check:5, whatever rule
 fails: an accepted open of the former disk, a hit beside its refusal and a pass under StaleSession among them.
-That arm exits 2 where no pattern record stands behind a generation change. A store-superseded open with no
+That arm exits 2 where no pattern record stands behind a generation change. An open refused by that code with no
 generation record reads check:5 as well. The return's start exits 1, and so does the stop behind it. On a disk
 that holds a label, a store that lost its records draws a session and its open answers OtherDevice ahead of
 the comparison of sessions, so StaleSession is no code of a return there. A run on a host reads no byte of the
