@@ -1063,7 +1063,22 @@ impl Tick<'_> {
             surveyed.live(host) == volume.live(host)
                 && surveyed.enrolled(host) == volume.enrolled(host)
         });
-        let timed = !(named && paired) && stands && self.failed.contains(&(shard, host));
+        // LISTED-STANDBY: beside a live owner, a whole listing of the volume omits the instance of the enrolled
+        // named standby.
+        let row = self.view.directory.host(host);
+        let ids = listing(self.view, volume.volume);
+        let shows = |ids: &[String]| {
+            row.is_some_and(|row| ids.iter().any(|id| id == row.instance.as_str()))
+        };
+        let owner = self
+            .view
+            .hosts
+            .iter()
+            .find(|held| held.entry.host == record.owner);
+        let live = owner.is_some_and(|held| held.verdict == HostEvidence::Live);
+        let unlisted = live && ids.is_some_and(|ids| !shows(ids));
+        let slot = !(named && paired) || unlisted;
+        let timed = slot && stands && self.failed.contains(&(shard, host));
         let unhealthy = !named && unhealthy(self.view, host);
         let refuses = held.is_some() && refuses(report(self.view, host), record);
         let failed = yields || silent || timed || unhealthy || refuses;
@@ -1283,6 +1298,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if let Step::RecordAttach { shard, host, .. } | Step::Attach { shard, host, .. } = step
             {
                 self.survey.slots.stepped(shard, host, verdict);
+            }
+            // LISTED-STANDBY: the step's own read of the volume shows the instance attached, so the slot's clock
+            // counts no absence that the zone's listing alone states.
+            if let Step::Attach { shard, host, .. } = step
+                && verdict == Verdict::Advance
+                && reply.is_none()
+            {
+                self.survey.slots.attached(shard, host, now_us);
             }
             let mismatched = verdict == Verdict::Alarm(Reason::RowMismatch);
             if matches!(step, Step::Replace { .. }) && mismatched && self.loss_overdue(&tick, shard)

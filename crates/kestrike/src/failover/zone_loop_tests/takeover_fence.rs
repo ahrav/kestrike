@@ -4622,6 +4622,70 @@ fn a_handoff_is_refused_no_standby_while_the_owner_s_fence_has_no_row_for_its_ma
 }
 
 #[test]
+fn a_handoff_is_refused_control_plane_on_a_survey_with_no_listing_of_the_owner_s_volume() {
+    use super::observe::S;
+    use crate::failover::reconcile::StandbyGate;
+    use crate::failover::report::ExitOperation;
+    use crate::failover::rollout::{Bounds, Command, Decision, Reason as Refusal};
+    let shapes = [
+        "a row that is no instance ID",
+        "no row of the volume",
+        "a failed listing",
+    ];
+    let mut seen = Vec::new();
+    for (at, shape) in shapes.into_iter().enumerate() {
+        let (mut cell, _, _) = full_record_over_a_bystander_s_gone_entry();
+        let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+        let deadline = std::num::NonZeroU32::new(20_000_000).unwrap();
+        let opened = (cell.zone).open_served(&StandbyGate::qualified(), bounds, deadline, 100);
+        assert_eq!(opened, Ok(()), "{shape}");
+        let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
+        assert_eq!(rebuilt, Some(Ok(())), "{shape}");
+        let record = cell.shard(1);
+        let handoff = Command::Handoff {
+            id: ExitOperation::new([7; 16]).unwrap(),
+            shard: record.shard,
+            generation: record.generation,
+            attempts: record.attempts,
+        };
+        assert_eq!(cell.zone.command(handoff), Ok(()), "{shape}");
+        let decided = |cell: &mut Cell| {
+            let survey = super::deploy::surveyed_as(cell, |_| {});
+            let row = survey.plan().shards[0];
+            let answers = cell.zone.gate_answers(&survey, cell.now_us);
+            let answers = answers.expect("an open phase");
+            let decisions = answers.map(|(outcome, ..)| outcome.decisions);
+            (row.closed, decisions)
+        };
+        let (closed, [every, watched]) = decided(&mut cell);
+        assert_eq!(closed, None, "{shape}: the listing reads");
+        assert!(
+            matches!(every[..], [Decision::Admitted(_)]),
+            "{shape}: {every:?}"
+        );
+        assert_eq!(watched, every, "{shape}");
+        match at {
+            0 => attachments(&mut cell).push("a row with no instance ID".to_owned()),
+            1 => {
+                let rows = cell.fixture.world.omitting(record.active);
+                cell.fixture.world.faults.surveys.push_back(rows);
+            }
+            _ => cell.fixture.world.faults.volumes = true,
+        }
+        let (closed, [every, watched]) = decided(&mut cell);
+        assert_eq!(watched, every, "{shape}");
+        seen.push((shape, closed, every));
+        cell.clean();
+    }
+    let refused = vec![Decision::Refused(Refusal::ControlPlane)];
+    let expected: Vec<_> = shapes
+        .into_iter()
+        .map(|shape| (shape, None, refused.clone()))
+        .collect();
+    assert_eq!(seen, expected);
+}
+
+#[test]
 fn a_fence_with_no_row_for_its_mark_reads_attach_closed_ahead_of_the_owner_s_device_hold() {
     use crate::failover::report::alarm_tests::fired_on_parts;
     use crate::failover::standbys::Closed;

@@ -2695,6 +2695,15 @@ fn capturing_duties<'w, S: Store>(
     duties
 }
 
+type ExitSeen = (
+    (u64, u64),
+    bool,
+    u64,
+    Option<u64>,
+    Option<crate::failover::serving::Cause>,
+    bool,
+);
+
 /// One tenure serving: the owner over the taken volume, a client on one link to it, the device, and the shared
 /// reservation with the tenure's pair.
 struct Serving<'w> {
@@ -2709,7 +2718,10 @@ struct Serving<'w> {
     /// What the shard's records showed in the turn whose duties named `duty_exit`: the `(g, 2 * attempts)` of the
     /// stored shard record, whether a pair other than the tenure's own held the shared reservation, and the stored
     /// shard record's store version. `None` for an exit no duties turn named.
-    exit_seen: Option<((u64, u64), bool, u64)>,
+    exit_seen: Option<ExitSeen>,
+    /// Whether the duties named an exit of their own in the tenure's last serving turn, as they do for a
+    /// store error that withdraws the client.
+    duties_named: bool,
     /// The world's shard records, which `exit_seen` reads with no store request.
     records: Shared,
     client: Client<'w, LinkEnd<'w>>,
@@ -2786,7 +2798,7 @@ impl<'w> Serving<'w> {
     /// The shard's records as they stand now, for `exit_seen`: the stored shard record's `(g, 2 * attempts)`, read with
     /// no store request, whether a pair other than the tenure's own holds the shared reservation, and the stored
     /// shard record's store version.
-    fn records_seen(&self) -> ((u64, u64), bool, u64) {
+    fn records_seen(&self) -> ExitSeen {
         let store = self.records.0.borrow();
         let item = store.current(&crate::storage::store::Key::Shard(self.shard));
         let item = item.expect("the shard's record");
@@ -2797,7 +2809,10 @@ impl<'w> Serving<'w> {
         let other = entries
             .into_iter()
             .any(|entry| entry.holder && entry.pair != self.own);
-        (named, other, item.version.get())
+        let fenced = fenced_at(&self.records, self.tenure, &record);
+        let withdrawal = self.owner.authority_withdrawal();
+        let lapse = self.owner.lapse_verified() && !self.duties_named;
+        (named, other, item.version.get(), fenced, withdrawal, lapse)
     }
 
     /// Whether a takeover's preempt removed the tenure's registration.
@@ -2969,6 +2984,7 @@ impl<'w> Serving<'w> {
         let (records, shard, landed) = (&self.records, self.shard, &*self.landed);
         let (reservation, own) = (&*self.reservation, self.own);
         let withdrawn = &mut self.withdrawn;
+        let by_duties = &mut self.duties_named;
         let duties = self.duties.as_mut().expect("the tenure's serving duties");
         let mut duty = |owner: &mut Owner<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>, at| {
             if let Some(deposed) = rounded {
@@ -2977,6 +2993,7 @@ impl<'w> Serving<'w> {
             }
             owe_when_due(duties, at);
             let named = duties.turn(owner, at);
+            *by_duties = named.is_some();
             sample_units(records, shard, landed);
             let state = owner.authority_report().state;
             if !*withdrawn && state == crate::failover::serving::State::Withdrawn {
@@ -3380,6 +3397,16 @@ fn sample_units(records: &Shared, shard: crate::net::ownership::Shard, landed: &
         item.map_or(0, |item| item.version.get())
     };
     landed.borrow_mut().sample(version);
+}
+
+fn fenced_at(records: &Shared, tenure: Tenure, record: &ShardRecord) -> Option<u64> {
+    use crate::failover::records::{EventKind, VolumeRecord};
+    let own = (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a);
+    let store = records.0.borrow();
+    let item = store.current(&crate::storage::store::Key::Volume(record.active))?;
+    let volume = VolumeRecord::decode(&item.value).ok()?;
+    let (_, entry) = volume.latest_entry(record.owner)?;
+    (own && entry.kind == EventKind::Ended).then(|| item.version.get())
 }
 
 fn detached_in(held: &crate::failover::records::VolumeRecord, host: Host) -> bool {
@@ -3906,6 +3933,7 @@ impl<'w> Serving<'w> {
             duties: None,
             duty_exit: None,
             exit_seen: None,
+            duties_named: false,
             records: world.records.clone(),
             client,
             net,

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -64,7 +64,9 @@ the host, the instance is bound, or the volume's listing refuses the directory's
 for the entry and names its host instead
 (`Zone::ends` and `Plan::refused` in `failover/zone_loop/plan.rs`): on every tick outside warm-up the
 outcomes read `Alarm(Binding)` on an `End` of that host (`ZoneLoop::actuate` in
-`failover/zone_loop/actuate.rs`). No step runs for that line, so it takes no store write, and the shard's
+`failover/zone_loop/actuate.rs`). While a planned transfer of the shard to another host is in flight, the
+plan keeps that end back and names it in neither `Plan::refused` nor `Plan::mismatched`, so those ticks read
+no alarm on it. No step runs for that line, so it takes no store write, and the shard's
 other steps run as they do without it. While the plan refuses the end of the host that holds the shard's
 census slot, that slot holds no in-flight unit and takes no attach step. The listing refuses the rows in
 two cases (BIND-LISTED, `end_refused` in `failover/reconcile.rs`): it shows an instance that no attach or
@@ -352,7 +354,10 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       (`Zone::ends`), on every tick
       outside warm-up the outcomes read `Alarm(Binding)` on an `End` of the host (`Plan::refused`), and the
       attach stays live. Under warm-up the plan withholds every line, this one included, and `status.json`
-      shows `holds.warm_up`. The refusal holds back no other step of the shard: the detach and the release of
+      shows `holds.warm_up`. While a planned transfer of the shard to another host is in flight, the plan
+      names no line for that end, for a `Detach` that a report holds or for a parked first record of a
+      host other than the transfer's target, so the alarm is absent on those ticks and stands again behind
+      the transfer. The refusal holds back no other step of the shard: the detach and the release of
       another host's ended entry, the shard's reservation and the capacity end run as they do without it. No
       field of `status.json` names a refused end or its cause. Tell the three causes apart in this order,
       from the volume record, `{directory_file}` and the volume's attachment listing under
@@ -410,7 +415,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       that reads `Alarm(Binding)` or `Alarm(RowMismatch)` on every tick outside warm-up is a first
       standby record that the plan parks (`Plan::parked`, `Plan::mismatched` in
       `failover/zone_loop/plan.rs`): the shard row reads `Enrolling` in phase `Reserved` with no
-      blocker, and the shard gets no standby while the alarm stands. `Alarm(RowMismatch)` has the
+      blocker, and the shard gets no standby while the alarm stands. The row carries `closed` `EntryCap`
+      where the record that the first record would leave holds no row for the ended owner's mark and no
+      earlier cause parks it (`Parked::Capped`). `Alarm(RowMismatch)` has the
       fourth cause, for the slot host's row or for the row of a live entry that binds no instance.
       A slot whose host's report contradicts its row keeps that host while the alarm stands, so the
       shard gets no other host, and its shard row reads the blocker `NoEligibleHost` beside the
