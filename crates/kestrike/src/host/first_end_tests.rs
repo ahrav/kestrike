@@ -8,7 +8,9 @@ use std::sync::atomic::Ordering;
 use super::duties::step_tests::fill;
 use super::duties::tests::Filling;
 use super::fencer::Release;
-use super::fencer_tests::{Driving, commands, fencer_of, shared_table, stop};
+use super::fencer_tests::{
+    Driving, LOOK_READS, SLOT_READS, behind_the_look, commands, fencer_of, shared_table, stop,
+};
 use super::recover::{Role, Sources, recover, role};
 use super::recover_tests::{inputs, reached_over};
 use super::serve::loop_tests::{ROUND_START, Short, Stage, TRUSTED, staged_reading_by};
@@ -64,6 +66,15 @@ impl<F: fresh::Device> fresh::Device for Exiting<'_, F> {
 
     fn report(&mut self) -> Result<Vec<u8>, Failed> {
         self.device.report()
+    }
+
+    fn look(
+        &mut self,
+        fenced: &Fenced,
+        units: u64,
+        session: &crate::storage::Session,
+    ) -> Result<Option<crate::storage::Unwritten>, Failed> {
+        self.device.look(fenced, units, session)
     }
 
     fn write(
@@ -123,7 +134,7 @@ fn first_start(written: Written) -> Volume {
         Written::Failed => Fault::Status(FAILING),
         Written::Outstanding => Fault::DropCommand,
     };
-    let clock = Driving::new(&control, [Some(fault)]);
+    let clock = Driving::new(&control, behind_the_look([Some(fault)]));
     let mut fencer = fencer_of(disk, own, &arena, &clock);
     let run = catch_unwind(AssertUnwindSafe(|| {
         fresh_tests::fresh_of(shard(), fresh_tests::holder())
@@ -158,7 +169,7 @@ fn first_start(written: Written) -> Volume {
             commands(&volume.registry),
             volume.registry.borrow().medium,
         ),
-        (1, vec!["register", "acquire", "report"], 1),
+        (1, vec!["register", "acquire", "report"], LOOK_READS + 1),
         "{written:?}: the bump, the fresh Report and one activation write precede the exit"
     );
     assert!(

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 88 |
+| Revision | 90 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -84,7 +84,7 @@
   `entries.withdrawal` `planned`, the gate reads it ended for admission once the shard record names another owner
   at a later tenure (`in_progress` in `failover/rollout/grade.rs`).
 - A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) names no standby, since its
-  record decodes only without one: it is retained by the volume-loss decision, given no standby need by
+  record decodes only without one: it is given no standby need by
   `standbys::need` and refused by the flip with `SingleReach`, so it has no handoff target, and the loop ends,
   detaches and releases no attach beside it.
 - After a refused or unknown transfer the owner reads the record from a view issued after the outcome: its own
@@ -147,6 +147,9 @@
   with no edit made under it; the handoff would stay unverified (step 4, condition 6). Such a host is a target
   once both run a build that writes link version 11. The gate reads the build of neither (`Gate::handoff` in
   `failover/rollout/gate.rs`), and the read of the two builds is `TBD - BLOCKS EXECUTION`.
+  What this runbook states of a report of schema 10 and of a build that writes link version 11 holds for a
+  report of schema 11 and a build that writes link version 12, which carry the same ended exit and end labels:
+  the gate reads the two schemas by the same rules.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records.
@@ -915,8 +918,16 @@
   an `entries.read_defects` above 0, an `entries.retention` with `first_damage` set, `suffix_damage` above 0 or
   `omitted` above 0 or null, an unknown count, or an `entries.metadata` `open` with no `entries.retention`, which is a cold open of a target
   whose transfer's write named a checkpoint (`Action::saved` reads true for every transfer), halts `load-damage`.
-  `omitted` counts the entries the target's load skipped at its conversion, an entry whose deadline had finally
-  passed at the load among them, so one ended member halts as damage does. Read those eight fields with condition 4,
+  `omitted` counts the entries the target's load left out at its conversion for an absent portable pair or for the
+  tenure's fenced coverage. An entry whose own deadline had finally passed at the load, under a clock reading the
+  recovery trusts, counts in `expired` beside it and halts nothing, whatever its share of the load. The gate
+  therefore does not see a fault that ends most members early, or all of them where a client reads a refill, as a
+  trusted clock does that runs ahead on the target or ran behind on the host that wrote the members
+  ([RB-wave](RB-wave.md) step 5). Read `expired` beside `omitted` and record both: where the lifetimes that the
+  shard's clients set and the time since the shard's last writes do not explain `expired`, send no further
+  `Handoff` toward that target and no `Start`, and escalate to `{escalation_owner}` with the entry and the shard
+  record. Where `expired`
+  reads null the count is unknown: `omitted` then holds those entries too, and above 0 it halts. Read those eight fields with condition 4,
   and follow [RB-wave](RB-wave.md) step 5 for the halt.
   The gate releases the transfer only on an entry that holds `entries.retention`, the account the target's warm
   load records, and that states `entries.read_defects` 0. An entry that reads `entries.metadata` `collided` or
@@ -926,6 +937,9 @@
   Until its release the action keeps its slot, the gate refuses a `Start`, a `Rollback` and a
   further `Handoff` of the same host `busy`, and past `{wave_progress_us}` it halts `progress-unverified`
   ([RB-wave](RB-wave.md) step 5).
+
+  A target whose load's members have all ended. Nothing is built for this state, and the gate reads it by its standing conditions. A target whose load installed nothing and omitted nothing is released behind one completed read at its current tenure, `entries.served` above 0 in its entry at the record's tenure (condition 4), which may be a read of a refill, where every other condition of the release holds. A target that nobody reads halts `progress-unverified` on the first tick past `{wave_progress_us}` from the action's admission; `entries.retention.expired` above 0 beside `installed` 0 and `omitted` 0 says that its members had ended, and the same account with `omitted` above 0 halts `load-damage`, whatever the target served. Record the three counts and `entries.served` with the halt. The act is the act of RB-wave step 5 for a shard whose members have all ended, in its order: ahead of any put, `expired` read against the lifetimes that the shard's clients set, with an escalation and no put and no `Resume` where they do not explain it; a read of the shard, by its clients or by the operator's own put and get under the shard's one kept key, which no client names, in the form that step gives, with no INVALIDATE of that key behind it; a sealed report of the target that shows `entries.served` above 0 in its entry at the record's current tenure; and then the `Resume` (RB-wave step 6). At a handoff the read has to reach the target: a read that the former owner counted, a get that ends `Missing`, a put that is refused and a read that an entry at an earlier tenure counts release nothing. For a target whose load installed members the gate reads the same condition, a completed read of a recovered entry or of a refill; this step states that as the gate's behavior on this tree, and the put and the get are the act for a load that installed nothing and omitted nothing, and for no other. A release behind a read of a refill is recorded as that, and it is no warm recovery of the shard and counts as none. A member that ends behind the load counts in `installed` and is not told by `expired`, and no alarm row reads the count.
+
   An operator's zone hold
   set behind the request takes nothing back: under `holds.operator` a moved shard whose next standby needs a new
   attach, as behind a `draining` former owner where no other eligible host holds a live attach of the active
@@ -1088,8 +1102,8 @@
   designation can still land across the edit: the loop carries out a designation it planned on the survey before
   the edit with no further read of the directory (`Reconciler::designate` reads the volume record, the shard
   record and the census), so the tick that spans the edit can name the host standby. That tick has ended once a
-  document shows the new `directory_version`, which is why the Action's second read waits for it. No step moves an
-  owner off a draining host by itself.
+  document shows the new `directory_version`, which is why the Action's second read waits for it. The drain moves no
+  owner off the host by itself.
 - **Timeout:** one tick for the directory; `status.json` `directory_version` shows the new version.
 - **Deviation:** a document that counts reads `refused` or `unread` under `directory_read.outcome`: the loop
   refused the file, or could not read it, and the two take different acts; follow
