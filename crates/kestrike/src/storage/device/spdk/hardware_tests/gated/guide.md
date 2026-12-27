@@ -208,6 +208,8 @@ the cache's own owner.
   carries a colon and the writer's text behind the kind, and that text names the staging entry: for an entry
   that stood ahead of the write it reads
   `owner-scope AlreadyExists: the staging name "cell-owner-scope.tmp" in <directory> holds an entry this write did not make: <cause>; the write leaves that entry and the record as they stand`.
+  For the two records of the state directory, `<directory>` reads as a descriptor's path, as
+  `/proc/thread-self/fd/<n>/.`, since the owner writes them through the state directory it holds open.
   Behind a refusal at the record's own name the line ends at the kind.
   The names are `<SHA-256 of the device's serial>` in the device directory (`/var/lib/kestrike-cell`) and
   `cell-owner-scope` and `cell-owner` in the state directory, each with `.tmp` behind it as its staging name;
