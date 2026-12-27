@@ -461,8 +461,7 @@ free of a `0x8005` root.
   The earlier artifact stores no record of that format, and an owner's first write over the record keeps its format, so no owner under the earlier artifact takes a tenure over the record: the shard serves no hit behind its owner's restart, and each rerun ends the same way.
   An owner under a build that holds this revision's limit check against a last LSN of `2^32 - 2` parks at its first record check with no write (What the code does).
   A record whose chain ends at `2^32 - 1` is stored in format 2, 3 or 4 and is no such record: it passes the earlier artifact's limit check.
-- **Deviation:** Once that host's report shows its build, the gate halts `digest` for a build whose format set the release lacks, and `incompatible` for a build that fails `rollout::compatible` against the target in either direction (`Gate::advance`, `Gate::halt_input`), so no restart is admitted on the missing comparison.
-  The wave restarts no host that owns a shard of `Instance` or `Attached` reach and can stand `Held` on it, so such a host keeps running its build with the device attached (What the code does).
+- **Deviation:** The wave restarts no host that owns a shard of `Instance` or `Attached` reach and can stand `Held` on it, so such a host keeps running its build with the device attached (What the code does).
   The rollback changes no record of it.
 
 ### The code at step 2
@@ -473,8 +472,7 @@ free of a `0x8005` root.
   A phase that admits nothing can still deliver: it sends the first copy or a resend of a restart that an earlier phase admitted.
   The gate's commands hold no halt and no suspension (`Command`), and a halt latches from the gate's inputs alone (`Gate::latch`).
   A build of this revision declares writes of shard record formats 5, 6 and 7, so an earlier artifact built at this revision meets that condition where a reconciler build of the zone, or a reconciler executable its deployment can start, declares shard record writes that end below 7.
-- **Deviation:** A rollback clears the halt only when the gate installs it.
-  The gate of a phase reopened over a latched halt answers both the same way, as the gate it replaces would (`Gate::start_head`): the halt and the installed release stay.
+- **Deviation:** The gate of a phase reopened over a latched halt answers both the same way, as the gate it replaces would (`Gate::start_head`): the halt and the installed release stay.
   A wave that was installed before the command admits nothing while the bound stands.
 
 ### The code at step 3
@@ -663,7 +661,10 @@ Beside this step: [what the code does](#the-code-at-step-1).
   zone that runs an owner process.
 - **Timeout:** none.
 - **Deviation:** a host of the zone has no fresh report, so its digest is not compared here: the gate holds the wave
-  `stale` while a zone host's build is unknown (`rebuilding` while a host of the zone has sent no report). Where no host of
+  `stale` while a zone host's build is unknown (`rebuilding` while a host of the zone has sent no report). Once
+  that host's report shows its build, the gate halts `digest` for a build whose format set the release lacks, and
+  `incompatible` for a build that fails `rollout::compatible` against the target in either direction
+  (`Gate::advance`, `Gate::halt_input`), so no restart is admitted on the missing comparison. Where no host of
   the color owns a shard the gate gives no `stale` hold: the wave reads `Done` ahead of it (`Gate::advance`). Where
   that color is also the last of the release's color order the gate gives no halt either: it latches none for a
   finished wave with no unreleased action (`Gate::latch`), so a later report of a build whose format set the
@@ -1042,7 +1043,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   send the release for that color first, behind the Action's pre-send checks. Where that color's wave
   stands `Held` with `no-standby` on a host that owns a shard of `Instance` or `Attached` reach, a send for it
   changes nothing: do not send, and escalate the held wave to `{escalation_owner}` ([RB-wave](RB-wave.md) step 4).
-  A copy of the highest command that the gate decided, where that command read `Accepted`, and a rollback of an earlier color of the installed release, read `Accepted` and change nothing, a
+  A rollback clears the halt only when the gate installs it. A copy of the highest command that the gate decided, where that command read `Accepted`, and a rollback of an earlier color of the installed release, read `Accepted` and change nothing, a
   latched halt included (`Gate::start`): the installed wave and its color stay. Read that halt by
   [RB-wave](RB-wave.md) step 5 and clear it by step 6 behind step 3's format comparison record check,
   its current deployment check and its read of both lists.

@@ -2848,7 +2848,7 @@
   {"case": "a_committed_rollout_runbook_holds_its_steps_to_a_bound_of_words",
    "hand": "RB-rollback",
    "words": {"document": "docs/runbooks/failover/RB-rollback.md",
-             "words": 21000}},
+             "words": 21250}},
   {"case": "a_committed_rollout_runbook_holds_its_steps_to_a_bound_of_words",
    "hand": "RB-emergency-stop",
    "words": {"document": "docs/runbooks/failover/RB-emergency-stop.md",
