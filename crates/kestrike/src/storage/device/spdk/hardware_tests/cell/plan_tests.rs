@@ -88,7 +88,6 @@ fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
         })
         .map(|name| name.into_string().expect("a UTF-8 file name"))
         .filter(|name| name.starts_with("workload-") && name.ends_with(".json"))
-        .filter(|name| name != "workload-ebs-full.json")
         .collect();
     files.sort();
     for kind in ["ebs", "io2", "nvme"] {
