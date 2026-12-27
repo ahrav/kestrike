@@ -42,10 +42,10 @@
 //! where a read stands `CLOCK_STRIDE` past the last one, as `Hold` states:
 //! a line is held for one hold and the time the reads take to the next
 //! reading, and for as long as one read takes. A scan that is stopped has
-//! so written what it found up to its last write. A read that fails, of
-//! the digest or of a unit, ends the scan with exit status 2 and a line
-//! that names the read's length and offset; the scan reads no further unit
-//! and prints no closing line.
+//! so written what it found up to its last write. A read that fails, in
+//! the digest's pass or in the scan's, ends the scan with exit status 2 and
+//! a line that names the read's length and offset; the scan reads no
+//! further unit and prints no closing line.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;

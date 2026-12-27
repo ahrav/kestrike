@@ -250,9 +250,9 @@ impl Opened {
         &self.identity
     }
 
-    /// How the opened image differs from `stated`, `None` where it is the stated one. A stated digest is
-    /// held to the SHA-256 of the image's bytes up to its length at the open, read through the opened
-    /// descriptor.
+    /// How the opened image differs from `stated`, `None` where it is the stated one. A stated digest of a
+    /// regular file is held to the SHA-256 of the file's bytes up to its length at the open, read through
+    /// the opened descriptor; a block device differs from a stated digest with no read of it.
     ///
     /// # Errors
     ///

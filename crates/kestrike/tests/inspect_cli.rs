@@ -1580,9 +1580,10 @@ mod opened {
     const DIGEST_READ: usize = 1 << 20;
 
     /// The scan of `image` under the words `more`, in a child whose reads at the offset `from` or behind it fail
-    /// with EIO, as a device fails the read of a block it cannot give: the child runs under a seccomp filter
-    /// that fails each `pread64` whose offset stands there, and admits its other calls. The error is that of a
-    /// child that did not start, which a filter that cannot be installed gives.
+    /// with EIO, as a file system fails the read of a block of a file that it cannot give: the child runs
+    /// under a seccomp filter that fails each `pread64` whose offset stands there, and admits its other
+    /// calls. The error is that of a child that did not start, a filter that cannot be installed among its
+    /// causes.
     fn unread_from(image: &Path, more: &[&str], from: u32) -> std::io::Result<Output> {
         use std::os::unix::process::CommandExt;
         let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
@@ -1608,9 +1609,9 @@ mod opened {
     /// own. Under the same filter a scan with no stated digest fails at that offset by a read of its own, of a
     /// header's fixed fields, behind the lines of the 512 records ahead of it: the premise that the filter
     /// fails the reads at that offset and admits each read below it. With no read failing, a stated digest
-    /// changes the image's line of the scan and no other byte of its output. Where the filter cannot be
-    /// installed the case holds the scan with no failed read alone, and it fails where `KESTRIKE_REQUIRE_BODY`
-    /// is set, as a case whose body cannot run does.
+    /// changes the image's line of the scan and no other byte of its output. Where the child does not start
+    /// under its filter the case holds the scan with no failed read alone, and it fails where
+    /// `KESTRIKE_REQUIRE_BODY` is set, as a case whose body cannot run does.
     #[test]
     fn a_failed_read_of_a_stated_digest_ends_2_with_a_line_that_names_its_length_and_offset() {
         let dir = scratch("opened-digest-read");
@@ -1654,7 +1655,7 @@ mod opened {
         let by_scan = match unread(&[]) {
             Ok(by_scan) => by_scan,
             Err(error) => {
-                let reason = format!("the child's filter is not installed: {error}");
+                let reason = format!("the child did not start under its filter: {error}");
                 assert!(
                     std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
                     "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
@@ -1678,8 +1679,8 @@ mod opened {
             "premise: under the filter the scan's own read at the last unit fails with EIO, behind the \
              image's line and the lines of the 512 records ahead of it"
         );
-        let by_digest =
-            unread(&["--sha256", &digest]).expect("the filter installed for the run ahead");
+        let by_digest = unread(&["--sha256", &digest])
+            .expect("the child started under its filter in the run ahead");
         assert_eq!(
             (
                 status(&by_digest),
