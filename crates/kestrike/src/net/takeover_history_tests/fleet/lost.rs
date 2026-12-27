@@ -666,6 +666,7 @@ pub(crate) fn line(report: &Report) -> String {
                 shard,
                 reach,
                 ticks,
+                ..
             } = moved;
             format!("shard {shard} {reach:?} answered {ticks} ticks behind its decision")
         })
@@ -692,25 +693,32 @@ pub(crate) fn attached_first(report: &Report, volume: VolumeId) -> Option<Host> 
 pub(crate) struct Moved {
     pub(crate) shard: u32,
     pub(crate) reach: Reach,
+    pub(crate) answered: u64,
     pub(crate) ticks: u64,
+}
+
+pub(crate) fn decided(report: &Report, shard: u32) -> Option<u64> {
+    use crate::failover::zone_loop::actuate::Verdict;
+    use crate::failover::zone_loop::plan::Step;
+    let decides = |row: &&super::reconcile::Stepped| {
+        let replaces = matches!(row.step, Step::Replace { shard: of, .. } if of.get() == shard);
+        replaces && row.verdict == Verdict::Advance
+    };
+    let first = report.recon.outcomes.iter().find(decides);
+    first.map(|row| row.round)
 }
 
 pub(crate) fn moves(report: &Report) -> Vec<Moved> {
     use super::reconcile::TICK_ROUNDS;
-    use crate::failover::zone_loop::actuate::Verdict;
-    use crate::failover::zone_loop::plan::Step;
     let scenario = report.config.scenario;
     let moved = report.volumes.lost.iter().filter_map(|&shard| {
-        let decides = |row: &&super::reconcile::Stepped| {
-            let replaces = matches!(row.step, Step::Replace { shard: of, .. } if of.get() == shard);
-            replaces && row.verdict == Verdict::Advance
-        };
-        let decided = report.recon.outcomes.iter().find(decides)?.round;
+        let decided = decided(report, shard)?;
         let answers = |&&(of, sent, _): &&(u32, u64, u64)| of == shard && sent >= decided;
-        let (.., answered) = report.hosts.sweeps.iter().find(answers)?;
+        let &(.., answered) = report.hosts.sweeps.iter().find(answers)?;
         Some(Moved {
             shard,
             reach: scenario.reach(shard as usize - 1),
+            answered,
             ticks: (answered - decided).div_ceil(TICK_ROUNDS),
         })
     });
