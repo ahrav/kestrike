@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 161 |
+| Revision | 162 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -319,7 +319,11 @@ status), in either case built from the same process's recovery status for this v
   by the withdrawal label whatever the hold reads. While
   `entries.recovery.outcome` reads `completed`: the sequence reached its fencing boundary and the bring-up after it
   ended short of `Live`; an entry that reads `entries.metadata` `foreign-format`, `unsupported`, `format-mismatch`,
-  `stale-session`, `slot-unreadable`, `unloadable`, `other-device` or `blank-device`, or `entries.ended` `fault`, is routed by step 3 by that label. The warm load that ends
+  `stale-session`, `slot-unreadable` or `unloadable`, or `entries.ended` `fault`, is routed by step 3 by that label.
+  An entry of a device that the owner refused reads `entries.phase` parked, `entries.ended` `refused` and
+  `entries.metadata` `other-device` or `blank-device`, and it carries no recovery part, so `entries.recovery.outcome`
+  reads nothing beside it (`device_status` in `host/recover.rs`): step 3 routes it by its metadata label alone. The
+  warm load that ends
   `unloadable` is part of that bring-up: only the sequence's step 9 builds its source (`Restarted::complete` in
   `failover/restart.rs`). A refusal the cold fallback covers reopens cold at the next incarnation
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)); every other `unloadable` entry is held.
@@ -347,7 +351,7 @@ status), in either case built from the same process's recovery status for this v
 - **Effect:** READ-ONLY
 - **Precondition:** step 2's fields.
 - **Target proof:** the check label.
-- **Action:** go to the section the check names. Read the rows in order and take the first that matches:
+- **Action:** go to the section the check names. No host report of this tree carries an entry of the three rows on `format-mismatch` and `slot-unreadable`: a bring-up that held on either hands over no final status (`ended_short` in `host/serve.rs`), and its owner reads silent, which is step 2's deviation. Those rows say where such an end goes once it is read at the incarnation itself. Read the rows in order and take the first that matches:
 
   | `entries.recovery.check` | `next` | Section |
   | --- | --- | --- |
@@ -363,7 +367,7 @@ status), in either case built from the same process's recovery status for this v
   | none, with `entries.metadata` `format-mismatch` on a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) | | [A single-reach device that is not the recorded one](#a-single-reach-device-that-is-not-the-recorded-one): that section lists the three causes, which read the same label: a root at another layout's position that carries the label's own ID, a nominal slot that records another layout than the area's, and valid roots of two format IDs, in the two nominal slots, apart from the pair a committed label opens over, or, under a committed label, the label's own in a nominal slot beside another ID's at another layout's position; retain the medium and the record and escalate with the device's persistence unit where read and the last serving build's `build.digest`. |
   | none, with `entries.metadata` `format-mismatch` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): a slot records another block length or prefix than this attach derived, or the slots hold roots of two format IDs; the bring-up holds with no retirement request, and step M1 ends it at an escalation. On a shard of shared reach a cold open resets over one pair of two format IDs and reads no label for it; step M1 states that pair and the holds that remain. |
   | none, with `entries.metadata` `stale-session` | | A cold open found a valid root whose generation stands at or above its session (`MetadataOutcome::StaleSession`) and wrote nothing; the bring-up holds with no retirement request. Under a committed single-reach label this is also the end of the pair of two format IDs that the label takes, where the root of the label's ID stands there ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). Retain the medium and the record and escalate to `{escalation_owner}` with the owner entry and the shard record item. |
-  | none, with `entries.metadata` `slot-unreadable` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): the read of a root slot failed, or on a shard whose record states single reach a root slot is damaged under a committed label; the bring-up holds with no retirement request, and the next attach probes both slots again. |
+  | none, with `entries.metadata` `slot-unreadable` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): the read of a root slot failed, or on a shard whose record states single reach a root slot is damaged under a committed label; the bring-up holds with no retirement request, and the next attach probes both slots again. A new device that a provider handed out can end so as well: [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states what its first bytes read and what a person does. |
   | none, with `entries.ended` `fault` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a refused root area from the other setup faults. |
   | none, with `entries.metadata` `unloadable` and `entries.load_refusal` `stale-write` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a warm load over a volume an earlier build formatted from a stale write on a slot of a volume this build formatted. A refusal the cold fallback covers reopens cold at the next incarnation ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). An entry whose `entries.retention` counts `unread_units` above zero stays held with the checkpoint named, as [the section on a unit or block the device cannot read](#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read) states for a refusal beside an unread unit: read that section first. |
   | none, with `entries.metadata` `unloadable` and `entries.load_refusal` `unreadable` | | [A unit or block the device cannot read](#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read): step K1 tells a unit or block that went unread from a suffix recorded past the delta region, reads whether the next start opened, and escalates a hold that recurs. |
@@ -1069,7 +1073,8 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   records at or above that end stay out at every later start of a build with this rule, an acknowledged fill,
   REPLACE or eviction among them; a replaced key can answer its earlier publication, and an acknowledged INVALIDATE
   stays held by its coverage page, the one holder of it there. The load's `WarmReport` counts such a suffix in
-  `suffix_closed`, apart from `suffix_tails`. The host report's `entries.retention` carries `suffix_tails`, the
+  `suffix_closed`, apart from `suffix_tails`, where that end is the suffix's first hole; a suffix with an earlier
+  hole counts by that one. The host report's `entries.retention` carries `suffix_tails`, the
   owner's recovery line carries the same count under its label `suffix-tails`, and neither carries a count of
   closed suffixes. Where the REMOVE of a covered entry stands at or above such an end, each later load of a build
   that holds its unit total to the entries it restores omits that entry again by its coverage and counts no unit
@@ -1488,7 +1493,8 @@ request, and a page write of unknown outcome that landed with
 more entries than the page's known value, are outside that count. The first
 start under such a change loads warm where the retained history fits the changed values. Where its load
 refuses with the cause `Limit`, the start holds with the checkpoint named, unless the fallback above commits
-its clear behind its gates. Behind a committed clear the next fenced incarnation opens cold with no operator,
+its clear behind its gates. Behind a committed clear the next fenced incarnation takes the cold path with no
+operator, whose own checks of the roots and commands can still end it short of `Live`,
 and putting the line back afterwards does not return what the cleared record named. A rollout halts at its
 canary where its grading reads the refusal; a start outside a rollout has no such halt. An operator who means
 to give the pool up for a smaller plan or a lower cap has no procedure for it in this runbook
@@ -1515,7 +1521,8 @@ and wrote nothing to the device.
 
 **What the next incarnation does by itself.** Where every condition of
 [the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) holds, the refusing incarnation clears the
-checkpoint, the cut and the ancestry in one exact-version write, and the next incarnation opens cold and refills
+checkpoint, the cut and the ancestry in one exact-version write, and the next incarnation takes the cold path and,
+where that opens the volume, refills
 from the origin. Each INVALIDATE the predecessor acknowledged stays held by its coverage page, which the clear
 does not write. Where a condition holds the drop (a root read that failed, a root pair the cold decision refuses,
 a spent record, a lost device, an authority that withdrew), the checkpoint stays named and the entry reads
@@ -1813,7 +1820,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   validation refusal where validation has one, `format-mismatch` for the label's own root beside a root of another
   ID that ties it or stands higher among them. Past validation it ends
   `blank-device` where every byte of both slots is zero, `other-device` where a slot holds a valid root of another
-  ID and the other holds such a root as well or zeros alone, and `slot-unreadable` at a damaged slot (`unowned` in
+  ID and the other holds a root of that same ID or zeros alone, and `slot-unreadable` at a damaged slot (`unowned` in
   `storage/recovery/root.rs`). Behind the gate and ahead of the load come the check of the other
   root positions, over an atomic metadata area, and the reads of the wider roots, over a sealed area whose two
   slots read invalid, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) and
@@ -3034,7 +3041,8 @@ of `Exit::Refused`, HOST-LOSS-KEEPS-VOLUME): the process releases the device, ke
 
 - `entries.metadata` `other-device` (`MetadataOutcome::OtherDevice`): a valid root carries another format ID than
   the label, apart from the lower root of the pair that the third cause below states, or the record holds no label and a slot holds a valid root. Under a committed label the code stands
-  only where each nominal slot was read and holds a root of another ID or zeros alone; a damaged or unread slot
+  only where each nominal slot was read and holds a root of one other ID or zeros alone, since two roots of two IDs
+  read `format-mismatch`; a damaged or unread slot
   beside such a root can be the label's own root and reads `slot-unreadable`, and the label's own valid root beside
   it reads `format-mismatch`. On a warm open the code is also every pair
   under no label or a pending one that root validation passes, two invalid slots included, since only a committed
@@ -3774,7 +3782,10 @@ host's fencing bound (`intervals` of its host inputs, or 1 where that input read
 shard that runs a smaller bound than an earlier tenure did ([RB-retirement](RB-retirement.md#a-single-reach-shard)): that page's bytes are valid, the
 remedy is the host's setting, and the page stays as it is; name the bound in the escalation. A page that reads
 saturated and also holds entries refuses as `Malformed` whatever the host's bound: it is a damaged page, and its
-remedy is the rewrite of the page that this section states, under the same escalation. A coverage refusal that
+remedy is the rewrite of the page that this section states, under the same escalation. The page that takes a damaged
+one's place is a saturated page at its fence or above: what the damaged page blocked cannot be read from it, so the
+store client refuses a page of entries there (`SuccessorRule::Blocked`, and `SuccessorRule::Saturation` over a page
+that reads saturated). A coverage refusal that
 carries a store error and ended `Exit::Held` pages `hold-store` ([the store hold](#a-restart-held-on-a-store-error)).
 
 ## A recovery attempt that runs too long

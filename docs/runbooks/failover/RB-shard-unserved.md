@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 20 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -65,7 +65,10 @@ minutes and 3 seconds.
 
 A survey reads the shard where it reads the owner's report and each record that it asks for the shard: the shard
 record, the records of the active volume and of a spare, the replacement receipt, and the record of the volume that a
-receipt of a later generation created (`ZoneLoop::shard_records` in `failover/zone_loop/observe.rs`). A failed read of
+receipt of a later generation created (`ZoneLoop::shard_records` in `failover/zone_loop/observe.rs`). On a shard of
+single reach it asks for that last record under a receipt that states the volume as created: under one at `Open` or
+`Issued` no volume is recorded yet, and the record that the create left on a listed disk is read with the listed
+disks, whose failed read stops no clock. A failed read of
 one of them stops the clock of that shard, since a survey that lacks a record cannot say which volume the owner has to
 serve. A failed read of the zone's census stops the clock of every shard. Such a row reads `state` `Unobserved` with
 `source` `Store`, and `store-unread` tickets it: find the key that its `error` stands for as
