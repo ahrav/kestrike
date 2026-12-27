@@ -54,6 +54,7 @@ struct Cycle {
 impl Cycle {
     fn new() -> Self {
         let setup = owner_setup();
+        super::owner_tests::bind_alone(&setup);
         let exercise = Exercise {
             base: based(&setup.state),
             workload: Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
@@ -62,6 +63,7 @@ impl Cycle {
             event: Event::Plain,
             arm: Arm::Event,
             peer: None,
+            boundary: None,
         };
         let (acts, _) = exercise.loaded().unwrap();
         let serial = crate::bind::mappings_tests::sample(None)
@@ -642,6 +644,7 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, acts) = (&cycle.exercise, &cycle.acts);
@@ -892,6 +895,7 @@ fn a_miss_of_the_owed_fill_that_the_ledger_lacks_fails_the_check_behind_a_stream
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
@@ -7036,6 +7040,7 @@ fn a_fourth_start_given_a_held_instant_or_streaming_is_held_to_the_start_directl
             instant: Some(instant),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let exercise = &cycle.exercise;
@@ -10665,6 +10670,7 @@ fn a_stream_sends_no_refill_behind_a_ledger_that_is_not_the_whole_pattern_under_
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 0,
+        ..Given::default()
     };
     for row in ["whole", "a row less", "a row more", "another session"] {
         let cycle = Cycle::new();
@@ -10754,6 +10760,7 @@ fn a_stream_over_a_ledger_whose_every_key_ends_on_an_invalidation_returns_with_n
                 instant: Some(Instant::Streaming),
                 rounds: u64::MAX,
                 pace_ms: 0,
+                ..Given::default()
             };
             let (sent, paused) = (Cell::new(0), Cell::new(0));
             let noted = Noted::connected(Counting(&sent, SESSION), acts.clone(), SESSION);
@@ -11206,6 +11213,7 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, sent) = (&cycle.exercise, cycle.acts.steps().count() as u64);
@@ -11264,6 +11272,7 @@ fn a_fill_exits_1_on_a_call_with_no_reply_ahead_of_the_flushed_instant_line_and_
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11375,6 +11384,7 @@ fn a_streaming_fill_publishes_no_ask_behind_an_acknowledgment_under_another_sess
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11434,6 +11444,7 @@ fn a_streaming_fill_relays_the_answer_to_its_own_ask_and_no_record_that_answers_
             instant: Some(Instant::Streaming),
             rounds: 1,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11541,6 +11552,7 @@ fn a_streaming_fill_publishes_its_ask_behind_the_acknowledgment_of_half_of_the_f
         instant: Some(Instant::Streaming),
         rounds: 1,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11587,57 +11599,70 @@ fn a_streaming_fill_publishes_its_ask_behind_the_acknowledgment_of_half_of_the_f
 #[test]
 fn a_fill_given_a_held_instant_behind_an_earlier_start_of_its_cycle_exits_2_ahead_of_its_connection()
  {
-    let given = Given {
-        instant: Some(Instant::PayloadWrite),
-        ..Given::default()
-    };
-    let cycle = Cycle::new();
-    let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let mut doubled = Doubled::new();
-    let (first, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
-        kill.store(true, Ordering::Release);
-    });
-    assert_eq!(first.open, Opened::Cold, "{first:?}");
-    let second = shape().arena(TestPlatform::heap(4096));
-    let mut rig = rebooted(&rig, &second);
-    let (second, (exit, out, connected), parks) =
-        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
-            let connected = Cell::new(false);
-            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                connected.set(true);
-                commands::remote(exercise, acts, opening)
-            };
-            let mut now = 0;
-            let mut stepped = || {
-                now += 200_000_000;
-                Some(now)
-            };
-            let mut out = Vec::new();
-            let timing: Timing<'_> = (&mut stepped, &mut |pace| std::thread::sleep(pace));
-            let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
+    let point = Instant::Point(super::instant::Instant::SegmentWrite);
+    let words = [
+        (Instant::PayloadWrite, "KESTRIKE_CELL_INSTANT"),
+        (point, "KESTRIKE_CELL_POINT"),
+    ];
+    for (instant, named) in words {
+        let given = Given {
+            instant: Some(instant),
+            ..Given::default()
+        };
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (first, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
             kill.store(true, Ordering::Release);
-            (exit, String::from_utf8(out).unwrap(), connected.get())
         });
-    assert!(
-        second.open != Opened::Refused && parks == 0,
-        "the owner of start 2 served and held at no instant: {second:?}"
-    );
-    assert_eq!(
-        Armed::read(dir, cycle.base(), 2)
-            .unwrap()
-            .map(|armed| armed.instant),
-        given.instant,
-        "start 2 was given the instant of its cycle"
-    );
-    assert_eq!(
-        (exit, out.as_str(), connected),
-        (2, "", false),
-        "start 2 stands behind start 1 and arms no hold: the fill is refused ahead of its connection"
-    );
-    let ledger = Book::open(dir, &exercise.header()).unwrap();
-    assert!(ledger.is_none(), "the refused fill wrote no ledger");
+        assert_eq!(first.open, Opened::Cold, "{first:?}");
+        let second = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &second);
+        let (second, (exit, out, connected), parks) =
+            tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
+                let connected = Cell::new(false);
+                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    connected.set(true);
+                    commands::remote(exercise, acts, opening)
+                };
+                let mut now = 0;
+                let mut stepped = || {
+                    now += 200_000_000;
+                    Some(now)
+                };
+                let mut out = Vec::new();
+                let timing: Timing<'_> = (&mut stepped, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
+                kill.store(true, Ordering::Release);
+                (exit, String::from_utf8(out).unwrap(), connected.get())
+            });
+        assert!(
+            second.open != Opened::Refused && parks == 0,
+            "the owner of start 2 served and held at no instant: {second:?}"
+        );
+        assert_eq!(
+            Armed::read(dir, cycle.base(), 2)
+                .unwrap()
+                .map(|armed| armed.instant),
+            given.instant,
+            "start 2 was given the instant of its cycle"
+        );
+        assert_eq!(
+            (exit, out.as_str(), connected),
+            (2, "", false),
+            "start 2 stands behind start 1 and arms no hold: the fill is refused ahead of its connection"
+        );
+        let ledger = Book::open(dir, &exercise.header()).unwrap();
+        assert!(ledger.is_none(), "the refused fill wrote no ledger");
+        let armed = Armed::read(dir, cycle.base(), 2).unwrap();
+        let refusal = super::crash::unarmed_behind(&given, armed.as_ref(), 2);
+        let line = format!(
+            "{named}: start 2 stands behind an earlier start of the cycle and arms no hold"
+        );
+        assert_eq!(refusal, line);
+    }
 }
 
 #[test]
@@ -11646,6 +11671,7 @@ fn a_stream_sends_no_further_refill_once_the_fill_s_watcher_ended_with_an_error(
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 0,
+        ..Given::default()
     };
     // The watcher's error is raised ahead of the stream, in the pause behind the third refill, or never.
     for lost in [Some(0), Some(3), None] {
@@ -11764,6 +11790,7 @@ fn a_streaming_fill_whose_relay_cannot_be_written_sends_no_refill_behind_its_pat
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, sent) = (&cycle.exercise, cycle.acts.steps().count() as u64);
@@ -11812,6 +11839,7 @@ fn a_streaming_fill_whose_ask_is_not_published_sends_no_refill_and_exits_1() {
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -13309,3 +13337,5 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
          directory is a cut behind the release that ran"
     );
 }
+
+mod point;

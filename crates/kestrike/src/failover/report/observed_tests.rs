@@ -423,8 +423,9 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
         Retention::of(&report),
         Retention {
             first_damage: Some(Damage::Chunk),
-            installed: 41,
-            omitted: 11,
+            installed: Some(41),
+            omitted: Some(11),
+            expired: None,
             held_units: 7,
             failed_units: 1,
             unread_units: 2,
@@ -436,6 +437,22 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
             slot_withheld: 10,
         }
     );
+}
+
+/// `Retention::of` combines `report.warm.omitted` and `report.warm.expired` into `Retention::omitted`, saturating
+/// at `u64::MAX`.
+#[test]
+fn the_retention_account_s_omitted_holds_the_expired_entries_too() {
+    let rows = [(11, 12, 23), (0, 5, 5), (7, 0, 7), (u64::MAX, 1, u64::MAX)];
+    for (omitted, expired, read) in rows {
+        let mut report = RecoveryReport::default();
+        (report.warm.omitted, report.warm.expired) = (omitted, expired);
+        assert_eq!(
+            Retention::of(&report).omitted,
+            Some(read),
+            "{omitted} and {expired}"
+        );
+    }
 }
 
 /// A read defect is a header or chunk mismatch, and a first extent's key mismatch, which the owner answers missing,
@@ -459,6 +476,7 @@ fn read_defects_count_each_header_and_chunk_mismatch_a_first_extent_key_mismatch
         timed_out: 2,
         reads_failed: 11,
         complete: 4,
+        complete_earlier: 1,
         reads_submitted: 40,
         reads_refused: 1,
         reads_done: 30,
@@ -484,4 +502,38 @@ fn read_defects_count_each_header_and_chunk_mismatch_a_first_extent_key_mismatch
         ..VolumeReport::default()
     };
     assert_eq!(read_defects(&first_extents), 2);
+}
+
+#[test]
+fn absent_pairs_sum_the_five_clock_causes_and_leave_a_passed_live_deadline_uncounted() {
+    use crate::storage::portable::Absent;
+    let causes = [
+        (Absent::Untrusted, 1),
+        (Absent::WidthExceeded, 2),
+        (Absent::EarliestZero, 4),
+        (Absent::MonotonicUnavailable, 8),
+        (Absent::LiveDeadlinePassed, 16),
+        (Absent::Overflow, 32),
+    ];
+    let mut absent = AbsentCounts::default();
+    for (cause, times) in causes {
+        for _ in 0..times {
+            absent.count(cause);
+        }
+    }
+    assert_eq!(absent.total(), 63);
+    assert_eq!(absent_pairs(&absent), 1 + 2 + 4 + 8 + 32);
+    assert_eq!(absent_pairs(&AbsentCounts::default()), 0);
+    for (cause, times) in causes {
+        let mut one = AbsentCounts::default();
+        for _ in 0..times {
+            one.count(cause);
+        }
+        let counted = if cause == Absent::LiveDeadlinePassed {
+            0
+        } else {
+            times
+        };
+        assert_eq!(absent_pairs(&one), counted, "{cause:?}");
+    }
 }

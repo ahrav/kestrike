@@ -18,7 +18,8 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// stands, so `next` is not asked for it a second time. Row `at` of `rows` is request `at`,
     /// with `intended_us` and `attempted_us` equal to its `start_us`; a read-back sets no row. A
     /// fill's `start_us` is read behind the generation of its content.
-    /// In the saturation `next` gives no request once the phase's span has passed, so a GET the
+    /// In the saturation `next` gives no request once the phase's span has passed or the phase
+    /// has admitted its row budget, so a GET the
     /// client answered `busy` in the span's last turn is not offered again: with no request in
     /// flight, the loop asks `next` for the place of that GET once more ahead of the turn and ends
     /// where it gives none.
@@ -45,26 +46,32 @@ impl<C: Client, W: Write> Run<'_, C, W> {
             // Whether the offers of this pass ended at an answer of none.
             let mut ended = false;
             while flights.len() < concurrency {
-                let mut start_us = self.now();
-                let waiting = kept.take();
-                let again = waiting.as_ref().map(Fill::request);
-                let Some(request) = again.or_else(|| next(at, start_us)) else {
-                    ended = true;
-                    break;
-                };
-                let token = match op {
-                    Op::Get => self.get(request),
-                    Op::Fill => {
-                        let fill = waiting.unwrap_or_else(|| self.fill(request));
-                        start_us = self.now();
-                        match self.put(fill) {
-                            Ok(token) => Some(token),
-                            Err(fill) => {
-                                kept = Some(fill);
-                                None
-                            }
+                // A kept fill is offered again as it stands, and the selector is asked for a
+                // place that holds none. A fill's stamps are read behind the generation of its
+                // content.
+                let (request, fill, start_us) = match kept.take() {
+                    Some(fill) => (fill.request(), Some(fill), self.now()),
+                    None => {
+                        let asked_us = self.now();
+                        let Some(request) = next(at, asked_us) else {
+                            ended = true;
+                            break;
+                        };
+                        match op {
+                            Op::Get => (request, None, asked_us),
+                            Op::Fill => (request, Some(self.fill(request)), self.now()),
                         }
                     }
+                };
+                let token = match fill {
+                    None => self.get(request),
+                    Some(fill) => match self.put(fill) {
+                        Ok(token) => Some(token),
+                        Err(fill) => {
+                            kept = Some(fill);
+                            None
+                        }
+                    },
                 };
                 let Some(token) = token else {
                     break;

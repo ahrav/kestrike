@@ -116,6 +116,7 @@ fn cell_of(owed: Owed, end: u64) -> (Cell, u16) {
 
 #[test]
 fn the_survey_reads_a_stored_record_of_each_format_from_5_to_7_and_its_row_takes_no_step() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     type Shape = fn(ShardRecord) -> ShardRecord;
     let unnamed: Shape = |record| ShardRecord {
         standby: None,
@@ -161,6 +162,7 @@ fn the_survey_reads_a_stored_record_of_each_format_from_5_to_7_and_its_row_takes
 
 #[test]
 fn a_wide_shared_shard_counts_its_named_standby_only_while_that_host_publishes_the_standby_role() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let mut cell = Cell::new(HOSTS, 1);
     cell.run_until(240, Cell::designated);
     let record = cell.shard(1);
@@ -190,6 +192,7 @@ fn a_wide_shared_shard_counts_its_named_standby_only_while_that_host_publishes_t
 
 #[test]
 fn a_wide_shard_keeps_the_readings_of_its_volume_and_plans_no_replacement_over_them() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
     let blocked = (ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired));
     let decided = (ShardState::Replacing { phase: Phase::Open }, None);
@@ -226,6 +229,7 @@ fn a_wide_shard_keeps_the_readings_of_its_volume_and_plans_no_replacement_over_t
 
 #[test]
 fn a_wide_shard_holds_no_enrollment_unit_and_the_next_shard_takes_the_zone_s_one_unit() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let designated_2 = |widen: bool| {
         let mut config = config_of(8);
         config.enroll_inflight_max = 1;
@@ -263,30 +267,43 @@ fn a_wide_shard_holds_no_enrollment_unit_and_the_next_shard_takes_the_zone_s_one
 }
 
 #[test]
-fn the_loop_leaves_a_shard_of_a_wide_stored_version_alone_and_its_status_reads_silent_at_lsn_ratio_1()
- {
+fn the_loop_acts_on_a_shard_of_a_wide_stored_version_and_a_narrow_writer_s_loop_leaves_it_alone() {
     let arms = [
         (Owed::Designation, 2, 5, Class::Silent),
         (Owed::Enrollment, 3, 6, Class::Silent),
         (Owed::Replacement, 3, 6, Class::Cold),
     ];
     for (owed, narrow, wide, class) in arms {
-        let (mut control, version) = cell_of(owed, NARROW_END);
-        assert_eq!(version, narrow, "{owed:?}");
-        let before = commits(&control);
-        let named = control.shard(1).standby;
-        let surveys: Vec<Survey> = (0..TICKS).map(|_| control.tick().0).collect();
-        let moved = written(&control, &before);
-        let standby = control.shard(1).standby;
-        let acted = match owed {
-            Owed::Designation => standby.is_some(),
-            Owed::Enrollment => standby.is_some() && standby != named,
-            Owed::Replacement => moved.contains(&Key::Replacement(id(1))),
-        };
-        assert!(acted, "{owed:?}: {moved:?}");
-        let stepped = |survey: &Survey| !steps_for_shard_1(survey).is_empty();
-        assert!(surveys.iter().any(stepped), "{owed:?}");
+        for (end, format) in [(NARROW_END, narrow), (NARROW_END + 1, wide)] {
+            let (mut fresh, version) = cell_of(owed, end);
+            assert_eq!(version, format, "{owed:?}");
+            let part = part_tick(&mut fresh).part;
+            let read = Members::Known {
+                used: end,
+                limit: (1 << 48) - 1,
+            };
+            assert_eq!(part.budgets.lsn, read, "{owed:?} at {end:#x}");
+            let fired = fired_on_parts("budget-lsn", std::slice::from_ref(&part));
+            assert_eq!(fired, 0, "{owed:?} at {end:#x}");
+            fresh.clean();
 
+            let (mut control, _) = cell_of(owed, end);
+            let before = commits(&control);
+            let named = control.shard(1).standby;
+            let surveys: Vec<Survey> = (0..TICKS).map(|_| control.tick().0).collect();
+            let moved = written(&control, &before);
+            let standby = control.shard(1).standby;
+            let acted = match owed {
+                Owed::Designation => standby.is_some(),
+                Owed::Enrollment => standby.is_some() && standby != named,
+                Owed::Replacement => moved.contains(&Key::Replacement(id(1))),
+            };
+            assert!(acted, "{owed:?} at {end:#x}: {moved:?}");
+            let stepped = |survey: &Survey| !steps_for_shard_1(survey).is_empty();
+            assert!(surveys.iter().any(stepped), "{owed:?} at {end:#x}");
+        }
+
+        let _narrow = crate::storage::store_tests::narrow_writer();
         let (mut cell, version) = cell_of(owed, NARROW_END + 1);
         cell.fixture.owners_serve = false;
         assert_eq!(version, wide, "{owed:?}");
@@ -315,12 +332,6 @@ fn the_loop_leaves_a_shard_of_a_wide_stored_version_alone_and_its_status_reads_s
         assert_eq!(written(&cell, &before), [], "{owed:?}");
         let last = parts.last().unwrap();
         assert_eq!(class_count(last, class), 1, "{owed:?}");
-        let spent = Members::Known {
-            used: NARROW_END,
-            limit: NARROW_END,
-        };
-        assert_eq!(last.budgets.lsn, spent, "{owed:?}");
-        assert_eq!(fired_on_parts("budget-lsn", &parts), 1, "{owed:?}");
         cell.clean();
     }
 }
@@ -328,6 +339,7 @@ fn the_loop_leaves_a_shard_of_a_wide_stored_version_alone_and_its_status_reads_s
 #[test]
 fn a_wide_shard_s_row_and_exposure_clock_stand_from_its_first_wide_survey_and_take_nothing_from_a_silent_standby()
  {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     use crate::failover::report::Phase::Standby as Waiting;
     let mut fixture = waiting_zone(1);
     designate_all(&mut fixture);
@@ -376,8 +388,50 @@ fn a_wide_shard_s_row_and_exposure_clock_stand_from_its_first_wide_survey_and_ta
 }
 
 #[test]
+fn a_wide_shard_whose_named_standby_falls_silent_reads_standby_silent_as_a_narrow_one_does() {
+    let rows = [NARROW_END, NARROW_END + 1].map(|end| {
+        let mut fixture = waiting_zone(1);
+        designate_all(&mut fixture);
+        silent_tick(&mut fixture, &[], NAMED);
+        chain_of(&fixture.store, end);
+        let stored = {
+            let held = fixture.store.0.borrow();
+            held.current(&Key::Shard(id(1))).unwrap().value.clone()
+        };
+        let version = u16::from_be_bytes([stored[4], stored[5]]);
+        let standby = ShardRecord::decode(&stored).unwrap().standby.unwrap();
+        fixture.stopped.insert((standby.get(), 1));
+        let read: Vec<_> = (1..=40)
+            .map(|at| {
+                let tick = silent_tick(&mut fixture, &[], NAMED + at * 10 * S);
+                let rows = &tick.survey.status().shards;
+                let row = rows.iter().find(|row| row.shard == id(1)).unwrap();
+                let counted = tick.part.blockers[Blocker::StandbySilent.position()];
+                (row.state, row.blocker, counted)
+            })
+            .collect();
+        (version, read)
+    });
+    let [(narrow, over_narrow), (wide, over_wide)] = rows;
+    assert_eq!((narrow, wide), (3, 6), "premise: the stored formats");
+    assert_eq!(
+        over_wide, over_narrow,
+        "the row and the count over the wide record are the narrow record's at each tick"
+    );
+    let silent = over_wide
+        .iter()
+        .filter(|(_, blocker, counted)| (*blocker, *counted) == (Some(Blocker::StandbySilent), 1))
+        .count();
+    assert!(
+        silent > 0,
+        "the wide shard's row carries the blocker past the silent bound: {over_wide:?}"
+    );
+}
+
+#[test]
 fn a_wide_shard_whose_standby_lists_the_role_from_no_waiting_process_reads_protected_inside_the_silent_bound_alone()
  {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let mut fixture = waiting_zone(1);
     designate_all(&mut fixture);
     let read = |tick: &Tick| {

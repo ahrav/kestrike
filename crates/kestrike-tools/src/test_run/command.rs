@@ -6,10 +6,10 @@
 //! record before each step and before the ending, so a signal recorded while no child runs interrupts
 //! the run at that check.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -22,10 +22,9 @@ use super::{
 use super::{INTERRUPTED, REJECTED, STREAM_FAILED};
 use crate::args::{self, Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::Environ;
-use crate::git::git_spawned;
 use crate::json::{self, Integer, Object, Value};
 use crate::kani::top::{LEVEL, below, unredirected};
-use crate::process::{self, INTERRUPT, Interrupt};
+use crate::process::{self, INTERRUPT, Interrupt, Overlong};
 use crate::python;
 use crate::red_green::runner::{self, NOT_REPRODUCED, RESULTS};
 use crate::text::{Text, text};
@@ -157,25 +156,24 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 
 const LEVEL_LIMIT: Duration = Duration::from_secs(60);
 
+/// `below_top` returns the refusal for a working directory below its repository's top level, which
+/// Git names from that directory with the repository variables removed. A Git that fails to start,
+/// exits nonzero or runs past [`LEVEL_LIMIT`] gives `None`, and so does a recorded signal.
 fn below_top(environ: &Environ, interrupt: &Interrupt) -> Option<Text> {
     let here = std::env::current_dir().ok()?;
-    let mut git = git_spawned(environ, |git| {
-        unredirected(git);
+    let mut set = |git: &mut Command| {
+        unredirected(git.env("GIT_NO_REPLACE_OBJECTS", "1"));
         process::session(git);
         git.args(LEVEL)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         Ok(())
-    })
-    .ok()?;
-    match process::captured_from(&mut git, LEVEL_LIMIT, interrupt) {
+    };
+    let git = process::spawned_hooked(OsStr::new("git"), environ, Overlong::Refused, &mut set);
+    match process::captured_within(git.ok()?, LEVEL_LIMIT, interrupt) {
         Ok(Ok(Some(found))) => below(&here, &found).map(Text::from),
-        Ok(Err(_)) => {
-            let _ = git.kill().and_then(|()| git.wait());
-            None
-        }
-        Ok(Ok(None)) | Err(_) => None,
+        _ => None,
     }
 }
 

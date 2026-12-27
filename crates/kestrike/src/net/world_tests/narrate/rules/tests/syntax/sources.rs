@@ -168,7 +168,8 @@ fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
     // label for each source that the filter keeps, less the sources that
     // its module map drops as dead.
     let kept: Vec<&(String, String)> = files.iter().filter(|(path, _)| !excluded(path)).collect();
-    let parses = of_each(&kept, |path, text| vec![index::parse(path, text)]);
+    let unnamed = std::sync::Arc::new(index::Definitions::new());
+    let parses = of_each(&kept, |path, text| vec![index::parse(path, text, &unnamed)]);
     let of_src = Corpus::of(parses, &files, false);
     // A map that gave up before its dead set held has proved no source dead.
     assert!(
@@ -319,7 +320,7 @@ fn of_each<T: Send>(
 /// outside `src` writes a `..` behind a name, and where such a key holds
 /// a control character.
 fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
-    let parsed = index::parse(source, text);
+    let parsed = index::parse(source, text, &std::sync::Arc::default());
     if by_path.is_some() {
         assert!(
             parsed.possible_modules.is_empty() && parsed.item_macros.is_empty(),

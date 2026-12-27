@@ -2,8 +2,9 @@ use std::cell::Cell;
 
 use super::console::{first_ready, one_exit, over_bound};
 use super::{
-    Kind, PASSING, REPORT_BOUND, REPORTS, console_entries, console_exit, console_ready,
-    console_summary, namespace_gaps, namespace_ids, ordered, overflowed, passing_summary,
+    Kind, LINE_CHARS, PASSING, REPORT_BOUND, REPORTS, console_entries, console_exit, console_lines,
+    console_ready, console_summary, namespace_gaps, namespace_ids, ordered, over_lines, overflowed,
+    passing_summary,
 };
 use crate::json;
 use crate::text::Text;
@@ -240,4 +241,70 @@ fn an_unassigned_code_point_of_an_id_that_is_no_text_stands_as_itself() {
         gaps.len() == 1 && gaps[0].starts_with("namespace witnesses differ: "),
         "{gaps:?}"
     );
+}
+
+/// The mismatch sentence lists the first 32 reports that start with `namespace ` in the reports'
+/// order and counts the rest, and it lists every expected witness.
+#[test]
+fn a_namespace_mismatch_lists_32_reports_and_counts_the_rest() {
+    let ids = [Text::from("a")];
+    let strays = |count: usize| -> Vec<String> {
+        (0..count)
+            .map(|at| format!("namespace stray {at}"))
+            .collect()
+    };
+    let got = |listed: usize, rest: &str| {
+        let quoted: Vec<String> = strays(listed)
+            .iter()
+            .map(|stray| format!("'{stray}'"))
+            .collect();
+        vec![format!(
+            "namespace witnesses differ: expected ['namespace tools ready', 'namespace a \
+             passed'], got [{}]{rest}",
+            quoted.join(", ")
+        )]
+    };
+    assert_eq!(namespace_gaps(&strays(32), &ids), got(32, ""));
+    assert_eq!(namespace_gaps(&strays(33), &ids), got(32, " and 1 more"));
+    assert_eq!(
+        namespace_gaps(&strays(100_000), &ids),
+        got(32, " and 99968 more")
+    );
+    let mut mixed = vec!["released".to_owned(), "bound".to_owned()];
+    mixed.extend(strays(33));
+    mixed.push("claimed".to_owned());
+    assert_eq!(namespace_gaps(&mixed, &ids), got(32, " and 1 more"));
+
+    let many: Vec<Text> = (0..40).map(|at| Text::from(format!("m{at}"))).collect();
+    let expected: Vec<String> = std::iter::once("'namespace tools ready'".to_owned())
+        .chain((0..40).map(|at| format!("'namespace m{at} passed'")))
+        .collect();
+    let gaps = namespace_gaps(&strays(33), &many);
+    let opening = format!(
+        "namespace witnesses differ: expected [{}], got ['namespace stray 0', ",
+        expected.join(", ")
+    );
+    assert!(gaps[0].starts_with(&opening), "{}", gaps[0]);
+    assert!(
+        gaps[0].ends_with("'namespace stray 31'] and 1 more"),
+        "{}",
+        gaps[0]
+    );
+}
+
+/// `over_lines` holds from one line past 1,048,576 on. It counts the lines of `console_lines`, a
+/// line cut at its character bound among them, and asks the allocator for no byte.
+#[test]
+fn over_lines_holds_one_line_past_the_bound_and_keeps_no_line() {
+    const LINES: usize = 1_048_576;
+    let counted = |text: &str| crate::heap::asked(|| over_lines(text));
+    let at = "\n".repeat(LINES);
+    assert_eq!(console_lines(&at).len(), LINES);
+    assert_eq!(counted(&at), (false, 0));
+    assert_eq!(counted(&format!("{at}x")), (true, 0));
+    let cut = |feeds: usize| format!("{}{}", "x".repeat(2 * LINE_CHARS), "\n".repeat(feeds));
+    assert_eq!(console_lines(&cut(LINES - 2)).len(), LINES);
+    assert_eq!(counted(&cut(LINES - 2)), (false, 0));
+    assert_eq!(counted(&cut(LINES - 1)), (true, 0));
+    assert_eq!(counted(""), (false, 0));
 }

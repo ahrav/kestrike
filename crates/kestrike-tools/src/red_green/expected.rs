@@ -39,6 +39,11 @@
 //! one block and outside each block that block holds, or outside every block. A line that opens with
 //! `QUOTE` outside a block is read whole.
 //!
+//! After an opening, a [`QUOTED`] prefix can precede an outcome that `APPENDED` matches, as in
+//! `test TEST ... quoted stdout of FAILED`. Those bytes are a header of the ID `FAILED` and also a
+//! print of `quoted stdout of ` with libtest's outcome behind it. `unframed` keeps the print behind
+//! one NUL, replaces the outcome with a second NUL, and opens the block of that ID.
+//!
 //! Every quoted line of two kinds of block becomes a NUL, a header among them, which then opens no
 //! block: the block of a header whose ID is longer than [`NAMED`] bytes, and the block of a header that
 //! stands inside [`NESTED`] open blocks. A line so costs at most `NESTED + 1` readings of its quotes.
@@ -57,7 +62,7 @@ use regex::bytes::Regex;
 use super::evidence::{Readings, STREAMS};
 use super::options::Options;
 use crate::classes;
-use crate::text::{Text, is_line_break, is_space};
+use crate::text::{Text, is_line_break, is_space, no_memory};
 
 /// `FRAMING` identifies run-level framing lines on either stream. `unframed` retains libtest's
 /// `running N tests (shuffle seed: S)` header under `--shuffle`.
@@ -129,9 +134,13 @@ fn colored(word: &str) -> String {
 
 /// `ran` is the pattern of libtest's outcomes for executed tests and benchmarks. libtest colors the
 /// word `bench` alone, so [`RESET`] stands between that word and its colon.
+/// Under `--report-time`, libtest writes the elapsed time after `ok` and `FAILED`.
 fn ran() -> String {
-    let word = colored(&format!("ok|{FAILED}"));
-    format!("{word}|(?:({COLOR})?bench{RESET}|bench){}", sampled())
+    let word = reported(&colored(&format!("ok|{FAILED}")));
+    format!(
+        "{word}|(?:({COLOR})?bench{RESET}|bench){}({SEQUENCE})*",
+        sampled()
+    )
 }
 
 /// Under `--report-time`, libtest appends the elapsed time to `outcome`. [`SEQUENCE`]s can precede
@@ -151,14 +160,20 @@ const TIMED: &str = r"( <(0|[1-9][0-9]*)\.[0-9]{3}s>)?";
 
 /// libtest writes one color selection ahead of a colored word. `COLOR` takes a sequence with a
 /// nonzero parameter as that selection.
-const COLOR: &str = r"\x1b\[[0-9;]*[1-9][0-9;]*m";
+const COLOR: &str = concat!(
+    r"(?:\x1b\[|\xed\xb2\x9b)(?:[0-9]*;)*",
+    r"0*(?:[1-9]|1[1-9]|2[0-9]|3[0-8]|4[0-8]|[5-9][0-9]|[1-9][0-9]{2,})(?:;[0-9]*)*m",
+);
 
 /// `SEQUENCE` matches one terminal sequence after an outcome or around its reported time,
 /// including a trailing Shift In byte (`\x0f`) on a reset.
-const SEQUENCE: &str = r"\x1b(\[0?m\x0f?|\[[0-9;]*m|\(B)";
+const SEQUENCE: &str = r"(?:\x1b(\[0?m(\x0f(\$<2>)?)?|\[[0-9;]*m|\(B)|\xed\xb2\x9b[0-9;]*m)";
 
 /// `RESET` matches a terminal's `sgr0` sequence, which libtest emits after a colored word.
-const RESET: &str = r"(\x1b\(B\x1b\[m|\x1b\[m\x1b\(B|\x1b\[0?m\x0f?|\x1b\[0;10m)";
+const RESET: &str = concat!(
+    r"(\x1b\(B\x1b\[m|\x1b\[0?m\x1b\(B|\x1b\[0?m(\x0f(\$<2>)?)?|\x1b\[0;10m",
+    r"|\xed\xb2\x9b0m(\x1b\(B)?)",
+);
 
 pub const QUOTE: &str = "| ";
 
@@ -189,6 +204,7 @@ fn compiled(shapes: &[&str]) -> Regex {
     classes::compiled_bytes(&format!("(?s-u)^(?:{})$", shapes.join("|")))
 }
 
+/// `UNNAMED` matches a line when a [`FRAMING`] entry spans the entire line.
 static UNNAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&FRAMING));
 
 /// `FAILING` matches a failing outcome on its own line, including any `--report-time` suffix. With
@@ -196,16 +212,13 @@ static UNNAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&FRAMING));
 /// line's opening ends in a line break.
 static FAILING: LazyLock<Regex> = LazyLock::new(|| compiled(&[&reported(&colored(FAILED))]));
 
-/// `RECORDED` matches a complete libtest outcome, including any `--report-time` suffix.
-static RECORDED: LazyLock<Regex> = LazyLock::new(|| {
-    let outcome = format!("{}|{}", ran(), colored(IGNORED));
-    compiled(&[&reported(&outcome)])
-});
+/// `RECORDED` matches a complete libtest outcome: one of [`ran`], or an ignored test's.
+static RECORDED: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&[&format!("{}|{}({SEQUENCE})*", ran(), colored(IGNORED))]));
 
-/// `APPENDED` finds an outcome of [`ran`], including any `--report-time` suffix, at the end of a
-/// text.
+/// `APPENDED` finds an outcome of [`ran`] at the end of a text.
 static APPENDED: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled_bytes(&format!("(?s-u){}$", reported(&ran()))));
+    LazyLock::new(|| classes::compiled_bytes(&format!("(?s-u)(?:{})$", ran())));
 
 /// `body` returns `line` less one final CR.
 fn body(line: &Text) -> &[u8] {
@@ -215,7 +228,7 @@ fn body(line: &Text) -> &[u8] {
 
 /// The length of the opening of `body` where it opens with `test TEST ... ` or
 /// `test TEST - should panic ... ` for the ID `test`, which libtest writes ahead of a test's outcome.
-fn opening(body: &[u8], test: &[u8]) -> Option<usize> {
+pub(crate) fn opening(body: &[u8], test: &[u8]) -> Option<usize> {
     let rest = body.strip_prefix(b"test ")?.strip_prefix(test)?;
     let rest = rest.strip_prefix(b" - should panic").unwrap_or(rest);
     let rest = rest.strip_prefix(b" ... ")?;
@@ -312,6 +325,7 @@ pub fn unframed(output: &[u8], test: &Text, stream: &str) -> Text {
     let nul = Text::from("\0");
     let mut kept = Vec::new();
     let mut backtrace = false;
+    let mut printed_header = None;
     // The output outside every block, then the open blocks, the outermost first.
     let mut open = vec![Level::new(Some(test.clone()), stream == STREAMS[0])];
     for line in output.split(|&byte| byte == b'\n') {
@@ -322,6 +336,11 @@ pub fn unframed(output: &[u8], test: &Text, stream: &str) -> Text {
         {
             line = text;
             quoted += 1;
+        }
+        if let Some(header) = printed_header.take()
+            && quoted == open.len()
+        {
+            kept[header] = nul.clone();
         }
         if quoted < open.len() {
             kept.extend(open.drain(quoted..).map(|_| nul.clone()));
@@ -348,11 +367,15 @@ pub fn unframed(output: &[u8], test: &Text, stream: &str) -> Text {
         let outcome = opened
             .and_then(|_| APPENDED.find(text))
             .map(|record| record.start());
+        let prefixed = header.is_some()
+            && QUOTED
+                .iter()
+                .any(|open| text.starts_with(open.as_bytes()) && outcome == Some(open.len()));
         let whole = opened.is_some() && (outcome == Some(0) || RECORDED.is_match(text));
         let recorded = whole || (opened.is_some() && text.is_empty());
         let printed = opened.is_some() && !whole;
         let headed = heads(text, read);
-        let framing = header.is_some()
+        let framing = (header.is_some() && !prefixed)
             || backtrace
             || recorded
             || UNNAMED.is_match(text)
@@ -363,9 +386,14 @@ pub fn unframed(output: &[u8], test: &Text, stream: &str) -> Text {
         kept.push(if framing {
             nul.clone()
         } else if opened.is_some() {
-            let mut rest = nul.clone();
+            let ended = appended < text.len();
+            let end = line.as_bytes().len() - text.len();
+            let mut rest = Text::new();
+            rest.try_reserve(1 + appended + usize::from(ended) + end)
+                .unwrap_or_else(no_memory);
+            rest.push_text(&nul);
             rest.push_range(&line, 0..appended);
-            if appended < text.len() {
+            if ended {
                 rest.push_text(&nul);
             }
             rest.push_range(&line, text.len()..line.as_bytes().len());
@@ -373,6 +401,9 @@ pub fn unframed(output: &[u8], test: &Text, stream: &str) -> Text {
         } else {
             line
         });
+        if prefixed && !framing {
+            printed_header = Some(kept.len() - 1);
+        }
         let level = &mut open[quoted - 1];
         level.captured |= headed;
         level.uncaptured |= printed;

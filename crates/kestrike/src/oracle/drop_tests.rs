@@ -5851,7 +5851,9 @@ fn a_drop_counts_against_the_cut_its_fence_observed_and_an_uncounted_one_keeps_t
 
 /// The retired cuts only grow: behind a counted drop of a second cut, a recovery that names the
 /// first retired cut still fails O3. A fence that reads a retired cut expects that cut, so a
-/// cold recovery of its tenure fails O3.
+/// cold recovery of its tenure fails O3. Behind a cold tenure that follows the drop, a later
+/// tenure's recovery that names the cut fails O3. A second `Recovered` step of the dropping
+/// tenure that names the cut fails O3.
 #[test]
 fn a_retired_cut_stays_retired_behind_a_later_counted_drop_and_under_a_fence_that_reads_it() {
     let both = steps(&[
@@ -5875,6 +5877,18 @@ fn a_retired_cut_stays_retired_behind_a_later_counted_drop_and_under_a_fence_tha
     ];
     let cold_under_it = steps(&[&warm(S1, CUT), &dropped(S1, CUT), &reread]);
     assert_eq!(o3_at(&cold_under_it), 4);
+    let behind_a_cold_tenure =
+        steps(&[&warm(S1, CUT), &dropped(S1, CUT), &cold(S2), &warm(S3, CUT)]);
+    assert_eq!(o3_at(&behind_a_cold_tenure), 6);
+    let named_again = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &[Step::Recovered {
+            tenure: S1,
+            cut: Some(CUT),
+        }],
+    ]);
+    assert_eq!(o3_at(&named_again), 3);
 }
 
 #[test]

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-waiting-shard-names-its-limit",
+  "kind": "contract-change",
+  "changed": "The zone status names the limit a shard waits behind. A row whose start Zone::admit leaves out at the in-flight limit, or whose census slot's RecordAttach or Attach waits for a unit, holds Limit::EnrollInflightMax in ShardStatus::limit; a row whose start the start window leaves out holds Limit::AttachStartsPerWindow; every other row holds none. ZoneStatus::holders lists the shard and host of each unit the admission counted. The invariants of zone-loop-enrollment-actuation and zone-loop-in-flight-units each gain the clause that states its part. The rows keep their states and blockers, and the sealed status keeps its schema.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-enrollment-actuation",
+    "reason": "The invariant's last clause states the limit a start names and the holders the status lists. The three cases of failover::zone_loop::tests::limit hold it: a window of two starts over six shards, a limit of two units over six shards, and three shards under the defaults. failover::zone_loop::tests::units::a_returned_slot_behind_a_start_under_a_device_hold_waits_and_counts_as_enrolling_past_the_bound holds the clause of zone-loop-in-flight-units: the waiting slot's row names the in-flight limit and the holders list the slot that keeps the unit."
+  }
+}

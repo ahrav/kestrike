@@ -242,7 +242,7 @@ pub fn decode(
     bytes: &[u8],
     receiver: Host,
     key: impl FnOnce(Host) -> Option<BeatKey>,
-) -> Result<(Header, impl Iterator<Item = Entry> + '_), BeatError> {
+) -> Result<(Header, impl Iterator<Item = Entry> + Clone + '_), BeatError> {
     if bytes.len() < HEADER_LEN + TAG_LEN {
         return Err(BeatError::Length);
     }

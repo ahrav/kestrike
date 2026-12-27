@@ -519,11 +519,11 @@ fn sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone() {
 #[cfg(target_os = "linux")]
 pub(crate) fn rerun(launcher: Command, module: &str, name: &str, start: &str) {
     let (test, output, start) = reran(launcher, module, name, start);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = decoded(&output.stdout);
     assert!(
         output.status.success(),
         "the child's case passes:\n{}",
-        reported(&test, &stdout, &String::from_utf8_lossy(&output.stderr))
+        reported(&test, &stdout, &decoded(&output.stderr))
     );
     assert!(
         stdout.contains("test result: ok. 1 passed; 0 failed;"),
@@ -549,8 +549,8 @@ pub(crate) fn rerun_failed(
     start: &str,
 ) -> (String, String, String) {
     let (test, output, start) = reran(launcher, module, name, start);
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stdout = decoded(&output.stdout);
+    let stderr = decoded(&output.stderr);
     let report = reported(&test, &stdout, &stderr);
     assert_eq!(
         output.status.code(),
@@ -582,8 +582,8 @@ pub(crate) fn quiet(filter: &str, own: &str, cases: &[&str]) {
     let mut child = Command::new(std::env::current_exe().expect("the test executable"));
     child.args([filter, "--skip", own]).env_remove(CAPTURE);
     let output = bounded(child, RERUN);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = decoded(&output.stdout);
+    let stderr = decoded(&output.stderr);
     if let Err(broken) = quietly(output.status.success(), &stdout, &stderr, cases) {
         panic!("{broken}:\n{}", reported(own, &stdout, &stderr));
     }
@@ -718,6 +718,19 @@ fn reran(
     let start = Start::of(&mut launcher, start);
     let output = bounded(launcher, RERUN);
     (test, output, start)
+}
+
+pub(crate) fn decoded(stream: &[u8]) -> String {
+    let mut text = String::new();
+    for chunk in stream.utf8_chunks() {
+        text.push_str(chunk.valid());
+        match chunk.invalid() {
+            [] => {}
+            [0x9b] => text.push_str("\u{1b}["),
+            _ => text.push(char::REPLACEMENT_CHARACTER),
+        }
+    }
+    text
 }
 
 /// The report of the test `test`: its standard output and its standard error, each a block of
@@ -1028,6 +1041,8 @@ fn red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its
         launcher.env(CAPTURE, "1");
         if unterminated {
             launcher.env(UNTERMINATED, "1");
+        } else {
+            launcher.env_remove(UNTERMINATED);
         }
         let (stdout, _, report) = rerun_failed(launcher, module_path!(), NAME, START);
         assert!(
@@ -1046,6 +1061,123 @@ fn red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its
             );
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn terminal(directory: &Path, name: &str, reset: &[u8], select: Option<&[u8]>) {
+    const RESET: usize = 39;
+    const COLORS: usize = 13;
+    const FOREGROUND: usize = 359;
+    let (numbers, strings) = match select {
+        Some(_) => (COLORS + 1, FOREGROUND + 2),
+        None => (0, RESET + 1),
+    };
+    let mut table = Vec::new();
+    let mut offsets = vec![u16::MAX; strings];
+    let mut placed = |at: usize, string: &[u8]| {
+        offsets[at] = u16::try_from(table.len()).expect("a short table");
+        table.extend_from_slice(string);
+        table.push(0);
+    };
+    placed(RESET, reset);
+    for (at, string) in select
+        .into_iter()
+        .flat_map(|select| [select; 2])
+        .enumerate()
+    {
+        placed(FOREGROUND + at, string);
+    }
+    let names = name.len() + 1;
+    let header = [0o432, names, 0, numbers, strings, table.len()];
+    let mut entry: Vec<u8> = header
+        .iter()
+        .flat_map(|word| u16::try_from(*word).expect("a short entry").to_le_bytes())
+        .collect();
+    entry.extend_from_slice(name.as_bytes());
+    entry.resize(entry.len() + 1 + names % 2, 0);
+    let colors = |at: usize| if at == COLORS { 8 } else { u16::MAX };
+    entry.extend((0..numbers).flat_map(|at| colors(at).to_le_bytes()));
+    entry.extend(offsets.iter().flat_map(|offset| offset.to_le_bytes()));
+    entry.extend_from_slice(&table);
+    let initial = directory.join(&name[..1]);
+    std::fs::create_dir_all(&initial).expect("the entry's directory is made");
+    std::fs::write(initial.join(name), entry).expect("the entry is written");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn red_green_frames_the_outcome_libtest_writes_under_a_padded_reset_and_under_the_8_bit_csi() {
+    use crate::red_green::evidence::STREAMS;
+    use crate::red_green::expected::unframed;
+
+    const START: &str = "KESTRIKE_RESTART_TERMINAL_RERUN";
+    const NAME: &str =
+        "red_green_frames_the_outcome_libtest_writes_under_a_padded_reset_and_under_the_8_bit_csi";
+    const PRINTED: &str = "trace hash differs\u{1b}[39m";
+    if started_again(START).is_some() {
+        print!("{PRINTED}");
+        panic!("the child's case fails");
+    }
+    let entries = Scratch::new("terminal-entries");
+    let child = case_id(module_path!(), NAME);
+    type Row<'a> = (&'a str, &'a [u8], Option<&'a [u8]>, &'a [u8]);
+    let rows: [Row; 2] = [
+        (
+            "kestrike-padded",
+            b"\x1b[m\x0f$<2>",
+            None,
+            b"FAILED\x1b[m\x0f$<2>",
+        ),
+        (
+            "kestrike-eight",
+            b"\x9b0m\x1b(B",
+            Some(b"\x9b3%p1%dm"),
+            b"\x9b31mFAILED\x9b0m\x1b(B",
+        ),
+    ];
+    for (name, reset, select, outcome) in rows {
+        terminal(&entries.0, name, reset, select);
+        let mut launcher = Command::new(std::env::current_exe().expect("the test executable"));
+        launcher
+            .args(["--color", "always"])
+            .env(CAPTURE, "1")
+            .env("TERMINFO", &entries.0)
+            .env("TERM", name);
+        let (_, output, start) = reran(launcher, module_path!(), NAME, START);
+        start.expect_taken();
+        let line = [format!("\ntest {child} ... {PRINTED}").as_bytes(), outcome].concat();
+        assert!(
+            output.stdout.windows(line.len()).any(|held| held == line),
+            "{name}: premise: libtest writes the entry's sequences: {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let kept = unframed(&output.stdout, &Text::from(child.as_str()), STREAMS[0]);
+        assert!(
+            kept.contains(&Text::from(format!("\n\0{PRINTED}\0\n"))),
+            "{name}: {kept:?}"
+        );
+        assert!(!kept.contains(&Text::from("FAILED")), "{name}: {kept:?}");
+        let report = reported(&child, &decoded(&output.stdout), &decoded(&output.stderr));
+        let relayed = unframed(report.as_bytes(), &Text::from("a::parent"), STREAMS[0]);
+        assert!(
+            relayed.contains(&Text::from(PRINTED)),
+            "{name}: {relayed:?}"
+        );
+        assert!(
+            !relayed.contains(&Text::from("FAILED")),
+            "{name}: {relayed:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_uncaptured_child_case_passes_where_its_environment_sets_the_unterminated_arm_s_variable() {
+    passes_under(
+        module_path!(),
+        "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line",
+        &["KESTRIKE_RESTART_UNCAPTURED_UNTERMINATED=1"],
+    );
 }
 
 /// The case fails where `rerun` started it and passes where libtest did: `rerun`'s message for the

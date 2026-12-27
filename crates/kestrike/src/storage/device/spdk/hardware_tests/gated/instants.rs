@@ -48,6 +48,7 @@ use super::super::cell::pattern::{Fate, Pattern};
 use super::super::cell::rules::Opening;
 use super::super::cell::said;
 use super::super::cell::state;
+use super::instant::Instant as State;
 use super::ops::Counts;
 use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
@@ -57,8 +58,12 @@ use crate::storage::{AllocationId, Storage, VolumeReport};
 
 /// The short names of the gated cases' own variables: the instant, and the stream's rounds and pace.
 pub(crate) const INSTANT: &str = "INSTANT";
+pub(crate) const POINT: &str = "POINT";
 pub(crate) const ROUNDS: &str = "STREAM_ROUNDS";
 pub(crate) const PACE: &str = "STREAM_PACE_MS";
+/// The short name of the variable that arms the record of the owner's endings, and the one word it admits.
+pub(crate) const ENDINGS: &str = "ENDINGS";
+pub(crate) const RECORD: &str = "record";
 /// A stream sends 20 rounds, with 5 ms between two refills, where its variables are unset.
 pub(crate) const DEFAULT_ROUNDS: u64 = 20;
 pub(crate) const DEFAULT_PACE_MS: u64 = 5;
@@ -86,6 +91,7 @@ pub(crate) enum Instant {
     SuffixWrite,
     /// The fill refills its filled keys behind the pattern's last act until it is ended.
     Streaming,
+    Point(State),
 }
 
 impl Instant {
@@ -100,11 +106,19 @@ impl Instant {
             Self::PayloadWrite => "payload-write-outstanding",
             Self::SuffixWrite => "suffix-write-outstanding",
             Self::Streaming => "streaming",
+            Self::Point(state) => state.name(),
         }
     }
 
     pub(crate) fn held(self) -> bool {
         self != Self::Streaming
+    }
+
+    pub(crate) fn point(self) -> Option<State> {
+        match self {
+            Self::Point(state) => Some(state),
+            Self::PayloadWrite | Self::SuffixWrite | Self::Streaming => None,
+        }
     }
 }
 
@@ -112,7 +126,9 @@ impl TryFrom<String> for Instant {
     type Error = String;
 
     fn try_from(word: String) -> Result<Self, String> {
-        Self::parse(&word).ok_or_else(|| format!("{word:?} names no instant"))
+        let point = || State::parse(&word).filter(|state| State::POINTS.contains(state));
+        (Self::parse(&word).or_else(|| point().map(Self::Point)))
+            .ok_or_else(|| format!("{word:?} names no instant"))
     }
 }
 
@@ -122,12 +138,14 @@ impl From<Instant> for String {
     }
 }
 
-/// What a gated command is given of its cycle's crash: the instant, and the stream's rounds and pace.
+/// What a gated command is given of its cycle's crash: the instant, and the stream's rounds and pace. Beside them
+/// it holds whether the start's words arm the record of the owner's endings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Given {
     pub(crate) instant: Option<Instant>,
     pub(crate) rounds: u64,
     pub(crate) pace_ms: u64,
+    pub(crate) endings: bool,
 }
 
 impl Default for Given {
@@ -136,6 +154,7 @@ impl Default for Given {
             instant: None,
             rounds: DEFAULT_ROUNDS,
             pace_ms: DEFAULT_PACE_MS,
+            endings: false,
         }
     }
 }
@@ -162,16 +181,44 @@ fn stream_admitted(rounds: u64, pace_ms: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// `pointed` returns `Ok(None)` when `POINT` is unset or empty.
+///
+/// # Errors
+///
+/// For an unrecognized nonempty word, the error names `POINT` and lists the words from `State::POINTS`.
+pub(crate) fn pointed(var: Var<'_>) -> Result<Option<State>, String> {
+    let Some(word) = Reader(var).set(POINT)?.filter(|word| !word.is_empty()) else {
+        return Ok(None);
+    };
+    let point = State::parse(&word).filter(|state| State::POINTS.contains(state));
+    point.map(Some).ok_or_else(|| {
+        let words = State::POINTS.map(State::name).join(", ");
+        admits(POINT, &format!("one of {words}"))
+    })
+}
+
+pub(crate) fn pointing<'v>(
+    var: Var<'v>,
+    given: &Given,
+) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'v {
+    let point = given.instant.and_then(Instant::point);
+    move |asked| match asked == Reader::name(POINT) {
+        true => point.map(|point| point.name().into()),
+        false => var(asked),
+    }
+}
+
 impl Given {
     /// `read` takes the instant, and beside `streaming` the stream's two variables. An unset or empty variable takes
     /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside a held instant or none the stream's
-    /// variables are not read, and the stream holds its defaults.
+    /// variables are not read, and the stream holds its defaults. `read` reads no word of the endings record and
+    /// returns it off: [`Given::recording`] reads that word.
     ///
     /// # Errors
     ///
     /// `read` returns the variable's name with the values it admits: for an instant of another word than the
     /// three, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
-    /// `MAX_PACE_MS`. A value that is not UTF-8 returns the name alone.
+    /// `MAX_PACE_MS`.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
         let set = |short: &str| Ok::<_, String>(reader.set(short)?.filter(|text| !text.is_empty()));
@@ -181,6 +228,13 @@ impl Given {
                 let words = Instant::ALL.map(Instant::word).join(", ");
                 admits(INSTANT, &format!("one of {words}"))
             })?),
+        };
+        let instant = match (instant, pointed(var)?) {
+            (Some(_), Some(_)) => {
+                let beside = format!("no word beside a word of {}", Reader::name(INSTANT));
+                return Err(admits(POINT, &beside));
+            }
+            (instant, point) => instant.or(point.map(Instant::Point)),
         };
         if instant != Some(Instant::Streaming) {
             return Ok(Self {
@@ -202,26 +256,53 @@ impl Given {
             instant,
             rounds,
             pace_ms,
+            ..Self::default()
         })
     }
 
-    /// `passed` is what `start` hands its owner's unit: the instant's word, and beside `streaming` the stream's
-    /// rounds, which size the tenure, and its pace.
-    pub(crate) fn passed(&self) -> Vec<(String, String)> {
-        let Some(instant) = self.instant else {
-            return Vec::new();
+    /// `recording` is `self` with the record of the owner's endings as `var` words it: `record` arms it, and an
+    /// unset or empty variable leaves it off. A gated start and a gated owner read the word here, apart from the
+    /// crash's three variables.
+    ///
+    /// # Errors
+    ///
+    /// For a nonempty UTF-8 value other than `record`, `recording` returns an error containing the variable's name and `record`.
+    pub(crate) fn recording(self, var: Var<'_>) -> Result<Self, String> {
+        let endings = match Reader(var).set(ENDINGS)?.as_deref() {
+            None | Some("") => false,
+            Some(RECORD) => true,
+            Some(_) => return Err(admits(ENDINGS, RECORD)),
         };
-        let mut passed = vec![(Reader::name(INSTANT), instant.word().to_owned())];
-        if instant == Instant::Streaming {
-            passed.push((Reader::name(ROUNDS), self.rounds.to_string()));
-            passed.push((Reader::name(PACE), self.pace_ms.to_string()));
+        Ok(Self { endings, ..self })
+    }
+
+    /// `passed` is what `start` hands its owner's unit: the point's word, or the instant's word and beside
+    /// `streaming` the stream's rounds, which size the tenure, and its pace; and the endings record's word where
+    /// the start's words arm that record.
+    pub(crate) fn passed(&self) -> Vec<(String, String)> {
+        let mut passed = Vec::new();
+        match self.instant {
+            Some(instant) if instant.point().is_some() => {
+                passed.push((Reader::name(POINT), instant.word().to_owned()));
+            }
+            Some(instant) => {
+                passed.push((Reader::name(INSTANT), instant.word().to_owned()));
+                if instant == Instant::Streaming {
+                    passed.push((Reader::name(ROUNDS), self.rounds.to_string()));
+                    passed.push((Reader::name(PACE), self.pace_ms.to_string()));
+                }
+            }
+            None => {}
+        }
+        if self.endings {
+            passed.push((Reader::name(ENDINGS), RECORD.to_owned()));
         }
         passed
     }
 
-    /// The full names of the three variables, which a unit unsets where `start` passes none.
+    /// The full names of the crash's four variables, which a unit unsets where `start` passes none.
     pub(crate) fn names() -> Vec<String> {
-        [INSTANT, ROUNDS, PACE].map(Reader::name).to_vec()
+        [INSTANT, ROUNDS, PACE, POINT].map(Reader::name).to_vec()
     }
 
     /// The rounds of the stream that sizes the tenure: `rounds` beside `streaming`, and 0 beside every other
@@ -603,7 +684,7 @@ impl Outstanding {
         match instant {
             Instant::PayloadWrite => Some(self.payload_writes),
             Instant::SuffixWrite => Some(self.metadata_commands),
-            Instant::Streaming => None,
+            Instant::Streaming | Instant::Point(_) => None,
         }
     }
 }
@@ -818,11 +899,21 @@ impl Drop for Watching {
     }
 }
 
-/// `watching` installs `watch` for the tenure that runs next on the calling thread, which holds no other watch.
+/// `watching` installs `watch` on the calling thread.
+///
+/// # Panics
+///
+/// If the calling thread already holds a watch, `watching` panics before replacing it.
 pub(crate) fn watching(watch: Watch) -> Watching {
-    let standing = WATCH.replace(Some(watch));
-    debug_assert!(standing.is_none(), "the thread already holds a watch");
+    let held = WATCH.with_borrow(Option::is_some);
+    assert!(!held, "the thread already holds a watch");
+    WATCH.set(Some(watch));
     Watching(std::marker::PhantomData)
+}
+
+#[cfg(test)]
+pub(super) fn watched() -> Option<u64> {
+    WATCH.with_borrow(|watch| watch.as_ref().map(|watch| watch.ordinal))
 }
 
 /// `turned` hands the thread's watch the turn that `turn` builds. With no watch installed it reads [`WATCH`] and
@@ -924,7 +1015,7 @@ impl Watch {
             base: base.clone(),
             ordinal,
             keys,
-            instant,
+            instant: instant.filter(|instant| instant.point().is_none()),
             earlier,
             park,
             taken: 0,

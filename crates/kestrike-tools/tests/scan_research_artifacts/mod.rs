@@ -170,6 +170,32 @@ impl Repo {
         ])
     }
 
+    /// `tree` stores `(mode, name, object id)` rows in the given order and returns the tree ID.
+    /// `git hash-object --literally` stores the bytes unchecked, so a case can write a tree that
+    /// `git fsck` refuses.
+    pub fn tree(&self, rows: &[(&str, &[u8], &str)]) -> String {
+        let mut bytes = Vec::new();
+        for (mode, name, id) in rows {
+            bytes.extend_from_slice(mode.as_bytes());
+            bytes.push(b' ');
+            bytes.extend_from_slice(name);
+            bytes.push(0);
+            let digit = |at: usize| u8::from_str_radix(&id[at..at + 2], 16);
+            let digits = (0..id.len()).step_by(2).map(digit);
+            bytes.extend(digits.map(|digit| digit.expect("an object id is hexadecimal")));
+        }
+        let file = self.temp.join("tree");
+        fs::write(&file, &bytes).expect("the tree's bytes are written");
+        self.git(&[
+            OsStr::new("hash-object"),
+            OsStr::new("-t"),
+            OsStr::new("tree"),
+            OsStr::new("--literally"),
+            OsStr::new("-w"),
+            file.as_os_str(),
+        ])
+    }
+
     pub fn tool(&self, args: &[&str], cwd: &Path) -> Command {
         let mut command = self.command(BINARY);
         command

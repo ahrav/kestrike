@@ -575,7 +575,7 @@ fn every_record_names_an_output_and_every_output_is_named() {
 /// its output record, in that order. The build held to the first what `native/header-digest.sh`
 /// printed for the words of `digest_words` and the install's flags, and to the second what
 /// `native/generator-digest.sh` printed.
-fn selected_digests() -> (&'static str, &'static str) {
+pub(crate) fn selected_digests() -> (&'static str, &'static str) {
     let bindings = include_str!(concat!(env!("SPDK_SYS_GENERATED"), "/bindings.rs"));
     let install = include_str!(env!("SPDK_SYS_INSTALL"));
     let recorded = |text: &'static str, prefix: &str| {
@@ -607,7 +607,7 @@ fn the_pins_name_each_recorded_digest_under_its_own_label() {
 /// What the build keeps of the answers `pkg-config` gives its queries, `metadata::QUERIES`, from
 /// the metadata directory the build script reads: the one `SPDK_PKG_CONFIG_PATH` names, or
 /// `/usr/local/lib/pkgconfig` where the variable is unset.
-fn install_answers() -> Answers {
+pub(crate) fn install_answers() -> Answers {
     let directory =
         std::env::var("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|_| "/usr/local/lib/pkgconfig".into());
     answers(QUERIES.map(|query| {

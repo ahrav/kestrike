@@ -75,8 +75,8 @@ pub use rows::{
     libtest_lane, runs_custom_harness, test_outputs,
 };
 pub use summaries::{
-    EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, new_summary,
-    parse_summaries, target_of,
+    EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, executable_of,
+    new_summary, parse_summaries, target_of,
 };
 pub(crate) use summaries::{Line, STARTED};
 

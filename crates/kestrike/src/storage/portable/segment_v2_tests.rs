@@ -10,14 +10,15 @@ use std::ffi::OsStr;
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::clock::{ClockScale, Reading, Trust, Untrusted};
+use super::clock::{ClockScale, Reading, StartReading, Trust, Untrusted};
 use super::clock_writer::ClockWriter;
 use super::expiry::NANOS_PER_SECOND;
 use super::plant::{Plant, plant};
 use super::segment_v2::{
-    Attempt, BODY_LEN, Body, ClockId, HEADER_LEN, Header, Host, MARKER_LEN, MarkerRead, Reader,
-    SegmentV2Error, body, header, opened_waiting,
+    Attempt, Awaited, BODY_LEN, Body, ClockId, HEADER_LEN, Header, Host, MARKER_LEN, MarkerRead,
+    Reader, Reopened, START_WAIT, SegmentV2Error, body, header, opened_waiting,
 };
+use crate::bind::descriptor_tests::Pending;
 
 const REAL: u64 = 1_700_000_000 * NANOS_PER_SECOND;
 const MONO: u64 = 100 * NANOS_PER_SECOND;
@@ -93,12 +94,19 @@ pub(super) struct Fake {
     unopened: bool,
     ticking: Option<Rc<Cell<u64>>>,
     slept: u64,
+    /// When `ticking` is `Some`, body reads advance the clock by `stall_ns` if `stall_closing` is `false`; otherwise, header reads immediately following a body read advance it.
     stall_ns: u64,
+    stall_closing: bool,
+    /// When `ticking` is `Some`, each `writer_stores_ordered` call advances the clock by `check_ns`.
+    check_ns: u64,
+    /// When `ticking` is `Some`, `writer` reads `Gone` and each check answers `false` once the clock reaches `ends_at`.
+    ends_at: Option<u64>,
     jitter: VecDeque<u64>,
     empty_table: bool,
     calls: Vec<Call>,
     /// `failing` lists the one-based `clock_reads` values at which `clock` returns `None`.
     failing: Vec<usize>,
+    renamed: Rc<Cell<bool>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +151,17 @@ impl Fake {
     fn clock_queue(&mut self, clock: ClockId, samples: &[u64]) {
         self.clocks[slot(clock)].extend(samples.iter().copied());
     }
+
+    /// Queues the monotonic samples of one attempt at `first` and of its bracket from `first` to `second`.
+    fn bracketed(&mut self, first: u64, second: u64) {
+        self.clock_queue(ClockId::Monotonic, &[first, first, first, second]);
+    }
+
+    fn ended(&self) -> bool {
+        self.ends_at
+            .zip(self.ticking.as_ref())
+            .is_some_and(|(at, now)| now.get() >= at)
+    }
 }
 
 impl Host for Fake {
@@ -150,9 +169,13 @@ impl Host for Fake {
         self.segment_reads += 1;
         self.reads.push((at, bytes.len()));
         self.calls.push(Call::Read(at));
-        if at == HEADER_LEN as u64
-            && let Some(now) = &self.ticking
-        {
+        let body = HEADER_LEN as u64;
+        let stalls = if self.stall_closing {
+            at == 0 && self.reads.iter().rev().nth(1).map(|read| read.0) == Some(body)
+        } else {
+            at == body
+        };
+        if stalls && let Some(now) = &self.ticking {
             now.set(now.get() + self.stall_ns);
         }
         if let Some(next) = self.images.pop_front() {
@@ -196,10 +219,16 @@ impl Host for Fake {
 
     fn writer_stores_ordered(&mut self) -> bool {
         self.calls.push(Call::Check);
-        self.answers.pop_front().unwrap_or(!self.unordered)
+        if let Some(now) = &self.ticking {
+            now.set(now.get() + self.check_ns);
+        }
+        self.answers.pop_front().unwrap_or(!self.unordered) && !self.ended()
     }
 
     fn writer(&self) -> ClockWriter {
+        if self.ended() {
+            return ClockWriter::Gone;
+        }
         self.recorded.unwrap_or(ClockWriter::Target)
     }
 
@@ -213,6 +242,10 @@ impl Host for Fake {
 
     fn awaits(&self) -> bool {
         !self.unopened
+    }
+
+    fn renamed(&mut self) -> bool {
+        self.renamed.get()
     }
 }
 
@@ -619,12 +652,9 @@ fn a_jittered_bracket_stays_trusted_and_a_resume_reads_suspended() {
     assert_eq!(cause(reader.read()), None);
     // The reader stalls 20 µs between each pair of samples: m1 = 2 s, b = 2 s + 20 µs + offset, m2 = 2 s + 40 µs.
     let host = reader.host_mut();
-    host.clock_queue(
-        ClockId::Monotonic,
-        &[
-            MONO + 2 * NANOS_PER_SECOND,
-            MONO + 2 * NANOS_PER_SECOND + 40_000,
-        ],
+    host.bracketed(
+        MONO + 2 * NANOS_PER_SECOND,
+        MONO + 2 * NANOS_PER_SECOND + 40_000,
     );
     host.clock_queue(
         ClockId::Boottime,
@@ -655,13 +685,10 @@ fn a_bracket_wider_than_its_limit_fails_the_attempt() {
     ];
     let host = reader.host_mut();
     // One wide bracket, then a tight one: the second attempt succeeds.
-    host.clock_queue(ClockId::Monotonic, &wide);
-    host.clock_queue(
-        ClockId::Monotonic,
-        &[
-            MONO + 6 * NANOS_PER_SECOND,
-            MONO + 6 * NANOS_PER_SECOND + LIMIT,
-        ],
+    host.bracketed(wide[0], wide[1]);
+    host.bracketed(
+        MONO + 6 * NANOS_PER_SECOND,
+        MONO + 6 * NANOS_PER_SECOND + LIMIT,
     );
     host.clock_queue(
         ClockId::Boottime,
@@ -672,9 +699,10 @@ fn a_bracket_wider_than_its_limit_fails_the_attempt() {
     );
     assert_eq!(cause(reader.read()), None);
     let host = reader.host_mut();
-    for _ in 0..4 {
-        host.clock_queue(ClockId::Monotonic, &wide);
+    for _ in 0..3 {
+        host.bracketed(wide[0], wide[1]);
     }
+    host.clock_queue(ClockId::Monotonic, &wide);
     assert_eq!(cause(reader.read()), Some(Untrusted::UnboundedBracket));
 }
 
@@ -687,17 +715,17 @@ fn a_zero_boot_offset_stays_trusted_across_read_gaps() {
         last: [REAL, MONO, MONO],
         ..Fake::default()
     };
-    for mono in [CONSTRUCTED, MONO] {
-        host.clock_queue(ClockId::Monotonic, &[mono, mono + 40_000]);
-        host.clock_queue(ClockId::Boottime, &[mono + 20_000]);
-    }
+    host.clock_queue(ClockId::Monotonic, &[CONSTRUCTED, CONSTRUCTED + 40_000]);
+    host.clock_queue(ClockId::Boottime, &[CONSTRUCTED + 20_000]);
+    host.bracketed(MONO, MONO + 40_000);
+    host.clock_queue(ClockId::Boottime, &[MONO + 20_000]);
     host.then([Some(image(SYNCED))]);
     let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
     assert_eq!(cause(reader.read()), None);
     // The shortest suspend these brackets detect: one nanosecond longer than their two 20 µs read gaps.
     let later = MONO + NANOS_PER_SECOND;
     let host = reader.host_mut();
-    host.clock_queue(ClockId::Monotonic, &[later, later + 40_000]);
+    host.bracketed(later, later + 40_000);
     host.clock_queue(ClockId::Boottime, &[later + 40_001 + 20_000]);
     assert_eq!(cause(reader.read()), Some(Untrusted::Suspended));
 }
@@ -809,9 +837,11 @@ fn the_production_reader_trusts_a_fresh_segment_on_the_host_clocks() {
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn the_production_reader_withholds_trust_from_a_fresh_segment_on_aarch64() {
-    assert_eq!(
-        cause(production_reading_of_a_fresh_segment()),
-        Some(Untrusted::UnorderedWriter)
+    let cause = cause(production_reading_of_a_fresh_segment());
+    assert_eq!(cause, Some(Untrusted::UnorderedWriter));
+    println!(
+        "isa: writer-order read {:?}; aarch64 ordered=false",
+        cause.unwrap()
     );
 }
 
@@ -855,7 +885,50 @@ fn a_segment_opens_without_access_time_permission() {
     }
     let mut reader = SegmentV2::open(version, version, ClockScale::UtcSmeared, 2, 100_000_000)
         .expect("a reader on an admitted target");
+    assert!(
+        reader.inputs().opened,
+        "the constructor's plain open took the file, ahead of every admission"
+    );
     assert_eq!(cause(reader.read()), Some(Untrusted::NoSnapshot));
+
+    let live = Live::new("segment-v2-noatime");
+    live.device();
+    let own = live.dir.join("own");
+    live.made_at(&own, 2);
+    std::os::unix::fs::symlink(&own, &live.segment).unwrap();
+    let mut reader = SegmentV2::open(
+        &live.segment,
+        &live.marker,
+        ClockScale::UtcSmeared,
+        2,
+        100_000_000,
+    )
+    .expect("a reader on an admitted target");
+    let held = |reader: &mut SegmentV2| {
+        let mut bytes = [0; HEADER_LEN];
+        assert_eq!(reader.host_mut().segment(0, &mut bytes), Some(HEADER_LEN));
+        header(&bytes)
+    };
+    let _ = reader.read();
+    assert_eq!(
+        held(&mut reader),
+        Header::Generation(2),
+        "premise: the reader holds this user's own file"
+    );
+    std::fs::remove_file(&live.segment).unwrap();
+    std::os::unix::fs::symlink(version, &live.segment).unwrap();
+    std::thread::sleep(SPACED);
+    let _ = reader.read();
+    let named = if cfg!(target_arch = "aarch64") {
+        Header::Rewriting
+    } else {
+        Header::Generation(2)
+    };
+    assert_eq!(
+        held(&mut reader),
+        named,
+        "on AArch64 an admission opens the path again, plainly where `O_NOATIME` is refused, and takes the kernel-version text it names"
+    );
 }
 
 #[test]
@@ -1015,9 +1088,10 @@ fn a_newer_body_replaces_the_cache_when_its_brackets_fail() {
         ..SYNCED
     }))]);
     let wide = [MONO + NANOS_PER_SECOND, MONO + NANOS_PER_SECOND + LIMIT + 1];
-    for _ in 0..4 {
-        host.clock_queue(ClockId::Monotonic, &wide);
+    for _ in 0..3 {
+        host.bracketed(wide[0], wide[1]);
     }
+    host.clock_queue(ClockId::Monotonic, &wide);
     assert_eq!(cause(reader.read()), Some(Untrusted::UnboundedBracket));
     reader.host_mut().at(MONO + 2 * NANOS_PER_SECOND);
     assert_eq!(cause(reader.read()), Some(Untrusted::Unknown));
@@ -1031,7 +1105,6 @@ fn a_snapshot_adopted_under_jitter_stays_trusted() {
     let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
     let host = reader.host_mut();
     host.clock_queue(ClockId::Monotonic, &[MONO, MONO + 40_000]);
-    host.clock_queue(ClockId::Boottime, &[MONO + 20_000 + BOOT_OFFSET]);
     assert_eq!(cause(reader.read()), None);
     reader.host_mut().at(MONO + NANOS_PER_SECOND);
     assert_eq!(cause(reader.read()), None);
@@ -1684,13 +1757,15 @@ fn the_hold_is_dated_from_the_clock_sample_ahead_of_the_attempt_s_opening_check(
     let (mut reader, now) = trusting();
     let sampled = reader.host_mut().segment_reads;
     now.set(MONO + 200 * MS);
-    reader.host_mut().stall_ns = 60 * MS;
+    reader.host_mut().check_ns = 20 * MS;
+    reader.host_mut().stall_ns = 20 * MS;
     assert_eq!(cause(reader.read()), None);
+    reader.host_mut().check_ns = 0;
     reader.host_mut().stall_ns = 0;
     assert_eq!(
         (reader.host_mut().segment_reads, now.get()),
         (sampled + 3, MONO + 260 * MS),
-        "premise: a sample whose opening check stands at 200 ms and whose clocks read 260 ms"
+        "premise: a sample taken at 200 ms, whose opening check ends at 220 ms and whose clocks read 260 ms"
     );
     now.set(MONO + 300 * MS - 1);
     assert_eq!(cause(reader.read()), None);
@@ -1700,8 +1775,17 @@ fn the_hold_is_dated_from_the_clock_sample_ahead_of_the_attempt_s_opening_check(
     assert_eq!(
         reader.host_mut().segment_reads,
         sampled + 6,
-        "100 ms behind the opening check and 40 ms behind the sample's clocks"
+        "100 ms behind the sample ahead of the opening check, 80 ms behind that check's end and 40 ms behind the sample's clocks"
     );
+}
+
+#[test]
+fn a_reversed_monotonic_clock_refuses_a_held_snapshot() {
+    let (mut reader, now) = trusting();
+    let sampled = reader.host_mut().segment_reads;
+    now.set(MONO - 1);
+    assert_eq!(cause(reader.read()), Some(Untrusted::Malformed));
+    assert_eq!(reader.host_mut().segment_reads, sampled + 3);
 }
 
 #[test]
@@ -1836,23 +1920,110 @@ fn a_sample_longer_than_one_second_fails_its_attempt_on_a_recorded_host() {
         2 * (900_000 + 52_500),
         "the new body's bound of 900,000 ns grown over 1.05 s at 50,000 ppb: {reading:?}"
     );
+}
 
+fn unrecorded() -> (Reader<Fake>, Rc<Cell<u64>>) {
     let now = Rc::new(Cell::new(CONSTRUCTED));
     let host = Fake {
         recorded: None,
-        stall_ns: 5 * NANOS_PER_SECOND,
         ..ticking(before_construction(SYNCED), &now)
     };
-    let mut unrecorded = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
+    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
     now.set(MONO);
-    unrecorded.host_mut().current = Some(image(update(4, MONO - NANOS_PER_SECOND)));
-    let clock_reads = unrecorded.host_mut().clock_reads;
-    assert_eq!(cause(unrecorded.read()), None);
+    reader.host_mut().current = Some(image(update(4, MONO - NANOS_PER_SECOND)));
+    (reader, now)
+}
+
+#[test]
+fn an_attempt_longer_than_one_second_fails_on_a_host_with_no_recorded_writer() {
+    const OVER: u64 = NANOS_PER_SECOND + 1;
+    for (stall_ns, stall_closing, check_ns, slow) in [
+        (OVER, false, 0, "a stall ahead of the body read"),
+        (OVER, true, 0, "a stall ahead of the closing header read"),
+        (0, false, OVER, "each of its two checks"),
+        (
+            0,
+            false,
+            NANOS_PER_SECOND / 2 + 1,
+            "two checks of half a second and one nanosecond each",
+        ),
+    ] {
+        let (mut reader, _now) = unrecorded();
+        let host = reader.host_mut();
+        (host.stall_ns, host.stall_closing, host.check_ns) = (stall_ns, stall_closing, check_ns);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoSnapshot),
+            "three attempts, each longer than a second by {slow}"
+        );
+        assert_eq!(reader.host_mut().segment_reads, 9, "{slow}");
+    }
+
+    let (mut reader, _now) = unrecorded();
+    reader.host_mut().stall_ns = NANOS_PER_SECOND;
+    let clock_reads = reader.host_mut().clock_reads;
+    let reading = reader.read();
+    assert_eq!(cause(reading), None);
     assert_eq!(
-        unrecorded.host_mut().clock_reads - clock_reads,
-        4,
-        "control: a host that rests on no record reads the realtime clock and one bracket"
+        reading.latest - reading.earliest,
+        2 * (500_000 + 100_000),
+        "the body's bound of 500,000 ns grown over 2 s at 50,000 ppb: {reading:?}"
     );
+    assert_eq!(
+        reader.host_mut().clock_reads - clock_reads,
+        6,
+        "the attempt's two samples, the realtime clock and one bracket"
+    );
+}
+
+#[test]
+fn a_refusal_read_by_an_attempt_longer_than_one_second_ends_the_held_snapshot() {
+    fn holding() -> (Reader<Fake>, Rc<Cell<u64>>) {
+        let (mut reader, now) = unrecorded();
+        assert_eq!(cause(reader.read()), None);
+        (reader, now)
+    }
+    let newer = update(8, MONO + 150 * MS);
+    let refusals = [
+        (
+            Fields {
+                version: 3,
+                ..newer
+            },
+            Untrusted::Unsupported,
+        ),
+        (Fields { bound: -1, ..newer }, Untrusted::Malformed),
+    ];
+    for (refused, why) in refusals {
+        for (host, held) in [
+            ("no recorded writer", holding as fn() -> _),
+            ("an admitted writer", trusting),
+        ] {
+            let (mut reader, now) = held();
+            now.set(now.get() + 200 * MS);
+            reader.host_mut().current = Some(image(refused));
+            reader.host_mut().stall_ns = NANOS_PER_SECOND + 1;
+            let before = reader.host_mut().segment_reads;
+            assert_eq!(cause(reader.read()), Some(why), "{host}");
+            assert_eq!(reader.host_mut().segment_reads - before, 3, "{host}");
+
+            reader.host_mut().stall_ns = 0;
+            reader.host_mut().current = Some(image(update(9, MONO + 150 * MS)));
+            assert_eq!(
+                cause(reader.read()),
+                Some(Untrusted::NoSnapshot),
+                "{host}: behind {why:?}, three attempts at an odd generation"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_short_read_by_an_attempt_longer_than_one_second_reads_missing() {
+    let (mut reader, _now) = unrecorded();
+    reader.host_mut().current = Some(image(SYNCED)[..79].to_vec());
+    reader.host_mut().stall_ns = NANOS_PER_SECOND + 1;
+    assert_eq!(cause(reader.read()), Some(Untrusted::Missing));
 }
 
 fn stored(generation: u16, low: Fields, high: Fields) -> Vec<u8> {
@@ -2118,6 +2289,34 @@ fn the_start_s_wait_goes_on_only_while_the_segment_is_written_and_a_recorded_hos
         vec![SHORT; 150],
         "control: under an admitted process that writes, the bound ends the wait"
     );
+
+    let halts = |now: &Rc<Cell<u64>>| {
+        let mut host = ticking(SYNCED, now);
+        moving(&mut host, 50, 200);
+        host
+    };
+    let (_, pauses) = waited(halts, thirty, true);
+    assert_eq!(
+        pauses,
+        vec![SHORT; 149],
+        "a generation that last moved at the 50th reading: 49 pauses to it and 100 behind it"
+    );
+
+    let ends = |now: &Rc<Cell<u64>>| {
+        let mut host = Fake {
+            ends_at: Some(MONO + 500 * MS),
+            ..ticking(SYNCED, now)
+        };
+        moving(&mut host, 400, 400);
+        host
+    };
+    let (mut reader, pauses) = waited(ends, thirty, true);
+    assert_eq!(
+        pauses,
+        vec![SHORT; 149],
+        "a process last admitted at the 50th reading, under a generation that moves on: 49 pauses to it and 100 behind it"
+    );
+    assert_eq!(reader.host_mut().writer(), ClockWriter::Gone);
 }
 
 #[test]
@@ -2294,11 +2493,7 @@ fn a_live_writer_s_bodies_are_adopted_whole_and_its_recorded_process_s_end_refus
     let private = std::fs::Permissions::from_mode(0o644);
     std::fs::set_permissions(&segment, private.clone()).unwrap();
 
-    crate::bind::fixture::assert_exited_children_wait();
-    let mut child = std::process::Command::new("sleep")
-        .arg("120")
-        .spawn()
-        .expect("the child starts");
+    let mut child = sleeper();
     let stat = format!("/proc/{}/stat", child.id());
     let start = living_start(&std::fs::read(&stat).unwrap()).expect("the child lives");
     let boot = std::fs::read("/proc/sys/kernel/random/boot_id").unwrap();
@@ -2439,11 +2634,13 @@ impl Drop for Live {
     }
 }
 
-fn sleeper() -> std::process::Child {
-    std::process::Command::new("sleep")
-        .arg("120")
-        .spawn()
-        .expect("the child starts")
+/// `sleeper` spawns `sleep` only when exited children remain waitable.
+pub(super) fn sleeper() -> Pending {
+    crate::bind::fixture::assert_exited_children_wait();
+    let quiet = crate::bind::fixture::spawn_quiet();
+    let child = std::process::Command::new("sleep").arg("120").spawn();
+    drop(quiet);
+    Pending(Some(child.expect("the child starts")))
 }
 
 impl Live {
@@ -2466,11 +2663,16 @@ impl Live {
     }
 
     fn fresh(generation: u16) -> Vec<u8> {
+        Self::aged(generation, 0)
+    }
+
+    fn aged(generation: u16, age: u64) -> Vec<u8> {
         let now = super::super::os::clock_ticks(libc::CLOCK_MONOTONIC).unwrap();
+        let as_of = now.checked_sub(age);
         image(Fields {
             generation,
-            as_of: now,
-            void_after: now + 100 * NANOS_PER_SECOND,
+            as_of: as_of.expect("premise: the host has run for longer than the image's age"),
+            void_after: (u64::MAX / NANOS_PER_SECOND) * NANOS_PER_SECOND,
             ..SYNCED
         })
     }
@@ -2480,9 +2682,13 @@ impl Live {
     }
 
     fn made_at(&self, path: &std::path::Path, generation: u16) -> u64 {
+        self.laid(path, Self::fresh(generation))
+    }
+
+    fn laid(&self, path: &std::path::Path, image: Vec<u8>) -> u64 {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let next = self.dir.join("segment.next");
-        std::fs::write(&next, Self::fresh(generation)).unwrap();
+        std::fs::write(&next, image).unwrap();
         std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::rename(&next, path).unwrap();
         std::fs::metadata(path).unwrap().ino()
@@ -2545,6 +2751,7 @@ fn a_segment_made_anew_behind_a_restart_is_opened_again_at_the_next_admission() 
     for reader in [&mut reader, &mut fixed] {
         assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
         assert_eq!(reader.writer(), ClockWriter::Admitted);
+        assert_eq!(reader.writer_digest(), Some(LIVE_DIGEST));
     }
     live.publish(4);
     assert_eq!(reader.read().trust, Trust::Trusted);
@@ -2589,6 +2796,68 @@ fn a_segment_made_anew_behind_a_restart_is_opened_again_at_the_next_admission() 
     );
     second.kill().unwrap();
     second.wait().unwrap();
+}
+
+#[test]
+fn a_live_case_s_image_dated_101_seconds_back_reads_its_writer_s_cause() {
+    use super::clock::PhysicalClock;
+
+    let live = Live::new("segment-v2-aged");
+    live.device();
+    live.laid(&live.segment, Live::aged(2, 101 * NANOS_PER_SECOND));
+    let mut child = sleeper();
+    live.records(&child, &live.segment);
+    let mut reader = live.reader(true);
+    assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
+    assert_eq!(reader.writer(), ClockWriter::Admitted);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_sleeper_dropped_while_it_runs_is_killed_and_reaped() {
+    use std::os::unix::fs::FileExt;
+
+    let child = sleeper();
+    let stat = std::fs::File::open(format!("/proc/{}/stat", child.id())).unwrap();
+    let living = || -> Result<bool, Option<i32>> {
+        let mut line = [0; 1024];
+        let read = stat.read_at(&mut line, 0);
+        let read = read.map_err(|error| error.raw_os_error())?;
+        Ok(super::clock_writer::living_start(&line[..read]).is_some())
+    };
+    assert_eq!(living(), Ok(true), "premise: the sleeper lives");
+    drop(child);
+    assert_eq!(
+        living(),
+        Err(Some(libc::ESRCH)),
+        "the held descriptor of the dropped sleeper's line"
+    );
+}
+
+#[test]
+fn a_sleeper_starts_no_child_where_an_ended_child_leaves_without_a_wait() {
+    const ID: &str = "storage::portable::segment_v2_tests::a_sleeper_starts_no_child_where_an_ended_child_leaves_without_a_wait";
+    crate::exact_child::run(ID, Duration::from_secs(60), || {
+        // SAFETY: `SIG_IGN` is a valid disposition for `SIGCHLD`.
+        let earlier = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+        assert_ne!(earlier, libc::SIG_ERR, "premise: SIGCHLD is ignored");
+        let refused = std::panic::catch_unwind(sleeper).err();
+        let text = refused.and_then(|refused| refused.downcast_ref::<String>().cloned());
+        let text = text.unwrap_or_default();
+        assert!(
+            text.contains("premise: an exited child stays until this process waits"),
+            "the sleeper started or panicked with another text: {text}"
+        );
+        // SAFETY: a null status pointer is valid for `waitpid`, which then stores no status.
+        let waited = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+        let error = std::io::Error::last_os_error().raw_os_error();
+        assert_eq!(
+            (waited, error),
+            (-1, Some(libc::ECHILD)),
+            "the refused sleeper left this process a child"
+        );
+    });
 }
 
 #[test]
@@ -2655,6 +2924,68 @@ fn a_segment_that_did_not_open_ends_a_start_s_wait_and_is_opened_at_a_later_admi
     assert_eq!(reader.read().trust, Trust::Trusted);
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+#[test]
+fn a_reader_that_open_made_opens_an_absent_segment_at_a_later_admission_on_aarch64_alone() {
+    use super::clock::PhysicalClock;
+    use super::segment_v2::SegmentV2;
+
+    let live = Live::new("segment-v2-open-again");
+    live.device();
+    let mut reader = SegmentV2::open(
+        &live.segment,
+        &live.marker,
+        ClockScale::UtcSmeared,
+        3,
+        100_000_000,
+    )
+    .expect("a reader on an admitted target");
+    assert_eq!(cause(reader.read()), Some(Untrusted::Missing));
+    assert!(!reader.inputs().opened);
+
+    live.made(2);
+    std::thread::sleep(SPACED);
+    let reopens = cfg!(target_arch = "aarch64");
+    let later = if reopens {
+        Untrusted::UnorderedWriter
+    } else {
+        Untrusted::Missing
+    };
+    assert_eq!(cause(reader.read()), Some(later));
+    assert_eq!(reader.inputs().opened, reopens);
+}
+
+#[test]
+fn a_reader_with_no_recorded_writer_waits_for_no_absent_marker_and_opens_none_later() {
+    use super::clock::PhysicalClock;
+    use super::segment_v2::SegmentV2;
+
+    let live = Live::new("segment-v2-unrecorded-marker");
+    live.made(2);
+    let mut reader = SegmentV2::open(
+        &live.segment,
+        &live.marker,
+        ClockScale::UtcSmeared,
+        3,
+        100_000_000,
+    )
+    .expect("a reader on an admitted target")
+    .unrecorded();
+    let reading = reader.read();
+    assert_eq!(cause(reading), Some(Untrusted::MarkerUnavailable));
+    assert!(
+        reader.settled(&reading),
+        "a start waits for no marker that nothing opens again"
+    );
+
+    live.device();
+    std::thread::sleep(SPACED);
+    assert_eq!(cause(reader.read()), Some(Untrusted::MarkerUnavailable));
+    assert!(
+        !reader.inputs().opened,
+        "a reader that rests on no record opens no path again"
+    );
 }
 
 #[test]
@@ -2874,4 +3205,584 @@ fn the_host_s_own_file_metadata_refuses_a_record_or_a_segment_that_others_can_wr
     );
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+const START_WIDTH: u64 = 10 * MS;
+
+fn awaiting(host: Fake) -> Awaited<Fake> {
+    let reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+    Awaited::new(reader, START_WAIT, START_WIDTH)
+}
+
+type Opens = Box<dyn FnMut() -> Option<Awaited<Fake>>>;
+
+fn opening(
+    now: &Rc<Cell<u64>>,
+    host: impl Fn(&Rc<Cell<u64>>, u32) -> Fake + 'static,
+) -> (Reopened<Fake, Opens>, Rc<Cell<u32>>) {
+    let opens = Rc::new(Cell::new(0));
+    let (clock, counted) = (Rc::clone(now), Rc::clone(&opens));
+    let open: Opens = Box::new(move || {
+        counted.set(counted.get() + 1);
+        Some(awaiting(host(&clock, counted.get())))
+    });
+    (Reopened::new(open), opens)
+}
+
+fn read_out(
+    start: &mut Reopened<Fake, Opens>,
+    now: &Rc<Cell<u64>>,
+    most: usize,
+) -> (usize, StartReading) {
+    let mut waited = 0;
+    loop {
+        let read = start.read();
+        if !read.waits || waited == most {
+            return (waited, read);
+        }
+        waited += 1;
+        now.set(now.get() + 10 * MS);
+    }
+}
+
+#[test]
+fn a_reader_opened_for_a_start_behind_a_stopped_daemon_ends_its_wait_a_second_later_with_no_trust()
+{
+    let (mut serving, clock) = trusting();
+    clock.set(MONO + 2 * NANOS_PER_SECOND);
+    assert_eq!(
+        cause(serving.read()),
+        None,
+        "control: a reader opened ahead of the stop trusts the snapshot it holds"
+    );
+
+    for recorded in [None, Some(ClockWriter::Gone)] {
+        let now = Rc::new(Cell::new(MONO + 2 * NANOS_PER_SECOND));
+        let stood = move |now: &Rc<Cell<u64>>| Fake {
+            recorded,
+            unordered: recorded.is_some(),
+            ..ticking(update(6, MONO + MS), now)
+        };
+        let (mut start, opens) = opening(&now, move |now, _| stood(now));
+        let (waited, last) = read_out(&mut start, &now, 200);
+        assert_eq!(
+            waited, 100,
+            "on {recorded:?}: a second of readings 10 ms apart"
+        );
+        assert_eq!(cause(last.reading), Some(Untrusted::NoWriterUpdate));
+        assert!(!last.waits && last.sample.is_some(), "{last:?}");
+        assert!(start.held_mut().is_none(), "the reader whose wait ended");
+        assert_eq!(opens.get(), 1);
+        assert!(start.read().waits, "the next reading is a new reader's");
+        assert_eq!(opens.get(), 2);
+    }
+}
+
+#[test]
+fn a_reader_opened_for_a_start_reads_the_segment_made_anew_that_an_earlier_reader_never_sees() {
+    let (mut serving, clock) = trusting();
+    clock.set(MONO + 12 * NANOS_PER_SECOND);
+    for _ in 0..3 {
+        assert_eq!(
+            cause(serving.read()),
+            Some(Untrusted::Stale),
+            "control: the earlier reader holds the file the daemon no longer writes"
+        );
+        clock.set(clock.get() + NANOS_PER_SECOND);
+    }
+
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(MONO));
+        let anew = move |now: &Rc<Cell<u64>>| {
+            let mut host = Fake {
+                recorded,
+                ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+            };
+            moving(&mut host, 200, 0);
+            host
+        };
+        let (mut start, opens) = opening(&now, move |now, _| anew(now));
+        let (waited, last) = read_out(&mut start, &now, 200);
+        assert!(waited <= 2, "on {recorded:?}: {waited} readings waited");
+        assert_eq!(last.reading.trust, Trust::Trusted, "on {recorded:?}");
+        assert!(last.reading.latest - last.reading.earliest <= START_WIDTH);
+        assert!(last.sample.is_some_and(|sample| sample <= now.get()));
+        assert!(!last.waits);
+        now.set(now.get() + 10 * MS);
+        let again = start.read();
+        assert_eq!((again.reading.trust, again.waits), (Trust::Trusted, false));
+        assert_eq!(opens.get(), 1, "the reader that read trusted is kept");
+    }
+}
+
+#[test]
+fn a_reader_opened_for_a_start_waits_while_a_daemon_started_ten_seconds_ago_synchronizes() {
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(MONO));
+        let turns = move |now: &Rc<Cell<u64>>| {
+            let mut host = Fake {
+                recorded,
+                ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+            };
+            moving(&mut host, 400, 150);
+            host
+        };
+        let (mut start, opens) = opening(&now, move |now, _| turns(now));
+        let first = start.read();
+        assert!(first.waits, "on {recorded:?}: {first:?}");
+        now.set(now.get() + 10 * MS);
+        let (waited, last) = read_out(&mut start, &now, 400);
+        assert_eq!(waited, 149, "on {recorded:?}: the status turns at 1.5 s");
+        assert_eq!((last.reading.trust, last.waits), (Trust::Trusted, false));
+        assert_eq!(opens.get(), 1);
+
+        let now = Rc::new(Cell::new(MONO));
+        let never = move |now: &Rc<Cell<u64>>| {
+            let mut host = Fake {
+                recorded,
+                ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+            };
+            moving(&mut host, 3_100, 3_100);
+            host
+        };
+        let (mut start, opens) = opening(&now, move |now, _| never(now));
+        let (waited, last) = read_out(&mut start, &now, 3_100);
+        assert_eq!(waited, 3_000, "on {recorded:?}: the start's 30 s");
+        assert_eq!(cause(last.reading), Some(Untrusted::Unknown));
+        assert!(!last.waits && start.held_mut().is_none());
+        assert_eq!(opens.get(), 1);
+    }
+}
+
+#[test]
+fn a_kept_reader_whose_reading_turns_behind_its_wait_is_replaced_by_one_opened_in_the_same_reading()
+{
+    let now = Rc::new(Cell::new(MONO));
+    let anew = |now: &Rc<Cell<u64>>| {
+        let mut host = Fake {
+            recorded: None,
+            ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+        };
+        moving(&mut host, 4, 0);
+        host
+    };
+    let (mut start, opens) = opening(&now, move |now, _| anew(now));
+    let (_, ready) = read_out(&mut start, &now, 10);
+    assert_eq!((ready.reading.trust, ready.waits), (Trust::Trusted, false));
+    assert_eq!(opens.get(), 1);
+
+    now.set(now.get() + 40 * NANOS_PER_SECOND);
+    let turned = start.read();
+    assert_eq!(
+        opens.get(),
+        2,
+        "the kept reader's own reading ended its wait"
+    );
+    assert!(turned.waits, "the new reader's first reading: {turned:?}");
+    assert!(start.held_mut().is_some());
+}
+
+#[test]
+fn a_start_s_reader_that_cannot_be_opened_reads_missing_and_waits_for_nothing() {
+    let none: Opens = Box::new(|| None);
+    let read = Reopened::new(none).read();
+    let missing = StartReading {
+        sample: None,
+        reading: Reading::untrusted(Untrusted::Missing),
+        waits: false,
+    };
+    assert_eq!(read, missing);
+}
+
+#[test]
+fn the_production_start_reader_over_absent_files_reads_missing_and_waits_for_nothing() {
+    use super::segment_v2::StartClock;
+
+    let dir = scratch_dir("segment-v2-start-absent");
+    let open = |attempts: u32| {
+        StartClock::new(
+            &dir.join("shm0"),
+            &dir.join("vmclock0"),
+            ClockScale::UtcStepped,
+            attempts,
+            100_000_000,
+            START_WAIT,
+            START_WIDTH,
+        )
+    };
+    let refused = open(0).err();
+    let mut start = open(3).expect("a reader's settings on an admitted target");
+    let provider = start.provider();
+    let reads = [start.read(), start.read()];
+    std::fs::remove_dir(&dir).unwrap();
+    assert_eq!(refused, Some(SegmentV2Error::ZeroReadAttempts));
+    assert_eq!(provider.scale, ClockScale::UtcStepped);
+    assert_eq!(provider.bytes, size_of::<super::segment_v2::SegmentV2>());
+    for read in reads {
+        assert_eq!(cause(read.reading), Some(Untrusted::Missing));
+        assert!(!read.waits && read.sample.is_some(), "{read:?}");
+    }
+}
+
+#[test]
+fn a_reader_whose_first_reading_ends_its_wait_with_no_trust_is_dropped_behind_that_reading() {
+    let now = Rc::new(Cell::new(MONO));
+    let absent = |now: &Rc<Cell<u64>>| Fake {
+        current: None,
+        unopened: true,
+        recorded: None,
+        ..ticking(update(6, MONO), now)
+    };
+    let (mut start, opens) = opening(&now, move |now, _| absent(now));
+    for read in 1..=3 {
+        let first = start.read();
+        assert_eq!(cause(first.reading), Some(Untrusted::Missing));
+        assert!(!first.waits && start.held_mut().is_none(), "{first:?}");
+        assert_eq!(opens.get(), read, "each reading opens a reader of its own");
+        now.set(now.get() + 10 * MS);
+    }
+}
+
+#[test]
+fn a_kept_reader_that_still_trusts_the_snapshot_of_a_daemon_that_stopped_behind_it_is_replaced() {
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(MONO));
+        let stops = move |now: &Rc<Cell<u64>>, open: u32| {
+            let mut host = Fake {
+                recorded,
+                ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+            };
+            match open {
+                1 => moving(&mut host, 4, 0),
+                _ => host.current = Some(image(update(12, MONO + 30 * MS))),
+            }
+            host
+        };
+        let (mut start, opens) = opening(&now, stops);
+        let (_, ready) = read_out(&mut start, &now, 10);
+        assert_eq!((ready.reading.trust, ready.waits), (Trust::Trusted, false));
+        assert_eq!(opens.get(), 1);
+
+        now.set(MONO + 2 * NANOS_PER_SECOND);
+        let behind = start.read();
+        assert_eq!(
+            opens.get(),
+            2,
+            "on {recorded:?}: the kept reader's snapshot is two seconds old"
+        );
+        assert_eq!(cause(behind.reading), Some(Untrusted::NoWriterUpdate));
+        assert!(behind.waits, "the new reader's first reading: {behind:?}");
+        now.set(now.get() + 10 * MS);
+        let (waited, last) = read_out(&mut start, &now, 200);
+        assert_eq!(
+            waited, 99,
+            "on {recorded:?}: the rest of the new reader's second"
+        );
+        assert_eq!(cause(last.reading), Some(Untrusted::NoWriterUpdate));
+        assert!(!last.waits && start.held_mut().is_none());
+    }
+}
+
+#[test]
+fn control_a_reader_alone_trusts_the_snapshot_of_a_daemon_that_stopped_behind_it() {
+    let now = Rc::new(Cell::new(MONO));
+    let mut host = Fake {
+        recorded: None,
+        ..ticking(update(4, MONO - NANOS_PER_SECOND), &now)
+    };
+    moving(&mut host, 4, 0);
+    let mut alone = awaiting(host);
+    let mut ready = alone.read();
+    while ready.waits {
+        now.set(now.get() + 10 * MS);
+        ready = alone.read();
+    }
+    assert_eq!(ready.reading.trust, Trust::Trusted);
+    now.set(MONO + 2 * NANOS_PER_SECOND);
+    let behind = alone.read();
+    assert_eq!(
+        (behind.reading.trust, behind.waits),
+        (Trust::Trusted, false)
+    );
+}
+
+#[test]
+fn a_kept_reader_over_a_snapshot_stamped_900_ms_ago_is_kept_and_one_stamped_a_second_ago_is_replaced()
+ {
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(MONO));
+        let stops = move |now: &Rc<Cell<u64>>, open: u32| {
+            let mut host = Fake {
+                recorded,
+                ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+            };
+            if open == 1 {
+                moving(&mut host, 4, 0);
+            }
+            host
+        };
+        let (mut start, opens) = opening(&now, stops);
+        for _ in 0..8 {
+            start.read();
+            now.set(now.get() + 10 * MS);
+        }
+        let stamped = MONO + 30 * MS;
+        assert_eq!(opens.get(), 1, "on {recorded:?}");
+
+        now.set(stamped + 900 * MS);
+        let near = start.read();
+        assert_eq!((near.reading.trust, near.waits), (Trust::Trusted, false));
+        assert_eq!(
+            opens.get(),
+            1,
+            "on {recorded:?}: a snapshot stamped 900 ms ago keeps its reader"
+        );
+        assert!(start.held_mut().is_some());
+
+        now.set(stamped + NANOS_PER_SECOND);
+        start.read();
+        assert_eq!(
+            opens.get(),
+            2,
+            "on {recorded:?}: a snapshot stamped a second ago ends its reader"
+        );
+    }
+}
+
+#[test]
+fn a_kept_reader_whose_path_names_another_file_is_replaced_by_one_opened_in_the_same_reading() {
+    let now = Rc::new(Cell::new(MONO));
+    let renamed = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&renamed);
+    let stood = move |now: &Rc<Cell<u64>>, open: u32| {
+        let mut host = Fake {
+            recorded: None,
+            ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+        };
+        match open {
+            1 => {
+                host.renamed = Rc::clone(&flag);
+                moving(&mut host, 400, 0);
+            }
+            _ => (host.current, host.unopened) = (None, true),
+        }
+        host
+    };
+    let (mut start, opens) = opening(&now, stood);
+    let (_, ready) = read_out(&mut start, &now, 10);
+    assert_eq!((ready.reading.trust, ready.waits), (Trust::Trusted, false));
+    now.set(now.get() + 10 * MS);
+    let again = start.read();
+    assert_eq!((again.reading.trust, again.waits), (Trust::Trusted, false));
+    assert_eq!(opens.get(), 1, "the paths name the files the reader holds");
+
+    renamed.set(true);
+    now.set(now.get() + 10 * MS);
+    let behind = start.read();
+    assert_eq!(
+        opens.get(),
+        2,
+        "the kept reader's daemon still writes the file it holds"
+    );
+    assert_eq!(cause(behind.reading), Some(Untrusted::Missing));
+    assert!(!behind.waits && start.held_mut().is_none(), "{behind:?}");
+}
+
+#[test]
+fn a_linux_host_reads_renamed_once_a_path_names_another_file_or_opens_no_longer() {
+    use std::os::unix::fs::PermissionsExt;
+    let live = Live::new("segment-v2-renamed");
+    live.device();
+    live.made(2);
+    let open = || {
+        let (segment, marker) = (&live.segment, &live.marker);
+        super::segment_v2::SegmentV2::open(segment, marker, ClockScale::UtcSmeared, 3, 100_000_000)
+            .expect("a reader's settings on an admitted target")
+    };
+    let mode = |path: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mut reader = open();
+    assert!(
+        !reader.host_mut().renamed(),
+        "the paths name the held files"
+    );
+    assert!(
+        !live.reader(false).host_mut().renamed(),
+        "a host with no paths"
+    );
+
+    live.made(4);
+    assert!(
+        reader.host_mut().renamed(),
+        "another file at the segment's path"
+    );
+    let mut reader = open();
+    assert!(!reader.host_mut().renamed(), "a reader opened behind it");
+
+    mode(&live.segment, 0o000);
+    if live.euid != 0 {
+        assert!(
+            reader.host_mut().renamed(),
+            "a segment this user cannot open"
+        );
+    }
+    mode(&live.segment, 0o644);
+    assert!(
+        !reader.host_mut().renamed(),
+        "the same file, readable again"
+    );
+
+    std::fs::remove_file(&live.marker).unwrap();
+    assert!(reader.host_mut().renamed(), "no file at the marker's path");
+    live.device();
+    assert!(
+        reader.host_mut().renamed(),
+        "another file at the marker's path"
+    );
+    let mut reader = open();
+    assert!(!reader.host_mut().renamed());
+
+    std::fs::remove_file(&live.segment).unwrap();
+    assert!(reader.host_mut().renamed(), "no file at the segment's path");
+    let mut absent = open();
+    assert!(
+        !absent.host_mut().renamed(),
+        "a reader that holds no segment"
+    );
+}
+
+#[test]
+fn a_held_reader_that_read_untrusted_more_than_a_second_ago_is_replaced_by_one_that_waits_anew() {
+    const RETRIED: u64 = MONO + 32 * NANOS_PER_SECOND;
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(MONO));
+        let turns = move |now: &Rc<Cell<u64>>, open: u32| {
+            let mut host = Fake {
+                recorded,
+                ..ticking(update(4, MONO - NANOS_PER_SECOND), now)
+            };
+            if open == 1 {
+                moving(&mut host, 1_200, 1_200);
+                return host;
+            }
+            for step in 0..400_u16 {
+                let fields = Fields {
+                    status: i32::from(step >= 100),
+                    ..update(6 + 2 * step, RETRIED + u64::from(step) * 10 * MS)
+                };
+                host.then(std::iter::repeat_n(Some(image(fields)), 3));
+            }
+            host
+        };
+        let (mut start, opens) = opening(&now, turns);
+        assert!(start.read().waits, "on {recorded:?}");
+        now.set(now.get() + 900 * MS);
+        assert!(start.read().waits, "on {recorded:?}");
+        assert_eq!(
+            opens.get(),
+            1,
+            "on {recorded:?}: a waiting reader read 900 ms ago is kept"
+        );
+        let (waited, last) = read_out(&mut start, &now, 1_000);
+        assert_eq!((waited, last.waits), (1_000, true), "on {recorded:?}");
+        assert_eq!(opens.get(), 1);
+
+        now.set(RETRIED);
+        let retried = start.read();
+        assert_eq!(
+            opens.get(),
+            2,
+            "on {recorded:?}: the reader last read 21 s ago, ahead of its wait's end"
+        );
+        assert!(retried.waits, "the new reader's own wait: {retried:?}");
+        now.set(now.get() + 10 * MS);
+        let (waited, last) = read_out(&mut start, &now, 400);
+        assert_eq!(waited, 99, "on {recorded:?}: the status turns a second on");
+        assert_eq!((last.reading.trust, last.waits), (Trust::Trusted, false));
+        assert_eq!(opens.get(), 2);
+    }
+}
+
+fn soak_contract(max_uncertainty_ns: u64) -> super::contract::ClockContract {
+    super::contract::ClockContract {
+        scale: ClockScale::UtcSmeared,
+        max_uncertainty_ns,
+        rate_error_ppb: 200_000,
+        provenance: 1,
+    }
+}
+
+fn same_verdict(
+    contract: &super::contract::ClockContract,
+    sample: Option<u64>,
+    reading: &Reading,
+) -> (u8, String) {
+    let verdict =
+        super::recovery::Recovery::new(&contract.encode(), contract, reading, sample).verdict();
+    let (status, line) = super::owner_clock::line(contract, sample, reading, None);
+    assert_eq!(
+        status,
+        u8::from(verdict.is_err()),
+        "{line} against {verdict:?}"
+    );
+    (status, line)
+}
+
+#[test]
+fn the_word_matches_the_warm_load_on_each_reading_a_segment_gives() {
+    let wide = soak_contract(10_000_000);
+    let trusted = reader(SYNCED).read();
+    assert_eq!(trusted.trust, Trust::Trusted);
+    let (status, line) = same_verdict(&wide, Some(MONO), &trusted);
+    assert_eq!(status, 0, "{line}");
+    assert!(line.starts_with("trust=trusted reason=none "), "{line}");
+    assert!(
+        line.contains(&format!("earliest={}", trusted.earliest)),
+        "{line}"
+    );
+    assert!(
+        line.contains(&format!("latest={}", trusted.latest)),
+        "{line}"
+    );
+    assert!(line.contains("max_uncertainty_ns=10000000"), "{line}");
+    assert!(line.contains("sample=ahead"), "{line}");
+    assert!(line.ends_with("digest=absent"), "{line}");
+
+    let disrupted = Fields {
+        status: 3,
+        ..SYNCED
+    };
+    let untrusted = reader(disrupted).read();
+    assert_eq!(cause(untrusted), Some(Untrusted::Disrupted));
+    let (status, line) = same_verdict(&wide, Some(MONO), &untrusted);
+    assert_eq!(status, 1, "{line}");
+    assert!(line.contains("trust=untrusted"), "{line}");
+    assert!(line.contains("sub_reason=Disrupted"), "{line}");
+
+    let (status, line) = same_verdict(&wide, None, &trusted);
+    assert_eq!(status, 1, "{line}");
+    assert!(line.contains("sub_reason=MissingSample"), "{line}");
+    assert!(line.contains("sample=absent"), "{line}");
+
+    let narrow = soak_contract(1);
+    let (status, line) = same_verdict(&narrow, Some(MONO), &trusted);
+    assert_eq!(status, 1, "{line}");
+    assert!(line.contains("sub_reason=WidthExceeded"), "{line}");
+    assert!(line.contains("max_uncertainty_ns=1 "), "{line}");
+
+    let mut absent = Reader::new(Fake::default(), ClockScale::UtcSmeared, 3, LIMIT)
+        .expect("a reader over an absent segment");
+    let missing = absent.read();
+    assert_eq!(cause(missing), Some(Untrusted::Missing));
+    let (status, line) = same_verdict(&wide, Some(MONO), &missing);
+    assert_eq!(status, 1, "{line}");
+    assert!(line.contains("sub_reason=Missing"), "{line}");
+
+    let digest = [b'a'; 64];
+    let (_, named) = super::owner_clock::line(&wide, Some(MONO), &trusted, Some(&digest));
+    assert!(
+        named.ends_with(&format!("digest={}", "a".repeat(64))),
+        "{named}"
+    );
 }

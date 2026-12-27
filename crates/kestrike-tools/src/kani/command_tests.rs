@@ -177,6 +177,7 @@ fn each_usage_refusal_exits_2_with_its_sentence_before_any_read() {
         ),
         (vec!["compare"], "compare needs --evidence".to_owned()),
         (vec!["inventory"], "inventory needs --evidence".to_owned()),
+        (vec!["committed"], "committed needs --evidence".to_owned()),
         (
             vec!["record", "begin"],
             "record needs --evidence".to_owned(),

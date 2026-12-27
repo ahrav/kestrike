@@ -42,9 +42,10 @@ mod supervise_tests;
 pub use check::{Checked, VERSION_LIMIT, check, sha256};
 pub use command::{INTERRUPT, entry};
 pub use console::{
-    CONSOLE_BYTES, EXIT_CODE, Kind, LINE_CHARS, PASSING, PREFIX, REPORT_BOUND, console_entries,
-    console_exit, console_lines, console_ready, console_reports, console_summary, exit_code,
-    exit_value, kind, line_report, overflowed, passing_summary, ready_facts, summary_line,
+    CONSOLE_BYTES, CONSOLE_LINES, EXIT_CODE, Kind, LINE_CHARS, PASSING, PREFIX, REPORT_BOUND,
+    console_entries, console_exit, console_lines, console_ready, console_reports, console_summary,
+    exit_code, exit_value, kind, line_report, over_lines, overflowed, passing_summary, ready_facts,
+    summary_line,
 };
 pub use decoding::decode_console;
 pub use inputs::{Accel, Args, BOUNDS, INSTANCE, MODEL, PCI, TEST, VOLUME, guest_argv};

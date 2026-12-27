@@ -465,7 +465,7 @@ pub(crate) fn after<'a, R: Rig<'a>>(
         reserved: 0,
         overlapping: 0,
         first_hit: None,
-        omitted: warm.omitted,
+        omitted: warm.left_out(),
         installed: warm.installed,
         session,
         checkpoint_session: captured.named.session,
@@ -1620,13 +1620,16 @@ fn metadata_writes_over_a_131_072_grant_carry_whole_blocks_of_a_16_384_byte_unit
     let mut out = Vec::with_capacity(16);
     open(&mut rig, &mut volume, &mut out);
     let capture = rig.control.clone().expect("an attached disk").capture();
+    // The offset cutoff selects metadata writes that start before the delta region.
+    let region = layout().units - crate::failover::records::delta_blocks(&layout());
+    let region = region * crate::storage::IO_UNIT as u64;
     let writes: Vec<u32> = (capture.events.iter())
         .filter_map(|event| match event {
             super::super::super::device::sim::Captured::Submitted {
                 operation: crate::storage::Operation::Write,
                 device,
                 ..
-            } => Some(device.byte_len()),
+            } if device.start() < region => Some(device.byte_len()),
             _ => None,
         })
         .collect();

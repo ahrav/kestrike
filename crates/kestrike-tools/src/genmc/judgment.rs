@@ -143,6 +143,10 @@ fn lossy(bytes: &[u8]) -> String {
     newlines(String::from_utf8_lossy(bytes).into_owned())
 }
 
+fn over_pins(bound: String) -> Error {
+    tool_failure(format!("pins.txt holds {bound}"))
+}
+
 fn again(error: &io::Error) -> io::Error {
     error.raw_os_error().map_or_else(
         || io::Error::new(error.kind(), error.to_string()),
@@ -196,8 +200,6 @@ fn linked_out(name: &str) -> Error {
     ))
 }
 
-/// `listing` returns the names in `directory`: none where it is no directory or its listing is
-/// refused, and the error of any other failed listing.
 fn listing(directory: &Path) -> Result<Vec<OsString>, Error> {
     if !is_dir(directory).map_err(|error| Error::Os(error.into_error()))? {
         return Ok(Vec::new());
@@ -207,11 +209,7 @@ fn listing(directory: &Path) -> Result<Vec<OsString>, Error> {
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<io::Result<Vec<_>>>()
     });
-    match listed {
-        Ok(names) => Ok(names),
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
-        Err(error) => Err(Error::Os(error)),
-    }
+    listed.map_err(Error::Os)
 }
 
 fn released(name: &str) -> Error {
@@ -543,7 +541,8 @@ fn judgment(lane: &Lane<'_>, evidence: &Evidence) -> Result<Object, Error> {
     check_transcription(lane.top, &expected)?;
     check_correspondence(lane.top, &expected)?;
     identified(lane, evidence, &expected, &record)?;
-    let pins = Text::from(evidence.replaced("pins.txt")?.as_str()).splitlines();
+    let pins = evidence.replaced("pins.txt")?;
+    let pins = crate::verify_receipts::pin_lines(&pins, false, over_pins)?;
     if pins != pin_lines(&record)? {
         return refuse("pins.txt is not the provenance identity.json records".to_owned());
     }
@@ -923,8 +922,11 @@ fn receipt(
     receipt.insert("inputs", Value::Object(inputs(lane.top, evidence)?));
     let provenance = if evidence.present("pins.txt")? {
         let pins = evidence.with_bytes("pins.txt", lossy)?;
-        let lines = Text::from(pins.as_str()).strip().splitlines();
-        lines.into_iter().map(Value::String).collect()
+        match crate::verify_receipts::pin_lines(&pins, true, over_pins) {
+            Ok(lines) => lines.into_iter().map(Value::String).collect(),
+            Err(_) if !credited => Vec::new(),
+            Err(error) => return Err(error),
+        }
     } else {
         Vec::new()
     };

@@ -75,6 +75,8 @@ const ALL: Arranged = Arranged {
     handled: true,
     watched: true,
     grouped: true,
+    #[cfg(target_env = "gnu")]
+    fixed: true,
 };
 
 fn ran(bench: &Path, name: &str) -> bool {
@@ -794,6 +796,10 @@ fn hands_over_at_the_pending_signal_limit(near: &OwnedFd) -> libc::c_int {
     libc::c_int::from(!handed(near.as_raw_fd(), ANSWER_MS))
 }
 
+/// At a pending-signal limit of 0 the kernel strips the record of a queued acknowledgment, and the
+/// handoff ends on the stripped record. The case waits [`ANSWER_MS`] for each of the role's two
+/// answers and for the handed record, and [`BOUND`] for the role's end; the role waits ten seconds
+/// for its first acknowledgment, and `handed` waits [`ANSWER_MS`] for its own.
 #[test]
 fn a_handoff_ends_on_the_record_the_kernel_strips_at_the_pending_signal_limit() {
     let [far, near] = pair().expect("the record socket is made");
@@ -1296,9 +1302,19 @@ fn the_watcher_starts_in_a_descriptor_table_with_two_free_slots() {
         let own = libc::pid_t::try_from(std::process::id()).expect("an id fits");
         let mut copies = filled(io::stdin());
         copies.truncate(copies.len() - 2);
-        let started = super::watched(own);
+        let begun = Instant::now();
+        // At startup `watched` runs ahead of the fork handlers' registration. The call runs exempt
+        // from them, so its intermediate closes no spare descriptor and hands nothing to this
+        // process's own watcher.
+        let started = exempt(|| super::watched(own));
+        let took = begun.elapsed();
         drop(copies);
-        let ([report, spare], answer) = started.expect("a watcher answers");
+        let ([report, spare], answer) = started.unwrap_or_else(|| {
+            panic!(
+                "`watched` gave no watcher after {took:?}; the limit of its wait for the \
+                 watcher's answer is {ANSWER_MS} ms"
+            )
+        });
         assert!([WATCHED, GROUPED].contains(&answer), "{answer}");
         assert!(report >= FLOOR && spare >= FLOOR, "{report} {spare}");
         return;
@@ -2695,5 +2711,120 @@ fn the_process_that_runs_the_chaos_cases_is_arranged_before_main() {
     assert!(
         filters.iter().any(|filter| id.contains(filter)),
         "no filter of the chaos row, {filters:?}, selects {id}"
+    );
+}
+
+/// The size in bytes of the block the role frees first and of the run of chunks it then holds.
+/// The free of a mapped block of this size raises glibc's trim threshold to twice it in a
+/// process whose threshold no `mallopt` call has set.
+#[cfg(target_env = "gnu")]
+const RUN: usize = 8 << 20;
+
+/// The size in bytes of one chunk of the run: below glibc's mmap threshold of 128 KiB, so each
+/// chunk comes from an arena.
+#[cfg(target_env = "gnu")]
+const CHUNK: usize = 64 << 10;
+
+/// `resident` reads the resident size in kilobytes of the process `id` from that process's
+/// `smaps_rollup`, which the kernel sums from the process's page tables at the read. It
+/// returns `None` where the file does not read or holds no such line, as for a process that
+/// has ended.
+#[cfg(target_env = "gnu")]
+fn resident(id: u32) -> Option<usize> {
+    let rollup = fs::read_to_string(format!("/proc/{id}/smaps_rollup")).ok()?;
+    let size = rollup.lines().find_map(|line| line.strip_prefix("Rss:"))?;
+    size.trim().strip_suffix(" kB")?.parse().ok()
+}
+
+/// A process of the test executable returns to the system a run of chunks it frees at the top of
+/// an arena, also behind the free of a large mapped block. The role frees a block of [`RUN`]
+/// bytes and then holds and frees [`RUN`] bytes of chunks; the case reads the role's resident
+/// size from outside the role, ahead of the chunks, with them and behind their free.
+///
+/// The readings reject a start that makes no `mallopt` call: under glibc's own setting the free
+/// of the block raises the trim threshold to twice the block's size, and the freed chunks stay
+/// resident. The record of [`arranged`], which the case and the role each read, rejects a start
+/// whose call did not take.
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block() {
+    const NAME: &str =
+        "a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block";
+    const PHASES: [&str; 3] = ["ahead of the run", "with the run", "behind the run's free"];
+    assert!(arranged().fixed, "`mallopt` took the trim threshold");
+    if started_again(START).is_some() {
+        let bench = PathBuf::from(std::env::var_os(BENCH).expect("the role is given its bench"));
+        // A mark is one byte written to a file the role opens ahead of its first block, and a
+        // wait is a read of standard input, whose buffer the first wait makes. So the role takes
+        // no memory between the run's last chunk and the last reading, and no block of its own
+        // stands between the freed run and the arena's top.
+        let mut marks = File::create_new(bench.join("marks")).expect("the role opens its marks");
+        let mut reached = || {
+            io::Write::write_all(&mut marks, b".").expect("the role marks its phase");
+            let mut released = [0u8];
+            let read = io::stdin().read_exact(&mut released);
+            read.expect("the case releases the role behind its reading");
+        };
+        drop(std::hint::black_box(vec![1u8; RUN]));
+        reached();
+        let chunks: Vec<Vec<u8>> =
+            std::hint::black_box((0..RUN / CHUNK).map(|_| vec![1u8; CHUNK]).collect());
+        reached();
+        drop(chunks);
+        reached();
+        return;
+    }
+    let bench = Scratch::new("watcher-threshold");
+    let (mut role, start) = role(NAME, &bench.0);
+    role.process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // A variable of the caller's environment can set a threshold by itself.
+    for (name, _) in std::env::vars_os() {
+        let bytes = name.as_encoded_bytes();
+        if bytes == b"GLIBC_TUNABLES" || bytes.starts_with(b"MALLOC_") {
+            role.env_remove(&name);
+        }
+    }
+    let mut child = role.spawn().expect("the role starts");
+    let mut input = child.stdin.take();
+    let running = Pinned::child(&child);
+    let marks = bench.0.join("marks");
+    let mut sizes = Vec::new();
+    for (marked, phase) in (0u64..).zip(PHASES) {
+        let cutoff = Instant::now() + LIMIT;
+        let reached = loop {
+            if fs::metadata(&marks).is_ok_and(|marks| marks.len() > marked) {
+                break true;
+            }
+            if running.ended() || Instant::now() >= cutoff {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let size = reached.then(|| resident(child.id())).flatten();
+        let released = input
+            .as_mut()
+            .is_some_and(|input| io::Write::write_all(input, &[0]).is_ok());
+        let Some(size) = size.filter(|_| released) else {
+            drop(running);
+            let output = settled(child, input);
+            panic!(
+                "the role did not pass its reading {phase}: {}",
+                shown(&output)
+            );
+        };
+        sizes.push(size);
+    }
+    running.released();
+    let output = settled(child, input);
+    assert!(output.status.success(), "{}", shown(&output));
+    start.expect_taken();
+    let (before, with, behind) = (sizes[0], sizes[1], sizes[2]);
+    assert!(
+        with.saturating_sub(before) >= 6 << 10 && behind.saturating_sub(before) < 2 << 10,
+        "{RUN} bytes of chunks at the top of an arena of the role: {before} kB resident ahead \
+         of them, {with} kB with them and {behind} kB behind their free"
     );
 }

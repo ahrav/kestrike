@@ -51,7 +51,7 @@ fn the_native_launcher_uses_its_fixture_when_cdpath_names_another_scripts_direct
     let ran = fx.lane.run(command);
     assert_eq!(
         (ran.code, ran.stdout.as_str()),
-        (Some(0), "21\n"),
+        (Some(0), "65\n"),
         "{ran:?}"
     );
 }

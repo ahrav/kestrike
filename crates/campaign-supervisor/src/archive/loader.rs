@@ -8,9 +8,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use super::run::{Failure, Stderr};
@@ -115,7 +114,6 @@ impl Listing<'_> {
         system_preload(preload.as_deref().unwrap_or_default())?;
         let mut command = command(self.start, library_path, std::env::vars_os());
         command.arg0(self.loader).arg("--list").arg(self.executable);
-        let mut command = crate::sys::Passed::from(command);
         for pinned in self.passed {
             pinned.carry(&mut command);
         }
@@ -163,8 +161,8 @@ pub(super) fn command(
     program: &Path,
     library_path: Option<&OsStr>,
     vars: impl Iterator<Item = (OsString, OsString)>,
-) -> Command {
-    let mut command = Command::new(program);
+) -> crate::sys::Passed {
+    let mut command = crate::sys::Passed::new(program);
     command
         .env_clear()
         .envs(vars.filter(|(name, _)| {

@@ -10,6 +10,7 @@ use regex::Regex;
 
 use super::case::property_repr;
 use super::session_argv::{SAMPLES, STEPS};
+use super::session_cases::reach_action;
 use super::{Case, Command, Dispatch, Expected, Refusal, forms};
 use crate::json::{Integer, Object, Value};
 use crate::text::{is_line_break, newlines};
@@ -140,6 +141,7 @@ patterns! {
     BACK = r"\ABack to state (\d+)(?:\.|: (<.+>))?\z";
     EDGE = &format!(r"\A(?:\s|\p{{Cc}}|\p{{Cf}})*{EDGE_OPENS}");
     PEER = r#"peer \|-> "(\w+)""#;
+    ACT = r#"act \|-> "(\w+)""#;
     FRAME = r"frame\s*\|->\s*";
     SOME = r"\A\[\s*Some\s*\|->\s*";
     ERROR = "(?i)error";
@@ -149,6 +151,10 @@ patterns! {
     WITNESSED = r"\A(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored(?: \(\d+\.\d+%\))?\z";
     WITNESS = r"\A[^\s]+ was witnessed in";
     RESULT = r"\Atest result: ok\. 1 passed;(?: 0 failed(?:; \d+ ignored(?:; \d+ measured(?:; \d+ filtered out(?:; finished in [\d.]+s)?)?)?)?;?)?\z";
+    STARTED = r"\Atest ([^\s]+) \.\.\. ";
+    SLOW = r"\Atest ([^\s]+) has been running for over \d+ seconds\z";
+    RAN = r"\Arunning \d+ tests?(?: \(shuffle seed: \d+\))?\z";
+    ROOT = r"\AParsing file (?:.*/)?([^/]+)\.tla(?: \(file:[^\s]*\))?\z";
     STATES = r"\A(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?\z";
     SUMMARY = &format!(r"\A\s*{SUMMARY_OPENS}");
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
@@ -234,6 +240,10 @@ fn numbered(digits: &str) -> String {
     }
 }
 
+fn counted(number: &Integer) -> String {
+    numbered(&number.to_string())
+}
+
 static FORMAT: LazyLock<classes::Class> = LazyLock::new(|| classes::Class::new(r"\p{Cf}"));
 
 fn bare(text: &str) -> &str {
@@ -285,10 +295,10 @@ fn blocks<'l>(
         let below = &log[offset(line + 1)..offset(end)];
         if stutters(rest) {
             if invariant {
-                refuse! { Mismatch, name, "the trace of an invariant's violation holds the stuttering marker of state {}", &header[1] }
+                refuse! { Mismatch, name, "the trace of an invariant's violation holds the stuttering marker of state {}", numbered(&header[1]) }
             }
             if let Some((_, next)) = next {
-                refuse! { Mismatch, name, "the trace's state {} follows the stuttering marker of state {}", &next[1], &header[1] }
+                refuse! { Mismatch, name, "the trace's state {} follows the stuttering marker of state {}", numbered(&next[1]), numbered(&header[1]) }
             }
             let wanted = match at.checked_sub(1) {
                 Some(before) => {
@@ -298,7 +308,7 @@ fn blocks<'l>(
                 None => None,
             };
             if wanted != Some(number(&header[1])?) {
-                refuse! { Mismatch, name, "the trace's stuttering marker is numbered {}, not one past the state before it", &header[1] }
+                refuse! { Mismatch, name, "the trace's stuttering marker is numbered {}, not one past the state before it", numbered(&header[1]) }
             }
             let mut warned = false;
             for under in &lines[line + 1..] {
@@ -328,7 +338,7 @@ fn blocks<'l>(
         }
         let held = if opens { below } else { text };
         if bare(held).is_empty() {
-            refuse! { Mismatch, name, "the trace's state {} holds no state under its header", &header[1] }
+            refuse! { Mismatch, name, "the trace's state {} holds no state under its header", numbered(&header[1]) }
         }
         if let Some((_, next)) = next {
             let ended = |line: &&Line<'l>| {
@@ -506,14 +516,19 @@ fn events<'l>(
     let (mut found, mut number) = (Vec::new(), Some(from));
     while let Some(at) = number.filter(&within) {
         let block = states.get(&at);
-        let block = block.ok_or_else(|| Refused::Key(format!("the trace holds no state {at}")))?;
-        let event = LAST.captures(block).map_or("", |last| first(last));
-        let whole = record(event);
-        let alone = event[whole.len()..].trim().is_empty();
-        found.push(if alone { whole } else { "" });
+        let block = block
+            .ok_or_else(|| Refused::Key(format!("the trace holds no state {}", counted(&at))))?;
+        found.push(event(block).unwrap_or(""));
         number = Integer::sum([&at, &Integer::from(1u64)]);
     }
     Ok(found)
+}
+
+fn event(block: &str) -> Option<&str> {
+    let event = first(LAST.captures(block)?);
+    let whole = record(event);
+    let alone = event[whole.len()..].trim().is_empty();
+    Some(if alone { whole } else { "" })
 }
 
 const MISMATCH: [&str; 3] = [
@@ -621,6 +636,16 @@ fn frame(event: &str) -> Result<Option<&str>, ()> {
     }
 }
 
+fn named<'e>(event: &'e str, field: &Regex) -> Option<&'e str> {
+    let mut strings = Strings::new(event);
+    let mut found = field.captures_iter(event);
+    let whole = found.find(|held| {
+        let held = held.get_match();
+        strings.field(held.start()) == Some(1) && ends(event, held.end())
+    });
+    whole.map(first)
+}
+
 fn peers<'e>(events: &[&'e str], own: &[&str], framed: &[&str]) -> BTreeSet<&'e str> {
     let stands = |event: &str, mark: &str| {
         let mut strings = Strings::new(event);
@@ -636,21 +661,13 @@ fn peers<'e>(events: &[&'e str], own: &[&str], framed: &[&str]) -> BTreeSet<&'e 
         let kinds = frame.unwrap_or(event);
         own && framed.iter().all(|mark| stands(kinds, mark))
     };
-    let peer = |event: &&'e str| {
-        let mut strings = Strings::new(event);
-        let mut named = PEER.captures_iter(event);
-        named.find(|peer| {
-            let found = peer.get_match();
-            strings.field(found.start()) == Some(1) && ends(event, found.end())
-        })
-    };
     let events = events.iter().filter(marked);
-    events.filter_map(peer).map(first).collect()
+    events.filter_map(|event| named(event, &PEER)).collect()
 }
 
 fn listed(names: &BTreeSet<&str>) -> String {
-    let names = names.iter().map(|&name| Value::String(name.into()));
-    python::repr(&Value::Array(names.collect()))
+    let names: Vec<_> = names.iter().map(|&name| quoted(name)).collect();
+    format!("[{}]", names.join(", "))
 }
 
 /// `lasso` returns the loop's first state, the one `Back to state` number, and its last, the largest
@@ -705,6 +722,10 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
 /// For a violation trace, `judge` returns the first applicable refusal in this order: [`Refused::Mismatch`] for a `stray_header` match, an error from `blocks`, an error from `violated`, [`Refused::Mismatch`] for an unnumbered state header, or [`Refused::Mismatch`] for a state numbered 0.
 /// When `judge` reaches a declared lasso check, it returns [`Refused::Mismatch`] if the case passes or names an invariant. Otherwise, `judge` propagates a `lasso` error or returns `facts` with the value from `lasso` under `"lasso"`.
 /// `judge` propagates [`Refused::Key`] when the trace lacks a numbered state in the lasso prefix or loop.
+/// For a replay that passes every other check, `judge` returns [`Refused::Mismatch`] when a line of `log` starts with `test <name> ... ` or is libtest's notice `test <name> has been running for over <n> seconds`, and `<name>` differs from the test of the case's command.
+/// For such a replay, `judge` returns [`Refused::Mismatch`] if `log` contains a libtest count line (`running <n> test` or `running <n> tests`, optionally followed by ` (shuffle seed: <seed>)`) but neither of the two test-name formats above occurs.
+/// For a TLC case, if `log` contains a line starting with `Parsing file `, the first such line must match `Parsing file <module>.tla` or `Parsing file <directory>/<module>.tla`, with `<module>` equal to the `--main` argument. Either form can end with ` (file:<address>)`, where `<address>` holds no white space. A violation yields [`Refused::Mismatch`] for an otherwise valid case.
+/// For a session reach witness in `session_cases::ACTS`, `judge` returns [`Refused::Mismatch`] if the final trace state binds `session_last` but its top-level `act` is missing or differs from the witness action.
 pub fn judge(
     dispatch: &Dispatch,
     case: &Case,
@@ -720,7 +741,29 @@ pub fn judge(
     let session_family = |_| case.fields().family == "session";
     let family = dispatch.family_checks(case).map(session_family);
     let steps = dispatch.replay_steps(case);
-    verdict(case, log, status, family, steps, bound, session)
+    let facts = verdict(case, log, status, family, steps, bound, session)?;
+    if let Some(test) = dispatch.replay_test(case) {
+        let mut names = lines(log).filter_map(|line| tested(line.text)).peekable();
+        let unnamed = names.peek().is_none();
+        if let Some(other) = names.find(|name| *name != test) {
+            let other = quoted(other);
+            refuse! { Mismatch, case.fields().name, "the log holds the line of the test {other}, and the case's test is {test}" }
+        }
+        let ran = lines(log).find(|line| RAN.is_match(line.text));
+        if let Some(ran) = ran.filter(|_| unnamed) {
+            let ran = quoted(ran.text);
+            refuse! { Mismatch, case.fields().name, "the log holds libtest's line {ran} and no line that names the case's test {test}" }
+        }
+    }
+    if let Some(main) = dispatch.main_module(case) {
+        let parsed = lines(log).find(|line| line.text.starts_with("Parsing file "));
+        let foreign = |line: &Line<'_>| ROOT.captures(line.text).map(first) != Some(&main);
+        if let Some(parsed) = parsed.filter(foreign) {
+            let parsed = quoted(parsed.text);
+            refuse! { Mismatch, case.fields().name, "the log's first 'Parsing file' line is {parsed}, and the main module of the case's command is {main}" }
+        }
+    }
+    Ok(facts)
 }
 
 /// `nests_past` holds where `value` nests more than [`json::MAX_DEPTH`](crate::json::MAX_DEPTH)
@@ -759,7 +802,7 @@ pub(super) fn verdict(
     };
     let small = |n: u64| Integer::from(n);
     if *code < small(0) || *code > small(255) || [124, 130, 137, 143].map(small).contains(code) {
-        refuse! { Incomplete, f.name, "interrupted exit {code}" }
+        refuse! { Incomplete, f.name, "interrupted exit {}", counted(code) }
     }
     let passed = *code == small(0);
     let value = |refusal: Refusal| Refused::Value(refusal.0);
@@ -802,13 +845,28 @@ fn error_word(log: &str) -> bool {
 
 type Facts = Result<Object, Refused>;
 
-/// `only` returns the captures of `whole` on the one line of `log` that starts with `opener`.
-/// It returns `None` for no such line, for a second one, and for one that `whole` does not match.
-fn only<'l>(opener: &str, whole: &Regex, log: &'l str) -> Option<regex::Captures<'l>> {
-    let mut found = lines(log).filter(|line| line.text.starts_with(opener));
+/// `only` returns the captures of `whole` on the one text of `texts` that starts with `opener`.
+/// `only` returns `None` otherwise.
+fn only<'l>(
+    opener: &str,
+    whole: &Regex,
+    texts: impl Iterator<Item = &'l str>,
+) -> Option<regex::Captures<'l>> {
+    let mut found = texts.filter(|text| text.starts_with(opener));
     let report = found.next()?;
     let one = found.next().is_none();
-    whole.captures(report.text).filter(|_| one)
+    whole.captures(report).filter(|_| one)
+}
+
+/// libtest on one test thread prints `test <name> ... ` at a test's start, and the test's first line follows on that line.
+fn printed(line: &str) -> &str {
+    let started = STARTED.find(line);
+    started.map_or(line, |started| &line[started.end()..])
+}
+
+fn tested(line: &str) -> Option<&str> {
+    let named = STARTED.captures(line);
+    named.or_else(|| SLOW.captures(line)).map(first)
 }
 
 fn reported<'l>(
@@ -817,8 +875,9 @@ fn reported<'l>(
     log: &'l str,
     passed: bool,
 ) -> Option<regex::Captures<'l>> {
-    only("test result:", &RESULT, log)?;
-    only(opener, report, log).filter(|_| passed)
+    let texts = || lines(log).map(|line| line.text);
+    only("test result:", &RESULT, texts())?;
+    only(opener, report, texts().map(printed)).filter(|_| passed)
 }
 
 fn replayed(name: &str, log: &str, passed: bool, steps: &[Integer]) -> Facts {
@@ -847,7 +906,7 @@ fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     let mut over = None;
     for pair in report[4].split(',') {
         let [action, count] = pair.split(':').collect::<Vec<_>>()[..] else {
-            let pair = python::repr(&Value::String(pair.into()));
+            let pair = quoted(pair);
             refuse! { Value, name, "per_action holds {pair} in place of an action and its count" }
         };
         if !session.actions.iter().any(|listed| listed == action) {
@@ -864,19 +923,29 @@ fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     let reached = |action: &String| per_action.get(action).is_some_and(|count| *count != zero);
     let reached = session.actions.iter().all(reached);
     if traces != Integer::from(REPLAY_TRACES) || actions <= traces || !reached {
-        let reaching = python::repr(&Value::Object(per_action));
-        refuse! { Mismatch, name, "the replay ran {traces} traces of {actions} actions reaching {reaching}" }
+        let counts = per_action.iter().map(|(action, count)| {
+            let action = python::repr(&Value::String(action.clone()));
+            match count {
+                Value::Integer(count) => format!("{action}: {}", counted(count)),
+                other => format!("{action}: {}", python::repr(other)),
+            }
+        });
+        let reaching = counts.collect::<Vec<_>>().join(", ");
+        let (traces, actions) = (counted(&traces), counted(&actions));
+        refuse! { Mismatch, name, "the replay ran {traces} traces of {actions} actions reaching {{{reaching}}}" }
     }
     let count = usize::try_from(REPLAY_TRACES).unwrap_or(usize::MAX);
     let most = Integer::sum(std::iter::repeat_n(&longest, count));
     if most.is_some_and(|most| actions > most) {
+        let (actions, longest) = (counted(&actions), counted(&longest));
         refuse! { Mismatch, name, "the replay ran {traces} traces of {actions} actions, more than {traces} traces of its longest, {longest} actions, hold" }
     }
     if longest > actions {
+        let (actions, longest) = (counted(&actions), counted(&longest));
         refuse! { Mismatch, name, "the replay's longest trace holds {longest} actions, more than the replay's {actions} actions" }
     }
     if let Some((action, count)) = over {
-        let action = quoted(action);
+        let (action, count, actions) = (quoted(action), counted(&count), counted(&actions));
         refuse! { Mismatch, name, "the replay ran the action {action} {count} times, more than its {actions} actions" }
     }
     let [traces, actions, longest] = [traces, actions, longest].map(Value::Integer);
@@ -890,7 +959,8 @@ fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     if !passed || !settled(log, PASSED, VIOLATED) {
         refuse! { Mismatch, name, "the simulation found a violation or failed" }
     }
-    let lengths = only("Trace length statistics:", &LENGTHS, log);
+    let texts = lines(log).map(|line| line.text);
+    let lengths = only("Trace length statistics:", &LENGTHS, texts);
     let (mut counts, mut totals) = (BTreeMap::new(), BTreeSet::new());
     let mut over = BTreeMap::new();
     for line in lines(log).filter(|line| WITNESS.is_match(line.text)) {
@@ -915,21 +985,35 @@ fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     };
     let shortest = number(&lengths[2])?;
     if *explored != number(SAMPLES)? {
-        refuse! { Mismatch, name, "the simulation explored {explored} traces of {SAMPLES}" }
+        refuse! { Mismatch, name, "the simulation explored {} traces of {SAMPLES}", counted(explored) }
     }
     if shortest <= number(STEPS)? {
         refuse! { Mismatch, name, "the shortest trace holds {shortest} states, short of {STEPS} steps" }
     }
     let longest = number(&lengths[1])?;
     let Ok(average) = python::ascii_digits(&lengths[3]).parse() else {
-        let average = python::repr(&Value::String(lengths[3].into()));
+        let average = quoted(&lengths[3]);
         refuse! { Value, name, "the average {average} is no float" }
     };
     if longest < shortest {
+        let (longest, shortest) = (counted(&longest), counted(&shortest));
         refuse! { Mismatch, name, "the longest trace holds {longest} states, fewer than the shortest, {shortest}" }
     }
+    let limit = Integer::sum([&number(STEPS)?, &Integer::from(1u64)]);
+    if let Some(limit) = limit.filter(|limit| longest > *limit) {
+        let longest = counted(&longest);
+        refuse! { Mismatch, name, "the longest trace holds {longest} states, more than the {limit} states of {STEPS} steps" }
+    }
+    let mean = Value::Float(average);
+    let [low, high] = [&shortest, &longest].map(|bound| Value::Integer(bound.clone()));
+    let outside =
+        python::less(&mean, &low) == Some(true) || python::less(&high, &mean) == Some(true);
+    if average.is_finite() && outside {
+        let average = python::repr_float(average);
+        refuse! { Mismatch, name, "the average trace holds {average} states, outside its shortest, {shortest}, and its longest, {longest}" }
+    }
     if let Some((witness, hit)) = over.iter().next() {
-        refuse! { Mismatch, name, "{witness} was witnessed in {hit} traces of {explored} explored" }
+        refuse! { Mismatch, name, "{witness} was witnessed in {} traces of {explored} explored", counted(hit) }
     }
     let [max, min] = [longest, shortest].map(Value::Integer);
     let average = ("average", Value::Float(average));
@@ -991,7 +1075,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let read = |at| number(&states[at]);
     let counts = [read(1)?, read(2)?, read(3)?];
     if counts[0] < counts[1] {
-        refuse! { Mismatch, name, "TLC reports {} states generated, below its {} distinct states", counts[0], counts[1] }
+        refuse! { Mismatch, name, "TLC reports {} states generated, below its {} distinct states", counted(&counts[0]), counted(&counts[1]) }
     }
     let below = lines.get(at + 1).map_or("", |line| line.text);
     let depth = DEPTH.captures(below);
@@ -1003,13 +1087,13 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let shown = depth.as_ref().map(Integer::to_string);
     let shown = shown.unwrap_or_else(|| "None".into());
     if ok && counts[2] != Integer::from(0u64) {
-        refuse! { Mismatch, name, "the search stopped with {} states left on its queue", counts[2] }
+        refuse! { Mismatch, name, "the search stopped with {} states left on its queue", counted(&counts[2]) }
     }
     if ok && !f.recipe.is_empty() && depth != Some(Integer::from(f.recipe.len() + 1)) {
         refuse! { Mismatch, name, "recipe stopped before its final action" }
     }
     if let Some(want) = f.depth.as_ref().filter(|want| ok && shown != want.as_str()) {
-        refuse! { Mismatch, name, "the search reached depth {shown}, not {}", int(want.as_str())? }
+        refuse! { Mismatch, name, "the search reached depth {}, not {}", numbered(&shown), int(want.as_str())? }
     }
     let counts = Value::Array(counts.into_iter().map(Value::Integer).collect());
     let depth = depth.map_or(Value::Null, Value::Integer);
@@ -1036,6 +1120,19 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
         }
         Some(trace)
     };
+    if let (Some(trace), Some((witness, action))) = (&trace, reach_action(case)) {
+        let last = trace.states.values().next_back();
+        let act = last
+            .and_then(|block| event(block))
+            .map(|event| named(event, &ACT));
+        if let Some(act) = act.filter(|act| *act != Some(action)) {
+            let shown = act.map_or_else(
+                || "no action".into(),
+                |act| format!("the action {}", quoted(act)),
+            );
+            refuse! { Mismatch, name, "the event of the violation's last state names {shown}, and the case's witness {witness} names the action {action}" }
+        }
+    }
     if f.lasso {
         let Some(trace) = trace.filter(|_| !invariant) else {
             return Err(Refused::Mismatch(NO_LASSO.into()));
@@ -1048,6 +1145,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
             (Ending::Back { to, .. }, 1) => {
                 let to = number(to)?;
                 if !trace.states.contains_key(&to) {
+                    let to = counted(&to);
                     refuse! { Mismatch, name, "the violation's trace ends in a back edge to state {to}, and the trace holds no state {to}" }
                 }
             }
@@ -1082,7 +1180,11 @@ fn violated(
         .collect();
     let numbered = |(label, at): (&&str, usize)| *label == at.to_string();
     let ordered = labels.len() == trace && labels.iter().zip(1..).all(numbered);
-    let shown: Vec<_> = labels.iter().map(|label| property_repr(label)).collect();
+    let shown = |label: &&str| match cut(label) {
+        (label, 0) => property_repr(label),
+        (label, more) => format!("{} and {more} more characters", property_repr(label)),
+    };
+    let shown: Vec<_> = labels.iter().map(shown).collect();
     let labelled = format!(
         "the violation's trace holds {trace} states labelled [{}], not states 1 to N in order",
         shown.join(", ")

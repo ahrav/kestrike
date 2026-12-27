@@ -104,6 +104,29 @@ impl Reading {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartReading {
+    pub sample: Option<u64>,
+    pub reading: Reading,
+    pub waits: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderShape {
+    pub scale: ClockScale,
+    /// `bytes` measures the size of the concrete [`PhysicalClock`] value behind the trait object.
+    pub bytes: usize,
+}
+
+impl ProviderShape {
+    pub fn of(clock: &dyn PhysicalClock) -> Self {
+        Self {
+            scale: clock.scale(),
+            bytes: size_of_val(clock),
+        }
+    }
+}
+
 /// The seal that keeps every provider inside this crate: the volume reads exactly one provider kind in production.
 pub(crate) mod sealed {
     pub trait Sealed {}

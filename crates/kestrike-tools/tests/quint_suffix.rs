@@ -179,6 +179,15 @@ fn check_source_blobs(blobs: &Object, root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `added` returns the names of the rows of `../src/quint_check/added_cases.json` in the document's order.
+fn added() -> Vec<String> {
+    let document = json::parse_unique(include_str!("../src/quint_check/added_cases.json")).unwrap();
+    array(field(object(&document), "cases"))
+        .iter()
+        .map(|row| text(field(object(row), "name")).to_owned())
+        .collect()
+}
+
 fn checked_rows(document: &Object) -> Result<&[Value], String> {
     check_provenance(document, &top())?;
     if hexdigest(text(field(document, "quint")).as_bytes()) != QUINT_STAND_IN {
@@ -195,12 +204,14 @@ fn checked_rows(document: &Object) -> Result<&[Value], String> {
     let loaded = DISPATCH
         .load_cases(&top().join("quint"))
         .map_err(|e| e.to_string())?;
+    let added = added();
     let names: Vec<_> = loaded
         .cases()
         .iter()
         .map(|c| c.fields())
         .filter(|f| f.family == "suffix")
         .map(|f| f.name.as_str())
+        .filter(|name| !added.iter().any(|case| case == name))
         .collect();
     if names.len() != ROSTER_LEN || !probe_names(object(&rows[0])).eq(names.iter().copied()) {
         return Err("suffix lane case roster differs".into());
@@ -601,6 +612,7 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
         .env_clear()
         .env("PATH", base)
         .env("LC_ALL", "C.UTF-8")
+        .env("QUINT_HOME", base)
         .env("SUFFIX_PROBES", &probes);
     let child = bounded(command, Duration::from_secs(45));
     require_absent(
@@ -1195,6 +1207,7 @@ wait "$worker"
         .env_clear()
         .env("PATH", base)
         .env("LC_ALL", "C.UTF-8")
+        .env("QUINT_HOME", base)
         .env("REPLAY_HOME", base)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

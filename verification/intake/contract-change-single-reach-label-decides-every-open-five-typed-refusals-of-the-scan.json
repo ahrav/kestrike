@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-single-reach-label-decides-every-open-five-typed-refusals-of-the-scan",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-label-decides-every-open in verification/obligations.json counted four refusals of the scan of the other root positions; it counts five typed refusals and names them: FormatMismatch, OtherDevice, ForeignFormat, Unsupported and SlotUnreadable. No code, test, rule text, model or linked item changes. Volume::other_root (crates/kestrike/src/storage/volume/metadata.rs) ends the open with FormatMismatch at a verified root of the label's own ID, with OtherDevice at any other verified root, with SlotUnreadable at an unread position, and at a whole root of another version with the refusal that beside (crates/kestrike/src/storage/recovery/root.rs) takes from validate: ForeignFormat where neither nominal slot holds a valid root, and Unsupported beside a valid one. The invariant listed those four cases, of which the third has two typed outcomes, and counted the cases as the refusals.",
+  "property_action": {
+    "action": "none",
+    "reason": "The count now reads what the code returns and what the record's cases already hold with no device write and unchanged media: a_whole_root_of_another_version_at_another_position_ends_with_its_own_refusal ends ForeignFormat, and a_whole_root_of_another_version_beside_the_own_valid_roots_ends_unsupported_ahead_of_their_reset ends Unsupported. No property is added, removed or re-pointed."
+  }
+}
