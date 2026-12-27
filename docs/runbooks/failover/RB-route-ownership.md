@@ -101,7 +101,8 @@ status marks two of those zeros as incomplete. Where the tick reads a lost owner
 of its page, and the actuation behind the status held no whole volume listing or took a store error at its
 attach record step, the status reads `zones.flags.volumes` or `zones.flags.store` false, whatever the tick's own
 listing and store reads gave (`PageReads` and `Builder::finish` in `failover/report/status/build.rs`, filled by
-`ZoneLoop::actuate` and its attach record step).
+`ZoneLoop::actuate` and its attach record step). A loop that runs the survey alone, as the zone
+reconciler service does, carries no such reading, and its two flags read as its survey gave them.
 
 The count leaves out an owner that reads unknown or in conflict, a shard with no record, and a new shard whose
 host has not started while that host does not read lost. It leaves out a shard whose row reads class `Cold`: its

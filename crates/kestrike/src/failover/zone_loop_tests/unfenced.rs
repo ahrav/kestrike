@@ -196,6 +196,47 @@ fn a_new_shard_counts_once_its_first_owner_reads_lost_and_not_while_the_owner_li
     assert_eq!(cell.shard(2).attempts, 0);
 }
 
+#[test]
+fn each_part_that_counts_a_lost_owner_counts_a_lost_host_and_seals() {
+    use crate::failover::zone_loop::directory::DirectoryState;
+    let terminated: fn(&mut Cell, Host) = |cell, host| cell.lose(host.get());
+    let retired: fn(&mut Cell, Host) = |cell, host| cell.list(host, DirectoryState::Retired);
+    let absent: fn(&mut Cell, Host) = |cell, host| {
+        let gone = instance(host.get());
+        let listed = &mut cell.fixture.world.instances;
+        listed.retain(|listed| listed.instance != gone);
+        cell.silent.push(host.get());
+    };
+    let ways = [
+        ("an ended instance", terminated),
+        ("a retired host", retired),
+        ("an instance the listing omits", absent),
+    ];
+    let window = window_of(ROW);
+    for (way, lose) in ways {
+        let mut cell = Cell::new(4, 1);
+        let first = host(4);
+        create_unstarted(&mut cell, 2, first);
+        lose(&mut cell, first);
+        let mut counted = Vec::new();
+        for _ in 0..80 {
+            let (tick, _) = round(&mut cell);
+            match counts(&tick.part).0 {
+                0 => counted.clear(),
+                _ => {
+                    assert!(lost_hosts(&tick.part) >= 1, "{way}: a lost verdict");
+                    counted.push(tick.part);
+                }
+            }
+            if counted.len() == window {
+                break;
+            }
+        }
+        assert_eq!(counted.len(), window, "{way}: the owner reads lost");
+        assert_eq!(fired_on_parts(ROW, &counted), 1, "{way}: each part seals");
+    }
+}
+
 fn unfenced_behind_its_bump() -> (Cell, ShardRecord) {
     let cell = Cell::with(4, 1, false, bounds());
     let bumped = cell.shard(1);
@@ -258,6 +299,9 @@ fn a_loop_that_surveys_and_never_actuates_counts_nothing_for_a_lost_owner_behind
         let needs = tick.part.needs[need_at(Need::Fresh)];
         assert_eq!(needs, lost_hosts(&tick.part), "the shard's fresh need");
         fresh += needs;
+        let (flags, complete) = (tick.part.flags, tick.survey.status().complete);
+        assert!(complete.volumes && complete.store, "the survey's reads");
+        assert!(flags.volumes && flags.store, "the survey's own flags");
     }
     assert!(fresh >= 6, "the shard stands in the fresh need: {fresh}");
 }
