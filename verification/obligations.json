@@ -33522,6 +33522,8 @@
         "failover::zone_loop::tests::unfenced_exit::an_exit_at_a_layout_stop_leaves_the_zone_s_replacement_unit_to_the_next_exit",
         "failover::zone_loop::tests::unfenced_exit::an_exit_whose_layout_is_put_right_behind_its_first_refusal_starts_no_receipt_beside_the_exit_that_holds_the_unit",
         "failover::zone_loop::tests::unfenced_exit::an_outlived_exit_that_a_loss_beside_an_impaired_peer_ends_is_held_in_the_write_that_ends_it",
+        "failover::zone_loop::tests::unfenced_exit::an_issued_exit_that_outlived_its_cause_is_held_by_a_peer_impaired_while_its_settling_time_runs",
+        "failover::zone_loop::tests::unfenced_exit::an_issued_exit_that_outlived_its_cause_is_held_by_a_peer_impaired_on_a_tick_with_no_write_left",
         "failover::zone_loop::tests::replace::a_shard_whose_stated_layout_passes_the_floor_alone_serves_and_its_lost_volume_alarms_layout",
         "failover::zone_loop::tests::replace::a_named_spare_of_a_refused_layout_is_not_flipped_and_is_retired_on_a_foreign_attachment",
         "failover::zone_loop::tests::replace::a_created_receipt_its_listing_refuses_leaves_the_zone_s_one_unit_to_the_next_shard",

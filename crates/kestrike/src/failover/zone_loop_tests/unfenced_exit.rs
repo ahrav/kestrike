@@ -1525,3 +1525,86 @@ fn an_outlived_exit_that_a_loss_beside_an_impaired_peer_ends_is_held_in_the_writ
         flips_by_one_create(&mut cell, &named, (made, held.attempt));
     }
 }
+
+/// CORRELATED-HOLD over an issued exit receipt that outlived its cause, on a step whose create waits. With a write
+/// left, the loss sends the receipt's settling read, which reads no volume, and the step waits out the settling
+/// time; with `spent`, the step has no write for the read and waits on the budget. A peer that reads impaired
+/// during that wait, for three ticks or for one spent tick, latches the hold on its first tick, and the hold
+/// outlives the peer's recovery. The wrong step this rejects passes the receipt to its create ahead of the hold,
+/// returns the create's wait, and then opens and creates the loss's attempt with no operator's release.
+fn held_while_its_create_waits(spent: bool) {
+    let _open = open();
+    let (mut cell, named, exit, made) = outlived_exit_at(released(), Some(false));
+    let whole = cell.bounds.clone();
+    let token = exit.token();
+    let reads = |cell: &Cell| {
+        let settles = &cell.fixture.world.provider.settles;
+        settles.iter().filter(|(read, _)| *read == token).count()
+    };
+    let before = reads(&cell);
+    cell.fixture.world.volume(named.active, error());
+    let (waits, impaired) = match spent {
+        true => (Reason::Budget, 1),
+        false => (Reason::Settling, 3),
+    };
+    if spent {
+        spent_writes(&mut cell, 0);
+    }
+    let sent = before + usize::from(!spent);
+    let waited = (0..FLIP_TICKS).any(|_| {
+        let (_, outcomes) = round(&mut cell);
+        let verdict = replace_of(&outcomes, 1).map(|step| step.verdict);
+        verdict == Some(Verdict::Wait(waits)) && reads(&cell) == sent
+    });
+    assert!(waited, "the loss passes the exit's receipt to its create");
+    assert_eq!(
+        pending(&cell, 1).as_ref(),
+        Some(&exit),
+        "the create waits behind its settling read, or with no write for one, and the receipt stands unheld"
+    );
+    let calls = cell.fixture.world.provider.calls;
+    cell.fixture.world.volume(volume(2), warning());
+    for tick in 0..impaired {
+        let (_, outcomes) = round(&mut cell);
+        let kept = pending(&cell, 1).unwrap();
+        assert_eq!(
+            (kept.phase, kept.held, kept.released),
+            (Phase::Issued, true, false),
+            "impaired tick {tick}: the step stores the hold ahead of the create's wait: {:?}",
+            replace_of(&outcomes, 1)
+        );
+    }
+    (cell.bounds, cell.zone.bounds) = (whole.clone(), whole);
+    let held = pending(&cell, 1).unwrap();
+    cell.fixture.world.volume(volume(2), in_use());
+    for _ in 0..80 {
+        round(&mut cell);
+    }
+    assert_eq!(
+        pending(&cell, 1).as_ref(),
+        Some(&held),
+        "the peer recovered and the settling time passed, and the held receipt stands"
+    );
+    let provider = &cell.fixture.world.provider;
+    assert_eq!(
+        (creates(&cell), provider.calls, reads(&cell)),
+        (made, calls, sent),
+        "no create and no further settling read ahead of the release"
+    );
+    let mut operator = Reconciler::new(reconciler_client(cell.store()));
+    let released = operator.release_hold(&OperatorRelease::diagnosed(), held.request);
+    assert!(released.unwrap().value().released);
+    flips_by_one_create(&mut cell, &named, (made, exit.attempt + 1));
+}
+
+#[test]
+fn an_issued_exit_that_outlived_its_cause_is_held_by_a_peer_impaired_while_its_settling_time_runs()
+{
+    held_while_its_create_waits(false);
+}
+
+#[test]
+fn an_issued_exit_that_outlived_its_cause_is_held_by_a_peer_impaired_on_a_tick_with_no_write_left()
+{
+    held_while_its_create_waits(true);
+}

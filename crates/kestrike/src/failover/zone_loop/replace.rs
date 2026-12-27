@@ -569,6 +569,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if receipt.held || !(lost && (admitted || others > 0)) {
                 return (self.conflicted(), None);
             }
+            if receipt.phase != Phase::Open && self.hold_due(records) {
+                return self.latch(gate, receipt.request, budget);
+            }
             let volume = match receipt.phase {
                 Phase::Created(volume) => volume,
                 Phase::Issued => {
@@ -588,9 +591,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     return self.started(shard, started, decision, &*effects);
                 }
             };
-            if self.hold_due(records) {
-                return self.latch(gate, receipt.request, budget);
-            }
             return self.settle(gate, (shard, target), (&receipt, volume, others), budget);
         }
         if receipt.held {
