@@ -1462,12 +1462,17 @@ default included, in
 microseconds and in seconds, then the fresh, silent and fence windows the
 loop derives, in the same form, then the two limits of the plan's
 admission, `enroll_inflight_max` and `attach_starts_per_window`, as counts,
+then `serves=<n> of <shards> shards inside standby_target_us`: the starts
+that the start window admits inside the standby target, which is
+`attach_starts_per_window` times the windows of `attach_window_us` that
+begin inside `standby_target_us`, held to the count of shards that the
+directory listed when the service loaded it, with no second read of the file,
 then the four `owner` times in the owners'
 unit, as the file gives them. For the fixture configuration of the crate's
 tests:
 
 ```text
-kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), tick_us=10000000 (10 s), stopped_dwell_us=300000000 (300 s), impaired_dwell_us=180000000 (180 s), attach_settle_us=30000000 (30 s), attach_stuck_us=900000000 (900 s), detach_settle_us=300000000 (300 s), debt_max_us=900000000 (900 s), enroll_stuck_us=300000000 (300 s), create_settle_us=300000000 (300 s), standby_target_us=600000000 (600 s), create_backoff_us=60000000 (60 s), create_backoff_max_us=600000000 (600 s), attach_window_us=600000000 (600 s); windows: fresh=30000000 (30 s), silent=60000000 (60 s), fence=900000000 (900 s); limits: enroll_inflight_max=4, attach_starts_per_window=16; owner, in the owners' unit: window=36, report_deadline=10, report_period=20, clock_error=5
+kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), tick_us=10000000 (10 s), stopped_dwell_us=300000000 (300 s), impaired_dwell_us=180000000 (180 s), attach_settle_us=30000000 (30 s), attach_stuck_us=900000000 (900 s), detach_settle_us=300000000 (300 s), debt_max_us=900000000 (900 s), enroll_stuck_us=300000000 (300 s), create_settle_us=300000000 (300 s), standby_target_us=600000000 (600 s), create_backoff_us=60000000 (60 s), create_backoff_max_us=600000000 (600 s), attach_window_us=600000000 (600 s); windows: fresh=30000000 (30 s), silent=60000000 (60 s), fence=900000000 (900 s); limits: enroll_inflight_max=4, attach_starts_per_window=16, serves=2 of 2 shards inside standby_target_us; owner, in the owners' unit: window=36, report_deadline=10, report_period=20, clock_error=5
 ```
 
 Read the line after each change of the file: a time written in
@@ -1488,8 +1493,25 @@ every listed host, and no other kind of key. A file of format 3 may also
 hold `disks` ([the zone's local disks](#the-zones-local-disks)). A file of
 format 1, which holds report keys alone, is refused by its format. Its
 `zone` must be the configuration's. A shard's `layout` (`units`, `slots`,
-`slot_units`, `entries`) is the layout of its standing volumes, and a
-replacement of a lost volume takes it. The load holds each layout to the
+`slot_units`, `entries`) is the layout of its standing volumes. A
+replacement of a lost volume takes the layout that the lost volume's record
+holds, which is the layout the shard's owner vets a volume against, and it
+starts only while the directory states the same layout for the shard. Where
+the two differ, the loop opens no receipt: its replace step ends each tick
+with the alarm `Step(Layout(Tag { listed }))`, whose `listed` is the record's
+layout, the tick counts it under `zones.events.errors.layout`, the shard's
+row reads `Replacing` at `Open` with no blocker, and the shard stays on its
+lost volume. Of the two the operator restates the directory's: a directory
+file of a higher `version` whose `layout` of the shard is the `layout:` line
+that `kestrike-record` prints for the lost volume. The same count rises, with
+the same row, where the adapter's volume spec refuses the layout
+(`Provider::admits`): the step asks the adapter ahead of its write credit and
+of the receipt, and starts the replacement on the first tick the adapter
+admits the layout. Beside another impaired volume the step writes the
+receipt held under the record's layout ahead of both stops, so the shard
+reads `ReplacementHeld` and no create leaves ahead of the operator's
+release ([RB-correlated-hold](../runbooks/failover/RB-correlated-hold.md)).
+The load holds each layout to the
 floor of a recorded layout and no further: it does not check that a volume of
 the layout can be created. A layout can be created where its delta region,
 `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more,
@@ -1502,7 +1524,9 @@ created starts and serves. Where its active volume is then lost, the loop
 makes no replacement: its replace step ends each tick with the alarm
 `Step(Layout(TooFewDeltaBlocks { units, least }))`, or the layout's other
 refusal, the tick counts it under `zones.events.errors.layout`, and the shard
-stays on its lost volume. The operator then restates the shard's `layout` in a
+stays on its lost volume. The record's own layout can be created for no
+volume there, so for such a shard alone the replacement takes the layout the
+directory states: the operator restates the shard's `layout` in a
 directory file of a higher `version`, once the owner's plan is changed with
 it, and `install` puts it in place. The directory checks of
 `zone_loop::directory` apply. An error about the file quotes none of its
@@ -1806,7 +1830,9 @@ outside warm-up on which the shard row shows no other blocker the outcomes
 name it on a `RecordAttach` of the slot's
 host: `Alarm(Binding)` where the listing refuses the record or an entry
 binds the host's instance (`Plan::parked`), and `Alarm(RowMismatch)` where
-a statement refuses it (`Plan::mismatched`). A record step that meets the state over a record that
+a statement refuses it (`Plan::mismatched`). While a planned transfer of the
+shard to another host is in flight, the plan keeps that record back and
+names it in neither list, so those ticks read no alarm on it. A record step that meets the state over a record that
 moved behind its survey waits `RowMismatch` and returns its write. A host
 whose own row a statement contradicts takes no new reservation
 (`Zone::opens`): the plan passes over it for another host, a slot already
@@ -1819,7 +1845,10 @@ report's era is below `MIN_ERA`, reads `NoEligibleHost` with no line
 (`Zone::vacant`), and a record that the listing refuses as well reads
 `Alarm(Binding)` with no blocker (`Plan::parked`), since one function
 names the cause in the order in which the record's writer asks
-(`Zone::unlisted`). A slot host that displaces a live named standby keeps
+(`Zone::unlisted`). Where the record that the first record would leave
+holds no row for the ended owner's mark, and no earlier cause parks it, the
+shard's row carries `closed` `EntryCap` beside that line (`Parked::Capped`).
+A slot host that displaces a live named standby keeps
 the held record and its line. A recorded
 slot host whose report comes to contradict its row takes no attach
 request, its `Attach` step reading `Alarm(RowMismatch)`
@@ -1959,7 +1988,11 @@ accounts for its listed instance from the same row.
 Where the function refuses an end, the plan holds no `End` step for the
 entry and names its host instead: on every tick outside warm-up the outcomes
 read `Alarm(Binding)` on an `End` of that host, with no store write and no
-detach, and the entry stays live and unbound. While the plan refuses the end
+detach, and the entry stays live and unbound. While a planned transfer of
+the shard to another host is in flight, the plan keeps that `End` back and
+names it in neither `Plan::refused` nor `Plan::mismatched`, and it keeps a
+`Detach` that a statement holds out of `Plan::refused` in the same way, so
+those ticks read no alarm on either. While the plan refuses the end
 of a slot's host, the slot holds no in-flight unit and takes no `Attach`
 step. It keeps its census place and asks for a unit again on the first
 survey whose plan refuses the end no longer. A slot whose planned end waits
@@ -2725,7 +2758,13 @@ The files:
   (`exchanges` in `plan`, `crates/kestrike/src/failover/zone_loop/plan.rs`),
   so `unit_holders` lists that shard under its next host and the rows
   that wait keep `EnrollInflightMax`. In both states the admission
-  takes the starts in the plan's order, a fresh need first.
+  takes the starts in the plan's order, a fresh need first. A third
+  state gives a unit back: while a planned transfer of a shard to another
+  host is in flight, a census slot of that shard whose host holds no live
+  attach waits for its attach record and holds no unit, so `inflight` and
+  `unit_holders` leave it out and another shard's start can take the
+  unit. Behind the transfer the slot asks again, and its row reads
+  `EnrollInflightMax` while no unit is free.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`

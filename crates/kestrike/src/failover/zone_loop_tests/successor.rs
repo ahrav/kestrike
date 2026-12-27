@@ -669,6 +669,122 @@ fn a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no
     }
 }
 
+/// SILENT-STANDBY with every eighth instance listing failed, behind an owner that is gone and a named standby
+/// whose process never starts. A survey with no instance listing reads the row as another than `StandbyStalled`,
+/// and each survey with one reads `Protected` with no blocker until the bound and `StandbyStalled` from it on.
+/// A run that ended on each failed listing would start its bound again every eighth tick and name nothing.
+#[test]
+fn an_unread_instance_listing_keeps_the_run_that_names_a_stalled_standby() {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    let waits = (1..=6).map(|number| (number, 1));
+    cell.fixture.stopped.extend(waits);
+    cell.run_until(80, Cell::designated);
+    let record = cell.shard(1);
+    cell.lose(record.owner.get());
+    let stalled = (ShardState::Protected, Some(Blocker::StandbyStalled));
+    let mut named_at = None;
+    for at in 0..70 {
+        let unlisted = at % 8 == 7;
+        cell.fixture.world.faults.instances = unlisted;
+        let (survey, ..) = tick(&mut cell);
+        let row = state_of(survey.plan(), 1);
+        if unlisted {
+            assert_ne!(row, stalled, "tick {at}");
+        } else if row == stalled {
+            named_at.get_or_insert(at);
+        } else {
+            assert_eq!((row, named_at), (PROTECTED, None), "tick {at}");
+        }
+    }
+    assert!(named_at.is_some_and(|at| at < 30), "{named_at:?}");
+}
+
+#[test]
+fn an_owner_that_reads_live_again_starts_the_bound_of_the_standby_s_silence_anew() {
+    use crate::failover::zone_loop::evidence::InstanceState;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let record = cell.shard(1);
+    let (owner, standby) = (record.owner.get(), record.standby.unwrap());
+    let instance_of = |cell: &mut Cell, state: InstanceState| {
+        let mut found = cell.fixture.world.instances.iter_mut();
+        let listed = found.find(|listed| listed.instance == super::directory::instance(owner));
+        listed.unwrap().state = state;
+    };
+    instance_of(&mut cell, InstanceState::Stopped);
+    cell.silent.push(owner);
+    cell.fixture.stopped.insert((standby.get(), 1));
+    let stalled = (ShardState::Protected, Some(Blocker::StandbyStalled));
+    let mut reached = false;
+    for _ in 0..80 {
+        let (survey, ..) = tick(&mut cell);
+        reached = state_of(survey.plan(), 1) == stalled;
+        if reached {
+            break;
+        }
+    }
+    assert!(reached, "the standby reads stalled behind the lost owner");
+    instance_of(&mut cell, InstanceState::Running);
+    cell.silent.retain(|silent| *silent != owner);
+    let mut reserved_at = None;
+    for at in 0..30 {
+        let (survey, ..) = tick(&mut cell);
+        if kinds(&survey).iter().any(|(kind, _)| *kind == "reserve") {
+            reserved_at.get_or_insert(at);
+        }
+        if at < 8 {
+            let read = (state_of(survey.plan(), 1), kinds(&survey));
+            assert_eq!(read, (PROTECTED, vec![]), "tick {at}");
+        }
+    }
+    assert!(reserved_at.is_some_and(|at| at >= 8), "{reserved_at:?}");
+}
+
+/// RETURN-ONCE: the named standby's process never starts, and the owner's instance lists terminated and running
+/// by turns of 80 s, each turn shorter than the silence bound. The first return starts the run anew. The second
+/// keeps the run's start, so the plan reserves another host in the second turn that reads the owner live. A run
+/// that started anew at every return would count 80 s behind each and reserve no host in any turn.
+#[test]
+fn an_owner_s_second_return_keeps_the_bound_of_the_standby_s_silence() {
+    use crate::failover::zone_loop::evidence::InstanceState;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let record = cell.shard(1);
+    let (owner, standby) = (record.owner.get(), record.standby.unwrap());
+    assert!(cell.bounds.standby_silent_us() > 80 * super::observe::S);
+    let turn = |cell: &mut Cell, gone: bool| {
+        let mut found = cell.fixture.world.instances.iter_mut();
+        let listed = found.find(|listed| listed.instance == super::directory::instance(owner));
+        listed.unwrap().state = match gone {
+            true => InstanceState::Terminated,
+            false => InstanceState::Running,
+        };
+        cell.silent.retain(|silent| *silent != owner);
+        if gone {
+            cell.silent.push(owner);
+        }
+    };
+    cell.fixture.stopped.insert((standby.get(), 1));
+    let mut reserved = Vec::new();
+    for at in 0..48 {
+        if at % 8 == 0 {
+            turn(&mut cell, at % 16 == 0);
+        }
+        let (survey, ..) = tick(&mut cell);
+        if kinds(&survey).iter().any(|(kind, _)| *kind == "reserve") {
+            reserved.push(at);
+        }
+    }
+    let first = reserved.first().copied();
+    assert!(
+        first.is_some_and(|at| (24..32).contains(&at)),
+        "{reserved:?}"
+    );
+}
+
 #[test]
 fn a_standby_whose_wait_seals_the_entry_of_a_refused_local_check_is_succeeded_and_the_successor_takes_over()
  {

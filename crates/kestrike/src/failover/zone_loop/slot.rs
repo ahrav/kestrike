@@ -105,6 +105,14 @@ impl Slots {
         }
     }
 
+    /// LISTED-STANDBY: an `Attach` step's own read of the volume showed `host`'s instance attached at `now_us`,
+    /// so the clock of `host`'s slot counts from that read.
+    pub(super) fn attached(&mut self, shard: Shard, host: Host, now_us: u64) {
+        if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
+            clock.since_us = clock.since_us.max(now_us);
+        }
+    }
+
     pub(super) fn overran(&mut self) {
         for clock in self.clocks.values_mut() {
             clock.waited = true;
@@ -398,10 +406,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let (record, volume) = (&records.record, &records.active);
                 let host = census.slot(record.shard)?.host;
                 let named = record.standby == Some(host) && volume.enrolled(host).is_some();
+                // LISTED-STANDBY: an enrolled named standby takes a clock on a survey whose whole listing of the
+                // active volume omits its instance, and keeps it through a survey that holds no listing.
+                let unlisted = match shown(volume, host) {
+                    Some(shown) => !shown,
+                    None => clocks.contains_key(&record.shard),
+                };
                 let open = record.reach == Reach::Shared && volume.volume == record.active;
                 let stands = !(passed.get(&(record.shard, host)))
                     .is_some_and(|passed| passed.timed.is_some());
-                (open && host != record.owner && !named && stands).then_some((records, host))
+                let slot = open && host != record.owner && (!named || unlisted) && stands;
+                slot.then_some((records, host))
             });
             let Some((records, host)) = slot else {
                 clocks.remove(&held.shard);
@@ -426,7 +441,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 })
                 .filter(|clock| reached <= clock.reached);
             let sighted = kept.is_some_and(|clock| clock.reached == Reached::Attached);
-            if record.standby == Some(host) && reached != Reached::Attached && !sighted {
+            let enrolled = record.standby == Some(host) && volume.enrolled(host).is_some();
+            if record.standby == Some(host) && reached != Reached::Attached && !sighted && !enrolled
+            {
                 clocks.remove(&held.shard);
                 continue;
             }
@@ -448,10 +465,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 clock.since_us = clock.since_us.max(requested.last_us);
             }
             let owner = record.owner;
-            if reached == Reached::Waits && shown != Some(false) {
+            if reached == Reached::Waits && shown != Some(false) && !enrolled {
                 clock.since_us = now_us;
             }
-            let short = clock.reached == Reached::Enrolled && record.standby.is_some();
+            let short = clock.reached == Reached::Enrolled && record.standby.is_some() && !enrolled;
             let sick = report(owner).and_then(|report| report.host.health)
                 == Some(Health::Unhealthy)
                 && !owner_serves(records);
@@ -464,7 +481,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         && unjudged(owner)
                 }
             };
-            if stands && !stood.contains(&held.shard) {
+            if (stands || (enrolled && shown.is_none())) && !stood.contains(&held.shard) {
                 stand(&mut clock);
             }
             let spoke_us = reports.taken_us(host).unwrap_or(0);
