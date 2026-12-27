@@ -901,11 +901,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let sealed = (roll.planned.as_ref())
                 .is_some_and(|planned| planned.state() == PlannedState::Sealed);
             let input = match at {
-                // A roll with no capture leaves stage 1 on its next clock reading.
+                // While `planned.skips_capture()` holds, the next clock reading takes the exit out of stage 1.
                 0 if (roll.planned.as_ref()).is_some_and(|planned| {
-                    planned.state() == PlannedState::FillsStopped
-                        && planned.kind() == ExitKind::Roll { publish: false }
-                        && now < planned.deadline_at()
+                    planned.skips_capture() && now < planned.deadline_at()
                 }) && results_owed(owner) =>
                 {
                     None

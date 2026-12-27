@@ -398,6 +398,11 @@ impl Planned {
         self.standing && requested && own
     }
 
+    pub fn skips_capture(&self) -> bool {
+        let taken = self.kind == ExitKind::Roll { publish: false } || self.takes_standing();
+        self.state == State::FillsStopped && !self.capturing && taken
+    }
+
     pub fn state(&self) -> State {
         self.state
     }
