@@ -34,7 +34,7 @@ use super::serve::ServeConfig;
 use super::session::{Caps, RekeyError};
 use super::upload::UploadOutcome;
 use crate::oracle::Obligation::{Bytes, Isolation, Resources};
-use crate::sim::round::{Act, Actor, push_each, round};
+use crate::sim::round::{Act, Actor, afresh, push_each, round};
 
 pub(super) const ENDPOINT: u32 = 0x00E1_0001;
 pub(crate) const PRINCIPALS: [u32; 2] = [0x0C11, 0x0C12];
@@ -1167,7 +1167,7 @@ fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
     assert_eq!(read_custody(&buffers), 0);
 }
 
-/// Returns delayed and reordered past the final ACK, under loss, duplication and reordering: every GET delivers its exact bytes and one version, no retained buffer is freed or reacquired before its last reference returns, so no delivered datagram differs from its bytes at send, and no read holds more than two buffers, a chunk with several references among them counting once.
+/// Returns delayed and reordered past the final ACK, under loss, duplication and reordering: every GET delivers its exact bytes and one version, no retained buffer is freed or reacquired before its last reference returns, so no delivered datagram differs from its bytes at send, and no read holds more than two buffers, a chunk with several references among them counting once. Each schedule shows both of its returns: the owner's reclaim returns a reference after the client read a GET's COMPLETE, which answers that GET's final ACK, and it returns a reference while one delivered before it stays out.
 #[test]
 fn delayed_and_reordered_returns_keep_every_byte() {
     use super::link::TxRelease;
@@ -1214,10 +1214,18 @@ fn delayed_and_reordered_returns_keep_every_byte() {
             transfer.shared,
             "seed {seed}: several sends shared one source"
         );
+        assert!(
+            transfer.late > 0,
+            "seed {seed}: a reference returned past a final ACK"
+        );
+        assert!(
+            transfer.reordered > 0,
+            "seed {seed}: a reference returned ahead of one delivered before it"
+        );
     }
 }
 
-/// The negative control: the same schedules with the link returning each reference at send, ignoring the count, let storage reacquire and overwrite a buffer before a delayed copy of its datagram reaches the client, which the byte oracle sees.
+/// The negative control: the same schedules with the link returning each reference at send, ignoring the count, let storage reacquire and overwrite a buffer before a delayed copy of its datagram reaches the client, which the byte oracle sees. Each arm restarts the round ordinals, so under a generated schedule both arms take their orders from the same ordinals and the pair differs in the release mode alone.
 #[test]
 fn premature_returns_fail_the_byte_oracle() {
     use super::link::TxRelease;
@@ -1228,16 +1236,20 @@ fn premature_returns_fail_the_byte_oracle() {
         duplicate: 30,
         ..Faults::default()
     };
-    let premature = transfer_twice(42, None, faults, &objects);
+    let premature = afresh(|| transfer_twice(42, None, faults, &objects));
     assert!(
         premature.altered > 0,
         "a reused buffer changed a datagram in flight"
     );
-    let counted = transfer_twice(42, Some(TxRelease::AtDelivery), faults, &objects);
+    let counted = afresh(|| transfer_twice(42, Some(TxRelease::AtDelivery), faults, &objects));
     assert_eq!(
         (counted.altered, counted.done),
         (0, [true, true]),
         "the counted schedule keeps every byte"
+    );
+    assert_eq!(
+        premature.started, counted.started,
+        "both arms start at one round ordinal"
     );
 }
 
@@ -1255,15 +1267,22 @@ struct Transfer {
     shared: bool,
     /// Device returns that named no live reference, which a buffer freed while held would cause.
     mismatched: u64,
+    /// References the owner's reclaim returned after the client read a GET's outcome. A completed GET's outcome comes with the owner's COMPLETE, which the owner sends behind that GET's final ACK.
+    late: u64,
+    /// References the owner's reclaim returned while one delivered before them stayed out.
+    reordered: u64,
+    /// The round ordinal the transfer's first round took, which with the schedule's root seeds a generated order.
+    started: u64,
 }
 
-/// Two GETs, one after the other, of `objects` over a link with `faults` in both directions and with `release`, or under the premature return where `release` is `None`, each GET waiting for the previous request to drain; checks behind each round of a transfer that no read holds more than two buffers and, at the end, that every read-response buffer is free or retired.
+/// Two GETs, one after the other, of `objects` over a link with `faults` in both directions and with `release`, or under the premature return where `release` is `None`, each GET waiting for the previous request to drain; checks behind each round of a transfer that no read holds more than two buffers and, at the end, with no device reference returned by force, that every read-response buffer is free or retired.
 fn transfer_twice(
     seed: u64,
     release: Option<super::link::TxRelease>,
     faults: Faults,
     objects: &[Vec<u8>; 2],
 ) -> Transfer {
+    let started = crate::sim::round::rounds();
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
@@ -1287,6 +1306,7 @@ fn transfer_twice(
     let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
     let mut done = [false; 2];
     let mut shared = false;
+    let mut late = 0;
     for (at, object) in objects.iter().enumerate() {
         let id = client
             .get(key(at as u8 + 1), 64, 1 << 20, turn * 100, 30_000_000)
@@ -1313,6 +1333,8 @@ fn transfer_twice(
         collect(&mut client, id, &mut bytes);
         done[at] = client.outcome(id) == Some(Outcome::Complete) && bytes == *object;
         done[at] &= client.retire(id);
+        // A GET completes at the client with the owner's COMPLETE, which the owner sends behind the final ACK, so a reference the owner's reclaim returns from here on returns past that ACK.
+        let acked = nets[0].borrow().returned().0;
         // The request keeps its share while it drains, so the next GET waits for the drain.
         for _ in 0..5_000 {
             if owner.census().active + owner.census().draining == 0 {
@@ -1333,8 +1355,8 @@ fn transfer_twice(
             0,
             "seed {seed}: GET {at} drained"
         );
+        late += nets[0].borrow().returned().0 - acked;
     }
-    nets[0].borrow_mut().release_tx();
     let report = buffers.report(crate::storage::PoolKind::ReadResponse);
     assert_eq!(
         report.free + report.retired,
@@ -1349,6 +1371,9 @@ fn transfer_twice(
         retries: owner.serve_report().retries,
         shared,
         mismatched: report.mismatched,
+        late,
+        reordered: nets[0].borrow().returned().1,
+        started,
     }
 }
 
