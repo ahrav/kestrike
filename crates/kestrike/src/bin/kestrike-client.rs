@@ -234,8 +234,10 @@
 //! writes its reasons on the error stream and then its `END` line and
 //! waits at most two seconds for the two streams to take them: a reader
 //! that takes none holds the process, and the locks it keeps to its exit,
-//! no longer than that on the program's own lines. A line a
-//! stream did not take in that time is lost, and it changes neither the
+//! no longer than that on the program's own lines. The wait's end does
+//! not cancel the thread that writes a line: a line a stream did not take
+//! in that time can still go out, whole or in part, where its reader takes
+//! it before the process exits, and it changes neither the
 //! `end` record nor the exit status. A start whose `READY` line was still
 //! waiting at its bound writes no `END` line, and that `READY` line can
 //! still go out where its reader takes it before the process exits: the
