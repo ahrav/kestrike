@@ -47,6 +47,7 @@ use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
 use crate::bind::{Host, Mappings, NvmeBinding, OwnerLock, VFIO};
+use crate::net::ena_hardware_tests::{FAILED_BEHIND_ATTACH, HoldsView};
 use crate::net::{MAX_PEERS, PacketPool, PacketPoolError};
 use crate::storage::device::DeviceClaim;
 use crate::storage::test_platform::{Fail, Log, Op, TestPlatform};
@@ -3514,6 +3515,39 @@ fn a_start_without_a_caller_s_stage_or_a_peer_runs_every_other_stage() {
     assert_eq!(ups(&log), UP.into_iter().filter(own).collect::<Vec<_>>());
     let (_, peers) = process.script.addressed.take().expect("the wire stage ran");
     assert_eq!(peers, [], "no configured peer, no peer of the wire");
+}
+
+/// The [`HoldsView`] check keeps the receive pool claimed through the
+/// arena's release.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_caller_s_check_holds_the_receive_view_is_refused_as_in_use_and_released_whole() {
+    let mut process = Process::new();
+    let platform = TestPlatform::heap(4096);
+    let memory = platform.log();
+    let stages = Uncached(&mut process.stages);
+    let ended = run(
+        &mut *stages.0,
+        &config(),
+        &mappings(false),
+        None,
+        process.supervisor.clone(),
+        platform,
+        &mut EngineBudget::unlimited(),
+        &mut HoldsView,
+        |dataplane, _| (Returned::Transport(dataplane.transport), ()),
+    );
+    drop(stages);
+    assert_eq!(
+        ended.body.err(),
+        Some(StartError::View(PacketPoolError::InUse))
+    );
+    let report = ended.release.expect("the release ran to its end");
+    assert_eq!(report.stages, FAILED_BEHIND_ATTACH);
+    assert_eq!(memory.live(), 0, "the arena is unmapped");
 }
 
 /// The wire gets this host's station at the configuration's base port and

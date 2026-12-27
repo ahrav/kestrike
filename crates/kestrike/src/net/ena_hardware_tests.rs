@@ -1037,7 +1037,7 @@ fn the_port_stops_with_proof_and_tears_down_in_order() {
 /// behind the port's attach and ahead of the view: the caller's stop, the
 /// port's stop, the undo, the port's close, the caller's detach, the
 /// environment's finish and the arena's release.
-const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
+pub(crate) const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
     ReleaseStage::CallerStop,
     ReleaseStage::PortStop,
     ReleaseStage::Undo,
@@ -1071,8 +1071,45 @@ fn started<C: CallerStage<TestPlatform>>(
     )
 }
 
+/// Each packet kind admits one live [`PacketPool`] view. This stage's
+/// check leaves [`PoolKind::PacketReceive`] claimed, so the bring-up's view
+/// stage, which runs next, returns [`PacketPoolError::InUse`].
+/// [`BufferArena::release`] reaches the arena's unmap while the view's
+/// claim stays live.
+pub(crate) struct HoldsView;
+
+impl CallerStage<TestPlatform> for HoldsView {
+    type Error = std::convert::Infallible;
+
+    fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn check(
+        &mut self,
+        _: &ArenaRegistration<'_>,
+        arena: &BufferArena<TestPlatform>,
+    ) -> Result<(), Self::Error> {
+        let view = PacketPool::new(arena, PoolKind::PacketReceive, 0)
+            .expect("the receive kind takes its first view");
+        // Forgetting `view` keeps `PoolKind::PacketReceive` claimed after `check` returns.
+        std::mem::forget(view);
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
+        Ok(None)
+    }
+
+    fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
 /// A start that fails between the port's attach and its start, on the
-/// device: the view's stage refuses a reserve that takes every receive
+/// device: [`HoldsView`] keeps [`PoolKind::PacketReceive`] claimed after
+/// its `check` returns, so the view's stage returns
+/// [`PacketPoolError::InUse`] before the port posts its first receive
 /// buffer. The start ends with the view's typed error and a release that
 /// ran to the arena's, with the port's close in it, and the test process
 /// then exits. The port's close runs over queues that were configured and
@@ -1102,11 +1139,11 @@ fn started<C: CallerStage<TestPlatform>>(
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_view_refuses_releases_everything_and_exits_clean() {
     let (mappings, lock) = mappings();
-    let Ended { body, release } = view_start(protected(&mappings), |refused| {
-        started(refused, &mappings, lock, &mut ())
+    let Ended { body, release } = view_start(protected(&mappings), |config| {
+        started(config, &mappings, lock, &mut HoldsView)
     });
-    let error = body.expect_err("the view refuses a reserve of every receive buffer");
-    assert_eq!(error, StartError::View(PacketPoolError::Reserve));
+    let error = body.expect_err("the view refuses a kind that the case's stage holds");
+    assert_eq!(error, StartError::View(PacketPoolError::InUse));
     let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
     assert_eq!(report.stages, FAILED_BEHIND_ATTACH);
     eprintln!("observe: failed-start view release {:?}", report.stages);
@@ -1424,40 +1461,30 @@ fn the_port_attach_case_starts_only_under_an_iommu() {
     }
 }
 
-/// The start of the case whose view refuses, on a host whose reading of
-/// the recorded function is `protected`: `start` runs through
-/// [`under_an_iommu`], with the gate's configuration and, on it, a reserve
-/// of every receive buffer, which the view's stage refuses. Where that
-/// gate starts nothing the case fails here, with `start` not run.
+/// When `protected == Some(true)`, `view_start` runs `start` once. When
+/// `protected` is `Some(false)` or `None`, `view_start` panics before
+/// calling `start`.
 fn view_start<R>(protected: Option<bool>, start: impl FnOnce(&DataplaneConfig<'_>) -> R) -> R {
-    under_an_iommu(protected, |config| {
-        start(&DataplaneConfig {
-            reserve: RECEIVE,
-            ..*config
-        })
-    })
-    .expect("the view case starts only where the host shows its function under an IOMMU")
+    under_an_iommu(protected, start)
+        .expect("the view case starts only where the host shows its function under an IOMMU")
 }
 
-/// The view case's start runs once where the host shows its function
-/// under an IOMMU, with a configuration that refuses a host with no
-/// IOMMU and reserves every receive buffer. Where the host shows the
-/// function under none, or the reading cannot be made, the case fails
-/// at its gate and its start does not run. A view case that started from
-/// every role's configuration with its reserve raised, which admits such
-/// a host, or that started on any host, fails here.
+/// [`view_start`] gives the view case a configuration with
+/// `dma.allow_no_iommu == false` that passes
+/// [`DataplaneConfig::check_values`], and panics ahead of `start` when
+/// `protected` is `Some(false)` or `None`.
 #[test]
 fn the_view_case_starts_only_under_an_iommu() {
     let mut runs = 0;
     let configured = view_start(Some(true), |config| {
         runs += 1;
-        (config.dma.allow_no_iommu, config.reserve)
+        (config.dma.allow_no_iommu, config.check_values())
     });
     assert_eq!(
         (configured, runs),
-        ((false, RECEIVE), 1),
+        ((false, Ok(())), 1),
         "the start runs once, under a configuration that refuses a host with no IOMMU and \
-         reserves every receive buffer"
+         passes the bring-up's check of its values"
     );
     for protected in [Some(false), None] {
         let mut runs = 0;
