@@ -1060,6 +1060,25 @@ fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     ]
 }
 
+/// Scratch harness of the pair of ticket 4875, for no landing: the maintenance pool of the plan's own arena, for the measuring cell's.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn measured_pool(buffer_bytes: u32) -> PoolSpec {
+    let planned = pools(1, 4096, buffer_bytes);
+    let mut held = (planned.into_iter()).filter(|pool| pool.kind == PoolKind::Maintenance);
+    held.next().expect("the plan holds a maintenance pool")
+}
+
+/// Scratch harness of the pair of ticket 4875, for no landing: the plan's own recovery limits, whole, for the measuring cell's owner.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn measured_recovery(
+    cpus: CpuSet,
+    slots: usize,
+    payload: usize,
+    buffer_bytes: u32,
+) -> Result<RecoveryLimits, String> {
+    recovery(cpus, slots, payload, buffer_bytes)
+}
+
 #[cfg(test)]
 #[path = "plan_tests.rs"]
 pub(super) mod tests;
