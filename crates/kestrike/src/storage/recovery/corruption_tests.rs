@@ -77,6 +77,7 @@ labels! {
     /// Why the block open rejects a root block.
     UNDECODABLE: Undecodable {
         Invalid => "root-invalid",
+        Blank => "root-invalid",
         Unsupported { .. } => "root-unsupported",
         Foreign { .. } => "root-foreign",
         ForeignLayout => "root-format",
@@ -163,6 +164,7 @@ labels! {
         Chunk => "block-chunk",
         Content => "block-content",
         Unread => "block-unread",
+        Closed => "suffix-closed",
     }
 }
 
@@ -884,6 +886,10 @@ const SOURCES: &[(&str, &str)] = &[
     ),
     ("recovery::root_tests", include_str!("root_tests.rs")),
     (
+        "recovery::slot_counts_tests",
+        include_str!("slot_counts_tests.rs"),
+    ),
+    (
         "recovery::stored_generation_tests",
         include_str!("stored_generation_tests.rs"),
     ),
@@ -907,6 +913,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "volume::warm::read_tests",
         include_str!("../volume/warm_read_tests.rs"),
+    ),
+    (
+        "volume::warm::read_tests::lost_unit_tests",
+        include_str!("../volume/warm_lost_unit_tests.rs"),
     ),
     (
         "volume::warm::tests",

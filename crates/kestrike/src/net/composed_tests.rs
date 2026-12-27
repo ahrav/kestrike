@@ -675,9 +675,9 @@ fn data_frames(chains: &[Vec<u8>]) -> Vec<(u64, u32, u16)> {
 #[test]
 fn a_complete_get_that_reaches_fragment_64_sends_it_from_the_next_source_port() {
     let stripe = (STRIPE * FRAGMENT_LEN) as usize;
-    // The fixture's device holds 4 MiB, and 768 units of 4 KiB hold both objects beside the watermarks' floor.
+    // On the fixture's 4 MiB device, 928 units of 4 KiB hold both objects while preserving the watermark floor.
     let shape = Shape {
-        units: 768,
+        units: 928,
         slots: 4,
     };
     let storage = sequence_storage_with_body(stripe + 1, shape);

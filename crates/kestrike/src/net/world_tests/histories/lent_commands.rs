@@ -73,7 +73,7 @@
 //!   borrower takes its third command and the waiter finds the budget spent. Turn 4 lends nothing:
 //!   the waiter's receive of its last fragment's tail is refused for an empty buffer pool
 //!   (`PoolExhausted`) while the volume admits a command. `PutCore::receive_wait` calls
-//!   `wait_for_command` for every refused receive, so turn 5 lends nothing and gives no command,
+//!   `wait_for` for every refused receive, so turn 5 lends nothing and gives no command,
 //!   and the history passes. The premise EXHAUSTED records one refused receive in turn 4, no
 //!   scripted refusal, the borrower at three commands, the waiter at one and turn 4 lending
 //!   nothing.

@@ -62,13 +62,13 @@ fn parked(wire: u64, key: [u8; 32]) -> Header {
 }
 
 /// The START of a four-fragment object for the request of wire ID `wire`.
-fn start(wire: u64) -> Header {
+fn start(wire: u64, key: [u8; 32]) -> Header {
     let manifest = Manifest {
         allocation: 9,
         metadata_len: 0,
         body_len: 4 * 8192,
     };
-    manifest_header(Kind::Start, wire, KEY, &manifest)
+    manifest_header(Kind::Start, wire, key, &manifest)
 }
 
 /// Fetches the watched GET, which names a wait of `wait_us`, and a second
@@ -86,20 +86,27 @@ fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
         .fetch(SESSION, OTHER_KEY, 0, 1 << 20, 0, WAIT_US)
         .expect("premise: the client admits a second fetch");
     let wires = [id, second].map(|id| client.wire(id).expect("a live request"));
-    let (watched, wire) = if watch_second {
-        (second, wires[1])
+    let (watched, wire, key) = if watch_second {
+        (second, wires[1], OTHER_KEY)
     } else {
-        (id, wires[0])
+        (id, wires[0], KEY)
     };
     let frames = frames(wires[0], wires[1]);
     let mut sent = Vec::new();
     let mut ended = None;
+    let mut resent = Kind::Get;
     let mut now = 0;
     while now <= until_us {
         client.core.expire(&mut client.requests, now);
         for (_, session, header) in frames.iter().filter(|(at, _, _)| *at == now) {
             match header.kind {
-                Kind::Start => client.start(*session, header, now),
+                Kind::Start => {
+                    let named = (session.peer, session.epoch, header.request, header.key);
+                    if named == (SESSION.peer, SESSION.epoch, wire, key) {
+                        resent = Kind::Ack;
+                    }
+                    client.start(*session, header, now);
+                }
                 Kind::Parked => client.parked(*session, header),
                 kind => panic!("a run hands START and PARKED frames alone: {kind:?}"),
             }
@@ -110,6 +117,7 @@ fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
             // The watched GET's first frame leaves at 0, so each later GET or ACK is sent again.
             let again = matches!(ask.header.kind, Kind::Get | Kind::Ack) && now > 0;
             if again && ask.header.request == wire {
+                assert_eq!(ask.header.kind, resent, "the frame sent again at {now}");
                 sent.push(now);
             }
             true
@@ -373,33 +381,53 @@ fn a_parked_frame_of_a_decided_get_changes_nothing() {
     );
 }
 
-/// A PARKED frame that names a started GET changes nothing. START at 1,500
-/// binds the manifest, the ACK that answers it leaves at once, and with no
-/// DATA behind it the ACK is resent at 2,500, 4,500 and 8,500 and the GET
-/// ends at 16,500. A PARKED frame at 3,500, behind the first of those
-/// resends, leaves every one of those times and counts as no answer.
 #[test]
-fn a_parked_frame_of_a_started_get_changes_nothing() {
-    let started: [Frames; 2] = [
-        |wire, _| vec![(1_500, SESSION, start(wire))],
-        |wire, _| {
-            vec![
-                (1_500, SESSION, start(wire)),
-                (3_500, SESSION, parked(wire, KEY)),
-            ]
+fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
+    let started: Frames = |wire, _| vec![(1_500, SESSION, start(wire, KEY))];
+    let answered: Frames = |wire, _| {
+        vec![
+            (1_500, SESSION, start(wire, KEY)),
+            (3_500, SESSION, parked(wire, KEY)),
+        ]
+    };
+    assert_eq!(
+        run(WAIT_US, 30_000, started, false),
+        Run {
+            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
+            ended: spent(16_500),
+            parked_answers: 0,
+        }
+    );
+    assert_eq!(
+        run(WAIT_US, 30_000, answered, false),
+        Run {
+            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500, 16_500],
+            ended: spent(24_500),
+            parked_answers: 1,
+        }
+    );
+    let mismatched: Frames = |wire, other| {
+        let later = Admitted {
+            epoch: SESSION.epoch + 1,
+            ..SESSION
+        };
+        vec![
+            (500, SESSION, start(wire, OTHER_KEY)),
+            (1_500, SESSION, start(wire, KEY)),
+            (3_500, SESSION, parked(wire, OTHER_KEY)),
+            (3_500, later, parked(wire, KEY)),
+            (3_500, SESSION, parked(other, OTHER_KEY)),
+        ]
+    };
+    assert_eq!(
+        run(WAIT_US, 30_000, mismatched, false),
+        Run {
+            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
+            ended: spent(16_500),
+            parked_answers: 1,
         },
-    ];
-    for frames in started {
-        let seen = run(WAIT_US, 30_000, frames, false);
-        assert_eq!(
-            seen,
-            Run {
-                sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
-                ended: spent(16_500),
-                parked_answers: 0,
-            }
-        );
-    }
+        "frames that name the started GET under another key or session, or another request, leave its ladder, and the one that names the second GET counts"
+    );
 }
 
 /// START restarts the count with the retries: a GET answered at 7,500,
@@ -415,7 +443,7 @@ fn a_start_behind_a_parked_frame_restarts_the_count() {
         |wire, _| {
             vec![
                 (7_500, SESSION, parked(wire, KEY)),
-                (8_000, SESSION, start(wire)),
+                (8_000, SESSION, start(wire, KEY)),
             ]
         },
         false,

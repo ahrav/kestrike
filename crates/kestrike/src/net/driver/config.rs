@@ -112,7 +112,7 @@ pub fn routes_needed(slots: usize, endpoints: usize) -> usize {
     slots.saturating_add(endpoints)
 }
 
-/// The room of what a driver's build allocates for one endpoint's engine client and that grows with the client's request slots, reserved ahead of the build and holding no value: the room of the client's request table and of the client's own tables, its wire slots, its fetch core's marks, timers and list, and its upload core. Its nineteen blocks are allocated here, once, each by a reservation of exactly the room its count asks, and the build fills each into its room where it built it before. The fetch core's fragment holders have a room of their own, [`PeerMemory::held`].
+/// The room of what a driver's build allocates for one endpoint's engine client and that grows with the client's request slots, reserved ahead of the build and holding no value: the room of the client's request table and of the client's own tables, its wire slots, its fetch core's marks, timers and list, and its upload core. Its twenty-four blocks are allocated here, once, each by a reservation of exactly the room its count asks, and the build fills each into its room where it built it before. The fetch core's fragment holders have a room of their own, [`PeerMemory::held`].
 ///
 /// A caller that must not meet the allocator's refusal behind a step it cannot take back reserves this first, as it reserves [`TableMemory`]: the hosted start reserves it on its calling thread, ahead of its polling thread and of every native stage.
 pub struct PeerRoom {
@@ -237,7 +237,7 @@ pub enum DriverError {
     Boxes,
     /// The shard route table holds fewer routes than [`routes_needed`] asks, or has no place left to hold for a slot's declared shard.
     Routes,
-    /// The boot-nonce fill handed two clients one nonce. The driver's premise on the engine's CONFIRM asks of each client a boot nonce that no earlier client bore, and the client built before is one.
+    /// The boot-nonce fill handed two clients one nonce. The fill must hand each client a boot nonce that no earlier client bore, and the build refuses a repeat among its own clients.
     Nonce,
     /// The budget does not hold the driver's table, its hub, what the driver holds of each endpoint, or a client's request table.
     Budget(EngineBudgetExceeded),

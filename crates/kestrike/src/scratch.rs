@@ -12,7 +12,16 @@
 //! base when each directory from its canonical form up to `/` is owned by
 //! root or the given owner with its group and other write bits clear, or is
 //! sticky and owned by root, and is on a file system type that
-//! `local_fs::local` accepts. [`temp_base`] returns the
+//! `local_fs::local` accepts. Directly below a sticky directory that its
+//! group or others can write, [`checked`] also requires the directory to
+//! stand on that sticky directory's mount, by the mount IDs of the two
+//! descriptors it holds: other accounts can make entries there, and a mount
+//! shows the walk its own root in place of the entry it covers, which
+//! another account can own. `statx`
+//! reports a mount ID from Linux 5.8 on; where it reports none,
+//! such a directory is refused. The rule judges the mounts the walk's
+//! descriptors stand on when it reads them, and no mount made or moved
+//! afterwards. [`temp_base`] returns the
 //! canonical form of `std::env::temp_dir()` when [`checked`] accepts it, and
 //! otherwise the home fallback, which [`select`] creates if missing and
 //! checks before returning.
@@ -44,6 +53,52 @@ pub(crate) const HOME_BASE: &str = ".tmp/kestrike-scratch";
 pub(crate) const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
 
 pub(crate) type ReadType<'a> = &'a dyn Fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>;
+
+/// Reads the ID of the mount that a held descriptor stands on.
+pub(crate) type ReadMount<'a> = &'a dyn Fn(BorrowedFd<'_>) -> io::Result<u64>;
+
+/// `mount_of` returns the mount ID that `statx` reports for `file` itself,
+/// which may be an `O_PATH` descriptor.
+///
+/// # Errors
+///
+/// `mount_of` propagates the OS error from `statx` and the error of
+/// [`mount_id`] for its answer.
+pub(crate) fn mount_of(file: BorrowedFd<'_>) -> io::Result<u64> {
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: the path is an empty NUL-terminated string, which
+    // `AT_EMPTY_PATH` reads as the descriptor itself. The borrow keeps `file`
+    // open through the call, and `found` is writable for one `statx` record.
+    let result = unsafe {
+        libc::statx(
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC,
+            libc::STATX_MNT_ID,
+            found.as_mut_ptr(),
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `statx` holds integers alone, so the zeroed record is
+    // initialized whatever the call wrote.
+    mount_id(&unsafe { found.assume_init() })
+}
+
+/// `mount_id` returns the mount ID of the `statx` answer `found`.
+///
+/// # Errors
+///
+/// `Unsupported` where the answer's mask reports no mount ID. A kernel whose
+/// `statx` reports no mount ID leaves the field zero, so two such answers
+/// would read as one mount.
+pub(crate) fn mount_id(found: &libc::statx) -> io::Result<u64> {
+    if found.stx_mask & libc::STATX_MNT_ID == 0 {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    Ok(found.stx_mnt_id)
+}
 
 /// Accepts `owner` where `overflow`, the text of [`OVERFLOW_UID`], holds one
 /// user ID followed by a newline and that ID differs from `owner` and from
@@ -105,57 +160,92 @@ pub(crate) fn own_dir(base: &Path, prefix: &str, mode: u32) -> PathBuf {
 }
 
 /// Returns the canonical form of `base` where each entry from `/` down to
-/// that form is a directory that root or `owner` owns with its group and
-/// other write bits clear, or a sticky directory that root owns.
+/// that form stands on a file system type that `local_fs::local` accepts and
+/// is either a directory that root or `owner` owns with its group and other
+/// write bits clear or a sticky directory that root owns, and where each
+/// entry directly below a sticky directory that its group or others can
+/// write reads the same mount ID as that directory.
 ///
 /// Canonicalization makes [`checked_on`] check the resolved `base` and its
 /// ancestors. [`checked_on`] passes the same directory descriptor to
-/// [`admitted`] and, on acceptance, to the next `level_below` call.
+/// [`admitted`] and, on acceptance, to the next `level_below` call. On an
+/// edge whose upper level [`Arm::Sticky`] admitted, once [`admitted`]
+/// accepts the lower level, the mount reader reads those two descriptors,
+/// and it runs on such an edge alone.
 ///
 /// # Errors
 ///
 /// [`checked`] returns the error path from [`checked_on`]: [`OVERFLOW_UID`]
 /// for a refused `owner`, `base` on canonicalization failure, or the first
-/// level that fails to open or pass [`admitted`].
+/// level that fails to open, fails [`admitted`] or ends an edge that
+/// [`crossed`] refuses.
 #[allow(
     dead_code,
     reason = "the integration targets that include this file by path reach `checked_on` through `select` alone"
 )]
 pub(crate) fn checked(base: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
-    checked_on(base, owner, &local_fs::type_of)
+    checked_on(base, owner, &local_fs::type_of, &mount_of)
 }
 
-/// [`checked_on`] opens `/` with [`LEVEL`] and passes each child name to
-/// `level_below` with the admitted parent's descriptor.
+/// [`checked_on`] is [`checked`] with `read_type` as the type reader and
+/// `read_mount` as the mount reader of the walk. It opens `/` with [`LEVEL`]
+/// and passes each child name to `level_below` with the admitted parent's
+/// descriptor.
 pub(crate) fn checked_on(
     base: &Path,
     owner: u32,
     read_type: ReadType<'_>,
+    read_mount: ReadMount<'_>,
 ) -> Result<PathBuf, PathBuf> {
     let overflow = fs::read_to_string(OVERFLOW_UID).ok();
     distinct_owner(owner, overflow.as_deref()).map_err(|_| PathBuf::from(OVERFLOW_UID))?;
-    walked(base, owner, read_type)
+    walked(base, owner, read_type, read_mount)
 }
 
-/// `walked` is [`checked_on`]'s walk of `base` for an `owner` that [`distinct_owner`] has accepted.
-fn walked(base: &Path, owner: u32, read_type: ReadType<'_>) -> Result<PathBuf, PathBuf> {
+/// `walked` is the walk of `base` that [`checked_on`] and [`select_on`] take, with their two readers, for an
+/// `owner` that [`distinct_owner`] has accepted.
+fn walked(
+    base: &Path,
+    owner: u32,
+    read_type: ReadType<'_>,
+    read_mount: ReadMount<'_>,
+) -> Result<PathBuf, PathBuf> {
     let canonical = fs::canonicalize(base).map_err(|_| base.to_owned())?;
     let mut level = PathBuf::new();
-    let mut held: Option<File> = None;
+    let mut held: Option<(Arm, File)> = None;
     for component in canonical.components() {
         level.push(component);
         let opened = match (&held, component) {
             (None, Component::RootDir) => root_level(),
-            (Some(parent), Component::Normal(name)) => level_below(parent, name),
+            (Some((_, parent)), Component::Normal(name)) => level_below(parent, name),
             _ => Err(ErrorKind::InvalidInput.into()),
         };
-        let file = opened
+        let kept = opened
             .ok()
-            .filter(|file| admitted(file, owner, read_type, STICKY_ROOT))
+            .and_then(|file| admitted(&file, owner, read_type).map(|arm| (arm, file)))
+            .filter(|(_, file)| !crossed(held.as_ref(), file, read_mount))
             .ok_or_else(|| level.clone())?;
-        held = Some(file);
+        held = Some(kept);
     }
     Ok(canonical)
+}
+
+/// Whether the edge from `above` down to `level` is one the walk refuses for its mounts: [`Arm::Sticky`]
+/// admitted `above`, and `read_mount` reads no ID for one of the two descriptors or reads two that differ.
+///
+/// Other accounts can make entries in such a directory. A mount over one of them shows the walk its own root
+/// in the entry's place, and the covered entry, which another account can own, stays the name's holder
+/// wherever the mount does not stand. Below a private directory only root and the owner make or rename
+/// entries, so no other account can make or rename the name a mount covers there, whoever owns the covered
+/// entry, and the walk reads no ID.
+fn crossed(above: Option<&(Arm, File)>, level: &File, read_mount: ReadMount<'_>) -> bool {
+    let Some((Arm::Sticky, above)) = above else {
+        return false;
+    };
+    match (read_mount(above.as_fd()), read_mount(level.as_fd())) {
+        (Ok(above), Ok(level)) => above != level,
+        _ => true,
+    }
 }
 
 /// A successful [`LEVEL`] open yields an `O_PATH` descriptor for the
@@ -175,22 +265,33 @@ fn level_below(parent: &File, name: &OsStr) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-/// [`walked`] admits a sticky directory that root owns beside a private one.
-const STICKY_ROOT: bool = true;
+/// The arm of [`admitted`]'s rule that admits a level.
+enum Arm {
+    /// Root or the owner holds the directory, and its group and other write
+    /// bits are clear. [`made_on`] admits this arm alone, as
+    /// `prepare_state_dir` does.
+    Private,
+    /// Root holds the directory, it is sticky, and its group or others can
+    /// write it. [`walked`] admits this arm beside the private one.
+    Sticky,
+}
 
-/// [`made_on`] admits a private directory alone, as `prepare_state_dir` does.
-const PRIVATE: bool = false;
-
-fn admitted(level: &File, owner: u32, read_type: ReadType<'_>, sticky_root: bool) -> bool {
+/// `admitted` returns the arm that admits `level`. It returns `None` where
+/// `read_type` fails or reads a type that `local_fs::local` refuses, where
+/// `level`'s metadata is unread or names no directory, and where neither arm
+/// admits it.
+fn admitted(level: &File, owner: u32, read_type: ReadType<'_>) -> Option<Arm> {
     if !read_type(level.as_fd()).is_ok_and(local_fs::local) {
-        return false;
+        return None;
     }
-    let Ok(meta) = level.metadata() else {
-        return false;
-    };
-    let private = (meta.uid() == 0 || meta.uid() == owner) && meta.mode() & 0o022 == 0;
-    let sticky = sticky_root && meta.uid() == 0 && meta.mode() & 0o1000 != 0;
-    meta.is_dir() && (private || sticky)
+    let meta = level.metadata().ok().filter(fs::Metadata::is_dir)?;
+    if (meta.uid() == 0 || meta.uid() == owner) && meta.mode() & 0o022 == 0 {
+        Some(Arm::Private)
+    } else if meta.uid() == 0 && meta.mode() & 0o1000 != 0 {
+        Some(Arm::Sticky)
+    } else {
+        None
+    }
 }
 
 /// Returns the base for the scratch directories of a test whose effective
@@ -219,20 +320,29 @@ pub(crate) fn temp_base(owner: u32) -> PathBuf {
 /// fallback entry [`made_on`] refuses.
 pub(crate) fn select(temp: &Path, home: Option<&Path>, owner: u32) -> Result<PathBuf, String> {
     let overflow = fs::read_to_string(OVERFLOW_UID).ok();
-    select_on(temp, home, owner, overflow.as_deref(), &local_fs::type_of)
+    select_on(
+        temp,
+        home,
+        owner,
+        overflow.as_deref(),
+        &local_fs::type_of,
+        &mount_of,
+    )
 }
 
 /// `select_on` is [`select`] with `overflow` as the one reading of [`OVERFLOW_UID`] that the whole selection
-/// judges `owner` by, and `read_type` as the type reader of both walks.
+/// judges `owner` by, `read_type` as the type reader of both walks and `read_mount` as the mount reader of
+/// the walk of `temp`.
 pub(crate) fn select_on(
     temp: &Path,
     home: Option<&Path>,
     owner: u32,
     overflow: Option<&str>,
     read_type: ReadType<'_>,
+    read_mount: ReadMount<'_>,
 ) -> Result<PathBuf, String> {
     distinct_owner(owner, overflow)?;
-    let refused = match walked(temp, owner, read_type) {
+    let refused = match walked(temp, owner, read_type, read_mount) {
         Ok(base) => return Ok(base),
         Err(entry) => entry,
     };
@@ -280,8 +390,8 @@ fn push_steps(pending: &mut Vec<Step>, path: &Path) {
 /// returns the path of the final held directory.
 ///
 /// The walk opens each child with [`LEVEL`] relative to its parent's
-/// descriptor and takes its next step only after the child passes
-/// [`admitted`] under the private rule.
+/// descriptor and takes its next step only after [`admitted`] returns
+/// [`Arm::Private`] for the child.
 /// After creating a child, the walk opens it and applies the same check.
 /// The walk admits a link through [`link_below`], walks its target in its
 /// place, and a `..` step returns to the parent the walk held.
@@ -297,7 +407,7 @@ fn made_on(path: &Path, owner: u32, read_type: ReadType<'_>) -> Result<PathBuf, 
     let top = PathBuf::from("/");
     let file = root_level()
         .ok()
-        .filter(|file| admitted(file, owner, read_type, PRIVATE))
+        .filter(|file| matches!(admitted(file, owner, read_type), Some(Arm::Private)))
         .ok_or_else(|| top.clone())?;
     let root = (top, file);
     let mut held: Vec<(PathBuf, File)> = Vec::new();
@@ -338,7 +448,7 @@ fn made_on(path: &Path, owner: u32, read_type: ReadType<'_>) -> Result<PathBuf, 
         };
         let file = opened
             .ok()
-            .filter(|file| admitted(file, owner, read_type, PRIVATE))
+            .filter(|file| matches!(admitted(file, owner, read_type), Some(Arm::Private)))
             .ok_or_else(|| level.clone())?;
         held.push((level, file));
     }

@@ -1,34 +1,49 @@
-use std::fs::{self, File, OpenOptions};
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
+use kestrike::bind::HeldDirectory;
 use kestrike::failover::loss::Phase;
-use kestrike::failover::records::{Host, VolumeId};
-use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm};
+use kestrike::failover::records::{Host, LayoutRefusal, VolumeId};
+use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm, ZonePart};
 use kestrike::failover::retire::Target;
-use kestrike::failover::standbys::{Closed, Need};
-use kestrike::failover::zone_loop::config::CapBelowShards;
-use kestrike::failover::zone_loop::directory::SuccessionRefusal;
+use kestrike::failover::standbys::{Closed, Need, Zone};
+use kestrike::failover::zone_loop::config::{CapBelowShards, Controller, OwnerBounds, ZoneConfig};
+use kestrike::failover::zone_loop::directory::{DirectoryRefusal, SuccessionRefusal};
 use kestrike::failover::zone_loop::observe::{Completeness, Source};
 use kestrike::failover::zone_loop::status::{
-    Blocker, EnrollPhase, Holds, ShardState, ShardStatus, VerdictCounts, ZoneStatus,
+    Blocker, EnrollPhase, Holds, Limit, ShardState, ShardStatus, Unserved, VerdictCounts,
+    ZoneStatus,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::StoreError;
 use serde_json::{Value, json};
 
-use super::{Context, JSON, SEALED, document, line, name, publish};
+use super::{Context, DirectoryRead, JSON, Run, SEALED, Unread, document, line, name, publish};
+use crate::check;
+use crate::directory::DirectoryError;
+use crate::file::FileError;
 use crate::fixture::Scratch;
+use crate::part::view;
+use crate::state::tests::{covered, in_a_mount_namespace};
 
 fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
     ShardStatus {
         shard: Shard::new(shard).unwrap(),
         state,
         blocker,
+        limit: None,
         target: None,
         closed: None,
         exposure_us: None,
         overdue: false,
+        unserved: None,
     }
 }
 
@@ -56,17 +71,62 @@ const NAMES: [&str; 7] = [
     "Fresh",
 ];
 
+fn part() -> ZonePart {
+    ZonePart {
+        tick: 5,
+        stale_serving: 3,
+        ..ZonePart::blank(Zone(1))
+    }
+}
+
+static RUNS: LazyLock<BTreeMap<u32, u64>> = LazyLock::new(|| {
+    (1..=64)
+        .map(|shard| (shard, u64::from(shard) + 10))
+        .collect()
+});
+
+const INVOCATION: &str = "0123456789abcdef0123456789abcdef";
+const DIRECTORY: &str = "/etc/kestrike-reconciler/directory.json";
+const DEBT_MAX_US: u64 = 1_000_000_007;
+const DETACH_SETTLE_US: u64 = 400_000_003;
+
+fn zone_config() -> ZoneConfig {
+    let owner = OwnerBounds {
+        registrant_max: 8,
+        retry_max: 2,
+        window: 36,
+        report_deadline: 10,
+        report_period: 20,
+        clock_error: 5,
+    };
+    let directory = PathBuf::from(DIRECTORY);
+    let (zone, name) = (Zone(1), "us-east-1a".to_owned());
+    let period_us = 10_000_000;
+    let absent = Controller::Absent;
+    let defaults = ZoneConfig::defaults(zone, name, 1, owner, directory, period_us, absent);
+    ZoneConfig {
+        debt_max_us: DEBT_MAX_US,
+        detach_settle_us: DETACH_SETTLE_US,
+        ..defaults
+    }
+}
+
+static RUN: LazyLock<Run> = LazyLock::new(|| Run::of(&zone_config(), Some(OsStr::new(INVOCATION))));
+
 /// A context for the six rows of [`status`].
 fn context(alarm: StoreAlarm) -> Context<'static> {
     Context {
         zone: 1,
         alarm,
-        directory: Some(7),
+        run: &RUN,
+        read: &DirectoryRead::Admitted(7),
         now_us: 90,
         ended_us: 140,
         tick_us: 50,
         wall_us: 1_000,
         classes: &ROWS,
+        unread: &RUNS,
+        fault: None,
     }
 }
 
@@ -89,6 +149,11 @@ fn status() -> ZoneStatus {
     });
     enrolling.exposure_us = Some(70);
     enrolling.overdue = true;
+    enrolling.unserved = Some(Unserved {
+        counted_us: 1_083_000_001,
+        past: true,
+        judged: false,
+    });
     ZoneStatus {
         shards: vec![
             row(1, ShardState::NoCandidate, Some(Blocker::CensusFull)),
@@ -118,6 +183,7 @@ fn status() -> ZoneStatus {
         cap: 4,
         cap_below: Some(CapBelowShards { cap: 4, shards: 5 }),
         inflight: Some(1),
+        holders: Some(vec![(Shard::new(2).unwrap(), host)]),
         holds: Holds {
             warm_up: true,
             zone_host: true,
@@ -143,20 +209,18 @@ fn status() -> ZoneStatus {
     }
 }
 
-/// The document carries each shard's state and blocker under the zone status's own variant names, with the
-/// variant's fields beside the name, each shard's class under its variant name as the context holds it, and the
-/// zone values as the survey reported them, in format 4.
 #[test]
 fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let status = status();
-    let rendered = document(&status, &context(StoreAlarm::Clear));
-    let empty = |shard: u32, state: &str, class: &str| json!({ "shard": shard, "state": state, "blocker": null, "closed": null, "target": null, "exposure_us": null, "overdue": false, "class": class });
+    let rendered = document(&status, &part(), &context(StoreAlarm::Clear));
+    let empty = |shard: u32, state: &str, class: &str| json!({ "shard": shard, "state": state, "blocker": null, "limit": null, "closed": null, "target": null, "exposure_us": null, "overdue": false, "unserved_us": null, "unserved_past": false, "class": class });
     let mut no_candidate = empty(1, "NoCandidate", "Served");
     no_candidate["blocker"] = json!("CensusFull");
     let enrolling = json!({
         "shard": 2, "state": "Enrolling", "need": "Standby", "phase": "Reserved", "host": 12, "blocker": null,
-        "closed": null,
+        "limit": null, "closed": null,
         "target": { "generation": 3, "owner": 11, "attempts": 4 }, "exposure_us": 70, "overdue": true,
+        "unserved_us": 1_083_000_001, "unserved_past": true,
         "class": "Recovering",
     });
     let mut replacing = empty(3, "Replacing", "Fresh");
@@ -165,30 +229,198 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let mut directory = empty(4, "Unobserved", "Silent");
     directory["source"] = json!("Directory");
     directory["error"] = Value::Null;
+    directory["ticks"] = json!(14);
     let mut store = empty(5, "Unobserved", "Silent");
     store["source"] = json!("Store");
     store["error"] = json!("Unavailable");
+    store["ticks"] = json!(15);
     let mut succession = empty(6, "Unobserved", "Silent");
     succession["source"] = json!("Succession");
     succession["error"] = json!("Departed(Host(13))");
+    succession["ticks"] = json!(16);
     assert_eq!(
         rendered,
         json!({
-            "format": 4, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 9, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
-            "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
+            "run": {
+                "invocation": INVOCATION, "directory": DIRECTORY,
+                "debt_max_us": 1_000_000_007_u64, "detach_settle_us": 400_000_003,
+            },
+            "directory_version": 7, "directory_read": { "outcome": "admitted", "version": 7 },
+            "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
+            "unit_holders": [{ "shard": 2, "host": 12 }], "owed": 0,
             "holds": { "warm_up": true, "zone_host": true, "operator": false },
             "verdicts": { "live": 1, "lost": 3, "conflict": 0, "unknown": 2 },
             "complete": { "reports": false, "instances": true, "volumes": false, "store": true },
             "unnamed_volumes": null,
             "gate": null,
             "shards": [no_candidate, enrolling, replacing, directory, store, succession],
+            "part": view(&part()),
         })
     );
-    let withdrawn = document(&status, &context(StoreAlarm::Regression));
+    assert_eq!(rendered["part"]["stale_serving"], json!(3));
+    let withdrawn = document(&status, &part(), &context(StoreAlarm::Regression));
     assert_eq!(withdrawn["client"], json!("ClientWithdrawn"));
     assert_eq!(withdrawn["store_alarm"], json!("Regression"));
+}
+
+/// `run.invocation` prints the value if it consists of exactly 32 lowercase hexadecimal digits and `null` otherwise.
+#[test]
+fn the_run_member_holds_an_invocation_of_32_lowercase_hexadecimal_digits_and_null_for_any_other() {
+    let member = |config: &ZoneConfig, invocation: Option<&OsStr>| {
+        let run = Run::of(config, invocation);
+        let context = Context {
+            run: &run,
+            ..context(StoreAlarm::Clear)
+        };
+        document(&status(), &part(), &context)["run"].take()
+    };
+    let config = zone_config();
+    let invocation =
+        |value: Option<&[u8]>| member(&config, value.map(OsStr::from_bytes))["invocation"].take();
+    assert_eq!(invocation(Some(INVOCATION.as_bytes())), json!(INVOCATION));
+    let malformed: [&[u8]; 7] = [
+        b"0123456789abcdef0123456789abcde",
+        b"0123456789abcdef0123456789abcdef0",
+        b"0123456789ABCDEF0123456789ABCDEF",
+        b"0123456789abcdef0123456789abcdeg",
+        b"",
+        b"0123456789abcdef0123456789abcde\n",
+        b"0123456789abcdef0123456789abcd\xc3\x28",
+    ];
+    for value in malformed {
+        assert_eq!(invocation(Some(value)), Value::Null, "{value:?}");
+    }
+    assert_eq!(invocation(None), Value::Null);
+    let unspelled = ZoneConfig {
+        directory: PathBuf::from(OsStr::from_bytes(b"/etc/\xff/directory.json")),
+        ..zone_config()
+    };
+    assert_eq!(member(&unspelled, None)["directory"], Value::Null);
+}
+
+#[test]
+fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_the_failed_read() {
+    let members = |read: &DirectoryRead| {
+        let context = Context {
+            read,
+            ..context(StoreAlarm::Clear)
+        };
+        let rendered = document(&status(), &part(), &context);
+        let member = |name: &str| rendered.get(name).expect(name).clone();
+        (member("directory_read"), member("directory_version"))
+    };
+    let refused = |check: &str| (json!({ "outcome": "refused", "check": check }), Value::Null);
+    let host = Host::new(12).unwrap();
+    let secret = "the report key of host 12: 1212".to_owned();
+    let failures = [
+        (DirectoryError::File(FileError::NotRegular), "NotRegular"),
+        (DirectoryError::File(FileError::Owner), "Owner"),
+        (DirectoryError::File(FileError::Writable), "Writable"),
+        (DirectoryError::File(FileError::Shared), "Shared"),
+        (
+            DirectoryError::File(FileError::TooLarge(4 << 20)),
+            "TooLarge(4194304)",
+        ),
+        (DirectoryError::Syntax(secret.clone()), "Syntax"),
+        (DirectoryError::Format(1), "Format"),
+        (DirectoryError::Value(secret), "Value"),
+        (
+            DirectoryError::Refused(DirectoryRefusal::MissingKey(host)),
+            "MissingKey(Host(12))",
+        ),
+        (
+            DirectoryError::Refused(DirectoryRefusal::Layout(
+                Shard::new(3).unwrap(),
+                LayoutRefusal::TooFewSlots { slots: 2 },
+            )),
+            "Layout(Shard(3), TooFewSlots { slots: 2 })",
+        ),
+    ];
+    for (error, check) in failures {
+        let unread = check::Unread::File(error);
+        assert_eq!(
+            members(&DirectoryRead::failed(&unread)),
+            refused(check),
+            "{unread:?}"
+        );
+    }
+    let foreign = check::Unread::Zone {
+        config: Zone(1),
+        file: Zone(2),
+    };
+    assert_eq!(members(&DirectoryRead::failed(&foreign)), refused("Zone"));
+    let denied = check::Unread::File(DirectoryError::File(FileError::Io(
+        io::ErrorKind::PermissionDenied.into(),
+    )));
+    assert_eq!(
+        members(&DirectoryRead::failed(&denied)),
+        (
+            json!({ "outcome": "unread", "kind": "PermissionDenied" }),
+            Value::Null
+        )
+    );
+    assert_eq!(
+        members(&DirectoryRead::Admitted(9)),
+        (json!({ "outcome": "admitted", "version": 9 }), json!(9))
+    );
+    let observed = |source| members(&DirectoryRead::observed(&Err(source)));
+    assert_eq!(
+        observed(Source::Succession(SuccessionRefusal::Departed(host))),
+        (
+            json!({ "outcome": "refused", "succession": "Departed(Host(12))" }),
+            Value::Null
+        )
+    );
+    assert_eq!(observed(Source::Directory), refused("Directory"));
+    assert_eq!(
+        observed(Source::Store(StoreError::Unavailable)),
+        (Value::Null, Value::Null)
+    );
+}
+
+/// A row whose store error is `Unavailable` names the context's fault behind it, and no other row's `error`
+/// changes: under a fault the `Unavailable` row reads `Unavailable(AccessDeniedException)`, a row whose store
+/// error is `Absent`, the succession row and the directory row read as they do under no fault, and under no fault
+/// the row reads `Unavailable` alone.
+#[test]
+fn an_unavailable_row_names_the_fault_its_context_holds_and_no_other_row_changes() {
+    let mut status = status();
+    status.shards[0] = row(
+        1,
+        ShardState::Unobserved(Source::Store(StoreError::Absent)),
+        None,
+    );
+    let errors = |fault| {
+        let context = Context {
+            fault,
+            ..context(StoreAlarm::Clear)
+        };
+        let rendered = document(&status, &part(), &context);
+        let rows = rendered["shards"].as_array().unwrap();
+        let errors: Vec<Value> = rows.iter().map(|row| row["error"].clone()).collect();
+        errors
+    };
+    let rest = |unavailable: &str| {
+        let departed = json!("Departed(Host(13))");
+        let absent = json!("Absent");
+        let unset = json!(null);
+        [
+            absent,
+            unset.clone(),
+            unset.clone(),
+            unset,
+            json!(unavailable),
+            departed,
+        ]
+    };
+    assert_eq!(errors(None), rest("Unavailable"));
+    assert_eq!(
+        errors(Some("AccessDeniedException")),
+        rest("Unavailable(AccessDeniedException)")
+    );
 }
 
 /// Each row's `class` is the class the context holds at the row's place, under its variant name. Seven rows of the
@@ -205,7 +437,7 @@ fn each_row_prints_the_class_its_context_holds_for_it_by_name() {
         classes: CLASSES,
         ..context(StoreAlarm::Clear)
     };
-    let rendered = document(&status, &context);
+    let rendered = document(&status, &part(), &context);
     let printed: Vec<&str> = (rendered["shards"].as_array().unwrap().iter())
         .map(|shard| shard["class"].as_str().unwrap())
         .collect();
@@ -240,6 +472,8 @@ fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
         ShardState::NoCandidate,
         ShardState::Closed,
         ShardState::StandbyUnknown,
+        ShardState::StandbySilent,
+        ShardState::StandbyUnhealthy,
         ShardState::OwnerUnknown,
         ShardState::VolumeImpaired,
         ShardState::LossUnconfirmed,
@@ -270,7 +504,7 @@ fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
                 classes: &classes,
                 ..context(StoreAlarm::Clear)
             };
-            let rendered = document(&status, &context);
+            let rendered = document(&status, &part(), &context);
             let rows = rendered["shards"].as_array().unwrap();
             assert_eq!(rows.len(), states.len());
             for (place, (row, state)) in rows.iter().zip(&states).enumerate() {
@@ -310,7 +544,7 @@ fn a_blocked_row_past_the_sealed_part_s_row_bound_is_printed() {
         classes: &classes,
         ..context(StoreAlarm::Clear)
     };
-    let rendered = document(&status, &context);
+    let rendered = document(&status, &part(), &context);
     let printed = rendered["shards"].as_array().unwrap();
     assert_eq!(printed.len(), rows);
     let of = |class: &str| -> Vec<&Value> {
@@ -335,13 +569,104 @@ fn a_context_with_another_count_of_classes_than_rows_is_refused() {
             classes: &classes,
             ..context(StoreAlarm::Clear)
         };
-        let refused = std::panic::catch_unwind(|| document(&status, &context)).unwrap_err();
+        let refused =
+            std::panic::catch_unwind(|| document(&status, &part(), &context)).unwrap_err();
         let message = (refused.downcast_ref::<String>().map(String::as_str))
             .or_else(|| refused.downcast_ref::<&str>().copied())
             .unwrap_or_default();
         assert!(
             message.contains("the context holds one class for each row of the status"),
             "{count} classes for six rows: {message}"
+        );
+    }
+}
+
+#[test]
+fn an_unobserved_row_counts_its_consecutive_ticks_whatever_its_source_and_a_read_ends_the_run() {
+    let unread = |source| ShardState::Unobserved(source);
+    let store = Source::Store(StoreError::Unavailable);
+    let refused = Source::Succession(SuccessionRefusal::Version);
+    let ticks: [(u64, [ShardState; 2]); 7] = [
+        (1, [unread(store), ShardState::Protected]),
+        (2, [unread(refused), unread(store)]),
+        (3, [unread(Source::Directory), unread(store)]),
+        (3, [unread(store), unread(store)]),
+        (4, [ShardState::Protected, unread(store)]),
+        (5, [unread(store), unread(store)]),
+        (1, [unread(store), unread(store)]),
+    ];
+    let expected: [&[(u32, u64)]; 7] = [
+        &[(1, 1)],
+        &[(1, 2), (2, 1)],
+        &[(1, 3), (2, 2)],
+        &[(1, 3), (2, 2)],
+        &[(2, 3)],
+        &[(1, 1), (2, 4)],
+        &[(1, 2), (2, 5)],
+    ];
+    let mut runs = Unread::default();
+    for (step, ((tick, states), expected)) in ticks.into_iter().zip(expected).enumerate() {
+        let mut status = status();
+        status.tick = tick;
+        status.shards = vec![row(1, states[0], None), row(2, states[1], None)];
+        let counted: Vec<(u32, u64)> = (runs.count(&status).iter())
+            .map(|(shard, run)| (*shard, *run))
+            .collect();
+        assert_eq!(counted, expected, "step {step}");
+    }
+}
+
+#[test]
+fn a_row_in_another_state_prints_no_ticks_and_an_unobserved_row_with_no_count_is_refused() {
+    let mut status = status();
+    status.shards.truncate(4);
+    let none = BTreeMap::new();
+    let context = Context {
+        classes: &ROWS[..4],
+        unread: &none,
+        ..context(StoreAlarm::Clear)
+    };
+    let refused = std::panic::catch_unwind(|| document(&status, &part(), &context)).unwrap_err();
+    let message = (refused.downcast_ref::<String>().map(String::as_str))
+        .or_else(|| refused.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        message.contains("the context holds a count for each Unobserved row"),
+        "{message}"
+    );
+    status.shards.truncate(3);
+    let context = Context {
+        classes: &ROWS[..3],
+        ..context
+    };
+    let rendered = document(&status, &part(), &context);
+    for row in rendered["shards"].as_array().unwrap() {
+        assert_eq!(row.get("ticks"), None, "{row}");
+    }
+}
+
+#[test]
+fn a_part_of_another_zone_or_tick_than_the_status_is_refused() {
+    let status = status();
+    let other_zone = ZonePart {
+        tick: 5,
+        ..ZonePart::blank(Zone(2))
+    };
+    let other_tick = ZonePart {
+        tick: 6,
+        ..ZonePart::blank(Zone(1))
+    };
+    for part in [other_zone, other_tick] {
+        let context = context(StoreAlarm::Clear);
+        let refused = std::panic::catch_unwind(|| document(&status, &part, &context)).unwrap_err();
+        let message = (refused.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| refused.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(
+            message.contains("the part is the zone part of the status's tick"),
+            "zone {} tick {}: {message}",
+            part.zone.0,
+            part.tick
         );
     }
 }
@@ -353,12 +678,12 @@ fn absent_inflight_and_verdicts_are_null_and_zero_counts_are_counts() {
     let mut status = status();
     status.inflight = None;
     status.verdicts = None;
-    let absent = document(&status, &context(StoreAlarm::Clear));
+    let absent = document(&status, &part(), &context(StoreAlarm::Clear));
     assert_eq!(absent["inflight"], Value::Null);
     assert_eq!(absent["verdicts"], Value::Null);
     status.inflight = Some(0);
     status.verdicts = Some(VerdictCounts::default());
-    let zero = document(&status, &context(StoreAlarm::Clear));
+    let zero = document(&status, &part(), &context(StoreAlarm::Clear));
     assert_eq!(zero["inflight"], json!(0));
     assert_eq!(
         zero["verdicts"],
@@ -386,7 +711,7 @@ fn a_closed_shard_names_its_cause_and_a_shard_without_one_writes_null() {
             classes: &ROWS[..2],
             ..context(StoreAlarm::Clear)
         };
-        let rendered = document(&status, &context);
+        let rendered = document(&status, &part(), &context);
         let shards = &rendered["shards"];
         assert_eq!(
             (&shards[0]["state"], &shards[0]["closed"]),
@@ -407,7 +732,7 @@ fn the_unnamed_count_is_a_count_and_null_when_the_tick_holds_none() {
         (Some(2), json!(2)),
     ] {
         status.unnamed = unnamed;
-        let document = document(&status, &context(StoreAlarm::Clear));
+        let document = document(&status, &part(), &context(StoreAlarm::Clear));
         assert_eq!(document["unnamed_volumes"], rendered, "{unnamed:?}");
     }
 }
@@ -435,7 +760,7 @@ fn a_succession_shard_names_its_refusal_as_its_error() {
             classes: &ROWS[..1],
             ..context(StoreAlarm::Clear)
         };
-        let rendered = document(&status, &context);
+        let rendered = document(&status, &part(), &context);
         let shard = &rendered["shards"][0];
         assert_eq!(
             (&shard["state"], &shard["source"], &shard["error"]),
@@ -464,7 +789,7 @@ fn a_replacing_shard_names_its_phase_and_a_null_volume_before_one_is_created() {
             classes: &ROWS[..1],
             ..context(StoreAlarm::Clear)
         };
-        let rendered = document(&status, &context);
+        let rendered = document(&status, &part(), &context);
         let shard = &rendered["shards"][0];
         assert_eq!(
             (&shard["state"], &shard["phase"], &shard["volume"]),
@@ -483,7 +808,7 @@ fn overran_is_true_only_past_the_tick_period() {
             ended_us,
             ..context(StoreAlarm::Clear)
         };
-        let rendered = document(&status, &context);
+        let rendered = document(&status, &part(), &context);
         assert_eq!(rendered["ended_us"], json!(ended_us));
         assert_eq!(rendered["overran"], json!(overran), "ended at {ended_us}");
         assert_eq!(context.duration_us(), ended_us - 90);
@@ -496,8 +821,8 @@ fn the_line_counts_states_and_blockers_and_names_the_holds_sources_and_client() 
     assert_eq!(
         line(&status, &context(StoreAlarm::Clear)),
         "tick=5 zone=1 shards=6 states=Enrolling:1,NoCandidate:1,Replacing:1,Unobserved:3 \
-         blockers=CensusFull:1 census=2 cap=4 inflight=1 holds=warm_up,zone_host complete=instances,store \
-         client=Admitted"
+         blockers=CensusFull:1 limits=- census=2 cap=4 inflight=1 owed=0 holds=warm_up,zone_host \
+         complete=instances,store client=Admitted"
     );
     let mut empty = status;
     empty.shards.clear();
@@ -508,9 +833,111 @@ fn the_line_counts_states_and_blockers_and_names_the_holds_sources_and_client() 
     empty.complete = Completeness::default();
     assert_eq!(
         line(&empty, &context(StoreAlarm::Log)),
-        "tick=5 zone=1 shards=0 states=- blockers=- census=- cap=4 inflight=unread holds=- complete=- \
-         client=ClientWithdrawn(Log)"
+        "tick=5 zone=1 shards=0 states=- blockers=- limits=- census=- cap=4 inflight=unread owed=0 holds=- \
+         complete=- client=ClientWithdrawn(Log)"
     );
+}
+
+#[test]
+fn a_tick_with_an_owed_abandon_prints_one_and_the_next_tick_with_none_prints_zero() {
+    let printed = |tick: u64, owed: usize| {
+        let base = status();
+        let status = ZoneStatus { tick, owed, ..base };
+        let part = ZonePart { tick, ..part() };
+        let context = context(StoreAlarm::Clear);
+        let document = document(&status, &part, &context);
+        let line = line(&status, &context);
+        let fields: Vec<String> = (line.split(' '))
+            .filter_map(|field| field.strip_prefix("owed="))
+            .map(str::to_owned)
+            .collect();
+        (document["owed"].clone(), fields)
+    };
+    assert_eq!(printed(5, 1), (json!(1), vec!["1".to_owned()]));
+    assert_eq!(printed(6, 0), (json!(0), vec!["0".to_owned()]));
+}
+
+#[test]
+fn a_tick_whose_survey_read_no_directory_prints_the_owed_count_its_status_holds() {
+    let base = status();
+    let status = ZoneStatus {
+        shards: vec![
+            row(4, ShardState::Unobserved(Source::Directory), None),
+            row(5, ShardState::Unobserved(Source::Directory), None),
+        ],
+        census: None,
+        inflight: None,
+        holders: None,
+        verdicts: None,
+        complete: Completeness::default(),
+        owed: 2,
+        ..base
+    };
+    let context = Context {
+        read: &DirectoryRead::Unread(std::io::ErrorKind::NotFound),
+        classes: &ROWS[3..5],
+        ..context(StoreAlarm::Clear)
+    };
+    let rendered = document(&status, &part(), &context);
+    for unread in [
+        "census",
+        "inflight",
+        "unit_holders",
+        "verdicts",
+        "directory_version",
+    ] {
+        assert_eq!(rendered[unread], Value::Null, "{unread}");
+    }
+    assert_eq!(rendered["owed"], json!(2));
+    let line = line(&status, &context);
+    assert!(
+        line.contains(" census=- cap=4 inflight=unread owed=2 holds="),
+        "{line}"
+    );
+}
+
+/// The fixture places shard 7 before shard 4 to verify that `document` preserves `status.holders` order.
+#[test]
+fn a_waiting_row_names_its_limit_and_the_document_lists_the_unit_holders_in_the_status_s_order() {
+    let host = |number| Host::new(number).unwrap();
+    let enrolling = |shard: u32, phase, limit| {
+        let need = Need::Standby;
+        let host = host(12);
+        let state = ShardState::Enrolling { need, phase, host };
+        ShardStatus {
+            limit,
+            ..row(shard, state, None)
+        }
+    };
+    let (window, units) = (Limit::AttachStartsPerWindow, Limit::EnrollInflightMax);
+    let mut status = status();
+    status.shards = vec![
+        enrolling(1, EnrollPhase::Unreserved, Some(window)),
+        enrolling(2, EnrollPhase::Unreserved, Some(units)),
+        enrolling(3, EnrollPhase::Reserved, Some(units)),
+        enrolling(4, EnrollPhase::Unreserved, None),
+    ];
+    let unit = |shard: u32, number| (Shard::new(shard).unwrap(), host(number));
+    status.holders = Some(vec![unit(7, 14), unit(4, 12)]);
+    let context = Context {
+        classes: &ROWS[..4],
+        ..context(StoreAlarm::Clear)
+    };
+    let rendered = document(&status, &part(), &context);
+    let rows = rendered["shards"].as_array().unwrap();
+    let limits: Vec<&Value> = rows.iter().map(|row| &row["limit"]).collect();
+    let (window, units) = (json!("AttachStartsPerWindow"), json!("EnrollInflightMax"));
+    assert_eq!(limits, [&window, &units, &units, &Value::Null]);
+    assert_eq!(
+        rendered["unit_holders"],
+        json!([{ "shard": 7, "host": 14 }, { "shard": 4, "host": 12 }])
+    );
+    let printed = line(&status, &context);
+    let counted = " blockers=- limits=AttachStartsPerWindow:1,EnrollInflightMax:2 census=2 ";
+    assert!(printed.contains(counted), "{printed}");
+    status.holders = None;
+    let unread = document(&status, &part(), &context);
+    assert_eq!(unread["unit_holders"], Value::Null);
 }
 
 /// The line counts every shard a blocker holds and lists the blockers by name, and names the operator hold and the
@@ -534,8 +961,8 @@ fn the_line_counts_each_blocker_and_names_every_hold_and_source() {
     assert_eq!(
         line(&status, &context(StoreAlarm::Clear)),
         "tick=5 zone=1 shards=4 states=NoCandidate:2,OwnerUnknown:1,Protected:1 \
-         blockers=CensusFull:2,OwnerNotReady:1 census=2 cap=4 inflight=1 holds=warm_up,zone_host,operator \
-         complete=reports,instances,volumes,store client=Admitted"
+         blockers=CensusFull:2,OwnerNotReady:1 limits=- census=2 cap=4 inflight=1 owed=0 \
+         holds=warm_up,zone_host,operator complete=reports,instances,volumes,store client=Admitted"
     );
 }
 
@@ -554,6 +981,8 @@ fn every_state_is_named_by_its_variant() {
         ShardState::NoCandidate,
         ShardState::Closed,
         ShardState::StandbyUnknown,
+        ShardState::StandbySilent,
+        ShardState::StandbyUnhealthy,
         ShardState::OwnerUnknown,
         ShardState::VolumeImpaired,
         ShardState::LossUnconfirmed,
@@ -573,12 +1002,13 @@ fn every_state_is_named_by_its_variant() {
     }
 }
 
-fn open(path: &Path) -> File {
-    OpenOptions::new()
+fn open(path: &Path) -> HeldDirectory {
+    let directory = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY)
         .open(path)
-        .unwrap()
+        .unwrap();
+    HeldDirectory::duplicate(directory.as_fd()).unwrap()
 }
 
 fn tick_of(path: &Path) -> Value {
@@ -676,6 +1106,153 @@ fn a_link_at_a_staged_name_keeps_its_target_bytes() {
     }
 }
 
+/// `files` panics if `directory` contains a subdirectory.
+fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
+    let names = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name());
+    names
+        .map(|name| {
+            let bytes = fs::read(directory.join(&name)).unwrap();
+            (name.to_string_lossy().into_owned(), bytes)
+        })
+        .collect()
+}
+
+/// `RLIMIT_NOFILE` belongs to the process, so the case runs alone in a process of this test binary.
+/// The case closes descriptor 0 and sets `RLIMIT_NOFILE` to the lowest free descriptor above 2.
+/// The staged file opens at descriptor 0. Duplication fails with `EMFILE` because `RLIMIT_NOFILE` equals the
+/// lowest free descriptor.
+#[test]
+fn a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate() {
+    const ID: &str = "status::tests::a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate";
+    const MARK: &str = "KESTRIKE_RECONCILER_FULL_TABLE_CASE";
+    if std::env::var(MARK).ok().as_deref() != Some(ID) {
+        crate::fixture_tests::run_alone(
+            std::process::Command::new("timeout")
+                .args(["--kill-after=5s", "90s"])
+                .arg(std::env::current_exe().expect("the test executable has a path"))
+                .env(MARK, ID),
+            ID,
+        );
+        return;
+    }
+    let scratch = Scratch::new("publish-full-table");
+    let directory = open(scratch.path());
+    publish(&directory, &json!({ "tick": 1 }), Some(b"sealed-1")).unwrap();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is writable for one `rlimit`.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    let free = directory.as_fd().try_clone_to_owned().unwrap();
+    let full = libc::rlimit {
+        rlim_cur: libc::rlim_t::try_from(free.as_raw_fd()).unwrap(),
+        ..limit
+    };
+    drop(free);
+    // SAFETY: The isolated case has exclusive use of descriptor 0 and releases it for the staged file.
+    assert_eq!(unsafe { libc::close(0) }, 0);
+    // SAFETY: `full` is one initialized `rlimit`, and the lowered limit stays inside this one-case process.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &full) }, 0);
+    let duplicate = directory.as_fd().try_clone_to_owned().map(drop);
+    let published = publish(&directory, &json!({ "tick": 2 }), Some(b"sealed-2"));
+    // SAFETY: `limit` is one initialized `rlimit`.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    assert_eq!(
+        duplicate.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EMFILE)),
+        "premise: a duplicate finds no free descriptor"
+    );
+    assert_eq!(
+        (
+            published.map_err(|error| error.to_string()),
+            files(scratch.path())
+        ),
+        (
+            Ok(()),
+            BTreeMap::from([
+                (JSON.to_owned(), b"{\n  \"tick\": 2\n}\n".to_vec()),
+                (SEALED.to_owned(), b"sealed-2".to_vec())
+            ])
+        )
+    );
+}
+
+#[test]
+fn a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory() {
+    const ID: &str = "status::tests::a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Scratch::new("covered-publish");
+    let [state, decoy] = ["state", "decoy"].map(|name| scratch.path().join(name));
+    for path in [&state, &decoy] {
+        fs::create_dir(path).unwrap();
+    }
+    let directory = open(&state);
+    let Some(_cover) = covered(directory.as_fd(), &decoy) else {
+        return;
+    };
+    let published = publish(&directory, &json!({ "tick": 1 }), Some(b"sealed-1"));
+    let document = b"{\n  \"tick\": 1\n}\n".to_vec();
+    assert_eq!(
+        (
+            published.map_err(|error| error.to_string()),
+            files(&state),
+            files(&decoy)
+        ),
+        (
+            Ok(()),
+            BTreeMap::from([
+                (JSON.to_owned(), document),
+                (SEALED.to_owned(), b"sealed-1".to_vec())
+            ]),
+            BTreeMap::new()
+        ),
+        "(a publish with a seal, the held directory's files, the files of the directory the descriptor's \
+         path leads to)"
+    );
+    println!("body ran {ID}");
+}
+
+#[test]
+fn a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory() {
+    const ID: &str = "status::tests::a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Scratch::new("covered-unlink");
+    let [state, decoy] = ["state", "decoy"].map(|name| scratch.path().join(name));
+    for path in [&state, &decoy] {
+        fs::create_dir(path).unwrap();
+        fs::write(path.join(".status.json.staged"), b"a stage a run left").unwrap();
+        fs::write(path.join(SEALED), b"sealed-0").unwrap();
+    }
+    let kept = files(&decoy);
+    let directory = open(&state);
+    let Some(_cover) = covered(directory.as_fd(), &decoy) else {
+        return;
+    };
+    let published = publish(&directory, &json!({ "tick": 2 }), None);
+    let document = b"{\n  \"tick\": 2\n}\n".to_vec();
+    assert_eq!(
+        (
+            published.map_err(|error| error.to_string()),
+            files(&state),
+            files(&decoy)
+        ),
+        (Ok(()), BTreeMap::from([(JSON.to_owned(), document)]), kept),
+        "(a publish with no seal over a left stage and an earlier seal, the held directory's files, the \
+         files of the directory the descriptor's path leads to)"
+    );
+    println!("body ran {ID}");
+}
+
 /// The deploy gate renders its state and reason under their variant names, a gate with no reason writes `null` for
 /// the reason, and a tick with no gate writes `null`.
 #[test]
@@ -694,7 +1271,7 @@ fn the_gate_renders_its_state_and_reason_and_null_without_one() {
         ),
     ] {
         status.gate = gate;
-        let document = document(&status, &context(StoreAlarm::Clear));
+        let document = document(&status, &part(), &context(StoreAlarm::Clear));
         assert_eq!(document["gate"], rendered, "{gate:?}");
     }
 }

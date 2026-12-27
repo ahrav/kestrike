@@ -5,7 +5,7 @@
 #[cfg(target_os = "linux")]
 use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN};
 use super::chaos_checks::{CONTROLS, JUDGES, VALIDATOR_ROOT, contract, contract_command};
-use super::push::{Fixture, finished};
+use super::push::{Fixture, finished, masked};
 #[cfg(target_os = "linux")]
 use super::push::{ROW_LOCK, ZERO};
 
@@ -30,13 +30,48 @@ fn each_destination_compares_complete_findings_with_its_own_base() {
     let empty = validator(&fx, "");
     let one = validator(&fx, "row: stale-receipt: run: old\n");
     let tip = fx.commit(&[(CONTROLS, "changed\n")]);
+    let old = "chaos/ledger.json: row: stale-receipt: run: old";
+    let label = |base: &str| {
+        format!(
+            "{}: refs/heads/x: remote base {}",
+            contract_command(),
+            &base[..12]
+        )
+    };
     for (head, base, pass) in [(&tip, &one, true), (&tip, &empty, false)] {
         let run = fx.push(&[(head, base)]);
         assert_eq!(run.code, Some(i32::from(!pass)), "{}", run.stderr);
+        assert_eq!(run.stderr.contains(&format!("new: {old}")), !pass);
+        let marked = format!("pre-push: {}: on the base as well: {old}\n", label(base));
         assert_eq!(
+            run.stderr.matches(&marked).count(),
+            usize::from(pass),
+            "{}",
             run.stderr
-                .contains("new: chaos/ledger.json: row: stale-receipt: run: old"),
-            !pass
+        );
+        assert_eq!(run.stderr.matches(old).count(), 1, "{}", run.stderr);
+        if pass {
+            let counts = run
+                .stderr
+                .find("findings: tip 1, base 1\n")
+                .expect("the push prints the line of the two counts");
+            assert!(Some(counts) < run.stderr.find(&marked), "{}", run.stderr);
+        }
+        assert_eq!(run.stdout, "");
+        let shown = masked(&run.stderr);
+        let tip_end = format!("pre-push: {}: {}: N s\n", &head[..12], contract_command());
+        let base_end = format!("pre-push: {}: N s\n", label(base));
+        assert_eq!(
+            [&tip_end, &base_end].map(|line| shown.matches(line.as_str()).count()),
+            [1, 1],
+            "{}",
+            run.stderr
+        );
+        assert!(
+            shown.find(&tip_end) < shown.find(&format!("{}\n", label(base)))
+                && shown.find(&base_end) < shown.find("findings: tip 1"),
+            "{}",
+            run.stderr
         );
     }
     let input = format!("HEAD {tip} refs/heads/one {one}\nHEAD {tip} refs/heads/two {empty}\n");
@@ -57,6 +92,30 @@ fn each_destination_compares_complete_findings_with_its_own_base() {
         "the contract alone takes no shared lock"
     );
     assert_eq!(fx.worktrees(), 1);
+    let both = fx.commit(&[
+        (
+            "findings",
+            "row: stale-receipt: run: old\nrow: stale-receipt: run: fresh\n",
+        ),
+        ("validator-exit", "1"),
+    ]);
+    let run = fx.push(&[(&both, &one)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        run.failures(),
+        [format!(
+            "{}: new: chaos/ledger.json: row: stale-receipt: run: fresh",
+            label(&one)
+        )],
+        "{}",
+        run.stderr
+    );
+    let marked = format!("pre-push: {}: on the base as well: {old}\n", label(&one));
+    assert!(run.stderr.contains(&marked), "{}", run.stderr);
+    for finding in ["run: old", "run: fresh"] {
+        assert_eq!(run.stderr.matches(finding).count(), 1, "{}", run.stderr);
+    }
+    assert_eq!(run.stdout, "");
 }
 
 /// The contract row requires each base finding to match `row: rule: detail`. The hook also rejects
@@ -114,10 +173,19 @@ fn an_unavailable_old_tip_refuses_even_when_origin_main_equals_the_tip() {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let failures = run.failures();
     assert_eq!(failures.len(), 2, "{}", run.stderr);
-    assert!(failures.iter().all(|line| {
-        line.contains("remote base 0123456789ab: git merge-base --is-ancestor")
-            && line.ends_with("ended with exit status: 128")
-    }));
+    let read = "git merge-base --is-ancestor";
+    let unnamed = "selected by an input of the chaos contract or a remote commit this clone lacks";
+    assert!(
+        failures[0].contains(&format!("remote base 0123456789ab: {read}"))
+            && failures[1].contains(&format!("remote base 0123456789ab: {unnamed}: {read}")),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        failures
+            .iter()
+            .all(|line| line.ends_with("ended with exit status: 128"))
+    );
     assert_eq!(fx.worktrees(), 1);
 }
 
@@ -189,16 +257,33 @@ fn only_newly_failing_named_cases_refuse_the_judges_row() {
     let same = fx.push(&[(&tip, &red)]);
     assert_eq!(same.code, Some(0), "{}", same.stderr);
     assert_eq!(same.stdout, "");
+    let marked = format!(
+        "pre-push: {JUDGES_RUN}: refs/heads/x: remote base {}: on the base as well: chaos_case\n",
+        &red[..12]
+    );
+    assert_eq!(same.stderr.matches(&marked).count(), 1, "{}", same.stderr);
     let new = fx.push(&[(&tip, &green)]);
     assert_eq!(new.code, Some(1), "{}", new.stderr);
-    assert!(new.failures()[0].ends_with("new: chaos_case"));
+    assert!(
+        !new.stderr.contains("on the base as well"),
+        "{}",
+        new.stderr
+    );
+    assert_eq!(
+        new.failures(),
+        [format!(
+            "{JUDGES_RUN}: refs/heads/x: remote base {}: selected by {CONTROLS}: new: chaos_case",
+            &green[..12]
+        )],
+        "{}",
+        new.stderr
+    );
     assert_eq!(new.stdout, failed, "a refused row replays its tip's output");
 }
 
 /// The hook starts a base's launcher only where the tip's history holds the base and the base's
 /// tree holds the ledger. For a base older than the ledger and for a base outside the tip's
-/// history, each finding at the tip is new, and a refused row replays the tip's output on
-/// standard output.
+/// history, each finding at the tip is new.
 #[test]
 fn a_base_outside_the_tips_history_or_older_than_the_ledger_starts_no_launcher() {
     const STARTED: &str = "echo started >> \"$STUB_LOG.base\"\n";
@@ -229,6 +314,14 @@ fn a_base_outside_the_tips_history_or_older_than_the_ledger_starts_no_launcher()
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         assert!(run.stderr.contains(&skipped), "{}", run.stderr);
         assert_eq!(run.stdout, "");
+        let shown = masked(&run.stderr);
+        let ended = format!("pre-push: {}: {}: N s\n", &clean[..12], contract_command());
+        assert_eq!(shown.matches(&ended).count(), 1, "{}", run.stderr);
+        assert!(
+            !shown.contains(&format!("pre-push: {label}: N s\n")),
+            "{}",
+            run.stderr
+        );
         let run = fx.push(&[(&found, base)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
         assert!(run.stderr.contains(&skipped), "{}", run.stderr);
@@ -241,7 +334,7 @@ fn a_base_outside_the_tips_history_or_older_than_the_ledger_starts_no_launcher()
             "{}",
             run.stderr
         );
-        assert_eq!(run.stdout, finding);
+        assert_eq!(run.stdout, "");
         assert_eq!(fx.worktrees(), 1);
     }
     assert_eq!(fx.lines(".base"), [""; 0], "a base's launcher started");
@@ -262,7 +355,7 @@ fn unported(fx: &Fixture) -> String {
 /// When Git lists only the ledger among `chaos/ledger.json` and [`VALIDATOR_ROOT`] in the base's
 /// tree, the hook compares the tip with an empty base report and the log of the base's launcher
 /// stays empty: a tip whose validator prints nothing passes, and each finding of a tip refuses
-/// the push as new and replays the tip's output.
+/// the push as new.
 #[test]
 fn a_base_that_holds_the_ledger_and_predates_the_validator_starts_no_launcher() {
     let fx = Fixture::new();
@@ -296,7 +389,7 @@ fn a_base_that_holds_the_ledger_and_predates_the_validator_starts_no_launcher() 
         "{}",
         run.stderr
     );
-    assert_eq!(run.stdout, finding);
+    assert_eq!(run.stdout, "");
     assert_eq!(fx.worktrees(), 1);
     assert_eq!(fx.lines(".base"), [""; 0], "the base's launcher started");
 }
@@ -394,7 +487,7 @@ fn a_base_older_than_the_judges_library_starts_no_cases() {
         [
             links.to_owned(),
             format!(
-                "{label}: incomplete comparison: the base ran no case chaos_case, which fails at the tip"
+                "{label}: selected by chaos/READINESS.md and 8 more: incomplete comparison: the base ran no case chaos_case, which fails at the tip"
             )
         ],
         "{}",
@@ -458,7 +551,7 @@ fn a_failing_case_is_new_against_a_base_pass_alone_and_incomplete_against_an_ign
         let run = fx.push(&[(&tip, base)]);
         let expected: Vec<String> = refusal
             .iter()
-            .map(|reason| format!("{judges} {}: {reason}", &base[..12]))
+            .map(|reason| format!("{judges} {}: selected by {CONTROLS}: {reason}", &base[..12]))
             .collect();
         assert_eq!(run.failures(), expected, "{}", run.stderr);
         assert_eq!(
@@ -520,7 +613,10 @@ fn a_truncated_base_case_report_refuses_the_row_and_leaves_no_worktree_or_held_l
         assert_eq!(run.code, Some(1), "{}", run.stderr);
         assert_eq!(
             run.failures(),
-            [format!("{judges} {}: {reason}", &base[..12])],
+            [format!(
+                "{judges} {}: selected by {CONTROLS}: {reason}",
+                &base[..12]
+            )],
             "{}",
             run.stderr
         );

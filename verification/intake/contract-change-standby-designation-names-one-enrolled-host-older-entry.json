@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-designation-names-one-enrolled-host-older-entry",
+  "kind": "contract-change",
+  "changed": "The invariant of standby-designation-names-one-enrolled-host says which gone entry of a full record is removable for a candidate's attach. It called removable each gone entry that binds an instance and whose removal makes no attach, detach or force-detach the latest event of another host. VolumeRecord::removable_gone in failover/records.rs now also keeps every gone entry of another host that stands behind an older attach or ended entry of its own host, so a candidate whose volume record is full and holds no other gone entry reads Closed. No writer leaves such a record, because a host takes no new entry while the record holds its attach or ended entry (own_entry_closed in failover/standbys.rs); the decoder admits one.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-designation-names-one-enrolled-host",
+    "reason": "The invariant states the change in \"stands behind no older attach or ended entry of its host\". failover::reconcile_deposition_tests::a_gone_entry_behind_an_older_entry_of_its_host_is_no_shed_candidate reads Closed::of as EntryCap for a host with no entry over each of its six full records, where the kept gone entry is the only one, and as no bound where another host's removable gone entry stands beside it."
+  }
+}

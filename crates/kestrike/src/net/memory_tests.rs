@@ -1608,7 +1608,7 @@ fn roomed<R>(
     assert!(stands, "{name}: the build over the room stands");
 }
 
-/// The room of the release board, of a request table, of the source slots and of the engine client's wire slots, fetch core and upload core, each held to the same three properties: every reservation of it returns the allocator's refusal and keeps nothing; the room asks the allocator for exactly the bytes its build charges; and the build over the room allocates nothing, charges what the standing build charges, and gives what that build gives. The reservations are counted by hand: the board's counts and the words of its marks; the table's records, their free list and its peers' counts; the slots' one block; the wire slots' routes and the words of their busy bits; the fetch core's marks' words, its timers' four blocks, its list and its fragment holders; the upload core's live list, its timers' four blocks, the words of its two marks and its runnable list. The scripted refusal stands in a test build with debug assertions alone.
+/// The room of the release board, of a request table, of the source slots and of the engine client's wire slots, fetch core and upload core, each held to the same three properties: every reservation of it returns the allocator's refusal and keeps nothing; the room asks the allocator for exactly the bytes its build charges; and the build over the room allocates nothing, charges what the standing build charges, and gives what that build gives. The reservations are counted by hand: the board's counts and the words of its marks; the table's records, their free list and its peers' counts; the slots' one block; the wire slots' seven blocks, their routes, the identities kept for the requests the client ended, their due bits, and the words of their busy bits, their refusal marks, their armed bits and their uploads' bits; the fetch core's marks' words, its timers' four blocks, its list and its fragment holders; the upload core's live list, its timers' four blocks, the words of its two marks and its runnable list. The board is held at 70 slots and at 64, and the fetch core over tables of 70 slots and of 64: at 64 the marks of each, one for each slot and one behind them, take a word more than the slots' own. The scripted refusal stands in a test build with debug assertions alone.
 ///
 /// The case rejects a block of a room left to an allocation that ends the process where the allocator refuses it, a block the build over a room allocates itself, and a room of another size than its build charges: one too small, which its fill grows, and one too large, which asks the allocator for more than the charge.
 #[cfg(debug_assertions)]
@@ -1620,13 +1620,16 @@ fn each_room_returns_the_allocator_s_refusal_asks_for_its_build_s_charge_and_is_
     use super::memory::{ValidEndpointConfig, source_room, sources_over};
     use super::upload::{UploadConfig, UploadCore};
     const SLOTS: u32 = 70;
-    let charge = Releases::charge(SLOTS);
-    let reserve = || Releases::room(SLOTS).ok();
-    roomed("the release board", 2, charge, reserve, |room| {
-        let mut budget = EngineBudget::new(charge);
-        let board = Releases::over(room, &mut budget);
-        board.is_ok_and(|board| board.check(SLOTS).is_ok()) && budget.used() == charge
-    });
+    // The board keeps one mark more than it has slots, so at 64 slots its marks take a second word.
+    for slots in [SLOTS, 64] {
+        let charge = Releases::charge(slots);
+        let reserve = || Releases::room(slots).ok();
+        roomed("the release board", 2, charge, reserve, |room| {
+            let mut budget = EngineBudget::new(charge);
+            let board = Releases::over(room, &mut budget);
+            board.is_ok_and(|board| board.check(slots).is_ok()) && budget.used() == charge
+        });
+    }
     let arena = packet_arena(&packet_config(6, 16384));
     let valid: ValidEndpointConfig<u32> = config().validate(arena.config()).unwrap();
     let charge = valid.charge();
@@ -1658,13 +1661,13 @@ fn each_room_returns_the_allocator_s_refusal_asks_for_its_build_s_charge_and_is_
     );
     // The engine client's own tables over a request table of `SLOTS` slots and one peer, each over a namespace and a board of its own, made ahead of the measure.
     let mut roomy = EngineBudget::new(1 << 24);
-    let boards: [Releases; 4] =
+    let boards: [Releases; 5] =
         std::array::from_fn(|_| Releases::new(SLOTS, &mut roomy).expect("a board"));
     let table = || RequestTable::<ClientRequest>::new(SLOTS, 1, SLOTS);
     let wired = table();
     let charge = ClientRequests::charge(&wired).expect("a charge that forms");
     let reserve = || ClientRequests::room(SLOTS, 1, SLOTS).ok();
-    roomed("the wire slots", 2, charge, reserve, |room| {
+    roomed("the wire slots", 7, charge, reserve, |room| {
         let mut budget = EngineBudget::new(charge);
         let requests = ClientRequests::over(wired, &boards[0], room, &mut budget);
         requests.is_ok() && budget.used() == charge
@@ -1686,6 +1689,25 @@ fn each_room_returns_the_allocator_s_refusal_asks_for_its_build_s_charge_and_is_
         let core = FetchCore::over(fetch, room, held, &mut requests, &mut budget);
         core.is_ok() && budget.used() == charge
     });
+    // The fetch core keeps one mark more than its table has slots, so over a table of 64 slots its marks take a second word.
+    let small = RequestTable::<ClientRequest>::new(64, 1, 64);
+    let mut requests = ClientRequests::new(small, &boards[4], &mut roomy).expect("a namespace");
+    let charge = FetchCore::charge(&fetch, 64).expect("a charge that forms");
+    let reserve = || {
+        let room = FetchCore::room(64).ok()?;
+        Some((room, FetchCore::holders(&fetch, 64).ok()?))
+    };
+    roomed(
+        "the fetch core at 64 slots",
+        7,
+        charge,
+        reserve,
+        |(room, held)| {
+            let mut budget = EngineBudget::new(charge);
+            let core = FetchCore::over(fetch, room, held, &mut requests, &mut budget);
+            core.is_ok() && budget.used() == charge
+        },
+    );
     let upload = UploadConfig {
         retry_us: 1_000,
         attempts: 3,

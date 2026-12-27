@@ -237,6 +237,7 @@ impl Wire for FakeTable {
         };
         let lost = Lost {
             at: LostAt::Exchange,
+            step: None,
             kind: ErrorKind::TimedOut,
         };
         match plant {

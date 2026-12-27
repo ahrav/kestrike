@@ -460,7 +460,12 @@ fn every_recorded_row_belongs_to_a_case_of_this_file() {
     assert_eq!(named, CASES);
 }
 
-const STATED: [(&str, &str); 44] = [
+/// The difference that each row of a symbol its source does not declare names: the script's
+/// sentence ends `outside docstrings and test items`, and a Rust source holds no docstring.
+const UNDECLARED: &str = "the library's sentence for a symbol its source does not declare, `outside \
+                          test items`, where the script wrote `outside docstrings and test items`";
+
+const STATED: [(&str, &str); 49] = [
     (
         "a calibration term that is a text",
         "a frame member of another type than the frame's check admits (370)",
@@ -594,8 +599,13 @@ const STATED: [(&str, &str); 44] = [
         "row classes that are a text",
         "a frame member of another type than the frame's check admits (358)",
     ),
+    ("symbol gated", UNDECLARED),
+    ("symbol no declaration", UNDECLARED),
+    ("symbol undeclared", UNDECLARED),
     ("term a list", "a fault's sentence (369)"),
     ("term an object", "a fault's sentence (369)"),
+    ("the anchor breaks before the value", UNDECLARED),
+    ("the moved link under a fresh cache", UNDECLARED),
     ("unit a list", "a fault's sentence (339)"),
     ("unit an object", "a fault's sentence (339)"),
 ];

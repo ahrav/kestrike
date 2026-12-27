@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::failover::assignment::hmac;
-use crate::failover::attachments::{ControlPlane, Unlisted};
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::reconcile_tests::Provisioner;
@@ -68,7 +68,7 @@ pub(super) fn condition(state: ListedVolumeState, status: VolumeStatus) -> Volum
     VolumeCondition { state, status }
 }
 
-pub(super) fn in_use() -> VolumeCondition {
+pub(crate) fn in_use() -> VolumeCondition {
     condition(ListedVolumeState::InUse, VolumeStatus::Ok)
 }
 
@@ -76,7 +76,11 @@ pub(super) fn error() -> VolumeCondition {
     condition(ListedVolumeState::Error, VolumeStatus::Impaired)
 }
 
-fn period() -> NonZeroU64 {
+pub(super) fn unvalued() -> VolumeCondition {
+    condition(ListedVolumeState::InUse, VolumeStatus::InsufficientData)
+}
+
+pub(crate) fn period() -> NonZeroU64 {
     NonZeroU64::new(REPORT_PERIOD_US).unwrap()
 }
 
@@ -123,6 +127,17 @@ pub(crate) struct Fixture {
     pub(crate) digests: BTreeMap<u64, [u8; 32]>,
     /// The self-suspicion dwell each host's report names, per host; a host absent from the map names none.
     pub(crate) suspects: BTreeMap<u64, u64>,
+    /// Each entry supplies the keyed host's report health; a missing entry yields `None`.
+    pub(crate) health: BTreeMap<u64, crate::failover::report::Health>,
+    pub(crate) stated: BTreeMap<u64, InstanceId>,
+    /// Whether each report the fixture seals holds its host's wait entries ([`Fixture::waits`]), as the report of a
+    /// host whose standby processes run does. A fixture built with [`Fixture::new`] seals none.
+    pub(crate) waiting: bool,
+    /// The waits that publish nothing, by host number and shard: each is a waiting process that does not run, so
+    /// the host's reports hold no wait entry for the shard.
+    pub(crate) stopped: std::collections::BTreeSet<(u64, u32)>,
+    pub(crate) refusing: std::collections::BTreeSet<(u64, u32)>,
+    pub(crate) owners_serve: bool,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
 }
@@ -142,8 +157,15 @@ impl Fixture {
                 spare: None,
                 ..record()
             };
-            provisioner.create_shard(created).unwrap();
-            reconciler.provision(volume(shard), layout()).unwrap();
+            provisioner.create_shard_witnessed(created).unwrap();
+            reconciler
+                .provision(
+                    id(shard),
+                    volume(shard),
+                    layout(),
+                    crate::failover::records::Reach::Shared,
+                )
+                .unwrap();
             let attached = reconciler.record_attach(volume(shard), created.owner, ERA);
             attached.unwrap();
             let read = owner
@@ -185,6 +207,12 @@ impl Fixture {
             headroom: unavailable_headroom(),
             digests: BTreeMap::new(),
             suspects: BTreeMap::new(),
+            health: BTreeMap::new(),
+            stated: BTreeMap::new(),
+            waiting: true,
+            stopped: std::collections::BTreeSet::new(),
+            refusing: std::collections::BTreeSet::new(),
+            owners_serve: false,
             writers,
             elapsed: 0,
         }
@@ -203,10 +231,32 @@ impl Fixture {
         };
         state.build.digest = self.digests.get(&number).copied();
         state.detector.self_suspect_us = self.suspects.get(&number).copied();
+        state.instance = self.stated.get(&number).copied();
+        state.health = self.health.get(&number).copied();
         self.elapsed += REPORT_PERIOD_US;
+        // The host preserves all supplied `entries`. For each remaining volume, a serving entry takes precedence over
+        // a wait across shards.
+        let mut sealed = entries.to_vec();
+        let waits = if self.waiting {
+            self.waits(number)
+        } else {
+            Vec::new()
+        };
+        let serves = if self.owners_serve {
+            self.serves(number)
+        } else {
+            Vec::new()
+        };
+        let owned = |wait: &VolumeEntry| serves.iter().any(|entry| entry.volume == wait.volume);
+        let waits: Vec<VolumeEntry> = waits.into_iter().filter(|wait| !owned(wait)).collect();
+        for wait in waits.into_iter().chain(serves) {
+            if !sealed.iter().any(|entry| entry.volume == wait.volume) {
+                sealed.push(wait);
+            }
+        }
         let writer = self.writers.get_mut(&number).unwrap();
         writer
-            .seal(&state, entries, self.elapsed, self.elapsed)
+            .seal(&state, &sealed, self.elapsed, self.elapsed)
             .unwrap()
     }
 
@@ -215,9 +265,83 @@ impl Fixture {
         self.world.reports.insert(host(number), bytes);
     }
 
+    /// The wait entries host `number` seals, as a host that runs its processes does: for each shard of another
+    /// owner whose active volume holds the host's enrolled pair for a live attach, the entry
+    /// `host::recover::standing` builds for that wait, in phase `Standby` as the host agent seals it. A wait in
+    /// `stopped` gives none.
+    pub(crate) fn waits(&self, number: u64) -> Vec<VolumeEntry> {
+        use crate::failover::poll::Holder;
+        use crate::failover::records::{Record, VolumeRecord};
+        // The store's held bytes, read past its request path: the read arms no fault and counts as no request.
+        let held = self.store.0.borrow();
+        let stored = |key: Key| held.current(&key).map(|item| item.value.clone());
+        let waiting = host(number);
+        let mut entries = Vec::new();
+        for shard in 1..=self.shards {
+            let record = stored(Key::Shard(id(shard)));
+            let Some(Ok(record)) = record.map(|bytes| ShardRecord::decode(&bytes)) else {
+                continue;
+            };
+            let volume = stored(Key::Volume(record.active));
+            let Some(Ok(volume)) = volume.map(|bytes| VolumeRecord::decode(&bytes)) else {
+                continue;
+            };
+            let volume = &volume;
+            let stopped = self.stopped.contains(&(number, shard));
+            let waits = record.owner != waiting && volume.enrolled(waiting).is_some();
+            if !waits || stopped {
+                continue;
+            }
+            let holder = Holder {
+                volume: record.active,
+                host: waiting,
+                instance: instance(number),
+            };
+            let run = crate::host::link::tests::run(1);
+            let status = crate::host::recover::standing(
+                (&holder, record.shard, run),
+                (volume, &record),
+                None,
+                self.refusing.contains(&(number, shard)),
+            );
+            entries.push(VolumeEntry {
+                phase: Some(status.phase),
+                ..status.entry.unwrap()
+            });
+        }
+        entries
+    }
+
+    pub(crate) fn serves(&self, number: u64) -> Vec<VolumeEntry> {
+        use crate::failover::records::Record;
+        let held = self.store.0.borrow();
+        let records = (1..=self.shards).filter_map(|shard| {
+            let item = held.current(&Key::Shard(id(shard)))?;
+            ShardRecord::decode(&item.value).ok()
+        });
+        let owned = records.filter(|record| {
+            let shared = record.reach == crate::failover::records::Reach::Shared;
+            shared && record.owner == host(number) && record.attempts > 0
+        });
+        let serving = |record: ShardRecord| {
+            let (shard, generation) = (record.shard.get(), record.generation.get());
+            VolumeEntry {
+                serving: Some(crate::failover::serving::State::Serving),
+                phase: Some(crate::failover::report::Phase::Serving),
+                ..entry(record.active.as_str(), shard, generation, record.attempts)
+            }
+        };
+        owned.map(serving).collect()
+    }
+
     /// Host `number` seals its next reports under a new boot nonce, with sequences from 1.
     pub(crate) fn reboot(&mut self, number: u64) {
         let writer = Writer::new(host(number), &host_key(number), period()).unwrap();
+        self.writers.insert(number, writer);
+    }
+
+    pub(crate) fn rekey(&mut self, number: u64, key: &[u8; 32]) {
+        let writer = Writer::new(host(number), key, period()).unwrap();
         self.writers.insert(number, writer);
     }
 
@@ -252,7 +376,14 @@ impl Fixture {
     pub(crate) fn spare(&mut self) -> VolumeId {
         let spare = VolumeId::new("vol-0f").unwrap();
         let mut reconciler = reconciler(&self.store);
-        reconciler.provision_for(id(2), spare, layout()).unwrap();
+        reconciler
+            .provision(
+                id(2),
+                spare,
+                layout(),
+                crate::failover::records::Reach::Shared,
+            )
+            .unwrap();
         let attached = reconciler.record_attach(spare, host(1), ERA).unwrap();
         let held = owner(&self.store).read::<ShardRecord>(Key::Shard(id(2)));
         let target = Target::of(held.unwrap().value());
@@ -292,7 +423,7 @@ fn records(observation: &Observation, at: usize) -> &ShardRecords {
     records.unwrap().as_ref().unwrap()
 }
 
-fn verdict(observation: &Observation, number: u64) -> HostEvidence {
+pub(super) fn verdict(observation: &Observation, number: u64) -> HostEvidence {
     let hosts = &zone(observation).hosts;
     let view = hosts.iter().find(|view| view.entry.host == host(number));
     view.unwrap().verdict
@@ -494,6 +625,30 @@ fn a_tick_that_ends_at_the_directory_counts_as_an_unanswered_read() {
     assert_eq!(verdict(&observation, 1), HostEvidence::Unknown);
     let observation = fixture.observe(START + 160 * S);
     assert_eq!(verdict(&observation, 1), HostEvidence::Lost);
+}
+
+#[test]
+fn the_second_report_behind_a_survey_pause_is_measured_and_one_behind_a_failed_read_is_not() {
+    use crate::failover::zone_loop::evidence::LISTING_GAP_TICKS;
+    let gap = |observation: &Observation| zone(observation).hosts[0].gap_us;
+    let mut fixture = Fixture::new(1, 1);
+    let tick_us = fixture.zone.bounds.config().tick_us;
+    fixture.observe(START);
+    let resumed = START + (LISTING_GAP_TICKS + 1) * tick_us;
+    fixture.publish(1, &[]);
+    assert_eq!(gap(&fixture.observe(resumed)), None, "the first report");
+    fixture.publish(1, &[]);
+    let second = resumed + tick_us;
+    assert_eq!(gap(&fixture.observe(second)), Some(tick_us));
+
+    fixture.world.faults.reports.insert(host(1));
+    assert_eq!(gap(&fixture.observe(second)), None, "the failed read");
+    fixture.world.faults.reports.clear();
+    fixture.publish(1, &[]);
+    let third = second + tick_us;
+    assert_eq!(gap(&fixture.observe(third)), None, "behind the failed read");
+    fixture.publish(1, &[]);
+    assert_eq!(gap(&fixture.observe(third + tick_us)), Some(tick_us));
 }
 
 #[test]
@@ -738,10 +893,15 @@ fn a_report_entry_counts_for_a_shard_only_at_the_shard_records_tenure() {
     };
     let open = Client::open(AsProvisioner(fixture.store.clone()), MemLog::default());
     Reconciler::new(open.unwrap())
-        .create_shard(unbumped)
+        .create_shard_witnessed(unbumped)
         .unwrap();
     reconciler(&fixture.store)
-        .provision(volume(4), layout())
+        .provision(
+            id(4),
+            volume(4),
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
         .unwrap();
     fixture.shards = 4;
     let generation = record().generation.get();
@@ -1396,10 +1556,10 @@ fn an_unread_shard_leaves_every_volume_judgement_incomplete() {
     fixture.store.schedule(Arm::Unavailable);
     let observation = fixture.observe(START + 10 * S);
     let shards = &zone(&observation).shards;
-    assert!(shards[0].records.is_err());
-    let second = records(&observation, 1);
-    assert_eq!(second.judgement.health, Some(Health::Lost));
-    assert!(!second.judgement.complete);
+    assert!(shards[1].records.is_err());
+    let read = records(&observation, 0);
+    assert_eq!(read.judgement.health, Some(Health::Lost));
+    assert!(!read.judgement.complete);
 }
 
 #[test]
@@ -1427,7 +1587,7 @@ fn an_absent_active_volume_record_fails_its_shard() {
         ..record()
     };
     Reconciler::new(open.unwrap())
-        .create_shard(created)
+        .create_shard_witnessed(created)
         .unwrap();
     fixture.shards = 3;
     let observation = fixture.observe(START);
@@ -1975,4 +2135,45 @@ fn a_refused_succession_counts_as_an_unanswered_read() {
     }
     let observation = fixture.tick(Ok(newer), START + 150 * S);
     assert_eq!(verdict(&observation, 1), HostEvidence::Lost);
+}
+
+#[test]
+fn each_tick_starts_its_shard_reads_one_shard_on_and_a_short_store_leaves_another_shard_unread() {
+    let mut fixture = Fixture::new(4, 3);
+    let shard_reads = |fixture: &Fixture| -> Vec<u32> {
+        let read = |seen: &Event| match seen {
+            Event::Read(Key::Shard(shard)) => Some(shard.get()),
+            _ => None,
+        };
+        fixture.world.events().iter().filter_map(read).collect()
+    };
+    let mut starts = Vec::new();
+    for step in 0..4 {
+        fixture.world.log.borrow_mut().clear();
+        let observation = fixture.observe(START + step * 10 * S);
+        starts.push(shard_reads(&fixture));
+        let listed: Vec<u32> = (zone(&observation).shards.iter())
+            .map(|view| view.shard.get())
+            .collect();
+        assert_eq!(listed, [1, 2, 3], "step {step}: the view stays ascending");
+    }
+    assert_eq!(starts, [[1, 2, 3], [2, 3, 1], [3, 1, 2], [1, 2, 3]]);
+    fixture.world.log.borrow_mut().clear();
+    fixture.observe(START + 30 * S);
+    assert_eq!(shard_reads(&fixture), [1, 2, 3], "a repeat inside the tick");
+    let mut unread = Vec::new();
+    for step in 4..8 {
+        for _ in 0..7 {
+            fixture.store.schedule(Arm::Pass);
+        }
+        fixture.store.schedule(Arm::Unavailable);
+        let observation = fixture.observe(START + step * 10 * S);
+        fixture.store.0.borrow_mut().unschedule();
+        let failed: Vec<u32> = (zone(&observation).shards.iter())
+            .filter(|view| view.records.is_err())
+            .map(|view| view.shard.get())
+            .collect();
+        unread.push(failed);
+    }
+    assert_eq!(unread, [[1], [2], [3], [1]]);
 }
