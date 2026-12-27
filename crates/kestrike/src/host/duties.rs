@@ -519,6 +519,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     capture: Option<capture::Capture>,
     /// The last view read a shard record that names this tenure.
     viewed_tenure: bool,
+    /// The tenure's last adopted view returned both records.
+    viewed_whole: bool,
     /// The layout the set was built under.
     layout: Option<Layout>,
     /// `unsettled` holds the checkpoints of Publishes with an unknown outcome until an acknowledged own write
@@ -657,6 +659,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             acknowledged: Vec::new(),
             capture: None,
             viewed_tenure: false,
+            viewed_whole: false,
             layout: None,
             unsettled: None,
             wrote: Vec::new(),
@@ -902,6 +905,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             volume: self.records.holder.volume,
             shard: owner.tenure().shard(),
             sent_at: owner.serving_sample(),
+            paired: self.viewed_whole,
         };
         if self.lane.submit(job).is_ok() {
             self.stamp = stamp;
@@ -1130,6 +1134,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             false => (polled, listed, stamp),
         });
         let errors = [volume.as_ref().err(), shard.as_ref().err()];
+        self.viewed_whole = errors == [None, None];
         let refused = (errors.into_iter().flatten())
             .any(|e| matches!(e, StoreError::Codec(_) | StoreError::Absent));
         let ended = client_withdrawn(owner, errors.into_iter().flatten(), now) || refused;

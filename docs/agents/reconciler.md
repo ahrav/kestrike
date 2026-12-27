@@ -1236,7 +1236,16 @@ once each view period, the `view_us` of the owner's configuration file
 or in no role makes the same two reads once a view period (`stand_by` in
 `crates/kestrike/src/host/recover.rs`). Each of them reads `2 / view_us`
 times a second whatever its load: 40 at a `view_us` of 50,000 microseconds
-and 0.8 at the longest one the owner's file admits, 2,500,000. At the
+and 0.8 at the longest one the owner's file admits, 2,500,000. An owner's
+view that finds its volume record at another version than the owner last
+read reads the shard record once more (`Client::read_view` in
+`crates/kestrike/src/storage/store/client.rs`), so an owner makes one read
+more for each of its views that meets a commit of its volume record, and at
+most `3 / view_us` a second: 60 at a `view_us` of 50,000 microseconds and
+1.2 at 2,500,000. Each of these reads is one strongly consistent `GetItem`
+of an item below 4 KB, which DynamoDB counts as one read capacity unit: a
+volume record encodes to at most 951 bytes and a shard record to at most
+313. At the
 default `tick_us` this service reads 0.3 times a second for each shard, so
 one owner at a `view_us` of 50,000 asks 133 times this service's rate for
 its shard.
@@ -1272,7 +1281,9 @@ objects that reach their time to live, and, once the cache is full, the
 evictions that make room for its puts.
 
 A table in the provisioned mode therefore takes a read capacity at or above
-`2 / view_us` for each owner and each waiting host, with this service's rate
+`2 / view_us` for each owner and each waiting host, and one read more for
+each view of an owner that meets a commit of its volume record, with this
+service's rate
 beside it, and a write capacity at or above the owners' writes. The store
 class sends each request once, so a read the table throttles is a failed
 read and a write it throttles ends with an unknown outcome
