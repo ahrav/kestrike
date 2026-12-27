@@ -450,6 +450,12 @@ impl OwnerLock {
     ///   link on a `nosymfollow` mount.
     /// - `PermissionDenied` where the held directory's own descriptor reads a file system type that
     ///   `local_fs::local` refuses, or where that read fails, ahead of any `bind.lock` entry.
+    /// - The error of the held directory's metadata read. Then, each carrying [`OverflowUserRefusal`] and
+    ///   ahead of any `bind.lock` entry: the kind of the error of the open of
+    ///   `/proc/sys/kernel/overflowuid`, of the read of its file system type or of the read of its text;
+    ///   `InvalidData` where the opened file stands on another file system than procfs, or where its text
+    ///   is no user ID in decimal digits with one line feed; and `PermissionDenied` where the directory's
+    ///   owner is the kernel's overflow user ID.
     /// - For an entry that stands, the error of its pin, which follows no final link, then the error of the
     ///   pin's metadata read; then, read on the pin with no open for data, `ELOOP` for a symbolic link and
     ///   `PermissionDenied` for every other entry that is no regular file, a FIFO with or without a reader
