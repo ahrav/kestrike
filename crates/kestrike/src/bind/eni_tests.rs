@@ -1409,7 +1409,7 @@ fn a_host_without_ipv6_reads_the_link_line_alone() {
 
 struct Ordered<'k> {
     kernel: &'k FakeKernel,
-    events: std::cell::RefCell<Vec<String>>,
+    events: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
 }
 
 struct Noted<'k, T: ?Sized> {
@@ -1505,7 +1505,7 @@ fn the_capture_feeds_both_programs_before_it_finishes_either() {
     let fixture = Fixture::new(512);
     let kernel = Ordered {
         kernel: &FakeKernel::new(&fixture.host),
-        events: std::cell::RefCell::default(),
+        events: std::rc::Rc::default(),
     };
     assert!(fixture.host.net_state(&kernel, "ens6").is_ok());
     assert_eq!(
@@ -5406,6 +5406,16 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
         record,
         "beside empty listings, root entries alone whose device name holds U+2003: {spaced:?}"
     );
+    // The seventh field of a line is the entry's reference count as the kernel reads it when it lists the
+    // entry, a counter and no part of the entry's shape. The capture does not read it: root entries at
+    // another count return the record as the roots above do.
+    let counted =
+        format!("{zero} 00 {zero} 00 {zero} ffffffff 00000003 00000000 00200200       lo\n");
+    assert_eq!(
+        captured("", Some(&counted.repeat(2)), "", ""),
+        record,
+        "beside empty listings, root entries alone at another reference count: {counted:?}"
+    );
     // A root's entry holds no source. A line that differs from one in its source alone, or in the prefix
     // length of its source alone, is a route: the kernel lists so a reject route to `::/0` from a source
     // prefix at the metric `ffffffff`, which a caller wrote.
@@ -5422,6 +5432,17 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
             "beside empty listings, a kernel listing that holds {line:?} behind the root entries"
         );
     }
+    // The capture holds the destination of a root's entry to zero by itself, and not through the source,
+    // which it holds to the destination: a line whose destination and source read one address other than
+    // zero, each at the prefix length zero, is a route.
+    let paired = "20010db8000200000000000000000000";
+    let paired =
+        format!("{paired} 00 {paired} 00 {zero} ffffffff 00000001 00000000 00200200       lo\n");
+    assert_eq!(
+        captured("", Some(&format!("{roots}{paired}")), "", ""),
+        tables(),
+        "beside empty listings, a kernel listing that holds {paired:?} behind the root entries"
+    );
     // The kernel's own `multicast ff00::/8` of an ENI that is up, at the metric the kernel gives it, is a
     // route of the kernel's listing and no root's entry: alone behind the root entries, beside listings
     // that hold no route, it refuses.
@@ -5451,7 +5472,8 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 }
 
 /// The capture takes the kernel's listing of the IPv6 routes as the kernel's
-/// own, settled, and behind the run of both `ip` programs. Each row is a
+/// own, settled, behind the run of both `ip` programs, and only where that
+/// listing decides. Each row but the two on an untaken listing is a
 /// namespace with no IPv6 address beside empty IPv6 listings, whose kernel
 /// lists the entries at its tables' roots. The first returns the record
 /// beside three root entries, as a namespace with a third, empty table
@@ -5468,20 +5490,35 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 /// listing more would judge that one and return the record, or leave the
 /// case the mark that stands past the last. Root entries alone under a
 /// census that moves across every listing are not believed either: the
-/// capture takes its six listings of the routes and refuses. A
+/// capture takes its six listings of the routes and refuses, and the case
+/// reads the seventh itself. Nor is a
+/// listing across a deletion the census counts believed where it agrees
+/// with an earlier one under a still census: behind root entries alone
+/// under a still census and the same across a deletion, the next two
+/// listings show the route, and the capture refuses. Beside a route of
+/// the IPv6 listings that lists its table the capture returns the record,
+/// and in a namespace that holds an address and no such route it refuses,
+/// each with the kernel's listing untaken: the case reads, behind the
+/// capture, the one listing it held ready. A
 /// route the ENI gains while the IPv6 program runs refuses as well, in two
 /// rows. In the first the scripted program runs whole where the capture
 /// feeds it, so the row tells the capture's read from one ahead of that
 /// feed, which finds the root entries alone. In the second the fixture's
 /// kernel runs each program at its finish, and the capture finishes the
 /// IPv6 program last, so the route appears behind both feeds and behind
-/// the IPv4 program's end: the row tells the capture's read from one
+/// the IPv4 program's end, an order the row holds as its premise: the row
+/// tells the capture's read from one
 /// between the programs' feeds and their finishes, which finds the root
 /// entries alone as well.
 #[test]
 fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_ip_programs() {
     const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
     const LISTING: &str = "proc/thread-self/net/ipv6_route";
+    const OWN_MULTICAST: &str =
+        "multicast ff00::/8 table local proto kernel metric 256 pref medium\n";
+    const MULTICAST: &str =
+        "multicast ff00::/8 dev ens6 table local proto kernel metric 256 pref medium\n";
+    const TENTATIVE: &str = "fe80000000000000081122fffe334466 02 40 20 c0     ens5\n";
     let roots = ROOT6.repeat(2);
     // The kernel lists a table's routes ahead of the entry at its root: the main table's, then the
     // local table's.
@@ -5530,7 +5567,8 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     listings.all_taken();
     let (fixture, kernel) = namespace();
     // The address table settles in two listings under a still census. Each of the six listings of the
-    // routes then stands across a deletion the census counts.
+    // routes then stands across a deletion the census counts, and a seventh stands ready behind them.
+    let listings = table_reads(&fixture, LISTING, &[roots.as_str(); 7]);
     let mut moved = vec![(0, 0), (0, 0)];
     moved.extend(EVERY_LISTING_MOVED);
     let moved = censuses(&moved);
@@ -5541,7 +5579,61 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
         tables,
         "root entries alone in every listing, each across a deletion the census counts"
     );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join(LISTING)).unwrap(),
+        roots,
+        "the capture took six listings and left the seventh"
+    );
+    listings.all_taken();
     stats.all_taken();
+    let (fixture, kernel) = namespace();
+    // The address table settles in two listings under a still census. The first listing of the routes
+    // stands under a still census, the second across a deletion the census counts, and the third and
+    // the fourth under a still census again.
+    let listings = table_reads(&fixture, LISTING, &[&roots, &roots, &closing, &closing]);
+    let agreed = censuses(&[(0, 0), (0, 0), (0, 0), (0, 1), (1, 1), (1, 1)]);
+    let census: Vec<&str> = agreed.iter().map(String::as_str).collect();
+    let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &census);
+    assert_eq!(
+        fixture.host.net_state(&kernel, "ens6"),
+        tables,
+        "root entries alone under a still census, the same across a deletion the census counts, \
+         then two listings that hold the ENI's route"
+    );
+    listings.all_taken();
+    stats.all_taken();
+    // Where the IPv6 listings hold a route that lists its table, or the namespace an address, the
+    // kernel's listing decides nothing and the capture opens it at no point: the one listing that stands
+    // ready, which holds the ENI's route, is still the next to be read behind the capture.
+    for (addresses, own, complete, answer, row) in [
+        (
+            "",
+            OWN_MULTICAST,
+            MULTICAST,
+            &record,
+            "beside the ENI's multicast entry, which lists its table",
+        ),
+        (
+            TENTATIVE,
+            "",
+            "",
+            &tables,
+            "in a namespace whose only IPv6 address is tentative, beside empty listings",
+        ),
+    ] {
+        let (fixture, kernel) = namespace();
+        fixture.file("proc/thread-self/net/if_inet6", addresses);
+        set(&kernel, ROUTES6, Some(own.to_owned()));
+        set(&kernel, COMPLETE6, Some(complete.to_owned()));
+        let listings = table_reads(&fixture, LISTING, &[&closing]);
+        assert_eq!(&fixture.host.net_state(&kernel, "ens6"), answer, "{row}");
+        assert_eq!(
+            fs::read_to_string(fixture.root.join(LISTING)).unwrap(),
+            closing,
+            "{row}, the capture took no listing of the kernel's and left the one that stood ready"
+        );
+        listings.all_taken();
+    }
     let (fixture, kernel) = namespace();
     let (listing, gained) = (fixture.root.join(LISTING), closing.clone());
     let gain = Box::new(move || fs::write(listing, gained).unwrap());
@@ -5558,15 +5650,26 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     let (fixture, kernel) = namespace();
     kernel.at_finish.set(true);
     let listing = fixture.root.join(LISTING);
-    let gain = Box::new(move || fs::write(listing, closing).unwrap());
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let noted = std::rc::Rc::clone(&events);
+    let gain = Box::new(move || {
+        noted.borrow_mut().push("gain".to_owned());
+        fs::write(listing, closing).unwrap();
+    });
     kernel.during_run.replace(Some((COMPLETE6.into(), gain)));
+    let ordered = Ordered {
+        kernel: &kernel,
+        events,
+    };
     assert_eq!(
-        fixture.host.net_state(&kernel, "ens6"),
+        fixture.host.net_state(&ordered, "ens6"),
         tables,
         "a route the ENI gains while the IPv6 program finishes, behind both programs' feeds"
     );
-    assert!(
-        kernel.during_run.borrow().is_none(),
-        "premise: the IPv6 program listed every table's routes at its finish"
+    assert_eq!(
+        *ordered.events.borrow(),
+        ["feed -4", "feed -6", "finish -4", "finish -6", "gain"],
+        "premise: the ENI gained the route where the capture finished the IPv6 program, behind both \
+         feeds and the IPv4 program's finish"
     );
 }
