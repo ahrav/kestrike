@@ -1113,6 +1113,7 @@ impl SuffixBounds {
 /// Earlier committed writes remain committed.
 /// When `read.value().checkpoint` and `storage.block_write()` are both `Some`, `open_suffix` returns `WriteRefused::Tenure` before any store request if `storage.attached_pair() != Some(possible.tenure)` or `possible.holds(read.value(), own)` is `false`.
 /// `open_suffix` returns `WriteRefused::Tenure` before any store request if `ends` comes from an attach under a tenure other than `possible.tenure` or for a volume other than the active volume in `read`.
+/// It returns `WriteRefused::Tenure` at the same point if `ends` comes from a cold attach and `read` names a checkpoint or a suffix of another session: that attach established no certified end. A warm load that raised none passes.
 /// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and that passes its floor.
 /// After the attachment and layout checks pass, `open_suffix` returns `WriteRefused::Bounds` before issuing a store request or changing the log if `bounds` fails [`SuffixBounds::admitted_over`] for the delta region of `possible.layout()`.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, so this call reserves and opens a suffix only over a checkpoint whose coordinates fit the layout.
@@ -1160,6 +1161,11 @@ fn open_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     let own_attach = storage.attached_pair() == Some(possible.tenure)
         && ends.loaded_by(possible.tenure, read.value());
     if !own_attach || !possible.holds(read.value(), own) {
+        return (Err(WriteRefused::Tenure), false);
+    }
+    // A cold attach read no suffix, so it established no end for a predecessor. An opening behind it would close
+    // each inherited suffix at an end that no load of this tenure judged.
+    if !ends.of_warm_load() && inherited(read.value(), possible.tenure.1) {
         return (Err(WriteRefused::Tenure), false);
     }
     // The log maps each block to a prefix unit by the set's layout, so it opens only over a layout the attached
