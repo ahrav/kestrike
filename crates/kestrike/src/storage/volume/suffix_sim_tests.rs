@@ -25,11 +25,13 @@
 //! successor's load: the tenure's last suffix block, which changes nothing the successor holds; a block of its
 //! suffix over a block the successor's own suffix has written since, from which a later load applies no record; and
 //! a unit of one of its checkpoints over a unit the successor's own checkpoint has written since, from which a later
-//! load takes no row.
+//! load takes no row. Each of these three opens its successor's suffix through the checked opening, under the least
+//! bounds the production admission takes over the layout's delta region; the history of the late block that the
+//! next load does not apply opens its successor's suffix under bounds that admission refuses.
 
 use super::super::super::checkpoint::tests::{
-    open_loaded_under_refused_bounds, open_suffix, open_suffix_under_refused_bounds, suffix_step,
-    suffix_step_under_refused_bounds,
+    open_loaded, open_loaded_under_refused_bounds, open_suffix, open_suffix_under_refused_bounds,
+    suffix_step, suffix_step_under_refused_bounds,
 };
 use super::super::super::checkpoint::{
     LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits,
@@ -3052,8 +3054,9 @@ fn control_with_the_closed_suffix_read_the_next_load_applies_the_inserts_of_the_
 const SUCCESSORS: u8 = 6;
 
 /// The successor certifies the predecessor suffixes its committed load raised, records its own suffix behind them
-/// in the store and opens its log. Returns the set that holds the record's checkpoint and the first LSN of the
-/// successor's suffix.
+/// in the store and opens its log, through the checked opening and under the least bounds its admission takes: a
+/// step of [`SuffixBounds::least_region`] blocks and a margin of one block less. Returns the set that holds the
+/// record's checkpoint and the first LSN of the successor's suffix.
 fn follow_on<D: Disk>(
     storage: &Storage<TestPlatform>,
     volume: &mut super::super::Volume<'_, '_, TestPlatform, D>,
@@ -3065,13 +3068,14 @@ fn follow_on<D: Disk>(
     let mut host = client(records);
     let read = host.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     let mut possible = PossiblyNamed::new((shard(), successor), layout(), read.value().checkpoint);
+    let step = SuffixBounds::least_region();
     let bounds = SuffixBounds {
         limits: SUFFIX_LIMITS,
-        step: 4,
-        margin: 1,
+        step,
+        margin: step - 1,
     };
     let target = Own::of(read.value());
-    let (read, opened) = open_loaded_under_refused_bounds(
+    let (read, opened) = open_loaded(
         &mut host,
         &mut possible,
         (read, target),
@@ -3079,7 +3083,7 @@ fn follow_on<D: Disk>(
         bounds,
     )
     .0
-    .expect("premise: the successor's suffix is recorded");
+    .expect("premise: the successor's suffix is recorded under bounds its admission takes");
     let chain = read.value().ancestry.as_slice();
     let own = chain.last().filter(|last| last.session == successor);
     assert!(
@@ -3453,8 +3457,9 @@ fn later_load(
 ///
 /// 1. A tenure over an open suffix of the region's length turns its device's recording of write attempts on and
 ///    publishes the member, whose INSERT seals and lands as the block of LSN 0: a recorded attempt, which the
-///    history asserts. It publishes the bystander and two more objects, then a replacement of the member, and a
-///    checkpoint of the four through the store double, whose cut lies above every block it wrote.
+///    history asserts. It publishes the bystander and two more objects, publishes those two again, then a
+///    replacement of the member, and a checkpoint of the four through the store double, whose cut lies above every
+///    block it wrote.
 /// 2. The tenure is lost. The standby takes the volume over, loads warm, records its own suffix, which starts at
 ///    the first tenure's reserved end, and fills a key of its own. The INSERT lands as the first block of the
 ///    successor's suffix, on the unit the first tenure's block of LSN 0 held. No store step certifies that block
@@ -3494,9 +3499,10 @@ fn reused_block(lands: bool) -> LaterLoad {
         "premise: the recorded attempt is the one unit of the tenure's block of the member's INSERT: {held:?}"
     );
     // The bystander and two more objects are published while the member's first entry holds its units, so none of
-    // them takes those units, and their blocks raise the cut far enough for the region to hold the successor's first
-    // reservation above it. The member's replacement comes last.
-    for n in [BYSTANDER, ENTRY, OTHER] {
+    // them takes those units. The two are then published again: with the blocks of those replacements the cut
+    // stands far enough above the block of LSN 0 for the region to hold the successor's first reservation, a step
+    // of the least admitted bounds, above it. The member's replacement comes last.
+    for n in [BYSTANDER, ENTRY, OTHER, ENTRY, OTHER] {
         drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
     }
     drop(publish(&storage, &mut dev, &key(REPLACED), &REPLACEMENT).unwrap());
@@ -3507,9 +3513,9 @@ fn reused_block(lands: bool) -> LaterLoad {
         (&records, &mut possible),
     );
     assert!(
-        published.cut >= 4 && published.ancestry.as_slice() == [own],
+        published.cut >= SuffixBounds::least_region() && published.ancestry.as_slice() == [own],
         "premise: the record names the tenure's suffix above a cut past the block of LSN 0, with room in the \
-         region for the successor's first reservation: {published:?}"
+         region for the successor's first reservation under admitted bounds: {published:?}"
     );
 
     // Step 2.

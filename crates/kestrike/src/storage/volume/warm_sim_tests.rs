@@ -2841,8 +2841,10 @@ const BESIDE: u8 = 62;
 /// so the replacement's write is a recorded attempt, and the unit keeps its earlier bytes through the transfer. A
 /// holds a one-unit reservation, which it never publishes, while it issues that write, so the write names the unit
 /// above the reservation's, and no record names either unit: the target's load restores all twelve objects of the
-/// cut and holds both units free. The target loads warm to `Live`, opens its suffix and publishes an object of three
-/// units, whose extent starts on the reservation's unit and takes the unit A's write names as its second. With
+/// cut and holds both units free. The target loads warm to `Live`. The fixture's `record_changes` then opens its
+/// suffix log, with no suffix recorded in the store and no admission of bounds asked, as the standing history's
+/// opening does, and the target publishes an object of three units, whose extent starts on the reservation's unit
+/// and takes the unit A's write names as its second. With
 /// `late`, A's recorded attempt then lands at its own address; without, the target's own attempt lands there a
 /// second time. Returns each read that failed its rule: every object of the cut delivers its own bytes, the replaced
 /// object the bytes of the cut; the target's object delivers its own bytes whole, or, once A's write lies on its
