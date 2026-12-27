@@ -2284,10 +2284,14 @@ const STOP: u8 = 1;
 const USAGE: u8 = 2;
 const AGAIN: u8 = 75;
 
-fn exit_status(result: &Result<String, BindError>, release: bool) -> u8 {
+fn exit_status(result: &Result<String, BindError>, arguments: &Arguments) -> u8 {
+    let release = matches!(arguments.action, Action::Release);
     match result {
         Ok(_) => GO,
         Err(BindError::Lock(held)) if !release && held.kind() == io::ErrorKind::WouldBlock => AGAIN,
+        Err(BindError::Identity(
+            IdentityError::NotFound | IdentityError::Unverifiable("rings-listing"),
+        )) if arguments.earlier_boot => AGAIN,
         Err(_) => STOP,
     }
 }
@@ -2356,7 +2360,7 @@ fn reported(
     approved: Option<&WcManifest>,
     classes: &EniClasses,
 ) -> u8 {
-    let status = exit_status(&result, matches!(arguments.action, Action::Release));
+    let status = exit_status(&result, arguments);
     let outcome = match result {
         Ok(verdict) => Ok(verdict),
         Err(ref error) => Err(Refusal {
@@ -2823,10 +2827,6 @@ mod tests {
     fn the_bind_unit_admits_four_starts_in_all_and_bounds_each_run() {
         assert_eq!(bounded_starts(UNIT), Ok(4));
         assert_eq!(unit_setting(UNIT, "Service", "Restart"), Ok("on-failure"));
-        assert_eq!(
-            unit_setting(UNIT, "Service", "RestartPreventExitStatus"),
-            Ok("2 126")
-        );
         let twice = UNIT.replace(
             "RestartSec=60\n",
             "RestartSec=60\n RestartPreventExitStatus = 1\n",
@@ -2864,6 +2864,125 @@ mod tests {
             let absent = UNIT.replace(&format!("{bound}\n"), "");
             assert!(bounded_starts(&absent).is_err(), "{name}");
         }
+    }
+
+    fn help_statuses(help: &str) -> Vec<(u8, &str)> {
+        help.lines()
+            .filter_map(|line| {
+                let mut cells = line.strip_prefix("| ")?.split(" | ");
+                Some((cells.next()?.parse().ok()?, cells.next()?))
+            })
+            .collect()
+    }
+
+    const CPU_REFUSED: u8 = 126;
+
+    fn restarts_follow(unit: &str, table: &[(u8, &str)]) -> Result<(), String> {
+        let restart = unit_setting(unit, "Service", "Restart")?;
+        if restart != "on-failure" {
+            return Err(format!("Restart={restart} starts the unit by another rule"));
+        }
+        for key in ["RestartForceExitStatus", "SuccessExitStatus"] {
+            if unit_setting(unit, "Service", key) != Err(format!("the unit holds no {key}")) {
+                return Err(format!("the unit holds {key}"));
+            }
+        }
+        let mut held = Vec::new();
+        for word in unit_setting(unit, "Service", "RestartPreventExitStatus")?.split_whitespace() {
+            let status: u8 = (word.parse())
+                .map_err(|_| format!("RestartPreventExitStatus holds {word:?}, no exit status"))?;
+            held.push(status);
+        }
+        for &(status, kind) in table {
+            match (kind, status, held.contains(&status)) {
+                ("go", 0, false) | ("again", 1.., false) => {}
+                ("go" | "again", ..) => {
+                    return Err(format!(
+                        "status {status} of kind {kind} is held back or is no status of that kind"
+                    ));
+                }
+                (_, 1.., true) => {}
+                _ => {
+                    return Err(format!(
+                        "the unit starts again behind status {status} of kind {kind}"
+                    ));
+                }
+            }
+        }
+        let retries = table.iter().filter(|(_, kind)| *kind == "again").count();
+        if retries != 1 {
+            return Err(format!("the table holds {retries} statuses of kind again"));
+        }
+        held.retain(|status| !table.iter().any(|(listed, _)| listed == status));
+        match held == [CPU_REFUSED] {
+            true => Ok(()),
+            false => Err(format!(
+                "beside the table's statuses the unit holds back {held:?}"
+            )),
+        }
+    }
+
+    #[test]
+    fn the_bind_unit_starts_again_behind_the_help_s_status_of_a_retry_alone() {
+        let table = help_statuses(HELP);
+        assert_eq!(restarts_follow(UNIT, &table), Ok(()));
+        assert_eq!(
+            unit_setting(UNIT, "Service", "RestartPreventExitStatus"),
+            Ok("1 2 126"),
+            "the table's statuses of a stop and of a refused command line, and the CPU check's"
+        );
+        let changed = |from: &str, to: &str| {
+            let unit = UNIT.replace(from, to);
+            assert_ne!(unit, UNIT, "{from}");
+            restarts_follow(&unit, &table)
+        };
+        let held = "RestartPreventExitStatus=1 2 126";
+        assert_eq!(
+            changed(held, "RestartPreventExitStatus=2 126"),
+            Err("the unit starts again behind status 1 of kind stop".to_owned()),
+            "a unit that starts a refused bind again"
+        );
+        assert_eq!(
+            changed(held, "RestartPreventExitStatus=1 2 75 126"),
+            Err("status 75 of kind again is held back or is no status of that kind".to_owned())
+        );
+        assert_eq!(
+            changed(held, "RestartPreventExitStatus=1 2 3 126"),
+            Err("beside the table's statuses the unit holds back [3, 126]".to_owned())
+        );
+        assert_eq!(
+            changed(held, "RestartPreventExitStatus=1 2"),
+            Err("beside the table's statuses the unit holds back []".to_owned())
+        );
+        assert_eq!(
+            changed("Restart=on-failure", "Restart=always"),
+            Err("Restart=always starts the unit by another rule".to_owned())
+        );
+        assert_eq!(
+            changed(
+                held,
+                "RestartPreventExitStatus=1 2 126\nRestartForceExitStatus=1"
+            ),
+            Err("the unit holds RestartForceExitStatus".to_owned())
+        );
+        let with = |status: u8, kind: &'static str| {
+            let mut later = table.clone();
+            later.push((status, kind));
+            restarts_follow(UNIT, &later)
+        };
+        assert_eq!(
+            with(3, "stopped"),
+            Err("the unit starts again behind status 3 of kind stopped".to_owned()),
+            "a status that the table gains later, which the unit does not hold back"
+        );
+        assert_eq!(
+            with(76, "again"),
+            Err("the table holds 2 statuses of kind again".to_owned())
+        );
+        assert_eq!(
+            with(1, "again"),
+            Err("status 1 of kind again is held back or is no status of that kind".to_owned())
+        );
     }
 
     #[test]
@@ -7338,7 +7457,7 @@ mod tests {
         let [(status, stdout, first, left), linked] = ran;
         assert_eq!(
             (status, stdout.ends_with(&said), first, left),
-            (Some(0), true, None, vec!["bind.lock".to_owned()]),
+            (Some(0), true, None, Vec::<String>::new()),
             "(status, standard output ends with the line, the first line of standard error, the \
              directory's entries) of a release whose directory holds no record: {stdout:?}"
         );
@@ -7444,13 +7563,7 @@ mod tests {
 
     #[test]
     fn the_help_s_table_of_exit_statuses_is_the_table_the_program_returns() {
-        let listed: Vec<(u8, &str)> = HELP
-            .lines()
-            .filter_map(|line| {
-                let mut cells = line.strip_prefix("| ")?.split(" | ");
-                Some((cells.next()?.parse().ok()?, cells.next()?))
-            })
-            .collect();
+        let listed = help_statuses(HELP);
         assert_eq!(
             listed,
             [
@@ -7463,11 +7576,13 @@ mod tests {
         );
         assert_eq!((GO, STOP, USAGE, AGAIN), (0, 1, 2, 75));
         let lock = |kind: io::ErrorKind| Err(BindError::Lock(kind.into()));
-        let exit_status = |result: &Result<String, BindError>| exit_status(result, false);
+        let (by_hand, at_boot) = (bind_request(&[]), bind_request(&["--earlier-boot"]));
+        let exit_status = |result: &Result<String, BindError>| exit_status(result, &by_hand);
+        let release = release_request(&[]);
         let released = [
-            super::exit_status(&Ok("released".to_owned()), true),
-            super::exit_status(&lock(io::ErrorKind::WouldBlock), true),
-            super::exit_status(&Err(BindError::Changed), true),
+            super::exit_status(&Ok("released".to_owned()), &release),
+            super::exit_status(&lock(io::ErrorKind::WouldBlock), &release),
+            super::exit_status(&Err(BindError::Changed), &release),
         ];
         assert_eq!(
             released,
@@ -7492,6 +7607,46 @@ mod tests {
             [GO, AGAIN, STOP, STOP, STOP, STOP],
             "(a bind that completes, a held lock, a lock refused for its owner, a lock whose name moved, a \
              standing record, a changed address)"
+        );
+        let identity = |error: IdentityError| Err(BindError::Identity(error));
+        let waited_for = [
+            identity(IdentityError::NotFound),
+            identity(IdentityError::Unverifiable("rings-listing")),
+        ];
+        let stopped = [
+            identity(IdentityError::Duplicate),
+            identity(IdentityError::Unverifiable("rings-moving")),
+            identity(IdentityError::Unverifiable("processes-listing")),
+            identity(IdentityError::InUse("nvme1n1".to_owned())),
+            Err(BindError::EarlierRecord(EarlierRecord::ThisBoot)),
+        ];
+        for (word, arguments, expected) in [
+            ("no word", &by_hand, STOP),
+            ("--earlier-boot", &at_boot, AGAIN),
+        ] {
+            for refusal in &waited_for {
+                assert_eq!(
+                    super::exit_status(refusal, arguments),
+                    expected,
+                    "{word}: {refusal:?}"
+                );
+            }
+            for refusal in &stopped {
+                assert_eq!(
+                    super::exit_status(refusal, arguments),
+                    STOP,
+                    "{word}: {refusal:?}"
+                );
+            }
+        }
+        assert_eq!(
+            [
+                super::exit_status(&Ok("bound".to_owned()), &at_boot),
+                super::exit_status(&lock(io::ErrorKind::WouldBlock), &at_boot),
+                super::exit_status(&Err(BindError::Changed), &at_boot),
+            ],
+            [GO, AGAIN, STOP],
+            "--earlier-boot: (a bind that completes, a held lock, a changed address)"
         );
         let metadata = [
             io::ErrorKind::TimedOut,

@@ -2626,6 +2626,9 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
     ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
+        if OwnerLock::vacant(&self.state_dir) {
+            return (Ok(None), Vec::new());
+        }
         let (ended, kept) = self.release_read(others, None);
         let found = ended.map(|found| found.ok().map(|(released, _)| released));
         (found, kept)

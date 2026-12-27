@@ -1864,7 +1864,7 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
     let refused = bind(&words(None));
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
-    assert!(!kept.contains(&1), "{kept:?}");
+    assert!(kept.contains(&1), "{kept:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
