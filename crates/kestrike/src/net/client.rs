@@ -1673,11 +1673,12 @@ enum Taken {
     Data(Admitted, Option<Wanted>),
 }
 
-/// The error number a transport failure carries, if any.
+/// The error number a transport failure carries, if any. A send that met a transport whose recovery is due reads as the input-output error the client's callers count for it.
 fn code_of(error: DatagramError) -> Option<i32> {
     match error {
         DatagramError::Failed { code } => code,
         DatagramError::Closed => None,
+        DatagramError::RecoveryDue => Some(libc::EIO),
     }
 }
 

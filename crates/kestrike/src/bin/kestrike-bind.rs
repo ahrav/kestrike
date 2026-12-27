@@ -2077,7 +2077,7 @@ fn located<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kestrike::bind::{DeviceState, Mappings};
+    use kestrike::bind::{DeviceState, LockOwnerRefusal, Mappings};
 
     const VOLUME: &str = "vol-0123456789abcdef0";
 
@@ -5166,7 +5166,7 @@ mod tests {
         };
         let state_line =
             "DeviceState { bdf: \"0000:00:1f.0\", driver: None, driver_override: None }";
-        let alone: [(BindError, String); 27] = [
+        let alone: [(BindError, String); 28] = [
             (
                 BindError::OtherOwner {
                     bdf: "0000:00:1f.0".into(),
@@ -5257,6 +5257,18 @@ mod tests {
             (
                 BindError::Lock(io::ErrorKind::PermissionDenied.into()),
                 "kestrike-bind: Lock(Kind(PermissionDenied))".into(),
+            ),
+            // The refusal of a lock file's owner, as `docs/runbooks/failover/RB-bind-volume.md` quotes its line: the
+            // refusal's name, the file's user and the directory's, two IDs that differ.
+            (
+                BindError::Lock(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    LockOwnerRefusal {
+                        owner: 1001,
+                        directory: 1002,
+                    },
+                )),
+                "kestrike-bind: Lock(Custom { kind: PermissionDenied, error: LockOwnerRefusal { owner: 1001, directory: 1002 } })".into(),
             ),
             (
                 BindError::RecordChanged {

@@ -830,7 +830,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let warm = (lent.warm)
             .map(|source| Self::warm_limits(composed, pooled, geometry, source))
             .transpose()?;
-        let warm_buffers = warm.map(|_| pooled.pool(PoolKind::Maintenance).free);
+        let warm_buffers = warm.map(|_| pooled.pool(PoolKind::Maintenance).count);
         if clock.scale != composed.clock.scale {
             return Err(AttachError::ClockScale {
                 provider: clock.scale,
