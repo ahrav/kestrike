@@ -2598,7 +2598,7 @@ impl<K: Kernel> Binder<K> {
     /// `vfio-pci` without a guard or any third driver, which then writes
     /// nothing for it; `Network` when the ENI's device does not
     /// return; or the failed step with the device's actual state. The
-    /// unlink runs only once every recorded device is restored. Every
+    /// unlink runs only after the restore or the clear returns `Ok`. Every
     /// refusal and failure keeps the file, a failed unlink included, except
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
@@ -2868,9 +2868,13 @@ impl<K: Kernel> Binder<K> {
 
     /// `restore_checked` guards the VFIO group of each recorded device on
     /// `vfio-pci` and restores every recorded device while the caller holds
-    /// the device locks. If the recorded controller fails the device check
-    /// and [`Host::function_left`] returns `true` for its address, the
-    /// restore skips that address. For a record that holds an ENI it reads
+    /// the device locks. If the recorded controller fails the device check,
+    /// its `ids` contain at least one PCI pair, and [`Host::function_left`]
+    /// returns `true` for its address, the restore skips that address. A
+    /// recorded ENI bound to its recorded driver must show a network device
+    /// with the recorded MAC ([`Self::returned_netdev`]); otherwise the
+    /// restore returns `Network` before it opens a guard or writes a driver
+    /// file. For a record that holds an ENI it reads
     /// the version of the host's `ip` ([`Self::admit_ip`]) behind its checks
     /// of the recorded devices and its guards and ahead of the first
     /// restore: a host below the closed form's floor fails the `network`
@@ -2900,6 +2904,12 @@ impl<K: Kernel> Binder<K> {
             }
             if state.driver.as_deref() == Some(VFIO) {
                 on_vfio.push(bdf);
+            }
+            let eni = (mappings.eni.as_ref()).filter(|binding| &binding.eni.bdf == bdf);
+            if let Some(binding) = eni
+                && state.driver.as_ref() == Some(original)
+            {
+                self.returned_netdev(binding)?;
             }
         }
         let guards = on_vfio
