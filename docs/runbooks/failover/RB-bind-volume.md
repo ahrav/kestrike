@@ -1764,7 +1764,10 @@ What the read does not see:
     read from the namespace another sector size or another capacity than the bind recorded, the record's
     `nvme.sector_size` and `nvme.capacity` lines. A volume that grew behind its bind reads so: the provider enlarged
     it while its controller stood on `vfio-pci`, the record keeps the size the bind read, and each attach under that
-    record refuses with this line. The refusal is the attach's, and the bind stands. A release and a new bind put
+    record refuses with this line. The refusal is the attach's, and the bind stands. Step 4 routes this refused
+    attach, with its reads of custody and its escalation, also where this item makes no release, and this item
+    alone sends it there: the last item of this Deviation routes every other refusal and none that printed
+    this line. A release and a new bind put
     the record right, and neither writes a byte of the namespace: the release returns the controller to `nvme`, and
     the new bind reads the size the namespace then has and records it. Where the record's own `nvme.sector_size` and
     `nvme.capacity` lines are a geometry no attach accepts, make no release from this item and escalate to
@@ -1981,9 +1984,12 @@ What the read does not see:
     line or a missing record shows no device unmoved; where standard output lost the `bound` line of an exit 0, the
     record holds the mappings (`kestrike-bind --help`). Take the Timeout's reads, retry nothing, release nothing,
     keep the services stopped, and escalate to `{escalation_owner}` with those reads and the output.
-  - Behind a bind that printed `bound`, an owner's attach that refuses, whatever its refusal: the refusal is the
+  - Behind a bind that printed `bound`, an owner's attach that refuses, whatever its refusal but for the line
+    of the item above on `SpdkAttachError::Geometry`: the refusal is the
     attach's, and the bind stands. The controller stays on `vfio-pci` until a release of this step's Rollback
-    returns it to `nvme`, and no release is run on this item's word: step 4 routes the refused attach.
+    returns it to `nvme`, and no release is run on this item's word: step 4 routes the refused attach, and
+    this item is the one that sends it there. An attach that printed that line is sent to step 4 by the item
+    on it alone.
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
   `--other-state-dir {other_state_dir}` for each other owner as in the bind, returns the controller to `nvme`.
@@ -2205,6 +2211,10 @@ What the read does not see:
   invocation whose custody is not shown ended, as a parked invocation that was killed,
   a launcher that
   is not accounted for and a hold on new starts that cannot be kept are each a veto on the release.
+  One item of step 3's Deviation, and no second, sends a refused attach to this step, whichever way the step
+  is entered, from the Entry points row or on the word of that Deviation's last item among them: an attach
+  that printed the line of the item on `SpdkAttachError::Geometry` is sent by that item, and every other
+  refusal by the Deviation's last item, which routes none that printed that line.
   A release needs step 3's verified result for this binding as well: on the present boot
   the bind of `{bind_state_dir}` printed `bound` and exited 0, its read of the record and its devices printed
   the lines of step 3's Expected invariant for this volume and this address, each with the value it read, no
