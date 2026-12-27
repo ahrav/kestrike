@@ -94,7 +94,7 @@ fn serial(tables: &mut Tables<'_>, live: &Pool, restored: &Restored) {
     };
     tables.bind_naming(slot, restored.key, restored.expiry, naming);
     live.capture_insert(&capture, slot);
-    if tables.state.note_deadline(restored.expires_at_s) {
+    if tables.note_restored(restored.expires_at_s) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     let installed =

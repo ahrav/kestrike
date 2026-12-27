@@ -29,6 +29,10 @@
 //! unmarked word per summary bit. The waiting bitmap holds one bit per
 //! slot beside the retired bitmap, set and cleared under the gate by
 //! service for the retired slots its retired pass leaves unvisited. The
+//! expiry zones hold one bound for each run of [`ZONE_SLOTS`] slots, at or
+//! below the deadline, in whole seconds, of every resident of the run and
+//! read and written only under the gate, so the expiry sweep passes a run
+//! whose bound its sample has not reached without loading a record. The
 //! parked-slot bitmap holds one atomic
 //! bit per slot, set by a park after its exchange sets the slot's
 //! abandonment flag and cleared by the gate holder that absorbs or returns
@@ -143,6 +147,10 @@ pub(crate) fn prefix_units(prefix: &[u64]) -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SlotIndex(pub usize);
 
+/// Slots one expiry zone covers: the records of a zone fill 32 lines, and
+/// its bound is one of sixteen in a line.
+pub(crate) const ZONE_SLOTS: usize = 64;
+
 /// Mutable volume-wide state: the slot ledger and the cursors.
 ///
 /// Invariant: `ledger` sums to `O` after every transition; the raw-byte
@@ -167,6 +175,10 @@ pub(crate) struct PoolState {
     /// The least deadline bound or visited since the expiry cursor last
     /// wrapped; the wrap publishes it as `earliest_deadline`.
     pub pass_earliest: u32,
+    /// The least deadline bound or visited in the zone the expiry cursor
+    /// stands in since the cursor entered it; the cursor's leaving the zone
+    /// behind a scan publishes it as the zone's bound.
+    pub zone_earliest: u32,
     /// The number of slots the waiting set marks.
     pub waiting: usize,
     /// The durable prefix the waiting set's marks were made under.
@@ -178,7 +190,7 @@ impl PoolState {
     /// is making resident into both bounds; `true` when it lowered the
     /// published bound.
     #[inline(always)]
-    pub(crate) fn note_deadline(&mut self, deadline: u32) -> bool {
+    fn note_deadline(&mut self, deadline: u32) -> bool {
         self.pass_earliest = self.pass_earliest.min(deadline);
         let lowered = deadline < self.earliest_deadline;
         if lowered {
@@ -368,6 +380,10 @@ pub(crate) struct TableImage {
     block_words: Field<u64>,
     /// The sequence arena's free and live bits, 48 words per root.
     block_bits: Field<u64>,
+    /// One deadline bound per zone of [`ZONE_SLOTS`] slots, in whole
+    /// seconds: no resident of the zone has a deadline below it, and
+    /// `u32::MAX` stands for a zone no resident was bound in.
+    expiry_zones: Field<u32>,
 }
 
 /// Offset and element count of every table, for inventory checks.
@@ -433,6 +449,8 @@ pub struct TableInventory {
     pub block_words: (usize, usize),
     /// Offset and count of the sequence arena's free-bit and live-bit words.
     pub block_bits: (usize, usize),
+    /// Offset and count of the 4-byte deadline bounds of the expiry zones.
+    pub expiry_zones: (usize, usize),
 }
 
 /// Exclusive, gate-protected view of the volume's tables.
@@ -461,6 +479,8 @@ pub(crate) struct Tables<'a> {
     pub parked_summary: &'a [AtomicU64],
     /// One policy `next` link per slot.
     pub policy_next: &'a mut [u32],
+    /// One deadline bound per zone of [`ZONE_SLOTS`] slots.
+    pub expiry_zones: &'a mut [u32],
     /// The volume's one policy domain.
     pub domain: &'a mut Domain,
     /// One position word per slot, shared: a parking thread stores its retirement's epoch there without the gate.
@@ -485,6 +505,35 @@ pub(crate) struct Tables<'a> {
 }
 
 impl Tables<'_> {
+    /// Folds the deadline, in whole seconds, that `bind` is making resident
+    /// in `slot` into the volume's bounds and into the bound of the slot's
+    /// zone, and into the running least of the zone the expiry cursor
+    /// stands in when that is the slot's, so the bound a scan of that zone
+    /// publishes covers a resident bound behind the cursor; `true` when it
+    /// lowered the published bound.
+    #[inline(always)]
+    pub(crate) fn note_deadline(&mut self, slot: usize, deadline: u32) -> bool {
+        let zone = slot / ZONE_SLOTS;
+        self.expiry_zones[zone] = self.expiry_zones[zone].min(deadline);
+        if zone == self.state.cursor_expiry / ZONE_SLOTS {
+            self.state.zone_earliest = self.state.zone_earliest.min(deadline);
+        }
+        self.state.note_deadline(deadline)
+    }
+
+    /// Folds the least deadline of a fold of restored installs, which names
+    /// no slot, into the volume's bounds and into every zone's: each zone's
+    /// bound stays at or below its residents' deadlines, and the sweep's
+    /// first scan of a zone publishes its own least. `true` when it lowered
+    /// the published bound.
+    pub(crate) fn note_restored(&mut self, earliest: u32) -> bool {
+        for bound in self.expiry_zones.iter_mut() {
+            *bound = (*bound).min(earliest);
+        }
+        self.state.zone_earliest = self.state.zone_earliest.min(earliest);
+        self.state.note_deadline(earliest)
+    }
+
     /// Stores `slot`'s record generation, cache version, full key and portable pair.
     /// `Lane::install` and `Tables::fold_lanes` write the same facts for a range-split restore; a fact added here is added
     /// there, and the lane equivalence test compares both. The caller binds naming before publishing slot rights, whose release orders read validation after these stores.
@@ -942,6 +991,7 @@ impl TableImage {
             layout.field::<u64>(roots.checked_mul(ROOT_WORDS).ok_or(ControlLayoutOverflow)?)?;
         let block_bits =
             layout.field::<u64>(roots.checked_mul(BIT_WORDS).ok_or(ControlLayoutOverflow)?)?;
+        let expiry_zones = layout.field::<u32>(slot_count.div_ceil(ZONE_SLOTS))?;
         Ok(Self {
             gate: layout.field::<Gate>(1)?,
             state,
@@ -972,6 +1022,7 @@ impl TableImage {
             block_lists,
             block_words,
             block_bits,
+            expiry_zones,
         })
     }
 
@@ -1015,6 +1066,7 @@ impl TableImage {
             block_lists: entry(self.block_lists),
             block_words: entry(self.block_words),
             block_bits: entry(self.block_bits),
+            expiry_zones: entry(self.expiry_zones),
         }
     }
 
@@ -1047,6 +1099,7 @@ impl TableImage {
                 cursor_expiry: 0,
                 earliest_deadline: u32::MAX,
                 pass_earliest: u32::MAX,
+                zone_earliest: u32::MAX,
                 waiting: 0,
                 waiting_under: 0,
             });
@@ -1112,6 +1165,7 @@ impl TableImage {
             self.block_lists.init(control, |_| ArenaLists::EMPTY);
             self.block_words.init(control, |_| 0);
             self.block_bits.init(control, |_| 0);
+            self.expiry_zones.init(control, |_| u32::MAX);
             // SAFETY: the three fields were initialized just above and are
             // disjoint from each other and from every other field of the one
             // mapping; no other reference into them is live.
@@ -1447,6 +1501,7 @@ impl PoolAccess<'_> {
                 parked_slots: image.parked_slots.as_slice(control),
                 parked_summary: image.parked_summary.as_slice(control),
                 policy_next: &mut *image.policy_next.slice_ptr(control).as_ptr(),
+                expiry_zones: &mut *image.expiry_zones.slice_ptr(control).as_ptr(),
                 domain: &mut (*image.domain.slice_ptr(control).as_ptr())[0],
                 positions: image.positions.as_slice(control),
                 journal_words: &image.journal_words.as_slice(control)[0],
