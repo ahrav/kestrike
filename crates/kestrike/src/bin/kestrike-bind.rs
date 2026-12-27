@@ -932,10 +932,11 @@ fn unverifiable(what: &str) -> Option<String> {
              a newline in the device name of a rule print"
         }
         "tables" => {
-            "the IPv4 route listings, or the IPv6 ones in a network namespace that holds an \
-             IPv6 address, or that holds none while the kernel's own listing of its IPv6 \
-             routes holds a route or could not be read, show no route with no encapsulation \
-             that lists a table, as where the host's table names file names a table all"
+            "the IPv4 route listings show no route with no encapsulation that lists a table, or \
+             the IPv6 route listing holds a route with no table, or, in a network namespace \
+             that holds an IPv6 address, or that holds none while the kernel's own listing of \
+             its IPv6 routes holds a route or could not be read, no route outside the main \
+             table, as where the host's table names file names a table all"
         }
         "network" => {
             "the tool could not show, from the mount table and the namespace files of /proc, \
@@ -991,15 +992,16 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
                 "a route of the interface of --eni {eni} lies outside what a release restores, \
                  a route of the host stands beside one of its routes or could leave with the \
                  interface or its addresses, the listing of every table holds a route under \
-                 the interface's name that the listing by device does not, or a route line \
-                 could not be read; kestrike-bind --help states the routes a bind admits"
+                 the interface's name that the listing by device does not, or a route of a \
+                 listing could not be read; kestrike-bind --help states the routes a bind admits"
             ),
             classes,
         ),
         EniError::Unverifiable("rules") => classes_slip(
             &format!(
-                "a word of a line that the capture read as an IPv4 or IPv6 rule is the name \
-                 of the interface of --eni {eni}, one of its altnames or one of its addresses"
+                "a rule that the capture read, of IPv4 or IPv6, names the interface of --eni \
+                 {eni}, one of its altnames or one of its addresses, or a rule of the IPv6 \
+                 listing stands outside the form the tool takes"
             ),
             classes,
         ),
@@ -5268,14 +5270,14 @@ mod tests {
                  release restores, a route of the host stands beside one of its routes or could \
                  leave with the interface or its addresses, the listing of every table holds a \
                  route under the interface's name that the listing by device does not, or a \
-                 route line could not be read",
+                 route of a listing could not be read",
             ),
             (
                 EniError::Unverifiable("rules"),
                 "kestrike-bind: Eni(Unverifiable(\"rules\"))",
-                "a word of a line that the capture read as an IPv4 or IPv6 rule is the name of \
-                 the interface of --eni eni-0123456789abcdef0, one of its altnames or one of its \
-                 addresses; of that interface",
+                "a rule that the capture read, of IPv4 or IPv6, names the interface of --eni \
+                 eni-0123456789abcdef0, one of its altnames or one of its addresses, or a rule \
+                 of the IPv6 listing stands outside the form the tool takes; of that interface",
             ),
         ];
         let empty = EniClasses {
@@ -5493,7 +5495,7 @@ mod tests {
             (
                 "tables",
                 "or that holds none while the kernel's own listing of its IPv6 routes holds a route or \
-                 could not be read, show no route with no encapsulation that lists a table",
+                 could not be read, no route outside the main table",
             ),
             (
                 "network",

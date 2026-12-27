@@ -280,10 +280,45 @@ name, and behind the last such rerun, it fails at its `network` step
 with the mappings file kept. `ip` prints the device
 name a policy rule selects by as it stands in the rule's line, so the
 words behind a newline in one print on a line of their own. A bind
-asks each of its two `ip` programs that print lines for its route
+asks its `ip` program that prints lines, the one of the IPv4 routes and
+rules, for its route
 listings first and reads a
 line as a route only ahead of the first line an index opens: a line
-behind that one that no index opens refuses a bind with `text`. A
+behind that one that no index opens refuses a bind with `text`. A bind
+reads the host's IPv6 state as JSON, in the same form: on a host with
+IPv6 one `ip -6 -json -details -N` process prints three arrays, for
+`link show`, `route show table all` and `rule show`. Of each route a
+bind takes `dst` as a string and `type`, `table`, `protocol` and
+`scope` each as a number in a string, which `-details` prints whatever
+they hold and `-N` as numbers, so that no name of a host's file stands
+in them; `dev`, where the route has one, and the `dev` of each of its
+`nexthops`, as the name of exactly one device of the link array, whose
+interface index says whether the route is the ENI's; and `encap`, where
+it has one, as an object. Of each rule it takes `priority` as a whole
+number, `src` as a string, and `dst`, `iif` and `oif` as strings and
+`table` as a number in a string where the rule has them; a rule names
+the ENI where its `iif` or its `oif` is, whole, the ENI's name or one of
+its alternative names, or its `src` or `dst` the ENI's link-local
+address. An output outside the form, or a device of the link array
+outside its row, refuses the bind with `ip`; a route outside its row
+refuses it with `routes`, and with `tables` where it lacks `table`; a
+rule outside its row refuses it with `rules`. A device whose name or
+alias holds a control byte that `ip` prints raw puts the link array
+outside the form: on a host with IPv6 it refuses each bind with `ip`
+while it stands, whichever device it is. The `ip` of iproute2
+6.2.0 prints a tunnel encapsulation as the string `encap` with the
+encapsulation's members among the route's own, and 6.3.0 and newer
+print the object: on a host whose `ip` is 6.2.0, an IPv6 route with a
+tunnel encapsulation, on whatever device, refuses each bind with
+`routes` until the route is gone or the host holds 6.3.0 or newer. A
+bind reads the ENI's neighbor entries as JSON as well: one
+`ip -4 -json -N` process prints the array of `neigh show proxy`, the
+proxy entries of every device and of none, and the array of
+`neigh show dev <name> nud all`. The two arrays share the 1 MiB a tool
+may print, with the entries of addresses no peer routes through and the
+proxy entries of other devices among them: about 13,600 to 15,000
+reachable entries fit, and a host whose two listings print more refuses
+each bind with `neighbors`. A
 release's route read asks its `ip` program for the two route listings
 alone and reads the links from a listing of their own. A bind and a release ask
 `ip` for the routes of `table all`, and `ip` looks the word up among the
@@ -298,11 +333,14 @@ the listings hold answers first, a bind refuses with `tables`,
 and a release whose mappings file holds a route fails at its `network`
 step before any route command, with the mappings file kept: on a host
 that names a table `all`, and in a network namespace whose route
-listings hold no route outside the main table. A bind's second `ip`
-program lists the IPv6 routes and looks the word up on its own, so a
-bind judges its IPv6 listings by a route of their own that, with no
-tunnel encapsulation, lists a
-`table`, where the network namespace holds an IPv6 address, and, on a
+listings hold no route outside the main table. A bind's `ip` program
+of the IPv6 state looks the word up on its own. Under `-details` it
+prints the member `table` on each route of a listing of every table and
+on no route of a listing of one table, so a route without it refuses a
+bind with `tables`; beside that, a
+bind takes its IPv6 listing as of every table only where one route of
+it stands in another table than main,
+where the network namespace holds an IPv6 address, and, on a
 host with IPv6, where it holds none and the kernel's own listing of its
 IPv6 routes, `/proc/net/ipv6_route`, cannot be read or holds a route: a
 line other than the one the kernel lists for the root of a table that
@@ -316,7 +354,7 @@ namespace with no IPv6 address that
 holds an IPv6 route and none outside the main table binds no ENI. In a
 namespace with no IPv6 address whose kernel listing reads as root lines
 alone, or as empty, and on a host without IPv6, a bind asks no route
-that lists a `table` of its IPv6 listings; its other checks of them
+outside the main table of its IPv6 listing; its other checks of it
 stand.
 
 What a release reads and cannot check stays with the host and the
@@ -638,15 +676,20 @@ whatever table it lists, since the encapsulation's words can hold a
 a nexthop object, unless `ip` lists another device for the object, which
 it does for none when `net.ipv4.nexthop_compat_mode` is 0. A route whose
 tunnel encapsulation names a program, behind `in`, `out`, `xmit` or
-`endpoint`, lists the program's annotation as it stands, with its
+`endpoint`, lists the program's annotation as it stands in a printed
+line, with its
 spaces and its newlines, and no word behind the program's name can be
 told from the route's own. A bind therefore refuses with `routes` where
-the host holds such a route, in either family, of any type and on any
+the host holds such an IPv4 route, of any type and on any
 device, and a release, which reads the host's IPv4 routes, fails at its
-`network` step with the mappings file kept where it holds such an IPv4
-route: a host that holds a route with a program binds no ENI, and one
-that holds an IPv4 route with a program releases none, until that route
-is gone. A bind and a release take the word behind `link_dev`, `oif`,
+`network` step with the mappings file kept where it holds one:
+a host that holds an IPv4 route with a program binds no ENI and
+releases none until that route
+is gone. In the IPv6 listing, which a bind reads as JSON, a program's
+annotation is one string inside the route's `encap` object and takes no
+word of the route: an IPv6 route of another device with a program
+refuses no bind where `ip` prints that object. In the IPv4 listings,
+which they read as printed lines, a bind and a release take the word behind `link_dev`, `oif`,
 `iif`, `vrftable` and `lookup` of a tunnel encapsulation as the name of
 a device or a table, whatever it spells, and the name behind a word of an
 encapsulation outside these five and the four that name a program, as
@@ -662,15 +705,18 @@ of the ENI than its default route and the kernel's own entries, those
 of its link-local address and the local table's `multicast ff00::/8`,
 which an ENI whose link is up and ready with IPv6 enabled holds with no
 IPv6 address as well, also
-refuses with `routes`, and with `tables` where the IPv6 listings are
-those of a table named `all` and leave it out; an IPv4 or IPv6 rule
+refuses with `routes`, and with `tables` where the IPv6 listing is
+that of a table named `all` and leaves it out; an IPv4 or IPv6 rule
 naming the ENI, one of its altnames or one of its addresses refuses with
 `rules`. Behind the first line of `Eni(Management)`, `routes` and `rules`
 a bind prints three classes of the ENI's entries as the `ip` listings of
 that run read them: its default routes of the main table; its routes
-that list another table, without the kernel's own entries of its
-addresses; and the rules of which a word is its name, one of its
-altnames or one of its addresses. A network service that configures the
+of another table, without the kernel's own entries of its
+addresses; and the rules that name it by its name, one of its
+altnames or one of its addresses. An IPv4 entry prints as the words of
+its line; an IPv6 entry prints as the members of its object in the JSON
+listing, each name followed by its value, as
+`priority 32765 src all iif ens6 table 7 protocol 3` for a rule. A network service that configures the
 ENI writes such entries. The classes do not choose the refusal: an IPv6
 default route refuses with `Eni(Management)` in whatever table it
 lists. A class prints its entries, at most eight with the count of the
@@ -1265,7 +1311,9 @@ these codes:
   could not be read or lies outside what a release restores; `<what>`
   names the part, as `routes`, `rules`, `text` and `tables` do above.
   `Neighbor(<ip>)`: the kernel's neighbor entry for that next hop is one
-  the bind refuses and leaves in place. `Limit("<what>")`: the metadata
+  the bind refuses and leaves in place, or a proxy entry for the hop
+  stands on the ENI's device or on no device; `ip -4 neigh show proxy`
+  lists the proxy entries of every device and of none. `Limit("<what>")`: the metadata
   lists more interfaces than the bind reads (`listing`), or its requests
   ended past their bound (`deadline`).
 - `Changed`: at a bind, as the second code of `Unrestored`, the

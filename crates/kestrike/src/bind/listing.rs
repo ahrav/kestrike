@@ -79,8 +79,12 @@
 //! control byte in a string of a device,
 //! as its name or its alias, other than the five the tool escapes, which
 //! the tool prints raw. While it stands, a release on that host fails its
-//! `network` step at the first link listing, and a capture of a device
-//! that holds it refuses.
+//! `network` step at the first link listing, and a bind refuses: at its
+//! capture, with `ip`, where the device is the ENI, and on a host with
+//! IPv6 whichever device it is, since the capture's IPv6 program lists
+//! every link; and at its neighbor read, with `neighbors`, where a proxy
+//! entry stands on the device, whose name the proxy listing prints as
+//! the entry's `dev`.
 //!
 //! An address listing is asked of one device, by name, with no family
 //! word: under `-4` the tool leaves a device with no IPv4 address out of
