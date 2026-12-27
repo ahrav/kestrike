@@ -6,8 +6,8 @@ use std::num::{NonZeroU16, NonZeroU32};
 
 use super::super::super::seeded::SplitMix64;
 use super::{
-    Coverage, Draft, ENTRY_LEN, Entry, Fencing, GROUP_BYTES, Held, Interval, KeyHash, Limits,
-    Marks, Progress, REMOVAL_SHARE, SHRINKS, VISITED, Withdraw, decode_entries, encode_entries,
+    Coverage, Draft, ENTRIES_READ, ENTRY_LEN, Entry, Fencing, GROUP_BYTES, Held, Interval, KeyHash,
+    Limits, Marks, Progress, REMOVAL_SHARE, SHRINKS, Withdraw, decode_entries, encode_entries,
     loaded_within, merge, merge_each, merged, page_len, page_of,
 };
 use crate::failover::records::{CoveragePage, Record, ShardRecord, SuccessorRule};
@@ -908,9 +908,9 @@ fn a_write_that_carries_one_key_twice_passes_over_its_page_once() {
     for &entry in &batch {
         folded = merged(&folded, entry, limits).expect("the page's entries decode");
     }
-    let before = VISITED.get();
+    let before = ENTRIES_READ.get();
     let next = merge_each(&page, &batch, &[false; 64], limits, None, |_, _| {});
-    let visited = VISITED.get() - before;
+    let visited = ENTRIES_READ.get() - before;
     assert!(
         visited <= 8000 + 64 * 64,
         "{visited} entries visited: one pass over the page's 8,000 entries finds the write's keys, and each \
