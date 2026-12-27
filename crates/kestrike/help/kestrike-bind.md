@@ -228,7 +228,8 @@ For an ENI a bind and a release read the host's links and routes as
 `ip` prints them, and refuse the listings they cannot take whole. Both
 need the `ip` of iproute2 6.2.0 or newer: a bind reads `ip -V` ahead of
 its first other `ip` process and refuses an older `ip`, or a version
-line it cannot read, with `version`, and a release reads it ahead of
+line it cannot read, with `version`, and a release that restores an
+ENI reads it ahead of
 its first driver write and fails at its `network` step with the
 mappings file kept. The version is compared as three numbers, so 6.10.0
 stands above 6.2.0, and the floor stands above the release that first
@@ -238,9 +239,12 @@ its own: the `ip` of iproute2 6.1.0 copies that text onto itself as it
 prints a route, which leaves what it prints undefined. The stock `ip`
 of Ubuntu 24.04 and of Debian 12 is iproute2 6.1.0, which a bind and a
 release refuse: a host of either release binds an ENI only with an `ip`
-of 6.2.0 or newer, and a record written under 6.1.0 on such a host is
+of 6.2.0 or newer, and a record of this boot that holds an ENI, written
+under 6.1.0 on such a host, is
 released only once the host holds one. A bind and a
-release that name no ENI start no `ip`.
+release that name no ENI start no `ip`, and a release that clears the
+record of an earlier boot starts none either: it meets no floor and
+stands under its own checks.
 A listing beside which `ip` writes to its standard error ahead of an
 exit of success is a failed read, as `ip` writes there for a listing
 the kernel flagged as interrupted, for a dump it reports as ended early
