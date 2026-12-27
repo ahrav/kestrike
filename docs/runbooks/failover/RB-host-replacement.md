@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 79 |
+| Revision | 80 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -529,18 +529,22 @@ For the shard of each role, the named host:
    shows that set: do not count a host whose attach of the volume is live and unenrolled;
 4. sits in another partition and another color than the owner in `{directory_file}`, unless it is the shard's
    incumbent;
-5. holds no device-failure hold for the shard's active volume in its last accepted report (`device_hold` in
+5. holds no device-failure hold for the shard's active volume in its last accepted report, as the planner's
+   reservation rules read one (`holds_at_device` over `device_hold` in
    `failover/zone_loop/plan.rs`): no entry for that shard and volume reads `entries.phase` `held`, other than a
    recorded holder's (an `entries.withdrawal` of `recorded-holder`, or a held attempt whose
    `entries.recovery.check` reads `recorded-holder` or `unfenced` and whose `entries.recovery.kind` is not `lineage`), one whose
    withdrawal reads `unheld` or `unverified` or whose check reads `unheld`, and the diagnostic entry of a restart
-   held after a bump whose reply is unknown or that was not sent, and one that reads `entries.metadata`
+   held after a bump whose reply is unknown or that was not sent, a held restart's diagnostic entry whose
+   `entries.recovery.check` reads `bump` or `coverage`, a step of the store behind the restart's first Report
+   that holds no device command, and one that reads `entries.metadata`
    `collided` or `metadata-failed`
    with no `entries.load_refusal` and otherwise matches the held-load form in the Target proof of
    [RB-hold-device](RB-hold-device.md) step D1. `hold-device` pages on
    nine of the checks only. A held entry outside
    them bars the host the same way: a `lineage` attempt refused `recorded-holder`, which `hold-recorded-holder`
-   pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check, in each
+   pages on, a held entry beside a store label that `hold-store` pages on, other than the `bump` or `coverage`
+   refusal above, and a held entry with no check, in each
    case unless it matches an exception above or the restart diagnostic with `entries.recovery.store` `refused`
    instead of `unknown`;
 6. has role room, counting the roles this list has already given it: fewer standby roles than

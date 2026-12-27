@@ -553,6 +553,11 @@ tagged_faults! {
         Fault::Status(DeviceStatus::Nvme(0x0004)),
     ];
     Short => [Read, Write], [Fault::Short { units: 1 }, WHOLE_SHORT];
+    LandedStatus => [Write], [
+        Fault::LandedStatus(DeviceStatus::Kernel(-libc::EIO)),
+        Fault::LandedStatus(DeviceStatus::Kernel(LEN as i32 / 4)),
+        Fault::LandedStatus(DeviceStatus::Nvme(0x0004)),
+    ];
     CorruptSuccess => [Read, Write], [Fault::CorruptSuccess];
     TornWrite => [Read, Write], [Fault::TornWrite { sectors: 3 }];
     PartialReadFailure => [Read, Write], [Fault::PartialReadFailure { sectors: 5 }];
@@ -603,6 +608,12 @@ fn observed_report(op: Operation, fault: Option<Fault>) -> (Option<DeviceStatus>
     };
     let faithful =
         control.host(0, TWO_MIB) == host && control.device(0, CAPACITY as usize) == media;
+    if let Some(Fault::LandedStatus(_)) = fault {
+        assert!(
+            faithful,
+            "{op:?} {fault:?}: a landed status leaves the bytes an ordinary execution leaves"
+        );
+    }
     stop(&mut disk, &control);
     drop(buffer);
     assert!(arena.release().is_ok());
@@ -669,6 +680,9 @@ fn every_fault_kind_reports_as_tagged() {
                     DeviceStatus::Nvme(_) => StatusForm::Nvme,
                 };
                 status_tags.push((form, observed));
+            }
+            if let Fault::LandedStatus(status) = fault {
+                assert_eq!(delivered, Some(status), "{op:?} {fault:?}");
             }
         }
     }

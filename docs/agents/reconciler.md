@@ -3230,7 +3230,7 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 10` for schema 10. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 11` for schema 11. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
@@ -3246,8 +3246,8 @@ run's first publish or behind a rollback, so a reader takes an absent
 member as unread and never as zero. Builds of schemas 6 and 7 wrote
 `format` 7, later builds of schema 7 write `format` 8 and `format` 9, a
 build of schema 8 writes `format` 9, a build of schema 9 writes
-`format` 10, the first builds of schema 10 write `format` 11 and later
-ones `format` 12: the `format` of `status.json`
+`format` 10, the first builds of schema 10 write `format` 11, later
+ones `format` 12, and a build of schema 11 writes `format` 12: the `format` of `status.json`
 numbers the document's other members and does not step with the schema.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
@@ -4670,12 +4670,22 @@ adds one keeps it above what a run takes:
 - Memory. The resident size grows with the directory's shards and with
   every volume and instance the zone's listings return, those of other
   workloads included. A release build on one aarch64 host, run against
-  local stand-ins of the store table and of EC2 for 8 ticks, held 9 MiB at
-  2 shards, 14 MiB at 1,000 shards and 30 MiB at 4,000 shards, and 37 MiB at
-  100 shards in a zone whose listings returned 50,000 other volumes and
-  20,000 other instances: about 9 MiB, 5.3 kB a shard and 0.4 kB a listed
-  volume or instance, the last a figure pooled over the one row that held
-  both. These are resident sizes of the process and no size for
+  local stand-ins of the store table and of EC2 over TLS for 300 ticks,
+  held 11.5 MiB at 2 shards, 16 MiB at 1,000 shards and 28 MiB at 4,000
+  shards, and 28 MiB at 100 shards in a zone whose listings returned
+  50,000 other volumes and 20,000 other instances in pages of 100: about
+  11.5 MiB, 4.5 kB a shard, and 16 MiB for that zone's listed volumes and
+  instances together, with more for each at smaller counts. Those
+  are the sizes most samples of a run read. Its highest size stands above
+  them: 19 MiB at 1,000 shards, 43 MiB at 4,000 shards, 40 of them at the
+  first tick, and 32 MiB in the zone of the large listings. The size
+  follows the zone and holds as the run ages: runs of 180,000 ticks at 2
+  shards, of 45,000 ticks at 70 shards, and of 45,000 to 135,000 ticks
+  under listings whose 500 other volumes or instances changed every ID
+  several times a second, each ended within 130 kB of the size of its
+  first tenth, and so did runs of 70 to 90 minutes whose store reads,
+  listings, credential reads or name lookups failed or went unanswered
+  throughout. These are resident sizes of the process and no size for
   `MemoryMax=`, which limits the whole charge of the unit's cgroup: a site
   that sets it measures that charge on its own unit. A run that the kernel
   ends at `MemoryMax=`

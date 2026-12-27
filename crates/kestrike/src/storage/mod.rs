@@ -288,13 +288,7 @@
 //!   distinct from the grace maintenance and close gates; busy inner gates
 //!   are counted and skipped. It reports the bytes of the full extents
 //!   Reclaim returned and the storage I/O the call debited, which is zero. It refuses below a minimum derived
-//!   from the configuration, does nothing at zero budget, and evicts only
-//!   while the domain has members and the volume's placeable units (each
-//!   free run's whole charges of the largest object's first extent) less
-//!   the escrow, clamped at zero, plus in-flight units, fall short of
-//!   `low_units`, or its free plus in-flight slots fall short of
-//!   `min_free_slots`; a domain whose remaining members are all held stops
-//!   without a victim. After close it delegates to the close service
+//!   from the configuration and does nothing at zero budget. After close it delegates to the close service
 //!   without taking its root gate. Watermarks are validated configuration
 //!   with no defaults; a storage without them refuses maintenance while
 //!   admission is open. The `maintain` module states the rules.
@@ -612,7 +606,7 @@ mod anchor_certificate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod anchor_grace_ledger_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod area_listing;
+pub(crate) mod area_listing;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod arena_owner_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

@@ -1105,6 +1105,67 @@ fn a_refused_start_returns_its_error_s_number_writes_nothing_and_the_corrected_r
     assert!(refusal.untouched());
 }
 
+const KEPT_LOG: &str = "native::hosted::boundary::calls_tests::a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_stream_at_its_return";
+
+/// The number of a start refused at its environment's stage names no cause, and the native libraries' own lines of that failure stand in the log the stage kept. Through the boundary's start over the scripted stages, under the boundary's own observer, in a child whose refused native start set the native log's destination up and whose error stream is then full: a start refused at its environment's stage returns that stage's number with nothing written, behind the reader that begins to drain the stream [`UNREAD`](crate::native::log_tests::UNREAD) behind the start's begin, and at its return the error stream holds the kept log and nothing else. A start refused behind its environment's stage, which completed with the same log kept, returns with the stream as it stood.
+///
+/// The case rejects a boundary whose start watches nothing, as the linked start's does, one that echoes the kept log and returns ahead of its write, and one that echoes the log of a start whose environment came up.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_stream_at_its_return()
+ {
+    use crate::native::bringup_tests::hosted_start_observed;
+    use crate::native::log_tests::{CHILD, UNREAD, Unread, refused_start};
+    const KEPT: &str = "the environment's own line of a failed initialization\n";
+    crate::exact_child::run(KEPT_LOG, CHILD, || {
+        let mut error = Unread::standard_error();
+        refused_start();
+        let full = error.filled_behind(2);
+        // The destination keeps its duplicate of the pipe; from here on descriptor 2 is the child's own error stream again, so what a start writes there itself reaches the child's supervisor.
+        error.restored();
+        let valid = stated(&config());
+        let refused = |stage: bringup::Stage, function: Option<u16>| {
+            let mut result = Untouched::<StartResult>::new();
+            let start = move |config: Config| {
+                let dataplane = config.dataplane.config();
+                let sized = (dataplane.receive, dataplane.reserve);
+                let scripted = move |script: &Script| -> Box<dyn FnMut(u64)> {
+                    script.fail.set(Some(stage));
+                    script.function.set(function);
+                    script.probe.set(Some(KEPT));
+                    script.sized.set(Some(sized));
+                    Box::new(|_| {})
+                };
+                hosted_start_observed(config, process_latch(), scripted, calls::observer)
+            };
+            let code = start_over(&valid.record, result.out(), start);
+            (code, result.untouched(), error.held())
+        };
+        // The stream is full while the first start runs, and its reader takes the fill, once, `UNREAD` behind this line: the kept log reaches the stream behind that drain alone, so a start that returned ahead of it has waited for nothing.
+        let reader = error.drained_behind(UNREAD);
+        // The function of the start refused at its environment reads its memory space on and bus mastering off, so that start returns: one that the start is not shown to control, and that reads bus mastering on, holds the start.
+        let at_the_environment = refused(bringup::Stage::Environment, Some(0x0402));
+        let drained = reader.join().expect("the reader ends");
+        let behind_it = refused(bringup::Stage::PortStart, None);
+        assert_eq!(drained, full, "premise: the reader took the fill whole");
+        let number = |stage| abi::start_error(&refused_at(Stage::Dataplane(stage)));
+        let held = KEPT.len();
+        let environment = number(bringup::Stage::Environment);
+        assert_eq!(at_the_environment, (environment, true, held));
+        let later = number(bringup::Stage::PortStart);
+        assert_eq!(
+            behind_it,
+            (later, true, held),
+            "a later refusal echoes nothing"
+        );
+        let text = error.read_behind(0, |text| text.len() >= KEPT.len());
+        assert_eq!(text, KEPT);
+    });
+}
+
 /// A stop spends its runtime once, and the handle's calls stay behind it. Ahead of the stop the runtime gives its handle's token, the same one at each call, and the clock read through that token stands between two reads of the handle's own clock; a stop with no report to write spends nothing. Behind the stop a second stop and a handle asked of the runtime are refused, each with nothing written, and the clock and the counters still answer through the token taken before: the clock again between two reads of the handle's own, which no fixed answer is.
 #[test]
 fn a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it() {

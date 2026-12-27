@@ -103,7 +103,7 @@ use crate::storage::checkpoint::tests::{open_loaded, open_suffix, suffix_step};
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, WriteRefused, publish,
 };
-use crate::storage::device::sim::{Fault, Stage};
+use crate::storage::device::sim::{Fault, SimControl, Stage};
 use crate::storage::device::sim::{Media, media};
 use crate::storage::ledger::EngineBudget;
 use crate::storage::lookup::LookupError;
@@ -395,17 +395,32 @@ fn replaced(storage: &Storage<TestPlatform>, counter: u32) -> u32 {
     }
 }
 
+/// [`publish_pass_on`] for the volume and the control of `dev`.
+pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    set: (&mut Client<S, L>, &mut PossiblyNamed),
+    record: (&Read<ShardRecord>, Own, Option<NamedCheckpoint>),
+    pass: (u64, u32),
+) -> Read<ShardRecord> {
+    publish_pass_on(storage, (&mut dev.volume, &dev.control), set, record, pass)
+}
+
 /// Publishes pass `counter` as a checkpoint of the tenure of `session` and `possible` over the record `read`, whose named
 /// checkpoint is `known`: walks the pass, stages the checkpoint, writes and reads back each unit, publishes and
-/// ends the pass. Returns the committed record.
+/// ends the pass. Returns the committed record. The volume stands over any disk, as a successor's volume over its
+/// reserving driver does.
 ///
 /// The helper stages its first unit write before any tick, so the caller settles the suffix first: while a sealed
 /// or outstanding suffix block waits, the unit write refuses `Busy` and the helper panics at its premise. The
 /// helper stages the checkpoint under the `Atomic` block-write verdict, so the volume's metadata area holds that
 /// verdict; under another the unit write refuses.
-pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
+pub(super) fn publish_pass_on<'s, D: crate::storage::device::Disk, S: Store, L: WatermarkLog>(
     storage: &'s Storage<TestPlatform>,
-    dev: &mut Device<'s, '_>,
+    (volume, control): (
+        &mut crate::storage::Volume<'s, '_, TestPlatform, D>,
+        &SimControl,
+    ),
     (host, possible): (&mut Client<S, L>, &mut PossiblyNamed),
     (read, own, known): (&Read<ShardRecord>, Own, Option<NamedCheckpoint>),
     (session, counter): (u64, u32),
@@ -428,12 +443,12 @@ pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
     )
     .expect("premise: the checkpoint stages");
     for unit in 0..stage.units().len() as u32 {
-        dev.volume
+        volume
             .stage_unit_write(possible, &mut stage, unit)
             .expect("premise: the unit write stages");
         let done = (0..64).find_map(|_| {
-            tick(&mut dev.volume, &dev.control);
-            dev.volume.take_unit()
+            tick(volume, control);
+            volume.take_unit()
         });
         let slot = stage.slot();
         assert_eq!(
@@ -445,12 +460,12 @@ pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
             }),
             "premise: the unit is written"
         );
-        dev.volume
+        volume
             .stage_unit_read(possible, (slot, unit))
             .expect("premise: the read-back stages");
         let done = (0..64).find_map(|_| {
-            tick(&mut dev.volume, &dev.control);
-            dev.volume.take_unit_for(&mut stage)
+            tick(volume, control);
+            volume.take_unit_for(&mut stage)
         });
         assert_eq!(
             done,
