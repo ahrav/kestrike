@@ -44,15 +44,6 @@
 //!   after the fencer's table has received every command's terminal. If a command remains outstanding,
 //!   `Fencer::release` returns the `CommandTable` with admission closed so the caller can stop the driver, and every
 //!   step refuses before its submit.
-//!
-//! The step deadlines come from the validated [`ReservationLimits`]: a Report and an activation-unit write or read wait up to
-//! `report_timeout`, and a Register, an Acquire or a Preempt-and-Abort up to `preempt_timeout`, measured on the
-//! fencer's [`ServingClock`] from a reading taken before the submit. A reading of `None` there, or one below the
-//! fencer's previous reading, refuses the step before its submit. A terminal delivered by a poll decides the step
-//! even after the deadline. After a poll that delivers no terminal, a `None` reading or a reading below the
-//! previous reading ends the step. The first reading past the deadline triggers one final poll: its terminal
-//! decides the step, and the step ends when it delivers none. A step waits inside one call, so a timeout requires
-//! the clock to advance past the deadline across reads.
 
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
@@ -521,7 +512,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             Step::Reservation(command) => (limits.preempt_timeout(), command.len(limits)),
             Step::Write(..) | Step::Read(_) => (limits.report_timeout(), 0),
         };
-        let start = self.read_clock().ok_or(Failed(None))?;
+        self.read_clock().ok_or(Failed(None))?;
         let ordinal = self.ordinal;
         let arena = self.arena;
         let State::Ready { table, .. } = &mut self.state else {
@@ -548,6 +539,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         }
         .ok_or(Failed(None))?;
         let mut out = Vec::with_capacity(usize::from(table.report().depth));
+        let mut heard = None;
         let mut late = false;
         loop {
             let State::Ready { table, .. } = &mut self.state else {
@@ -580,7 +572,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
                 return ended.map(|ended| (token, ended));
             }
             if !late && let Some(now) = self.read_clock() {
-                late = now - start > deadline;
+                late = now - *heard.get_or_insert(now) > deadline;
                 continue;
             }
             let State::Ready { table, .. } = &mut self.state else {

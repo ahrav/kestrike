@@ -84,8 +84,8 @@ pub(crate) struct Driving {
     control: SimControl,
     faults: RefCell<VecDeque<Option<Fault>>>,
     seen: RefCell<Vec<crate::storage::CommandToken>>,
-    /// `(count, us)`: `now_us` adds `us` to the clock once, on the reading at which `seen` holds `count` tokens.
     stands: Cell<Option<(usize, u64)>>,
+    held: Cell<Option<crate::storage::CommandToken>>,
 }
 
 impl Driving {
@@ -99,6 +99,7 @@ impl Driving {
             faults: RefCell::new(faults.into_iter().collect()),
             seen: RefCell::default(),
             stands: Cell::new(None),
+            held: Cell::new(None),
         }
     }
 
@@ -119,13 +120,21 @@ impl ServingClock for Driving {
                 }
             }
         }
-        self.control.tick(64);
-        if let Some((count, us)) = self.stands.get()
+        let stood = if let Some(token) = self.held.take() {
+            self.control.release(token);
+            self.stands.take().map(|(_, us)| us)
+        } else if let Some((count, us)) = self.stands.get()
             && count == self.seen.borrow().len()
+            && let Some(token) = self.seen.borrow().last().copied()
         {
-            self.stands.set(None);
-            self.now.set(self.now.get() + us);
-        }
+            self.control.hold(token);
+            self.held.set(Some(token));
+            Some(us)
+        } else {
+            None
+        };
+        self.control.tick(64);
+        self.now.set(self.now.get() + stood.unwrap_or(0));
         let now = self.now.get();
         assert!(
             now < crate::storage::gate_fixture::TICKS,
@@ -1133,7 +1142,7 @@ fn a_report_that_never_completes_holds_and_keeps_its_table() {
     assert_eq!(commands(&registry), ["report"]);
     assert_eq!(
         clock.0.get(),
-        102,
+        103,
         "the Report waits its report_timeout of 100"
     );
     assert_eq!(
@@ -1147,7 +1156,7 @@ fn a_report_that_never_completes_holds_and_keeps_its_table() {
     assert_eq!(commands(&registry), ["report"]);
     assert_eq!(
         clock.0.get(),
-        102,
+        103,
         "a step over the detached Report refuses before it reads the clock"
     );
     let Release::Outstanding(table) = fencer.release() else {
@@ -1184,7 +1193,7 @@ fn a_mutation_that_never_completes_holds_pending_with_admission_closed() {
     );
     assert_eq!(
         clock.0.get(),
-        303,
+        304,
         "Report #1 reads once; the preempt waits its preempt_timeout of 300"
     );
     assert_eq!(
@@ -1220,7 +1229,7 @@ fn a_mutation_that_never_completes_holds_pending_with_admission_closed() {
     );
     assert_eq!(
         clock.0.get(),
-        303,
+        304,
         "the Register waits its preempt_timeout of 300"
     );
     assert_eq!(commands(&registry), ["report", "register"]);
@@ -1251,7 +1260,7 @@ fn a_mutation_that_never_completes_holds_pending_with_admission_closed() {
     );
     assert_eq!(
         clock.0.get(),
-        303,
+        304,
         "the lineage preempt waits its preempt_timeout of 300"
     );
     assert_eq!(commands(&registry), ["report", "lineage"]);
@@ -1724,7 +1733,7 @@ fn an_activation_command_that_never_completes_waits_the_report_timeout() {
         }
         assert_eq!(
             clock.0.get(),
-            102,
+            103,
             "write {write}: the activation-unit command waits its report_timeout of 100"
         );
         assert_eq!(registry.borrow().medium, 1, "write {write}");
@@ -1738,23 +1747,30 @@ fn an_activation_command_that_never_completes_waits_the_report_timeout() {
     }
 }
 
-struct Stood<F: Fn()> {
-    readings: Cell<u8>,
+/// When `registry.ticks_before_pick` is `Some`, `now_us` returns `Some(first)`. When the field is `None`, `now_us` consumes `behind` in FIFO order, calls `stood` before returning the final reading, and panics if `behind` is already empty.
+struct Stood<'a, F: Fn()> {
+    registry: &'a Control,
     first: u64,
-    behind: Option<u64>,
+    behind: RefCell<VecDeque<Option<u64>>>,
     stood: F,
 }
 
-impl<F: Fn()> ServingClock for Stood<F> {
+impl<F: Fn()> ServingClock for Stood<'_, F> {
     fn now_us(&self) -> Option<u64> {
-        match self.readings.replace(self.readings.get() + 1) {
-            0 => Some(self.first),
-            1 => {
-                (self.stood)();
-                self.behind
-            }
-            _ => panic!("the step read the clock behind its last poll"),
+        if self.registry.borrow().ticks_before_pick.is_some() {
+            return Some(self.first);
         }
+        let (reading, last) = {
+            let mut behind = self.behind.borrow_mut();
+            let reading = behind
+                .pop_front()
+                .expect("the step read the clock behind its last poll");
+            (reading, behind.is_empty())
+        };
+        if last {
+            (self.stood)();
+        }
+        reading
     }
 }
 
@@ -1762,15 +1778,31 @@ impl<F: Fn()> ServingClock for Stood<F> {
 enum Wait {
     Report,
     Register,
+    Acquire,
     Write,
     Read,
 }
 
+const WAITS: [Wait; 5] = [
+    Wait::Report,
+    Wait::Register,
+    Wait::Acquire,
+    Wait::Write,
+    Wait::Read,
+];
+
 impl Wait {
     fn deadline(self) -> u64 {
         match self {
-            Self::Register => distinct_limits().preempt_timeout(),
+            Self::Register | Self::Acquire => distinct_limits().preempt_timeout(),
             Self::Report | Self::Write | Self::Read => distinct_limits().report_timeout(),
+        }
+    }
+
+    fn kept(self) -> Custody {
+        match self {
+            Self::Report => (0, 1, Admission::Closed),
+            Self::Register | Self::Acquire | Self::Write | Self::Read => (1, 0, Admission::Closed),
         }
     }
 }
@@ -1779,18 +1811,26 @@ impl Wait {
 /// ahead of that table's proven stop; `None` means `Release::Driver`.
 fn stood_step(
     wait: Wait,
-    (first, behind): (u64, Option<u64>),
+    first: u64,
+    behind: &[Option<u64>],
     stood: impl Fn(&Control, &SimControl),
 ) -> (Result<(), Failed>, Option<Custody>) {
     use crate::failover::fresh::Device as _;
-    let registry = shared_table(Vec::new());
-    registry.borrow_mut().budget = Some(0);
+    let registry = shared_table(match wait {
+        Wait::Acquire => vec![registrant(own(), 1, false)],
+        Wait::Report | Wait::Register | Wait::Write | Wait::Read => Vec::new(),
+    });
+    {
+        let mut registry = registry.borrow_mut();
+        registry.budget = Some(0);
+        registry.unrung = true;
+    }
     let (disk, control) = host(&registry, own(), 1);
     let arena = reserving_arena();
     let clock = Stood {
-        readings: Cell::new(0),
+        registry: &registry,
         first,
-        behind,
+        behind: RefCell::new(behind.iter().copied().collect()),
         stood: || stood(&registry, &control),
     };
     let mut fencer = Fencer::new(
@@ -1804,12 +1844,18 @@ fn stood_step(
     let gate = crate::storage::Fenced::assumed_for(own());
     let unit = crate::storage::activation::UNIT;
     let record = [0; crate::storage::activation::RECORD_LEN];
+    registry.borrow_mut().ticks_before_pick = Some(control.clone());
     let result = match wait {
         Wait::Report => crate::failover::fresh::Device::report(&mut fencer).map(drop),
         Wait::Register => fencer.register(own()),
+        Wait::Acquire => fencer.acquire(own()),
         Wait::Write => fencer.write(&gate, unit, &record),
         Wait::Read => fencer.read(&gate, unit).map(drop),
     };
+    assert!(
+        clock.behind.borrow().is_empty(),
+        "{wait:?}: the step ended ahead of a scripted reading"
+    );
     let kept = match fencer.release() {
         Release::Driver(_) => None,
         Release::Outstanding(mut table) => {
@@ -1835,33 +1881,45 @@ fn completes(registry: &Control, control: &SimControl) {
     control.tick(64);
 }
 
-/// The reading behind the step's first poll is past the deadline and the device has completed the command. The
-/// poll behind that reading delivers the terminal: a Report, a Register, an activation-unit write and an
-/// activation-unit read each return success, and `Fencer::release` returns the driver.
+/// The first post-poll reading starts the deadline interval, even when that reading exceeds `wait.deadline()`.
+#[test]
+fn a_step_s_deadline_counts_from_its_first_reading_behind_a_poll() {
+    for wait in WAITS {
+        let heard = wait.deadline() + 1;
+        assert_eq!(
+            stood_step(wait, 0, &[Some(heard), Some(heard + 1)], completes),
+            (Ok(()), None),
+            "{wait:?}"
+        );
+        let at_deadline = heard + wait.deadline();
+        let readings = [Some(heard), Some(at_deadline), Some(at_deadline + 1)];
+        assert_eq!(
+            stood_step(wait, 0, &readings, |_, _| ()),
+            (Err(Failed(None)), Some(wait.kept())),
+            "{wait:?}"
+        );
+    }
+}
+
+/// A step whose second post-poll reading exceeds the first by more than `wait.deadline()` takes one more poll, and the terminal that poll delivers decides the step.
 #[test]
 fn a_command_done_while_the_thread_stood_past_the_deadline_decides_its_step() {
-    for wait in [Wait::Report, Wait::Register, Wait::Write, Wait::Read] {
+    for wait in WAITS {
         assert_eq!(
-            stood_step(wait, (0, Some(wait.deadline() + 1)), completes),
+            stood_step(wait, 0, &[Some(0), Some(wait.deadline() + 1)], completes),
             (Ok(()), None),
             "{wait:?}"
         );
     }
 }
 
-/// The reading behind the step's first poll is past the deadline and the command is still outstanding. Each step
-/// returns `Failed(None)` on two clock readings, and the closed table keeps the Report abandoned and the
-/// Register, the write and the read pending.
+/// A step whose second post-poll reading exceeds the first by more than `wait.deadline()` returns `Failed(None)` when the poll after that reading delivers no terminal.
 #[test]
 fn a_command_still_out_at_the_poll_behind_its_deadline_holds() {
-    for wait in [Wait::Report, Wait::Register, Wait::Write, Wait::Read] {
-        let kept = match wait {
-            Wait::Report => (0, 1, Admission::Closed),
-            Wait::Register | Wait::Write | Wait::Read => (1, 0, Admission::Closed),
-        };
+    for wait in WAITS {
         assert_eq!(
-            stood_step(wait, (0, Some(wait.deadline() + 1)), |_, _| ()),
-            (Err(Failed(None)), Some(kept)),
+            stood_step(wait, 0, &[Some(0), Some(wait.deadline() + 1)], |_, _| ()),
+            (Err(Failed(None)), Some(wait.kept())),
             "{wait:?}"
         );
     }
@@ -1876,12 +1934,12 @@ fn a_last_poll_follows_a_reading_past_the_deadline_alone_and_judges_its_terminal
     let late = Wait::Register.deadline() + 1;
     let pending = Some((1, 0, Admission::Closed));
     assert_eq!(
-        stood_step(Wait::Register, (0, None), completes),
+        stood_step(Wait::Register, 0, &[None], completes),
         (Err(Failed(None)), pending),
         "unreadable"
     );
     assert_eq!(
-        stood_step(Wait::Register, (late, Some(late - 1)), completes),
+        stood_step(Wait::Register, late, &[Some(late - 1)], completes),
         (Err(Failed(None)), pending),
         "regressing"
     );
@@ -1890,7 +1948,7 @@ fn a_last_poll_follows_a_reading_past_the_deadline_alone_and_judges_its_terminal
         registry.borrow_mut().gone_at_pick = Some((control.clone(), false));
     };
     assert_eq!(
-        stood_step(Wait::Register, (0, Some(late)), lost),
+        stood_step(Wait::Register, 0, &[Some(0), Some(late)], lost),
         (Err(Failed(None)), None),
         "lost"
     );
@@ -1899,10 +1957,85 @@ fn a_last_poll_follows_a_reading_past_the_deadline_alone_and_judges_its_terminal
         registry.borrow_mut().mutation_status = Some(conflict());
     };
     assert_eq!(
-        stood_step(Wait::Register, (0, Some(late)), refused),
+        stood_step(Wait::Register, 0, &[Some(0), Some(late)], refused),
         (Err(Failed(Some(conflict()))), None),
         "refused"
     );
+}
+
+struct Twice {
+    now: Cell<u64>,
+    registry: Control,
+    nth: usize,
+    stand: u64,
+    stood: Cell<u8>,
+}
+
+impl ServingClock for Twice {
+    fn now_us(&self) -> Option<u64> {
+        let stands = match self.stood.get() {
+            0 => self.registry.borrow().log.len() == self.nth,
+            1 => {
+                self.registry.borrow_mut().budget = None;
+                true
+            }
+            _ => false,
+        };
+        if stands {
+            self.stood.set(self.stood.get() + 1);
+            self.now.set(self.now.get() + self.stand);
+        }
+        let now = self.now.get();
+        self.now.set(now + 1);
+        Some(now)
+    }
+}
+
+#[test]
+fn a_preempt_that_completes_behind_two_stands_of_its_owner_reaches_fb() {
+    let twice = |registry: &Control| Twice {
+        now: Cell::new(0),
+        registry: Rc::clone(registry),
+        nth: 2,
+        stand: limits().preempt_timeout(),
+        stood: Cell::new(0),
+    };
+    let store = records(shard_record(4), with_c());
+    let registry = shared_table(vec![registrant(own(), 1, true)]);
+    registry.borrow_mut().budget = Some(1);
+    let (disk, _control) = host(&registry, own(), 1);
+    let arena = reserving_arena();
+    let clock = twice(&registry);
+    let mut fencer = fencer_of(disk, own(), &arena, &clock);
+    let restarted = restart_tests::restart()
+        .run(&mut client(&store), &sample(), &mut fencer)
+        .unwrap();
+    assert_eq!(clock.stood.get(), 2, "restart");
+    assert_eq!(commands(&registry), ["report", "preempt", "report"]);
+    assert_eq!(restarted.session().target(), bumped());
+    assert_eq!(registry.borrow().entries, [registrant(own(), 1, true)]);
+    assert!(matches!(fencer.release(), Release::Driver(_)), "restart");
+
+    let store = records(takeover_tests::shard_record(), with_c());
+    takeover_tests::fence_owner(&store);
+    let registry = shared_table(vec![
+        registrant(own(), 1, true),
+        registrant(c_pair(), 9, false),
+    ]);
+    registry.borrow_mut().budget = Some(1);
+    let (disk, _control) = host(&registry, c_pair(), 9);
+    let arena = reserving_arena();
+    let clock = twice(&registry);
+    let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
+    let taken = takeover_of(&store, c_host())
+        .run(&mut client(&store), &stored_c(), &mut fencer)
+        .unwrap();
+    assert_eq!(clock.stood.get(), 2, "takeover");
+    assert_eq!(commands(&registry), ["report", "lineage", "report"]);
+    let committed = takeover_tests::taken(&takeover_tests::shard_record(), c_host());
+    assert_eq!(taken.session().target(), Target::of(&committed));
+    assert_eq!(registry.borrow().entries, [registrant(c_pair(), 9, true)]);
+    assert!(matches!(fencer.release(), Release::Driver(_)), "takeover");
 }
 
 /// A controller connected under the own host ID with another key refuses the restart's self preempt and the
