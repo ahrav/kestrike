@@ -9,6 +9,7 @@ use std::time::Duration;
 use super::super::super::bringup::{self, ReleaseStage};
 use super::super::super::bringup_tests::{self, hosted_public_start, process_latch};
 use super::super::super::dataplane_tests::{BOOT, OTHER_BOOT, mappings};
+use super::super::super::hosted_tests::write_signals_masked;
 use super::super::config::{Config, ConfigError};
 use super::super::runtime::{Failure, PLANT, Plant, Runtime, Stage, StartError};
 use super::{Bound, Scripted, refused_as_mappings, resumed, unwinding};
@@ -313,9 +314,9 @@ fn a_start_that_ends_ahead_of_its_arena_leaves_no_mark_and_a_corrected_start_com
 /// The libtest ID of the case of the file size limit, under which a child process runs its body: the body sets its process's file size limit to zero and its action for SIGXFSZ to the default.
 const LIMITED: &str = "native::hosted::runtime_tests::boot_mark::a_start_whose_lay_meets_the_file_size_limit_is_refused_and_its_process_lives";
 
-/// A start whose lay meets its process's file size limit is refused as the mappings' own, and its process lives to read the refusal. The start's polling thread opens SIGXFSZ on itself at its default action ahead of its function's claim, and the limit falls to zero bytes, below the mark's 36, where the lay creates its file. The kernel refuses the lay's write and raises the signal for the polling thread: the start returns the refusal, which names the lay's write, the scripted stages have recorded no step, no mark stands and the lock is given back.
+/// A start whose lay meets its process's file size limit is refused as the mappings' own, and its process lives to read the refusal. The case's thread, whose mask the polling thread is started with, holds SIGXFSZ open, so what stands between the lay's write and the signal is the block of the write signals that is the first act of the polling thread's body. The polling thread sets the signal's default action ahead of its function's claim, and the limit falls to zero bytes, below the mark's 36, where the lay creates its file. The kernel refuses the lay's write and raises the signal for the polling thread: the start returns the refusal, which names the lay's write, the scripted stages have recorded no step, no mark stands and the lock is given back.
 ///
-/// The case rejects a polling thread that writes its mark with SIGXFSZ open: the signal's default action then ends the process where the start promises a refusal, and the case's child ends by the signal.
+/// The case rejects a polling thread that reaches its lay with SIGXFSZ open, as one whose body does not block its write signals first: the signal's default action then ends the process where the start promises a refusal, and the case's child ends by the signal.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -334,15 +335,14 @@ fn a_start_whose_lay_meets_the_file_size_limit_is_refused_and_its_process_lives(
         let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
         assert_eq!(read, 0, "the premise: the inherited limit reads");
         let inherited = limit.rlim_cur;
+        // The polling thread is started with this thread's mask, so the signal is open on it but for its own block.
+        let [masked, ..] = write_signals_masked();
+        assert!(!masked, "the premise: SIGXFSZ is open on the starter");
         // The maker runs on the polling thread, ahead of the function's claim. The scripted claim writes files of its own, so the limit falls behind it, at the lay's first record step, and the mark is the first file the process writes under the limit.
         let limiting = move || -> Box<dyn FnMut(u64)> {
-            let open = crate::net::serving::only(libc::SIGXFSZ);
-            // SAFETY: `open` is an initialized set and a null old mask is valid; the calls change the action of this process's signal and this thread's mask.
-            let opened = unsafe {
-                libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR
-                    && libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()) == 0
-            };
-            assert!(opened, "the premise: the signal's action and the mask");
+            // SAFETY: `SIG_DFL` selects the default action, and the call changes the disposition of SIGXFSZ alone.
+            let set = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+            assert_ne!(set, libc::SIG_ERR, "the premise: the signal's action");
             let lower = move |step: RecordStep| {
                 if step == RecordStep::Create {
                     limit.rlim_cur = 0;
