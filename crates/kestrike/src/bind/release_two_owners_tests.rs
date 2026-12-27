@@ -740,7 +740,8 @@ struct Beside {
 /// `second` is `first` for two owners of one host, who share its device
 /// locks' directory. Another tree gives the second owner a directory of
 /// its own, as two owners have where a deployment gives each another
-/// `/run/kestrike-bind`: such owners share no route-step lock.
+/// `/run/kestrike-bind`: such owners share no route-step lock. Of two
+/// trees the owners share [`Routes`] alone.
 fn bound_beside_a_release(first: &Tree, second: &Tree, start: Start) -> Beside {
     let (fixture, metadata) = first;
     let second_dir = second_bound(second, SOURCED_ROUTE);
@@ -937,7 +938,9 @@ fn a_release_beside_another_owner_s_bind_waits_for_the_move_and_keeps_its_record
 /// takes the route off the host with the address. The judgment of the
 /// case fails on the record removed with its route off the host.
 #[test]
-#[should_panic(expected = "a release removed its record and its route is off the host")]
+#[should_panic(
+    expected = "a release removed its record and its route is off the host: the bind answered Ok(()), the release Some(Ok(())), and the devices [] hold the route"
+)]
 fn a_release_that_shares_no_route_step_lock_with_a_bind_removes_its_record_and_loses_its_route() {
     let left = bound_beside_a_release(&with_secondary(), &with_secondary(), Start::InTheGap);
     the_release_waited_for_the_move_and_kept_its_record(left);
