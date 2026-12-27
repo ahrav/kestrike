@@ -339,6 +339,7 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v119-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended",
         b"fleet-v120-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended",
         b"fleet-v121-a-duty-exit-names-the-withdrawal-cause-its-tenure-s-authority-held",
+        b"fleet-v122-a-duty-exit-names-whether-its-turn-read-the-tenure-s-lapse-verified",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -2591,6 +2592,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
             other: 0,
             writes: 0,
             drops: 0,
+            moved: 0,
             rounds: 9,
             faulted: 0,
             splits: 0,
@@ -2705,7 +2707,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         oracles::untouched(&neither, &served, 1),
         Verdict::Unrun(idle)
     );
-    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
     let read_with = |views: oracles::Views| {
         let watch = Watched { views, ..watch };
         oracles::untouched(&[watch], &served, 1)
@@ -2719,6 +2721,45 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         once_more,
         Verdict::Fail(reads, at),
         "one shard-record read past its volume read"
+    );
+    let behind_a_version = read_with(oracles::Views {
+        shard: 4,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        behind_a_version,
+        Verdict::Pass,
+        "one shard-record read more behind one new version of the volume record"
+    );
+    let kept_pair = read_with(oracles::Views {
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        kept_pair.rule(),
+        Some(reads),
+        "a view that kept its pair's shard read behind a new version of the volume record"
+    );
+    let twice_behind = read_with(oracles::Views {
+        shard: 5,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        twice_behind.rule(),
+        Some(reads),
+        "two shard-record reads more behind one new version"
+    );
+    let fewer = read_with(oracles::Views {
+        shard: 2,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        fewer.rule(),
+        Some(reads),
+        "a volume-record read with no shard-record read"
     );
     let another = read_with(oracles::Views {
         other: 1,
@@ -3149,6 +3190,48 @@ fn a_neighbour_get_counts_inside_the_window_only_while_it_is_open() {
     fleet.settle(1, (Purpose::Neighbour, None), got);
     let inside: Vec<bool> = fleet.neighbours.iter().map(|s| s.inside).collect();
     assert_eq!(inside, [true, false]);
+}
+
+#[test]
+fn a_neighbour_get_counts_inside_a_recovery_only_while_another_cell_s_rise_is_in_progress() {
+    let config = Config::six(1);
+    let mut fleet = seeded(&config);
+    let got = Got {
+        served: true,
+        whole: true,
+        ..Got::default()
+    };
+    let member = fleet.cells[1].holder;
+    let rise = |active_at| owners::Rise {
+        at: 1,
+        tenure: Tenure { g: 1, a: 4 },
+        member,
+        since: 0,
+        opened: true,
+        booted_at: Some(0),
+        active_at,
+        then: owners::Then::Fresh { lost_at: 0 },
+    };
+    let inside = |fleet: &mut Fleet<'_>, at: usize| {
+        fleet.settle(at, (Purpose::Neighbour, None), got);
+        fleet.neighbours.last().expect("the settled GET").inside
+    };
+    assert!(!fleet.window, "the loss window is closed");
+    assert!(!inside(&mut fleet, 0), "no rise listed");
+    fleet.rises.push(rise(None));
+    assert!(inside(&mut fleet, 0), "another cell's rise in progress");
+    fleet.rises[0] = rise(Some(fleet.round));
+    assert!(
+        !inside(&mut fleet, 0),
+        "a listed rise whose session read active"
+    );
+    fleet.rises[0] = rise(None);
+    assert!(!inside(&mut fleet, 1), "the rise of the GET's own cell");
+    fleet.cells[1].holder = (member + 1) % fleet.topology.members.len();
+    assert!(
+        !inside(&mut fleet, 0),
+        "a rise whose cell another member has taken"
+    );
 }
 
 #[test]

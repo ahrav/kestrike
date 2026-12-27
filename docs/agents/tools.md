@@ -1029,7 +1029,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/genmc/identity.rs` | `crates/kestrike-tools/src/tools/genmc_record/record.rs` | The toolchain record that the recipe `verification/genmc/provision.sh` writes through the tool `genmc-record` and the judge's module checks: the digest of the `genmc-std` tree, which the tool takes from the judge's own `tree`; the libLLVM that `ldd` reports for the `genmc` binary, `loaded_llvm` in both, the first line whose name starts with `libLLVM`, resolved, where the judge's module passes over such a line with no target and the tool takes it; and the fields `release`, `commit-hash` and `LLVM version` of `rustc -vV`, which the tool records, refusing a `rustc` that lacks one, and `rustc_identity` reads as `null` where a line is absent. The record's member `recipe` is the SHA-256 of `provision.sh`, so a change of the recipe's text selects a fresh cache entry and a new record. The GenMC lane's cache key digests `record.rs` beside the recipe and its patches, so a change of the record's writer selects both as well. |
 | `crates/kestrike-tools/src/hardware_lane/defects.rs` | `crates/kestrike/src/bind/group_hardware_tests.rs` | The names of the two events by which a hardware release case shows the record it released: `RELEASED_RECORDS` of the Rust module, `mappings-selected` and `mappings-released`, and the two lines of `a_device_only_holder_refuses_release` in the case's file that print `observe: mappings-selected <digest>` and `observe: mappings-released <digest>`, each with the SHA-256 of a mappings record's bytes. The hardware lane relays such a line as an event of kind `observed` whose `name` is the word behind `observe: ` and whose `detail` is the rest of the line, and the lane's judge takes a release case's null end digest only with one event of each name of the list and of the recorded digest, among the receipt's own events and in the observer's log. `the_release_case_prints_one_line_for_each_name_the_judge_reads` of `crates/kestrike-tools/src/hardware_lane/defects_tests.rs` reads the case's file as source text and requires, for each name of the list, exactly one line outside the comments that prints `observe: `, that name and one value. The case holds the names alone: that the value is the digest of the record, and that the first line stands ahead of the release and the second behind it, is the editor's to keep. |
 | `crates/kestrike-tools/src/hardware_lane/judge/run_files.rs` | `crates/kestrike-tools/src/hardware_run/lane.rs` | The reading of an observation from a line of a case's transcripts: `observation` and `told` of the judge's reads, and `relay` of the lane, which relays each such line into the observer's log as an event of kind `observed`. Both read the standard output transcript and the standard error transcript, each apart and up to its last line feed, replace each invalid UTF-8 sequence, split the text by `Text::splitlines`, take a line that starts with `observe: ` and split the rest at its first space into the event's `name` and `detail`, a rest without a space being the whole `name` with an empty `detail`. The judge holds a release case's two lines in its transcripts by that reading and calls nothing of the lane, whose module is built on Linux alone. `an_observation_is_read_from_a_line_as_the_relay_reads_it` of `crates/kestrike-tools/src/hardware_lane/judge_tests.rs` holds the judge's reading of one line, and the release cases of `crates/kestrike-tools/tests/hardware_run/run_files.rs` run the lane's relay and the judge over the same transcripts. That the two read the same streams and cut them into the same lines is the editor's to keep. |
-| `crates/kestrike-tools/src/hardware_run/case.rs` | `crates/kestrike/src/bind/group_hardware_tests.rs` | The variable under which the hardware lane hands a case the SHA-256 it recorded of the case's mappings file ahead of the case, `KESTRIKE_RECORD_SHA256`: `RECORD_SHA256` of the Rust module, which `case_body` sets for each case whose entry records a mappings file, and the line of `a_device_only_holder_refuses_release` in the case's file that reads it with `std::env::var`. The hardware case requires the variable, holds the digest of its own selection read to it ahead of any use of the device, and gives it to both of its releases as the digest they expect. `the_release_case_reads_the_record_s_digest_under_the_name_the_lane_sets` of `crates/kestrike-tools/src/hardware_run/case_tests.rs` reads the case's file as source text and requires exactly one line outside the comments that reads the variable under the module's name. That case holds the name alone: that the comparison stands ahead of the VFIO open and that both releases get the value is the editor's to keep, since no case on a worker runs the hardware case. The manifest check holds the same name as the text `KESTRIKE_RECORD_SHA256` in `LANE_SET` of `crates/kestrike-tools/src/hardware_lane/manifest.rs` and refuses a case or a role's `env` that names it; `a_case_that_names_the_record_digest_the_lane_sets_is_refused` of `crates/kestrike-tools/src/hardware_lane/manifest_tests.rs` holds the check to that text, and no case compares the list with the module's constant. |
+| `crates/kestrike-tools/src/hardware_run/case.rs` | `crates/kestrike/src/bind/group_hardware_tests.rs` | The variable under which the hardware lane hands a case the SHA-256 it recorded of the case's mappings file ahead of the case, `KESTRIKE_RECORD_SHA256`: `RECORD_SHA256` of the Rust module, which `case_body` sets for each case whose entry records a mappings file, and the line of `a_device_only_holder_refuses_release` in the case's file that reads it with `std::env::var`. The hardware case requires the variable, holds the digest of its own selection read to it ahead of any use of the device, and gives it to both of its releases as the digest they expect. `the_release_case_reads_the_record_s_digest_under_the_name_the_lane_sets` of `crates/kestrike-tools/src/hardware_run/case_tests.rs` reads the case's file as source text and requires exactly one line outside the comments that reads the variable under the module's name. That case holds the name alone: that the comparison stands ahead of the VFIO open and that both releases get the value is the editor's to keep, since no case on a worker runs the hardware case. The manifest check holds the same name as the text `KESTRIKE_RECORD_SHA256` in `LANE_SET` of `crates/kestrike-tools/src/hardware_lane/manifest.rs` and refuses a case or a role's `env` that names it; `a_case_that_names_the_record_digest_the_lane_sets_is_refused` of `crates/kestrike-tools/src/hardware_lane/manifest_tests.rs` holds the check to that text, and `the_manifest_check_refuses_the_name_under_which_the_lane_sets_the_record_s_digest` of `crates/kestrike-tools/src/hardware_run/case_tests.rs` compares the list with the module's constant: it hands the check the committed manifest with `RECORD_SHA256` among the inputs of the release case and requires the refusal that names it. |
 | `crates/kestrike-tools/src/hook/table.rs` | `crates/kestrike-tools/src/verify_receipts/admit.rs` | `selection_input` lists the changed-path triggers for `select-tests check` and `verify-receipts admit`; the [pre-push guide](ci.md#pre-push-checks) lists these paths and the separate ignore-change rule. The hook groups paths in `SELECTION_INPUTS`, `SELECTION_PATTERN`, `ADMISSION_MODULES`, `CENSUS_DIRS`, `CENSUS_READS` and its prefixes. Under `tla/`, the entire subtree selects; under `quint/`, direct `.qnt` children select. Admission also reads regression and history sources selected by the inventory and intake register. The tests `each_admission_input_runs_its_checks`, `each_module_the_admission_reads_in_its_own_process_runs_the_admission` and `the_quint_runner_s_library_and_models_select_the_admission` verify selection. When admission gains a fixed input or in-process module, check its selection rule and update the selection cases and guide; the cases exercise the hook rather than tracing the verifier’s reads. |
 | `crates/kestrike-tools/src/judge_quint/command.rs` | `crates/kestrike-tools/src/verify_receipts/checker.rs` | The two words of the tool `judge-quint` the receipt verifier starts for the job `quint`, each from its own image through `bounded-start` under the limit its caller holds, crediting exit 0 with an empty standard error alone: `derive --evidence=<directory>`, with `--revision=<revision>` for a given revision, in `derive_checker_receipt`, whose one line is a JSON object with the members `report` and `receipt`, for an aggregate run, the join's run handed to the tool as `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` with `QUINT_HOST_RUN` removed; direct credit uses the caller's run environment; and `model-files` in `checker_inputs`, one repository path a line, each line ended by a line feed, which `model_files` of the tool's module writes and `repository_paths` of the verifier's module reads. The verifier refuses, with `judge-quint model-files printed <text>, which is no list of repository paths`, an output with no final line feed, a line that stands twice, and a line that is blank, absolute or holds an empty, `.` or `..` component, and joins each path to the checkout's top. `the_quint_lane_binds_each_path_the_built_judge_lists` of `crates/kestrike-tools/tests/verify_receipts_starts.rs` holds the pair for `model-files` on the built binary. Every other end of a start is the verifier's `Crash`. |
 | `crates/kestrike-tools/src/judge_tlc/command.rs` | `crates/kestrike-tools/src/verify_receipts/checker.rs` | The words of the tool `judge-tlc` the receipt verifier starts for the job `tlc`, each from its own image through `bounded-start --seconds 60 --bytes 67108864` (`TLC` of the verifier's module), crediting exit 0 with an empty standard error and one JSON document alone: `derive --evidence=<directory> --revision=<revision> --profile=<module>` in `derive_checker_receipt`, whose one line is a JSON object with the members `report` and `receipt` (the tool writes it with sorted keys and one line feed, exit 0 whatever the report's code, the judgment away from the lane's host), with the text `None` for a revision the caller does not give, since the word needs the option; and `profile-cases --profile=<module>` in `CheckerJudges::names`, one JSON array of the case names in name order. For the files a TLC receipt binds the verifier calls `judge_tlc::model_files`, the function behind the word `model-files`, in its own process. Every other end of a start is the verifier's `Crash`. |
@@ -2114,7 +2114,8 @@ models are the files of `tla/`, both under the top.
   digest and, where the judge could read the receipt's other inputs and the evidence holds a readable
   `commit.txt`, that record's. A record that holds other bytes than
   the revision and one line feed is a tool failure. Each case's recorded command is held to every word the
-  runner starts. It prints the report on one line and its reason, where it has one, on standard error, and
+  runner starts. A runner's exit 120, a failed write to one of its standard streams, is a tool failure,
+  whatever `results.json` holds. It prints the report on one line and its reason, where it has one, on standard error, and
   exits with the report's code: 0 credited, 1 an outcome mismatch, 2 a tool failure or drift, 3
   incomplete. Without `--revision` it starts `git -C <top> rev-parse --verify --quiet HEAD^{commit}`, which has 60
   seconds to end; where Git exits nonzero, as at an unborn `HEAD`, the receipt's revision is null.
@@ -3171,7 +3172,8 @@ bash scripts/tool.sh peak-rss own RECORD NAME BOUND_MIB TREE_BOUND_MIB
 bash scripts/tool.sh peak-rss holds DIRECTORY
 ```
 
-`run` starts BINARY with ARGS and the caller's environment less `PEAK_RSS_RECORD` and `PEAK_RSS_HOLD`,
+`run` starts BINARY with ARGS and the caller's environment less `PEAK_RSS_RECORD`, `PEAK_RSS_HOLD` and
+`PEAK_RSS_OUTCOMES`,
 in the hold of the directory a nonempty `PEAK_RSS_HOLD` names, waits for it, and appends
 `<basename>\t<exit N | signal N>\t<peak KiB>` to the file `PEAK_RSS_RECORD` names. That peak is the
 `ru_maxrss` of the runner's `wait4`: the largest resident set among BINARY and the descendants it waited
@@ -3225,6 +3227,32 @@ there, and 1 otherwise. Every other word list prints the usage line on standard 
 docs of `entry`, of `crates/kestrike-tools/src/peak_rss/run.rs` and of
 `crates/kestrike-tools/src/peak_rss/hold.rs` state the rules in full.
 
+Where a nonempty `PEAK_RSS_OUTCOMES` names a directory, `run` leaves there the outcome record of a
+BINARY that runs libtest's harness, which the selector's `run --outcomes` reads
+([The test selector](#the-test-selector)). `run` takes a BINARY for such a one where its basename is
+`<target>-<hash>`, the hash one or more lowercase hexadecimal digits, as Cargo names a test executable,
+and where no `[[test]]` table of the manifest `CARGO_MANIFEST_PATH` names, which Cargo sets for a test
+executable it starts, gives that target `harness = false`; a hyphen and an underscore in the target's
+name read alike. To such a BINARY `run` gives the words `--logfile` and the path `log` in the directory
+it made for `own`, ahead of ARGS, so a `--` among ARGS leaves the two words an option: libtest writes
+one line for each case that ended there, `ok NAME`,
+`failed NAME`, `failed: MESSAGE NAME`, `ignored NAME` or `ignored: REASON NAME`, through a descriptor
+of its own, so the bytes a case or a process it starts writes to BINARY's standard streams stand in
+no line of it, and libtest prints `` warning: `--logfile` is deprecated `` on standard error with no
+line feed behind it. When BINARY has ended, by an exit or a signal, `run` copies that file to
+`<basename>.<the runner's process ID>.outcomes` in the directory, a name it creates exclusively, and
+removes `log` with the directory. Every other BINARY starts with ARGS alone and leaves no record: a
+documentation test's executable, which rustdoc names `rust_out`, and a target with a harness of its
+own, to which the option would be a filter or an unknown flag. A BINARY that wrote no `log`, a
+temporary directory that takes no file, a basename outside UTF-8, a record's name that is taken and a
+copy that fails, behind which `run` removes the record it created,
+each leave no record; `run` then says
+`peak-rss: no outcome record of <basename> in PEAK_RSS_OUTCOMES=<directory>: <cause>` on standard
+error where the copy failed, and ends as BINARY ended. A manifest that cannot be read or parsed ends
+`run` with exit 1 ahead of the start. The cases stand in
+`crates/kestrike-tools/tests/peak_rss/outcomes.rs` and in
+`crates/kestrike-tools/src/peak_rss/peak_rss_tests.rs`.
+
 The tool reads no file under the top the binary is given: every path it opens comes from its arguments
 or its environment, and each command ends alike under a top that does not exist
 (`peak_rss::tool::each_command_ends_alike_under_a_top_that_does_not_exist`). The `workspace` lane starts
@@ -3254,11 +3282,32 @@ committed `scripts/test-inventory.json` with its ignores from `scripts/test-regi
 controls from `verification/obligations.json`.
 
 - `listing` and `run` take the options `--cfg`, `--module`, `--crate`, `--target`, `--arch`, `--list`,
-  `--ignored`, `--output`, `--exit` and `--today`. Each writes one JSON report, its keys sorted, on
+  `--ignored`, `--output`, `--exit` and `--today`, and `run` under `--cfg ordinary` takes
+  `--outcomes`. Each writes one JSON report, its keys sorted, on
   standard output; `select-tests: <reason>` for a refusal and `select-tests: policy gap: <gap>` for each
   policy gap on standard error; and exits with the report's code: 0 credited, 1 an inventory mismatch, 2
   a tool failure, 3 a zero selection, 4 an execution mismatch. A policy gap leaves the code as it is. An
   argument fault writes the usage and exits 2 with no report.
+- `run --cfg ordinary --outcomes DIR` takes the outcomes of each libtest program from the program's
+  record in DIR, a file `<program>.<digits>.outcomes` that
+  [the tool peak-rss](#the-tool-peak-rss) leaves: `<program>` is the file name of the executable in the
+  program's `Running` line of the run's text. A case's own bytes on the program's streams can break a
+  `test NAME ... ok` line of the text and no line of the record. The judge holds the record's `ok` and
+  `ignored` names to the listing as it holds the text's, and refuses a `failed` line of a record
+  whatever the text shows. The summary line's counts stay a second reading: where they differ from the
+  record's, the refusal adds `; its record lacks [...]` with the listed cases that have no outcome
+  there. Each target judged on a record gains the count `unread_lines` in the report, the outcomes of
+  its record that the text's lines did not give. Two programs of one target, a `failed` line of a
+  target that has no summary, a `Running` line's program with no record or with
+  several, a record whose program no `Running` line starts with libtest's harness, an `.outcomes` name
+  of another form, and a record with a name on two lines, with a last line that lacks its line feed or
+  with a line of another form are each an execution mismatch that names the file, the program or the
+  failed cases. A record with no `failed` line whose target has no summary changes nothing: the judge
+  refuses a listed target without a summary and reads no other. The judge reads two kinds of target from the text's lines as before, since neither has a libtest log
+  tied to a `Running` line: a `doc:` target, whose cases rustdoc runs through executables it names
+  itself under a `Doc-tests` line, and a target whose `[[test]]` table in `crates/<crate>/Cargo.toml`
+  holds `harness = false`. A case of such a target that writes to its descriptors can still break its
+  line. A call without `--outcomes` judges every target on the text.
 - `check` holds the inventory, the registry and the catalog to each other and to the crates' sources,
   and the qualified rows to their sample lines. It writes `select-tests: <problem>` on standard error
   for each problem and exits 2, and exits 0 where every rule holds. Behind the problems it writes

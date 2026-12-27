@@ -105,6 +105,9 @@
 //!   volume seals no entry, so the latched entry is the volume's one entry in each report unless the report's
 //!   entry cap leaves it out: the report's codec refuses a second
 //!   entry of one volume, and the writer would seal no report that held both.
+//!   The second slot holds the final status of a restart refused at a named check or in its lineage arm
+//!   ([`Agent::follows`]). The agent receives the restart's `Starting` status first and keeps it as the
+//!   volume's row, preserving the `Starting` status's `ended` value.
 //! - INCARNATION-ORDER: the agent keeps, for each volume, the greatest [`Incarnation`] of a status it took, for as
 //!   long as it runs, and drops every later-received status of a lower incarnation before the replay checks: it
 //!   changes no row, latch, baseline or progress total. A predecessor's final held status or `Closing` status that
@@ -820,11 +823,7 @@ impl Agent {
                     own.recovery.age_us =
                         (age.filter(|_| kept)).and_then(|(age, waited)| age.checked_add(waited));
                 }
-                let entry = VolumeEntry {
-                    phase: Some(status.phase),
-                    ended: status.ended,
-                    ..own
-                };
+                let entry = Self::stamped(status, own);
                 let left = (self.left.iter()).find(|left| {
                     (left.volume, left.shard) == (status.volume, status.shard)
                         && left.incarnation < status.incarnation
@@ -982,6 +981,15 @@ impl Agent {
         owned && early && unentered && (status.ended == Some(Ended::Held) || again)
     }
 
+    /// A report carries `own` with `status.phase` and `status.ended`.
+    fn stamped(status: &Status, own: VolumeEntry) -> VolumeEntry {
+        VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..own
+        }
+    }
+
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = status.entry?;
         let tenure = match status.tenure {
@@ -1034,6 +1042,10 @@ impl Agent {
         let shape = status.entry.and_then(|entry| entry.held_shape());
         let refusal = matches!(shape, Some(HeldShape::Lineage | HeldShape::Refusal));
         refusal && Self::final_held(status)
+    }
+
+    pub(super) fn follows(status: &Status) -> bool {
+        status.phase == Phase::Held && (Self::diagnostic(status) || Self::unrefused_hold(status))
     }
 
     /// HELD-RESTART-LATCH for one received status that passed INCARNATION-ORDER and the replay checks: a final held
@@ -1304,13 +1316,15 @@ impl Agent {
         let view = self.synced.as_deref().unwrap_or_default();
         let admitted = |left: &Left| !view.iter().any(|listed| Self::passed(left, listed));
         let left = left.filter(|left| kept.is_some() || admitted(left));
+        let reported = || Self::stamped(status, entry).encode().is_ok();
         match (left, at) {
+            (None, None) => {}
+            _ if !reported() => {}
             (Some(left), Some(at)) => self.left[at] = left,
             (Some(left), None) => self.left.push(left),
             (None, Some(at)) => {
                 self.left.swap_remove(at);
             }
-            (None, None) => {}
         }
     }
 

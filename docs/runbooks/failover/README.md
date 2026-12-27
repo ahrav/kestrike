@@ -640,13 +640,13 @@ the file whole.
 sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq .
 sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '.shards[] | select(.shard == <shard>)'
 sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_at_us, blocked: [.shards[] | select(.class == "Blocked")]}'
-sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_at_us, part}'
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, status_schema, invocation: .run.invocation, zone, tick, observed_at_us, part}'
 journalctl -u kestrike-reconciler --since '{since}'
 ```
 
 The third line selects rows of class `Blocked` with their document's `format`, `zone`, `tick` and
 `observed_at_us`; below format 4 its list is empty. The fourth line prints the zone part with the same four
-members; below format 5 its `part` reads `null`. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
+members, `status_schema` and, as `invocation`, the document's `run.invocation`: the run that wrote the document, which is no reading of the unit's present `InvocationID`. Below format 5 its `part` reads `null`, below format 8 its `invocation` and below format 13 its `status_schema`. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
 use the first line once per document for the list, the rows' states, any named row outside the list and the
 document's identity. Below format 4 take `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed` by state.
 A second read can meet the next tick's document. The fifth line reads the unit's journal from `{since}`, the
@@ -678,7 +678,14 @@ no standby past their target, each with its `class`, `standby` and
 `age_us`, with `part.omitted` for the shards the rows leave out. A document
 carries `part` from `"format": 5` on: between an upgrade and the new run's
 first publish the document of a lower format stands, so read `format` first
-and take the next tick's document for a field of `part`. `part` carries no
+and take the next tick's document for a field of `part`. From
+`"format": 13` on the document names the schema of its `part` as
+`status_schema`, and a count of `part.receipts` is read by that schema:
+under schema 11 a held receipt counts under `held` alone, and under an
+earlier schema under its phase as well. A document of a lower format names
+no schema: record `status_schema` as unread and read the schema as
+[the reconciler guide](../../agents/reconciler.md#the-sealed-statuss-schema)
+states. `part` carries no
 tag, and a verifier accepts `status.sealed` alone. A tick whose seal failed
 still writes `status.json` with its `part`. An absent or `null` member of
 `part` does not mean its condition ended. Three rules bound what a member
@@ -1303,7 +1310,7 @@ step that needs one stops.
 | `{no_iommu_allowlist}` | The no-IOMMU allowlist: the hosts that bind with no guest IOMMU, for which the bind takes `--allow-no-iommu`. | site |
 | `{bind_host}`, `{volume_id}`, `{since}` | The host and the volume of one bind, and the time a journal read starts from. | run |
 | `{disk_name}`, `{disk_serial}`, `{disk_controller}` | For the bind of an instance's NVMe disk: the name that the operator gives the disk (`--volume`), the serial that the disk's controller reports (`--serial`), and the controller's name under `/sys/class/nvme`. | run |
-| `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` at or above the fit of four checks and three waits for the largest process table of its hosts, which the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states. | site |
+| `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` by the rule that the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states for the largest process table of its hosts. | site |
 | `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
 | `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
 | `{bypass_review_wait}` | The time within which `{approver}` reviews what `{oncall}` executed in [RB-emergency-stop](RB-emergency-stop.md), whose steps 1 and 2 one person may run under EMERGENCY-BYPASS. | site |
@@ -1336,7 +1343,10 @@ that holds its first lines alone. The `ln -T` fails over a `{hold_file}`
 that exists and leaves it as it stands, and the `noclobber` option makes
 the write fail over a new name that an earlier try left. Behind either,
 remove the new name (`rm -- {hold_file}.new`), which no reader reads, and
-make the command again only where `{hold_file}` is absent. The
+make the command again only where `{hold_file}` is absent. Where
+`{hold_file}` stands behind a cut try, write its entry out,
+`sync {hold_file} && sync "$(dirname {hold_file})"`, whose exit 0 stands
+in the command's place. The
 two `sync` commands write out the lines and the directory entry, which holds
 across a power cut on a file system that honors them. A new unit starts
 behind that command's exit 0. On a host whose unit ran before the file

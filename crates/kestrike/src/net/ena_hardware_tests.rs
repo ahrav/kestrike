@@ -4,7 +4,9 @@
 //! port stop and the teardown order, and in-place recovery.
 //!
 //! The hardware tests are ignored by default and require
-//! `KESTRIKE_MAPPINGS` to name the mappings file.
+//! `KESTRIKE_MAPPINGS` to name the mappings file. A case whose stage
+//! brings no device starts over its host's record with the controller
+//! left out, whatever that record holds.
 //! Each host has hugepages reserved, its ENI bound with the approved
 //! write-combining modules, and runs as root, alone. The owner host serves
 //! for `KESTRIKE_SERVE_SECONDS` (300 by default) while the client host
@@ -80,7 +82,6 @@
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::net::Ipv4Addr;
-use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::rc::Rc;
@@ -258,8 +259,9 @@ pub(super) fn private_parent(path: &Path) -> Result<(), std::path::PathBuf> {
 ///
 /// The read admits the file it opened only where root or the running user
 /// owns it and it holds no write bit for its group or for others, the rule
-/// the hosted start holds the same file to, since the record chooses the
-/// functions the environment probes as root. This is an admission by owner
+/// the hosted start holds the same file to, through the bind module's one
+/// function, since the record chooses the functions the environment
+/// probes as root. This is an admission by owner
 /// and mode at the read: it rules out neither root, nor the file's owner,
 /// nor a writer that opened the file while its mode still let it.
 ///
@@ -276,7 +278,7 @@ fn locked(path: &Path, ahead_of_the_read: impl FnOnce()) -> (Mappings, &'static 
     ahead_of_the_read();
     let trusted = crate::bind::Trusted::read(crate::bind::fixture::euid()).unwrap();
     let mappings = lock
-        .mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
+        .mappings_where(|entry| crate::bind::owned(entry, trusted))
         .unwrap();
     (mappings, Box::leak(Box::new(lock)))
 }
@@ -582,6 +584,11 @@ struct Edges<'c, C>(&'c mut C);
 impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     type Error = C::Error;
 
+    /// The role is the wrapped stage's: the page-edge check brings no device.
+    fn brings_device(&self) -> bool {
+        self.0.brings_device()
+    }
+
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), C::Error> {
         self.0.attach(registration)
     }
@@ -615,6 +622,58 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     fn ahead_of_arena_release(&mut self, view: bool) {
         self.0.ahead_of_arena_release(view);
     }
+}
+
+/// The page-edge wrapper answers for its role as the stage it wraps does:
+/// a stage that brings its device, and the unit stage, which brings none.
+/// The shared runner reads the wrapper's answer to choose the record a
+/// start is over.
+///
+/// The case rejects a wrapper that keeps the trait's default: it answers
+/// for a stage with its controller that the stage brings none, and the
+/// runner then starts an owner's stage over the record with no
+/// controller.
+#[test]
+fn the_page_edge_wrapper_answers_for_its_role_as_the_stage_it_wraps_does() {
+    /// A stage that says it brings its device and does nothing else.
+    struct Brings;
+
+    impl CallerStage<TestPlatform> for Brings {
+        type Error = std::convert::Infallible;
+
+        fn brings_device(&self) -> bool {
+            true
+        }
+
+        fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn check(
+            &mut self,
+            _: &ArenaRegistration<'_>,
+            _: &BufferArena<TestPlatform>,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
+            Ok(None)
+        }
+
+        fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    assert!(
+        Edges(&mut Brings).brings_device(),
+        "a stage that brings its device"
+    );
+    assert!(
+        !Edges(&mut ()).brings_device(),
+        "the unit stage brings none"
+    );
 }
 
 /// One host's dataplane through the one bring-up, with `caller` as the
@@ -741,7 +800,10 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// bring-up, by the stages' own claim, over a copy of the start's
 /// inventory that records no controller: that claim refuses an inventory
 /// that records a storage controller, and the runner's claim is the
-/// network function's alone. The bring-up runs over the whole inventory.
+/// network function's alone. The bring-up runs over the whole inventory
+/// where `caller` brings its device, and over that copy where it brings
+/// none, which is a client's stage: its environment is then given the
+/// port's address alone.
 /// Where the bring-up's call ends, it
 /// asks whether the function is in reach, by the reading a hosted start
 /// makes where its bring-up returns ([`in_reach`]): nothing is asked for a
@@ -797,7 +859,7 @@ where
     C::Error: std::fmt::Debug,
 {
     ignore_write_signals().expect("the write signals accept the ignore action");
-    // The claim is the network function's alone, and the stages' claim refuses an inventory that records a storage controller: the runner claims over the start's inventory with no controller recorded, and starts over the inventory whole.
+    // The claim is the network function's alone, and the stages' claim refuses an inventory that records a storage controller: the runner claims over the start's inventory with no controller recorded. A stage that brings its device starts over the inventory whole, and one that brings none over the record the claim was made over.
     let network = Mappings {
         nvme: None,
         ..mappings.clone()
@@ -805,12 +867,17 @@ where
     if let Err(refused) = Stages::<P>::claim(stages, &network) {
         panic!("the claim of the network function refused: {refused:?}");
     }
+    let inventory = if caller.brings_device() {
+        mappings
+    } else {
+        &network
+    };
     let mut budget = EngineBudget::unlimited();
     let ended = catch_unwind(AssertUnwindSafe(|| {
         run(
             &mut *stages,
             config,
-            mappings,
+            inventory,
             None,
             supervisor,
             None,
@@ -1097,7 +1164,10 @@ const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
 ];
 
 /// A client's start of `config` over `mappings` whose body hands the
-/// transport back, under a supervisor that panics on containment. Nothing
+/// transport back, under a supervisor that panics on containment. The
+/// start is over `mappings` with the controller left out where `caller`
+/// brings no device, as the shared runner's is, and over `mappings` whole
+/// where it brings one. Nothing
 /// here shows the function's bus mastering off where the start ends, so a
 /// case starts through this only behind [`under_an_iommu`], which starts
 /// it only where the host shows the recorded function itself under an
@@ -1112,9 +1182,18 @@ fn started<C: CallerStage<TestPlatform>>(
     // sink would drop the reset log of a case that did.
     let lines =
         Handoff::over(std::io::sink(), "hardware-case-lines", 1, 1).expect("a drain thread");
+    let network = Mappings {
+        nvme: None,
+        ..mappings.clone()
+    };
+    let inventory = if caller.brings_device() {
+        mappings
+    } else {
+        &network
+    };
     bring_up(
         config,
-        mappings,
+        inventory,
         lock,
         Arc::new(Unexpected),
         &lines,

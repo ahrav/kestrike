@@ -4379,6 +4379,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         overdue: &none,
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &[],
         withheld: &withheld,
@@ -4390,6 +4391,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     let planned = plan(&observation, &context);
     let end = |number: u32, host: Host| Step::End {
