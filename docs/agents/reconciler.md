@@ -3771,15 +3771,45 @@ or no copy of its `watermark` is shown to hold every mark its runs raised, start
 take step W1 of `docs/runbooks/failover/RB-store-degraded.md`, which keeps
 the service stopped until a copy is proved and two persons agree.
 
+A host that has never run the service holds no user of the unit's name.
+Make the user and its group ahead of every act below, since the unit names
+both and each command below that runs as the service's user names it:
+`useradd --system --user-group --no-create-home --shell /sbin/nologin kestrike-reconciler`.
+Then provision the unit's hold file as
+[the runbooks' parameters](../runbooks/failover/README.md#parameters) state
+it, since the install below takes the unit's lock on that file.
+
 Then install the executable as `/usr/local/bin/kestrike-reconciler`, the
 path the unit's `ExecStart=` names, and the unit file as
-`/etc/systemd/system/kestrike-reconciler.service`. The status reader entry
+`/etc/systemd/system/kestrike-reconciler.service`, by
+`install -m 0644 <the unit file> /etc/systemd/system/kestrike-reconciler.service`.
+The status reader entry
 of that step states the install of the executable, from the staged copy
 that root makes beside the path to the digest read at the path ahead of
 any start: follow it there. On a zone whose gate is open the entry also
 compares the staged executable's declared format set with the release's
 target and with the builds of the zone's hosts ahead of the rename, and a
-comparison that fails or cannot be read holds the install. For the first
+comparison that fails or cannot be read holds the install.
+
+A first deployment then makes the input files, ahead of `init`, which
+reads each of them. The directory of the configuration file belongs to
+root, and the directory of the directory file to the service's user, who
+makes the candidate and the kept copy of an edit in it:
+`install -d -o root -g root -m 0755 /etc/kestrike-reconciler` and
+`install -d -o kestrike-reconciler -g kestrike-reconciler -m 0700 /etc/kestrike-reconciler/directory`.
+The configuration file is a file of root's with mode 0644: the service's
+user reads it, and a file that this user cannot read ends `check`,
+`verdict`, `init` and `run` at exit 2 with
+`configuration file: the reopen of the checked file through /proc/thread-self/fd: Permission denied (os error 13)`.
+The status key file takes its owner and its mode from the command that
+makes it, so that the key stands at no moment in a file that another user
+can read:
+`install -o kestrike-reconciler -g kestrike-reconciler -m 0600 <the file that holds the key> <the path that status_key names>`.
+The zone's first directory file then goes in place by
+[its own rule](../runbooks/failover/README.md#the-zones-first-file), whose
+parts start the installed executable.
+
+For the first
 reconciler that the zone has had, create the state directory and run `init`
 once as the service's user; an upgrade or a rollback of the executable runs
 no `init`, and neither does a host that takes the zone over from another
@@ -3821,6 +3851,17 @@ and a `disable` behind a stop drops all three. The read that shows it is
 whose empty `InvocationID` says that nothing was kept. The runbooks read
 those values of a stopped unit, so enable the unit on each host that runs
 it and that no such hold holds.
+
+Read a first deployment's start as
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+reads a start: the unit `active` under one `InvocationID`, that run's
+`status_schema=` line and its first status line. The journal of a zone's
+first run also holds
+`directory file <path>: admitted version <n> as this run's first directory, compared with no earlier directory`,
+and its `status.json` reads `directory_read` as `admitted` with that
+version: the first admission, which
+[the first file's rule](../runbooks/failover/README.md#the-zones-first-file)
+leaves to the step that starts the unit.
 
 A takeover makes one last read ahead of those two commands, and enables
 nothing where a part of it does not read as stated. Its run takes the
