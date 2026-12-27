@@ -307,7 +307,7 @@ pub(crate) fn rerun_with_open_input(module: &str, name: &str) -> Option<Result<(
         file.rewind()
             .and_then(|()| file.read_to_end(&mut bytes))
             .expect("the stream's file is read");
-        crate::restart::decoded(&bytes)
+        String::from_utf8_lossy(&bytes).into_owned()
     };
     let (stdout, stderr) = (read(&streams[0]), read(&streams[1]));
     let fault = match ended {

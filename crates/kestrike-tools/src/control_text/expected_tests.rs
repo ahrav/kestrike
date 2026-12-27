@@ -1207,19 +1207,8 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
     let crates = super::recorded_tests::checkout().join("crates");
     let (read, held) = unread_sources(&crates);
     assert!(read > 0, "no source was read below {}", crates.display());
-    let modules = REACH_TOOL_MODULES.map(|module| {
-        format!("kestrike-tools/tests/reach_paths.rs: #[path = \"../../../{REACH_TOOL}/{module}\"]")
-    });
-    assert_eq!(held, modules);
-    let tool = crates.with_file_name(REACH_TOOL);
-    let (read, held) = unread_sources(&tool);
-    assert!(read > 0, "no source was read below {}", tool.display());
     assert_eq!(held, [] as [String; 0]);
 }
-
-const REACH_TOOL: &str = "verification/reach/tool/src";
-
-const REACH_TOOL_MODULES: [&str; 2] = ["cfg.rs", "source.rs"];
 
 /// The judgment of the case above names each thing it rests on the absence of. A carriage
 /// return that a line comment runs through and one that ends a file are named with the file and

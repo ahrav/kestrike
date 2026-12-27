@@ -7,7 +7,6 @@ mod failure;
 mod finding;
 mod hunks;
 mod inventory;
-mod landed;
 mod patterns;
 mod scan;
 mod tree;

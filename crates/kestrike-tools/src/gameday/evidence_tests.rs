@@ -175,7 +175,7 @@ fn held_directory_loads_with_its_digests_and_indices() {
     );
     assert_eq!(
         evidence.seal_sha256(),
-        "c18cfd4e78f79adf6ae6938ca282b94211cf6e3fa052329dec5c86a239eafbe8"
+        "7979ade2516adcd9b854b9d5776bc492ecf487b60acfe02de21911b78bfc1e5c"
     );
     let anchors: Vec<(String, Option<usize>)> = evidence
         .anchors()
@@ -512,7 +512,7 @@ fn an_empty_root_and_a_load_without_a_seal_are_refused() {
     let loaded = load_evidence(&files, &bounds()).expect("the held bytes load");
     assert_eq!(
         loaded.seal_sha256(),
-        "c18cfd4e78f79adf6ae6938ca282b94211cf6e3fa052329dec5c86a239eafbe8"
+        "7979ade2516adcd9b854b9d5776bc492ecf487b60acfe02de21911b78bfc1e5c"
     );
     files.remove(&Text::from("injection/collected.json"));
     let refused = load_evidence(&files, &bounds()).expect_err("a load without the seal");
@@ -620,15 +620,11 @@ fn restoration_at(time: &'static str) -> Op {
     Op::Replace("injection/restoration.json", "\"time\": 420,", time)
 }
 
-fn watch(old: &'static str, new: &'static str) -> Op {
-    Op::Replace("injection/watch.json", old, new)
-}
-
 #[test]
 fn each_order_rule_reads_each_mark_it_names() {
     let precedes = "injection/restoration.json precedes the stop request, the stopped report or the \
                     abort mark";
-    let refused: [(&str, Vec<Op>, &str); 13] = [
+    let refused: [(&str, Vec<Op>, &str); 4] = [
         (
             "a restoration of the target after a stop of another instance",
             vec![STOP_OF_H2],
@@ -660,65 +656,11 @@ fn each_order_rule_reads_each_mark_it_names() {
             "injection/abort.json guardrail is not a GD-2 guardrail text with cause guardrail and \
              null otherwise",
         ),
-        (
-            "a watch of another instance than the target's",
-            vec![watch("\"instance\": \"i-h1\"", "\"instance\": \"i-h2\"")],
-            "injection/watch.json names another instance than the target's",
-        ),
-        (
-            "a watch that reads the target running",
-            vec![watch("\"state\": \"stopped\"", "\"state\": \"running\"")],
-            "injection/watch.json reads a state other than stopped",
-        ),
-        (
-            "a watch that counts no read",
-            vec![watch("\"reads\": 2", "\"reads\": 0")],
-            "injection/watch.json counts no read or spans its reads backwards",
-        ),
-        (
-            "a watch whose last read precedes its first",
-            vec![watch("\"to\": 400,", "\"to\": 111.5,")],
-            "injection/watch.json counts no read or spans its reads backwards",
-        ),
-        (
-            "a watch of one read that spans two times",
-            vec![watch("\"reads\": 2", "\"reads\": 1")],
-            "injection/watch.json counts one read with two different times",
-        ),
-        (
-            "a watch that starts before the stopped report at 112",
-            vec![watch("\"from\": 112,", "\"from\": 111.5,")],
-            "injection/watch.json follows no stopped report of its instance",
-        ),
-        (
-            "a watch with no stopped report",
-            vec![Op::Remove("injection/stopped.json")],
-            "injection/watch.json follows no stopped report of its instance",
-        ),
-        (
-            "a watch that reads past the seal at 430",
-            vec![watch("\"to\": 400,", "\"to\": 430.5,")],
-            "injection/watch.json reads to 430.5, after the seal's time 430",
-        ),
-        (
-            "a watch that dates a later launch than the stopped report's -3600",
-            vec![watch("\"launch\": -3600", "\"launch\": 300")],
-            "injection/watch.json dates the target's last launch at 300, another time than the \
-             launch injection/stopped.json holds, so its reads show no stop that held since that \
-             report",
-        ),
     ];
     for (row, ops, expected) in refused {
         assert_eq!(refusal(&ops, true), expected, "{row}");
     }
-    let loaded: [(&str, Vec<Op>); 5] = [
-        (
-            "a watch of one read whose two times are one number in two spellings",
-            vec![
-                watch("\"reads\": 2", "\"reads\": 1"),
-                watch("\"from\": 112,", "\"from\": 400.0,"),
-            ],
-        ),
+    let loaded: [(&str, Vec<Op>); 4] = [
         (
             "a restoration of the stop's instance before a stopped report of another",
             vec![
@@ -739,7 +681,6 @@ fn each_order_rule_reads_each_mark_it_names() {
             "a restoration before a stopped report at the run window's end",
             vec![
                 Op::Replace("injection/stopped.json", "\"time\": 112,", "\"time\": 400,"),
-                watch("\"from\": 112,", "\"from\": 400,"),
                 restoration_at("\"time\": 300,"),
             ],
         ),
@@ -1022,7 +963,7 @@ fn each_file_is_read_through_the_directory_that_listed_it() {
     let evidence = evidence.expect("the deep copy loads");
     assert_eq!(
         evidence.seal_sha256(),
-        "c18cfd4e78f79adf6ae6938ca282b94211cf6e3fa052329dec5c86a239eafbe8"
+        "7979ade2516adcd9b854b9d5776bc492ecf487b60acfe02de21911b78bfc1e5c"
     );
     assert!(deep.join("injection/collected.json").as_os_str().len() > 4095);
 }

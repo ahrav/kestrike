@@ -13,7 +13,7 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::kani::judge::judge_sources;
 
 use super::super::{
-    borrowed, checkout, cleared, copied, items, made, member, object, parsed, record_cargo,
+    borrowed, checkout, cleared, items, made, member, object, parsed, record_cargo,
     record_launcher, string, text, written,
 };
 use super::{KANI, kani_command, kani_toolchain};
@@ -211,7 +211,7 @@ impl BatchLane {
         for path in judge_sources() {
             let to = top.join(&path);
             made(to.parent().expect("a judge source has a directory"));
-            copied(&checkout(&path), &to);
+            fs::copy(checkout(&path), &to).unwrap_or_else(|error| panic!("{path}: {error}"));
         }
         let declaration = parsed(&checkout("verification/kani/expected.json"));
         let harnesses = harnesses(&declaration);
@@ -260,17 +260,7 @@ impl BatchLane {
         overrides: &[(&str, &str)],
         ignored: &[libc::c_int],
     ) -> Command {
-        self.started(options, &["kani", profile], overrides, ignored)
-    }
-
-    fn started(
-        &self,
-        options: &[&str],
-        words: &[&str],
-        overrides: &[(&str, &str)],
-        ignored: &[libc::c_int],
-    ) -> Command {
-        let mut command = kani_command(&self.lane, &self.top, options, words, &[]);
+        let mut command = kani_command(&self.lane, &self.top, options, &["kani", profile], &[]);
         git_env(&mut command);
         for &signal in ignored {
             ignoring(&mut command, signal);
@@ -283,7 +273,6 @@ impl BatchLane {
             .env("RUNNER_TEMP", self.lane.dir())
             .env("STUB_KANI_LOG", self.lane.path("kani-runs.txt"))
             .env("STUB_LISTING", self.lane.path("listing.json"))
-            .env("STUB_TOP", &self.top)
             .env("STUB_HARNESSES", self.lane.path("harnesses"))
             .envs(overrides.iter().copied());
         command
@@ -291,13 +280,6 @@ impl BatchLane {
 
     pub(super) fn run(&self, profile: &str, overrides: &[(&str, &str)]) -> Run {
         self.run_from(&[], profile, overrides, &[])
-    }
-
-    pub(super) fn compared(&self, harness: &str, overrides: &[(&str, &str)]) -> Run {
-        cleared(&self.lane.path("kani-runs.txt"));
-        let words = ["kani-compare", harness];
-        self.lane
-            .run_within(self.started(&[], &words, overrides, &[]), RUN)
     }
 
     pub(super) fn run_from(
@@ -400,51 +382,20 @@ set -eu
 case " $* " in
   *" config "*) echo '{}' ; exit 0 ;;
 esac
-built() {
-    [ -z "${STUB_NO_RECORD:-}" ] || return 0
-    local at="$1/kani/stub/debug" top=${STUB_TOP// /\\ }
-    mkdir -p "$at"
-    printf '%s: %s %s%s /usr/lib/outside.a\n' "${at// /\\ }/libkestrike.rlib" \
-        "$top/crates/kestrike/src/lib.rs" \
-        "$top/crates/spdk-sys/../kestrike-tools/src/measure/sha256.rs" "$2" \
-        >| "$at/libkestrike.d"
-}
-fresh() {
-    local found=("$1"/kani/stub/debug/deps/lib*-earlier.rlib)
-    [ ! -e "${found[0]}" ] || {
-        printf 'error: %s of an earlier build stands in the target directory\n' "${found[0]}" >&2
-        exit 101
-    }
-    [ -z "${STUB_LOCKS:-}" ] || {
-        local answer=0
-        flock -s -n "$1.lock" true || answer=$?
-        case $answer in 0) echo free ;; 1) echo held ;; *) echo "flock $answer" ;; esac >> "$STUB_LOCKS"
-    }
-    [ -z "${STUB_BUILDS:-}" ] || printf '%s\n' "${CARGO_BUILD_BUILD_DIR-}" >> "$STUB_BUILDS"
-}
 if [ "$1 ${2:-} ${3:-}" = 'kani --lib list' ]; then
-    fresh "$CARGO_TARGET_DIR"
     [ -n "${STUB_NO_LISTING:-}" ] || cp "$STUB_LISTING" kani-list.json
-    built "$CARGO_TARGET_DIR" ''
     exit 0
 fi
 case "$1 ${2:-} ${3:-} ${4:-}" in
     'kani -p kestrike --lib') ;;
     *) printf 'error: the batch %s names no library target\n' "$*" >&2; exit 101 ;;
 esac
-names=() target='' other='' unbuilt=''
+names=()
 while [ "$#" -gt 0 ]; do
     if [ "$1" = --harness ]; then names+=("$2"); shift; fi
-    if [ "$1" = --target-dir ]; then target=$2; shift; fi
     shift
 done
 printf '%s\n' "${names[*]}" >> "$STUB_KANI_LOG"
-fresh "$target"
-for name in "${names[@]}"; do
-    [ "$name" != "${STUB_REBUILT:-}" ] || other=" ${STUB_TOP// /\\ }/crates/kestrike/src/lib.rs.orig"
-    [ "$name" != "${STUB_UNBUILT:-}" ] || unbuilt=1
-done
-[ -n "$unbuilt" ] || built "$target" "$other"
 ended() {
     for name in "${names[@]}"; do
         if [ "$name" = "${STUB_EXITED:-}" ]; then exit "$STUB_EXIT_CODE"; fi

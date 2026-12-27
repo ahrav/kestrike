@@ -18,7 +18,6 @@ use super::pointer_links::{assumed, judge, linked, record, reference, text, text
 use super::pointer_sides::Side;
 use super::quint_cases::Listed;
 use super::records::records_of;
-use super::row_tlc::TLC;
 use super::shared::Crash;
 use crate::json::{self, Object, Text, Value};
 use crate::text::text;
@@ -31,7 +30,6 @@ pub(super) struct Registered<'a> {
     /// A commit's catalog and the side's Quint expected-outcome file, each read once.
     catalog: OnceCell<Option<Value>>,
     expected: OnceCell<Option<Value>>,
-    tlc: OnceCell<Option<Value>>,
     /// The `blocked` mapping of the side's expected-outcome file as the lane validates it, read
     /// once, and for a side whose mapping the lane refuses, the lane's fault.
     gates: OnceCell<Result<Object, Fault>>,
@@ -51,7 +49,6 @@ impl<'a> Registered<'a> {
             lent,
             catalog,
             expected,
-            tlc: OnceCell::new(),
             gates: OnceCell::new(),
         }
     }
@@ -98,22 +95,18 @@ impl<'a> Registered<'a> {
         }))
     }
 
-    /// `job` selects this side's expected-outcome file for [`QUINT`] or [`TLC`].
+    /// `expected` is the side's expected-outcome file of the Quint lane, the checker's
+    /// declaration, read once.
     ///
     /// # Errors
     ///
     /// `expected` returns a crash where the working tree holds no such file that the rule reads:
     /// a regular file of strict JSON that no link leads to.
-    fn expected(&self, job: &str) -> Result<Option<&Value>, Fault> {
-        let declared = Checker::of(job)
-            .expect("the lane has a checker")
+    fn expected(&self) -> Result<Option<&Value>, Fault> {
+        let declared = Checker::of(QUINT)
+            .expect("the Quint lane has a checker")
             .declaration();
-        let cell = if job == TLC {
-            &self.tlc
-        } else {
-            &self.expected
-        };
-        let expected = self.registry(cell, declared)?;
+        let expected = self.registry(&self.expected, declared)?;
         if expected.is_none() && self.side.commit.is_none() {
             return Err(Crash::new(text!("unreadable ", *declared, " in the working tree")).into());
         }
@@ -126,8 +119,8 @@ impl<'a> Registered<'a> {
     /// # Errors
     ///
     /// `declared` returns the crash of [`Registered::expected`].
-    fn declared(&self, job: &str, name: &str) -> Result<Option<&Object>, Fault> {
-        let member = match self.expected(job)? {
+    fn declared(&self, name: &str) -> Result<Option<&Object>, Fault> {
+        let member = match self.expected()? {
             Some(Value::Object(expected)) => expected.get(name),
             _ => None,
         };
@@ -146,8 +139,8 @@ impl<'a> Registered<'a> {
     /// `outcome` returns the crash of [`Registered::declared`], and a crash where the working
     /// tree's file holds no such entry of the case: an outcome that both sides lack would compare
     /// equal, and a credit would stand on a case with no expected outcome.
-    fn outcome(&self, job: &str, case: &Text) -> Result<Option<&Value>, Fault> {
-        let cases = self.declared(job, "cases")?;
+    fn outcome(&self, case: &Text) -> Result<Option<&Value>, Fault> {
+        let cases = self.declared("cases")?;
         let held = cases.and_then(|cases| cases.get_text(case));
         let pinned = |held: &&Value| matches!(held, Value::Object(pin) if matches!(pin.get("outcome"), Some(Value::String(_))));
         let held = held.filter(pinned);
@@ -173,7 +166,7 @@ impl<'a> Registered<'a> {
         if let Some(gates) = self.gates.get() {
             return Ok(gates);
         }
-        let gates = match self.expected(QUINT)? {
+        let gates = match self.expected()? {
             Some(expected) => quint_gates(expected),
             None => Ok(Object::new()),
         };
@@ -216,7 +209,7 @@ impl<'a> Registered<'a> {
         &self,
         record: &'r Object,
     ) -> Result<Option<(&'r Text, usize)>, Fault> {
-        let gates = match self.expected(QUINT)? {
+        let gates = match self.expected()? {
             Some(expected) => quint_gates(expected)?,
             None => Object::new(),
         };
@@ -246,10 +239,7 @@ impl<'a> Registered<'a> {
                 Ok(found) => found,
                 Err(reason) => return Ok(Some(reason)),
             };
-            if !self
-                .outcome(QUINT, case)?
-                .is_some_and(|pin| pinned(pin, found))
-            {
+            if !self.outcome(case)?.is_some_and(|pin| pinned(pin, found)) {
                 let count = match found.counted {
                     true => "with a positive count of states",
                     false => "with no count",
@@ -384,13 +374,12 @@ pub(super) const LINKED: &str = "the obligation record";
 /// does not hold yet, which it adds to `seen`. The record's own item holds every place a case
 /// is named at, so a case named again adds no item, in this record or in a later one of the
 /// entry whose items share `seen`: the items of a case stand once at the first record that
-/// cites it, where a change of its outcome or of its block differs. The first occurrence of a
-/// case in the TLC lane contributes its expected outcome.
+/// cites it, where a change of its outcome or of its block differs.
 pub(super) fn record_items<'s>(
     side: &'s Registered,
     id: Option<&str>,
     name: &str,
-    seen: &mut HashSet<(&'static str, &'s Text)>,
+    seen: &mut HashSet<&'s Text>,
     items: &mut Items,
 ) -> Result<(), Fault> {
     let record = match id {
@@ -401,19 +390,13 @@ pub(super) fn record_items<'s>(
     let Some(Value::Object(record)) = record else {
         return Ok(());
     };
-    let job = text(record, "job");
-    let Some(job) = [QUINT, TLC].into_iter().find(|lane| job == Some(*lane)) else {
+    if text(record, "job") != Some(QUINT) {
         return Ok(());
-    };
-    for case in cases(record)
-        .into_iter()
-        .filter(|case| seen.insert((job, *case)))
-    {
+    }
+    for case in cases(record).into_iter().filter(|case| seen.insert(*case)) {
         let name = format!("the expected outcome of the case {case}");
-        items.push((name, shown(side.outcome(job, case)?)));
-        if job == QUINT {
-            items.push((format!("the block of the case {case}"), side.block(case)?));
-        }
+        items.push((name, shown(side.outcome(case)?)));
+        items.push((format!("the block of the case {case}"), side.block(case)?));
     }
     Ok(())
 }

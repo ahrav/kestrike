@@ -12,8 +12,7 @@ use kestrike_tools::host_stop::{
 use kestrike_tools::host_stop_controller::Halt;
 use kestrike_tools::json::Value;
 
-use super::kept_defects::stall_before_the_requests_wall_reading;
-use super::plane::{ALARMS, Action, CALLER, MONOTONIC, RECORD, STATUS, STOP, State};
+use super::plane::{ALARMS, Action, CALLER, MONOTONIC, RECORD, STATUS, State};
 use super::started::LIMIT;
 use super::steps::{Step, errno, links};
 use super::stop_run::{int, operator_seconds, time};
@@ -46,7 +45,7 @@ fn check(
     let faulted = fault.time.unwrap_or(fault.start) + step;
     let read = log.last().expect("the abort's status read").start + step;
     assert!(
-        faulted <= abort && abort <= read + 1e-6,
+        faulted <= abort && abort <= read,
         "{faulted} {abort} {read}"
     );
     if let Some(stopped) = found.get("stopped") {
@@ -95,41 +94,6 @@ fn an_alarm_without_data() {
     let mut case = Case::new("no-data");
     case.faulted(flip("gd2-guardrail-2", "INSUFFICIENT_DATA"), false);
     check(&mut case, "guardrail", Some(&guardrails()[1]), &ALL);
-}
-
-#[test]
-fn a_stall_before_the_request_or_a_forward_step_behind_it_dates_the_abort_at_its_wall_time() {
-    const STALL: f64 = 3.0;
-    let mut case = Case::new("abort-stalled");
-    stall_before_the_requests_wall_reading(&case, STALL);
-    case.faulted(flip("gd2-guardrail-5", "ALARM"), false);
-    let found = check(&mut case, "guardrail", Some(&guardrails()[4]), &ALL);
-    let quiet = case
-        .log()
-        .iter()
-        .find(|l| l.op == ALARMS)
-        .and_then(|l| l.time)
-        .expect("the first alarm read answered");
-    assert!(
-        (time(&found["stop"]) - quiet - STALL).abs() < 1e-6,
-        "premise: the stall precedes the request's wall reading: {found:?}"
-    );
-    let [stop] = case.stops().try_into().expect("one stop request");
-    let effect = operator_seconds(&case, "effect_timeout_seconds");
-    let cut = effect / 2.0 - case.plane.borrow().call_seconds - STALL;
-    assert!(
-        (stop.timeout - cut).abs() < 1e-6,
-        "premise: the stall follows the reading the effect timeout counts from: {stop:?}"
-    );
-
-    let mut case = Case::new("abort-stepped");
-    let forward = Action::Hook(Box::new(|state| {
-        state.step = 2.0;
-        Action::Answer
-    }));
-    case.plane.borrow_mut().script(STOP, vec![forward]);
-    case.faulted(flip("gd2-guardrail-5", "ALARM"), false);
-    check(&mut case, "guardrail", Some(&guardrails()[4]), &ALL);
 }
 
 /// An alarm that fired and recovered between two reads reads OK with a moved transition, and
@@ -646,11 +610,8 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
     );
     assert!(
         case.stdout().ends_with(
-            "from here no command reads the alarms: run watch now, which reads the target's \
-             state, and no alarm, to the run window's end; where an alarm fires, end watch and \
-             follow GD-2's restoration steps before any start; start the instance and run \
-             restore once watch has exited 0. A start before 411 may end the judge's \
-             observation before the run window's end\n"
+            "the alarms are no longer watched: start the instance, then run restore. A start \
+             before 411 may end the judge's observation before the run window's end\n"
         ),
         "a wall reading past the bound names no wait: {}",
         case.stdout()
@@ -670,15 +631,9 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
     let names: Vec<&String> = marks.keys().collect();
     assert_eq!(names, ["abort", "roles", "stop"]);
     assert_eq!(text_of(&marks["abort"], "cause"), "stop-not-shown");
-    let effect = operator_seconds(&case, "effect_timeout_seconds");
     assert!(
-        case.plane.borrow().wall() < time(&marks["stop"]),
-        "premise: the wall reads before the stop mark's time at the abort"
-    );
-    assert!(
-        time(&marks["abort"]) >= time(&marks["stop"]) + effect,
-        "the abort mark is dated the effect timeout behind the stop mark's time: {:?}",
-        marks["abort"]
+        time(&marks["abort"]) < time(&marks["stop"]),
+        "the abort mark takes the stepped wall reading"
     );
     let sent = case.stops()[0].start;
     let log = case.log();
@@ -686,6 +641,7 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
         .iter()
         .filter_map(|l| l.time)
         .fold(f64::MIN, f64::max);
+    let effect = operator_seconds(&case, "effect_timeout_seconds");
     assert!(last <= sent + effect + 1.0, "{last} {sent}");
 }
 
@@ -719,16 +675,13 @@ fn the_wait_is_the_seconds_left_to_the_bound_rounded_up_and_none_at_or_past_it()
         );
         let bound =
             "A start before 411 may end the judge's observation before the run window's end";
-        let watch = "run watch now, which reads the target's state, and no alarm, to the run \
-                     window's end; where an alarm fires, end watch and follow GD-2's restoration \
-                     steps before any start; start the instance and run restore once watch has \
-                     exited 0";
         let ended = match wait {
             Some(wait) => format!(
-                "{watch} and {wait} s have passed. {bound}. The wait counts from this line on \
-                 this host's wall clock, and the bound is a POSIX second on that clock\n"
+                "no longer watched: wait {wait} s, then start the instance and run restore. \
+                 {bound}. The wait counts from this line on this host's wall clock, and the \
+                 bound is a POSIX second on that clock\n"
             ),
-            None => format!("{watch}. {bound}\n"),
+            None => format!("no longer watched: start the instance, then run restore. {bound}\n"),
         };
         assert!(
             case.stdout().ends_with(&ended),
@@ -736,33 +689,6 @@ fn the_wait_is_the_seconds_left_to_the_bound_rounded_up_and_none_at_or_past_it()
             case.stdout()
         );
     }
-}
-
-#[test]
-fn a_wall_step_inside_the_last_marks_write_moves_the_wait_the_run_prints() {
-    let mut case = Case::new("wait-step-in-write");
-    case.plant(Box::new(|state, step| {
-        if links(step, "stopped.json") {
-            state.step = 409.8 - state.t;
-        }
-        None
-    }));
-    assert_eq!(case.run(), 0, "{}", case.output());
-    let marks = case.marks();
-    assert!(time(&marks["stopped"]) < 400.0, "{:?}", marks["stopped"]);
-    assert_eq!(case.plane.borrow().wall(), 409.8);
-    assert!(
-        case.stdout().ends_with(
-            "from here no command reads the alarms: run watch now, which reads the target's \
-             state, and no alarm, to the run window's end; where an alarm fires, end watch and \
-             follow GD-2's restoration steps before any start; start the instance and run \
-             restore once watch has exited 0 and 2 s have passed. A start before 411 may end \
-             the judge's observation before the run window's end. The wait counts from this \
-             line on this host's wall clock, and the bound is a POSIX second on that clock\n"
-        ),
-        "{}",
-        case.stdout()
-    );
 }
 
 /// An abort mark whose directory sync fails after its link is removed, and the removal's own sync

@@ -36,9 +36,7 @@ use super::files::{at, decoded, quoted, replace_file, sha256, unflushed};
 use super::judging::{JUDGE_WAIT, Judges, Places, RECEIPT_BYTES, Sources, result, tree_sources};
 use super::settings::{Judge, Settings};
 use super::stopper::{self, POLL, STOP_WAIT, Stopper};
-use super::sweep::{
-    CHECKPOINT_BYTES, Fault, LINE_BYTES, OUTPUT_BYTES, Plan, Sweep, Swept, relative,
-};
+use super::sweep::{CHECKPOINT_BYTES, Fault, LINE_BYTES, OUTPUT_BYTES, Plan, Sweep, Swept};
 
 /// The variables of its own environment the harness passes to each campaign command, beside
 /// `CAMPAIGN_CGROUP_ROOT`.
@@ -503,7 +501,10 @@ impl Recorded<'_> {
 /// it holds.
 fn placed(value: &Value, places: &[(Text, Text)]) -> Value {
     match value {
-        Value::String(text) => Value::String(relative(text, places)),
+        Value::String(text) => {
+            let replaced = |text: Text, (from, to): &(Text, Text)| text.replace(from, to);
+            Value::String(places.iter().fold(text.clone(), replaced))
+        }
         Value::Array(items) => {
             Value::Array(items.iter().map(|item| placed(item, places)).collect())
         }
@@ -894,7 +895,6 @@ impl Run<'_> {
             environ: &child,
             cgroup: self.cgroup,
             counted: &mut counted,
-            places: &recorded.places,
         };
         let complete = sweep.run(&mut swept).and_then(|complete| {
             let (staged, source) = (sha256(&plan.staged())?, sha256(&plan.campaign)?);

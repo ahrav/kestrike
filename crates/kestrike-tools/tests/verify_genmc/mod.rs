@@ -313,8 +313,6 @@ impl Host {
             judged.status,
             String::from_utf8_lossy(&judged.stderr)
         );
-        let code = judged.status.code().expect("the judge exits");
-        put(&evidence.join("exit.txt"), &format!("{code}\n"));
         evidence
     }
 

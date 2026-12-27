@@ -12,7 +12,6 @@ use crate::pre_push_checks::push::{Run, top, which};
 use crate::restart::executable;
 
 use super::{Lane, made};
-use crate::rust_lane_checker_tools::mounting;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const DECLARATION: &str = "verification/verus/expected.json";
@@ -81,7 +80,6 @@ impl Verus {
                 "    exit \"$STUB_DECL_EXIT\"; }} ;;\n",
                 "  \"judge-verus identity\") [ -z \"${{STUB_IDENTITY_EXIT:-}}\" ] || {{\n",
                 "    echo \"identity ${{PATH%%:*}}\" >> \"$STUB_IDENTITIES\"; exit \"$STUB_IDENTITY_EXIT\"; }} ;;\n",
-                "  \"judge-verus judge\") [ -z \"${{STUB_AT_JUDGE:-}}\" ] || {{ eval \"$STUB_AT_JUDGE\"; exit 0; }} ;;\n",
                 "esac\nexec '{}' '{}' \"$@\"\n",
             ),
             BINARY,
@@ -139,38 +137,6 @@ impl Verus {
 }
 
 #[test]
-fn a_declared_version_that_names_a_path_outside_the_verus_cache_removes_nothing_and_fetches_nothing()
- {
-    for version in ["../../victim", "..", "", "a/../../../victim", "../../fresh"] {
-        let verus = Verus::new();
-        let declaration = verus.root.join(DECLARATION);
-        let text = fs::read_to_string(&declaration).expect("the declaration reads");
-        let pin = format!("\"{}\"", pinned(&["version"]));
-        fs::write(&declaration, text.replace(&pin, &format!("\"{version}\"")))
-            .expect("the declaration is written");
-        let outside = verus.lane.path("home/victim");
-        let staged = verus.lane.path("home/fresh.partial");
-        for kept in [
-            &outside,
-            &staged,
-            &verus.lane.path("home/.cache/kestrike-verus/a"),
-        ] {
-            fs::create_dir_all(kept).expect("a directory of the case is made");
-        }
-        let step = verus.run(&[("STUB_IDENTITY_EXIT", "2"), ("STUB_EXIT", "0")]);
-        assert_eq!(step.code, Some(1), "{version:?}: {}", step.stderr);
-        assert_eq!(
-            verus.failure(),
-            format!(
-                "the declared Verus version {version} names no entry of the tool cache; the lane removes no other path\n"
-            )
-        );
-        assert!(outside.is_dir() && staged.is_dir(), "{version:?}");
-        assert!(verus.fetches().is_empty(), "{version:?}");
-    }
-}
-
-#[test]
 fn an_interrupted_verus_extraction_is_fetched_afresh() {
     let verus = Verus::new();
     for attempt in 1..=2 {
@@ -193,39 +159,14 @@ fn an_interrupted_verus_extraction_is_fetched_afresh() {
 fn a_cached_verus_install_off_its_declared_tree_is_fetched_afresh() {
     let verus = Verus::new();
     verus.cached();
-    made(&verus.lane.path("evidence"));
-    let end = verus.lane.path("evidence/exit.txt");
-    fs::write(&end, "0\n").expect("the end of an earlier run");
     let step = verus.run(&[("STUB_CURL_EXIT", "22"), ("STUB_EXIT", "0")]);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
-    assert!(!end.exists(), "the end of an earlier run stands");
     assert_eq!(verus.fetches(), ["fetch"]);
     assert!(
         verus.failure().contains("fetch failed"),
         "{}",
         verus.failure()
     );
-}
-
-#[test]
-fn a_verus_install_over_a_mount_at_or_below_its_cache_entry_leaves_the_mount_and_fetches_nothing() {
-    for below in ["/mounted", ""] {
-        let verus = Verus::new();
-        verus.cached();
-        let Some(startup) = mounting(&verus.lane, below) else {
-            return;
-        };
-        let step = verus.run(&[("BASH_ENV", &startup), ("STUB_EXIT", "0")]);
-        assert_eq!(step.code, Some(1), "{}", step.stderr);
-        assert_eq!(verus.fetches(), Vec::<String>::new());
-        let kept = fs::read_to_string(verus.root.join("kept"));
-        assert_eq!(kept.ok().as_deref(), Some("mounted\n"), "{}", step.stderr);
-        assert!(
-            verus.failure().contains("rm -rf --one-file-system"),
-            "{}",
-            verus.failure()
-        );
-    }
 }
 
 /// The declaration check runs before the identity step, whose refusal reinstalls the cached release.
@@ -353,22 +294,6 @@ fn the_verus_lane_records_the_dep_info_of_this_checks_library_artifact() {
         verus.lane.read("evidence/cargo.d"),
         "library check: crates/kestrike/src/lib.rs\n"
     );
-    assert_eq!(verus.lane.read("evidence/exit.txt"), "2\n");
-    for (at, code) in [(":", 0), ("echo '# resolved' >> Cargo.lock", 1)] {
-        let step = verus.run(&[
-            ("STUB_IDENTITY_EXIT", "0"),
-            ("STUB_RUN", run.to_str().expect("the scratch path is UTF-8")),
-            ("STUB_AT_JUDGE", at),
-        ]);
-        assert_eq!(step.code, Some(code), "{at}: {}", step.stderr);
-        let end = fs::read_to_string(verus.lane.path("evidence/exit.txt"));
-        let wanted = (code == 0).then_some("0\n");
-        assert_eq!(
-            end.ok().as_deref(),
-            wanted,
-            "{at}: the closing check decides"
-        );
-    }
 }
 
 #[test]

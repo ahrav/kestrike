@@ -26,7 +26,6 @@ use crate::classes::{NONSPACE, SPACE, compiled};
 use crate::json::{Integer, MAX_INTEGER_DIGITS};
 use crate::python::{self, DIGIT};
 use crate::text::{Text, text};
-use crate::verify_receipts::{QUOTED, cut, cut_note};
 
 /// The code of every refusal of [`parse_summaries`].
 pub const EXECUTION_MISMATCH: i32 = 4;
@@ -265,12 +264,6 @@ pub fn target_of(stripped: &str) -> Option<String> {
     None
 }
 
-pub fn executable_of(stripped: &str) -> Option<&str> {
-    stripped
-        .rsplit_once(" (")
-        .and_then(|(_, path)| path.strip_suffix(')'))
-}
-
 /// `parse_summaries` returns each target that holds a summary line or a recorded case, in the order of
 /// its first record, with its [`Summary`].
 ///
@@ -303,23 +296,6 @@ pub fn parse_summaries(run: &Text) -> Result<Vec<(String, Summary)>, Error> {
 
 fn refused(reason: Text) -> Error {
     Error::Refused(Refusal::new(EXECUTION_MISMATCH, reason))
-}
-
-fn quoted(line: &Text) -> Text {
-    match cut(line, QUOTED) {
-        Some((first, more)) => text!(first.repr(), cut_note(more)),
-        None => Text::from(line.repr()),
-    }
-}
-
-fn named(words: &str) -> String {
-    match words.char_indices().nth(QUOTED) {
-        Some((at, _)) => {
-            let more = words[at..].chars().count();
-            format!("{}{}", &words[..at], cut_note(more))
-        }
-        None => words.to_owned(),
-    }
 }
 
 /// What one line of a run is to the parser: the first of its rules that holds for the line, less
@@ -401,7 +377,7 @@ impl Parser {
             Line::Marker => {
                 return Err(refused(text!(
                     "cancel or timeout marker: ",
-                    quoted(stripped)
+                    stripped.repr()
                 )));
             }
             Line::Outcome(name, verdict) => {
@@ -444,7 +420,7 @@ impl Parser {
                 "the ",
                 name,
                 " count in ",
-                named(&self.current),
+                self.current,
                 " sums past ",
                 MAX_INTEGER_DIGITS,
                 " digits"
@@ -454,13 +430,7 @@ impl Parser {
     }
 
     fn mismatch(&self, what: &str, stripped: &Text) -> Error {
-        refused(text!(
-            what,
-            " in ",
-            named(&self.current),
-            ": ",
-            quoted(stripped)
-        ))
+        refused(text!(what, " in ", self.current, ": ", stripped.repr()))
     }
 
     /// `count` reads group `group` of `summary` as an integer, or faults with a sentence that names
@@ -471,9 +441,9 @@ impl Parser {
                 "the ",
                 name,
                 " count in ",
-                named(&self.current),
+                self.current,
                 " reads as no integer: ",
-                named(&error)
+                error
             ))
         })
     }

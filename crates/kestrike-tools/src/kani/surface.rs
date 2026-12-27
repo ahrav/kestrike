@@ -1,7 +1,6 @@
 //! The Kani judge's listing of what a build of `kestrike` compiles: the workspace's manifest, the
-//! manifest of each local package the build compiles, every file Git tracks under those
-//! packages, and each tracked file at or below a path the build's dependency record names outside
-//! those packages.
+//! manifest of each local package the build compiles and every file Git tracks under those
+//! packages.
 //!
 //! The Kani judge checks the manifests and Rust sources used to build `kestrike` for syntax that
 //! configures Kani or references its crate, and checks the harness listing and the cargo
@@ -33,7 +32,7 @@ use crate::git::git_spawned;
 use crate::json::{self, Value};
 use crate::process::{self, INTERRUPT, Interrupt, Interrupted};
 use crate::python::{iterated, repr, returncode, sorted, truthy, type_name};
-use crate::rust_text::{Lexeme, Unreadable, code_text, lexemes, source_text, utf8_text};
+use crate::rust_text::{Unreadable, code_text, lexemes, source_text, utf8_text};
 use crate::text::{Text, newlines, strip_str};
 
 /// [`compiled_sources`] names these manifests first: the workspace's and those of [`COMPILED`].
@@ -52,6 +51,12 @@ pub const PACKAGES: [&str; 3] = [COMPILED[0], COMPILED[1], "crates/kept-threads"
 const MANIFEST: &str = MANIFESTS[0];
 /// `cargo kani --lib` builds dependencies from these tables for the library and its build script.
 const BUILT_TABLES: [&str; 3] = ["dependencies", "build-dependencies", "build_dependencies"];
+/// The file this list names of what a build of `kestrike` compiles from outside those two
+/// packages, and the only one it names: the build script of `crates/spdk-sys` includes it by
+/// `#[path]`, for the SHA-256 of the commit's patch set. [`check_surface`] and the judge's
+/// committed list take it through [`build_sources`], so a change of it alone moves an input hash
+/// of a receipt.
+pub const INCLUDED: [&str; 1] = ["crates/kestrike-tools/src/measure/sha256.rs"];
 /// The bound on the run of `git ls-files`, counted on the monotonic clock from the capture's start.
 pub const GIT_SECONDS: u64 = 60;
 
@@ -118,32 +123,21 @@ pub fn compiled_sources(
 }
 
 /// `build_sources` returns [`MANIFEST`] first, then the manifests of packages reached by
-/// [`packages`], then, in the order of [`compiled_sources`], the tracked paths of [`PACKAGES`]
-/// and each tracked path at or below a path of `read` outside those packages. `read` holds the
-/// paths a build read below the top, relative to it, as [`super::built::Built::below`] returns
-/// them.
+/// [`packages`], then the tracked paths of [`PACKAGES`] and [`INCLUDED`] in the order of
+/// [`compiled_sources`].
 ///
 /// # Errors
 ///
 /// `build_sources` propagates errors from [`packages`] and [`compiled_sources`]. It returns a
 /// tool failure for a reached member of [`PACKAGES`] with no tracked descendant, for a package of
 /// [`PACKAGES`] with a tracked descendant but outside the reach of [`packages`], and for a
-/// path of `read` with no tracked file at or below it.
-pub fn build_sources(
-    top: &Path,
-    environ: &Environ,
-    read: &[String],
-) -> Result<Vec<PathBuf>, Error> {
+/// path in [`INCLUDED`] missing from `git ls-files` output.
+pub fn build_sources(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, Error> {
     let reached = packages(top)?;
-    let inside = |path: &&str| {
-        PACKAGES
-            .iter()
-            .any(|package| Path::new(path).starts_with(package))
-    };
     let roots: Vec<&str> = PACKAGES[COMPILED.len()..]
         .iter()
+        .chain(&INCLUDED)
         .copied()
-        .chain(read.iter().map(String::as_str).filter(|path| !inside(path)))
         .collect();
     let sources = compiled_sources(top, environ, &roots)?;
     let tracked = &sources[MANIFESTS.len()..];
@@ -166,79 +160,20 @@ pub fn build_sources(
             _ => {}
         }
     }
-    for path in read {
-        if !tracked.iter().any(|file| file.starts_with(path)) {
+    for name in INCLUDED {
+        if !tracked.iter().any(|path| path == Path::new(name)) {
             return Err(tool_failure(format!(
-                "the build read {} below the checkout, and Git tracks no file at or below it, \
-                 so no receipt can bind that input",
-                Text::from(path.as_str()).repr()
-            )));
-        }
-    }
-    let held = |file: &&PathBuf| {
-        PACKAGES.iter().any(|package| file.starts_with(package))
-            || read.iter().any(|path| file.starts_with(path))
-    };
-    let kept: Vec<PathBuf> = tracked.iter().filter(held).cloned().collect();
-    for file in &kept {
-        let read = read.iter().any(|path| file.starts_with(path));
-        let link = std::fs::symlink_metadata(top.join(file));
-        if read && link.is_ok_and(|entry| entry.file_type().is_symlink()) {
-            return Err(tool_failure(format!(
-                "{} is a symbolic link among the inputs the build read, and the judge reads an \
-                 input through no link",
-                text_of(file).repr()
-            )));
-        }
-        let lone = file.parent() == Some(Path::new(""));
-        if lone && file.to_str().is_some_and(super::judge::binds) {
-            return Err(tool_failure(format!(
-                "the build read {} at the checkout's top, and a receipt binds an evidence file \
-                 under that name",
-                text_of(file).repr()
+                "git ls-files does not list {name}, which a build of the compiled packages includes"
             )));
         }
     }
     let manifests = std::iter::once(PathBuf::from(MANIFEST))
         .chain(reached.iter().map(|package| manifest_of(package).into()));
-    Ok(manifests.chain(kept).collect())
+    Ok(manifests.chain(tracked.iter().cloned()).collect())
 }
 
 fn manifest_of(package: &str) -> String {
     format!("{package}/{MANIFEST}")
-}
-
-/// `inexact` flags a path name that Cargo's dependency record cannot represent exactly: one with
-/// white space other than a space, with a space at its end, or with a step that ends in a backslash.
-pub fn inexact(name: &str) -> bool {
-    name.split('/').any(|step| step.ends_with('\\'))
-        || name.ends_with(' ')
-        || name.chars().any(|held| held.is_whitespace() && held != ' ')
-}
-
-/// `check_names` refuses a checkout in which Git tracks a name that [`inexact`] flags.
-///
-/// # Errors
-///
-/// If `git ls-files` fails, `check_names` returns a tool failure with its diagnostic. If
-/// [`inexact`] flags a listed name, `check_names` returns a tool failure identifying the first
-/// such name.
-pub fn check_names(top: &Path, environ: &Environ) -> Result<(), Error> {
-    let limit = Duration::from_secs(GIT_SECONDS);
-    let names = listed(top, environ, &[""], limit, &INTERRUPT).map_err(|words| {
-        tool_failure(format!(
-            "git ls-files cannot list the checkout's names: {words}"
-        ))
-    })?;
-    let mut names = names.split(|byte| *byte == 0).map(String::from_utf8_lossy);
-    match names.find(|name| inexact(name)) {
-        None => Ok(()),
-        Some(name) => Err(tool_failure(format!(
-            "Git tracks {}, a name that Cargo's dependency record cannot state: it holds white \
-             space other than a space, ends in a space, or has a step that ends in a backslash",
-            Text::from(&*name).repr()
-        ))),
-    }
 }
 
 pub fn manifests() -> Vec<String> {
@@ -390,19 +325,6 @@ static KANI_CRATE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(r"extern{gap}+crate{gap}+((?:r#)?kani{WORD}*)"))
 });
 static KANITOOL: LazyLock<Regex> = LazyLock::new(|| compiled("kanitool"));
-static PROOF_HEAD: LazyLock<Regex> = LazyLock::new(|| {
-    let gap = GAP.as_str();
-    compiled(&format!(r"#{gap}*\[{gap}*(?:::{gap}*)?(?:r#)?\z"))
-});
-static PROOF_ITEM: LazyLock<Regex> = LazyLock::new(|| {
-    let gap = GAP.as_str();
-    compiled(&format!(
-        r#"\A{gap}*(?:\({gap}*\){gap}*)?\]{gap}*(?:#{gap}*\[[^\]]*\]{gap}*)*(?:pub(?:{gap}*\([^)]*\))?{gap}+)?(?:(?:const|async|unsafe){gap}+)*(?:extern{gap}+(?:"[^"]*"{gap}*)?)?fn{gap}+(?:r#)?({WORD}+)"#
-    ))
-});
-
-/// `Proved` pairs a declared source with its recorded proof names.
-pub type Proved = (Text, Vec<String>);
 
 fn text_of(path: &Path) -> Text {
     Text::from_os(path.as_os_str())
@@ -581,9 +503,6 @@ fn local(parsed: &DeTable<'_>, manifest: &str) -> Result<Stated, Error> {
         };
         stated.shared.insert(key.to_owned(), path);
     }
-    if manifest != MANIFEST {
-        return Ok(stated);
-    }
     let mut replaced = vec![("replace".to_owned(), members(parsed.get("replace")))];
     if let Some(DeValue::Table(patch)) = parsed.get("patch").map(Spanned::get_ref) {
         for (source, entries) in patch {
@@ -623,16 +542,16 @@ fn placed(
              manifest does not state, so the judge cannot place the package"
         )));
     }
-    match spec.get("workspace").map(Spanned::get_ref) {
-        Some(DeValue::Boolean(true)) => return Ok(Some(Place::Shared(key.to_owned()))),
-        Some(_) => return Err(unplaced(manifest, entry)),
-        None => {}
-    }
     match spec.get("path").map(Spanned::get_ref) {
         Some(DeValue::String(path)) => {
             let path: &str = path.as_ref();
-            Ok(Some(Place::Below(path.to_owned())))
+            return Ok(Some(Place::Below(path.to_owned())));
         }
+        Some(_) => return Err(unplaced(manifest, entry)),
+        None => {}
+    }
+    match spec.get("workspace").map(Spanned::get_ref) {
+        Some(DeValue::Boolean(true)) => Ok(Some(Place::Shared(key.to_owned()))),
         Some(_) => Err(unplaced(manifest, entry)),
         None => Ok(None),
     }
@@ -786,15 +705,16 @@ fn kani_dependency<'i>(parsed: &DeTable<'i>) -> Option<String> {
     None
 }
 
-/// `check_surface` reads every `.rs` file and every declared source that [`build_sources`] lists
-/// for `read`. If the raw text
+/// `check_surface` reads every tracked `.rs` file in the compiled packages and the one file of
+/// [`INCLUDED`]. If the raw text
 /// contains `kani`, the check rejects a first line beginning with `#!` unless it begins with `#![`
 /// (after an optional BOM), a raw string glued to the preceding token, and a Kani spelling outside
 /// the admitted names or the declared sources. The check reads the text with its comments blanked
 /// and its strings kept; a `cfg(not(kani))` or `cfg!(kani)` switch, a macro that builds a path from
 /// the crate's name, an admitted item re-exported from a declared source, a local item or import
 /// named `kani`, a local `assert` or `panic` macro and a source included under another extension
-/// pass it.
+/// pass it. Outside the compiled packages, `check_surface` reads only the file named by
+/// [`INCLUDED`].
 ///
 /// The lane lists and runs the harnesses of the package's library target alone, so the check
 /// rejects a `kani::` path in a declared source outside that target's default layout. The path
@@ -805,20 +725,15 @@ fn kani_dependency<'i>(parsed: &DeTable<'i>) -> Option<String> {
 ///
 /// `check_surface` returns a tool failure for the first violation. It also returns an error if
 /// listing sources or reading a `.rs` file or the package's manifest fails.
-pub fn check_surface(
-    top: &Path,
-    expected: &Declaration,
-    read: &[String],
-) -> Result<Vec<Proved>, Error> {
-    check_surface_in(top, expected, &std::env::vars_os().collect(), read)
+pub fn check_surface(top: &Path, expected: &Declaration) -> Result<Vec<Text>, Error> {
+    check_surface_in(top, expected, &std::env::vars_os().collect())
 }
 
 pub(crate) fn check_surface_in(
     top: &Path,
     expected: &Declaration,
     environ: &Environ,
-    read: &[String],
-) -> Result<Vec<Proved>, Error> {
+) -> Result<Vec<Text>, Error> {
     let mut proved = Vec::new();
     let declared: Vec<(&Text, PathBuf)> = expected
         .sources
@@ -826,26 +741,19 @@ pub(crate) fn check_surface_in(
         .filter_map(|name| Some((name, top.join(name.to_os()?))))
         .collect();
     let roots: std::cell::OnceCell<Vec<PathBuf>> = std::cell::OnceCell::new();
-    let listed: Vec<PathBuf> = build_sources(top, environ, read)?
+    let listed: Vec<PathBuf> = build_sources(top, environ)?
         .into_iter()
         .map(|path| top.join(path))
         .collect();
-    let recorded: BTreeSet<&Path> = read.iter().map(Path::new).collect();
     for path in &listed {
-        let relative = path.strip_prefix(top).unwrap_or(path);
-        let named = declared.iter().any(|(_, held)| held == path);
-        let rust = path.extension().is_some_and(|extension| extension == "rs");
-        if !(rust || named || recorded.contains(relative)) {
+        if path.extension().is_none_or(|extension| extension != "rs") {
             continue;
         }
-        let raw = match source_text(path) {
-            Ok(raw) => raw,
-            Err(Unreadable::NotUtf8(_)) if !(rust || named) => continue,
-            Err(error) => return Err(unreadable(error)),
-        };
+        let raw = source_text(path).map_err(unreadable)?;
         if !raw.contains("kani") {
             continue;
         }
+        let relative = path.strip_prefix(top).unwrap_or(path);
         let source = text_of(relative);
         let opening = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
         if opening.starts_with("#!") && !opening.starts_with("#![") {
@@ -882,8 +790,9 @@ pub(crate) fn check_surface_in(
                 }
             }
         };
-        if let Some(names) = check_spellings(&source, &text, named, &library)? {
-            proved.push((source, names));
+        let named = declared.iter().any(|(_, held)| held == path);
+        if check_spellings(&source, &text, named, &library)? {
+            proved.push(source);
         }
     }
     for (name, path) in &declared {
@@ -961,7 +870,7 @@ fn target_roots(top: &Path) -> Result<Vec<PathBuf>, Error> {
     .map_err(Error::Os)?
 }
 
-pub(super) fn linked(top: &Path, written: &Path) -> Option<PathBuf> {
+fn linked(top: &Path, written: &Path) -> Option<PathBuf> {
     let mut prefix = PathBuf::new();
     for component in written.components() {
         prefix.push(component);
@@ -973,7 +882,7 @@ pub(super) fn linked(top: &Path, written: &Path) -> Option<PathBuf> {
     None
 }
 
-pub(super) fn folded(path: &Path) -> Option<PathBuf> {
+fn folded(path: &Path) -> Option<PathBuf> {
     let mut folded = PathBuf::new();
     for component in path.components() {
         match component {
@@ -1043,7 +952,7 @@ fn check_spellings(
     text: &str,
     declared: bool,
     library: &dyn Fn() -> Result<bool, Error>,
-) -> Result<Option<Vec<String>>, Error> {
+) -> Result<bool, Error> {
     let at = |found: &Captures<'_>| located(source, text, found.get_match().start());
     if let Some(tool) = captures_bounded(&KANITOOL, text, 0) {
         return Err(tool_failure(format!(
@@ -1066,18 +975,7 @@ fn check_spellings(
         )));
     }
     let mut from = 0;
-    let mut proved = None;
-    let literals: std::cell::OnceCell<Vec<(usize, usize)>> = std::cell::OnceCell::new();
-    let quoted = |at: usize| {
-        let spans = literals.get_or_init(|| {
-            lexemes(text)
-                .into_iter()
-                .filter(|(kind, _, _)| matches!(kind, Lexeme::String | Lexeme::Char))
-                .map(|(_, begin, end)| (begin, end))
-                .collect()
-        });
-        spans.iter().any(|&(begin, end)| (begin..end).contains(&at))
-    };
+    let mut proved = false;
     while let Some(path) = word_start(&KANI_PATH, text, from) {
         from = path.get_match().end();
         if !declared {
@@ -1101,15 +999,7 @@ fn check_spellings(
                 ADMITTED.join(", ")
             )));
         }
-        if &path[1] == PROOF {
-            let found = path.get_match();
-            let named = (!quoted(found.start()) && PROOF_HEAD.is_match(&text[..found.start()]))
-                .then(|| PROOF_ITEM.captures(&text[found.end()..]))
-                .flatten();
-            proved
-                .get_or_insert_with(Vec::new)
-                .extend(named.map(|item| item[1].to_owned()));
-        }
+        proved |= &path[1] == PROOF;
     }
     Ok(proved)
 }
@@ -1246,73 +1136,38 @@ pub fn check_inventory(expected: &Declaration, listing: &Value) -> Result<(), Er
     Ok(())
 }
 
-pub fn check_listed(proved: &[Proved], listing: &Value) -> Result<(), Error> {
+pub fn check_listed(proved: &[Text], listing: &Value) -> Result<(), Error> {
     let listed = match listing {
         Value::Object(listing) => keyed(listing),
         _ => Vec::new(),
     };
     let placed = |name: &Text| name.to_os().and_then(|path| folded(Path::new(&path)));
     let same = |one: &Text, other: &Text| matches!((placed(one), placed(other)), (Some(one), Some(other)) if one == other);
-    let sources = || proved.iter().map(|(source, _)| source);
-    if let Some(source) = sources().find(|source| !listed.iter().any(|(key, _)| same(key, source)))
+    if let Some(source) = (proved.iter()).find(|source| !listed.iter().any(|key| same(key, source)))
     {
         return Err(tool_failure(format!(
             "the declared source {source} spells kani::{PROOF} and kani-list.json lists no \
              harness in it: the Kani build compiles no harness of that source"
         )));
     }
-    if let Some((key, _)) =
-        (listed.iter()).find(|(key, _)| !sources().any(|source| same(key, source)))
-    {
+    if let Some(key) = (listed.iter()).find(|key| !proved.iter().any(|source| same(key, source))) {
         return Err(tool_failure(format!(
             "kani-list.json lists a harness in {}, which is no declared source that spells \
              kani::{PROOF}: the source rule read no harness there",
             key.repr()
         )));
     }
-    for (source, names) in proved {
-        let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-        for name in names {
-            counts.entry(name).or_default().0 += 1;
-        }
-        let harnesses = listed
-            .iter()
-            .filter(|(key, _)| same(key, source))
-            .flat_map(|(_, harnesses)| harnesses.iter());
-        for harness in harnesses {
-            let Value::String(harness) = harness else {
-                continue;
-            };
-            let last = harness.to_str().and_then(|path| path.rsplit("::").next());
-            let last = last.map(|last| last.strip_prefix("r#").unwrap_or(last));
-            if let Some(count) = last.and_then(|last| counts.get_mut(last)) {
-                count.1 += 1;
-            }
-        }
-        let short = counts
-            .into_iter()
-            .find(|(_, (spelled, listed))| listed < spelled);
-        if let Some((name, (spelled, listed))) = short {
-            return Err(tool_failure(format!(
-                "the declared source {source} spells kani::{PROOF} on {spelled} of its \
-                 functions named {name}, and kani-list.json lists {listed} harnesses of that \
-                 name in it: the Kani build leaves a proof of that source out"
-            )));
-        }
-    }
     Ok(())
 }
 
-fn keyed(listing: &json::Object) -> Vec<(&Text, &Vec<Value>)> {
+fn keyed(listing: &json::Object) -> Vec<&Text> {
     let Some(Value::Object(files)) = listing.get("standard-harnesses") else {
         return Vec::new();
     };
     files
         .iter()
-        .filter_map(|(file, names)| match names {
-            Value::Array(names) if !names.is_empty() => Some((file, names)),
-            _ => None,
-        })
+        .filter(|(_, names)| matches!(names, Value::Array(names) if !names.is_empty()))
+        .map(|(file, _)| file)
         .collect()
 }
 

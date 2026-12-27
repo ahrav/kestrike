@@ -10,4 +10,4 @@ mod binary;
 mod ends;
 mod recorders;
 mod stalled;
-pub(crate) mod support;
+mod support;

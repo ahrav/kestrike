@@ -47,7 +47,8 @@ pub trait Children {
     /// `read` returns a crash with the reason the child returned no document.
     fn read(&mut self, evidence: &Path, reading: Reading, limit: Limit) -> Result<Value, Crash>;
 
-    /// On success, `judge` returns a list of refusal objects computed under `limit`.
+    /// `judge` returns the refusals `recredit` gives the lane of `receipt` from `evidence`, a
+    /// list of refusal objects, computed under `limit`.
     ///
     /// # Errors
     ///

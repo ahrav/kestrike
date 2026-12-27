@@ -99,7 +99,7 @@ pub(super) const PACKAGE_SCHEMA: Schema = Schema::Object(&[
 /// `coverage.json` keys, and `sealed`, which `injection/collected.json` keys: the `observed` files,
 /// `coverage.json`, and each `injection/` file of the layout but `injection/collected.json`, an optional
 /// mark named whether or not it stands.
-pub static LAYOUT: [(&str, Schema, bool); 14] = [
+pub static LAYOUT: [(&str, Schema, bool); 13] = [
     (
         "injection/roles.json",
         Schema::Object(&[
@@ -136,7 +136,6 @@ pub static LAYOUT: [(&str, Schema, bool); 14] = [
             ("state", s(Scalar::Name)),
             ("time", s(Scalar::Time)),
             ("request", REQUEST),
-            ("launch", s(Scalar::Time)),
         ]),
         true,
     ),
@@ -157,18 +156,6 @@ pub static LAYOUT: [(&str, Schema, bool); 14] = [
             ("state", s(Scalar::Name)),
             ("time", s(Scalar::Time)),
             ("reviewed_sha256", maybe(Scalar::Digest)),
-        ]),
-        true,
-    ),
-    (
-        "injection/watch.json",
-        Schema::Object(&[
-            ("instance", s(Scalar::Name)),
-            ("state", s(Scalar::Name)),
-            ("from", s(Scalar::Time)),
-            ("to", s(Scalar::Time)),
-            ("reads", s(Scalar::Count)),
-            ("launch", s(Scalar::Time)),
         ]),
         true,
     ),

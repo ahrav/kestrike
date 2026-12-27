@@ -136,7 +136,6 @@ pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
         shape: None,
         step: None,
         hugepages: None,
-        admitted_serial: None,
     }
 }
 
@@ -2084,9 +2083,9 @@ fn an_input_that_is_a_hard_link_of_a_record_of_the_store_is_refused_ahead_of_the
     assert_eq!((named.get(), read.get()), (None, 1), "other numbers");
 }
 
-/// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, `cell-discard`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
+/// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
 #[test]
-fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_four() {
+fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_three() {
     use super::super::cell::binding::HANDOFF;
     use super::super::cell::record::{IDENTITY, RECORD, SAMPLES};
     use super::super::cell::state::{OWNER, SCOPE};
@@ -2110,7 +2109,6 @@ fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_four
         ("state::OWNER", OWNER),
         ("state::SCOPE", SCOPE),
         ("binding::HANDOFF", HANDOFF),
-        ("binding::DISCARD", "cell-discard"),
     ];
     let named = |item: &'static str| match item.strip_prefix('"') {
         Some(quoted) => quoted.strip_suffix('"').expect(item),
@@ -2121,7 +2119,7 @@ fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_four
     };
     let items = listed.split(',').map(str::trim);
     let reserved: Vec<&str> = items.filter(|item| !item.is_empty()).map(named).collect();
-    let left_out = [MEASURES, TOOL_TAPE, "bind.lock", "cell-discard"];
+    let left_out = [MEASURES, TOOL_TAPE, "bind.lock"];
     for name in [RECORD, "mappings"].into_iter().chain(left_out) {
         assert!(reserved.contains(&name), "{name}: {reserved:?}");
     }
@@ -3060,17 +3058,12 @@ fn a_refused_directory_s_entry_is_asked_again_behind_a_guard_that_another_holder
     assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
 }
 
-/// A symlink retarget can invalidate `Overlap::Apart`. `entered_beside` therefore rechecks the directory opened by the guard and refuses `KESTRIKE_CELL_STATE` on overlap before creating the lifecycle lock file or calling the probe.
+/// A symlink retarget can invalidate `Overlap::Apart`. `entered_beside` therefore rechecks the directory opened by the guard and returns `Err("KESTRIKE_CELL_STATE")` on overlap before creating the lifecycle lock file or calling the probe.
 #[test]
 fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_the_lifecycle_lock() {
     use super::super::cell::owner::{Overlap, overlap};
     use super::measure::entered_beside;
-    let refusal = |device: &Path| {
-        let device = device.display();
-        Err(format!(
-            "KESTRIKE_CELL_STATE: the directory the run holds: a directory apart from the device directory {device}: none at, inside or holding it"
-        ))
-    };
+    let refusal = Err("KESTRIKE_CELL_STATE".to_owned());
     let probes = Cell::new(0);
 
     let state = Dir::new();
@@ -3082,11 +3075,7 @@ fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_th
     let before = entries(state.path());
     let user = owner(state.path());
     let refused = entered_beside(&own.base(), user, state.path(), |_| None, probe).map(|_| ());
-    assert_eq!(
-        refused,
-        refusal(state.path()),
-        "the device directory itself"
-    );
+    assert_eq!(refused, refusal, "the device directory itself");
     assert_eq!(entries(state.path()), before, "no lock file is made");
 
     let (first, second, links) = (Dir::new(), Dir::new(), Dir::new());
@@ -3107,11 +3096,7 @@ fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_th
     let before = entries(device);
     let user = owner(&given.state);
     let refused = entered_beside(&given.base(), user, device, |_| None, probe).map(|_| ());
-    assert_eq!(
-        refused,
-        refusal(device),
-        "a path led to the device directory"
-    );
+    assert_eq!(refused, refusal, "a path led to the device directory");
     assert_eq!(entries(device), before, "no lock file is made");
     assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
 }

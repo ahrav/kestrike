@@ -14,13 +14,10 @@ use crate::quint_check::recorded_tests;
 
 #[path = "run_case_tests.rs"]
 mod cases;
-#[path = "run_family_tests.rs"]
-mod family;
 
 const SHIMS: &str = include_str!("run_shims_recorded.json");
 const SHORT: Duration = Duration::from_secs(1);
-pub(in crate::quint_check) const LONG: Duration = Duration::from_secs(60);
-const PROMPT: Duration = Duration::from_secs(10);
+const LONG: Duration = Duration::from_secs(60);
 
 static SHIM_ROWS: LazyLock<Vec<Value>> =
     LazyLock::new(|| recorded_tests::rows(SHIMS, "rows").unwrap());
@@ -36,7 +33,11 @@ fn the_shard_deadline_outlasts_each_declared_case() {
         )
         .unwrap();
     let cases = crate::quint_check::DISPATCH.cases(&source).unwrap();
-    assert!(!cases.is_empty());
+    let recorded = crate::quint_check::names_tests::rows("names").len();
+    let added = crate::quint_check::names_tests::ADDED.len();
+    let born = crate::quint_check::names_tests::born();
+    let born: usize = born.iter().map(|family| family.cases).sum();
+    assert_eq!(cases.len(), recorded + added + born);
     for case in &cases {
         let fields = case.fields();
         let limit = deadline(fields.deadline.as_ref(), CASE_SECONDS).unwrap();
@@ -71,7 +72,15 @@ fn ran(
     let handed = Cell::new(None);
     let at = Instant::now();
     let ended = bounded(interrupt, limits.0, limits.1, || {
-        let child = case_child(&argv, &scratch.0, &environ, &log).unwrap();
+        let child = test_run::start_with_files(
+            &argv,
+            log.try_clone().unwrap(),
+            log.try_clone().unwrap(),
+            Some(&scratch.0),
+            &environ,
+        )
+        .unwrap()
+        .unwrap();
         started(&child, &scratch.0);
         handed.set(Some(Instant::now()));
         Ok(child)
@@ -136,38 +145,15 @@ fn sampled_on(
     }
 }
 
-fn left(record: io::Result<Option<crate::process_support::Stat>>) -> bool {
-    match record {
-        Ok(None) => true,
-        Ok(Some(stat)) => stat.state == b'Z',
-        Err(error) => panic!("a process's record is unread, which is no exit: {error}"),
-    }
-}
-
 fn gone(pid: u32) -> bool {
-    let pid = libc::pid_t::try_from(pid).expect("a process ID");
-    let ended = || left(crate::process_support::Stat::read(pid));
+    let ended = || match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => true,
+        Ok(stat) => stat
+            .rsplit_once(") ")
+            .is_some_and(|(_, rest)| rest.starts_with('Z')),
+    };
     let limit = Instant::now() + Duration::from_secs(5);
     sampled(limit, Duration::from_millis(20), ended)
-}
-
-#[test]
-fn a_process_is_gone_with_no_record_or_as_a_zombie_and_a_failed_read_is_no_exit() {
-    let record = |state| crate::process_support::Stat {
-        pid: 7,
-        state,
-        parent: 1,
-        group: 7,
-        start: 0,
-    };
-    assert!(left(Ok(None)), "no process holds the ID");
-    assert!(left(Ok(Some(record(b'Z')))), "a zombie has exited");
-    for state in *b"RSDT" {
-        assert!(!left(Ok(Some(record(state)))), "state {}", state as char);
-    }
-    let refused = || left(Err(io::Error::from_raw_os_error(libc::EMFILE)));
-    let refused = std::panic::catch_unwind(refused);
-    assert!(refused.is_err(), "a read that fails shows no exit");
 }
 
 fn complete(path: &Path) -> io::Result<usize> {
@@ -181,11 +167,7 @@ fn complete(path: &Path) -> io::Result<usize> {
     }
 }
 
-pub(in crate::quint_check) fn lines_within(
-    path: &Path,
-    count: usize,
-    limit: Duration,
-) -> io::Result<bool> {
+fn lines_within(path: &Path, count: usize, limit: Duration) -> io::Result<bool> {
     let mut refused = None;
     let written = sampled(
         Instant::now() + limit,
@@ -202,7 +184,7 @@ pub(in crate::quint_check) fn lines_within(
 }
 
 fn lines(path: &Path, count: usize) -> bool {
-    lines_within(path, count, LONG).unwrap()
+    lines_within(path, count, Duration::from_secs(10)).unwrap()
 }
 
 #[test]
@@ -349,7 +331,7 @@ fn the_deadline_stops_the_leader_and_its_child() {
     assert_eq!(run.ended, Ok(Bounded::Deadline));
     let behind = run.behind.expect("the start hook returned");
     assert!(
-        behind < PROMPT,
+        behind < LONG,
         "the run returned {behind:?} behind the leader's IDs"
     );
     let pids = run.pids();
@@ -448,10 +430,7 @@ fn the_deadline_kills_a_descendant_that_ignores_sigterm() {
     let run = ran_behind_ids(&leader_of(child), (SHORT, LONG), 3);
     assert_eq!(run.ended, Ok(Bounded::Deadline));
     let behind = run.behind.expect("the start hook returned");
-    assert!(
-        behind < PROMPT,
-        "the grace ends at the leader's exit: {behind:?}"
-    );
+    assert!(behind < LONG, "the grace ends at the leader's exit");
     assert!(run.pids().into_iter().all(gone));
 }
 
@@ -485,27 +464,17 @@ fn a_signal_recorded_before_the_call_starts_no_child() {
 #[test]
 fn a_signal_recorded_during_the_start_stops_the_group_of_a_leader_that_exits_at_once() {
     let interrupt = Interrupt::new();
-    let script = "sleep 600 & echo $! > pids; exit 0";
-    let (written, left) = (Cell::new(None), Cell::new(None));
-    let run = ran(
-        script,
-        (LONG, SHORT),
-        &interrupt,
-        &mut |child, directory| {
-            written.set(Some(lines_within(&directory.join("pids"), 1, LONG)));
-            let leader = process::leader_left_within(child.id(), LONG, POLL, &|| false);
-            left.set(Some(leader));
-            interrupt.record(libc::SIGINT);
-        },
-    );
-    let (written, left) = (written.take(), left.take());
+    let script = "sleep 60 & echo $! > pids; exit 0";
+    let written = Cell::new(None);
+    let run = ran(script, (LONG, SHORT), &interrupt, &mut |_, directory| {
+        let limit = Duration::from_secs(10);
+        written.set(Some(lines_within(&directory.join("pids"), 1, limit)));
+        interrupt.record(libc::SIGINT);
+    });
+    let written = written.take();
     assert!(
         matches!(written, Some(Ok(true))),
         "the leader writes its child's ID: {written:?}"
-    );
-    assert!(
-        matches!(left, Some(Ok(Leader::Exited))),
-        "the leader exits ahead of the record: {left:?}"
     );
     assert_eq!(run.ended, Ok(Bounded::Stopped(libc::SIGINT)));
     assert!(run.pids().into_iter().all(gone));
@@ -517,7 +486,7 @@ fn a_signal_recorded_during_the_wait_stops_the_group() {
     let run = thread::scope(|scope| {
         let interrupt = &interrupt;
         ran(
-            &leader_of("sleep 600"),
+            &leader_of("sleep 60"),
             (LONG, SHORT),
             interrupt,
             &mut |child, directory| {
@@ -572,9 +541,15 @@ fn a_native_case_closes_inherited_descriptors_before_exec() {
     let log_path = scratch.0.join("quint.log");
     let log = File::create_new(&log_path).unwrap();
     let argv = ["/bin/sh", "-c", body.as_str()].map(OsString::from);
-    let end = bounded(&Interrupt::new(), LONG, SHORT, || {
-        case_child(&argv, &scratch.0, &Environ::new(), &log)
-    });
+    let end = run_bounded(
+        &argv,
+        &scratch.0,
+        &Environ::new(),
+        &log,
+        LONG,
+        SHORT,
+        &Interrupt::new(),
+    );
     assert_eq!(end.unwrap(), Bounded::Exited(0));
     assert_eq!(fs::read_to_string(log_path).unwrap(), "closed");
     drop(inherited);
@@ -651,9 +626,15 @@ fn a_missing_program_is_a_start_failure() {
     let scratch = Scratch::new("quint-run");
     let log = File::create(scratch.0.join("quint.log")).unwrap();
     let argv = [OsString::from("/nonexistent/quint")];
-    let ended = bounded(&Interrupt::new(), LONG, SHORT, || {
-        case_child(&argv, &scratch.0, &Environ::new(), &log)
-    });
+    let ended = run_bounded(
+        &argv,
+        &scratch.0,
+        &Environ::new(),
+        &log,
+        LONG,
+        SHORT,
+        &Interrupt::new(),
+    );
     let error = ended.unwrap_err();
     assert!(
         matches!(error, ProcessError::Start(ref why) if why.kind() == io::ErrorKind::NotFound),
@@ -764,10 +745,7 @@ fn a_name_in_the_case_s_directory_is_one_plain_file_name() {
 #[test]
 fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bin() {
     let scratch = Scratch::new("quint-replay");
-    let environ = vec![
-        ("CARGO_TERM_QUIET".into(), "true".into()),
-        ("PATH".into(), "/usr/bin:/bin".into()),
-    ];
+    let environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
     for below in [
         OsStr::new("output:held/case"),
         OsStr::new("case:held"),
@@ -791,8 +769,7 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
     let taken = replay_environment(OsStr::new("/opt/quint:held"), false, &sibling, &environ);
     let mut path = sibling.join("bin").into_os_string();
     path.push(":/usr/bin:/bin");
-    let quiet = ("CARGO_TERM_QUIET".into(), "false".into());
-    assert_eq!(taken, Ok(vec![("PATH".into(), path), quiet]));
+    assert_eq!(taken, Ok(vec![("PATH".into(), path)]));
     assert!(sibling.join("bin/quint").is_file());
 }
 

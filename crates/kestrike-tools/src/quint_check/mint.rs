@@ -128,8 +128,7 @@ const MUTANTS: &[Mutant<'static>] = &[
     directed("mint-mutant-lost-reply-adopts-the-record", "NoEpochReuse", ADOPTION, 1, ("held(st, slot, stopped(i))",
         r#"held(st, slot, if (i.phase == "issued" and st.rec.e > i.e) {...i, phase: "acknowledged"} else stopped(i))"#)),
     free("mint-mutant-late-reply-acknowledges", "EndedMintsNothing", 7, LATE),
-    free("mint-mutant-late-reply-acknowledges-outside-the-flight", "MintAfterBump", 7,
-        (ACCEPTED, "val accepted = target == slot and i.sent == 0")),
+    free("mint-mutant-late-reply-acknowledges-outside-the-flight", "MintAfterBump", 7, LATE),
     free("mint-mutant-stopped-slot-mints", "EndedMintsNothing", 7, (CAN_MINT, concat!(
         r#"pure def canMint(i: Inc): bool = (i.phase == "acknowledged" or i.end == "Stopped") and "#,
         r#"i.bump == "committed" and i.ready"#))),

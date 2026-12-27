@@ -60,7 +60,7 @@ impl Writer {
 
     fn usage(&self) -> String {
         let (before, after) = match self.extra {
-            Some(Extra::Family(_)) => (" --family {detect,route,restart}", ""),
+            Some(Extra::Family(_)) => (" --family {detect,route}", ""),
             Some(Extra::Read { .. }) => ("", " [--deep]"),
             None => ("", ""),
         };
@@ -73,7 +73,7 @@ impl Writer {
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 26] = [
+const WRITERS: [Writer; 25] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -353,13 +353,12 @@ const WRITERS: [Writer; 26] = [
     Writer {
         tool: "watchdog_fixtures",
         style: Style::Record,
-        count: 11,
+        count: 10,
         recipes: &[
             "idle_then_full_deadline",
             "disarm_then_rearm",
             "partial_then_expiry",
             "three_episodes",
-            "disarm_at_deadline",
         ],
         model: "watchdog",
         fixtures: "crates/kestrike/src/native/watchdog_tests/replay_fixtures",
@@ -829,29 +828,6 @@ const WRITERS: [Writer; 26] = [
         )),
         seed: None,
         extra: None,
-    },
-    Writer {
-        tool: "detect_route_fixtures",
-        style: KEPT,
-        count: 3,
-        recipes: &[
-            "Reattempted",
-            "DeclaredAfterReattempt",
-            "NominateAfterReattempt",
-        ],
-        model: "detect",
-        fixtures: "crates/kestrike/src/failover/detect_restart_fixtures",
-        directed: (
-            "DeclaredAfterReattempt",
-            "module coreCase {\n  import detect(BOUND = 10).* from \"./detect\"\n  action recipe = any {\n    all \
-             { Set(0).contains(turn), beat(1, 1, false) },\n    all { Set(1, 3, 5, 8).contains(turn), \
-             closeWindow(true, false) },\n    all { Set(2).contains(turn), beat(2, 1, false) },\n    all { \
-             Set(4).contains(turn), beat(3, 1, false) },\n    all { Set(6).contains(turn), reattempt },\n    all { \
-             Set(7).contains(turn), beat(4, 1, false) },\n  }\n}\n",
-        ),
-        seeded: None,
-        seed: Some("0x1169"),
-        extra: Some(Extra::Family(&["--family", "restart"])),
     },
 ];
 
@@ -2853,20 +2829,16 @@ fn kept() -> impl Iterator<Item = &'static Writer> {
         .filter(|writer| matches!(writer.style, Style::Kept { .. }))
 }
 
-fn kept_writer(tool: &str, set: &str) -> &'static Writer {
-    let named = |writer: &&Writer| match writer.args().last() {
-        Some(family) => *family == set,
-        None => writer.model == set,
-    };
+fn kept_writer(tool: &str, model: &str) -> &'static Writer {
     kept()
-        .filter(|writer| writer.tool == tool)
-        .find(named)
-        .unwrap_or_else(|| panic!("{tool} has a Kept writer for {set}"))
+        .find(|writer| writer.tool == tool && writer.model == model)
+        .unwrap_or_else(|| panic!("{tool} has a Kept writer for {model}"))
 }
 
 #[test]
 fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
-    let usage = "usage: detect_route_fixtures [-h] --quint QUINT --family {detect,route,restart} --output OUTPUT";
+    let usage =
+        "usage: detect_route_fixtures [-h] --quint QUINT --family {detect,route} --output OUTPUT";
     for (args, message) in [
         (
             &["--quint", "q", "--output", "o"][..],
@@ -2874,7 +2846,7 @@ fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
         ),
         (
             &["--family", "x", "--quint", "q"],
-            "argument --family: invalid choice: 'x' (choose from 'detect', 'route', 'restart')",
+            "argument --family: invalid choice: 'x' (choose from 'detect', 'route')",
         ),
         (
             &[
@@ -2886,7 +2858,7 @@ fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
                 "--output",
                 "o",
             ],
-            "argument --family: invalid choice: 'Detect' (choose from 'detect', 'route', 'restart')",
+            "argument --family: invalid choice: 'Detect' (choose from 'detect', 'route')",
         ),
         (
             &["--family", "--quint", "q", "--output", "o"],
@@ -2914,7 +2886,7 @@ fn the_family_is_required_one_of_its_choices_and_the_last_given_stands() {
     assert!(
         text.ends_with(
             "\n  -h, --help            show this help message and exit\n  --quint QUINT\n  --family \
-             {detect,route,restart}\n  --output OUTPUT\n"
+             {detect,route}\n  --output OUTPUT\n"
         ),
         "{text}"
     );

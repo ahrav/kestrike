@@ -137,28 +137,19 @@ impl Taped {
                 read.and_then(|_| Tape::parse(&plain))
             }
         };
-        let late = || format!("{TAPE}: its parse reached the limit");
         if reworded.late {
-            return Err(late());
+            return Err(format!("{TAPE}: its parse reached the limit"));
         }
         let tape = tape?;
         let mut open = Vec::new();
         let short = |_| "the tape: no memory for the rows of its open section".to_owned();
         open.try_reserve_exact(tape.open().len()).map_err(short)?;
         open.extend_from_slice(tape.open());
-        let Reworded { words, clock, .. } = reworded;
-        for (at, op, version) in words {
+        for (at, op, version) in reworded.words {
             let row = open.get_mut(at).ok_or("the tape: a row past its section")?;
             (row.request.op, row.request.version) = (op, version);
         }
-        let timely = match clock {
-            Some((clock, limit_us)) => clock().is_some_and(|now| now < limit_us),
-            None => true,
-        };
-        match timely {
-            true => Ok(Self { plain: tape, open }),
-            false => Err(late()),
-        }
+        Ok(Self { plain: tape, open })
     }
 
     pub(super) fn header(&self) -> &Header {

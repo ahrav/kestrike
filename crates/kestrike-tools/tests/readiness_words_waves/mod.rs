@@ -21,7 +21,7 @@ use kestrike_tools::readiness::{self, Effect};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::{self, Text};
 
-use crate::readiness_words::{Region, cut, document, flat, hand, hand_rows, table, top, written};
+use crate::readiness_words::{Region, cut, document, hand, hand_rows, table, top, written};
 use crate::scratch_support::scratch_root;
 
 const TABLES: [&str; 7] = [
@@ -61,12 +61,10 @@ const NAMED: &str =
     "a_committed_deploy_guide_reads_the_named_standby_behind_a_protected_row_from_a_waiting_entry";
 const BLOCKED: &str =
     "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks";
-const PARAMETERS: &str =
-    "every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other";
 
 /// `READ` lists `(table, case, label, keys)` for each hand row read by [`words`], with `keys` the
 /// key set of the row's `words`.
-const READ: [(&str, &str, &str, &[&str]); 29] = [
+const READ: [(&str, &str, &str, &[&str]); 28] = [
     (
         "RB-activation",
         RETIRE,
@@ -258,12 +256,6 @@ const READ: [(&str, &str, &str, &[&str]); 29] = [
     ),
     ("runbooks", RECOVERY, "anchor", &["document", "anchor"]),
     ("runbooks", NAMED, "written", &["document", "in"]),
-    (
-        "runbooks",
-        PARAMETERS,
-        "parameters",
-        &["directory", "prefix", "suffix", "table", "region"],
-    ),
 ];
 
 /// `words` is the `words` of the hand row `label` of `case` in `tables/<name>.json`.
@@ -743,109 +735,6 @@ fn a_committed_runbook_cites_a_source_by_its_symbol_and_never_by_a_line_number()
     assert!(cited.is_empty(), "line citations: {cited:?}");
 }
 
-/// `parameters` returns, in the order of `text`, each match of `\{[a-z][a-z0-9_]*\}`, braces
-/// included. It skips a match whose opening brace stands directly behind `$` or `%`.
-fn parameters(text: &str) -> Vec<&str> {
-    let bytes = text.as_bytes();
-    let mut found = Vec::new();
-    for (open, _) in text.match_indices('{') {
-        let name = &bytes[open + 1..];
-        let length = name
-            .iter()
-            .take_while(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || **byte == b'_')
-            .count();
-        let expanded = open > 0 && matches!(bytes[open - 1], b'$' | b'%');
-        if !expanded
-            && name.first().is_some_and(u8::is_ascii_lowercase)
-            && name.get(length) == Some(&b'}')
-        {
-            found.push(&text[open..open + length + 2]);
-        }
-    }
-    found
-}
-
-fn first_cells(table: &str) -> (BTreeSet<&str>, Vec<String>) {
-    let (mut tabled, mut faults) = (BTreeSet::new(), Vec::new());
-    let rows = table.lines().filter_map(|line| line.strip_prefix('|'));
-    for (index, row) in rows.enumerate() {
-        let cell = row.split('|').next().unwrap_or_default().trim();
-        let names = parameters(cell);
-        let delimiter = index == 0
-            && cell.contains('-')
-            && cell.bytes().all(|byte| matches!(byte, b'-' | b':'));
-        if names.is_empty() && !delimiter {
-            faults.push(format!("a row's first cell holds no parameter: |{row}"));
-        }
-        for name in names {
-            if !tabled.insert(name) {
-                faults.push(format!("two first cells of the table hold {name}"));
-            }
-        }
-    }
-    (tabled, faults)
-}
-
-#[test]
-fn every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other() {
-    assert_eq!(
-        parameters(
-            "`{a_1}` ${ctrl} %{http_code} {Not} {9x} { slot } {\"k\":1} {escalation_*} {open {b}{a_1}"
-        ),
-        ["{a_1}", "{b}", "{a_1}"]
-    );
-    let (names, lines) = first_cells(
-        "| :-- | --- |\n| `{a}`, `{b}` | of {c} | site |\n| plain words | of {d} | site |\n\
-         |  | empty | site |\n| --- | a later rule | site |\n| `{a}` | twice | run |\n\n{e} in no row\n",
-    );
-    assert_eq!(Vec::from_iter(names), ["{a}", "{b}"]);
-    assert_eq!(
-        lines,
-        [
-            "a row's first cell holds no parameter: | plain words | of {d} | site |",
-            "a row's first cell holds no parameter: |  | empty | site |",
-            "a row's first cell holds no parameter: | --- | a later rule | site |",
-            "two first cells of the table hold {a}",
-        ]
-    );
-    let row = words("runbooks", PARAMETERS, "parameters");
-    let directory = string(at(&row, "directory"));
-    let (prefix, suffix) = (mark(at(&row, "prefix")), mark(at(&row, "suffix")));
-    let mut named = BTreeMap::new();
-    for name in listed(directory, suffix).unwrap_or_else(|failure| panic!("{failure}")) {
-        if name.starts_with(prefix) {
-            let text = read(&format!("{directory}/{name}"));
-            for parameter in parameters(&text) {
-                named
-                    .entry(parameter.to_owned())
-                    .or_insert_with(|| name.clone());
-            }
-        }
-    }
-    assert!(
-        !named.is_empty(),
-        "{directory}: no parameter is read from a runbook {prefix}*{suffix}"
-    );
-    let path = string(at(&row, "table"));
-    let table = region_text(&read(path), at(&row, "region"), path);
-    let (tabled, mut faults) = first_cells(&table);
-    for (name, runbook) in &named {
-        if !tabled.contains(name.as_str()) {
-            faults.push(format!(
-                "no first cell of the table holds {name}, which {runbook} names"
-            ));
-        }
-    }
-    for name in &tabled {
-        if !named.contains_key(*name) {
-            faults.push(format!(
-                "a first cell of the table holds {name}, which no runbook names"
-            ));
-        }
-    }
-    assert!(faults.is_empty(), "{path}:\n{}", faults.join("\n"));
-}
-
 #[test]
 fn a_committed_control_plane_runbook_names_both_persons_of_each_two_person_step() {
     let row = words("runbooks", PERSONS, "two persons");
@@ -1293,32 +1182,32 @@ fn retire_sweep() {
 fn retire_codes() {
     let code = words("RB-activation", RETIRE, "code");
     let marker = mark(at(&code, "marker"));
-    counted(at(&code, "counts"), &|source| {
-        let code = flat(source).unwrap_or_else(|failure| panic!("{source}: {failure}"));
-        Box::new(move |mark| code.count(mark))
-    });
+    counted(at(&code, "counts"), &|source| joined(&read(source)));
     counted(at(&code, "docs"), &|source| {
         let text = written(source).unwrap_or_else(|failure| panic!("{source}: {failure}"));
-        let text = joined(&text.replace(marker, " "));
-        Box::new(move |mark| text.matches(mark).count())
+        joined(&text.replace(marker, " "))
     });
 }
 
-type Places = Box<dyn Fn(&str) -> usize>;
-
-fn counted(sources: &Value, places: &dyn Fn(&str) -> Places) {
+/// `counted` holds each count of `sources`, an object of a source's path to an object of marks and
+/// their counts, against the text `flat` gives for the path.
+fn counted(sources: &Value, flat: &dyn Fn(&str) -> String) {
     let Value::Object(sources) = sources else {
         panic!("the counts are no object");
     };
     assert!(!sources.is_empty(), "the counts name no source");
     for (source, codes) in sources.iter() {
         let source = key(source);
-        let places = places(source);
+        let flat = flat(source);
         let asked = counts(codes);
         assert!(!asked.is_empty(), "{source}: no code is counted");
         for (code, asked) in asked {
             assert!(!code.is_empty(), "{source}: an empty code");
-            assert_eq!(places(code.as_str()), asked, "{source}: {code:?}");
+            assert_eq!(
+                flat.matches(code.as_str()).count(),
+                asked,
+                "{source}: {code:?}"
+            );
         }
     }
 }

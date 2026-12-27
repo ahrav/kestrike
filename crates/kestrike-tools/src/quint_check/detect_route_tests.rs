@@ -129,36 +129,6 @@ fn each_replay_declares_the_recorded_traces_and_counts_its_own_model_s_steps() {
 }
 
 #[test]
-fn the_restart_replay_binds_its_own_directory_and_runs_its_own_test() {
-    let replay = case("detect-restart-replay");
-    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
-    assert_eq!(
-        (declared.directory(), declared.key()),
-        (
-            "crates/kestrike/src/failover/detect_restart_fixtures",
-            "cores"
-        )
-    );
-    let traces: Vec<_> = declared
-        .traces()
-        .iter()
-        .map(|trace| (trace.name(), trace.model()))
-        .collect();
-    assert_eq!(
-        traces,
-        [
-            ("Reattempted", "detect.qnt"),
-            ("DeclaredAfterReattempt", "detect.qnt"),
-            ("NominateAfterReattempt", "detect.qnt"),
-        ]
-    );
-    let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
-    assert_eq!(steps, [5u64, 9, 12].map(Integer::from));
-    let test = "failover::detect_route_replay_tests::generated_detect_restart_traces_replay";
-    assert_eq!(argv(&replay).unwrap(), forms::replay_argv(test));
-}
-
-#[test]
 fn each_replay_binds_the_committed_traces_and_gives_its_model_whole() {
     let tests = [
         "failover::detect_route_replay_tests::generated_detect_traces_replay",
@@ -418,7 +388,7 @@ fn every_case_gives_its_texts_and_argv_on_the_tree() {
             _ => assert_eq!(step, None),
         }
     }
-    assert_eq!(counts, [66, 36]);
+    assert_eq!(counts, [56, 36]);
 }
 
 #[test]
@@ -545,12 +515,12 @@ fn a_fifo_at_a_committed_witness_trace_is_refused_before_its_copy() {
 #[test]
 fn prefixed_schedules_each_action_at_its_turns_and_frees_the_step_from_the_prefix_s_end() {
     assert_eq!(
-        prefixed(&[], "step").unwrap(),
+        prefixed(&[]).unwrap(),
         "  action prefixed = any {\n    all { turn >= 0, step },\n  }\n"
     );
     assert_eq!(
-        prefixed(&["a", "b", "a"], "restartStep").unwrap(),
-        "  action prefixed = any {\n    all { Set(0, 2).contains(turn), a },\n    all { Set(1).contains(turn), b },\n    all { turn >= 3, restartStep },\n  }\n"
+        prefixed(&["a", "b", "a"]).unwrap(),
+        "  action prefixed = any {\n    all { Set(0, 2).contains(turn), a },\n    all { Set(1).contains(turn), b },\n    all { turn >= 3, step },\n  }\n"
     );
 }
 
@@ -653,7 +623,7 @@ fn a_case_with_no_property_a_repeated_target_or_an_unreadable_model_is_refused()
 #[test]
 fn the_cases_texts_and_argv_of_both_families_are_the_rows_recorded_from_the_script_and_a_changed_row_fails()
  {
-    let differ = recorded_tests::DIFFERS;
+    let differ = "the cases differ from the recorded rows";
     let argv = ": the argv differs from the recorded row";
     let detect = [
         [

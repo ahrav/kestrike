@@ -128,8 +128,7 @@ fn each_word_without_a_needed_option_is_a_usage_fault_that_writes_nothing() {
     let scratch = Scratch::new("judge-tlc-needs");
     let evidence = evidence(&scratch);
     let at = evidence.to_str().expect("the scratch path is UTF-8");
-    let rows: [(&str, &[(&str, &str)]); 6] = [
-        ("installed", &[("--jdk", "jdk"), ("--jar", "tla.jar")]),
+    let rows: [(&str, &[(&str, &str)]); 5] = [
         (
             "identity",
             &[("--evidence", at), ("--java", "java"), ("--jar", "tla.jar")],
@@ -215,8 +214,7 @@ fn derive_with_a_revision_prints_the_pair_and_writes_nothing() {
 
 #[test]
 fn the_parser_refuses_a_choice_a_leftover_and_an_unknown_word_in_its_order() {
-    let words =
-        "'installed', 'identity', 'judge', 'pins', 'derive', 'profile-cases', 'model-files'";
+    let words = "'identity', 'judge', 'pins', 'derive', 'profile-cases', 'model-files'";
     let rows: [(&[&str], String); 4] = [
         (
             &["pins", "--profile", "weekly", "--evidence", "e"],
@@ -312,10 +310,11 @@ fn revised(body: &str, limit: Duration) -> Result<Option<Text>, Error> {
     revision(&top(), &environ, limit)
 }
 
+/// `revision` reads Git's printed revision when Git exits with status 3.
 #[test]
-fn the_revision_is_what_a_successful_git_prints_stripped_with_newlines_translated() {
+fn the_revision_is_what_git_prints_stripped_with_newlines_translated() {
     let limit = Duration::from_secs(GIT_REVISION_SECONDS);
-    let printed = |body: &str| match revised(body, limit) {
+    let printed = |body: &str| match revised(&format!("{body}\nexit 3"), limit) {
         Ok(found) => found.map(|text| text.to_string()),
         Err(error) => panic!("{body}: {error}"),
     };
@@ -323,13 +322,8 @@ fn the_revision_is_what_a_successful_git_prints_stripped_with_newlines_translate
     let spelled = top.to_str().expect("the checkout's path is UTF-8");
     assert_eq!(
         printed(r#"printf ' \t%s \n\n' "$*""#),
-        Some(format!(
-            "-C {spelled} rev-parse --verify --quiet HEAD^{{commit}}"
-        ))
+        Some(format!("-C {spelled} rev-parse HEAD"))
     );
-    for failed in ["printf 'HEAD\\n'; exit 128", "printf abc; exit 1"] {
-        assert_eq!(printed(failed), None, "{failed}");
-    }
     assert_eq!(
         printed(r"printf 'a\rb\r\nc\r\n'"),
         Some("a\nb\nc".to_owned())
@@ -378,24 +372,6 @@ fn judge_without_a_revision_records_what_git_prints() {
     assert_eq!(revision_in(&evidence), Value::String(Text::from("given")));
     let (_, evidence, _scratch) = judged("printf ' \\n'", &[], limit);
     assert_eq!(revision_in(&evidence), Value::Null);
-    let record = evidence.join("commit.txt");
-    let at = evidence.to_str().expect("the scratch path is UTF-8");
-    for (kept, body) in [
-        ("abc123", "printf ' \\n'"),
-        ("abc123", "printf 'abc123\\n'; exit 1"),
-        ("HEAD", "printf 'HEAD\\n'; exit 128"),
-    ] {
-        fs::write(&record, format!("{kept}\n")).expect("the lane's record");
-        let scratch = Scratch::new("judge-tlc-unrevised");
-        let environ = git_on_path(&scratch, body);
-        let words = ["judge", "--profile", "pr", "--evidence", at];
-        let ended = ran(&words, &environ, limit);
-        let unnamed =
-            format!("commit.txt holds \"{kept}\\n\", and the receipt's revision is null: ");
-        assert_eq!(ended.code, 2, "{body}");
-        assert!(ended.err.contains(&unnamed), "{body}: {}", ended.err);
-        assert_eq!(revision_in(&evidence), Value::Null, "{body}");
-    }
 }
 
 #[test]

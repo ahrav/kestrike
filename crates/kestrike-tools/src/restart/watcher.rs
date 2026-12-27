@@ -30,11 +30,6 @@
 //! Ahead of a start through `Start::of`, the process [`arrange`] ran in asks the system allocator
 //! to return free memory to the system, at most one claim of a trim in `TRIM_EVERY`
 //! (`trim_ahead_of_a_start`, on glibc).
-//!
-//! On glibc, [`arrange`] also sets the allocator's trim threshold to [`TRIM_THRESHOLD`], the
-//! value the C library starts with. The call ends the C library's raising of the trim and mmap
-//! thresholds at the free of a large mapped block, so an arena goes on returning a free top of
-//! that size or more to the system at the free itself.
 
 use std::cell::Cell;
 use std::io;
@@ -65,9 +60,6 @@ static GROUPS: AtomicBool = AtomicBool::new(false);
 static WITHHELD: AtomicBool = AtomicBool::new(false);
 /// Whether `pthread_atfork` registered the fork handlers.
 static HANDLED: AtomicBool = AtomicBool::new(false);
-/// Whether `mallopt` took the trim threshold.
-#[cfg(target_env = "gnu")]
-static FIXED: AtomicBool = AtomicBool::new(false);
 /// [`arrange`] records the calling thread's parent-death signal: 0 for none, -1 before the read
 /// or on error.
 static INHERITED: AtomicI32 = AtomicI32::new(-1);
@@ -112,11 +104,6 @@ type Word = libc::c_long;
 /// the kernel's call reads.
 const ZERO: Word = 0;
 
-/// The trim threshold in bytes that [`arrange`] sets: glibc's starting value of both the trim and
-/// the mmap threshold.
-#[cfg(target_env = "gnu")]
-const TRIM_THRESHOLD: libc::c_int = 128 << 10;
-
 /// The setup results of [`arrange`] in this process. [`arrange`] continues after a setup step
 /// fails and reports each step's outcome separately.
 ///
@@ -126,15 +113,12 @@ const TRIM_THRESHOLD: libc::c_int = 128 << 10;
 ///   record socket. The field records that handshake and stays true if the watcher ends later.
 /// - `grouped`: the watcher answered [`GROUPED`]. `watched` and `grouped` are both false when
 ///   the startup handshake failed.
-/// - `fixed`: on glibc, `mallopt` took [`TRIM_THRESHOLD`] as the trim threshold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Arranged {
     pub(crate) withheld: bool,
     pub(crate) handled: bool,
     pub(crate) watched: bool,
     pub(crate) grouped: bool,
-    #[cfg(target_env = "gnu")]
-    pub(crate) fixed: bool,
 }
 
 pub(crate) fn arranged() -> Arranged {
@@ -143,8 +127,6 @@ pub(crate) fn arranged() -> Arranged {
         handled: HANDLED.load(Ordering::SeqCst),
         watched: REPORT.load(Ordering::SeqCst) >= 0,
         grouped: GROUPS.load(Ordering::SeqCst),
-        #[cfg(target_env = "gnu")]
-        fixed: FIXED.load(Ordering::SeqCst),
     }
 }
 
@@ -183,14 +165,6 @@ extern "C" fn arrange() {
     OWNER.store(own, Ordering::SeqCst);
     let marked = close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC);
     WITHHELD.store(marked, Ordering::SeqCst);
-    #[cfg(target_env = "gnu")]
-    {
-        // SAFETY: `mallopt` takes two integers and writes the allocator's own settings under the
-        // allocator's lock. The C library calls `arrange` before `main`, on the process's one
-        // thread.
-        let set = unsafe { libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM_THRESHOLD) };
-        FIXED.store(set == 1, Ordering::SeqCst);
-    }
     if let Some(([report, spare], answer)) = watched(own) {
         REPORT.store(report, Ordering::SeqCst);
         SPARE.store(spare, Ordering::SeqCst);
@@ -829,28 +803,14 @@ fn watcher(reports: &OwnedFd, parent: &OwnedFd) -> ! {
 ///   process's group leaves the watcher running.
 /// - `secluded` continues after `chdir` or `setrlimit` fails. If `open` or `dup2` fails for a
 ///   standard stream, `secluded` closes that stream.
-/// - The closes release the watcher's copies of the test run's locks and pipes. They run ahead of
-///   the `open`, so a full descriptor table leaves the null device a slot.
+/// - The closes release the watcher's copies of the test run's locks and pipes.
 fn secluded(kept: [RawFd; 2]) -> bool {
-    // SAFETY: `setsid` takes no argument.
-    if unsafe { libc::setsid() } == -1 {
-        return false;
-    }
-    let [Ok(low), Ok(high)] = kept.map(libc::c_uint::try_from) else {
-        return false;
-    };
-    let (low, high) = (low.min(high), low.max(high));
-    // Both values come from non-negative `c_int`s, so each `+ 1` stays in range.
-    let closed = [
-        (3, low.saturating_sub(1)),
-        (low + 1, high.saturating_sub(1)),
-        (high + 1, libc::c_uint::MAX),
-    ]
-    .into_iter()
-    .all(|(first, last)| first > last || close_range(first, last, 0));
     // SAFETY: `chdir` and `open` read a C string literal. All-zero bytes are a valid `rlimit`;
     // `getrlimit` writes into `limit` and `setrlimit` reads it.
     unsafe {
+        if libc::setsid() == -1 {
+            return false;
+        }
         libc::chdir(c"/".as_ptr());
         let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
         for stream in 0..3 {
@@ -858,16 +818,24 @@ fn secluded(kept: [RawFd; 2]) -> bool {
                 libc::close(stream);
             }
         }
-        if null > 2 {
-            libc::close(null);
-        }
         let mut limit: libc::rlimit = std::mem::zeroed();
         if libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) == 0 {
             limit.rlim_cur = limit.rlim_max;
             libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit);
         }
     }
-    closed
+    let [Ok(low), Ok(high)] = kept.map(libc::c_uint::try_from) else {
+        return false;
+    };
+    let (low, high) = (low.min(high), low.max(high));
+    // Both values come from non-negative `c_int`s, so each `+ 1` stays in range.
+    [
+        (3, low.saturating_sub(1)),
+        (low + 1, high.saturating_sub(1)),
+        (high + 1, libc::c_uint::MAX),
+    ]
+    .into_iter()
+    .all(|(first, last)| first > last || close_range(first, last, 0))
 }
 
 fn look(descriptor: RawFd) -> libc::pollfd {

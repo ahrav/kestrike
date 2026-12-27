@@ -6,7 +6,7 @@
 //! directory.
 //!
 //! On Linux, each job with a `limit` leads its own process group and starts on a thread of its
-//! own. Each limited start needs a permit to run Quint.
+//! own.
 //!
 //! A writer whose jobs have a limit records SIGINT, SIGTERM and SIGHUP. [`publish`] reads that
 //! record once, behind its check of the staged traces and ahead of its first install. A signal
@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -69,9 +69,6 @@ pub fn accept(_: &Object, _: &Trace) -> Result<(), String> {
 /// On Linux, where the jobs have a limit, `write_pooled` installs the handlers of
 /// `process::install_handlers` for the whole process and leaves them installed at its return,
 /// with the signal they recorded. A process calls it once, as each writer's tool does.
-///
-/// The caller is the only waiter of the jobs' children until `write_pooled` returns. It keeps
-/// SIGCHLD at its default disposition or at a handler, with `SA_NOCLDWAIT` clear.
 pub fn write_pooled(
     pool: &Pooled<'_>,
     top: &Path,
@@ -403,7 +400,7 @@ impl Job<'_> {
         let argv = write::arguments_with_frame(model, trace, raw, main, init);
         unsignalled()?;
         started(self.quint, &argv, &directory, Stdio::null, self.limit)
-            .map_err(|error| format!("{}: {}", trace.name(), told(&error)))?;
+            .map_err(|error| format!("{}: {error}", trace.name()))?;
         let (mut data, format, mode) = read_trace(&directory.join(raw))
             .map_err(|error| format!("{}: Quint wrote no readable trace: {error}", trace.name()))?;
         let Some(Value::Array(states)) = data.get("states") else {
@@ -438,43 +435,6 @@ impl Job<'_> {
         })
     }
 }
-
-/// `told` formats `failure` for the job report.
-fn told(failure: &Failure) -> String {
-    #[cfg(target_os = "linux")]
-    if let Failure::Group {
-        cause,
-        end: Err(error),
-    } = failure
-        && error.get_ref().is_some_and(|inner| inner.is::<StayedOut>())
-    {
-        use super::quint::Cause;
-        return match cause {
-            Cause::Signal(signal) => format!("the writer took signal {signal}; {error}"),
-            Cause::Start(limit) | Cause::Limit(limit) => format!(
-                "Quint did not start within {} seconds; {error}",
-                limit.as_secs_f64()
-            ),
-        };
-    }
-    failure.to_string()
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Debug)]
-struct StayedOut;
-
-#[cfg(target_os = "linux")]
-impl std::fmt::Display for StayedOut {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            "the start stayed out behind its cut; its permit is taken, so it starts no Quint",
-        )
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl std::error::Error for StayedOut {}
 
 #[cfg(target_os = "linux")]
 fn permit() -> io::Result<std::os::fd::OwnedFd> {
@@ -580,7 +540,11 @@ impl<'a> Cut<'a> {
             return failure;
         };
         let refused = self.refused.get();
-        let refusal = || Err(io::Error::new(io::ErrorKind::TimedOut, StayedOut));
+        let refusal = || {
+            let text =
+                "the start stayed out behind its cut; its permit is taken, so it starts no Quint";
+            Err(io::Error::new(io::ErrorKind::TimedOut, text))
+        };
         let end = match failure {
             Failure::Start(error) if refused && error.raw_os_error() == Some(libc::ECANCELED) => {
                 refusal()
@@ -618,14 +582,14 @@ fn limited_with(
     use std::sync::Arc;
 
     let permit = Arc::new(permit().map_err(Failure::Start)?);
-    let granted = Arc::downgrade(&permit);
+    let granted = Arc::clone(&permit);
     let permitted = move |command: &mut Command| {
-        let permit = granted.upgrade();
+        let permit = Arc::clone(&granted);
         // SAFETY: the hook runs in the forked child ahead of `execve` and calls `read` alone,
         // which is async-signal-safe. It allocates nothing and its error holds a raw code alone.
         unsafe {
             command.pre_exec(move || {
-                if permit.as_ref().is_some_and(|permit| took(permit.as_fd())) {
+                if took(permit.as_fd()) {
                     Ok(())
                 } else {
                     Err(io::Error::from_raw_os_error(libc::ECANCELED))
@@ -637,7 +601,6 @@ fn limited_with(
     let cut = Cut::new(permit.as_fd(), limit, recorded, clock);
     match super::quint::launched(program, permitted, Duration::MAX, &|| cut.read()) {
         Ok(mut job) => {
-            drop(permit);
             super::quint::led(&mut job.child, limit, recorded, &mut crate::process::pidfd)
         }
         Err(failure) => Err(cut.reported(failure)),
@@ -740,7 +703,7 @@ fn check_size(size: usize) -> Result<(), String> {
 }
 
 fn bounded_file(path: &Path) -> Result<(Vec<u8>, u32), String> {
-    let opened = OpenOptions::new()
+    let mut opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
         .open(path)
@@ -753,7 +716,12 @@ fn bounded_file(path: &Path) -> Result<(Vec<u8>, u32), String> {
         if status.len() > FIXTURE_LIMIT {
             return Err(oversize());
         }
-        let bytes = write::sized(&opened, status.len()).map_err(|error| error.to_string())?;
+        let mut bytes = Vec::new();
+        (&mut opened)
+            .take(FIXTURE_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        check_size(bytes.len())?;
         Ok((bytes, status.permissions().mode() & 0o777))
     })();
     let closed = close(opened).map_err(|error| error.to_string());
@@ -822,12 +790,6 @@ fn publish(
     staged: Vec<Staged>,
     recorded: &dyn Fn() -> Option<i32>,
 ) -> Result<(), Fault> {
-    if traces.len() != staged.len() {
-        let (held, declared) = (staged.len(), traces.len());
-        return Err(
-            format!("the writer holds {held} staged traces for {declared} declared").into(),
-        );
-    }
     let mut seen = BTreeMap::new();
     for (trace, job) in traces.iter().zip(&staged) {
         if let Some(earlier) = seen.insert(&job.states, trace.name()) {

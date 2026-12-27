@@ -22,10 +22,6 @@ use crate::json::{Integer, Object, Value};
 
 #[path = "loss_replay_recipes.rs"]
 mod replay_recipes;
-#[path = "loss_succession.rs"]
-mod succession;
-#[path = "loss_unfenced.rs"]
-mod unfenced;
 
 #[cfg(test)]
 #[path = "loss_tests.rs"]
@@ -42,19 +38,12 @@ pub(super) const LOSS: Family = Family {
     constants: CONSTANTS,
     module: &Module {
         witness_model: None,
-        cases: |_| listed(),
+        cases: |_| generate(&roots(), &checkpoints()),
     },
     inputs,
     argv,
     binds_traces: Traces::Bound(replay_declaration),
 };
-
-fn listed() -> Result<Vec<Case>, Refusal> {
-    let mut cases = generate(&roots(), &checkpoints())?;
-    cases.extend(unfenced::cases()?);
-    cases.extend(succession::cases()?);
-    Ok(cases)
-}
 
 fn acts(actions: &[&str]) -> Vec<String> {
     actions.iter().map(|&action| action.into()).collect()
@@ -1580,16 +1569,6 @@ pub(crate) fn replay_jobs() -> Result<Vec<Trace>, Refusal> {
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    if unfenced::owns(case) {
-        return unfenced::inputs(case, source, |path| {
-            model_text(path, super::traces::bounded)
-        });
-    }
-    if succession::owns(case) {
-        return succession::inputs(case, source, |path| {
-            model_text(path, super::traces::bounded)
-        });
-    }
     let bindings = forms::bindings(CONSTANTS, case);
     forms::framed_with(case, source, "loss", &bindings, turned, |path| {
         model_text(path, super::traces::bounded)
@@ -1621,16 +1600,7 @@ fn argv(
     let f = case.fields();
     match f.command {
         Command::Replay => return Ok(forms::replay_argv(REPLAY_TEST)),
-        Command::Typecheck => {
-            let model = if unfenced::owns(case) {
-                unfenced::MODEL
-            } else if succession::owns(case) {
-                succession::MODEL
-            } else {
-                "loss.qnt"
-            };
-            return Ok(forms::typecheck_argv(quint, model));
-        }
+        Command::Typecheck => return Ok(forms::typecheck_argv(quint, "loss.qnt")),
         Command::Tlc | Command::Simulate => {}
     }
     let Some(invariant) = f

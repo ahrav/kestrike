@@ -6,20 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::super::super::connect::attach_or_hold;
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-#[cfg(test)]
-use super::super::super::native::Native;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
-use super::binding::{
-    Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
-};
+use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
 use super::cap::Capped;
-use super::measure::{Untenured, hugepages_pooled};
+use super::measure::{Untenured, marked};
 use super::owner::{
-    CellRig, Cpus, Cut, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape, condemned_at_draw,
-    condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero, state_admitted,
-    store_absent, variant,
+    CellRig, Cpus, Cut, ENGINE_BUDGET, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
+    condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
+    state_admitted, store_absent, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -27,8 +22,6 @@ use crate::failover::evidence::Pair;
 use crate::native::{
     ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
 };
-#[cfg(test)]
-use crate::storage::ControllerEvent;
 use crate::storage::test_platform::TestPlatform;
 #[cfg(test)]
 use crate::storage::warm_cycle::Captured;
@@ -42,22 +35,6 @@ const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
 pub(crate) const DEVICE_DIR: &str = "/var/lib/kestrike-cell";
 const HOST_ROOT: &str = "/proc/1/root";
-
-#[cfg(test)]
-thread_local! {
-    static HALTED: std::cell::Cell<Option<ControllerEvent>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-pub(crate) fn held<N: Native>(disk: &SpdkDisk<'_, N>) {
-    HALTED.set(disk.controller_event());
-}
-
-/// `halted_event` returns the `controller_event()` value that `Spdk::halt` sampled through [`held`] before its latest quiesce on this thread, and `None` after a later driver start.
-#[cfg(test)]
-pub(crate) fn halted_event() -> Option<ControllerEvent> {
-    HALTED.get()
-}
 
 /// `Viewed` reads the device number, the inode number and the mount id of the entry a path names.
 pub(crate) type Viewed<'v> = &'v dyn Fn(&Path) -> std::io::Result<(u64, u64, u64)>;
@@ -251,11 +228,6 @@ fn taken(lock: &OwnerLock, drawn: Result<Queued, Refused>) -> Result<ServingAuth
     Ok(tenancy(lock, drawn)?.authority)
 }
 
-pub(crate) fn untaken(said: &str) -> Refused {
-    noted("store", &said);
-    Refused::store(said)
-}
-
 /// `tenancy` checks [`drawable`] before a deferred take can create or open the store. For both deferred and eager draws, `tenancy` returns the session only if [`store_absent`] confirms an entry at the live store name after the take. [`drawn_behind_zero`] finishes retrying before `tenancy` runs, so each refusal ends the open.
 ///
 /// `tenancy` returns `Refused::new("store")` before taking the session if `queued.of` differs from the latest draw ordinal for `lock`'s state directory or the lookup fails.
@@ -265,7 +237,10 @@ fn tenancy(lock: &OwnerLock, queued: Queued) -> Result<super::binding::Tenancy, 
         return Err(Refused::new("store"));
     }
     drawable(lock).map_err(|_| Refused::new("store"))?;
-    let taken = queued.take(lock).map_err(|error| untaken(&error))?;
+    let taken = queued.take(lock).map_err(|error| {
+        noted("store", &error);
+        Refused::new("store")
+    })?;
     match store_absent(&super::binding::held_state(lock)) {
         Ok(false) => Ok(taken),
         Ok(true) => {
@@ -299,12 +274,11 @@ pub(crate) fn bound(
         &Host::system(),
         (state, boot),
         binding,
-        |held, boot| quiet(&Host::system(), binding, held, boot),
-        pooled(&Host::system(), no_iommu_allowed(), started(cpus)),
+        marked,
+        started(cpus),
     )
 }
 
-/// `unmarked` takes the owner lock of `state`, admits the volume, and makes `read`, the read of the stop mark, under that lock and ahead of `start`, the environment's start: `read` is given the directory the lock holds and the boot. The admitted record equals `binding`, so a `read` that needs the volume takes it from there. A refused `read` ends the tenure as marked, with no environment started.
 pub(crate) fn unmarked<E>(
     host: &Host,
     (state, boot): (&Path, &str),
@@ -323,20 +297,6 @@ pub(crate) fn started(
     cpus: Option<Cpus>,
 ) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
     initialized(cpus, Environment::initialize)
-}
-
-/// `pooled` holds `start`, an environment's start, behind the host's hugepage counts where `early` is set, which is custody on a host with no IOMMU behind the volume: the environment starts only where [`hugepages_pooled`] holds, and a count it refuses is the start's refusal by its line, with no environment and no mark written. Where `early` is clear it reads nothing and is `start`.
-pub(crate) fn pooled<E>(
-    host: &Host,
-    early: bool,
-    start: impl FnOnce(&Recorded) -> Result<E, Refused>,
-) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
-    move |nvme| {
-        if early {
-            hugepages_pooled(host).map_err(Refused::new)?;
-        }
-        start(nvme)
-    }
 }
 
 pub(crate) fn initialized<E, F>(
@@ -503,30 +463,9 @@ pub(crate) fn held_dir_with(
     Ok(held.to_owned())
 }
 
-/// The tenure retains ownership of the lock while its drive borrows the lock through `Lent`.
-pub(crate) struct Lent<'b>(&'b mut OwnerLock);
-
-impl<'b> Lent<'b> {
-    pub(crate) fn of(lock: &'b mut OwnerLock) -> Self {
-        Self(lock)
-    }
-
-    pub(crate) fn lock(&self) -> &OwnerLock {
-        self.0
-    }
-
-    pub(crate) fn sessions(&mut self) -> Sessions<'_> {
-        Sessions::new(self.0)
-    }
-
-    pub(crate) fn drawn(&mut self) -> Result<u64, Refused> {
-        drawn(self.0)
-    }
-}
-
 /// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
-    lock: &'b mut OwnerLock,
+    pub(crate) lock: &'b mut OwnerLock,
     pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
@@ -536,10 +475,6 @@ impl<'b> Sessions<'b> {
             lock,
             drawn: VecDeque::new(),
         }
-    }
-
-    pub(crate) fn lent(&mut self) -> (&OwnerLock, VecDeque<Result<Queued, Refused>>) {
-        (&*self.lock, std::mem::take(&mut self.drawn))
     }
 
     /// The returned directory contains the soak store that supplies sessions for the run's opens.
@@ -591,7 +526,6 @@ pub(crate) struct Bound<'a, 'b> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
-    pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -604,11 +538,6 @@ impl Bound<'_, '_> {
             false => Ok(()),
         }
     }
-
-    pub(crate) fn under(&mut self, budget: usize) -> &mut Self {
-        self.budget = budget;
-        self
-    }
 }
 
 impl<'a> Bench<'a> for Bound<'a, '_> {
@@ -618,14 +547,13 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         stretch: Stretch,
     ) -> Result<(), Cut> {
         self.stopped()?;
-        let (lock, authorities) = self.sessions.lent();
         let mut rig = Spdk {
-            lock,
+            lock: &*self.sessions.lock,
             host: Host::system(),
             env: self.env,
             arena: self.arena,
             registration: None,
-            authorities,
+            authorities: std::mem::take(&mut self.sessions.drawn),
             pair: crate::storage::gate_fixture::own(),
             records: None,
             failed: None,
@@ -635,7 +563,6 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
-            budget: self.budget,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
@@ -693,6 +620,15 @@ pub(crate) fn finish_by(
 
 pub(crate) type Teardown = (Environment, BufferArena<TestPlatform>);
 
+/// When `idle` is false, `released_when` keeps the environment and arena alive because a driver may still access the arena or a registration may have retained native state.
+pub(crate) fn released_when(idle: bool, pair: Teardown) -> Option<Teardown> {
+    if idle {
+        return Some(pair);
+    }
+    std::mem::forget(pair);
+    None
+}
+
 /// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
 /// `start_by` also sets `unstopped` where `register` fails with an error whose `retained` flag is set.
 pub(crate) struct Spdk<'a, 'l> {
@@ -713,7 +649,6 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
-    pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -735,8 +670,6 @@ impl<'a, 'l> Spdk<'a, 'l> {
     }
 
     fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {
-        #[cfg(test)]
-        held(&disk);
         let halted = self.halted(disk);
         self.unstopped |= halted.is_err();
         halted
@@ -802,7 +735,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         bind: impl FnOnce(
             &Host,
             &'l OwnerLock,
-            &mut ArenaRegistration<'_>,
+            &mut ArenaRegistration<'a>,
             SpdkConfig,
             Pair,
             ReservationLimits,
@@ -824,14 +757,12 @@ impl<'a, 'l> Spdk<'a, 'l> {
         bind: impl FnOnce(
             &Host,
             &'l OwnerLock,
-            &mut ArenaRegistration<'_>,
+            &mut ArenaRegistration<'a>,
             SpdkConfig,
             Pair,
             ReservationLimits,
         ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
     ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
-        #[cfg(test)]
-        HALTED.set(None);
         let policy = DmaPolicy {
             allow_no_iommu: no_iommu_allowed(),
         };
@@ -840,16 +771,14 @@ impl<'a, 'l> Spdk<'a, 'l> {
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)
             .map_err(|_| Refused::new("registration"))?;
-        let attached = attach_or_hold(&mut registration, |registration| {
-            bind(
-                &self.host,
-                self.lock,
-                registration,
-                requested(self.depth),
-                pair,
-                limits,
-            )
-        });
+        let attached = bind(
+            &self.host,
+            self.lock,
+            &mut registration,
+            requested(self.depth),
+            pair,
+            limits,
+        );
         let mut disk = match attached {
             Ok(disk) => disk,
             Err(error) => {
@@ -965,7 +894,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         Planner {
             table_depth: self.depth,
             tick: TICK,
-            budget: self.budget,
+            budget: ENGINE_BUDGET,
         }
     }
 

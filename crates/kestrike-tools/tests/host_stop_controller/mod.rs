@@ -10,7 +10,6 @@
 mod abort_marks;
 mod abort_path;
 mod after_stop;
-mod approval;
 mod before_stop;
 mod command_line;
 mod in_memory;
@@ -28,7 +27,6 @@ mod restore;
 mod restoring;
 pub(crate) mod script;
 mod sealed;
-mod sealed_marks;
 mod sealing;
 mod signals;
 mod started;
@@ -36,7 +34,6 @@ mod step_one;
 mod steps;
 mod stop_run;
 mod token;
-mod watch;
 mod window;
 
 use std::cell::{Cell, RefCell};
@@ -576,32 +573,6 @@ impl Case {
             assert!(named, "{line}");
         }
     }
-}
-
-pub(crate) fn spent(case: &Case) -> PathBuf {
-    let beside = case
-        .scratch
-        .0
-        .canonicalize()
-        .expect("the scratch directory resolves");
-    beside.join("evidence.spent")
-}
-
-pub(crate) fn spent_clause(case: &Case) -> String {
-    format!(
-        "; the approval is spent by {}, and where that mark stands another run needs the owner's \
-         new approval",
-        spent(case).display()
-    )
-}
-
-pub(crate) fn spent_line(case: &Case) -> String {
-    format!(
-        "host-stop-controller: refused: the approval admits no run: an entry stands at {}, the \
-         name of its spent mark, and a run needs the owner's new approval, which names another \
-         evidence directory; nothing written\n",
-        spent(case).display()
-    )
 }
 
 pub(crate) fn restore_line(stop_written: bool, abort_written: bool) -> &'static str {

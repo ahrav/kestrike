@@ -1,5 +1,3 @@
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -8,15 +6,13 @@ use super::checker::Checker;
 use super::fault::Fault;
 use super::pointer::module_gap;
 use super::pointer_links::{record, text};
-use super::pointer_sides::{Tree, spelled};
 use super::row::{Arm, Run, Verdict};
-use super::row_copy::Scratch;
+use super::row_copy::{Scratch, git};
 use super::row_receipt::{Outcome, refusal};
 use super::row_workspace::{CONCISE, entries, inherited, pin, stepped, unlocked, workflow};
 use super::values::said;
 use crate::environ;
 use crate::json::{Object, Value};
-use crate::judge_tlc::is_model;
 use crate::tla_check::{self, Case};
 use crate::tools::weaken_orderings::TERM;
 
@@ -34,6 +30,7 @@ const HOSTED_STEPS: [&str; 2] = [
 ];
 const WORKFLOW_VALUES: [&str; 2] = ["STABLE", "NIGHTLY"];
 const COMPLETED: &str = "ok";
+const UNTRACKED: &str = "-c core.quotePath=true --work-tree=. -c core.fsmonitor=false -c core.untrackedCache=false -c core.ignoreCase=false --no-optional-locks ls-files --others --";
 static CASES: LazyLock<Vec<Case>> = LazyLock::new(tla_check::cases);
 
 fn listed<'a>(cases: &'a [Case], name: &str) -> Result<&'a Case, String> {
@@ -87,23 +84,22 @@ fn own<'a>(run: &Run<'a>) -> Result<&'a Object, Fault> {
 }
 
 fn models_held(run: &Run<'_>) -> Result<(), Fault> {
-    let committed = run.side.regulars(MODEL_DIRECTORY)?;
-    for (name, regular) in Tree::new(run.top, run.environ).listed(MODEL_DIRECTORY)? {
-        if !is_model(OsStr::from_bytes(&name)) {
-            continue;
-        }
-        let path = [MODEL_DIRECTORY.as_bytes(), b"/", &name].concat();
-        let unheld = match (regular, committed.contains(&path)) {
-            (true, true) => continue,
-            (false, _) => "is no regular file there",
-            (true, false) => "is no regular file of the judged commit",
-        };
-        return Err(refusal(format!(
-            "the checkout holds {}, which {unheld}, among the models under {MODEL_DIRECTORY}, which the lane's judge reads by their names there: the run would rest on a model that the judged commit does not hold; commit it as a regular file or take it out of the checkout",
-            spelled(&path)
-        )));
+    let listing: Vec<&str> = UNTRACKED.split(' ').chain([MODEL_DIRECTORY]).collect();
+    let listed = git(run.top, run.environ, &listing)?;
+    let read = |entry: &&str| {
+        let name = entry.trim_matches('"');
+        let model = name.ends_with(".tla") || name.ends_with(".cfg");
+        let below = name
+            .strip_prefix(MODEL_DIRECTORY)
+            .and_then(|rest| rest.strip_prefix('/'));
+        model && below.is_some_and(|rest| !rest.contains('/'))
+    };
+    match listed.lines().find(read) {
+        None => Ok(()),
+        Some(entry) => Err(refusal(format!(
+            "the checkout holds {entry}, which Git does not track, among the models under {MODEL_DIRECTORY}, which the lane's judge reads by their names there: the run would rest on a model that the judged commit does not hold; commit it or take it out of the checkout"
+        ))),
     }
-    Ok(())
 }
 
 fn rejection(run: &Run<'_>, cases: &[Case]) -> Result<String, Fault> {

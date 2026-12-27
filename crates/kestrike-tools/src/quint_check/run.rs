@@ -21,7 +21,7 @@ use crate::{python, shell, test_run};
 
 #[cfg(test)]
 #[path = "run_tests.rs"]
-pub(super) mod tests;
+mod tests;
 
 pub(crate) const CASE_SECONDS: u64 = 1100;
 pub(crate) const KILL_GRACE: Duration = Duration::from_secs(10);
@@ -60,16 +60,21 @@ impl std::fmt::Display for ProcessError {
     }
 }
 
-fn case_child(
+fn run_bounded(
     argv: &[OsString],
     cwd: &Path,
     environment: &Environ,
     log: &File,
-) -> Result<Child, ProcessError> {
-    let duplicate = || log.try_clone().map_err(ProcessError::Start);
-    test_run::start_with_files(argv, duplicate()?, duplicate()?, Some(cwd), environment)
-        .map_err(ProcessError::Refused)?
-        .map_err(ProcessError::Start)
+    deadline: Duration,
+    grace: Duration,
+    interrupt: &Interrupt,
+) -> Result<Bounded, ProcessError> {
+    bounded(interrupt, deadline, grace, || {
+        let duplicate = || log.try_clone().map_err(ProcessError::Start);
+        test_run::start_with_files(argv, duplicate()?, duplicate()?, Some(cwd), environment)
+            .map_err(ProcessError::Refused)?
+            .map_err(ProcessError::Start)
+    })
 }
 
 pub(super) fn bounded(
@@ -305,7 +310,6 @@ fn replay_environment(
     path.push(environ::get(environ, "PATH").ok_or("'PATH'")?);
     let mut environ = environ.clone();
     environ::set(&mut environ, "PATH", path);
-    environ::set(&mut environ, "CARGO_TERM_QUIET", "false".into());
     environ::remove(&mut environ, "TMPDIR");
     Ok(environ)
 }
@@ -347,8 +351,6 @@ pub struct Runner<'a> {
     grace: Duration,
     #[cfg(test)]
     child_status: Option<i32>,
-    #[cfg(test)]
-    start_hook: Option<&'a dyn Fn(&Path)>,
 }
 
 impl<'a> Runner<'a> {
@@ -361,8 +363,6 @@ impl<'a> Runner<'a> {
             grace: KILL_GRACE,
             #[cfg(test)]
             child_status: None,
-            #[cfg(test)]
-            start_hook: None,
         }
     }
 
@@ -375,12 +375,6 @@ impl<'a> Runner<'a> {
     pub(super) fn with_bounds(mut self, seconds: u64, grace: Duration) -> Self {
         self.seconds = seconds;
         self.grace = grace;
-        self
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_start_hook(mut self, hook: &'a dyn Fn(&Path)) -> Self {
-        self.start_hook = Some(hook);
         self
     }
 
@@ -454,19 +448,18 @@ impl<'a> Runner<'a> {
         let replay = (f.command == Command::Replay)
             .then(|| replay_environment(quint, f.family == "session", &directory, self.environ))
             .transpose()?;
-        let mut uncolored = self.environ.clone();
-        environ::set(&mut uncolored, "FORCE_COLOR", "0".into());
-        let (cwd, environ) = replay
-            .as_ref()
-            .map_or((directory.as_path(), &uncolored), |environ| {
-                (
-                    source
-                        .parent()
-                        .filter(|path| !path.as_os_str().is_empty())
-                        .unwrap_or(Path::new(".")),
-                    environ,
-                )
-            });
+        let (cwd, environ) =
+            replay
+                .as_ref()
+                .map_or((directory.as_path(), self.environ), |environ| {
+                    (
+                        source
+                            .parent()
+                            .filter(|path| !path.as_os_str().is_empty())
+                            .unwrap_or(Path::new(".")),
+                        environ,
+                    )
+                });
         let mut started_argv = argv.clone();
         if f.command == Command::Replay
             && started_argv.starts_with(&["cargo".into(), "test".into()])
@@ -480,14 +473,15 @@ impl<'a> Runner<'a> {
         line(self.out, format_args!("RUN  {}", f.name)).map_err(RunError::Progress)?;
         let log_path = directory.join(LOG_NAME);
         let log = create_log(&log_path).map_err(|e| at(&log_path, e))?;
-        let ended = bounded(self.interrupt, limit, self.grace, || {
-            let child = case_child(&started_argv, cwd, environ, &log)?;
-            #[cfg(test)]
-            if let Some(hook) = self.start_hook {
-                hook(&directory);
-            }
-            Ok(child)
-        });
+        let ended = run_bounded(
+            &started_argv,
+            cwd,
+            environ,
+            &log,
+            limit,
+            self.grace,
+            self.interrupt,
+        );
         #[cfg(test)]
         {
             self.child_status = match &ended {

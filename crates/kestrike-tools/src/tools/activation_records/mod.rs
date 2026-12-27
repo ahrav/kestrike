@@ -7,8 +7,6 @@ mod check;
 #[cfg(target_os = "linux")]
 mod command;
 #[cfg(target_os = "linux")]
-mod operator;
-#[cfg(target_os = "linux")]
 mod record;
 #[cfg(target_os = "linux")]
 mod runbook;

@@ -4,7 +4,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{Launch, execute, stop};
-use crate::measurement_frame::test_support::shell_word;
 use crate::orderings::verdicts::{Verdict, loom_result};
 use crate::paths::tests::Scratch;
 use crate::process::tests::{
@@ -469,27 +468,17 @@ fn a_further_signal_ends_the_grace_and_the_one_that_ended_the_wait_keeps_it() {
 }
 
 /// An output name a link already takes is refused before the child starts: the link's target keeps its
-/// bytes and the command never runs. The command's text, run through `sh -c` ahead of the call, writes
-/// its mark, so the mark's absence behind the refusal shows that the command never ran.
+/// bytes and the command never runs.
 #[test]
 fn an_output_name_already_taken_is_refused_before_the_child_starts() {
     let scratch = Scratch::new("weaken-taken");
     let outside = scratch.0.join("outside");
     std::fs::write(&outside, "kept").expect("written");
     std::os::unix::fs::symlink(&outside, scratch.0.join("out")).expect("linked");
-    let mark = scratch.0.join("ran");
-    let touch = format!("touch {}", shell_word(&mark));
-    let control = Command::new("sh")
-        .args(["-c", &touch])
-        .status()
-        .expect("the shell starts");
-    assert!(control.success(), "the text ends with status 0: {control}");
-    assert!(mark.exists(), "the text writes its mark where it runs");
-    std::fs::remove_file(&mark).expect("the mark is removed");
     let interrupt = Interrupt::new();
     let ran = execute(
         &Launch::new(&interrupt),
-        &words(&["sh", "-c", &touch]),
+        &words(&["sh", "-c", &format!("touch {}/ran", scratch.0.display())]),
         Path::new("."),
         None,
         Duration::from_secs(10),
@@ -543,8 +532,7 @@ fn an_exit_first_seen_after_the_deadline_counts_as_an_exit() {
 
 /// A signal recorded once the deadline has passed but before the wait's poll reads the record is read by
 /// that poll, which reads the record before the clock: the delivery is spent, so the stop's grace runs to
-/// its end and only a further signal would end it early. The child's start counts in the run's 15 seconds
-/// and in the 30 seconds to the watch of its worker.
+/// its end and only a further signal would end it early.
 #[test]
 fn a_signal_recorded_by_the_deciding_poll_keeps_the_grace() {
     let scratch = Scratch::new("weaken-after-deadline");

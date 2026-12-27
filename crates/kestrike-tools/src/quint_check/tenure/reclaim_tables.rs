@@ -3,7 +3,6 @@
 use std::sync::LazyLock;
 
 use super::head::{ARMED, CONFIRMED, FENCE_GUARD, NAMED, TENURE_CHECK, arm, fence};
-use super::ready::{LANDING_ISSUER, takeover_unwaited};
 use super::reclaim::*;
 use super::runs::{EMAX_FIVE, EMAX_FOUR, HOSTS_FOUR};
 
@@ -489,7 +488,7 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 72]> = LazyLock::new(|| [
     ].concat(), [vec![
         (EMAX_FIVE.0.into(), EMAX_FIVE.1.into()),
         (ISSUABLE.into(), ISSUABLE.replace(" and not(holding and holder == k)", "")),
-        (LANDING_ISSUER.0.into(), LANDING_ISSUER.1.into()),
+        ("    val takes = effect and rc.regs.contains(rc.dueBy)\n".into(), "    val takes = effect\n".into()),
     ], owner_alone()].concat()),
     ("reclaim-arm-reread-ignores-ended-attach", "NoPreemptOfForeignKey", [
         ENDED_ARM.as_slice(), &["restartLineagePreempt(3)"].map(String::from),
@@ -547,7 +546,7 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 72]> = LazyLock::new(|| [
         r_end(3).as_slice(), &["planDrain(1)", "reportPoll"].map(String::from),
     ].concat(), vec![(ACTIVE_ALONE.0.into(), ACTIVE_ALONE.1.into())]),
     ("reclaim-rejudge-report-records-absence", "EndOrder", REJUDGED_HOLDER.clone(), [
-        takeover_unwaited(), vec![(RECORDED.into(), "val recorded = if (own)".into())],
+        processes(5), unfenced(), vec![(RECORDED.into(), "val recorded = if (own)".into())],
     ].concat()),
     ("reclaim-reattach-resumes-epoch", "NoEpochReuse",
         REATTACHED[..=position("reclaim-reattach-resumes-epoch", &REATTACHED, "reply(4)")].to_vec(), [vec![

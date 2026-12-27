@@ -1,7 +1,5 @@
 //! `NativeView` adapts case declarations and verdicts to receipt judgment.
 
-use std::collections::TryReserveError;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use super::result::RunnerView;
@@ -11,11 +9,10 @@ use crate::quint_check::{
     Case, DISPATCH, LoadedCases, REPLAY_TRACES, Refusal, Refused, SessionModel, judge, read_model,
     session, session_argv,
 };
-use crate::text::{Text, try_format};
+use crate::text::Text;
 
 pub(super) struct NativeView {
     source: PathBuf,
-    model: PathBuf,
     loaded: Result<LoadedCases<'static>, Refusal>,
     session: SessionModel,
     constants: Value,
@@ -42,7 +39,6 @@ impl NativeView {
         let constants = Value::Object(object(session::CONSTANTS.iter().copied()));
         Ok(Self {
             source,
-            model: path,
             loaded,
             session,
             constants,
@@ -61,26 +57,6 @@ impl NativeView {
 
     pub(super) fn runner_constants(&self) -> &Value {
         &self.constants
-    }
-
-    fn held(&self, what: &str, names: &[String]) -> Result<Vec<String>, Error> {
-        let copied = || -> Result<Vec<String>, TryReserveError> {
-            let mut held = Vec::new();
-            held.try_reserve_exact(names.len())?;
-            for name in names {
-                let mut copy = String::new();
-                copy.try_reserve_exact(name.len())?;
-                copy.push_str(name);
-                held.push(copy);
-            }
-            Ok(held)
-        };
-        copied().map_err(|_| {
-            let path = self.model.display();
-            let kind = io::ErrorKind::OutOfMemory;
-            let named = try_format(format_args!("{path}: out of memory for the model's {what}"));
-            Error::Os(named.map_or_else(|_| kind.into(), |named| io::Error::new(kind, named)))
-        })
     }
 }
 
@@ -144,15 +120,15 @@ impl RunnerView for NativeView {
         REPLAY_TRACES
     }
 
-    fn replay_actions(&self) -> Result<Vec<String>, Error> {
-        self.held("actions", self.session.actions())
+    fn replay_actions(&self) -> Vec<String> {
+        self.session.actions().to_vec()
     }
 
     fn samples(&self) -> String {
         session_argv::SAMPLES.into()
     }
 
-    fn witnesses(&self) -> Result<Vec<String>, Error> {
-        self.held("witnesses", self.session.witnesses())
+    fn witnesses(&self) -> Vec<String> {
+        self.session.witnesses().to_vec()
     }
 }

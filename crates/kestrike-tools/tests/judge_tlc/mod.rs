@@ -4,7 +4,7 @@
 
 mod credit;
 pub(crate) mod fixture;
-pub(crate) mod identity;
+mod identity;
 mod logs;
 mod refusals;
 mod words;

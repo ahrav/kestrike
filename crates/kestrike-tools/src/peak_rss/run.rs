@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::{
     ffi::OsStrExt,
-    fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    fs::{OpenOptionsExt, PermissionsExt},
     process::{CommandExt, ExitStatusExt},
 };
 use std::{
@@ -34,15 +34,14 @@ impl Drop for Place {
     }
 }
 
-pub(super) fn scratch_parent(named: Option<OsString>) -> Result<PathBuf, String> {
+/// `scratch_parent` returns `/tmp` if `named` is absent or empty.
+pub(super) fn scratch_parent(named: Option<OsString>) -> io::Result<PathBuf> {
     let named = named.filter(|directory| !directory.is_empty());
-    let named = named.unwrap_or_else(|| "/tmp".into());
-    fs::canonicalize(&named)
-        .map_err(|e| format!("{}: {}", Text::from_os(&named).repr(), strerror(&e)))
+    std::path::absolute(named.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from))
 }
 
 fn place() -> Result<Place, String> {
-    let base = scratch_parent(env::var_os("TMPDIR"))?;
+    let base = scratch_parent(env::var_os("TMPDIR")).map_err(|e| strerror(&e).to_string())?;
     let directory = make_temp_dir("peak-rss-own-", &base).map_err(|e| e.to_string())?;
     let path = directory.join("own");
     let made = fs::set_permissions(&directory, Permissions::from_mode(0o700))
@@ -195,21 +194,8 @@ pub(super) fn collected<T>(
     result.map_err(|e| format!("wait4: {}", strerror(&e)))
 }
 
-const NULL_DEVICE: u64 = libc::makedev(1, 3);
-
 pub(super) fn open_record(record: &OsStr) -> io::Result<std::fs::File> {
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(record)?;
-    let status = file.metadata()?;
-    let null = status.file_type().is_char_device() && status.rdev() == NULL_DEVICE;
-    if status.is_file() || null {
-        Ok(file)
-    } else {
-        Err(io::Error::other("not a regular file"))
-    }
+    OpenOptions::new().create(true).append(true).open(record)
 }
 
 /// A positive short write leaves the row prefix in the record without its final line feed.

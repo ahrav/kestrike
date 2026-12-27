@@ -15,7 +15,7 @@ use super::super::cell::device::{Bound, Sessions, no_iommu_allowed};
 use super::super::cell::measure::{
     Left, Reads, Steps, Stopped, Tenures, Untenured, ebs, kind_gate, tenure_dir, tenures,
 };
-use super::super::cell::owner::{Cpus, Cut, ENGINE_BUDGET, Opened, Refused};
+use super::super::cell::owner::{Cpus, Cut, Opened, Refused};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tools::children_awaited;
@@ -50,32 +50,23 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     );
     assert_eq!(children_awaited(), Ok(()));
     let refusals = || {
-        let worded = |short: &str, value: &str, rule: &str| {
-            Some(format!("KESTRIKE_CELL_{short}: {value}: {rule}"))
-        };
-        let unset = |short: &str| Some(format!("KESTRIKE_CELL_{short} is not set"));
+        let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
         let refused = [
-            (Inputs::new("ebs").without("ROW"), unset("ROW")),
-            (Inputs::new("ebs").without("SEED"), unset("SEED")),
-            (Inputs::new("ebs").without("FILLS"), unset("FILLS")),
-            (Inputs::new("ebs").without("HITS"), unset("HITS")),
-            (Inputs::new("ebs").without("WORKLOAD"), unset("WORKLOAD")),
-            (Inputs::new("ebs").without("STATE"), unset("STATE")),
-            (
-                Inputs::new("ebs").with("ROW", "load"),
-                worded("ROW", "load", "fill or hit"),
-            ),
-            (
-                Inputs::new("ebs").with("FILLS", "0"),
-                Some("KESTRIKE_CELL_FILLS: 0: 1 to 16777216".to_owned()),
-            ),
+            (Inputs::new("ebs").without("ROW"), "ROW"),
+            (Inputs::new("ebs").without("SEED"), "SEED"),
+            (Inputs::new("ebs").without("FILLS"), "FILLS"),
+            (Inputs::new("ebs").without("HITS"), "HITS"),
+            (Inputs::new("ebs").without("WORKLOAD"), "WORKLOAD"),
+            (Inputs::new("ebs").without("STATE"), "STATE"),
+            (Inputs::new("ebs").with("ROW", "load"), "ROW"),
+            (Inputs::new("ebs").with("FILLS", "0"), "FILLS"),
         ];
-        for (inputs, refusal) in refused {
+        for (inputs, short) in refused {
             assert!(given(&inputs.var(), pair()).is_err(), "the inputs' refusal");
             let made = Cell::new(0);
             REFUSAL.set(None);
             assert_eq!(measured(&inputs.var(), &counted(&made)), 2);
-            assert_eq!(REFUSAL.take(), refusal, "the refusal returned");
+            assert_eq!(REFUSAL.take(), named(short), "the refusal returned");
             assert_eq!(made.get(), 0, "the binder is not asked");
             assert!(!inputs.state().exists(), "the state directory is not made");
         }
@@ -89,10 +80,9 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
             let made = Cell::new(0);
             REFUSAL.set(None);
             assert_eq!(measured(&inputs.var(), &counted(&made)), 2, "{short}");
-            let route = "a path that leads to the file the input check opened, by no entry the state directory keeps";
             assert_eq!(
                 REFUSAL.take(),
-                worded(short, file.to_str().unwrap(), route),
+                named(short),
                 "{short}: the refusal returned"
             );
             assert_eq!(made.get(), 0, "{short}: the binder is not asked");
@@ -355,8 +345,8 @@ fn each_stretch_runs_over_the_rig_of_the_cell_s_bench() {
     let over = "    fn over<C: FnMut() -> Option<u64>>(";
     let standing = body(STANDING_BENCH, over, end);
     assert!(standing.contains("(self.sessions.drawn,self.started)=(authorities,started);ended"));
-    assert!(standing.contains("let(lock,authorities)=self.sessions.lent();letmutrig=Spdk{lock,"));
-    assert!(standing.contains("->Result<(),Cut>{self.stopped()?;let(lock,authorities)="));
+    assert!(standing.contains("lock:&*self.sessions.lock,"));
+    assert!(standing.contains("->Result<(),Cut>{self.stopped()?;letmutrig=Spdk{"));
     assert_eq!(body(OWN, over, end), standing);
     assert_eq!(OWN.matches(over).count(), 1, "one bench of the module");
     let guard = "    pub(crate) fn stopped(&self) -> Result<(), Cut> {";
@@ -398,7 +388,6 @@ fn the_cell_s_bench_behind_an_unproven_stop_refuses_every_stretch_and_draw() {
         cycle: 4,
         bytes: batch.shape.bytes,
         depth: batch.shape.values().table_depth,
-        budget: ENGINE_BUDGET,
         unstopped: true,
         io: None,
         started: Vec::new(),
@@ -467,7 +456,7 @@ fn the_command_holds_the_log_ahead_of_the_run() {
 #[test]
 fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     let end = "\n}\n";
-    let standing = body(STANDING, "\nunsafe fn measured(", end);
+    let standing = body(STANDING, "\nfn measured(", end);
     let own = body(OWN, "\npub(super) fn bound(", end);
     let calls = [
         "kind_gate(var,host,",

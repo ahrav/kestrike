@@ -277,15 +277,17 @@ fn the_lane_fails_where_a_case_that_mounts_does_not_run_and_pass_outside_the_hol
     let cases = mount_cases();
     for case in &cases {
         let (module, name) = case.rsplit_once("::").expect("the case lies in a module");
-        let path = top().join(crate::mount_cases::lane::source_path(module));
+        let path = top().join("crates/kestrike/src").join(format!(
+            "{}.rs",
+            crate::mount_cases::lane::source_file(module)
+        ));
         let source =
             fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        first(&format!(r"(?m)^#\[test\]\nfn {name}\(\)\s+\{{$"), &source);
+        first(&format!(r"(?m)^#\[test\]\nfn {name}\(\) \{{$"), &source);
         assert!(
             source.contains("libc::mount(")
                 || source.contains("mounted(")
-                || source.contains("mount_code(")
-                || source.contains("covered("),
+                || source.contains("mount_code("),
             "{}",
             path.display()
         );
@@ -303,8 +305,6 @@ fn the_lane_fails_where_a_case_that_mounts_does_not_run_and_pass_outside_the_hol
             .cloned()
             .collect();
         let written = unheld_text(&others);
-        let lines: Vec<&str> = written.split_inclusive('\n').collect();
-        let tail = lines[lines.len().saturating_sub(40)..].concat();
         let shown = (
             ended.code,
             behind_the_unheld_step(&ended),
@@ -312,7 +312,11 @@ fn the_lane_fails_where_a_case_that_mounts_does_not_run_and_pass_outside_the_hol
         );
         assert_eq!(
             shown,
-            (Some(1), format!("{tail}::error::{reason}\n").as_str(), ""),
+            (
+                Some(1),
+                format!("{written}::error::{reason}\n").as_str(),
+                ""
+            ),
             "{case}"
         );
         assert_eq!(suite.evidence_text("unheld.txt"), written);

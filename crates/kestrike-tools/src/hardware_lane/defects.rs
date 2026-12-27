@@ -32,20 +32,7 @@ static NO_CASES: Value = Value::Array(Vec::new());
 /// The names of the two events a case that releases its binding prints, each with the digest of a
 /// mappings record's bytes as its detail: the record the case selected its device from, and the
 /// record its successful release consumed under the owner lock.
-pub(super) const RELEASED_RECORDS: [&str; 2] = ["mappings-selected", "mappings-released"];
-
-/// The defect of a case whose mappings file the lane's second read does not show as the first read
-/// found it, without the case's name.
-pub(super) const ENDED: &str =
-    "names a mappings file that has another digest at the case's end than before it, or none";
-
-/// The words that name a declared case's `inputs` in a fault.
-const DECLARED_INPUTS: &str = "the declared case's `inputs`";
-
-/// The members by which the lane says that it closed or stopped a case: its close writes the time
-/// of its SIGTERM as `close_requested` and the outcome of the grace as `grace`, and its close, its
-/// containment of an exit with survivors and its hold write the stop proof's line as `stopped`.
-const LANE_CLOSED: [&str; 3] = ["close_requested", "grace", "stopped"];
+const RELEASED_RECORDS: [&str; 2] = ["mappings-selected", "mappings-released"];
 
 /// Whether `entry` holds the evidence of a release of the record whose digest is `digest`: for each
 /// name of [`RELEASED_RECORDS`], exactly one `observed` event of that name whose `case` equals `id`,
@@ -72,72 +59,6 @@ fn released_record(entry: &Object, id: &Value, digest: &Value) -> bool {
             _ => false,
         }
     })
-}
-
-/// Whether the declared case's `inputs` hold `name` as they stand: a key of an object, an equal
-/// item of an array, or a substring of a string.
-fn holds(inputs: &Value, name: &str) -> Result<bool, Text> {
-    shape::contains(inputs, name).map_err(|fault| shaped(DECLARED_INPUTS, &fault))
-}
-
-/// Whether `name` selects a mappings file for a case of `role` whose declared `inputs` are
-/// `inputs`: the inputs hold the name, or it is a key of the role's `env`.
-fn selects(role: &Object, inputs: &Value, name: &str) -> Result<bool, Text> {
-    let pinned = matches!(role.get("env"), Some(Value::Object(env)) if env.get(name).is_some());
-    Ok(holds(inputs, name)? || pinned)
-}
-
-/// `releases` returns the recorded `mappings.sha256` where the declared case `case` of `role` is a
-/// release by its declaration and `entry`, its recorded case, holds its [`mappings_identity`], and
-/// none for every other case. A case is a release by its declaration where it or the role's `env`
-/// names `KESTRIKE_RELEASE_STATE_DIR` and neither names `KESTRIKE_MAPPINGS`. It is the one owner
-/// of that condition: [`released`] of the pass calls it, and so do the judge's reads of a run's
-/// files, which hold each such case to the observer's log and to the case's transcripts whatever
-/// `mappings_after` its entry records.
-///
-/// # Errors
-///
-/// `releases` returns a fault for a `case` without `inputs`, for `inputs` that cannot be tested
-/// for a name, and each fault of [`mappings_identity`].
-pub(super) fn releases<'e>(
-    role: &Object,
-    case: &Object,
-    entry: &'e Object,
-) -> Result<Option<&'e Value>, Text> {
-    let inputs = member(case, "the declared case", "inputs")?;
-    let [mappings, state_directory] = PATH_INPUTS;
-    if selects(role, inputs, mappings)?
-        || !selects(role, inputs, state_directory)?
-        || !mappings_identity(entry)?
-    {
-        return Ok(None);
-    }
-    let recorded = shape::object(keyed(Some(entry), "mappings")).ok();
-    Ok(Some(keyed(recorded, "sha256")))
-}
-
-/// `released` returns the recorded `mappings.sha256` where `entry`, the recorded case of the
-/// declared case `case` in `role`, ends as a release by its own values, and none for every other
-/// entry. An entry ends as a release where the case is a release by its declaration, by
-/// [`releases`], its `mappings_after` is null and [`released_record`] finds the two
-/// events of that digest among its `observed`. It is the one rule by which a null `mappings_after`
-/// of a case that names a mappings file is no defect: [`recorded_defects`] passes such an entry.
-///
-/// # Errors
-///
-/// `released` returns each fault of [`releases`]. Where the case and the entry pass the tests of
-/// [`releases`], `released` returns a fault for a `case` without `id`.
-fn released<'e>(
-    role: &Object,
-    case: &Object,
-    entry: &'e Object,
-) -> Result<Option<&'e Value>, Text> {
-    let Some(digest) = releases(role, case, entry)? else {
-        return Ok(None);
-    };
-    let id = member(case, "the declared case", "id")?;
-    let null = matches!(entry.get("mappings_after"), Some(Value::Null));
-    Ok((null && released_record(entry, id, digest)).then_some(digest))
 }
 
 /// The function checks `section` against `platforms`, `profile` and `role` and reports defects in this
@@ -173,9 +94,7 @@ fn released<'e>(
 ///   the duration; a truthy `closed`; in a role that holds `kill`, a `killed` other than an object of
 ///   kind `killed` with an ordinal, or an `exit` other than -9, and in another role an `exit` other
 ///   than 0, an `executed` other than the case's `expected`, or no [`passing_summary`], read in that
-///   order; a present `descendants`; a present `containment` or `custody`; those present of
-///   [`LANE_CLOSED`], the lane's words that it closed or stopped the case, in one sentence that
-///   names them and whatever their values; `witness_counts` that is no
+///   order; a present `descendants`; a present `containment` or `custody`; `witness_counts` that is no
 ///   object, or a declared witness without a positive integer count in it; `missing_witnesses` other
 ///   than an empty array.
 ///
@@ -204,19 +123,6 @@ fn released<'e>(
 /// its successful release consumed under the owner lock, so the two show that the case ran on, and
 /// released, the record the lane read ahead of it. A null with an event missing, repeated, of
 /// another case or of another digest is the defect.
-///
-/// The pass reads the two events from the entry alone, by their `name`, `case` and `detail`. An
-/// entry's `observed` is the receipt's own copy of what the lane appended to the observer's log,
-/// so a receipt written or edited outside a run can hold two such objects with no release behind
-/// them. [`released`] states the rule once. The lane's command `judge`, which reads the files
-/// of a run, holds each case that is a release by its declaration, by [`releases`], to the
-/// observer's log of the receipt's episode, whatever `mappings_after` its entry records: the
-/// start event the case records, and one observation of each name for the case with the recorded
-/// digest, the selection behind that start event and ahead of the release and both ahead of the
-/// case's exit event; and to the case's own transcripts, which must print the line of each of
-/// the two observations once with that digest. A caller of the pass alone, as
-/// [`judge_launch`](super::judge_launch) is, reads no log and has the entry's word for the
-/// release.
 ///
 /// The rule compares two reads by path and holds no more than they show. It finds a file that
 /// differs at the lane's second read. A file replaced and put back between the two reads passes it,
@@ -507,7 +413,7 @@ impl Context<'_> {
         let given_names =
             shape::object(given).map_err(|fault| shaped("the recorded case's `inputs`", &fault))?;
         let names = member(case, "the declared case", "inputs")?;
-        let at = DECLARED_INPUTS;
+        let at = "the declared case's `inputs`";
         let declared = iterate(names, at)?;
         let mut missing = Vec::new();
         for name in declared.iter() {
@@ -550,9 +456,12 @@ impl Context<'_> {
                 " the manifest does not declare for it"
             ));
         }
+        let holds = |name: &str| shape::contains(names, name).map_err(|fault| shaped(at, &fault));
+        let pinned = |name: &str| matches!(self.role.get("env"), Some(Value::Object(env)) if env.get(name).is_some());
+        let selects = |name: &str| Ok::<_, Text>(holds(name)? || pinned(name));
         let [mappings, state_directory] = PATH_INPUTS;
-        let names_mappings = selects(self.role, names, mappings)?;
-        let names_path = names_mappings || selects(self.role, names, state_directory)?;
+        let names_mappings = selects(mappings)?;
+        let names_path = names_mappings || selects(state_directory)?;
         let identified = names_path && mappings_identity(entry)?;
         if names_path && !identified {
             say(text!(
@@ -561,15 +470,20 @@ impl Context<'_> {
         }
         if identified {
             let before = keyed(shape::object(read("mappings")).ok(), "sha256");
-            if !equal(read("mappings_after"), before) && released(self.role, case, entry)?.is_none()
-            {
-                say(text!(ENDED));
+            let after = read("mappings_after");
+            let released = !names_mappings
+                && matches!(entry.get("mappings_after"), Some(Value::Null))
+                && released_record(entry, declared_id, before);
+            if !released && !equal(after, before) {
+                say(text!(
+                    "names a mappings file that has another digest at the case's end than before it, or none"
+                ));
             }
         }
         if names_path && let Some(gap) = function_gap(self.name, self.row, entry)? {
             say(gap);
         }
-        if holds(names, CHANNEL[0])? && !acknowledged_exchange(entry)? {
+        if holds(CHANNEL[0])? && !acknowledged_exchange(entry)? {
             say(text!(
                 "records no single acknowledged containment exchange naming its endpoint with a census"
             ));
@@ -649,16 +563,6 @@ impl Context<'_> {
         }
         if entry.get("containment").is_some() || entry.get("custody").is_some() {
             say(text!("asked for containment or holds custody"));
-        }
-        let closed: Vec<&str> = LANE_CLOSED
-            .into_iter()
-            .filter(|&member| entry.get(member).is_some())
-            .collect();
-        if !closed.is_empty() {
-            say(text!(
-                "records that the lane closed or stopped it: ",
-                closed.join(", ")
-            ));
         }
         if let Value::Object(counts) = read("witness_counts") {
             let at = "the declared case's `witnesses`";
