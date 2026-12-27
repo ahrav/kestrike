@@ -4965,6 +4965,45 @@ fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_d
     );
 }
 
+/// An armed gated start 1 opened, ran a stream of two rounds and ended. Start 2 then served under an accepted
+/// open of its own, and the directory lost that open record: `cell-endings.2` stands with no open record of
+/// its start. The accepted open of start 1 answers for no start above it that served. So the next start, 4,
+/// is refused ahead of its launch by the entry's name under each of its four words, and is not held to the
+/// two rounds of start 1. A start 3 whose open reads refused, above the entry, is passed over and changes
+/// nothing. An end record is no such entry: an owner publishes it behind a refused open as well. So a start
+/// 2 that left its end record alone, its refused open gone, is passed over, and start 1 answers.
+#[test]
+fn a_start_is_refused_ahead_of_its_launch_where_an_endings_entry_with_no_open_stands_above_the_accepted_open_below_it()
+ {
+    use super::super::cell::exercise::{composing, record_name};
+    let _words = composing(Composition::Cache { named: None });
+    let unopened = "cell-endings.2 stands with no open record of its start";
+    for refused_above in [false, true] {
+        let mut cycle = streamed();
+        cycle.started(2);
+        std::fs::write(cycle.state.join(record_name("endings", 2)), b"").unwrap();
+        cycle.started(3);
+        if refused_above {
+            opened_at(&cycle, 3, false);
+        }
+        let refused = [(); 4].map(|()| Err(unopened.to_owned()));
+        assert_eq!(
+            ahead_of(&cycle),
+            refused,
+            "with a refused open of start 3: {refused_above}"
+        );
+    }
+    let mut cycle = streamed();
+    cycle.started(2);
+    std::fs::write(cycle.state.join(record_name("end", 2)), b"").unwrap();
+    cycle.started(3);
+    assert_eq!(
+        ahead_of(&cycle).map(|answer| answer.is_ok()),
+        [false, false, true, false],
+        "behind an end record alone, start 1 holds the next start to its two rounds"
+    );
+}
+
 #[test]
 fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_behind_no_other() {
     use super::instants::{Armed, Instant};

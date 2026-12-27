@@ -6374,6 +6374,23 @@ fn an_owner_asked_again_for_a_start_is_refused_by_each_record_a_later_start_s_ow
     }
 }
 
+/// Start 2 was cut while its owner held custody of the device, so its took record stood, which an owner that
+/// ends removes with its hand-back. The directory then lost the start record of start 2 and each record of
+/// its owner but the took entry, alone and empty. The entry of an owner asked again for start 1 refuses the
+/// took entry above the last start by its name, with the line of the start's own read of that history, and
+/// leaves no tenure record of start 1.
+#[test]
+fn an_owner_asked_again_for_a_start_is_refused_where_a_later_start_s_took_entry_stands_alone() {
+    let _quiet = super::binding::spawn_quiet();
+    let above = "cell-took.2 stands above the last start 1";
+    let entry = asked_again(1, |dir| {
+        started(dir, 1);
+        std::fs::write(dir.join(record_name("took", 2)), b"").unwrap();
+    });
+    let refused = ("history".to_owned(), Some(above.to_owned()));
+    assert_eq!(entry, (Err(refused), false));
+}
+
 /// Controls on histories that lost no record. Where the start record of start 2 stands beside its owner's
 /// records, an owner of start 1 is superseded, as before. Where start 1 alone stands, its owner enters. An
 /// owner of the last start enters above the records that an earlier start's owner left: only an entry above
