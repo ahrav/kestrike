@@ -1,30 +1,9 @@
-use std::cell::Cell;
-
 use super::{Refused, admitted, reservation_inputs};
 use crate::bind::authority_tests::Setup;
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::records::Reach;
-use crate::failover::single_reach::SingleReachCheck;
-use crate::soak::bound::{OperatorInputError, operator_reservations};
+use crate::soak::bound::{Input, OperatorInputError, operator_reservations};
 use crate::soak::bound_tests::{store_files, store_opened};
-use crate::storage::OpenReason;
-
-thread_local! {
-    pub(super) static SIMULATED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// [`admitted`] accepts every reach on the calling thread while `run` executes.
-pub(crate) fn simulated<T>(setup: &mut Setup, run: impl FnOnce(&mut Setup) -> T) -> T {
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SIMULATED.set(false);
-        }
-    }
-    SIMULATED.set(true);
-    let _restore = Restore;
-    run(setup)
-}
 
 pub(in crate::soak) fn mapped(setup: &Setup, kind: DeviceKind, pci: (u16, u16)) -> NvmeBinding {
     let mut mappings = setup.lock.mappings().unwrap();
@@ -40,55 +19,69 @@ pub(in crate::soak) fn mapped(setup: &Setup, kind: DeviceKind, pci: (u16, u16)) 
     };
     mappings.nvme = Some(nvme.clone());
     mappings.write(&setup.state.join("mappings")).unwrap();
+    // The host shows the mapped pair at the function, as a claim of the entry reads it.
+    let function = setup.host().pci(&nvme.bdf);
+    std::fs::write(function.join("vendor"), format!("{:#06x}\n", pci.0)).unwrap();
+    std::fs::write(function.join("device"), format!("{:#06x}\n", pci.1)).unwrap();
     nvme
 }
 
-/// For `Reach::Instance`, `admitted` returns `Refused`, and `store_opened` returns its exact display text before
-/// store creation; inside [`simulated`] the open creates a store of `Instance` reach, whose bytes a later refusal
-/// leaves unchanged.
-#[test]
-fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_store_and_the_test_entry_alone_opens_it()
- {
-    for (kind, device) in [(DeviceKind::Nvme, 0xcd01), (DeviceKind::Hdd, 0xcd02)] {
-        let mut setup = Setup::new();
-        let host = setup.host().clone();
-        let nvme = mapped(&setup, kind, (0x1d0f, device));
-        let expected = Refused {
-            kind: kind.name(),
-            code: OpenReason::SingleReach(SingleReachCheck::Reach(Reach::Instance)),
-        };
-        assert_eq!(admitted(&nvme, Reach::Instance), Err(expected.clone()));
-        let refused = store_opened(&host, &mut setup.lock).map(drop);
-        assert_eq!(refused, Err(expected.to_string()), "{kind}");
-        assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
-        let _assumed = crate::storage::device::assume_supplies(kind);
-        let opened = simulated(&mut setup, |setup| {
-            store_opened(&host, &mut setup.lock).map(|(_, reach, opened, _)| {
-                (
-                    reach,
-                    opened.read.read().value().reach,
-                    opened.read.read().value().attempts,
-                )
-            })
-        });
-        assert_eq!(opened, Ok((Reach::Instance, Reach::Instance, 1)), "{kind}");
-        let before = store_files(&setup.state);
-        assert!(
-            before.is_some(),
-            "{kind}: premise: the entry's open left a store"
-        );
-        let again = store_opened(&host, &mut setup.lock).map(drop);
-        assert_eq!(again, Err(expected.to_string()), "{kind}");
-        assert_eq!(
-            store_files(&setup.state),
-            before,
-            "{kind}: the store's bytes"
-        );
+/// These literals give `admitted` and `store_opened` tests an expected message independent of `Refused`'s formatter.
+pub(in crate::soak) fn unruled(reach: Reach) -> &'static str {
+    match reach {
+        Reach::Attached => {
+            "the mappings record kind hdd on reach Attached, which is not ruled supported, so the soak opens no store for it: SingleReachCheck::Reach reach=Attached"
+        }
+        Reach::Instance => {
+            "the mappings record kind hdd on reach Instance, where this kind is not ruled supported, so the soak opens no store for it: SingleReachCheck::Reach reach=Instance"
+        }
+        Reach::Shared => panic!("the soak refuses no shared reach"),
     }
 }
 
 #[test]
-fn an_ebs_mapping_opens_a_store_of_shared_reach_outside_the_test_entry() {
+fn the_nvme_mapping_opens_a_store_of_instance_reach_and_each_hdd_mapping_ends_by_its_reach_ahead_of_the_store()
+ {
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    let nvme = mapped(&setup, DeviceKind::Nvme, (0x1d0f, 0xcd01));
+    assert_eq!(
+        admitted(&nvme, Reach::Instance),
+        Ok(()),
+        "with no selection held"
+    );
+    let opened = store_opened(&host, &mut setup.lock).map(|(_, reach, opened, _)| {
+        let record = *opened.read.read().value();
+        (
+            reach,
+            record.reach,
+            record.generation.get(),
+            record.attempts,
+        )
+    });
+    assert_eq!(opened, Ok((Reach::Instance, Reach::Instance, 1, 1)));
+    let rows = [(0xcd02, Reach::Instance), (0x8061, Reach::Attached)];
+    for (device, reach) in rows {
+        let _assumed = crate::storage::device::assume_label(DeviceKind::Hdd);
+        let pci = (0x1d0f, device);
+        assert!(
+            crate::storage::device::attaches_kind(DeviceKind::Hdd, pci),
+            "premise: under the selection the device table attaches hdd at {device:04x}"
+        );
+        let expected = Refused { kind: "hdd", reach };
+        assert_eq!(expected.to_string(), unruled(reach), "{device:04x}");
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        let hdd = mapped(&setup, DeviceKind::Hdd, pci);
+        assert_eq!(admitted(&hdd, reach), Err(expected), "{device:04x}");
+        let refused = store_opened(&host, &mut setup.lock).map(drop);
+        assert_eq!(refused, Err(unruled(reach).to_owned()), "{device:04x}");
+        assert_eq!(store_files(&setup.state), None, "{device:04x}: no store");
+    }
+}
+
+#[test]
+fn an_ebs_mapping_opens_a_store_of_shared_reach() {
     let mut setup = Setup::new();
     let host = setup.host().clone();
     let nvme = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
@@ -169,8 +162,55 @@ fn the_reservation_inputs_stay_mandatory_whatever_the_mappings_record() {
         };
         assert_eq!(
             reservation_inputs(three),
-            Err(OperatorInputError::Invalid("KESTRIKE_N_RESV")),
+            Err(OperatorInputError::Invalid(Input::Commands)),
             "{kind}"
         );
     }
+}
+
+#[test]
+fn the_soak_admits_the_ebs_row_and_the_nvme_row_alone_while_the_recovery_block_declares_the_sealed_root()
+ {
+    use crate::failover::rollout::{Family, FormatSet};
+    let setup = Setup::new();
+    let unruled = [
+        (DeviceKind::Hdd, (0x1d0f, 0x8061), Reach::Attached),
+        (DeviceKind::Hdd, (0x1d0f, 0xcd02), Reach::Instance),
+    ];
+    let mut refused = Vec::new();
+    let mut opened = Vec::new();
+    for (kind, _, pci) in crate::bind::identities() {
+        let mut nvme = mapped(&setup, kind, pci);
+        if pci == (0x1d0f, 0x8061) {
+            nvme.serial = crate::bind::serial_of(&nvme.volume).unwrap();
+        }
+        assert!(
+            crate::storage::device::recorded_identity(&nvme).is_ok(),
+            "premise: {kind} at {pci:04x?} is a binding its identity row accepts"
+        );
+        match admitted(&nvme, crate::soak::store::reach(&nvme)) {
+            Ok(()) => opened.push((kind, pci)),
+            Err(Refused { reach, .. }) => refused.push((kind, pci, reach)),
+        }
+    }
+    assert_eq!(
+        opened,
+        [
+            (DeviceKind::Ebs, (0x1d0f, 0x8061)),
+            (DeviceKind::Nvme, (0x1d0f, 0xcd01))
+        ],
+        "the soak opens its store for the shared `ebs` row and the `nvme` row of instance reach alone"
+    );
+    assert_eq!(
+        refused, unruled,
+        "the soak refuses each `hdd` row by its own reach"
+    );
+    let versions = FormatSet::current().versions(Family::RecoveryBlock);
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
+    assert_eq!(
+        versions.writes,
+        (atomic, sealed),
+        "every build declares writes of the sealed root, which a soak of the `nvme` row writes"
+    );
 }

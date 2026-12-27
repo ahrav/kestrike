@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-late-listing",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim has a whole survey listing that its source reports late (VolumeSource::late) count as an unread answer for each volume it holds a row of. The record dropped kept listings behind a survey with no whole volume listing, behind one that omits the volume and behind a step's Unlisted answer, so a late listing that reads clean stood as the second listing of a release or of a takeover fence's mark. ZoneLoop::observe (failover/zone_loop/observe.rs) marks unread, through ZoneLoop::unread, each volume that a late listing holds a row of, so the release and the mark drop the listing they kept, wait Unlisted on that tick and keep no first listing on it. A listing is late where the loop stood still for longer than the source's bound ahead of its answer. Its survey time is the start of that tick, so as the second listing of a pair it joins a listing from before the standstill to one behind it, and as the first it makes the settle time to the next listing read longer than the time between the two answers. The steps run in the zone-loop and fleet worlds; the shipped reconciler surveys only.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in the clause that begins \"a whole survey listing that its source reports late\". failover::zone_loop::tests::reclaim::an_unlisted_answer_between_the_two_clean_listings_restarts_the_release_pair and failover::zone_loop::tests::takeover_fence::a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts_the_mark_s_pair keep a first listing, return one clean listing that the source reports late, and assert the release and the mark a tick and a settle time or more behind that survey. Both fail where the late listing counts as the second of the pair, and where it drops the kept listing and starts a pair of its own."
+  }
+}

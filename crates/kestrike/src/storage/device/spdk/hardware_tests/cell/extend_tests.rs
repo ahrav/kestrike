@@ -7,12 +7,14 @@ use std::time::{Duration, Instant};
 use super::binding::{Binder, Host, OwnerLock, admitted_volume, spawn_quiet};
 use super::binding_tests::{Bound, SERIAL, UNRESTORED, locked};
 use super::commands::{Hand, Unit, custody_held, released, stop_run, taken, unwound};
+use super::commands_tests::state_scratch;
 use super::exercise::{record_name, start_record};
 use super::exercise_tests::base;
 use super::extend::{Extending, NOTIFY_SOCKET, ask, period};
 use super::measure::{clock_us, inside};
 use super::owner_tests::Scratch;
 use super::state;
+use super::tools::Watched;
 use super::units::{Listing, Live, Stopped, Units, cased_words, stop_timeout_ms, unit_name};
 
 const TICK: Duration = Duration::from_millis(5);
@@ -58,7 +60,7 @@ fn an_ask_names_the_stop_timeout_and_repeats_each_quarter_of_it_or_each_second()
 
 #[test]
 fn the_asks_begin_at_once_repeat_each_period_and_end_with_the_value() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let (socket, path) = bound_in(&scratch);
     let timeout = Duration::from_millis(80);
     let extending = Extending::begin(Some(path.as_os_str()), timeout).unwrap();
@@ -81,7 +83,8 @@ fn an_ask_reaches_an_abstract_socket_named_behind_an_at_sign() {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::SocketAddr;
     let scratch = Scratch::new();
-    let name = format!("kestrike-cell-extend-{}", scratch.path().display());
+    let root = scratch.path().file_name().unwrap().to_str().unwrap();
+    let name = format!("kestrike-cell-extend-{root}");
     let address = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
     let socket = UnixDatagram::bind_addr(&address).unwrap();
     socket.set_nonblocking(true).unwrap();
@@ -95,7 +98,7 @@ fn an_ask_reaches_an_abstract_socket_named_behind_an_at_sign() {
 #[test]
 fn a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks() {
     use std::io::ErrorKind;
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let timeout = Duration::from_secs(8);
     let begun = |named: Option<&str>, timeout| {
         let begun = Extending::begin(named.map(OsStr::new), timeout);
@@ -125,7 +128,7 @@ fn a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_ask
 #[test]
 fn a_first_ask_that_fails_is_counted_and_the_asks_go_on() {
     use std::io::ErrorKind;
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let timeout = Duration::from_millis(80);
     let absent = scratch.path().join("absent");
     let unheard = Extending::begin(Some(absent.as_os_str()), timeout).unwrap();
@@ -181,7 +184,7 @@ const CASE: &str = concat!(
 /// During a panic's unwinding, the manager's drop reports the owner's captured error stream with the failed case.
 struct Manager {
     unit: String,
-    main: Child,
+    main: Owner,
     said: Listing,
     erred: Listing,
     socket: UnixDatagram,
@@ -201,13 +204,109 @@ fn property<'w>(words: &'w [String], name: &str) -> Option<&'w str> {
     words.iter().find_map(|word| word.strip_prefix(&named))
 }
 
+/// `Owner` attempts to kill and reap the main process on drop, including during unwinding. If `tools::stopped` reports a failure, `Owner` closes the child's input, polls for exit with a `PATIENCE` deadline, and reports both outcomes. On reader refusal, `Manager::launched` returns the `Owner` to the caller.
+struct Owner(Child, bool);
+
+impl Owner {
+    fn ended(&mut self) -> String {
+        if std::mem::replace(&mut self.1, true) {
+            let _ = self.0.try_wait();
+            return String::new();
+        }
+        let input = self.0.stdin.take();
+        ended_over(&mut self.0, || drop(input), PATIENCE)
+    }
+}
+
+const END: &str = "the owner's end";
+
+fn refusal(error: &std::io::Error, left: &str) -> String {
+    let refused = format!("the owner's reader: {:?}", error.kind());
+    match left {
+        "" => refused,
+        left => format!("{refused}; {left}"),
+    }
+}
+
+struct Reaping<'c> {
+    child: &'c mut dyn Watched,
+    limit: Duration,
+}
+
+impl Watched for Reaping<'_> {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    fn pause(&mut self, most: Duration) {
+        self.child.pause(most);
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.child.kill()
+    }
+
+    fn wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let began = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                return Ok(Some(status));
+            }
+            if began.elapsed() >= self.limit {
+                return Ok(None);
+            }
+            self.child.pause(TICK);
+        }
+    }
+}
+
+fn ended_over(child: &mut dyn Watched, close: impl FnOnce(), limit: Duration) -> String {
+    let mut reaping = Reaping { child, limit };
+    let left = super::tools::stopped(END.to_owned(), &mut reaping);
+    close();
+    if left == END {
+        return String::new();
+    }
+    match reaping.wait() {
+        Ok(Some(_)) => format!("{left}; it exited once its input closed"),
+        Ok(None) => format!("{left}; unreaped behind its closed input"),
+        Err(error) => format!(
+            "{left}; unreaped behind its closed input: {:?}",
+            error.kind()
+        ),
+    }
+}
+
+impl std::ops::Deref for Owner {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Owner {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        let left = self.ended();
+        if !left.is_empty() {
+            super::said::written(&left);
+        }
+    }
+}
+
 impl Manager {
     fn launched(
         unit: String,
         words: &[String],
         root: &Path,
         read: Reader<'_>,
-    ) -> Result<Self, (Child, String)> {
+    ) -> Result<Self, (Owner, String)> {
         let timeout = property(words, "TimeoutStopSec").unwrap();
         let timeout = timeout.strip_suffix("ms").unwrap().parse().unwrap();
         let notified = property(words, "NotifyAccess") == Some("main");
@@ -220,16 +319,13 @@ impl Manager {
         if notified {
             owner.env(NOTIFY_SOCKET, &path);
         }
-        let quiet = spawn_quiet();
+        let mut quiet = spawn_quiet();
         owner.stdin(Stdio::piped()).stderr(Stdio::piped());
-        let spawned = owner.stdout(Stdio::piped()).spawn();
+        let spawned = super::binding::spawned(&mut quiet, owner.stdout(Stdio::piped()));
         drop(quiet);
-        let mut main = spawned.unwrap();
-        let mut over = |pipe: Box<dyn std::io::Read + Send>, main: &mut Child| {
-            read(pipe).map_err(|error| {
-                let refused = format!("the owner's reader: {:?}", error.kind());
-                super::tools::stopped(refused, main)
-            })
+        let mut main = Owner(spawned.unwrap(), false);
+        let mut over = |pipe: Box<dyn std::io::Read + Send>, main: &mut Owner| {
+            read(pipe).map_err(|error| refusal(&error, &main.ended()))
         };
         let said = match over(Box::new(main.stdout.take().unwrap()), &mut main) {
             Ok(said) => said,
@@ -276,16 +372,18 @@ impl Manager {
 
 impl Drop for Manager {
     fn drop(&mut self) {
-        let _ = self.main.kill();
-        let _ = self.main.wait();
         if !std::thread::panicking() {
             return;
         }
+        let left = self.main.ended();
         let began = Instant::now();
         while !self.erred.ended && began.elapsed() < PATIENCE {
             let _ = self.erred.read(TICK);
         }
         let erred = String::from_utf8_lossy(&self.erred.text);
+        if !left.is_empty() {
+            super::said::written(&left);
+        }
         super::said::written(&format_args!("the owner's error stream: {erred}"));
     }
 }
@@ -381,7 +479,7 @@ fn owner_held(root: &Path) {
         limit_file_size(&restored);
     });
     let mut out = std::io::stdout().lock();
-    writeln!(out, "\n{HELD}")
+    writeln!(out, "\n{HELD} {}", std::process::id())
         .and_then(|()| out.flush())
         .unwrap();
     drop(out);
@@ -402,8 +500,37 @@ fn owner_held(root: &Path) {
     assert!(custody_held(&state, boot), "the hold ends behind the mark");
 }
 
-fn told_held(said: &[u8]) -> bool {
-    said.windows(HELD.len()).any(|line| line == HELD.as_bytes())
+/// `probed` returns the `waitid` result for `owner`, paired with `Some(errno)` on `-1` and `None` otherwise. The probe returns immediately and leaves an exited child waitable. `__WNOTHREAD` restricts the probe to children of the calling thread. If `owner` has been reaped or another thread started `owner`, `probed` returns `(-1, Some(libc::ECHILD))`.
+fn probed(owner: u32) -> (libc::c_int, Option<i32>) {
+    super::tools_tests::waitable(libc::P_PID, owner, libc::__WNOTHREAD)
+}
+
+/// `owner_told` parses the process ID between `HELD` and the next line feed, and returns `None` until that line feed is read.
+fn owner_told(said: &[u8]) -> Option<u32> {
+    let said = String::from_utf8_lossy(said);
+    let (_, behind) = said.split_once(HELD)?;
+    let (told, _) = behind.split_once('\n')?;
+    told.trim().parse().ok()
+}
+
+/// `held_over` reads the owner's standard output until `owner_told` finds a process ID.
+///
+/// # Errors
+///
+/// `held_over` propagates read errors from the owner's standard output.
+///
+/// # Panics
+///
+/// `held_over` panics if the output ends or `PATIENCE` elapses first.
+fn held_over(pipe: Box<dyn std::io::Read + Send>) -> std::io::Result<Listing> {
+    let (mut said, began) = (Listing::over(pipe)?, Instant::now());
+    while owner_told(&said.text).is_none() {
+        let waiting = !said.ended && began.elapsed() < PATIENCE;
+        let told = String::from_utf8_lossy(&said.text);
+        assert!(waiting, "premise: the owner reaches its hold: {told}");
+        said.read(TICK)?;
+    }
+    Ok(said)
 }
 
 fn hasty() -> impl FnMut() -> Option<u64> {
@@ -421,7 +548,7 @@ enum By {
 }
 
 fn started_on_record() -> (Bound, super::inputs::Base) {
-    let bound = Bound::on("nvme");
+    let bound = Bound::under(state_scratch(), "nvme");
     let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
     let mut base = base(state);
     base.limit_s = LIMIT_S;
@@ -443,11 +570,18 @@ fn held_through_a_stop_of_its_unit(by: By) {
     assert!(record.is_some(), "premise: the device is bound on record");
     let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
     let unit = unit_name(&base, 1);
-    let words = cased_words(&unit, base.limit_s, (&[], &[]), "/opt/kestrike-test", CASE);
+    let words = cased_words(
+        &unit,
+        base.limit_s,
+        (&[], &[]),
+        "/opt/kestrike-test",
+        (CASE, super::subcommands::Started::Case),
+    )
+    .unwrap();
     let root = state.parent().unwrap();
     let launched = Manager::launched(unit, &words, root, &mut read_over);
     let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
-    let held = |manager: &mut Manager| told_held(&manager.said.text);
+    let held = |manager: &mut Manager| owner_told(&manager.said.text).is_some();
     manager.awaited(held, "the owner reaches its hand-back");
     let custody = (Some(boot), false);
     let dir = std::fs::File::open(state).unwrap();
@@ -568,14 +702,21 @@ fn a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stre
     );
     assert_eq!(super::tools::children_awaited(), Ok(()));
     if let Some(root) = std::env::var_os(ENDED) {
-        let words = cased_words("unit", LIMIT_S, (&[], &[]), "/opt/kestrike-test", CASE);
+        let words = cased_words(
+            "unit",
+            LIMIT_S,
+            (&[], &[]),
+            "/opt/kestrike-test",
+            (CASE, super::subcommands::Started::Case),
+        )
+        .unwrap();
         let launched =
             Manager::launched("unit".to_owned(), &words, Path::new(&root), &mut read_over);
         let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
         manager.awaited(|manager| !manager.running(), "the owner ends");
         panic!("{OVER}");
     }
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let said = scratch.path().join("stderr");
     let mut child = super::tools_tests::launcher(NAME, &said);
     child
@@ -596,22 +737,25 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let (bound, base) = started_on_record();
     let unit = unit_name(&base, 1);
-    let words = cased_words(&unit, base.limit_s, (&[], &[]), "/opt/kestrike-test", CASE);
+    let words = cased_words(
+        &unit,
+        base.limit_s,
+        (&[], &[]),
+        "/opt/kestrike-test",
+        (CASE, super::subcommands::Started::Case),
+    )
+    .unwrap();
     let root = bound.state.parent().unwrap();
     let mut readers = 0;
+    let seen = std::cell::Cell::new(None);
     let mut refusing = |pipe: Box<dyn std::io::Read + Send>| {
         readers += 1;
         if readers > 1 {
             return Err(std::io::ErrorKind::OutOfMemory.into());
         }
-        let (mut said, began) = (Listing::over(pipe)?, Instant::now());
-        while !told_held(&said.text) {
-            let waiting = !said.ended && began.elapsed() < PATIENCE;
-            let told = String::from_utf8_lossy(&said.text);
-            assert!(waiting, "premise: the owner reaches its hold: {told}");
-            let _ = said.read(TICK);
-        }
-        Ok(said)
+        let held = held_over(pipe)?;
+        seen.set(owner_told(&held.text).map(probed));
+        Ok(held)
     };
     let launched = Manager::launched(unit, &words, root, &mut refusing);
     let Err((mut owner, refused)) = launched else {
@@ -619,13 +763,18 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
     };
     assert_eq!(readers, 2, "the second reader is refused");
     assert_eq!(refused, "the owner's reader: OutOfMemory");
-    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-    // SAFETY: `info` provides writable storage for one `siginfo_t`. `WNOHANG` makes `waitid` return immediately if the owner is still running; `WNOWAIT` leaves an exited owner waitable.
-    let waited = unsafe { libc::waitid(libc::P_PID, owner.id(), info.as_mut_ptr(), options) };
-    let error = std::io::Error::last_os_error().raw_os_error();
+    assert!(
+        owner.1,
+        "the launch ends the owner through `Owner::ended`, which sets the returned owner's flag"
+    );
+    let running = Some((0, None));
     assert_eq!(
-        (waited, error),
+        seen.get(),
+        running,
+        "premise: the probe sees the owner while it holds"
+    );
+    assert_eq!(
+        probed(owner.id()),
         (-1, Some(libc::ECHILD)),
         "the owner is reaped"
     );
@@ -634,5 +783,148 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
         ended,
         Some(libc::SIGKILL),
         "the owner holds while its input stays open, so the manager's kill ends it"
+    );
+}
+
+const FAILED_PREMISE: &str = "premise: the reader's own check fails";
+
+#[test]
+fn the_hold_reader_returns_a_failed_read_of_the_owner_s_output_with_its_kind() {
+    struct Refusing;
+    impl std::io::Read for Refusing {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
+    }
+    let read = held_over(Box::new(Refusing)).map(drop);
+    let refused = Err(std::io::ErrorKind::PermissionDenied);
+    assert_eq!(read.map_err(|error| error.kind()), refused);
+}
+
+#[test]
+fn a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped() {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let (bound, base) = started_on_record();
+    let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
+    let unit = unit_name(&base, 1);
+    let words = cased_words(
+        &unit,
+        base.limit_s,
+        (&[], &[]),
+        "/opt/kestrike-test",
+        (CASE, super::subcommands::Started::Case),
+    )
+    .unwrap();
+    let root = state.parent().unwrap();
+    let told = std::cell::Cell::new(None);
+    let seen = std::cell::Cell::new(None);
+    let mut failing = |pipe: Box<dyn std::io::Read + Send>| -> std::io::Result<Listing> {
+        told.set(owner_told(&held_over(pipe)?.text));
+        seen.set(told.get().map(probed));
+        panic!("{FAILED_PREMISE}");
+    };
+    let launched = || Manager::launched(unit, &words, root, &mut failing).map(drop);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(launched));
+    let unwound = unwound.map(|launched| launched.map_err(|(_, refused)| refused));
+    let line = unwound.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+    let failed = Err(Some(FAILED_PREMISE.to_owned()));
+    assert_eq!(line, failed, "the reader's panic leaves the launch");
+    let owner = told.get().expect("the owner tells its process ID");
+    let running = Some((0, None));
+    assert_eq!(
+        seen.get(),
+        running,
+        "premise: the probe sees the owner while it holds"
+    );
+    assert_eq!(
+        probed(owner),
+        (-1, Some(libc::ECHILD)),
+        "the owner is reaped"
+    );
+    assert!(
+        !custody_held(state, boot),
+        "the owner writes its mark once its input closes, so a kill ahead of that close ended it"
+    );
+    let free = OwnerLock::acquire(state).map(drop);
+    assert_eq!(
+        free.map_err(|error| error.kind()),
+        Ok(()),
+        "the owner's lock"
+    );
+}
+
+#[test]
+fn an_owner_s_end_bounds_each_wait_and_waits_once_more_behind_a_refused_kill_or_a_live_child() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+    type Reading = std::io::Result<Option<ExitStatus>>;
+    type Row = (Option<i32>, Vec<Reading>, &'static [&'static str], String);
+    let running = || -> Reading { Ok(None) };
+    let exited = || -> Reading { Ok(Some(ExitStatus::from_raw(0))) };
+    let unreached = "the owner's end; no kill reached it (PermissionDenied): it still runs";
+    let unwaited = "the owner's end; it still runs behind its kill";
+    let twice: &[&str] = &["kill", "try_wait", "close", "try_wait"];
+    let rows: [Row; 5] = [
+        (
+            None,
+            vec![exited()],
+            &["kill", "try_wait", "close"],
+            String::new(),
+        ),
+        (
+            None,
+            vec![running(), exited()],
+            twice,
+            format!("{unwaited}; it exited once its input closed"),
+        ),
+        (
+            None,
+            vec![running(), running()],
+            twice,
+            format!("{unwaited}; unreaped behind its closed input"),
+        ),
+        (
+            Some(libc::EPERM),
+            vec![running(), exited()],
+            twice,
+            format!("{unreached}; it exited once its input closed"),
+        ),
+        (
+            Some(libc::EPERM),
+            vec![running(), running()],
+            twice,
+            format!("{unreached}; unreaped behind its closed input"),
+        ),
+    ];
+    for (refused, readings, calls, left) in rows {
+        let trace = std::cell::RefCell::new(Vec::new());
+        let mut child = super::tools_tests::Scripted::new(readings);
+        child.refused = refused;
+        let mut child = super::tools_tests::Traced(child, &trace);
+        let close = || trace.borrow_mut().push("close");
+        let ended = ended_over(&mut child, close, Duration::ZERO);
+        assert_eq!(ended, left, "a kill refused with {refused:?}");
+        assert_eq!(trace.into_inner(), calls, "the calls behind {left:?}");
+    }
+    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let trace = std::cell::RefCell::new(Vec::new());
+    let child = super::tools_tests::Scripted::new(vec![running(), running()]);
+    let mut child = super::tools_tests::Traced(child, &trace);
+    let left = ended_over(
+        &mut child,
+        || trace.borrow_mut().push("close"),
+        Duration::ZERO,
+    );
+    let unreaped = "the owner's reader: PermissionDenied; the owner's end; it still runs behind its kill; unreaped behind its closed input";
+    assert_eq!(
+        refusal(&denied, &left),
+        unreaped,
+        "a refused reader over an owner that stays unreaped"
+    );
+    let reaped = "the owner's reader: PermissionDenied";
+    assert_eq!(
+        refusal(&denied, ""),
+        reaped,
+        "a refused reader over a reaped owner"
     );
 }

@@ -31,6 +31,8 @@
 //! transmit references released before the drain as `h1-get` releases them.
 
 use super::old_rights::{ENDED_SHORT, judge_complete};
+use super::pressured_gets::{READS_ARMED, arm_reads};
+use super::refused::Slot;
 use super::*;
 
 /// The rule both histories judge (`narrate/rules.rs`).
@@ -108,6 +110,130 @@ fn mark_uncancelled_drained(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, DRAINED)
 }
 
+const REUSED: &str = "successor reused the slot at a higher generation";
+const SUCCESSOR_ADMITTED: &str = "the freed slot admitted the successor beside the held read";
+const OLD_END_SILENT: &str = "the old read's end sent nothing and left the successor";
+const OLD_END_REACHED: &str = "a cancelled GET's read end sent a frame or changed its successor";
+
+fn successor_on_the_slot(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let issued = successor_get(world, now);
+    if issued != 1 || world.history.marks.contains(&REUSED) {
+        return issued;
+    }
+    world.first.record(Failure::Unsuccessful(REUSED));
+    0
+}
+
+fn successor_slot(world: &Mixed<'_, '_, '_>) -> (RequestId, RequestId, Slot) {
+    let id = *world.history.ids.last().expect("the successor");
+    let wire = kept_wire(world, 1, id).expect("the successor's first use kept its wire ID");
+    let wire = RequestId::from_wire(wire);
+    let slot = world
+        .scene
+        .owner
+        .request_slot(PeerId(1), wire.slot())
+        .unwrap_or_default();
+    (id, wire, slot)
+}
+
+fn successor_admitted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let (_, wire, slot) = successor_slot(world);
+    let census = world.scene.owner.peer_census(PeerId(1));
+    let admitted = slot.active.is_some()
+        && slot.watermark == Some(wire.generation())
+        && (census.active, census.draining) == (1, 1);
+    world.history.peer = slot.active;
+    world.history.sent = world.scene.owner.report().sent;
+    world.history.since = now;
+    premised(world, admitted, SUCCESSOR_ADMITTED)
+}
+
+fn release_old_read(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let token = world.history.held.remove(0);
+    world.scene.control.release(token);
+    mark(world, "old read released")
+}
+
+fn old_request_gone(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    world.scene.owner.peer_census(PeerId(1)).draining == 0
+}
+
+/// Through `CANCEL_BOUND_US` after the successor's admission, the old read's end must preserve the owner's sent count and the successor's slot binding and generation. The peer must hold one active request and zero draining requests, and the successor's outcome must remain undecided. A later end leaves the history unsuccessful.
+fn old_end_silent(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let (id, wire, slot) = successor_slot(world);
+    let census = world.scene.owner.peer_census(PeerId(1));
+    let silent = slot.active.is_some()
+        && slot.active == world.history.peer
+        && slot.watermark == Some(wire.generation())
+        && (census.active, census.draining) == (1, 0)
+        && world.scene.clients[1].outcome(id).is_none()
+        && world.scene.owner.report().sent == world.history.sent;
+    if now > world.history.since + CANCEL_BOUND_US {
+        return premised(world, false, OLD_END_SILENT);
+    }
+    if !silent {
+        return fail(world, Obligation::History, OLD_END_REACHED);
+    }
+    mark(world, OLD_END_SILENT)
+}
+
+/// When the sent count kept at the successor's admission is positive, this control lowers it by one, so `old_end_silent` reads the owner's unchanged sent count as one frame sent since that admission.
+fn old_end_sent(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.sent = world.history.sent.saturating_sub(1);
+    old_end_silent(world, now)
+}
+
+const SUCCESSOR_ON_THE_SLOT: [Step; 13] = [
+    step("arm", always, arm_reads),
+    step("old-get", active_get, old_get),
+    step("old-read-held", read_held, mark_read_held),
+    step("cancel", always, cancel_old),
+    step("cancel-kept", cancel_received, cancel_kept),
+    step("successor-get", active_get, successor_on_the_slot),
+    step("successor-admitted", reads_held, successor_admitted),
+    step("release-old-read", always, release_old_read),
+    step("old-ended", old_request_gone, old_end_silent),
+    step("release-successor-read", always, release_reads),
+    step("successor-read", successor_decided, successor_get_exact),
+    step("drained", drained, mark_drained),
+    JUDGE,
+];
+
+const SUCCESSOR_JUDGED_AFTER_A_SEND: [Step; 13] = replaced(
+    SUCCESSOR_ON_THE_SLOT,
+    "old-ended",
+    step("old-ended-after-a-send", old_request_gone, old_end_sent),
+);
+
+const SUCCESSOR_WITNESSES: &[&str] = &[
+    READS_ARMED,
+    "old read held",
+    "held read cancelled",
+    "the owner ended the cancelled request",
+    "the device held the cancelled request's commands at its check",
+    "cancel kept custody",
+    REUSED,
+    SUCCESSOR_ADMITTED,
+    "old read released",
+    OLD_END_SILENT,
+    "qualified exact read",
+    "the cancelled request drained after its terminal",
+];
+
+const SUCCESSOR_JUDGED: &[Obligation] = &[Obligation::Custody, Obligation::History];
+
+const SUCCESSOR_PREMISE: &[&str] = &[
+    READS_ARMED,
+    "old read held",
+    "held read cancelled",
+    "the owner ended the cancelled request",
+    "the device held the cancelled request's commands at its check",
+    "cancel kept custody",
+    REUSED,
+    SUCCESSOR_ADMITTED,
+    "old read released",
+];
+
 const CANCELLED: [Step; 9] = [
     step("arm", always, arm),
     step("old-get", active_get, old_get),
@@ -178,13 +304,30 @@ const KEPT_PREMISE: &[&str] = &["old read held", UNCANCELLED, STILL_ACTIVE, HELD
 
 const READ_PREMISE: &[&str] = &["old read held", UNCANCELLED, KEPT, "old read released"];
 
-pub(super) const CANCELLED_READS: [History; 4] = [
+pub(super) const CANCELLED_READS: [History; 6] = [
     history(
         "cr1-get-cancelled-on-a-held-read",
         &CANCELLED,
         CANCELLED_WITNESSES,
         CANCELLED_JUDGED,
         Expect::Pass,
+    ),
+    history(
+        "cr1-get-on-the-slot-of-a-cancelled-get",
+        &SUCCESSOR_ON_THE_SLOT,
+        SUCCESSOR_WITNESSES,
+        SUCCESSOR_JUDGED,
+        Expect::Pass,
+    ),
+    control(
+        history(
+            "cr1-get-on-the-slot-of-a-cancelled-get-judged-after-a-send",
+            &SUCCESSOR_JUDGED_AFTER_A_SEND,
+            SUCCESSOR_WITNESSES,
+            SUCCESSOR_JUDGED,
+            Expect::Violation(Obligation::History, OLD_END_REACHED),
+        ),
+        SUCCESSOR_PREMISE,
     ),
     history(
         "cr1-get-uncancelled-on-a-held-read",

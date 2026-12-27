@@ -1,0 +1,40 @@
+{
+  "recorded": {
+    "command": "bash scripts/tool.sh quint-check --quint BIN --workers 1 --case reach-<witness> --output DIR",
+    "search": "TLC's breadth-first search with one worker, whose first violation holds the fewest states up to a fingerprint collision of the run",
+    "tools": {"quint": "0.33.0", "apalache": "0.62.1"},
+    "constants": {"CLIENTS": "Set(\"c1\", \"c2\")", "BOOTS": "2", "REKEYS": "1", "FAULTS": "2", "CAP_TO_OWNER": "2", "CAP_TO_CLIENT": "1", "COPIES": "2", "REPEATS": "2"},
+    "blobs": {"quint/session.qnt": "1f9be188ed7f3906c001d8d31a7858a497e6644c"}
+  },
+  "traces": [
+    ["witnessHello", 3],
+    ["witnessStaleHello", 5],
+    ["witnessChallenge", 4],
+    ["witnessChallengeMismatch", 5],
+    ["witnessChallengeStale", 5],
+    ["witnessOwnerActivation", 5],
+    ["witnessConfirmMismatch", 8],
+    ["witnessConfirmRepeat", 7],
+    ["witnessConfirmStale", 7],
+    ["witnessReadyRepeat", 8],
+    ["witnessReadyBehindRepeat", 7],
+    ["witnessClientActivation", 6],
+    ["witnessReadyMismatch", 7],
+    ["witnessOwnerData", 8],
+    ["witnessClientData", 8],
+    ["witnessStaleData", 7],
+    ["witnessOwnerStaleData", 12],
+    ["witnessReplacement", 10],
+    ["witnessDisplacement", 11],
+    ["witnessPendingDisplaced", 6],
+    ["witnessRestart", 12],
+    ["witnessDisplacedRestart", 12],
+    ["witnessLose", 3],
+    ["witnessDuplicate", 3],
+    ["witnessReboot", 2],
+    ["witnessRekey", 2],
+    ["witnessReopen", 7],
+    ["witnessReopenWindow", 10],
+    ["witnessAllActive", 12]
+  ]
+}

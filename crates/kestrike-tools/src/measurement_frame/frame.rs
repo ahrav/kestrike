@@ -115,7 +115,7 @@ fn listed(texts: impl IntoIterator<Item = Text>) -> String {
 /// evidence, requires one source for each kind and checks each source in document order with
 /// [`source_problem`].
 ///
-/// The check of a source can start Git, the lister's build, the lister and the Python command of
+/// The check of a source can start Git, the lister's build and the lister of
 /// `sources`, on the conditions [`resolve`](super::resolve) states. The root of `sources` must be
 /// an absolute, resolved path, as [`repository_path`] requires, and `term` must satisfy the JSON
 /// reader's nesting limit of [`json::MAX_DEPTH`] levels.

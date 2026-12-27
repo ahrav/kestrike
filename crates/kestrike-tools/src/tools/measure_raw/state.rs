@@ -3,17 +3,21 @@
 //! Admission opens the state directory with `O_NOFOLLOW` on the final path component.
 //! Admission requires a directory of mode 0700 owned by the effective user.
 //! Admission locks the directory exclusively before checking that it is empty.
+//! `Locked` holds the directory from that check until `Locked::probed` returns the `State`.
+//! `Locked::probed` repeats the owner, mode and emptiness checks and returns an error before
+//! creating the probe if one fails.
 //! Admission then makes one probe file, moves it with the rename that each removal starts with,
 //! and unlinks it: a directory whose file system refuses that rename is refused ahead of fio.
 //! `State` creates each file with `O_EXCL` and `O_NOFOLLOW`.
 //! A read opens the entry with `O_PATH` and `O_NOFOLLOW` and requires a regular file.
 //! The command reopens the verified file through its descriptor, reads it, and syncs it.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fmt;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -43,6 +47,12 @@ pub(super) struct State {
     /// The unlink of a file at its `.withdrawn` name, the last step of `retire`.
     unlink: Unlink,
 }
+
+/// `Locked` holds the state directory between its lock and its probe: the directory is open,
+/// owned by the effective user at mode 0700 and locked exclusively. `Locked::of` checks for
+/// emptiness before returning. The lock stands until the `Locked`, or the `State` that
+/// `probed` returns, is dropped.
+pub(super) struct Locked(State);
 
 /// `Unretired` is the refusal of `retire`, stated by `error`. `aside` is the `.withdrawn` name
 /// where the unlink failed behind the move: the file stands there unless that unlink took
@@ -148,12 +158,14 @@ fn read_through(
 }
 
 pub(super) fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    let pinned = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|error| error.to_string())?;
+    let pinned = pinned(path).map_err(|error| error.to_string())?;
     read_through(&pinned, "the file", limit, &|| Ok(())).map(|(_, bytes)| bytes)
+}
+
+/// If the final path component is a symlink, the descriptor refers to the symlink itself.
+fn pinned(path: &Path) -> io::Result<File> {
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    opened_at(None, &name, libc::O_PATH, 0)
 }
 
 /// If `name` names a symlink, `identity` identifies the link itself.
@@ -177,11 +189,21 @@ fn own(directory: &File, name: &str, file: &File) -> io::Result<bool> {
 }
 
 fn opened(directory: &File, name: &str, flags: libc::c_int, mode: u32) -> io::Result<File> {
-    let name = named(name)?;
+    opened_at(Some(directory), &named(name)?, flags, mode)
+}
+
+fn opened_at(
+    directory: Option<&File>,
+    name: &CStr,
+    flags: libc::c_int,
+    mode: u32,
+) -> io::Result<File> {
+    let at = directory.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
     let flags = flags | libc::O_CLOEXEC | libc::O_NOFOLLOW;
-    // SAFETY: `name` is a NUL-terminated string this function owns, and `openat` reads that
-    // string alone.
-    let descriptor = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags, mode) };
+    // SAFETY: `name` is a NUL-terminated string the caller keeps alive throughout the call, and
+    // `openat` reads that string alone. `at` is `AT_FDCWD` or the descriptor of `directory`,
+    // which the borrow keeps open throughout the call.
+    let descriptor = unsafe { libc::openat(at, name.as_ptr(), flags, mode) };
     if descriptor < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -232,12 +254,8 @@ fn renamed(directory: &File, from: &str, to: &str) -> io::Result<()> {
     }
 }
 
-impl State {
-    pub(super) fn admitted(path: &Path, go: Go<'_>) -> Result<State, String> {
-        State::admitted_by(path, go, &renamed)
-    }
-
-    fn admitted_by(path: &Path, go: Go<'_>, rename: Rename<'_>) -> Result<State, String> {
+impl Locked {
+    pub(super) fn of(path: &Path) -> Result<Locked, String> {
         let named = |error: io::Error| format!("the state directory {path:?}: {error}");
         let text = path.as_os_str().as_encoded_bytes();
         let last = text.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
@@ -252,19 +270,14 @@ impl State {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
             .map_err(named)?;
-        let meta = held.metadata().map_err(named)?;
-        // SAFETY: `geteuid` takes no argument and always succeeds.
-        let user = unsafe { libc::geteuid() };
-        if meta.uid() != user || meta.mode() & 0o7777 != STATE_MODE {
-            return Err(format!(
-                "the state directory {path:?} is owned by user {} with mode {:o}: it must be a \
-                 directory of user {user} with mode {STATE_MODE:o}",
-                meta.uid(),
-                meta.mode() & 0o7777
-            ));
-        }
-        // SAFETY: `held` keeps the directory descriptor valid throughout `flock`.
-        if unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let state = State {
+            path: path.to_owned(),
+            held,
+            unlink: removed,
+        };
+        state.private()?;
+        // SAFETY: `state` keeps the directory descriptor valid throughout `flock`.
+        if unsafe { libc::flock(state.held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             let error = io::Error::last_os_error();
             return Err(match error.kind() {
                 io::ErrorKind::WouldBlock => format!(
@@ -273,23 +286,59 @@ impl State {
                 _ => named(error),
             });
         }
-        let mut entries = fs::read_dir(procfs_name(&held)).map_err(named)?;
-        if let Some(entry) = entries.next() {
-            let entry = entry.map_err(named)?;
-            return Err(format!(
-                "the state directory {path:?} holds {:?}: a raw measure starts in an empty \
-                 state directory",
-                entry.file_name()
-            ));
-        }
-        let state = State {
-            path: path.to_owned(),
-            held,
-            unlink: removed,
-        };
+        state.empty()?;
+        state.stands()?;
+        Ok(Locked(state))
+    }
+
+    pub(super) fn home(&self) -> String {
+        self.0.home()
+    }
+
+    pub(super) fn probed(self, go: Go<'_>) -> Result<State, String> {
+        self.probed_by(go, &renamed)
+    }
+
+    fn probed_by(self, go: Go<'_>, rename: Rename<'_>) -> Result<State, String> {
+        let state = self.0;
+        state.private()?;
+        state.empty()?;
         state.stands()?;
         state.probed(go, rename)?;
         Ok(state)
+    }
+}
+
+impl State {
+    fn private(&self) -> Result<(), String> {
+        let path = &self.path;
+        let named = |error: io::Error| format!("the state directory {path:?}: {error}");
+        let meta = self.held.metadata().map_err(named)?;
+        // SAFETY: `geteuid` takes no argument and always succeeds.
+        let user = unsafe { libc::geteuid() };
+        match meta.uid() == user && meta.mode() & 0o7777 == STATE_MODE {
+            true => Ok(()),
+            false => Err(format!(
+                "the state directory {path:?} is owned by user {} with mode {:o}: it must be a \
+                 directory of user {user} with mode {STATE_MODE:o}",
+                meta.uid(),
+                meta.mode() & 0o7777
+            )),
+        }
+    }
+
+    fn empty(&self) -> Result<(), String> {
+        let path = &self.path;
+        let named = |error: io::Error| format!("the state directory {path:?}: {error}");
+        let mut entries = fs::read_dir(procfs_name(&self.held)).map_err(named)?;
+        match entries.next() {
+            None => Ok(()),
+            Some(entry) => Err(format!(
+                "the state directory {path:?} holds {:?}: a raw measure starts in an empty \
+                 state directory",
+                entry.map_err(named)?.file_name()
+            )),
+        }
     }
 
     /// `probed` creates `PROBE`, moves it to `PROBED` with `rename` and unlinks the file under
@@ -469,6 +518,11 @@ impl State {
     /// link and behind a withdrawal. A withdrawal whose unlink fails behind its move syncs that
     /// move: its refusal names `<name>.withdrawn` as the name that may stand, and `name` as well
     /// where that sync fails or `go` refuses it.
+    ///
+    /// After a withdrawal unlinks `name`, `published` calls `go` and, if `go` succeeds,
+    /// `synced(held)`, whatever the removal of `<name>.tmp` returned. If removing `<name>.tmp`
+    /// fails and either `go` or `synced` fails, `published` reports the removal error before
+    /// the `go` or `synced` error.
     pub(super) fn published(
         &self,
         name: &str,
@@ -560,10 +614,23 @@ impl State {
         let aside = retired.as_ref().err().and_then(|left| left.aside.clone());
         let staged =
             cleared().map_err(|left| io::Error::other(format!("{staging} is not removed: {left}")));
+        let both =
+            |first: io::Error, second: io::Error| io::Error::other(format!("{first}; {second}"));
         let withdrawn = match (retired.map_err(stated), staged) {
-            (Ok(()), Ok(())) => go().and_then(|()| synced(held)).map_err(unsynced),
-            (Err(first), Ok(())) | (Ok(()), Err(first)) => Err(first),
-            (Err(first), Err(second)) => Err(io::Error::other(format!("{first}; {second}"))),
+            (Ok(()), staged) => {
+                let synced = go().and_then(|()| synced(held)).map_err(unsynced);
+                match (staged, synced) {
+                    (Ok(()), synced) => synced,
+                    (Err(staged), Ok(())) => {
+                        return Err(format!(
+                            "{name}: {error}; the installed entry is removed again; {staged}"
+                        ));
+                    }
+                    (Err(first), Err(second)) => Err(both(first, second)),
+                }
+            }
+            (Err(first), Ok(())) => Err(first),
+            (Err(first), Err(second)) => Err(both(first, second)),
         };
         let left = match withdrawn {
             Ok(()) => {

@@ -1,13 +1,13 @@
 //! A manifest value that contains `=` is refused.
 //!
 //! Each case is a manifest whose only defect is one `=` inside one value. `WcManifest::parse` must refuse it
-//! with `WcError::Manifest` naming the field: `kernel`, `config_sha256` or `patch` for the three single-value
-//! fields, and "module" for a module line whose file, digest or srcversion holds the `=`. The sibling test
-//! parses the same texts with that `=` taken out.
+//! with `WcError::Manifest` naming the field for the three single-value fields `kernel`, `config_sha256` and
+//! `patch`, and with `WcError::ManifestModule(ModuleLine::Equals)` for a module line whose file, digest or
+//! srcversion contains `=`.
 
 use std::path::PathBuf;
 
-use super::wc::{WcError, WcManifest, WcModule};
+use super::wc::{ModuleLine, WcError, WcManifest, WcModule};
 
 const KERNEL: &str = "6.8.0-1021-aws";
 const CONFIG: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
@@ -19,15 +19,9 @@ const SRCVERSION: &str = "5B8F3A1C9D2E4F6A7B8C9D0";
 /// The six values of the manifest, in the order kernel, config_sha256, patch, then the module's file, digest
 /// and srcversion.
 const VALUES: [&str; 6] = [KERNEL, CONFIG, PATCH, FILE, DIGEST, SRCVERSION];
-/// The field `WcManifest::parse` names when the value at the same index of `VALUES` is refused.
-const FIELDS: [&str; 6] = [
-    "kernel",
-    "config_sha256",
-    "patch",
-    "module",
-    "module",
-    "module",
-];
+/// The field `WcManifest::parse` names when the value at the same index of `VALUES` is refused, for the
+/// three single-value fields.
+const FIELDS: [&str; 3] = ["kernel", "config_sha256", "patch"];
 
 /// A manifest of the four lines, well formed when every value is.
 fn manifest(values: [&str; 6]) -> String {
@@ -96,11 +90,12 @@ fn an_equals_sign_in_kernel_config_sha256_or_patch_is_refused_naming_the_field()
     assert_eq!(seen, want, "a value containing `=` is refused");
 }
 
-/// A module line: an `=` in the module's file, digest or srcversion is refused as "module".
+/// `WcManifest::parse` returns `WcError::ManifestModule(ModuleLine::Equals)` when a module's file, digest or
+/// srcversion contains `=`.
 #[test]
 fn an_equals_sign_in_a_module_line_is_refused_as_module() {
     let seen: Vec<_> = (3..6).map(refusals).collect();
-    let want = vec![vec![Err(WcError::Manifest("module")); 3]; 3];
+    let want = vec![vec![Err(WcError::ManifestModule(ModuleLine::Equals)); 3]; 3];
     assert_eq!(seen, want, "a module value containing `=` is refused");
 }
 

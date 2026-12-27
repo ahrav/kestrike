@@ -417,6 +417,9 @@ impl Lane<'_> {
             }
             _ => Value::Null,
         };
+        // The stand-in's case leaves the mappings file as it stood, so the digest a lane reads behind
+        // the case is the one these facts hold.
+        let mappings_after = get(&mappings, "sha256").cloned().unwrap_or(Value::Null);
         let id = get(&declared, "id").cloned().expect("the case's id");
         let Value::String(id_text) = &id else {
             panic!("a case's id is a string");
@@ -445,6 +448,7 @@ impl Lane<'_> {
         case.insert("command", Value::Array(command));
         case.insert("inputs", Value::Object(inputs));
         case.insert("mappings", mappings);
+        case.insert("mappings_after", mappings_after);
         case.insert("witness_counts", Value::Object(witnesses));
         case.insert("missing_witnesses", Value::Array(Vec::new()));
         case.insert("observed", Value::Array(relayed));

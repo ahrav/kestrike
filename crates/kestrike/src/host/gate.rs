@@ -1,6 +1,6 @@
 //! HOST-GATE: the private tuple field of [`HostGate`] confines direct construction to the `host::gate` module and
 //! its descendants. Crate tests can call `HostGate::qualified`, whose gate admits every attach shape, and
-//! `HostGate::serving`, whose gate requires admission by [`AttachShape::EBS`].
+//! `HostGate::serving`.
 //! A build under the lab cfg can call `HostGate::lab`
 //! with a `LabQualification`, which names the instance and the volume of an assignment whose tag
 //! `failover::assignment::verify` accepted under the key its caller passed. No
@@ -10,10 +10,31 @@
 //! ```compile_fail,E0599
 //! let _ = kestrike::host::HostGate::lab;
 //! ```
+//!
+//! LAB-GUARD: a build that compiles this module under the lab cfg fails at the guard below unless its environment
+//! names the cfg's setter in `KESTRIKE_LAB_SETTER`, the guard's marker. A setter gives the marker to its build's
+//! environment and to no flags: the tree holds it in no flags variable, no encoded flags and no `rustflags` key,
+//! and no second `--cfg` stands in for it. So a build that inherits the cfg alone, by whatever route its compiler
+//! received the flags, ends at the guard and produces no library. The guard authenticates no setter: a build
+//! whose environment carries both the cfg and the marker compiles the lab items, and so does one whose flags set
+//! the marker for `env!` through the compiler's unstable option `--env-set`.
 
 #[cfg(kestrike_lab)]
 use crate::failover::assignment::AuthenticatedAssignment;
 use crate::storage::{AttachShape, BufferArena, Disk, Platform, ShapeRefusal, Storage};
+
+// `env!` refuses an unset marker when the macro expands, and the assertion refuses an empty one when the constant
+// is evaluated, each with the guard's one message. Both macros are named through `::core`, so a macro that a
+// `use` or a `macro_rules!` of the crate brings into scope under either name replaces neither.
+#[cfg(kestrike_lab)]
+const _: () = ::core::assert!(
+    !::core::env!(
+        "KESTRIKE_LAB_SETTER",
+        "kestrike lab guard: the cfg kestrike_lab reached this build with no setter named in KESTRIKE_LAB_SETTER"
+    )
+    .is_empty(),
+    "kestrike lab guard: the cfg kestrike_lab reached this build with no setter named in KESTRIKE_LAB_SETTER"
+);
 
 /// A lab build's qualification for the host gate and the standby gate: the instance and the volume named by an
 /// assignment whose tag `failover::assignment::verify` accepted under the key its caller passed. The type
@@ -83,7 +104,7 @@ pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held);
 
 #[cfg(test)]
 enum Held {
-    Ebs,
+    Serving,
     Fixture,
 }
 
@@ -97,13 +118,13 @@ impl HostGate {
 
     #[cfg(test)]
     pub fn serving() -> Self {
-        Self(Held::Ebs)
+        Self(Held::Serving)
     }
 
     /// # Errors
     ///
     /// A gate from `HostGate::qualified` always returns `Ok(())`. All other gates propagate any [`ShapeRefusal`]
-    /// from [`AttachShape::EBS`].
+    /// from [`AttachShape::admit_serving`].
     pub(super) fn admit<P: Platform, D: Disk>(
         &self,
         storage: &Storage<P>,
@@ -111,11 +132,20 @@ impl HostGate {
         disk: &D,
         depth: u16,
     ) -> Result<(), ShapeRefusal> {
+        match self.shaped() {
+            true => AttachShape::admit_serving(storage, arena, disk, depth).map(|_| ()),
+            false => Ok(()),
+        }
+    }
+
+    /// `shaped` returns whether [`admit`](Self::admit) requires [`AttachShape::admit_serving`]: `false` for a gate
+    /// from `HostGate::qualified`, and `true` for every other gate.
+    pub(super) fn shaped(&self) -> bool {
         #[cfg(test)]
         if matches!(self.0, Held::Fixture) {
-            return Ok(());
+            return false;
         }
-        AttachShape::EBS.admit(storage, arena, disk, depth)
+        true
     }
 
     /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:
@@ -124,14 +154,16 @@ impl HostGate {
     /// default build compiles it. The crate's source rule (`gates_closed_tests`) holds the attribute to that one
     /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has
     /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of
-    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to `AttachShape::EBS`.
+    /// `HostGate::serving`.
+    /// `HostGate::admit` holds a lab gate to the shape [`AttachShape::granted`] returns: the device-kind shape
+    /// when attach facts supply the kind and `granted >= shape.buffer_bytes`, else `AttachShape::select(granted, chunk)`.
     #[cfg(kestrike_lab)]
     pub fn lab(_qualification: &LabQualification) -> Self {
         Self(
             #[cfg(not(test))]
             (),
             #[cfg(test)]
-            Held::Ebs,
+            Held::Serving,
         )
     }
 }

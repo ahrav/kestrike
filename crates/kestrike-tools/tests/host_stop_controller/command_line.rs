@@ -4,12 +4,12 @@
 
 use std::process::{Command, Stdio};
 
-use crate::host_stop_support::{Scratch, tree};
+use crate::host_stop_support::{scratch, tree, write};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const MISSING: &str = "host-stop-controller: refused: the operator file cannot be read: No such \
                        file or directory; nothing written";
-const CHOICE: &str = "(choose from 'run', 'restore', 'seal')";
+const CHOICE: &str = "(choose from 'run', 'watch', 'restore', 'seal')";
 
 /// The rows: the arguments, the exit code, and the last line of standard error after `error: `, or
 /// the whole last line where it holds no `error: `; `None` for help, which writes standard output.
@@ -138,6 +138,11 @@ fn rows() -> Vec<(&'static [&'static str], u8, Option<String>)> {
             &["seal", "--evidence", "b"],
             2,
             error("the following arguments are required: --operator"),
+        ),
+        (
+            &["watch"],
+            2,
+            error("the following arguments are required: --operator, --evidence"),
         ),
         (
             &["-x", "run"],
@@ -312,8 +317,8 @@ fn each_argument_vector_reads_as_the_controllers_parser_read_it() {
         module_path!(),
         "each_argument_vector_reads_as_the_controllers_parser_read_it",
         || {
-            let scratch = Scratch::new("command-line");
-            scratch.write("z", b"{}\n");
+            let scratch = scratch("command-line");
+            write(&scratch, "z", b"{}\n");
             for (args, code, last) in rows() {
                 let ran = Command::new(BINARY)
                     .arg(tree())
@@ -359,7 +364,7 @@ fn help_that_standard_output_refuses_exits_120_and_names_the_stream() {
         module_path!(),
         "help_that_standard_output_refuses_exits_120_and_names_the_stream",
         || {
-            let scratch = Scratch::new("help-refused");
+            let scratch = scratch("help-refused");
             let start = |stdout: Stdio| {
                 Command::new(BINARY)
                     .arg(tree())
@@ -402,7 +407,7 @@ fn a_refusal_of_the_arguments_that_standard_error_refuses_exits_120() {
         module_path!(),
         "a_refusal_of_the_arguments_that_standard_error_refuses_exits_120",
         || {
-            let scratch = Scratch::new("refusal-refused");
+            let scratch = scratch("refusal-refused");
             let start = |stderr: Stdio| {
                 Command::new(BINARY)
                     .arg(tree())
@@ -534,6 +539,13 @@ fn each_value_lands_in_its_field_of_the_command() {
         (
             args(&["seal", "--ev", "e", "--o", "o"]),
             Read::Seal {
+                operator: PathBuf::from("o"),
+                evidence: OsString::from("e"),
+            },
+        ),
+        (
+            args(&["watch", "--ev", "e", "--o", "o"]),
+            Read::Watch {
                 operator: PathBuf::from("o"),
                 evidence: OsString::from("e"),
             },

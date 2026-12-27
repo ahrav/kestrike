@@ -1,3 +1,6 @@
+use std::sync::LazyLock;
+use std::thread::{self, ScopedJoinHandle};
+
 use super::*;
 use crate::quint_check::{CaseFields, Command};
 
@@ -79,70 +82,70 @@ fn a_join_case_with_an_unknown_projection_is_refused() {
     );
 }
 
+static WHOLE: LazyLock<Vec<Value>> = LazyLock::new(|| listed(top(), RUN_TABLE).unwrap());
+
 fn top() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
-/// The frozen listing records each case by its name and the SHA-256 of its JSON text, and each
-/// projected join case by its position, its name and its module.
+/// The whole listing holds each case of the dispatch in its order: the declaration's fields, the
+/// input texts the dispatch gives for the case, and for a join case behind its typecheck the module
+/// of the two models its name joins, as `captureSuffix` of `join-capture-suffix-safety`. Read back,
+/// the listed members give the declaration again.
 #[test]
-fn the_listing_holds_the_frozen_listing_row_by_row() {
-    use crate::python::hexdigest;
-    use crate::quint_check::case_tests::{array, count, object, text};
-    use crate::quint_check::{recorded_tests, sweep_tests};
+fn the_whole_listing_holds_each_declared_case_with_its_input_texts_and_its_module() {
+    use crate::quint_check::case_tests::{fields, object};
 
-    const RECORD: &str = include_str!("sweep_listing_recorded.json");
-    for (path, id) in recorded_tests::blobs(RECORD).unwrap() {
-        assert_eq!(sweep_tests::frozen_blob(&path), id, "{path}");
-    }
-    let projections = recorded_tests::rows(RECORD, "joins").unwrap();
-    let digests = recorded_tests::rows(RECORD, "rows").unwrap();
-    assert_eq!(projections.len(), 25);
-    assert_eq!(digests.len(), 2721);
-
-    let listing = listed(top(), RUN_TABLE).unwrap();
-    let names: Vec<_> = listing
-        .iter()
-        .map(|case| text_of(object(case), "name"))
-        .collect();
-    let recorded: Vec<_> = digests
-        .iter()
-        .map(|row| {
-            let [name, _] = array(row) else {
-                panic!("a digest row has a name and digest");
-            };
-            text(name)
-        })
-        .collect();
-    assert_eq!(names, recorded);
-    let mut departed = 0;
-    for (case, row) in listing.iter().zip(&digests) {
-        let [name, digest] = array(row) else {
-            panic!("a digest row has a name and digest");
-        };
-        let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
-        if digest_of(&json::text(case)) == text(digest) {
-            continue;
+    let source = top().join("quint");
+    let cases = DISPATCH.cases(&source).unwrap();
+    assert_eq!(WHOLE.len(), cases.len());
+    let part = cases.len().div_ceil(8);
+    let texts = |case| DISPATCH.inputs(case, &source).unwrap();
+    let texts = &texts;
+    let given: Vec<InputTexts> = thread::scope(|scope| {
+        let parts: Vec<ScopedJoinHandle<'_, Vec<InputTexts>>> = cases
+            .chunks(part)
+            .map(|part| scope.spawn(move || part.iter().map(texts).collect()))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap())
+            .collect()
+    });
+    let mut modules = 0;
+    for ((case, listed), given) in cases.iter().zip(&*WHOLE).zip(given) {
+        let (f, row) = (case.fields(), object(listed));
+        let members = row.iter().map(|(member, _)| member.to_str().unwrap());
+        assert!(members.eq(FIELDS), "{}", f.name);
+        let mut declared = row.clone();
+        declared.remove("inputs");
+        declared.remove("module");
+        assert_eq!(fields(&Value::Object(declared)), *f);
+        let mut texts = Object::new();
+        for (name, text) in given {
+            texts.insert(name, Value::String(text.into()));
         }
-        let untraced = recorded_tests::untraced_text(case);
-        let frozen = untraced.as_deref().map(digest_of);
-        assert_eq!(frozen.as_deref(), Some(text(digest)), "{}", text(name));
-        departed += 1;
+        assert!(!texts.is_empty(), "{}", f.name);
+        assert!(
+            row.get("inputs") == Some(&Value::Object(texts)),
+            "{}: its inputs",
+            f.name
+        );
+        let joined = f
+            .name
+            .strip_prefix("join-")
+            .filter(|rest| *rest != "typecheck");
+        let module = joined.map_or(Value::Null, |rest| {
+            modules += 1;
+            let [first, second] = rest.splitn(3, '-').take(2).collect::<Vec<_>>()[..] else {
+                panic!("{} joins two models", f.name);
+            };
+            let (initial, tail) = second.split_at(1);
+            Value::String(format!("{first}{}{tail}", initial.to_uppercase()).into())
+        });
+        assert_eq!(row.get("module"), Some(&module), "{}", f.name);
     }
-    assert_eq!(departed, 176);
-    let modules = listing
-        .iter()
-        .enumerate()
-        .filter(|(_, case)| object(case).get("module") != Some(&Value::Null));
-    assert_eq!(modules.clone().count(), projections.len());
-    for ((at, case), row) in modules.zip(&projections) {
-        let [ordinal, name, module] = array(row) else {
-            panic!("a projection row has a position, name and module");
-        };
-        assert_eq!(count(ordinal).unwrap().to_string(), at.to_string());
-        assert_eq!(text_of(object(case), "name"), text(name));
-        assert_eq!(text_of(object(case), "module"), text(module));
-    }
+    assert!(modules > 0);
 }
 
 #[test]
@@ -199,66 +202,44 @@ fn the_operands_select_the_whole_listing_the_fields_or_named_cases() {
 }
 
 /// A listing of named cases holds those cases alone, in the runner's order whatever the order of
-/// the names, each as the frozen listing records it. The list of fields holds the same case with
-/// empty inputs and a null module. A name that no case holds ends the listing with the unknown
-/// names, sorted and each once.
+/// the names, each as the whole listing holds it. The list of fields holds every case with empty
+/// inputs, a null module and the member of its own. A name that no case holds ends the listing with
+/// the unknown names, sorted and each once.
 #[test]
-fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
-    use crate::python::hexdigest;
-    use crate::quint_check::case_tests::{array, object, text};
-    use crate::quint_check::recorded_tests;
+fn a_listing_of_named_cases_holds_the_whole_listing_s_rows_of_those_cases() {
+    use crate::quint_check::case_tests::object;
 
-    const RECORD: &str = include_str!("sweep_listing_recorded.json");
-    let digests = recorded_tests::rows(RECORD, "rows").unwrap();
-    let projections = recorded_tests::rows(RECORD, "joins").unwrap();
-    let [_, joined, _] = array(&projections[0]) else {
-        panic!("a projection row has a position, name and module");
-    };
-    let wanted = [text(joined), "read-safety", "typecheck"].map(OsStr::new);
-    let recorded: Vec<_> = digests
-        .iter()
-        .map(|row| {
-            let [name, digest] = array(row) else {
-                panic!("a digest row has a name and digest");
-            };
-            (text(name), text(digest))
-        })
-        .filter(|(name, _)| wanted.contains(&OsStr::new(name)))
-        .collect();
-    assert_eq!(recorded.len(), wanted.len());
+    let whole = &*WHOLE;
+    let name = |case: &Value| text_of(object(case), "name").to_owned();
+    let wanted = [
+        "join-capture-suffix-safety",
+        "read-safety",
+        "fill-run-replacement-reached",
+        "typecheck",
+    ];
+    let held = |case: &&Value| wanted.contains(&name(case).as_str());
+    let expected: Vec<Value> = whole.iter().filter(held).cloned().collect();
+    assert_eq!(expected.len(), wanted.len());
     assert_ne!(
-        recorded[0].0, wanted[0],
+        name(&expected[0]),
+        wanted[0],
         "the names are out of the runner's order"
     );
-
-    let named = gathered(top(), RUN_TABLE, &Listing::Named(wanted.to_vec())).unwrap();
-    let listed: Vec<_> = named
-        .iter()
-        .map(|case| {
-            let digest = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
-            (text_of(object(case), "name").to_owned(), digest)
-        })
-        .collect();
-    let recorded: Vec<_> = recorded
-        .iter()
-        .map(|(name, digest)| ((*name).to_owned(), (*digest).to_owned()))
-        .collect();
-    assert_eq!(listed, recorded);
+    let named = Listing::Named(wanted.map(OsStr::new).to_vec());
+    assert_eq!(gathered(top(), RUN_TABLE, &named), Ok(expected));
 
     let fields = listed_fields(top()).unwrap();
-    assert_eq!(fields.len(), digests.len());
-    for case in &named {
+    assert_eq!(fields.len(), whole.len());
+    for (field, case) in fields.iter().zip(whole) {
         let Value::Object(mut emptied) = case.clone() else {
             panic!("a listed case is an object");
         };
-        assert_ne!(emptied.get("inputs"), Some(&Value::Object(Object::new())));
         emptied.insert("inputs", Value::Object(Object::new()));
         emptied.insert("module", Value::Null);
-        let name = text_of(object(case), "name");
-        let field = fields
-            .iter()
-            .find(|field| text_of(object(field), "name") == name);
-        assert_eq!(field, Some(&Value::Object(emptied)), "{name}");
+        let stated = object(field).get(STEPPED);
+        let stated = stated.expect("the fields form holds the member of its own");
+        emptied.insert(STEPPED, stated.clone());
+        assert_eq!(*field, Value::Object(emptied));
     }
 
     let unknown = ["nope", "read-safety", "absent", "nope"].map(OsStr::new);
@@ -266,4 +247,84 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
         gathered(top(), RUN_TABLE, &Listing::Named(unknown.to_vec())),
         Err(Unlisted::Failed("unknown cases: ['absent', 'nope']".into()))
     );
+}
+
+/// A listing whose read of a model is refused a reservation of its buffer ends with a status
+/// of its own, 3, which is neither success nor the runner's refusal at exit 2: the read says
+/// nothing of the model. The model stands padded past the thread's limit, so the buffer, which
+/// doubles from its first chunk, is refused the one reservation past that limit. Two reads
+/// are held to it: a witness model, which the load of the cases reads, and a source of a join
+/// case, which the listing of the named case's inputs reads. A listing that words the refused
+/// reservation as its refusal exits 2 for each.
+///
+/// The control is a model that is absent, which the runner refuses of its own accord by one
+/// line at exit 2. It runs on this thread behind a read outside any listing that found no
+/// room, so a listing that kept an earlier read's kind would end the refusal with status 3.
+#[test]
+fn a_model_read_that_finds_no_room_ends_the_listing_with_a_status_of_its_own() {
+    use crate::heap::{limited, refusals};
+    use crate::paths::tests::Scratch;
+    const ROOM: usize = 1 << 23;
+    let scratch = Scratch::new("listing-no-room");
+    let models = scratch.0.join("quint");
+    std::fs::create_dir(&models).expect("the models' directory is made");
+    let real =
+        |name: &str| crate::quint_check::sweep_tests::source_text(&top().join("quint"), name);
+    let write = |name: &str, more: &str| {
+        let text = real(name) + more;
+        std::fs::write(models.join(name), text).expect("the model is written");
+    };
+    for entry in std::fs::read_dir(top().join("quint")).expect("the models list") {
+        let name = entry.expect("the models list").file_name();
+        write(name.to_str().expect("a model's name is UTF-8"), "");
+    }
+    let named = words(&["--case", "join-prefix-saturation-safety"]);
+    let listed = |padded: &str| {
+        write(padded, &" ".repeat(ROOM));
+        let ended = refusals(|| limited(ROOM, || run(&scratch.0, &named)));
+        write(padded, "");
+        ended
+    };
+    assert_eq!(listed("mint.qnt"), (3, 1));
+    assert_eq!(listed("joins.qnt"), (3, 1));
+
+    write("joins.qnt", &" ".repeat(ROOM));
+    let joins = models.join("joins.qnt");
+    let unread = limited(ROOM, || crate::quint_check::read_model(&joins));
+    assert!(unread.is_err(), "the read finds no room");
+    std::fs::remove_file(joins).expect("the model is removed");
+    assert_eq!(run(&scratch.0, &named), 2);
+}
+
+#[test]
+fn a_line_table_that_finds_no_room_ends_the_listing_with_the_no_room_status() {
+    use crate::heap::{limited, refusals};
+    use crate::paths::tests::Scratch;
+    const ROOM: usize = 3 << 20;
+    let scratch = Scratch::new("listing-no-table");
+    let models = scratch.0.join("quint");
+    std::fs::create_dir(&models).expect("the models' directory is made");
+    let padded = |name: &str, lines: usize| {
+        let text = std::fs::read_to_string(top().join("quint").join(name));
+        let text = text.expect("the model reads") + &"\n".repeat(lines);
+        std::fs::write(models.join(name), text).expect("the model is written");
+    };
+    for entry in std::fs::read_dir(top().join("quint")).expect("the models list") {
+        let name = entry.expect("the models list").file_name();
+        padded(name.to_str().expect("a model's name is UTF-8"), 0);
+    }
+    let families = [
+        ("standbys.qnt", "standbys-safety"),
+        ("tenure.qnt", "tenure-safety"),
+    ];
+    for (model, case) in families {
+        let named = words(&["--case", case]);
+        padded(model, 140_000);
+        let unroomed = refusals(|| limited(ROOM, || run(&scratch.0, &named)));
+        assert_eq!(unroomed, (NO_ROOM, 1), "{case}");
+        padded(model, 300_000);
+        crate::quint_check::dispatch::no_room();
+        assert_eq!(run(&scratch.0, &named), 2, "{case}: a model past the bound");
+        padded(model, 0);
+    }
 }

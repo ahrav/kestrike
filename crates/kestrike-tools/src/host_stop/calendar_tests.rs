@@ -1,4 +1,4 @@
-use super::posix_seconds;
+use super::{civil_from_days, days_from_civil, days_in, posix_seconds};
 
 /// Each calendar second reads as its POSIX seconds, and a second `time.strptime` refuses reads as
 /// none: values recorded from `calendar.timegm(time.strptime(text, format))`, `format` being
@@ -32,4 +32,59 @@ fn a_calendar_second_is_its_posix_seconds_and_a_missing_day_is_none() {
     for (text, seconds) in cases {
         assert_eq!(posix_seconds(text), seconds, "{text}");
     }
+}
+
+#[test]
+fn each_day_of_the_years_1_to_9999_converts_both_ways() {
+    let first = days_from_civil(1, 1, 1).unwrap();
+    let last = days_from_civil(9999, 12, 31).unwrap();
+    assert_eq!(
+        (first, days_from_civil(1970, 1, 1), last),
+        (-719_162, Some(0), 2_932_896)
+    );
+    let mut expected = (1, 1, 1);
+    for day in first..=last {
+        let date = civil_from_days(day);
+        assert_eq!(date, expected, "day {day}");
+        assert_eq!(days_from_civil(date.0, date.1, date.2), Some(day));
+        let (year, month, of_month) = date;
+        expected = if of_month < days_in(year, month).unwrap() {
+            (year, month, of_month + 1)
+        } else if month < 12 {
+            (year, month + 1, 1)
+        } else {
+            (year + 1, 1, 1)
+        };
+    }
+}
+
+#[test]
+fn each_end_of_the_day_offsets_converts_both_ways_and_the_days_beyond_are_none() {
+    let ends = [
+        (i64::MIN, (-25_252_734_927_764_585, 6, 7)),
+        (i64::MIN + 1, (-25_252_734_927_764_585, 6, 8)),
+        (i64::MIN / 86_400, (-292_277_022_657, 1, 28)),
+        (i64::MAX / 86_400, (292_277_026_596, 12, 4)),
+        (
+            i64::try_from(u64::MAX / 86_400).unwrap(),
+            (584_554_051_223, 11, 9),
+        ),
+        (i64::MAX - 1, (25_252_734_927_768_524, 7, 26)),
+        (i64::MAX, (25_252_734_927_768_524, 7, 27)),
+    ];
+    for (day, date) in ends {
+        assert_eq!(civil_from_days(day), date, "day {day}");
+        let (year, month, of_month) = date;
+        assert_eq!(
+            days_from_civil(year, month, of_month),
+            Some(day),
+            "day {day}"
+        );
+    }
+    let after = days_from_civil(25_252_734_927_768_524, 7, 28);
+    assert_eq!(after, None, "the day behind the last offset");
+    let before = days_from_civil(-25_252_734_927_764_585, 6, 6);
+    assert_eq!(before, None, "the day ahead of the first offset");
+    assert_eq!(days_from_civil(i64::MAX, 12, 31), None);
+    assert_eq!(days_from_civil(i64::MIN, 1, 1), None);
 }

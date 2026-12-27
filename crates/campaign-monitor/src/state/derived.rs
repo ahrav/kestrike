@@ -107,13 +107,25 @@ impl Derived {
             .iter()
             .map(|sample| sample.attempts)
             .collect();
+        let group_keys = snapshot
+            .failure_groups
+            .iter()
+            .map(FailureGroup::key)
+            .collect();
         let altered = sanitize(&mut snapshot, &mut signals, &unclean);
         let from_jobs = if unclean.is_empty() {
             from_jobs
         } else {
             FromJobs::new(&snapshot)
         };
-        let mut derived = Self::build(snapshot, signals, from_jobs, attempts, history_error);
+        let mut derived = Self::build(
+            snapshot,
+            signals,
+            from_jobs,
+            group_keys,
+            attempts,
+            history_error,
+        );
         derived.altered = altered;
         derived
     }
@@ -121,10 +133,13 @@ impl Derived {
     /// Derives the rest from the sanitized `snapshot` and `signals` and the
     /// [`FromJobs`] values of its job rows: the jobs each signal names, the
     /// job flags and display order, and the per-row facts of each tab.
+    /// `group_keys` holds each failure group's key as fetched, so two
+    /// groups that sanitizing makes read alike keep their own keys.
     fn build(
         snapshot: Snapshot,
         signals: Vec<Signal>,
         from_jobs: FromJobs,
+        group_keys: Vec<String>,
         attempts: Vec<u64>,
         history_error: Option<String>,
     ) -> Self {
@@ -199,20 +214,17 @@ impl Derived {
             .collect();
         keys[Tab::Profiles.index()] = profile_keys;
         texts[Tab::Profiles.index()] = profile_texts;
-        keys[Tab::Findings.index()] = snapshot
-            .failure_groups
-            .iter()
-            .map(FailureGroup::key)
-            .collect();
+        keys[Tab::Findings.index()] = group_keys;
         texts[Tab::Findings.index()] = snapshot
             .failure_groups
             .iter()
             .map(|group| {
                 format!(
-                    "{} {} {} {} {}",
+                    "{} {} {} {} {} {}",
                     group.kind,
                     group.identity.as_deref().unwrap_or(""),
                     group.cause.as_deref().unwrap_or(""),
+                    group.reason.as_deref().unwrap_or(""),
                     group.profiles.join(" "),
                     group.findings.join(" ")
                 )

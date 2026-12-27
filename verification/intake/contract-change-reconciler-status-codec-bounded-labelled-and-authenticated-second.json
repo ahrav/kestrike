@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reconciler-status-codec-bounded-labelled-and-authenticated-second",
+  "kind": "contract-change",
+  "changed": "The invariant of reconciler-status-codec-bounded-labelled-and-authenticated in verification/obligations.json lists every owed break of the written list: it names the link steps from 2 to 3 and from 3 to 4 and the report steps from 3 to 4 and from 4 to 5, where it named the link step from 2 to 3 and the report step from 3 to 4. The two new steps carry the side-list flag of an owner's report entry: report schema 5 and link version 4. The copy of the last landed build holds the format set of the parent of that change, so its watermark row reads formats 2 to 3 and writes format 2, as that build's table does, and it holds no status row, since the status left the table before that build.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reconciler-status-codec-bounded-labelled-and-authenticated",
+    "reason": "Its invariant states the list of breaks, and the listed cases of failover::rollout::tests::landed judge the copy against this build's table: with the copy at link 3 and report 4 and this build at link 4 and report 5, the case the_last_landed_build_and_this_build_are_compatible_outside_the_recorded_breaks fails without the two new owed rows, by the lines \"Link 3 to 4 is refused with no break that holds its two rows\" and \"Report 4 to 5 is refused with no break that holds its two rows\". No migration between the versions exists, so each row names its migration as owed."
+  }
+}

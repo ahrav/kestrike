@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-takeover-cas-mints-one-tenure-end-write-back",
+  "kind": "contract-change",
+  "changed": "Reconciler::end reads the shard record, writes the volume record and now writes the shard record back unchanged at the version of that first read (SHARD-BARRIER in failover::reconcile); it returns its witness behind that commit alone, and Conflict where another write moved the record. It had read the shard record a second time and written nothing. The takeover fence's end is such an end. A same-host restart that read the shard record ahead of it now loses its bump to the moved version, where its bump committed and the takeover's CAS lost; the takeover then commits. The clause that a bump between the takeover's read and its CAS refuses the CAS stays, for a bump that reads the record behind the fence. An end of another host's entry moves the version too, so an owner's restart that read ahead of it ends one run held and opens warm in the next.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-takeover-cas-mints-one-tenure",
+    "reason": "The invariant states the change in \"fails its own bump's version condition behind that end\". failover::takeover::tests::a_same_host_restart_and_a_takeover_race_the_record_and_the_loser_stops runs the restart's record reads ahead of the fence and its bump behind it, in both orders against the CAS. failover::takeover::tests::a_bump_between_the_takeovers_read_and_its_compare_and_swap_refuses_the_takeover holds the kept clause and a_restart_that_reads_the_shard_behind_the_fences_end_refuses_at_the_volume_reread the reread that keeps a restart from it, failover::takeover::tests::a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_back the fence's unanswered write-back, and host::incarnation::tests::an_end_of_another_host_s_attach_refuses_the_owner_s_bump_and_the_next_run_opens_warm the healthy owner."
+  }
+}

@@ -31,11 +31,16 @@ impl TornWriteFields {
     /// The fields of `raw`'s namespace page, or `None` unless `facts` carry
     /// the EBS vendor ID and model text.
     pub fn decode(raw: &IdentifyRaw, facts: &IdentifyFacts) -> Option<Self> {
+        Self::of_page(raw.namespace(), facts)
+    }
+
+    /// [`decode`](Self::decode) over the bytes of a namespace page, which a
+    /// comparison in place reads with no capture.
+    pub(crate) fn of_page(page: &[u8; IDENTIFY_LEN], facts: &IdentifyFacts) -> Option<Self> {
         let ebs = ControllerIdentity::EBS;
         if facts.vendor_id != ebs.pci.0 || facts.model != ebs.model {
             return None;
         }
-        let page = raw.namespace();
         let at = |offset: usize| VENDOR_SPECIFIC + offset;
         Some(Self {
             unit: u16::from_le_bytes([page[at(256)], page[at(257)]]),

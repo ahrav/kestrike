@@ -44,6 +44,8 @@ struct Told {
     at_us: Option<u64>,
     host_time: Option<bool>,
     bytes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused_as: Option<String>,
 }
 
 /// `host_time == true` identifies `at_us` as a reading in the host's time namespace.
@@ -65,6 +67,8 @@ pub(crate) enum Replied {
     Miss,
     Refused,
     Error,
+    /// The `mismatched` reply conveys the owner's `Mismatched` judgment for the read.
+    Mismatched,
     Foreign,
 }
 
@@ -76,6 +80,11 @@ pub(crate) struct Reply {
 
 pub(crate) trait Call {
     fn call(&mut self, request: Request) -> Result<Reply, String>;
+
+    #[cfg(test)]
+    fn refused_as(&self) -> Option<&str> {
+        None
+    }
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
@@ -144,8 +153,19 @@ fn object<'a, T: Deserialize<'a>>(line: &'a str) -> Result<T, String> {
     serde_json::from_str(line).map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
 pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
+    stated_reply(line, id).map(|(reply, _)| reply)
+}
+
+pub(crate) fn stated_reply(line: &str, id: u64) -> Result<(Reply, Option<String>), String> {
     let told: Told = object(line).map_err(|error| format!("the reply: {error}"))?;
+    if told.refused_as.is_some() && told.outcome != "refused" {
+        return Err(format!(
+            "the reply states a refusal's status beside the outcome {:?}",
+            told.outcome
+        ));
+    }
     if told.form != FORM || told.id != id {
         return Err(format!(
             "the reply is of form {} and id {}",
@@ -158,6 +178,7 @@ pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
         ("miss", None, (None, None), None) => Replied::Miss,
         ("refused", None, (None, None), None) => Replied::Refused,
         ("error", None, (None, None), None) => Replied::Error,
+        ("mismatched", None, (None, None), None) => Replied::Mismatched,
         ("foreign", None, (None, None), None) => Replied::Foreign,
         ("hit" | "error", Some(version), (Some(_), _) | (None, None), Some(bytes)) => {
             Replied::Hit {
@@ -169,10 +190,11 @@ pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
         }
         _ => return Err(format!("the reply's outcome {:?}", told.outcome)),
     };
-    Ok(Reply {
+    let reply = Reply {
         session: told.session,
         replied,
-    })
+    };
+    Ok((reply, told.refused_as))
 }
 
 /// `Desk` checks each request's form, run, and cycle before starting the requested operation.
@@ -181,6 +203,7 @@ pub(crate) struct Desk {
     cycle: u64,
     session: u64,
     flight: Option<u64>,
+    refused_as: Option<String>,
 }
 
 impl Desk {
@@ -190,11 +213,17 @@ impl Desk {
             cycle,
             session,
             flight: None,
+            refused_as: None,
         }
     }
 
     pub(crate) fn busy(&self) -> bool {
         self.flight.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stating(&mut self, refused_as: Option<String>) {
+        self.refused_as = refused_as;
     }
 
     fn told(&self, id: u64, outcome: &str, hit: Option<(Verified, Option<Stamp>)>) -> String {
@@ -215,6 +244,7 @@ impl Desk {
             at_us: stamp.map(|stamp| stamp.at_us),
             host_time: stamp.map(|stamp| stamp.host_time),
             bytes,
+            refused_as: (self.refused_as.clone()).filter(|_| outcome == "refused"),
         };
         let mut line = serde_json::to_string(&told).unwrap_or_default();
         line.push('\n');
@@ -246,12 +276,13 @@ impl Desk {
             class: usize::try_from(asked.class).map_err(|_| "the request's class")?,
         };
         self.flight = Some(asked.id);
+        super::holds::asked(asked.id, request);
         Ok(ops
             .start(asked.id, request)
             .map(|outcome| self.ended(outcome, None, None)))
     }
 
-    /// An `error` reply carries the version and bytes when `verified` is present.
+    /// An `error` reply carries the version and bytes when `verified` is present. For a `Mismatched` get, `ended` sends that reply when `verified` is `Some` and `mismatched` when `verified` is `None`.
     pub(crate) fn ended(
         &mut self,
         outcome: Outcome,
@@ -259,14 +290,19 @@ impl Desk {
         stamp: Option<Stamp>,
     ) -> String {
         let id = self.flight.take().unwrap_or(0);
-        match (verified, outcome) {
+        let line = match (verified, outcome) {
             (Some(verified), Outcome::Hit) => self.told(id, "hit", Some((verified, stamp))),
-            (Some(verified), Outcome::Error) => self.told(id, "error", Some((verified, stamp))),
+            (Some(verified), Outcome::Error | Outcome::Mismatched) => {
+                self.told(id, "error", Some((verified, stamp)))
+            }
             (_, Outcome::Acked) => self.told(id, "acked", None),
             (_, Outcome::Miss) => self.told(id, "miss", None),
             (_, Outcome::Refused) => self.told(id, "refused", None),
-            (_, Outcome::Hit | Outcome::Error) => self.told(id, "error", None),
-        }
+            (None, Outcome::Mismatched) => self.told(id, "mismatched", None),
+            (None, Outcome::Hit | Outcome::Error) => self.told(id, "error", None),
+        };
+        self.refused_as = None;
+        line
     }
 }
 
@@ -312,6 +348,12 @@ impl Server {
         self.inbox.clear();
         self.outbox.clear();
         self.sent = 0;
+        super::holds::left();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stating(&mut self, refused_as: Option<String>) {
+        self.desk.stating(refused_as);
     }
 
     /// Queues the reply of the operation in flight on the connection that asked it. Where that client left, the write fails and `hang_up` drops the reply.
@@ -321,11 +363,14 @@ impl Server {
         verified: Option<Verified>,
         stamp: Option<Stamp>,
     ) {
+        let flight = self.desk.flight;
         let reply = self.desk.ended(outcome, verified, stamp);
-        if self.stream.is_some() {
+        let queued = self.stream.is_some();
+        if queued {
             self.outbox = reply.into_bytes();
             self.sent = 0;
         }
+        super::holds::answered(flight, outcome, queued.then_some(self.outbox.len()));
     }
 
     fn accepted(&mut self) -> std::io::Result<()> {
@@ -359,6 +404,7 @@ impl Server {
                 Ok(sent) if self.sent + sent == self.outbox.len() => {
                     self.outbox.clear();
                     self.sent = 0;
+                    super::holds::written();
                 }
                 Ok(sent) => self.sent += sent,
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
@@ -540,6 +586,8 @@ pub(crate) struct Remote<C: FnMut() -> Option<u64>> {
     clock: C,
     span_us: u64,
     end_us: u64,
+    #[cfg(test)]
+    refused_as: Option<String>,
 }
 
 impl<C: FnMut() -> Option<u64>> Remote<C> {
@@ -609,6 +657,8 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             clock,
             span_us,
             end_us,
+            #[cfg(test)]
+            refused_as: None,
         };
         remote.sent(asked_line(PROBE, ("", cycle), SESSION, (0, 0, 0)).as_bytes())?;
         let probed = remote.unchecked(PROBE)?;
@@ -720,7 +770,12 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         }
         line.pop();
         let text = std::str::from_utf8(&line).map_err(|_| "the reply's text")?;
-        parse_reply(text, id)
+        let (reply, _stated) = stated_reply(text, id)?;
+        #[cfg(test)]
+        {
+            self.refused_as = _stated;
+        }
+        Ok(reply)
     }
 
     fn received(&mut self, id: u64) -> Result<Reply, String> {
@@ -766,7 +821,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
 }
 
 impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
-    /// `settle` pairs the caller's `id` with the outcome in `ended`; `send` assigns the wire id.
+    /// `settle` pairs the caller's `id` with the outcome in `ended`; `send` assigns the wire id. A get ends `Mismatched` when its reply is an `error` with a version and bytes, or a `mismatched`.
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
         match self.send(request) {
             Ok(wire) => {
@@ -781,28 +836,45 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
         let Some((id, wire, op)) = self.pending.take() else {
             return;
         };
-        let read = op == Op::Get;
         let outcome = match self.reply(wire) {
-            Ok(reply) => match reply.replied {
-                Replied::Acked if !read => Outcome::Acked,
-                Replied::Hit {
-                    bytes,
-                    judged_error: false,
-                    ..
-                } if read && !bytes.is_empty() => Outcome::Hit,
-                Replied::Miss if read => Outcome::Miss,
-                Replied::Refused => Outcome::Refused,
-                _ => Outcome::Error,
-            },
+            Ok(reply) => outcome(op, &reply.replied),
             Err(_) => Outcome::Error,
         };
         ended.push((id, outcome));
     }
 }
 
+pub(crate) fn outcome(op: Op, replied: &Replied) -> Outcome {
+    let read = op == Op::Get;
+    match replied {
+        Replied::Acked if !read => Outcome::Acked,
+        Replied::Hit {
+            bytes,
+            judged_error: false,
+            ..
+        } if read && !bytes.is_empty() => Outcome::Hit,
+        Replied::Hit {
+            judged_error: true, ..
+        } if read => Outcome::Mismatched,
+        Replied::Mismatched if read => Outcome::Mismatched,
+        Replied::Miss if read => Outcome::Miss,
+        Replied::Refused => Outcome::Refused,
+        _ => Outcome::Error,
+    }
+}
+
 impl<C: FnMut() -> Option<u64>> Call for Remote<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
+        #[cfg(test)]
+        {
+            self.refused_as = None;
+        }
         let id = self.send(request)?;
         self.reply(id)
+    }
+
+    #[cfg(test)]
+    fn refused_as(&self) -> Option<&str> {
+        self.refused_as.as_deref()
     }
 }

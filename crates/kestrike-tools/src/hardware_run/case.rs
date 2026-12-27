@@ -1,6 +1,31 @@
 //! [`Execution::run_case`] runs one case of a role: its two listings, the checks of its inputs and
 //! its predecessor's readiness, its start under supervision, its end, and the verdicts that decide
 //! whether the case fails the role.
+//!
+//! The case reads the mappings file its inputs name once ahead of its start and, where the
+//! supervision of a started case returns with no error, once behind it, each through the host
+//! module's bounded reader. A file that reader refuses ahead of the start leaves the case
+//! unstarted. One it refuses behind the case fails the role and records a null digest, and its
+//! sentence is the role's first failure only where no earlier failure stands. An error of
+//! supervision behind the start leaves the case's entry without `mappings_after`. The lane keeps
+//! no descriptor between the two reads: the two digests it records compare the bytes the two
+//! reads returned, and what the path held between them is not the lane's to show.
+//!
+//! The lane's memory does not follow the length of a file that a case's profile or its inputs
+//! name, or that its executable writes ahead of the case's start. The digest of the abrupt-death
+//! evidence is taken over a streamed read through a block of fixed size, so the entry's `evidence`
+//! holds the SHA-256 of every byte of a file of any length. Each listing is read through the host
+//! module's reader with a bound, which stops one byte past [`LISTING_BYTES`], and a longer one
+//! fails the role and leaves the case unstarted, with neither count recorded. A case's two
+//! transcripts are read whole behind the start, and the observer's log is read whole ahead of the
+//! start and behind it.
+//!
+//! A case whose entry records a mappings file starts with [`RECORD_SHA256`] set to the digest of
+//! the read ahead of its start, the `sha256` of the entry's `mappings`, so the case can hold the
+//! record it acts on to the one the lane read. The lane sets the variable itself, as it sets
+//! `KESTRIKE_EPISODE`: the value is no input of the case, the entry's `inputs` do not hold it, and
+//! a case with no mappings file starts without the variable whatever the lane's own environment
+//! holds under the name.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -13,7 +38,7 @@ use super::entry::object;
 use super::lane::Case;
 use super::role::{Execution, Halt};
 use crate::environ::Environ;
-use crate::hardware_host::{self as hh, read};
+use crate::hardware_host::{self as hh, MappingsRefusal, read};
 use crate::hardware_lane::{self as hl, CHANNEL, MAPPINGS_FORMAT, PATH_INPUTS};
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -21,6 +46,20 @@ use crate::python::{repr, truthy};
 use crate::selector::parse_summaries;
 use crate::test_run::{Supervised, supervise};
 use crate::text::{Text, text};
+
+/// The most bytes of a listing the lane reads. A listing is what the test executable prints for
+/// `--list --exact <id>`: one line of the id and seven bytes more for each test of that name, and
+/// libtest's count line. The whole listing of the longest id of the committed manifest is under
+/// 200 bytes. 1 MiB stands some five thousand times above that, so no listing of a manifest's
+/// case meets it, and it holds the lane's read of a listing to that size whatever the executable
+/// prints.
+const LISTING_BYTES: usize = 1 << 20;
+
+/// The variable under which a case gets the SHA-256 the lane recorded of its mappings file ahead
+/// of its start, as 64 lowercase hexadecimal digits. The hardware release case reads it under this
+/// name (`crates/kestrike/src/bind/group_hardware_tests.rs`), and the manifest check refuses a case
+/// or a role's `env` that names it.
+const RECORD_SHA256: &str = "KESTRIKE_RECORD_SHA256";
 
 fn string(value: &Value) -> Text {
     match value {
@@ -108,8 +147,19 @@ impl Execution<'_> {
             };
             let wanted = text!(id, ": test");
             let listed = if status == 0 {
-                let lines = read(&out).unwrap_or_default();
+                let Ok(lines) = hh::read_within(&out, LISTING_BYTES) else {
+                    self.fail(text!(
+                        id,
+                        " has a listing at ",
+                        Text::from_os(out.as_os_str()).repr(),
+                        " that is longer than ",
+                        LISTING_BYTES,
+                        " bytes"
+                    ));
+                    return Ok(());
+                };
                 let count = lines
+                    .unwrap_or_default()
                     .splitlines()
                     .iter()
                     .filter(|line| **line == wanted)
@@ -164,7 +214,7 @@ impl Execution<'_> {
         {
             let path =
                 value_of(&environment, &evidence).unwrap_or_else(|| Text::from("/nonexistent"));
-            let mut file = match evidence_file(&path) {
+            let file = match evidence_file(&path) {
                 Ok(Some(file)) => file,
                 Ok(None) => {
                     let unrun = text!("no abrupt-death evidence named by ", &evidence);
@@ -174,11 +224,10 @@ impl Execution<'_> {
                 }
                 Err(error) => return Err(self.faulted(unread(&path, &error))),
             };
-            let mut bytes = Vec::new();
-            if let Err(error) = std::io::Read::read_to_end(&mut file, &mut bytes) {
-                return Err(self.faulted(unread(&path, &error)));
-            }
-            let digest = crate::python::hexdigest(&bytes);
+            let digest = match crate::guest_binder::sha256(&file) {
+                Ok(digest) => digest,
+                Err(error) => return Err(self.faulted(unread(&path, &error))),
+            };
             let mut named = Object::new();
             named.insert("path", Value::String(path));
             named.insert("sha256", Value::String(Text::from(digest)));
@@ -193,22 +242,6 @@ impl Execution<'_> {
             self.fail(text!(id, " unrun: ", unrun));
             return Ok(());
         }
-        for name in PATH_INPUTS {
-            if inputs.iter().any(|input| *input == name) {
-                let value = value_of(&environment, &Text::from(name)).unwrap_or_default();
-                if !value.as_bytes().starts_with(b"/") {
-                    self.fail(text!(
-                        id,
-                        " names a relative ",
-                        name,
-                        " ",
-                        value.repr(),
-                        "; the lane takes an absolute path"
-                    ));
-                    return Ok(());
-                }
-            }
-        }
         let role = self.role().clone();
         let mut declared: Vec<Text> = inputs.clone();
         if let Some(Value::Object(env)) = role.get("env") {
@@ -216,6 +249,26 @@ impl Execution<'_> {
         }
         declared.sort_by(|a, b| a.code_points().cmp(b.code_points()));
         declared.dedup();
+        // A path input selects the case's mappings file whichever of the case and its role's `env`
+        // names it, since the case is given the names of both.
+        let selectors: Vec<&str> = PATH_INPUTS
+            .into_iter()
+            .filter(|name| declared.iter().any(|input| *input == *name))
+            .collect();
+        for name in &selectors {
+            let value = value_of(&environment, &Text::from(*name)).unwrap_or_default();
+            if !value.as_bytes().starts_with(b"/") {
+                self.fail(text!(
+                    id,
+                    " names a relative ",
+                    *name,
+                    " ",
+                    value.repr(),
+                    "; the lane takes an absolute path"
+                ));
+                return Ok(());
+            }
+        }
         let mut given = Object::new();
         for name in &declared {
             if let Some(value) = value_of(&environment, name) {
@@ -227,15 +280,22 @@ impl Execution<'_> {
             Ok(path) => path,
             Err(fault) => return Err(self.faulted(fault)),
         };
-        let facts = match &path {
-            Value::String(path) => path.to_os().and_then(|path| hh::mappings_facts(&path)),
-            _ => None,
+        let facts = match named_mappings(&path) {
+            Ok(facts) => facts,
+            Err(refused) => {
+                entry.insert("mappings", Value::Null);
+                self.fail(text!(
+                    id,
+                    " names a mappings file at ",
+                    repr(&path),
+                    " that ",
+                    refused.to_string()
+                ));
+                return Ok(());
+            }
         };
         entry.insert("mappings", facts.map_or(Value::Null, Value::Object));
-        let names_path = PATH_INPUTS
-            .iter()
-            .any(|name| inputs.iter().any(|input| *input == *name));
-        if names_path {
+        if !selectors.is_empty() {
             match hl::mappings_identity(entry) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -318,6 +378,12 @@ impl Execution<'_> {
             }
         }
         crate::environ::set(&mut env, "KESTRIKE_EPISODE", self.args.episode.clone());
+        if let Some(Value::Object(facts)) = entry.get("mappings")
+            && let Some(Value::String(digest)) = facts.get("sha256")
+            && let Some(digest) = digest.to_os()
+        {
+            crate::environ::set(&mut env, RECORD_SHA256, digest);
+        }
         let arguments = match hl::case_arguments(case) {
             Ok(arguments) => arguments,
             Err(fault) => return Err(self.faulted(fault)),
@@ -372,9 +438,18 @@ impl Execution<'_> {
             &stderr,
         );
         if matches!(started, Ok(Some(_))) {
-            let after_facts = match hl::mappings_path(&given) {
-                Ok(Value::String(path)) => path.to_os().and_then(|path| hh::mappings_facts(&path)),
-                _ => None,
+            let after_facts = match named_mappings(&path) {
+                Ok(facts) => facts,
+                Err(refused) => {
+                    self.fail(text!(
+                        id,
+                        " ended with a mappings file at ",
+                        repr(&path),
+                        " that ",
+                        refused.to_string()
+                    ));
+                    None
+                }
             };
             entry.insert(
                 "mappings_after",
@@ -484,6 +559,17 @@ impl Execution<'_> {
             _ => Value::Null,
         };
         entry.insert("closed", closed.clone());
+        // The lane's hold writes `stopped` where the census of the ending step finds a member in
+        // the group of a leader that has ended. Where the group is gone behind the hold's stop,
+        // the entry gains no `custody`. The judge turns down each entry that holds `stopped`, so
+        // a case that would pass with it fails the role here, in either kind of role.
+        let halted = entry.get("stopped").map(|proof| {
+            text!(
+                id,
+                "'s process group was stopped by the lane: ",
+                string(proof)
+            )
+        });
         if role.get("kill").is_some() {
             if entry.get("custody").is_some() && entry.get("killed").is_some() {
                 self.fail(text!(id, "'s process group outlived its scheduled SIGKILL"));
@@ -494,6 +580,8 @@ impl Execution<'_> {
                     " was not killed at its declared point; exit ",
                     shown
                 ));
+            } else if let Some(halted) = halted {
+                self.fail(halted);
             } else if !missing.is_empty() {
                 self.fail(text!(id, " lacks witnesses ", repr(&names(&missing))));
             }
@@ -530,6 +618,10 @@ impl Execution<'_> {
             self.fail(text!(id, " left descendants running"));
             return Ok(());
         }
+        if let Some(halted) = halted {
+            self.fail(halted);
+            return Ok(());
+        }
         if !missing.is_empty() {
             self.fail(text!(id, " lacks witnesses ", repr(&names(&missing))));
             return Ok(());
@@ -555,6 +647,20 @@ impl Execution<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// `named_mappings` reads the mappings file that `path` names through [`hh::mappings_read`]. It
+/// returns `Ok(None)` where `path` is no text or names no path the system can spell, and else the
+/// reader's answer: the file's facts, `Ok(None)` for a file the reader cannot read or that is no
+/// regular file, or the reader's refusal of a file longer than the format's byte limit or of a
+/// read that returns another count of bytes than the size reported ahead of it.
+fn named_mappings(path: &Value) -> Result<Option<Object>, MappingsRefusal> {
+    match path {
+        Value::String(path) => path
+            .to_os()
+            .map_or(Ok(None), |path| hh::mappings_read(&path)),
+        _ => Ok(None),
     }
 }
 

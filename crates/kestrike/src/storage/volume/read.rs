@@ -14,7 +14,9 @@
 use std::ops::Range;
 
 use super::super::allocation::AllocationId;
-use super::super::device::{Buffer, CommandToken, IO_UNIT, ReadDone, SourceRange};
+#[cfg(kani)]
+use super::super::device::IO_UNIT;
+use super::super::device::{Buffer, CommandToken, ReadDone, SourceRange};
 use super::super::extent::ExtentLocator;
 use super::super::lease::ExtentLease;
 use super::super::os::Platform;
@@ -22,6 +24,20 @@ use super::super::record::{
     Crc32c, ExpectedHeader, HeaderMismatch, RecordIdentity, RecordLayout, RunningCrc, ZeroRuns,
     window_crc,
 };
+
+/// Identifies the reader for a read. Read records encode an absent holder as `u16::MAX`; [`Holder::new`] decodes that sentinel as `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Holder(u16);
+
+impl Holder {
+    pub(crate) fn new(id: u16) -> Option<Self> {
+        (id != u16::MAX).then_some(Self(id))
+    }
+
+    pub(super) fn stored(holder: Option<Self>) -> u16 {
+        holder.map_or(u16::MAX, |holder| holder.0)
+    }
+}
 
 /// A live read operation: a slot in the volume's operation array and the generation that slot had when the operation began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,6 +68,7 @@ pub enum ReadRefusal {
     OpsExhausted,
     /// The lease is over another storage's object.
     ForeignLease,
+    HolderRights,
     /// The volume closed, it has not passed its attach gate, its serving authority refused the read, or the storage left its live phase.
     Closed,
     /// The volume is lost: the device is gone, a tick, a `close` or a submit's driver call unwound, or the refusal of this read's first command lost it.
@@ -337,6 +354,7 @@ pub(super) struct ReadRecord<'a> {
     /// The object whose count holds this operation's right, released when the record frees.
     /// `None` marks a raw read, built only under `cfg(test)` by `read_raw`, whose caller keeps the extent; [`Volume::read`](super::Volume::read) stores its record with the right already taken.
     pub(super) right: Option<AllocationId>,
+    pub(super) holder: u16,
     /// The object's extent sequence, for an object of several extents; `start_unit`, `end` and the expected header's position and units describe its current extent.
     pub(super) sequence: Option<Sequence>,
 }
@@ -624,6 +642,11 @@ impl ReadRecord<'_> {
             .is_some_and(|sequence| self.expected.position.index + 1 < sequence.count)
     }
 
+    /// Whether the current command carries the read's whole record: the read names one direct extent, and the command starts at the record's first byte and reaches `end`.
+    pub(super) fn whole(&self) -> bool {
+        self.sequence.is_none() && self.command.offset == 0 && !self.command.leaves(self.end)
+    }
+
     /// Whether a tick has work for the operation: bytes to verify, an outcome to deliver, a granted command to submit, or, once the volume `closed`, a next command to end `Quiesced`; a record whose submit unwound waits for the proven stop.
     pub(super) fn has_work(&self, closed: bool) -> bool {
         !matches!(self.place(closed), Place::Outside)
@@ -736,11 +759,6 @@ impl Command {
             .min(layout.chunk_count())
     }
 
-    /// Units the command's bytes touch: a read that ends at its record's last sector touches its last unit in part.
-    pub(super) fn units(&self) -> u32 {
-        self.len.div_ceil(IO_UNIT as u32)
-    }
-
     /// Where payload bytes `span`, which this command holds, lie in its buffer.
     pub(super) fn in_buffer(&self, layout: &RecordLayout, span: &Range<u64>) -> Range<usize> {
         let header = layout.header_bytes() as u64;
@@ -839,7 +857,7 @@ impl<'a> Verifying<'a> {
 /// Bounded proofs that the read command planning chain hands off only bytes
 /// of the payload its verified header names.
 ///
-/// Each harness runs with `cargo kani -p kestrike --exact --harness <name>`;
+/// Each harness runs with `cargo kani -p kestrike --lib --exact --harness <name>`;
 /// its cover statements prove the assumptions leave the boundary cases
 /// reachable, and Kani's default unwind, overflow and arithmetic checks stay
 /// enabled. The layout is the one `claimed_layout` in `storage::record::header`

@@ -4,12 +4,13 @@
 //! form, a word row with no key, an unknown key or cut, an empty mark, a mark in both `in` and `out`,
 //! a zero `count`, a single-mark `order`, or a `nonempty` other than `true`.
 
-use std::fs::{File, OpenOptions};
-use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
 
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::verify_receipts::SOURCE_BYTES;
+use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat2};
 
 use super::cuts::{Cut, Step};
 use super::tables;
@@ -76,34 +77,56 @@ impl Row {
 /// row in table order, each with the row's index from 0.
 pub(crate) fn table(name: &str) -> Result<Table, Vec<String>> {
     read_table(
-        &tables().join(format!("{name}.json")),
+        &tables(),
+        Path::new(&format!("{name}.json")),
         &format!("tables/{name}.json"),
     )
 }
 
-/// `read_table` reads the table at `path` and names it `shown` in each refusal line.
-pub(super) fn read_table(path: &Path, shown: &str) -> Result<Table, Vec<String>> {
-    let text = read_file(path).map_err(|error| vec![format!("{shown}: {error}")])?;
+/// `shown` labels the table in refusal messages.
+pub(super) fn read_table(root: &Path, path: &Path, shown: &str) -> Result<Table, Vec<String>> {
+    let text = read_file(root, path).map_err(|error| vec![format!("{shown}: {error}")])?;
     read_text(shown, &text)
 }
 
-/// `read_file` opens `path` once in nonblocking mode and rejects a symlink at the final component. It
-/// checks that the opened file is regular and reads through the same descriptor.
-pub(super) fn read_file(path: &Path) -> Result<String, String> {
-    let mut file: File = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|error| format!("no regular file: {error}"))?;
+pub(super) fn read_file(root: &Path, path: &Path) -> Result<String, String> {
+    let refused = |error| format!("no regular file: {}", io::Error::from(error));
+    let root = open(
+        root,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(refused)?;
+    let file = File::from(
+        openat2(
+            &root,
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        )
+        .map_err(refused)?,
+    );
     let status = file
         .metadata()
         .map_err(|error| format!("no regular file: {error}"))?;
     if !status.is_file() {
         return Err("no regular file".to_owned());
     }
+    bounded(file, SOURCE_BYTES)
+}
+
+/// `bounded` uses the first byte beyond `limit` to distinguish an oversized source from one exactly
+/// `limit` bytes long.
+pub(super) fn bounded(source: impl Read, limit: u64) -> Result<String, String> {
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    source
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
         .map_err(|error| format!("the read fails: {error}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("the file exceeds {limit} bytes"));
+    }
     String::from_utf8(bytes).map_err(|_| "no UTF-8".to_owned())
 }
 

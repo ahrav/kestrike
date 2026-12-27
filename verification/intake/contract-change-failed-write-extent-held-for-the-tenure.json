@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-failed-write-extent-held-for-the-tenure",
+  "kind": "contract-change",
+  "changed": "The invariant of failed-write-extent-held-for-the-tenure in verification/obligations.json gains the composed-owner stage beside the storage cases: its class reads a simulation result over the simulated device and the composed owner. On the stage, under watermarks with one payload unit that fails every write, the device fails every write command that covers the unit, at least one over three seeds and at most one in any tenure; at write_join 0 each write command carries one member and no tenure fails more than one FILL; at write_join 16,384 the write commands join members and one tenure's failed command fails more than one FILL and at most four; each serving tenure publishes a status entry, and no entry-scoped report row of the alarm catalog fires over a tenure's entries but handoff-due. The LIMITS state that the stage's only fault is the bad unit, that it counts a tenure's failed FILLs against the tenure's one failed command, and that it judges the alarm rows within one tenure. No production code changes with the record.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "failed-write-extent-held-for-the-tenure",
+    "reason": "The record states the stage's readings in its invariant and lists the fault case host::duties::read_fault_tests::storm::a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill_of_its_command among its tests."
+  }
+}

@@ -8,16 +8,19 @@
 //! [`read_committed`] follows symbolic links when reading checkout files.
 
 use std::fs::File;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::fault::Fault;
 use super::register::kind_at;
-use super::shared::{bounded_read, spelled};
+use super::shared::{Link, bounded_read, open_nowait, spelled};
 pub(super) use super::walk::Status;
 use super::walk::{self, Unopened};
 use crate::json::Text;
 use crate::text::text;
+
+/// The command and its arms share this byte limit for named evidence records.
+#[cfg(target_os = "linux")]
+const RECORD_LIMIT: u64 = 1 << 16;
 
 pub(super) fn named(evidence: &Path, name: &str) -> PathBuf {
     spelled(&evidence.join(name))
@@ -25,6 +28,10 @@ pub(super) fn named(evidence: &Path, name: &str) -> PathBuf {
 
 fn open(root: &Path, name: &Path, status: Status) -> Result<File, Unopened> {
     walk::open_with(&spelled(root), name, false, status, &mut |_| {})
+}
+
+pub(crate) fn open_named(root: &Path, name: &str) -> Result<File, Unopened> {
+    open(root, Path::new(name), kind_at)
 }
 
 /// `fault` is the fault of the file `name` below `root` that [`open`] left unopened: an `OSError`
@@ -104,6 +111,26 @@ pub(super) fn read_open(file: File, path: &Path, limit: u64) -> Result<Vec<u8>, 
     bounded_read(file, limit).map_err(|unread| Fault::unread(path, &unread))
 }
 
+/// `bytes_of` returns `Ok(None)` when `name` is absent from `evidence`.
+#[cfg(target_os = "linux")]
+pub(super) fn bytes_of(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, Fault> {
+    match opened(evidence, name)? {
+        Some(file) => read_open(file, &named(evidence, name), limit).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// `recorded` rejects symbolic links and reads `name` through a single file handle. It
+/// returns `None` for an absent entry.
+///
+/// # Errors
+///
+/// The entry is a link, fails to read, or exceeds [`RECORD_LIMIT`] bytes.
+#[cfg(target_os = "linux")]
+pub(super) fn recorded(evidence: &Path, name: &str) -> Result<Option<Vec<u8>>, Fault> {
+    bytes_of(evidence, name, RECORD_LIMIT)
+}
+
 /// # Errors
 ///
 /// `read_once` returns the fault of [`fault`] if [`open`] fails, including when a component of
@@ -132,10 +159,6 @@ pub(super) fn read_once_with(
 ///
 /// `read_committed` returns a system fault if the open fails and the fault of [`read_open`].
 pub(super) fn read_committed(path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .map_err(|error| Fault::system(path, &error))?;
+    let file = open_nowait(path, Link::Followed).map_err(|error| Fault::system(path, &error))?;
     read_open(file, path, limit)
 }

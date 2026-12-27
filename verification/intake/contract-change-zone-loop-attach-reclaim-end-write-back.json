@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-end-write-back",
+  "kind": "contract-change",
+  "changed": "Reconciler::end reads the shard record, writes the volume record and now writes the shard record back unchanged at the version of that first read (SHARD-BARRIER in failover::reconcile); it returns its witness behind that commit alone, and Conflict where another write moved the record. It had read the shard record a second time and written nothing. An end that finds its entry ended makes the same write. ZoneLoop keeps the entries whose write-back it committed and calls Reconciler::confirm_ends once ahead of the detach of any other ended entry, inside the tick's budget of writes, so a loop that stops between the end's two writes leaves no detach ahead of a write-back. The invariant states the rule, the restart, the refused and the unanswered write-back, the wait of a detach with no write left, and the count of writes of an end and of a detach; a designation that commits between an end's two writes now reads RefusedStandby where it read EndedNamed.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in \"an end writes the volume record and then writes the shard record back unchanged at the version of its first read\" and in \"a loop that starts between the two writes\". failover::reconcile_tests::a_flip_parked_at_the_version_an_end_read_is_refused_behind_the_returned_end parks a flip over the version an end read, for a live entry and for one found ended, and finds it refused behind the returned end; failover::reconcile_tests::an_end_whose_write_back_is_refused_or_unanswered_returns_no_witness holds the two other answers; the six cases of failover::zone_loop::tests::confirmed_ends hold the restart with a flip still parked, the refused end, one write-back for every ended entry of the survey, the three waits, and the owner's end under the fence with its write-back unanswered; failover::reconcile_deposition_tests::a_restart_bump_submitted_ahead_of_the_owners_end_is_refused_behind_it holds a same-host restart's parked bump."
+  }
+}

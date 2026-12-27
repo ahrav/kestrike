@@ -8,10 +8,12 @@ use std::collections::BTreeSet;
 
 use super::record::listed;
 use super::{
-    CELL_GRADES, DELEGATE, EXCEPTION_KEYS, GAMEDAY, KINDS, REAL_PATH, RESOLVED, acceptance_cell,
-    acceptance_stop, dated, dated_source, filled, same_person, worst,
+    CELL_GRADES, DELEGATE, EXCEPTION_KEYS, GAMEDAY, KINDS, OLDEST, REAL_PATH, RESOLVED,
+    RUNBOOKS_ITEM, RUNBOOKS_SOURCE, acceptance_cell, acceptance_stop, dated, dated_source, filled,
+    same_person, worst,
 };
 use crate::hit_gate::Refusal;
+use crate::host_stop::{civil_from_days, days_from_civil};
 use crate::json::{Object, Value};
 use crate::measurement_frame::text as nonempty;
 use crate::python;
@@ -20,7 +22,7 @@ use crate::text::{Text, text};
 /// The largest day number: the last day of the year 9999.
 const LAST_DAY: i64 = 3_652_059;
 
-/// The day number at which the count of [`civil_days`] is zero.
+/// The day number at which the count of [`days_from_civil`] is zero.
 const EPOCH_DAY: i64 = 719_163;
 
 /// The microseconds of one day, the unit in which [`aged`] counts a float age.
@@ -97,7 +99,7 @@ pub(super) fn day_number(date: &Text) -> Option<i64> {
     let date = date.to_str()?;
     let part = |at: std::ops::Range<usize>| date.get(at).and_then(|part| part.parse::<i64>().ok());
     let (year, month, day) = (part(0..4)?, part(5..7)?, part(8..10)?);
-    Some(civil_days(year, month, day) + EPOCH_DAY)
+    Some(days_from_civil(year, month, day)? + EPOCH_DAY)
 }
 
 /// `date_of` inverts [`day_number`], returning a `YYYY-MM-DD` date for `day` in `1..=LAST_DAY` and
@@ -106,41 +108,8 @@ pub(super) fn date_of(day: i64) -> Option<Text> {
     if !(1..=LAST_DAY).contains(&day) {
         return None;
     }
-    let (year, month, day) = civil_date(day - EPOCH_DAY);
+    let (year, month, day) = civil_from_days(day - EPOCH_DAY);
     Some(Text::from(format!("{year:04}-{month:02}-{day:02}")))
-}
-
-/// `civil_days` counts proleptic Gregorian days from the epoch identified by [`EPOCH_DAY`], using
-/// eras of 400 years that start on 1 March (Hinnant, *chrono-Compatible Low-Level Date Algorithms*,
-/// `days_from_civil`).
-fn civil_days(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let shifted = if month > 2 { month - 3 } else { month + 9 };
-    let day_of_year = (153 * shifted + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-/// `civil_date` converts a day offset from the epoch identified by [`EPOCH_DAY`] to `(year, month,
-/// day)` (Hinnant, *chrono-Compatible Low-Level Date Algorithms*, `civil_from_days`).
-fn civil_date(days: i64) -> (i64, i64, i64) {
-    let days = days + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
-    let month = if shifted < 10 {
-        shifted + 3
-    } else {
-        shifted - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, month, day)
 }
 
 fn member<'a>(object: &'a Object, key: &str, holder: &str) -> Result<&'a Value, Refusal> {
@@ -657,7 +626,7 @@ fn monitor_item(_: &Text, item: &Value) -> Result<bool, Refusal> {
 }
 
 fn runbook_item(id: &Text, item: &Value) -> Result<bool, Refusal> {
-    Ok(*id == "operator-procedures" || prefixed(item, "runbook:")?)
+    Ok(*id == "operator-procedures" || *id == RUNBOOKS_ITEM || prefixed(item, "runbook:")?)
 }
 
 fn hit_gate_item(_: &Text, item: &Value) -> Result<bool, Refusal> {
@@ -730,7 +699,8 @@ fn accepts(accepted: &Value) -> Result<bool, Refusal> {
 /// `valid_until` returns the least, as texts, of the `expiry` of each accepted exception and, for each
 /// `VERIFIED` item with a non-null `max_age_days`, a [`dated_source`] and an identity `date` true by
 /// [`python::truthy`], the day `max_age_days` days after that date, an inclusive bound; `None` where
-/// neither limit applies. A sum outside the calendar of [`date_of`] gives its last day. A sole limit
+/// neither limit applies. An item whose source is [`RUNBOOKS_SOURCE`] is aged from its [`OLDEST`]
+/// member, the earliest rehearsal among the entries its grade read, in its identity's place. A sum outside the calendar of [`date_of`] gives its last day. A sole limit
 /// that is a null `expiry` gives `None`. `exceptions` are the entries [`register`] returns for the
 /// same judgment, and `valid_until` takes each entry's `state` as given.
 ///
@@ -763,9 +733,17 @@ pub fn valid_until(items: &Object, exceptions: &[Value]) -> Result<Option<Text>,
             continue;
         }
         let age = read("max_age_days")?;
-        if matches!(age, Value::Null) || !dated_source(read("source")?)? {
+        if matches!(age, Value::Null) {
             continue;
         }
+        let source = read("source")?;
+        let when = if is(source, RUNBOOKS_SOURCE) {
+            got(item, OLDEST, AN_ITEM)?
+        } else if dated_source(source)? {
+            when
+        } else {
+            continue;
+        };
         if let Some(when) = when.filter(|when| python::truthy(when)) {
             limits.push(aged(when, age)?);
         }

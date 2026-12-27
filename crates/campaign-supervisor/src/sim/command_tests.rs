@@ -196,9 +196,13 @@ fn output_admission_distinguishes_path_refusals_from_host_and_store_faults() {
             class
         );
     }
+    let refused = input_store_error(store::Error::Refused(store::Refusal::Mode(0o755)), "mode");
     assert_eq!(
-        input_store_error(store::Error::Refused(store::Refusal::Mode(0o755)), "mode").0,
-        Sim::Rejected
+        (refused.0, refused.1.as_str()),
+        (
+            Sim::Rejected,
+            "mode: its permission bits are 0755, and the store takes 0700"
+        )
     );
     for error in [
         store::Error::Busy,
@@ -258,7 +262,10 @@ fn archive_io_and_later_refusals_are_incomplete() {
 
 #[test]
 fn capability_watchdogs_default_to_sixty_seconds_and_flags_override() {
-    let capabilities = Input::Capabilities(PathBuf::from("archive"));
+    let capabilities = Input::Capabilities {
+        archive: PathBuf::from("archive"),
+        profiles: Vec::new(),
+    };
     assert_eq!(
         initial_watchdog(&capabilities, None),
         Some(Duration::from_secs(60))
@@ -678,7 +685,7 @@ fn a_refused_artifact_directory_stays_in_place_and_the_reason_names_it() {
     .expect_err("premise: the store refuses a directory made under the umask 0277");
     assert_eq!(class, Sim::Rejected, "{reason}");
     assert!(
-        reason.contains("Mode("),
+        reason.contains("its permission bits are 0500, and the store takes 0700"),
         "premise: a mode refusal: {reason}"
     );
     assert!(
@@ -864,4 +871,27 @@ fn an_artifact_store_states_no_path_it_resolved_through_a_symlink() {
         }
     }
     assert!(refused > 0, "no replacement behind the creation is refused");
+}
+
+#[test]
+fn a_phase_keeps_its_first_standard_error_line_cut_at_a_character_edge_to_256_bytes() {
+    for (stream, kept) in [
+        (&b""[..], None),
+        (b"\nsecond\n", None),
+        (b" \t\r\n", None),
+        (b"\xff\xfe\nsecond\n", None),
+        (b"why\nsecond\n", Some("why")),
+        (b"why", Some("why")),
+        (b"  why \r\n", Some("why")),
+        (b"why\n\xff", Some("why")),
+    ] {
+        assert_eq!(first_line(stream).as_deref(), kept, "{stream:?}");
+    }
+    let whole = "a".repeat(256);
+    assert_eq!(first_line(whole.as_bytes()), Some(whole.clone()));
+    assert_eq!(first_line(format!("{whole}b").as_bytes()), Some(whole));
+    let fits = format!("{}\u{e9}", "a".repeat(254));
+    assert_eq!(first_line(fits.as_bytes()), Some(fits));
+    let straddles = format!("{}\u{e9}b", "a".repeat(255));
+    assert_eq!(first_line(straddles.as_bytes()), Some("a".repeat(255)));
 }

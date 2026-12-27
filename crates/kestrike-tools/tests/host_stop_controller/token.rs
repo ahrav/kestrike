@@ -1,7 +1,7 @@
 use std::fs;
 
 use super::listing_top;
-use crate::host_stop_support::Scratch;
+use crate::host_stop_support::scratch;
 use crate::restart::{TOKEN, claimed, claimed_by, expect_child, unclaimed};
 
 /// `claimed` returns `None` when the directory or its `TOKEN` entry is missing. When the parent PID
@@ -10,7 +10,7 @@ use crate::restart::{TOKEN, claimed, claimed_by, expect_child, unclaimed};
 /// its child. `claimed` panics if it cannot read the `TOKEN` entry as a file.
 #[test]
 fn a_directory_names_a_child_once_and_only_with_the_parents_token() {
-    let scratch = Scratch::new("token");
+    let scratch = scratch("token");
     let place = scratch.0.clone().into_os_string();
     assert_eq!(claimed(place.clone()), None, "no token stands");
     let missing = scratch.0.join("missing").into_os_string();

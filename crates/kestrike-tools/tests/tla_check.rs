@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use crate::judge_tlc::fixture::top;
 use crate::verify_tlc::capture;
 
+const HELP: &str = "usage: tla-check [-h] [--jar JAR] [--workers WORKERS] [--case SELECTED]\n                 [--tier {pr,scheduled}] [--output OUTPUT]\n\nCheck finite models, reachable scenarios, and named fault-injection outcomes.\n\noptional arguments:\n  -h, --help            show this help message and exit\n  --jar JAR\n  --workers WORKERS\n  --case SELECTED\n  --tier {pr,scheduled}\n                        Run only the cases of one profile; scheduled includes\n                        every pr case\n  --output OUTPUT       A new directory for inputs, logs, and results\n";
+
 fn packet_stream(stdout: bool) {
     use std::fs::File;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -96,7 +98,7 @@ fn the_runner_root_dispatches_the_help_and_document_words() {
     }
     let document = format!("{}\n", json::line(&Value::Object(outcomes)));
     for (args, code, output) in [
-        (&["--help"][..], 0, "usage: tla-check "),
+        (&["--help"][..], 0, HELP),
         (&["profiles"], 0, "[\"pr\", \"scheduled\"]\n"),
         (&["cases"], 0, document.as_str()),
         (
@@ -130,10 +132,6 @@ fn the_runner_root_dispatches_the_help_and_document_words() {
             (&status.stderr, &status.stdout)
         };
         assert!(empty.is_empty(), "{args:?}: {empty:?}");
-        if args == ["--help"] {
-            assert!(read.starts_with(output.as_bytes()), "{args:?}: {read:?}");
-        } else {
-            assert_eq!(read, output.as_bytes(), "{args:?}");
-        }
+        assert_eq!(read, output.as_bytes(), "{args:?}");
     }
 }

@@ -107,11 +107,11 @@ impl Swapped {
             walkers: 1,
         };
         let queue = Queue::<String>::default();
-        let found = Mutex::new(Some(Vec::new()));
+        let found = Mutex::new(Ok(Vec::new()));
         let listed = queue.list(&tasks, &String::new(), &mut Default::default());
         Walker::new(&tasks, &queue, &|_| true, facts).walk(&found);
         assert!(tasks.execed.load(Ordering::Acquire), "the thread execed");
-        answer(found, listed)
+        answer(found, listed).ok()
     }
 }
 

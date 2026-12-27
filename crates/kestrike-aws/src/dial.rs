@@ -1,28 +1,100 @@
 //! `Dial` and `Lookup` are the connector and resolver `Https` builds its
 //! agent from. An `Unsent` marker identifies their I/O errors, which arise
-//! before the first request byte. `Lookup` keeps at most `LOOKUPS` helper
-//! threads, and a helper is busy until its lookup returns.
+//! before the first request byte, and names the `Step` each arose in.
+//! `Lookup` keeps at most `LOOKUPS` helper
+//! threads, and a helper is busy until its lookup returns. `Lookup` keeps
+//! the most recent answer that holds an address, with the target it
+//! answers. A send for that target takes the kept addresses while their
+//! age is below `KEPT`, and from the age `RENEW` on it can start one
+//! lookup that renews them, at least `RENEW` after the start of the
+//! renewing lookup before it.
 
 use std::error;
 use std::fmt;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use kept_threads::Workers;
 use ureq::config::Config;
 use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{
-    ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
+    Buffers, ConnectionDetails, Connector, NextTimeout, RustlsConnector, TcpConnector, Transport,
+    time,
 };
+
+use crate::wire::Step;
 
 pub(crate) const LOOKUPS: usize = 4;
 
-/// `Unsent` marks an I/O error raised before the first request byte.
+/// `KEPT` is the age at which the kept answer stops serving sends.
+pub(crate) const KEPT: Duration = Duration::from_secs(30);
+
+/// `RENEW` is the least age at which a send that takes the kept answer can
+/// start the lookup that renews it. `KEPT` less `RENEW` is the time that
+/// lookup has to answer while the kept answer still serves. `RENEW` is
+/// also the least time from the start of one renewing lookup to the start
+/// of the next.
+pub(crate) const RENEW: Duration = Duration::from_secs(5);
+
+/// The most recent answer that holds an address, whether a lookup is
+/// renewing it, and the time the last renewing lookup started.
+#[derive(Debug, Default)]
+struct Kept {
+    answer: Option<Answer>,
+    began: Option<Instant>,
+    renewing: bool,
+    started: Option<Instant>,
+}
+
 #[derive(Debug)]
-struct Unsent;
+struct Answer {
+    target: String,
+    at: Instant,
+    found: Vec<SocketAddr>,
+}
+
+fn lock(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
+    kept.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// An answer's age starts at `at`. An empty
+/// answer leaves the kept one in place.
+fn keep(kept: &Mutex<Kept>, target: &str, found: &[SocketAddr], began: Instant, at: Instant) {
+    if found.is_empty() {
+        return;
+    }
+    let mut kept = lock(kept);
+    if kept.began.is_some_and(|last| began < last) {
+        return;
+    }
+    kept.began = Some(began);
+    kept.answer = Some(Answer {
+        target: target.to_owned(),
+        at,
+        found: found.to_vec(),
+    });
+}
+
+/// The renewing mark of a `Kept` is set while a `Renewing` of it lives: the
+/// drop clears the mark at the renewing lookup's return, at its panic, and
+/// where its helper did not start.
+struct Renewing(Arc<Mutex<Kept>>);
+
+impl Drop for Renewing {
+    fn drop(&mut self) {
+        lock(&self.0).renewing = false;
+    }
+}
+
+/// `Unsent` marks an I/O error raised before the first request byte, in
+/// the step it names.
+#[derive(Debug)]
+struct Unsent(Step);
 
 impl fmt::Display for Unsent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -32,19 +104,126 @@ impl fmt::Display for Unsent {
 
 impl error::Error for Unsent {}
 
-fn unsent(kind: io::ErrorKind) -> ureq::Error {
-    ureq::Error::Io(io::Error::new(kind, Unsent))
+fn unsent(step: Step, kind: io::ErrorKind) -> ureq::Error {
+    ureq::Error::Io(io::Error::new(kind, Unsent(step)))
 }
 
-pub(crate) fn is_unsent(error: &io::Error) -> bool {
-    error.get_ref().is_some_and(|inner| inner.is::<Unsent>())
+pub(crate) fn unsent_step(error: &io::Error) -> Option<Step> {
+    let unsent = error.get_ref()?.downcast_ref::<Unsent>()?;
+    Some(unsent.0)
 }
 
-/// `Dial` opens a connection through ureq's default TCP and TLS chain. It
+/// `mark` uses the returned `Step` to preserve the TLS refusal cause in
+/// `Unsent`.
+fn refused(error: &io::Error) -> Option<Step> {
+    use rustls::CertificateError as Fault;
+    use rustls::Error::{AlertReceived, InvalidCertificate};
+    let refusal = error.get_ref()?.downcast_ref::<rustls::Error>()?;
+    Some(match refusal {
+        InvalidCertificate(Fault::UnknownIssuer) => Step::UnknownIssuer,
+        InvalidCertificate(Fault::Expired | Fault::ExpiredContext { .. }) => Step::Expired,
+        InvalidCertificate(Fault::NotValidYet | Fault::NotValidYetContext { .. }) => {
+            Step::NotValidYet
+        }
+        InvalidCertificate(Fault::NotValidForName | Fault::NotValidForNameContext { .. }) => {
+            Step::NotValidForName
+        }
+        InvalidCertificate(_) => Step::BadCertificate,
+        AlertReceived(alert) => Step::Alert(u8::from(*alert)),
+        _ => return None,
+    })
+}
+
+fn mark(step: Step, error: ureq::Error) -> ureq::Error {
+    match error {
+        ureq::Error::Timeout(_) => unsent(step, io::ErrorKind::TimedOut),
+        ureq::Error::Io(error) => unsent(refused(&error).unwrap_or(step), error.kind()),
+        error => error,
+    }
+}
+
+#[derive(Debug)]
+struct Drained<T> {
+    transport: T,
+    probing: Arc<AtomicBool>,
+}
+
+impl<T: Transport> Transport for Drained<T> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.transport.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.transport.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        if self.probing.swap(false, Ordering::Relaxed) {
+            return Err(ureq::Error::Io(io::ErrorKind::WouldBlock.into()));
+        }
+        self.transport.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.transport.buffers().input().is_empty() && self.transport.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.transport.is_tls()
+    }
+}
+
+/// `PROBE` bounds a write that the TLS layer still owes when `Whole` asks
+/// it for input.
+const PROBE: Duration = Duration::from_millis(100);
+
+#[derive(Debug)]
+struct Whole<T> {
+    transport: T,
+    probing: Arc<AtomicBool>,
+}
+
+impl<T: Transport> Transport for Whole<T> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.transport.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.transport.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        self.transport.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        if !self.transport.is_open() {
+            return false;
+        }
+        let probe = NextTimeout {
+            after: time::Duration::Exact(PROBE),
+            reason: ureq::Timeout::Global,
+            ..NextTimeout::default()
+        };
+        self.probing.store(true, Ordering::Relaxed);
+        let _ = self.transport.await_input(probe);
+        !self.probing.swap(false, Ordering::Relaxed)
+    }
+
+    fn is_tls(&self) -> bool {
+        self.transport.is_tls()
+    }
+}
+
+/// `Dial` opens a connection through ureq's TCP connector and wraps an
+/// `https` connection in TLS through ureq's rustls connector. It
 /// returns an `Unsent` `TimedOut` error when no connect time is left, and
-/// marks each I/O or timeout error from the chain `Unsent`.
+/// marks each I/O or timeout error from either connector `Unsent`.
 #[derive(Debug, Default)]
-pub(crate) struct Dial(DefaultConnector);
+pub(crate) struct Dial {
+    tcp: TcpConnector,
+    tls: RustlsConnector,
+}
 
 impl Connector<()> for Dial {
     type Out = Box<dyn Transport>;
@@ -55,15 +234,25 @@ impl Connector<()> for Dial {
         chained: Option<()>,
     ) -> Result<Option<Self::Out>, ureq::Error> {
         if details.timeout.after.is_zero() {
-            return Err(unsent(io::ErrorKind::TimedOut));
+            return Err(unsent(Step::Connect, io::ErrorKind::TimedOut));
         }
-        self.0
+        let probing = Arc::new(AtomicBool::new(false));
+        let tcp = self
+            .tcp
             .connect(details, chained)
-            .map_err(|error| match error {
-                ureq::Error::Timeout(_) => unsent(io::ErrorKind::TimedOut),
-                ureq::Error::Io(error) => unsent(error.kind()),
-                error => error,
-            })
+            .map_err(|error| mark(Step::Connect, error))?
+            .map(|transport| Drained {
+                transport,
+                probing: Arc::clone(&probing),
+            });
+        let tls = self
+            .tls
+            .connect(details, tcp)
+            .map_err(|error| mark(Step::Handshake, error))?;
+        Ok(tls.map(|transport| {
+            let whole = Whole { transport, probing };
+            Box::new(whole) as Self::Out
+        }))
     }
 }
 
@@ -74,17 +263,33 @@ impl Connector<()> for Dial {
 /// process's orphans are at their bound (`kept_threads::LIVE_ORPHANS`), a
 /// helper that cannot start, a lookup that fails and a wait that times out
 /// each return an `Unsent` error.
+///
+/// KEPT-ANSWER: a helper records each answer that holds an address, also
+/// where the call that started it has returned. A send for the recorded
+/// address that no longer serves fails the connect, which is `Unsent`, and
+/// the send makes one attempt.
 #[derive(Debug)]
 pub(crate) struct Lookup {
     helpers: Workers,
     resolve: fn(&str) -> io::Result<Vec<SocketAddr>>,
+    kept: Arc<Mutex<Kept>>,
+    now: fn() -> Instant,
 }
 
 impl Lookup {
     pub(crate) fn new(resolve: fn(&str) -> io::Result<Vec<SocketAddr>>) -> Self {
+        Self::timed(resolve, Instant::now)
+    }
+
+    pub(crate) fn timed(
+        resolve: fn(&str) -> io::Result<Vec<SocketAddr>>,
+        now: fn() -> Instant,
+    ) -> Self {
         Self {
             helpers: Workers::new("name lookup", LOOKUPS),
             resolve,
+            kept: Arc::default(),
+            now,
         }
     }
 }
@@ -102,15 +307,7 @@ impl Resolver for Lookup {
         config: &Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let target = uri
-            .scheme()
-            .zip(uri.authority())
-            .and_then(|(scheme, authority)| DefaultResolver::host_and_port(scheme, authority))
-            .ok_or_else(|| ureq::Error::BadUri(uri.to_string()))?;
-        let found = match target.parse::<SocketAddr>() {
-            Ok(address) => vec![address],
-            Err(_) => self.wait(target, timeout)?,
-        };
+        let found = self.addresses(uri, timeout)?;
         let mut addresses = self.empty();
         for address in config.ip_family().keep_wanted(found.into_iter()) {
             if addresses.try_push(address).is_err() {
@@ -125,26 +322,128 @@ impl Resolver for Lookup {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct Shared(pub(crate) Arc<Lookup>);
+
+impl Resolver for Shared {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        self.0.resolve(uri, config, timeout)
+    }
+}
+
 impl Lookup {
+    pub(crate) fn kept_for(&self, uri: &Uri, left: Duration) -> Result<(), ureq::Error> {
+        let timeout = NextTimeout {
+            after: time::Duration::Exact(left),
+            reason: ureq::Timeout::Global,
+            ..NextTimeout::default()
+        };
+        match self.addresses(uri, timeout)?.is_empty() {
+            true => Err(ureq::Error::HostNotFound),
+            false => Ok(()),
+        }
+    }
+
+    fn addresses(&self, uri: &Uri, timeout: NextTimeout) -> Result<Vec<SocketAddr>, ureq::Error> {
+        let target = uri
+            .scheme()
+            .zip(uri.authority())
+            .and_then(|(scheme, authority)| DefaultResolver::host_and_port(scheme, authority))
+            .ok_or_else(|| ureq::Error::BadUri(uri.to_string()))?;
+        match target.parse::<SocketAddr>() {
+            Ok(address) => Ok(vec![address]),
+            Err(_) => self.found(target, timeout),
+        }
+    }
+
+    fn found(&self, target: String, timeout: NextTimeout) -> Result<Vec<SocketAddr>, ureq::Error> {
+        let taken = {
+            let mut kept = lock(&self.kept);
+            let now = (self.now)();
+            let age = |answer: &Answer| now.saturating_duration_since(answer.at);
+            if kept
+                .answer
+                .as_ref()
+                .is_some_and(|answer| age(answer) >= KEPT)
+            {
+                kept.answer = None;
+            }
+            let fresh = kept
+                .answer
+                .as_ref()
+                .filter(|answer| answer.target == target)
+                .map(|answer| (age(answer) >= RENEW, answer.found.clone()));
+            let spaced = kept
+                .started
+                .is_none_or(|started| now.saturating_duration_since(started) >= RENEW);
+            let renews = matches!(fresh, Some((true, _))) && !kept.renewing && spaced;
+            if renews {
+                kept.renewing = true;
+            }
+            fresh.map(|(_, found)| (renews, found))
+        };
+        match taken {
+            Some((renews, found)) => {
+                if renews {
+                    self.renew(target);
+                }
+                Ok(found)
+            }
+            None => self.wait(target, timeout),
+        }
+    }
+
+    /// Hands one helper a lookup of `target` that records its answer. The
+    /// caller set the renewing mark, and the drop of `Renewing` clears it.
+    /// Where the helper cannot start, the kept answer stays as it is.
+    fn renew(&self, target: String) {
+        let renewing = Renewing(Arc::clone(&self.kept));
+        let (resolve, now) = (self.resolve, self.now);
+        let _ = self.helpers.run(move || {
+            let renewing = renewing;
+            let began = {
+                let mut kept = lock(&renewing.0);
+                let began = now();
+                kept.started = Some(began);
+                began
+            };
+            if let Ok(found) = resolve(&target) {
+                keep(&renewing.0, &target, &found, began, now());
+            }
+        });
+    }
+
     /// The lookup's time runs from this call, so what the helper's start
     /// takes of it is not waited for again. ureq's "no timeout" is a time
     /// the clock cannot add: the wait is then that time itself.
     fn wait(&self, target: String, timeout: NextTimeout) -> Result<Vec<SocketAddr>, ureq::Error> {
         let cutoff = Instant::now().checked_add(*timeout.after);
-        let resolve = self.resolve;
+        let (resolve, now) = (self.resolve, self.now);
+        let kept = Arc::clone(&self.kept);
         let (sender, receiver) = mpsc::sync_channel(1);
+        let lost = |kind| unsent(Step::Lookup, kind);
         self.helpers
             .run(move || {
-                let _ = sender.send(resolve(&target));
+                let began = now();
+                let answer = resolve(&target);
+                if let Ok(found) = &answer {
+                    keep(&kept, &target, found, began, now());
+                }
+                let _ = sender.send(answer);
             })
-            .map_err(|error| unsent(error.kind()))?;
+            .map_err(|error| lost(error.kind()))?;
         let left = cutoff.map_or(*timeout.after, |cutoff| {
             cutoff.saturating_duration_since(Instant::now())
         });
         match receiver.recv_timeout(left) {
-            Ok(found) => found.map_err(|error| unsent(error.kind())),
-            Err(RecvTimeoutError::Timeout) => Err(unsent(io::ErrorKind::TimedOut)),
-            Err(RecvTimeoutError::Disconnected) => Err(unsent(io::ErrorKind::Other)),
+            Ok(found) => found.map_err(|error| lost(error.kind())),
+            Err(RecvTimeoutError::Timeout) => Err(lost(io::ErrorKind::TimedOut)),
+            Err(RecvTimeoutError::Disconnected) => Err(lost(io::ErrorKind::Other)),
         }
     }
 }

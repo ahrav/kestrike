@@ -9,6 +9,13 @@
 //! `chaos-receipt-replay`, `suite-with-selection` and `quint-check` install these handlers, and
 //! `red-green` installs handlers of its own that record into the same value. Each of these tools
 //! reads the record between its own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
+//! The tools `tla-check`, `reproduce-test`, `lane-supervise` and `chaos-run-scenario` also install these handlers and read the record between their own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
+//! While a child runs, `tla_check::run::Java::observe` checks the record after each successful child poll.
+//! `lane-supervise` passes a record-reading predicate to its own poll while waiting for the command's launch and exit. Its post-exit drain passes the same predicate for the grace period between TERM and KILL.
+//! While `chaos-run-scenario` waits for a campaign command, `Stopper::followed` reads [`Interrupt::deliveries`] before each pause.
+//! The fixture writers `standbys_fixtures`, `tenure_fixtures` and `loss_fixtures` install these
+//! handlers where their jobs run under a limit. While such a job starts and runs,
+//! `fixtures::quint` passes its read of the record to [`polled`].
 //! While a child runs, the following waits check the record: [`capture`] in `weaken-orderings`;
 //! [`captured`] in `weaken-orderings`, `plant-runner`, `mutants-diff` and `red-green`;
 //! [`exited_within`] in `plant-runner`; [`captured_within`] in `chaos-receipt-replay`;
@@ -53,12 +60,17 @@
 //! name goes through [`spawned`]: the starts of `git::spawned`, the measurement frame's runner, the
 //! Quint program of `fixtures::quint`, the startup probes of `quint_check`, the `java` of `tla_check`,
 //! the programs of the GenMC, Quint, TLC, RC11 and Verus identity checks and the `cargo` of `plants::roots`.
-//! It tries the same candidate paths in the same order by one start of the standard library each,
-//! so a program is found by one spelling of its path behind a hook and through `spawned`, on
+//! `spawned` searches [`candidates`] in order under the caller's [`Overlong`] rule. The per-candidate search attempts one standard-library spawn per path reached. The hook path attempts one spawn; the child calls `execve` for each path it reaches under the same rule.
+//! The [`exec_last`] hook uses [`Overlong::Refused`]. With that rule, the hook and `spawned` try the same candidate path spellings on
 //! every C library, and where the library starts a command named by a path through `posix_spawn`
 //! the search makes no `fork`. The search and the hook were run on glibc alone; no lane builds a
 //! musl target, so every sentence about musl is by the code and the C library's source, by no
 //! run.
+//!
+//! The pooled start of `fixtures::quint` supplies the child's environment and registers a
+//! `pre_exec` hook, so it uses [`spawned_hooked`]. The forked child of [`spawned_hooked`] runs
+//! the hook of [`exec_last`], which tries the candidates from [`candidates`] in order under the
+//! caller's rule for an overlong entry.
 //!
 //! The starts of the following programs go through the standard library's own start with the
 //! inherited environment, so the standard library searches this process's `PATH` for a bare program
@@ -73,6 +85,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -505,8 +518,8 @@ pub(crate) enum Overlong {
 /// Python try `program` alone: the kernel reads both against the child's working directory, as
 /// it reads every relative candidate, and they name one file. Every candidate of a searched
 /// program so holds a `/`, and a start that names its file by the candidate searches nothing
-/// more. An entry of `PATH_MAX` bytes or more ahead of the last is refused, where glibc tries
-/// `program` alone in the working directory; such an entry ends the list where it is the last,
+/// more. Under [`Overlong::Refused`], `candidates` refuses nonfinal entries of at least `PATH_MAX` bytes.
+/// For such an entry, glibc 2.34 tries `program` alone in the working directory. An overlong final entry ends the list,
 /// as in glibc. The list includes paths regardless of whether they exist.
 ///
 /// [`Overlong::Refused`] rejects a nonfinal `PATH` entry of `PATH_MAX` bytes or more. A final
@@ -528,6 +541,7 @@ pub(crate) enum Overlong {
 /// `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and
 /// propagates errors from [`default_path`]. The [`OVERLONG`] error applies under
 /// [`Overlong::Refused`].
+/// Under [`Overlong::Skipped`], `candidates` returns `ENAMETOOLONG` for a searched `program` if every search path entry is at least `PATH_MAX` bytes long.
 pub(crate) fn candidates(
     program: &OsStr,
     path: Option<&OsStr>,
@@ -735,8 +749,8 @@ impl Image {
 /// 2.34's `execvp` continues, the search passes on to the next candidate. Any other error ends
 /// the search at its candidate. A search that runs out of candidates fails with `EACCES` if any
 /// attempt returned `EACCES`, and with the last candidate's error otherwise; a search with an
-/// empty candidate list, which a sole overlong entry gives, fails with `ENOENT`. The rule is the
-/// same on every C library: musl's `execvp` continues after `ENOENT`, `ENOTDIR` and `EACCES`
+/// empty candidate list fails with `ENOENT`. Under [`Overlong::Refused`], a sole overlong entry gives an empty list. `tried` applies its pass-on rule on every
+/// C library: musl's `execvp` continues after `ENOENT`, `ENOTDIR` and `EACCES`
 /// alone, so under musl a search passes on after `ESTALE`, `ENODEV` and `ETIMEDOUT` where that
 /// library's own search ends.
 ///
@@ -821,14 +835,14 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool 
 ///
 /// An empty program fails with `ENOENT` before any command is built, which is the kernel's
 /// answer for an empty path: the library would start a name without a `/` by a search of its own
-/// behind a `fork`. A search path whose one entry is overlong gives no candidate and fails with
-/// `ENOENT` behind the settings and the checks of this function; the library's refusal of a NUL
-/// byte in an argument occurs at startup; the empty search returns `ENOENT` first. On the hook
-/// path, that search path also fails with `ENOENT`.
+/// behind a `fork`.
+/// After this function applies its settings and checks, the per-candidate search returns `ENOENT` for an empty list, even if an argument contains a NUL byte.
+/// On the hook path the library's startup checks and the child's setup run first, and the hook's empty search then fails with `ENOENT`.
 ///
 /// [`candidates`] applies `overlong` to the list for both the per-candidate search and the hook
-/// path. The `ENOENT` of a search path whose one entry is overlong is the result under
-/// [`Overlong::Refused`].
+/// path.
+/// Under [`Overlong::Skipped`], if every search path entry is overlong, [`candidates`] returns `ENAMETOOLONG` before either backend calls `set`.
+/// The hook path uses the caller's `overlong` policy; [`exec_last`] uses [`Overlong::Refused`].
 ///
 /// `spawned` calls `set` once on each candidate's command, ahead of its start. On a host where
 /// `spawnable` returns `false` for a command with a working directory, it first calls `set` once
@@ -846,13 +860,70 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool 
 /// it returns an error of kind `Other` with [`SIGCHLD_IGNORED`] where SIGCHLD is ignored, and
 /// the errors of [`exec_last`]. It returns the
 /// error of `set`, the errors of [`candidates`], and the error [`tried`] ends the search on.
+/// `spawned` returns [`candidates`] errors before the hook path starts. Errors raised during the [`exec_last`] hook propagate through the hook path.
 pub(crate) fn spawned(
     program: &OsStr,
     environ: &Environ,
     overlong: Overlong,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
 ) -> io::Result<Child> {
-    started_by(program, environ, overlong, set, &host_spawns)
+    started_by(
+        program,
+        environ,
+        overlong,
+        set,
+        &host_spawns,
+        &sigchld_ignored,
+    )
+}
+
+/// `sigchld_ignored` is the read of SIGCHLD's action on the hook path of [`spawned`]. It returns
+/// [`SIGCHLD_IGNORED`] for an ignored SIGCHLD and `Ok(())` for every other read.
+fn sigchld_ignored() -> Result<(), String> {
+    match refuse_ignored_sigchld() {
+        Err(sentence) if sentence == SIGCHLD_IGNORED => Err(sentence),
+        _ => Ok(()),
+    }
+}
+
+/// `spawned_hooked` starts `program` for a `set` that registers `pre_exec` hooks. On every host,
+/// `spawned_hooked` calls `set` once on the command named by `program` and then registers the
+/// hook of [`exec_last`] with the candidates built under `overlong`. The forked child reaches
+/// that hook only after all hooks registered by `set` succeed. The search tries the candidates
+/// of [`candidates`] in order by `execve` under the rule of [`tried`], in the working directory
+/// `set` gives the child. A file the kernel refuses with `ENOEXEC` ends the search with that
+/// error.
+///
+/// The child's environment, the settings `set` may change and the refusal of a changed `PATH`
+/// are those of [`spawned`].
+///
+/// Every start of `spawned_hooked` forks, and the standard library reads the status of a child
+/// whose start fails. `spawned_hooked` therefore reads SIGCHLD's action once through
+/// [`refuse_ignored_sigchld`], behind the settings and ahead of the fork, and returns each
+/// refusal of that read. The caller keeps the action it read through the child's reap.
+///
+/// # Errors
+///
+/// `spawned_hooked` returns `ENOENT` for an empty program, the errors of [`candidates`] ahead of
+/// the settings, the error of `set`, `InvalidInput` for a variable name that holds `=` behind its
+/// first byte and for a changed `PATH` of a searched program, an error of kind `Other` with
+/// [`SIGCHLD_IGNORED`], with [`SIGCHLD_NOCLDWAIT`] or with the sentence of an action that cannot
+/// be read, the errors of [`exec_last`], and the error the child's search ends on.
+pub(crate) fn spawned_hooked(
+    program: &OsStr,
+    environ: &Environ,
+    overlong: Overlong,
+    set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
+) -> io::Result<Child> {
+    let hooked = &|_: &Command| false;
+    started_by(
+        program,
+        environ,
+        overlong,
+        set,
+        hooked,
+        &refuse_ignored_sigchld,
+    )
 }
 
 fn host_spawns(command: &Command) -> bool {
@@ -869,15 +940,17 @@ fn host_spawns(command: &Command) -> bool {
     }
 }
 
-/// `started_by` is [`spawned`] with its detection handed in: `spawns` holds for a command that
-/// meets the host and working-directory requirements for `posix_spawn` to report `ENOEXEC`
-/// directly.
+/// `started_by` is [`spawned`] with its detection and its read of SIGCHLD handed in: `spawns`
+/// holds for a command that meets the host and working-directory requirements for `posix_spawn`
+/// to report `ENOEXEC` directly, and `refused` returns the sentence of a SIGCHLD action under
+/// which the hook path makes no fork. `started_by` calls `refused` behind the settings.
 fn started_by(
     program: &OsStr,
     environ: &Environ,
     overlong: Overlong,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
     spawns: &dyn Fn(&Command) -> bool,
+    refused: &dyn Fn() -> Result<(), String>,
 ) -> io::Result<Child> {
     if program.is_empty() {
         return Err(io::Error::from_raw_os_error(libc::ENOENT));
@@ -912,9 +985,7 @@ fn started_by(
     if !spawns(Command::new(program).current_dir("/")) {
         let mut command = settled(program)?;
         if !spawns(&command) {
-            if refuse_ignored_sigchld().is_err_and(|sentence| sentence == SIGCHLD_IGNORED) {
-                return Err(io::Error::other(SIGCHLD_IGNORED));
-            }
+            refused().map_err(io::Error::other)?;
             hooked(&mut command, Environment::Cleared, overlong)?;
             return command.spawn();
         }
@@ -1216,9 +1287,24 @@ pub(crate) fn own_view(root: &Path, own: u32) -> io::Result<()> {
 
 /// `viewed` is [`own_view`] with the raw OS error code of a failed read of `<root>/self/status`
 /// kept beside the error.
+///
+/// `O_NONBLOCK` lets `viewed` open a FIFO at `<root>/self/status` even when the FIFO has no writer.
 fn viewed(root: &Path, own: u32) -> Result<(), Unread> {
     let path = root.join("self/status");
-    let status = fs::read(&path).map_err(|error| at(&path, &error))?;
+    let read = || {
+        let mut file = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(&path)?;
+        if !file.metadata()?.is_file() {
+            let text = "it is no regular file";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, text));
+        }
+        let mut status = Vec::new();
+        file.read_to_end(&mut status)?;
+        Ok(status)
+    };
+    let status = read().map_err(|error| at(&path, &error))?;
     let single = status
         .split(|&byte| byte == b'\n')
         .find_map(|line| line.strip_prefix(b"NStgid:"))
@@ -1622,6 +1708,11 @@ pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     let opened = RawFd::try_from(opened).expect("a descriptor fits an int");
+    if opened == 0 {
+        // A returned 0 may refer to an existing descriptor, so `pidfd` leaves it open.
+        let text = "pidfd_open returned the descriptor 0";
+        return Err(io::Error::other(text));
+    }
     // SAFETY: `opened` is the descriptor `pidfd_open` just returned, and the result alone owns it.
     Ok(unsafe { OwnedFd::from_raw_fd(opened) })
 }
@@ -1744,6 +1835,105 @@ pub(crate) fn killed_through(descriptor: &OwnedFd) -> io::Result<()> {
         return Ok(());
     }
     Err(io::Error::last_os_error())
+}
+
+/// `RIGHTS_ROOM` counts the `u64` words reserved for one `SCM_RIGHTS` header and one descriptor.
+const RIGHTS_ROOM: usize = 4;
+
+/// `sent_own` opens a process descriptor on the calling process, sends it over `socket` as the
+/// `SCM_RIGHTS` of a one-byte message and closes its own copy. When `pidfd_open` fails, the
+/// message carries the byte alone. It calls `getpid`, `pidfd_open`,
+/// `sendmsg` with `MSG_NOSIGNAL` and `close`, each async-signal-safe, and allocates nothing, so
+/// a forked child can call `sent_own` before `execve`.
+///
+/// # Errors
+///
+/// `sent_own` propagates `sendmsg` errors, including `EPIPE`, and returns `EIO` if `sendmsg`
+/// reports success with a byte count other than one.
+pub(crate) fn sent_own(socket: RawFd) -> io::Result<()> {
+    // SAFETY: `getpid` takes no arguments; `pidfd_open` takes its PID and flags by value. The
+    // arguments are six long words for musl's `syscall`; the kernel's `pidfd_open` reads the
+    // first two.
+    let own = unsafe {
+        let id = Word::from(libc::getpid());
+        libc::syscall(libc::SYS_pidfd_open, id, ZERO, ZERO, ZERO, ZERO, ZERO)
+    };
+    let own = RawFd::try_from(own).ok().filter(|own| *own > 0);
+    let mut room = [0_u64; RIGHTS_ROOM];
+    let mut byte = [0_u8; 1];
+    let mut part = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: byte.len(),
+    };
+    // SAFETY: all-zero bytes are a valid `msghdr`. `part`, `byte` and `room` outlive the send,
+    // and `room` holds the header and the one descriptor that `CMSG_SPACE` counts. `sent_own`
+    // owns `own` and closes it exactly once after `sendmsg` returns.
+    let (sent, error) = unsafe {
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &raw mut part;
+        message.msg_iovlen = 1;
+        if let Some(own) = own {
+            message.msg_control = room.as_mut_ptr().cast();
+            message.msg_controllen = libc::CMSG_SPACE(RawFd::BITS / 8) as _;
+            let header = libc::CMSG_FIRSTHDR(&raw const message);
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            (*header).cmsg_len = libc::CMSG_LEN(RawFd::BITS / 8) as _;
+            libc::CMSG_DATA(header).cast::<RawFd>().write_unaligned(own);
+        }
+        let sent = libc::sendmsg(socket, &raw const message, libc::MSG_NOSIGNAL);
+        let error = io::Error::last_os_error();
+        if let Some(own) = own {
+            libc::close(own);
+        }
+        (sent, error)
+    };
+    if sent == 1 {
+        Ok(())
+    } else if sent < 0 {
+        Err(error)
+    } else {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    }
+}
+
+/// `received` peeks at the message [`sent_own`] sent from the peer of `socket` and returns the
+/// close-on-exec process descriptor it carries. The message stays queued for a later call.
+/// `None` covers an empty queue, a failed or truncated read and a message of another form.
+pub(crate) fn received(socket: &OwnedFd) -> Option<OwnedFd> {
+    let mut room = [0_u64; RIGHTS_ROOM];
+    let mut byte = [0_u8; 1];
+    let mut part = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: byte.len(),
+    };
+    let flags = libc::MSG_PEEK | libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT;
+    // SAFETY: all-zero bytes are a valid `msghdr`. `part`, `byte` and `room` outlive `recvmsg`,
+    // which writes at most `msg_controllen` bytes into `room`. The header that `CMSG_FIRSTHDR`
+    // returns lies inside `room`, and its data is read only for the length of one descriptor.
+    let descriptor = unsafe {
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &raw mut part;
+        message.msg_iovlen = 1;
+        message.msg_control = room.as_mut_ptr().cast();
+        message.msg_controllen = size_of_val(&room) as _;
+        if libc::recvmsg(socket.as_raw_fd(), &raw mut message, flags) != 1
+            || message.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0
+        {
+            return None;
+        }
+        let header = libc::CMSG_FIRSTHDR(&raw const message);
+        if header.is_null()
+            || (*header).cmsg_level != libc::SOL_SOCKET
+            || (*header).cmsg_type != libc::SCM_RIGHTS
+            || (*header).cmsg_len != libc::CMSG_LEN(RawFd::BITS / 8) as _
+        {
+            return None;
+        }
+        libc::CMSG_DATA(header).cast::<RawFd>().read_unaligned()
+    };
+    // SAFETY: `recvmsg` installed `descriptor` in this process, and the result alone owns it.
+    (descriptor >= 0).then(|| unsafe { OwnedFd::from_raw_fd(descriptor) })
 }
 
 /// When leader identity acquisition fails, `unstopped` preserves `error.kind()`. The message
@@ -2010,27 +2200,46 @@ enum Signalled {
 /// ended; a leader that still runs stays unreaped with its caller. `stop_group` returns the error
 /// that led to the cleanup, whatever the cleanup's own calls return.
 pub(crate) fn stop_group(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<GroupStopped> {
-    stop_opened(child, stop, &mut pidfd)
+    stop_opened(child, stop, &mut pidfd).map_err(io::Error::from)
+}
+
+/// `Unstopped` distinguishes an identity refusal ahead of every signal and reaping wait from a
+/// failure that can follow either.
+#[derive(Debug)]
+pub(crate) enum Unstopped {
+    /// [`Identity::of`] returned [`Unheld::Refused`]: the stop sent zero signals and made zero
+    /// reaping waits, and `child` stays as its caller held it.
+    Refused(io::Error),
+    /// Every other error of [`stop_group`]: a signal or a reaping wait can precede it.
+    Failed(io::Error),
+}
+
+impl From<Unstopped> for io::Error {
+    fn from(unstopped: Unstopped) -> Self {
+        match unstopped {
+            Unstopped::Refused(error) | Unstopped::Failed(error) => error,
+        }
+    }
 }
 
 /// `stop_opened` is [`stop_group`] with `open` opening the process descriptor of the leader's
 /// identity, for which [`stop_group`] passes [`pidfd`]. Behind [`Unheld::Scarce`] it asks [`held`]
 /// once by the id and returns `InvalidInput` for a bound [`admitted`] refuses, else the error of
 /// [`stop_by_id`], which runs in both cases.
-fn stop_opened(
+pub(crate) fn stop_opened(
     child: &mut Child,
     stop: &GroupStop<'_>,
     open: &mut dyn FnMut(u32) -> io::Result<OwnedFd>,
-) -> io::Result<GroupStopped> {
+) -> Result<GroupStopped, Unstopped> {
     let pid = child.id();
     let leader = match Identity::of(pid, open) {
         Ok(leader) => leader,
-        Err(Unheld::Refused(error)) => return Err(error),
+        Err(Unheld::Refused(error)) => return Err(Unstopped::Refused(error)),
         Err(Unheld::Scarce(error)) => {
             let bounds = admitted(stop.grace).and_then(|()| stop.reap.map_or(Ok(()), admitted));
             let (held, kill) = (held(pid), &mut Child::kill);
             let unheld = stop_by_id(child, stop, &error, held, &mut signal_group, kill);
-            return Err(bounds.err().unwrap_or(unheld));
+            return Err(Unstopped::Failed(bounds.err().unwrap_or(unheld)));
         }
     };
     stop_with(
@@ -2041,6 +2250,7 @@ fn stop_opened(
         &mut |asked| leader.state(asked),
         &mut || leader.kill(),
     )
+    .map_err(Unstopped::Failed)
 }
 
 #[cfg(test)]

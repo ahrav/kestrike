@@ -25,8 +25,8 @@ pub type Tracked = BTreeMap<Text, BTreeSet<Text>>;
 const LIMIT: Duration = Duration::from_secs(600);
 
 /// `Sources` configures reads from one checkout: the root Git lists and reads, the build directory
-/// where Cargo, the lister and the Python command start, the environment of each child, the Cargo
-/// and Python commands, the timeout that `with_limit` sets and the limit of a blob. [`tracked`] and
+/// where Cargo and the lister start, the environment of each child, the Cargo command, the timeout
+/// that `with_limit` sets and the limit of a blob. [`tracked`] and
 /// `rust_declarations` cache in it the first successful listing of tracked files, the lister's path
 /// and the rows of each distinct source.
 pub struct Sources {
@@ -34,7 +34,6 @@ pub struct Sources {
     build: PathBuf,
     environ: Environ,
     cargo: OsString,
-    python: OsString,
     limit: Duration,
     blob_limit: u64,
     tracked: Option<Arc<Tracked>>,
@@ -48,7 +47,6 @@ impl Sources {
             build,
             environ: first_of_each(environ),
             cargo: OsString::from("cargo"),
-            python: OsString::from("python3"),
             limit: LIMIT,
             blob_limit: READ_LIMIT,
             tracked: None,
@@ -61,15 +59,8 @@ impl Sources {
         self.emptied()
     }
 
-    /// `with_python` sets the Python command and keeps the cached listing of tracked files, the
-    /// lister's path and the lister's rows, which come from Git and Cargo alone.
-    pub fn with_python(mut self, python: OsString) -> Self {
-        self.python = python;
-        self
-    }
-
-    /// `with_limit` sets the timeout, measured from when spawn returns, for Cargo, the lister, the
-    /// Python command and Git's listing of tracked files, and clears both caches.
+    /// `with_limit` sets the timeout, measured from when spawn returns, for Cargo, the lister
+    /// and Git's listing of tracked files, and clears both caches.
     pub fn with_limit(mut self, limit: Duration) -> Self {
         self.limit = limit;
         self.emptied()
@@ -106,10 +97,6 @@ impl Sources {
 
     pub fn cargo(&self) -> &OsStr {
         &self.cargo
-    }
-
-    pub fn python(&self) -> &OsStr {
-        &self.python
     }
 
     pub fn limit(&self) -> Duration {

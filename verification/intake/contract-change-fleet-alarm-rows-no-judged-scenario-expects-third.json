@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-rows-no-judged-scenario-expects-third",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-alarm-rows-no-judged-scenario-expects in verification/obligations.json names forty-two of the catalog's seventy-three rows where it named forty-one of seventy-two: the catalog gains capture-side-list, which no stated expected set holds and fleet::alarms::IDLE does not hold, so the row enters the written list UNJUDGED of fleet/alarm_tests.rs behind publication-stuck, its place in catalog order.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-alarm-rows-no-judged-scenario-expects",
+    "reason": "Its invariant lists the row by name. The listed case the_catalog_rows_no_judged_scenario_expects_are_the_written_list computes the list from the shipped catalog and every scenario's stated set and compares it with the written one, so it fails on the catalog with the new row and the list of forty-one. No fleet scenario admits a capture policy below the snapshot, so no run sets the flag and the fleet's oracle judges the row by its absence alone, as it does each listed row."
+  }
+}

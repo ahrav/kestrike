@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::LITMUS;
+use super::Set;
 use super::identity::{check_identity, litmus_digests};
 use super::reads::{Reads, exists, is_linked, listing};
 use super::relation::relation_defects;
@@ -142,6 +142,7 @@ fn path_parts(path: &str) -> Vec<String> {
 /// resolution meets a link loop, and [`Failure::Malformed`] for a record or options of another shape.
 pub fn check_command(
     top: &Path,
+    set: &Set,
     name: &str,
     expected: &Value,
     record: &Value,
@@ -151,7 +152,8 @@ pub fn check_command(
     let options = member(expected, "options")?;
     let count = crate::python::len(options)
         .ok_or_else(|| Error::Type("the declared options have no length".to_owned()))?;
-    let litmus: Vec<String> = LITMUS
+    let litmus: Vec<String> = set
+        .litmus
         .split('/')
         .map(str::to_owned)
         .chain([format!("{name}.litmus")])
@@ -178,7 +180,7 @@ pub fn check_command(
     let given = tail[4].as_str();
     let parts = path_parts(given);
     let committed = if host {
-        let committed = top.join(LITMUS).join(format!("{name}.litmus"));
+        let committed = top.join(set.litmus).join(format!("{name}.litmus"));
         resolved(openable(Path::new(given))?)? == resolved(&committed)?
     } else {
         parts.len() >= litmus.len() && parts[parts.len() - litmus.len()..] == litmus[..]
@@ -327,6 +329,12 @@ pub fn judge_test(
             ),
         ));
     }
+    if outcome == "Sometimes" && states < Integer::from(2u64) {
+        return Err(refused(
+            Code::Mismatch,
+            format!("{name} Sometimes needs two final states, not States {states}"),
+        ));
+    }
     if outcome == "Never"
         && !(verdict_word == "No" && positive == zero && negative > zero && states > zero)
     {
@@ -390,13 +398,14 @@ pub fn read_json(reads: &mut Reads, path: &Path) -> Result<Value, Error> {
 /// recorded path whose resolution meets a link loop.
 pub fn judge(
     top: &Path,
+    set: &Set,
     evidence: &Path,
     expected: &Value,
     host: bool,
     reads: &mut Reads,
 ) -> Result<BTreeMap<String, Judged>, Failure> {
-    let defects = relation_defects(expected, &mut |name| {
-        let path = top.join(LITMUS).join(format!("{name}.litmus"));
+    let defects = relation_defects(expected, set.form, &mut |name| {
+        let path = top.join(set.litmus).join(format!("{name}.litmus"));
         let bytes = reads.bytes(&path).map_err(|error| error.to_string())?;
         decoded(bytes).map_err(|error| error.to_string())
     });
@@ -417,7 +426,7 @@ pub fn judge(
         }
         Ok(_) => read_json(reads, &identity)?,
     };
-    check_identity(expected, &record, &mut || litmus_digests(top, reads))?;
+    check_identity(expected, &record, &mut || litmus_digests(top, set, reads))?;
     let Value::Object(tests) = member(expected, "tests")? else {
         unreachable!("relation_defects refuses tests that are no object");
     };
@@ -462,7 +471,9 @@ pub fn judge(
             return Err(tool_failure(format!("{name} has no recorded run")));
         }
         let argv = text_lines(reads, &argv_path)?;
-        roots.insert(check_command(top, name, expected, &record, &argv, host)?);
+        roots.insert(check_command(
+            top, set, name, expected, &record, &argv, host,
+        )?);
         if roots.len() > 1 {
             return Err(tool_failure(format!(
                 "{name} ran under another graph directory or checkout than the tests before it"
@@ -502,6 +513,10 @@ pub(super) fn linked(path: &Path) -> Failure {
         "{} is a symbolic link",
         Text::from_os(path.as_os_str())
     ))
+}
+
+pub(super) fn over_pins(bound: String) -> Failure {
+    tool_failure(format!("pins.txt holds {bound}"))
 }
 
 fn exit_code(bytes: &[u8]) -> Result<Integer, String> {

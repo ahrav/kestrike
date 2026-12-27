@@ -5,14 +5,16 @@
 //! subsystem, and checks that the calling thread runs as the configured
 //! core. The native log of initialization, which carries each device
 //! driver's probe report, is captured and kept, then written to standard
-//! error. [`Environment::finish`] refuses while a registration made through
+//! error, or handed to a caller that keeps it in place of that write. [`Environment::finish`] refuses while a registration made through
 //! the environment is live, then finalizes the timers and the environment
 //! under the caller's watchdog. A refusal returns the live environment; a
 //! watchdog expiry after the timer finalizer returns a [`Contained`] value
 //! whose one operation is drop. The first `initialize` past configuration
 //! checks latches the process, so every later `initialize` that passes
 //! configuration checks returns `AlreadyInitialized`, whatever the earlier
-//! outcome.
+//! outcome. A [`Reservation`] sets the same latch ahead of the
+//! initialization it admits, and clears it again where it is dropped
+//! unspent.
 
 use std::cell::Cell;
 use std::ffi::CString;
@@ -55,11 +57,17 @@ pub struct EnvConfig<'a> {
 /// A refused or failed initialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvError {
-    /// The process already initialized an environment, live, failed or finished.
+    /// The process already initialized an environment, live, failed or
+    /// finished, or a start that has yet to initialize holds the latch by
+    /// its reservation. Such a start may give the latch back, so the
+    /// refusal is final only once an initialization spent the latch.
     AlreadyInitialized,
     /// The hugepage directory is invalid UTF-8 or contains a NUL byte, or
     /// `core` is at least `RTE_MAX_LCORE`.
     Config,
+    /// When the caller requests the native log, capture stream failure aborts initialization before the first
+    /// native step.
+    Capture,
     /// A pre-init hook failed with this code; SPDK's environment init never ran.
     PreInit(i32),
     /// SPDK's environment init failed with this code.
@@ -69,6 +77,21 @@ pub enum EnvError {
     /// The calling thread is not the configured core; the timers and the
     /// environment were finalized.
     Core { expected: u32, found: u32 },
+}
+
+impl EnvError {
+    /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` carries a code and no word on whether the initialization failed ahead of its probe, in it or behind it, so it counts as probed. Every other refusal returns ahead of that call, with no device touched.
+    pub(crate) fn probed(self) -> bool {
+        match self {
+            Self::AlreadyInitialized | Self::Config | Self::Capture | Self::PreInit(_) => false,
+            Self::Init(_) | Self::Timers(_) | Self::Core { .. } => true,
+        }
+    }
+}
+
+/// The hugepage directory as the C string the native initialization takes, or `None` for a path that is no UTF-8 or holds a NUL byte, which the initialization refuses as [`EnvError::Config`] ahead of its first step. A caller that refuses a configuration ahead of the environment's stage asks this same question and copies no rule of the encoding.
+pub(crate) fn hugedir(path: &Path) -> Option<CString> {
+    path.to_str().and_then(|dir| CString::new(dir).ok())
 }
 
 /// A finish that stopped short of finalizing the environment, or whose
@@ -144,16 +167,62 @@ pub(crate) enum Finalizer {
 }
 
 /// The process's initialization latch. Only [`Native`] lends it, so only
-/// [`Environment::initialize`] writes it, once its configuration checks
-/// pass, and it stays set for the life of the process, so after any finish
-/// outcome a later `initialize` with a valid configuration returns
-/// `AlreadyInitialized`.
+/// [`Environment::initialize`] and a [`Reservation`] write it. An
+/// initialization sets it once its configuration checks pass, and it then
+/// stays set for the life of the process, so after any finish outcome a
+/// later `initialize` with a valid configuration returns
+/// `AlreadyInitialized`. A reservation sets it ahead of those checks and
+/// clears it only where no initialization spent the reservation.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
-/// `LATCHING` keeps `initialize_with` from swapping the latch between `ahead_of`'s clear-latch check and the return of `install`.
+/// `LATCHING` keeps a reservation from swapping the latch between `ahead_of`'s clear-latch check and the return of `install`.
 static LATCHING: Mutex<()> = Mutex::new(());
 
-#[cfg(test)]
+/// The one start a latch admits, held ahead of its initialization. While
+/// the value lives the latch is set, so no other reservation and no
+/// `initialize` passes it. [`Environment::initialize_reserved`] spends the
+/// value once its configuration checks pass, and the latch then stays set
+/// for the life of the process. Dropped unspent, the value clears the
+/// latch: no native step ran under it, so the process's one environment is
+/// unspent.
+#[derive(Debug)]
+pub(crate) struct Reservation<'l> {
+    latch: &'l AtomicBool,
+}
+
+impl<'l> Reservation<'l> {
+    /// Sets `latch` and returns its reservation; `None` where the latch is already set.
+    fn take(latch: &'l AtomicBool) -> Option<Self> {
+        let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+        (!latch.swap(true, Ordering::AcqRel)).then(|| Self { latch })
+    }
+
+    /// Leaves the latch set for the life of the process.
+    fn spend(self) {
+        std::mem::forget(self);
+    }
+
+    /// A reservation of a test's own latch.
+    #[cfg(test)]
+    pub(crate) fn of(latch: &'l AtomicBool) -> Option<Self> {
+        Self::take(latch)
+    }
+
+    /// Spends the reservation as an initialization past its configuration
+    /// checks does, for a test's scripted environment stage.
+    #[cfg(test)]
+    pub(crate) fn spent(self) {
+        self.spend();
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.latch.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(any(test, feature = "measure"))]
 fn ahead_of(latch: &AtomicBool, install: impl FnOnce()) -> bool {
     let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
     if latch.load(Ordering::Acquire) {
@@ -171,8 +240,9 @@ fn ahead_of(latch: &AtomicBool, install: impl FnOnce()) -> bool {
 /// fills the options' defaults itself through `spdk_env_opts_init`, which
 /// writes only the structure it receives.
 trait EnvSteps {
-    /// The latch these steps initialize under. The coordinator sets it
-    /// before the first step, and a latch already set refuses the attempt.
+    /// The latch these steps initialize under. The coordinator reserves it
+    /// before the first step, unless the caller hands it a reservation, and
+    /// a latch already set refuses the attempt.
     fn latch(&self) -> &AtomicBool;
     /// Runs the pre-init hooks in order and returns the first failure.
     fn pre_init(&mut self) -> Result<(), i32>;
@@ -182,9 +252,13 @@ trait EnvSteps {
     /// # Safety
     ///
     /// Every string and array `opts` points to is valid and outlives the
-    /// call, and the swap that set [`latch`](Self::latch) admitted this
-    /// init.
+    /// call, and the reservation that set [`latch`](Self::latch) admitted
+    /// this init.
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String);
+    /// A `true` result means the capture stream is open and [`init`](Self::init) returns the native log in memory.
+    fn captures(&mut self) -> bool;
+    /// Writes `log`, the native log an init returned, with [`echo`]. Before the shim opens its stream, the write waits on standard error's reader without bound.
+    fn replay(&mut self, log: &str);
     /// Runs DPDK's timer subsystem init and returns its result.
     ///
     /// # Safety
@@ -222,12 +296,18 @@ impl EnvSteps for Native {
 
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
         // SAFETY: the caller's contract.
-        let (rc, probe_log) = capture(|| unsafe {
+        capture(|| unsafe {
             sys::spdk_sys_log_disable_syslog();
             sys::spdk_env_init(opts)
-        });
-        echo(&probe_log);
-        (rc, probe_log)
+        })
+    }
+
+    fn captures(&mut self) -> bool {
+        captured().is_some()
+    }
+
+    fn replay(&mut self, log: &str) {
+        echo(log);
     }
 
     unsafe fn init_timers(&mut self) -> i32 {
@@ -270,13 +350,10 @@ unsafe extern "C" {
     fn __fpending(stream: *mut libc::FILE) -> libc::size_t;
 }
 
-/// In test builds, `held_stream` returns null before the shim opens its DPDK log stream and returns that stream afterward. The stream stays open for the rest of the process. Other builds return null unconditionally.
+/// `held_stream` returns the shim's DPDK log stream.
 fn held_stream() -> *mut sys::FILE {
-    #[cfg(test)]
     // SAFETY: the call reads the shim's own state under the shim's lock.
-    return unsafe { sys::spdk_sys_log_stream() };
-    #[cfg(not(test))]
-    std::ptr::null_mut()
+    unsafe { sys::spdk_sys_log_stream() }
 }
 
 /// `RestoreLog`'s drop makes the shim's stream DPDK's log stream again, or standard error where the shim has opened none, unwinding included.
@@ -393,10 +470,14 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
 }
 
 /// `echo` writes each line of `log` to the shim's stream under the stream's lock. When `held_stream` returns null, `echo` writes `log` to standard error in parts of at most `PIPE_BUF` bytes, holds the C `stderr` lock across those writes, and ends at the first part that fails. Other threads using that lock write before or after the entire sequence.
+/// `echo` drops a write's error: a failed write leaves the echo incomplete, and each caller keeps the captured log and acts on the native call's result.
 pub(crate) fn echo(log: &str) {
     let stream = held_stream().cast::<libc::FILE>();
     if stream.is_null() {
         use std::io::Write;
+        if !super::write_signals_blocked() {
+            return;
+        }
         let mut error = std::io::stderr().lock();
         // SAFETY: The C library initializes `stderr` before `main`. This thread releases the lock with `funlockfile` after the last write.
         unsafe { flockfile(stderr) };
@@ -409,18 +490,159 @@ pub(crate) fn echo(log: &str) {
         unsafe { funlockfile(stderr) };
         return;
     }
-    // SAFETY: The shim must keep `stream` open through `funlockfile`. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
+    let lines = log.split_inclusive('\n');
+    #[cfg(test)]
+    let lines = lines.enumerate().map(|(at, line)| {
+        if at != 0 {
+            BETWEEN.with_borrow_mut(|between| {
+                if let Some(between) = between {
+                    between();
+                }
+            });
+        }
+        line
+    });
+    // SAFETY: `stream` is the shim's DPDK log stream, which the shim opens for byte writes and keeps open for the rest of the process.
+    unsafe { echoed(stream, lines) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// When set, the calling thread's `BETWEEN` callback runs under the stream lock before `echoed` writes each line after the first.
+    pub(super) static BETWEEN: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `Locked` owns a C stream's lock and releases it on drop, including during an unwind.
+struct Locked(*mut libc::FILE);
+
+impl Locked {
+    /// # Safety
+    ///
+    /// `stream` is an open C stream and stays open until the guard drops.
+    unsafe fn new(stream: *mut libc::FILE) -> Self {
+        // SAFETY: the caller keeps `stream` open.
+        unsafe { flockfile(stream) };
+        Self(stream)
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // SAFETY: `new` took the lock on this thread, and its caller keeps the stream open until this drop.
+        unsafe { funlockfile(self.0) };
+    }
+}
+
+/// `echoed` writes `lines` to `stream` under the stream's lock. If `lines` unwinds, `echoed` releases the lock.
+///
+/// # Safety
+///
+/// `stream` is an open, writable, byte-oriented C stream and stays open through the call.
+pub(super) unsafe fn echoed<'a>(stream: *mut libc::FILE, lines: impl Iterator<Item = &'a str>) {
+    // SAFETY: The caller keeps the writable, byte-oriented `stream` open through this call, which covers the guard's drop. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
     unsafe {
-        flockfile(stream);
+        let _locked = Locked::new(stream);
         // The added newline separates pending output from the echo's first line.
         if __fpending(stream) != 0 {
             libc::fputc(libc::c_int::from(b'\n'), stream);
         }
-        for line in log.split_inclusive('\n') {
+        for line in lines {
             libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
         }
         libc::fflush(stream);
-        funlockfile(stream);
+    }
+}
+
+/// While a `Hold` lives, the shim buffers SPDK and DPDK log lines in memory, so native logging proceeds while standard error stalls. Dropping the `Hold` releases the hold, including during unwinding.
+struct Hold(());
+
+impl Hold {
+    /// # Safety
+    ///
+    /// During callback installation, the caller must have exclusive access to SPDK's log callback and DPDK's log stream. This constraint covers SPDK and DPDK logging, `spdk_log_open`, `spdk_log_open_ext`, `spdk_log_close`, `rte_openlog_stream`, `rte_log_get_stream`, `rte_eal_init`, and `rte_eal_cleanup`.
+    unsafe fn begin() -> Self {
+        // SAFETY: The caller has exclusive access to SPDK's log callback and DPDK's log stream while `spdk_sys_log_hold` installs the callback.
+        unsafe { sys::spdk_sys_log_hold() };
+        Self(())
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        // SAFETY: Each `Hold` comes from `Hold::begin`, and `drop` releases its hold once.
+        unsafe { sys::spdk_sys_log_release() };
+    }
+}
+
+/// `held` appends the buffered lines to `log`, followed by a count line if the buffer refused any lines.
+fn held(log: &mut String) {
+    let (mut lines, mut part, mut refused) = (Vec::new(), [0u8; 4096], 0u64);
+    loop {
+        let mut counted = 0;
+        // SAFETY: `part` is writable for its length and `counted` for one count.
+        let taken = unsafe {
+            sys::spdk_sys_log_take(part.as_mut_ptr().cast(), part.len(), &raw mut counted)
+        };
+        refused = refused.saturating_add(counted);
+        lines.extend_from_slice(&part[..taken]);
+        // A short take emptied the buffer.
+        if taken < part.len() {
+            break;
+        }
+    }
+    log.push_str(&String::from_utf8_lossy(&lines));
+    if refused > 0 {
+        if !lines.is_empty() && !log.ends_with('\n') {
+            log.push('\n');
+        }
+        log.push_str(&format!(
+            "kestrike: the held log's buffer refused {refused} lines\n"
+        ));
+    }
+}
+
+/// `Held` delegates to `S`. After `S::init` returns, `Held::init` prepends the buffered lines to its returned log.
+struct Held<S>(S);
+
+impl<S: EnvSteps> EnvSteps for Held<S> {
+    fn latch(&self) -> &AtomicBool {
+        self.0.latch()
+    }
+
+    fn pre_init(&mut self) -> Result<(), i32> {
+        self.0.pre_init()
+    }
+
+    unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
+        // SAFETY: `Held::init`'s caller meets the contract of `S::init`.
+        let (rc, captured) = unsafe { self.0.init(opts) };
+        let mut log = String::new();
+        held(&mut log);
+        log.push_str(&captured);
+        (rc, log)
+    }
+
+    fn captures(&mut self) -> bool {
+        self.0.captures()
+    }
+
+    fn replay(&mut self, log: &str) {
+        self.0.replay(log);
+    }
+
+    unsafe fn init_timers(&mut self) -> i32 {
+        // SAFETY: `Held::init_timers`'s caller meets the contract of `S::init_timers`.
+        unsafe { self.0.init_timers() }
+    }
+
+    fn core(&mut self) -> u32 {
+        self.0.core()
+    }
+
+    unsafe fn finalize(&mut self, finalizer: Finalizer) {
+        // SAFETY: `Held::finalize`'s caller meets the contract of `S::finalize`.
+        unsafe { self.0.finalize(finalizer) }
     }
 }
 
@@ -434,12 +656,19 @@ pub struct Environment {
 }
 
 impl Environment {
-    #[cfg(test)]
+    /// Reserves the process's one start ahead of its initialization:
+    /// `None` where the process's latch is set, by an earlier
+    /// initialization or by a reservation that lives.
+    pub(crate) fn reserve() -> Option<Reservation<'static>> {
+        Reservation::take(&INITIALIZED)
+    }
+
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn latched() -> bool {
         INITIALIZED.load(Ordering::Acquire)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn ahead(install: impl FnOnce()) -> bool {
         ahead_of(&INITIALIZED, install)
     }
@@ -456,37 +685,108 @@ impl Environment {
     /// - `Core` returns after the timers and then the environment are
     ///   finalized.
     pub fn initialize(config: &EnvConfig<'_>) -> Result<Self, EnvError> {
-        Self::initialize_with(config, &mut Native)
+        Self::initialize_with(config, &mut Native, None, None)
+    }
+
+    /// [`initialize`](Self::initialize) under the reservation in
+    /// `reservation`, which the caller took from
+    /// [`reserve`](Self::reserve) ahead of what it acquired before this
+    /// call. The call takes the reservation out of its slot and spends it
+    /// once the configuration checks pass. `kept`, where the caller gives
+    /// one, gets the init's native log in place of its write to standard
+    /// error, whatever the init returned, so a caller that holds locks and
+    /// mapped memory waits on no reader of that stream here.
+    ///
+    /// # Errors
+    ///
+    /// As for [`initialize`](Self::initialize), without
+    /// `AlreadyInitialized` where the slot holds a reservation: the
+    /// reservation admits this call. `Config` leaves the reservation in its
+    /// slot, so the latch stays set until the caller drops it.
+    pub(crate) fn initialize_reserved(
+        config: &EnvConfig<'_>,
+        reservation: &mut Option<Reservation<'static>>,
+        kept: Option<&mut String>,
+    ) -> Result<Self, EnvError> {
+        Self::initialize_with(config, &mut Native, Some(reservation), kept)
+    }
+
+    /// `initialize_held` reserves the process latch and holds native logs through initialization with [`Native`]. `kept` receives, in order, the lines buffered at `Native::init` return, the log returned by `Native::init`, and the lines buffered during the remainder of initialization.
+    ///
+    /// # Errors
+    ///
+    /// As for [`initialize`](Self::initialize), and [`EnvError::Capture`].
+    pub(crate) fn initialize_held(
+        config: &EnvConfig<'_>,
+        kept: &mut String,
+    ) -> Result<Self, EnvError> {
+        let reservation = Self::reserve().ok_or(EnvError::AlreadyInitialized)?;
+        // SAFETY: `reservation` sets the process's latch, so `initialize` and `reserve` refuse every other start while the hold installs the callback.
+        unsafe { Self::held_with(config, Native, reservation, kept) }
+    }
+
+    /// The caller supplies the native steps and their latch reservation for [`initialize_held`](Self::initialize_held).
+    ///
+    /// # Safety
+    ///
+    /// The caller must meet the contract of [`Hold::begin`].
+    unsafe fn held_with(
+        config: &EnvConfig<'_>,
+        steps: impl EnvSteps,
+        reservation: Reservation<'_>,
+        kept: &mut String,
+    ) -> Result<Self, EnvError> {
+        // SAFETY: The caller maintains `Hold::begin`'s installation preconditions until the hold begins.
+        let hold = unsafe { Hold::begin() };
+        let mut reserved = Some(reservation);
+        let initialized =
+            Self::initialize_with(config, &mut Held(steps), Some(&mut reserved), Some(kept));
+        drop(hold);
+        held(kept);
+        initialized
     }
 
     /// [`initialize`](Self::initialize) with the native steps supplied,
     /// including the latch they lend. It validates `config` first, so a
     /// refused configuration leaves `steps.latch()` clear and calls no step.
-    /// It then sets that latch, and a latch already set refuses with
-    /// `AlreadyInitialized` before any step.
+    /// It then takes the reservation out of `reserved`, the caller's slot
+    /// for its reservation of that latch, and spends it, or reserves the
+    /// latch itself where the caller holds none, and a latch already set
+    /// refuses with `AlreadyInitialized` before any step. A refused
+    /// configuration leaves the caller's reservation in its slot.
     /// The steps run in order: pre-init, environment init, timer init, core
     /// identity. A timer failure finalizes the environment, and a wrong
-    /// core finalizes the timers and then the environment.
+    /// core finalizes the timers and then the environment. Behind the
+    /// environment init, whatever it returned, its native log is replayed
+    /// on the error stream, or appended to `kept` where the caller gives
+    /// one, with no replay.
     fn initialize_with(
         config: &EnvConfig<'_>,
         steps: &mut impl EnvSteps,
+        reserved: Option<&mut Option<Reservation<'_>>>,
+        kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        let dir = config
-            .hugepage_dir
-            .to_str()
-            .and_then(|dir| CString::new(dir).ok())
-            .ok_or(EnvError::Config)?;
+        let dir = hugedir(config.hugepage_dir).ok_or(EnvError::Config)?;
         if config.core >= sys::RTE_MAX_LCORE {
             return Err(EnvError::Config);
         }
         let core_mask = CString::new(format!("[{}]", config.core)).map_err(|_| EnvError::Config)?;
         let main_core = i32::try_from(config.core).map_err(|_| EnvError::Config)?;
-        {
-            let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
-            if steps.latch().swap(true, Ordering::AcqRel) {
-                return Err(EnvError::AlreadyInitialized);
-            }
+        if kept.is_some() && !steps.captures() {
+            return Err(EnvError::Capture);
         }
+        let reservation = match reserved.and_then(Option::take) {
+            Some(reservation) => {
+                // The unsafe init below rests on the reservation being of the latch these steps initialize under.
+                assert!(
+                    std::ptr::eq(reservation.latch, steps.latch()),
+                    "the reservation is of the steps' latch"
+                );
+                reservation
+            }
+            None => Reservation::take(steps.latch()).ok_or(EnvError::AlreadyInitialized)?,
+        };
+        reservation.spend();
         steps.pre_init().map_err(EnvError::PreInit)?;
         let mut allowed: Vec<sys::spdk_pci_addr> = config
             .allowed
@@ -518,9 +818,13 @@ impl Environment {
             allowed.as_mut_ptr()
         };
         // SAFETY: `dir`, `core_mask`, `allowed` and the two constants
-        // `opts` points to live to the end of this function, and the swap
-        // above set the steps' latch.
+        // `opts` points to live to the end of this function, and the
+        // reservation spent above set the steps' latch.
         let (rc, probe_log) = unsafe { steps.init(&opts) };
+        match kept {
+            Some(kept) => kept.push_str(&probe_log),
+            None => steps.replay(&probe_log),
+        }
         if rc != 0 {
             return Err(EnvError::Init(rc));
         }
@@ -652,7 +956,7 @@ impl Environment {
 
 #[cfg(test)]
 #[path = "env_init_tests.rs"]
-mod init_tests;
+pub(crate) mod init_tests;
 
 #[cfg(test)]
 mod tests {

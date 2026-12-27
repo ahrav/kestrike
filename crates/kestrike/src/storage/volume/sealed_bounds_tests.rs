@@ -238,28 +238,34 @@ fn root_area_blocks() -> Vec<u64> {
 #[test]
 fn a_labeled_atomic_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to_the_recovery_io_share()
  {
-    for (label, store, outcome) in [
+    let again = [0, PIECE];
+    for (label, store, outcome, second) in [
         (
             Labeled::Committed(FORMAT),
             valid_pair(BlockWrite::Atomic),
             MetadataOutcome::Open,
+            &again[..0],
         ),
         (
             Labeled::Unlabeled,
             media(MEDIA),
             MetadataOutcome::Unformatted,
+            &again[..],
         ),
     ] {
         let labeled = polled_under(&store, AMPLE, label);
+        let reads: Vec<u64> = (root_area_blocks().into_iter())
+            .chain(second.iter().copied())
+            .collect();
         assert_eq!(
             (labeled.outcome, labeled.starts()),
-            (outcome, root_area_blocks()),
+            (outcome, reads),
             "{label:?}"
         );
         assert_eq!(
             labeled.report.io_peak_bytes,
-            6 * PIECE,
-            "{label:?}: the six reads behind the two slot probes"
+            (6 + second.len() as u64) * PIECE,
+            "{label:?}: the six reads behind the two slot probes, and each second read of a nominal slot"
         );
     }
 }
@@ -268,20 +274,31 @@ fn a_labeled_atomic_cold_bootstrap_charges_each_read_past_its_two_slot_probes_to
 fn a_labeled_atomic_cold_bootstrap_at_a_12288_byte_unit_charges_its_third_block_s_whole_length() {
     const BLOCK: u64 = 12_288;
     let _unit = Unit::hold(BLOCK as u32);
-    for (label, outcome) in [
-        (Labeled::Unlabeled, MetadataOutcome::Unformatted),
-        (Labeled::Pending(FORMAT), MetadataOutcome::Unformatted),
-        (Labeled::Committed(FORMAT), MetadataOutcome::BlankDevice),
+    let scan = vec![0, BLOCK, 2 * BLOCK];
+    let twice = vec![0, BLOCK, 2 * BLOCK, 0, BLOCK];
+    for (label, outcome, reads) in [
+        (Labeled::Unlabeled, MetadataOutcome::Unformatted, &twice),
+        (
+            Labeled::Pending(FORMAT),
+            MetadataOutcome::Unformatted,
+            &twice,
+        ),
+        (
+            Labeled::Committed(FORMAT),
+            MetadataOutcome::BlankDevice,
+            &scan,
+        ),
     ] {
         let labeled = polled_under(&media(MEDIA), AMPLE, label);
         assert_eq!(
             (labeled.outcome, labeled.starts()),
-            (outcome, vec![0, BLOCK, 2 * BLOCK]),
+            (outcome, reads.clone()),
             "{label:?}"
         );
         assert_eq!(
-            labeled.report.io_peak_bytes, BLOCK,
-            "{label:?}: the read at byte 24,576 charges its 12,288 bytes, of which 8,192 lie in the root area"
+            labeled.report.io_peak_bytes,
+            (reads.len() as u64 - 2) * BLOCK,
+            "{label:?}: the read at byte 24,576 charges its 12,288 bytes, of which 8,192 lie in the root area, and each second read of a nominal slot charges its block"
         );
     }
 }
@@ -437,10 +454,11 @@ fn each_tick_of_a_labeled_atomic_cold_bootstrap_makes_zero_heap_allocations_and_
     ] {
         let labeled = polled_under(&store, AMPLE, label);
         assert_eq!(labeled.outcome, outcome, "{label:?}");
+        let second = 2 * usize::from(outcome == MetadataOutcome::Unformatted);
         assert_eq!(
             labeled.starts().len(),
-            8,
-            "{label:?}: the scan read the root area"
+            8 + second,
+            "{label:?}: the scan read the root area, and a blank device's nominal slots were read twice"
         );
         assert_eq!(labeled.allocations, 0, "{label:?}: a tick allocated");
     }
@@ -613,6 +631,10 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_r
     }
 }
 
+/// For each permanent refusal reason, the device accepts the reads in `accepted` and refuses the next read at
+/// submission. The refusing submission ends bootstrap with `MetadataOutcome::SlotUnreadable { slot }`, closes
+/// admission, withholds readiness, and leaves the store unchanged. `io_peak_bytes` counts `charged * PIECE` bytes
+/// for accepted reads.
 fn refused_for_good(store: &Media, accepted: &[u64], slot: Slot, charged: u64) {
     for reason in [
         RefusalReason::InvalidRange,
@@ -696,6 +718,8 @@ const DEEP: HostShare = HostShare {
     owners: 1,
 };
 
+/// The bulk bucket holds 3,113,928 byte-ticks and drains 554,577 byte-ticks per tick. Each piece costs 999,424
+/// byte-ticks, so behind an exact refund slot B's fourth piece lies one byte-tick over the room at tick 9.
 const BRIM: HostShare = HostShare {
     bytes: 554_577,
     interval: 244,

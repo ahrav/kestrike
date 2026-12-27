@@ -18,13 +18,13 @@ use std::path::{Path, PathBuf};
 use super::{
     Adapters, CONFIRMS, Caller, Committed, DEFERRED, GAMEDAY_JUDGES, INPUT_LIMIT, OwningJudges,
     PINS, RECORD_LIMIT, SUBJECT, check, checkout_commit, context, entry_digest, guard_output,
-    modified_files, pinned, pinned_files,
+    modified_files, pinned, pinned_files, stored_bytes,
 };
 use crate::acceptance::{self, Digests, ExistingJudges, IMAGE, LANE_TIMEOUT, LaneAdapter, QUINT};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::environ::Environ;
 use crate::hardware_lane::{profile_lane, registry_rows};
-use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, Refusal};
+use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, Refusal, Watch};
 use crate::hook::LAUNCHER;
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -163,7 +163,7 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// and returns 2 where that write succeeds.
 ///
 /// The caller trusts the checkout at `top`: `check` and `digest` build the lister from it with Cargo
-/// and start the lister, the Python command and Git's listing of the tracked files there, each child
+/// and start the lister and Git's listing of the tracked files there, each child
 /// under the limit of the `Sources`, counted on [`std::time::Instant`] from the spawn's return to the
 /// end of both streams and the exit; `pin` runs in the calling process alone. `judge` starts those
 /// children too, the tool `verify-receipts` of this process's image under [`LANE_TIMEOUT`], and
@@ -282,12 +282,13 @@ fn commanded(word: &str, values: &Values, sources: &mut Sources) -> Result<(Stri
 }
 
 /// `checked` reads and parses the record at `given` ahead of the committed context's reads, then
-/// returns the report of [`check`] in document order at an indent of one, a line feed, the report's
-/// `verdict` and a line feed.
+/// returns the report of [`check`] in document order at an indent of one and a line feed: one JSON
+/// document, whose `verdict` member holds the verdict. A refusal of [`check`] passes through
+/// [`placed`], which adds the place of a runbook index entry's slip as a second line.
 ///
 /// # Errors
 ///
-/// A reservation that fails for the report's text or for the verdict's line returns
+/// A reservation that fails for the report's text or for its line feed returns
 /// [`Refusal::unfit`], which [`command`] writes as the refusal line `readiness: refused: ` with
 /// nothing on standard output.
 fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, Refusal> {
@@ -296,17 +297,11 @@ fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, R
     let record = recovery_packages::parse(&data, &subject)?;
     drop(data);
     let committed = committed(root, sources)?;
-    let report = check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)?;
-    let verdict = match report.get("verdict") {
-        Some(Value::String(verdict)) => verdict.to_string(),
-        _ => return Err(Refusal::fault(text!("the report holds no text verdict"))),
-    };
+    let report = check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)
+        .map_err(|refusal| placed(refusal, &record, None, &committed))?;
     let mut text = json::try_indented_in_order_by(&Value::Object(report), 1)?;
-    text.try_reserve(verdict.len().saturating_add(2))
-        .map_err(|_| Refusal::unfit())?;
-    for piece in ["\n", &verdict, "\n"] {
-        text.push_str(piece);
-    }
+    text.try_reserve(1).map_err(|_| Refusal::unfit())?;
+    text.push('\n');
     Ok(text)
 }
 
@@ -365,15 +360,13 @@ fn digests(owning: &Object) -> Digests {
     }
 }
 
-/// `judged` runs `judge` in eight steps: the owning map, the record, the committed context, the
-/// inputs file with the judges, the checkout's revision, [`rd::judge`], the receipt's text and exit,
-/// and the write to `--output` where that path is neither empty nor `--`.
 fn judged(
     values: &Values,
     record: &Path,
     root: &Path,
     sources: &mut Sources,
 ) -> Result<(String, u8), Refusal> {
+    let watch = Watch::over(root);
     let owning = owning_map();
     let (parsed, record_sha256) = document(record, SUBJECT, Some(RECORD_LIMIT))?;
     let committed = committed(root, sources)?;
@@ -393,7 +386,6 @@ fn judged(
         environ.clone(),
     )
     .with_cargo(sources.cargo().to_owned())
-    .with_python(sources.python().to_owned())
     .with_limit(sources.limit())
     .with_blob_limit(sources.blob_limit());
     let mut constants = Constants::new();
@@ -436,7 +428,12 @@ fn judged(
         },
         &registry,
     );
-    revised(&inputs, root, &environ)?;
+    let revision = revised(&inputs, root, &environ)?;
+    let held = |watch: &Watch| match &revision {
+        Some(revision) => stored_bytes(root, &environ, revision, &watch.seen()),
+        None => Ok(()),
+    };
+    held(&watch)?;
     let judge_sha256 = own_digest(TOOL);
     let mut again = || Ok(owning_map());
     let mut caller = Caller {
@@ -448,7 +445,7 @@ fn judged(
         owners: &GAMEDAY_JUDGES,
         confirms: CONFIRMS,
     };
-    let receipt = Value::Object(rd::judge(
+    let receipt = rd::judge(
         &parsed,
         &inputs,
         &committed,
@@ -456,7 +453,12 @@ fn judged(
         &record_sha256,
         &inputs_sha256,
         &mut caller,
-    )?);
+    );
+    let receipt = Value::Object(
+        receipt.map_err(|refusal| placed(refusal, &parsed, Some(&inputs), &committed))?,
+    );
+    held(&watch)?;
+    drop(watch);
     let text = rendered(&receipt)?;
     let exit = ready_exit(&receipt)?;
     let Some(output) = values
@@ -468,6 +470,34 @@ fn judged(
     let named = [record.to_path_buf(), inputs_path];
     published(output, judges.adapters(), &named, &text)?;
     Ok((String::new(), exit))
+}
+
+/// `placed` adds a second line to `refusal` where the runbook index or the inputs check names the
+/// member at fault behind it ([`rd::index_place`], [`rd::inputs_place`]): `readiness: the runbook
+/// index: ` or `readiness: the inputs file: ` and the place. `check` passes no `inputs`.
+fn placed(
+    refusal: Refusal,
+    record: &Value,
+    inputs: Option<&Value>,
+    committed: &Committed,
+) -> Refusal {
+    let indexed = rd::index_place(&refusal, committed).map(|place| ("runbook index", place));
+    let found = indexed.or_else(|| {
+        let place = rd::inputs_place(&refusal, record, inputs?, committed)?;
+        Some(("inputs file", place))
+    });
+    match found {
+        Some((file, place)) => Refusal::refused(text!(
+            refusal.sentence(),
+            "\n",
+            TOOL,
+            ": the ",
+            file,
+            ": ",
+            place
+        )),
+        None => refusal,
+    }
 }
 
 /// The value and its digest come from one read of the file.
@@ -504,18 +534,18 @@ fn published(
     hit_gate::write_receipt(Path::new(output), text)
 }
 
-/// `revised` holds the checkout at `root` to the inputs' `revision` where that member is a text
-/// that [`COMMIT`] matches whole, and returns `Ok(())` for any other inputs.
-fn revised(inputs: &Value, root: &Path, environ: &Environ) -> Result<(), Refusal> {
+/// An input `revision` string matching [`COMMIT`] enables the checkout check in `revised` and the
+/// stored-entry check in `judged`.
+fn revised(inputs: &Value, root: &Path, environ: &Environ) -> Result<Option<String>, Refusal> {
     let named = match inputs {
         Value::Object(inputs) => inputs.get("revision"),
         _ => None,
     };
     let Some(Value::String(named)) = named else {
-        return Ok(());
+        return Ok(None);
     };
     if !COMMIT.fullmatch(named) {
-        return Ok(());
+        return Ok(None);
     }
     let head = checkout_commit(root, environ)?;
     if *named != head.as_str() {
@@ -538,7 +568,7 @@ fn revised(inputs: &Value, root: &Path, environ: &Environ) -> Result<(), Refusal
             ": judge reads the revision's own bytes"
         )));
     }
-    Ok(())
+    Ok(Some(head))
 }
 
 /// `rendered` is the layout of `json.dumps(receipt, indent=1, sort_keys=True, allow_nan=False)`

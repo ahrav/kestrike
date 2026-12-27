@@ -357,12 +357,10 @@ fn the_fixture_s_git_runs_no_hook_that_an_inherited_variable_names() {
 }
 
 #[test]
-fn the_isolated_environment_leaves_the_launcher_variables_out_and_gives_an_empty_template() {
+fn the_isolated_environment_leaves_git_s_variables_out_and_gives_an_empty_template() {
     let mut inherited: Environ = Vec::new();
     for (name, value) in [
         ("PATH", "/usr/bin:/bin"),
-        ("PYTHONEXECUTABLE", "/elsewhere/python3"),
-        ("__PYVENV_LAUNCHER__", "/elsewhere/python3"),
         ("GIT_TEMPLATE_DIR", "/elsewhere/templates"),
         ("GIT_DIR", "/elsewhere/.git"),
         ("GITHUB_TOKEN", "kept"),
@@ -371,9 +369,7 @@ fn the_isolated_environment_leaves_the_launcher_variables_out_and_gives_an_empty
     }
     let isolated = isolated(inherited);
     let value = |name: &str| crate::environ::get(&isolated, name).cloned();
-    for absent in ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__", "GIT_DIR"] {
-        assert_eq!(value(absent), None, "{absent}");
-    }
+    assert_eq!(value("GIT_DIR"), None);
     assert_eq!(value("GIT_TEMPLATE_DIR"), Some(OsString::new()));
     assert_eq!(value("GITHUB_TOKEN"), Some(OsString::from("kept")));
     assert_eq!(value("PATH"), Some(OsString::from("/usr/bin:/bin")));

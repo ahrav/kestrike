@@ -48,7 +48,9 @@ use super::volume_fixture::{
 };
 use super::word::ABANDONED;
 use super::writable::INTERPOSE_BEFORE_REVALIDATION;
-use super::{FillPublishError, FillReserveError, ReceiveError, WritableFill};
+use super::{
+    ExtentReservation, FillPublishError, FillReserveError, ReceiveError, ReserveError, WritableFill,
+};
 use crate::index::{IndexConfig, Key};
 use crate::sim::round::turn_until;
 
@@ -121,7 +123,22 @@ pub(crate) fn try_reserve_at<'s, 'a>(
     metadata: usize,
     body: usize,
 ) -> Option<WritableFill<'s, 'a, TestPlatform>> {
-    let version = crate::storage::CacheVersion(0);
+    try_reserve_version(
+        storage,
+        key,
+        crate::storage::CacheVersion(0),
+        metadata,
+        body,
+    )
+}
+
+pub(crate) fn try_reserve_version<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    key: &Key,
+    version: crate::storage::CacheVersion,
+    metadata: usize,
+    body: usize,
+) -> Option<WritableFill<'s, 'a, TestPlatform>> {
     let attempt = storage
         .begin_fill(key, version, TRIES, &mut budget())
         .ok()?;
@@ -1426,21 +1443,43 @@ pub(super) fn wide(fills: usize, object_rights: usize) -> Storage<TestPlatform> 
 
 /// [`wide`] over a volume of `units` payload units.
 pub(super) fn wide_over(fills: usize, object_rights: usize, units: usize) -> Storage<TestPlatform> {
-    let fill_records = [fills];
-    let index = IndexConfig {
-        fills: &fill_records,
-        ..index_config(&[8], (1, 1), 1)
-    };
-    let config = StorageConfig {
+    wide_from(fills, &wide_config(object_rights, units))
+}
+
+pub(super) fn wide_config(object_rights: usize, units: usize) -> StorageConfig {
+    StorageConfig {
         body_cap: 3 * BUFFER as usize,
         metadata_cap: Some(64),
         object_rights,
         volume: crate::storage::test_volume(units * IO_UNIT, 8),
         ..storage_config(8)
+    }
+}
+
+pub(super) fn wide_from(fills: usize, config: &StorageConfig) -> Storage<TestPlatform> {
+    let fill_records = [fills];
+    let index = IndexConfig {
+        fills: &fill_records,
+        ..index_config(&[8], (1, 1), 1)
     };
-    let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    let storage = storage_from(config, &index, TestPlatform::heap(PAGE));
     storage.platform.ticks(&[Some(1)]);
     storage
+}
+
+/// Reservations of no metadata and one unit of body, taken on `storage` until it refuses one: the grants in the
+/// order the storage gave them, and that refusal. Each grant keeps its slot and its extent while the caller holds
+/// it. The fixture judges nothing: a caller reads the grants' extents and the refusal's kind.
+pub(super) fn reserve_until_refused(
+    storage: &Storage<TestPlatform>,
+) -> (Vec<ExtentReservation<'_, TestPlatform>>, ReserveError) {
+    let mut granted = Vec::new();
+    loop {
+        match storage.reserve(Some(0), Some(IO_UNIT), &mut budget()) {
+            Ok(reservation) => granted.push(reservation),
+            Err(refusal) => return (granted, refusal),
+        }
+    }
 }
 
 /// `len` bytes from `seed`: 32 generator words fill the first 256-byte
@@ -2404,18 +2443,29 @@ fn negative_control_a_header_released_ahead_of_the_count_reads_no_held_right() {
     abandoned_fill(true);
 }
 
+/// Payload units of the abandoned fill's volume: the fill's nine, two
+/// reservations of two and the clean reserve's one. The reservations beside
+/// the fill's extent therefore end for want of units, with the reserve's
+/// unit alone left free: a third would charge two units beside that reserve.
+/// The fixture's configuration is refused on a smaller volume.
+const ABANDONED_UNITS: usize = 9 + 2 * 2 + 1;
+
 /// A fill abandoned with its header write held, once with the abort taking
 /// the pool gate and once parked behind it. With `header_released_early` the
 /// header's hold ends, and the volume settles, between the payload
 /// completions and the check that the count is one: the run asserts the
 /// planted state there, the header's terminal applied, no command with the
 /// device and the right released, and the first pass stops at that check.
-/// Otherwise the hold ends after the reservations that probe the extent, and
-/// the run reads that the last service pass returns the slot beside those
-/// dropped reservations.
+/// Otherwise the hold ends after the reservations that probe the extent:
+/// they are taken until the storage refuses one, none shares a unit with the
+/// extent, the refusal is the one for want of units, and fewer units stay
+/// free than the extent holds, so an extent returned early would have been
+/// granted in part wherever the allocator places a grant. The run then reads
+/// that the last service pass returns the slot beside those dropped
+/// reservations.
 fn abandoned_fill(header_released_early: bool) {
     for parked in [false, true] {
-        let storage = wide(4, 8);
+        let storage = wide_over(4, 8, ABANDONED_UNITS);
         let buffers = arena_with(4, 5);
         let mut dev = Device::new(&storage, &buffers);
         // Three commands; the two payload ones complete while the header's
@@ -2475,8 +2525,8 @@ fn abandoned_fill(header_released_early: bool) {
         assert_eq!((pass.serviced, pass.held), (0, 1), "parked {parked}");
         assert_eq!(refs(&storage, slot), 1);
         // No reservation receives the held extent while its write is in flight.
-        let mut others = Vec::new();
-        while let Ok(other) = storage.reserve(Some(0), Some(IO_UNIT), &mut budget()) {
+        let (others, refusal) = reserve_until_refused(&storage);
+        for other in &others {
             let other_locator = other.locator();
             let overlap = other_locator.start_unit()
                 < locator.start_unit() + u64::from(locator.len_units())
@@ -2486,11 +2536,21 @@ fn abandoned_fill(header_released_early: bool) {
                 !overlap,
                 "parked {parked}: a reservation reused the extent under a write"
             );
-            others.push(other);
         }
         assert!(
             !others.is_empty(),
             "parked {parked}: premise: the storage grants reservations beside the held extent"
+        );
+        assert_eq!(
+            refusal,
+            ReserveError::CleanReserve,
+            "parked {parked}: the storage refuses the next reservation for want of free units"
+        );
+        let free = partition(&storage).0.free / IO_UNIT;
+        assert!(
+            free < locator.len_units() as usize,
+            "parked {parked}: fewer units stay free than the held extent holds: {free} free, {} held",
+            locator.len_units()
         );
         let granted = others.len();
         drop(others);

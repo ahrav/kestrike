@@ -232,7 +232,9 @@ fn a_release_run_opens_only_over_the_lanes_unit_count() {
     let path = (OsString::from("PATH"), empty.into_os_string());
     let interrupt = Interrupt::new();
     let host = || super::Host {
-        uname: Text::from("uname"),
+        kernel: Text::from("kernel"),
+        architecture: Text::from("architecture"),
+        processors: Some(2),
         cpu: Text::from("cpu"),
     };
     let opened = |environ: &Environ, name: &str| {

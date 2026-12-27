@@ -10,8 +10,8 @@ use kestrike_tools::text::Text;
 
 use super::planted_cells::PLANTED_CELLS;
 use super::scans::{
-    Found, STORE_ALARM, WARM_UP_FLAG, cells_of, journal_unread, sealed_unmarked, still_counts,
-    unheld, unrouted,
+    Found, STORE_ALARM, WARM_UP_FLAG, cells_of, journal_unread, part_unnamed, still_counts, unheld,
+    unrouted,
 };
 use crate::readiness_words::{sentences, table_lines};
 
@@ -260,7 +260,7 @@ fn a_guide_that_leaves_a_row_under_the_warm_up_hold_untold_or_tells_it_without_t
 }
 
 #[test]
-fn a_guide_that_reads_a_sealed_status_field_first_with_no_block_is_reported() {
+fn a_guide_that_reads_a_sealed_status_field_first_without_its_part_path_is_reported() {
     let guide = format!("{RUNBOOKS}RB-route-ownership.md");
     let entries = [
         entry("RB-route-ownership", &guide, "investigation"),
@@ -282,29 +282,38 @@ fn a_guide_that_reads_a_sealed_status_field_first_with_no_block_is_reported() {
             "| `budget-attempts` | ticket | The highest `E` is at 90 %. | {first} | Observation. |\n"
         )
     };
+    let printed = "which `status.json` prints as `part.budgets.attempts`";
+    let named = line(&format!("`zones.budgets.attempts`, {printed}"));
     let sealed = "which only `status.sealed` holds; its read is `TBD - BLOCKS EXECUTION`";
-    let marked = line(&format!("`zones.budgets.attempts`, {sealed}"));
     let gate = "`gate` in `status.json`, which the sealed status holds as `zones.gate.state`";
     for text in [
-        marked.clone(),
+        named.clone(),
         line(gate),
         line("`entries.flip`").replace("`E`", "`zones.budgets.attempts`"),
         line("the shard rows' `state`"),
+        line(&format!(
+            "`zones.budgets.attempts`, {printed}; the tool is `TBD - BLOCKS EXECUTION`"
+        )),
     ] {
         assert_eq!(
-            scanned(sealed_unmarked(&rows, &entries, &page(&text))),
+            scanned(part_unnamed(&rows, &entries, &page(&text))),
             Found::new(),
             "{text}"
         );
     }
     for text in [
-        marked.replace("`TBD - BLOCKS EXECUTION`", "blocked"),
-        marked.replace("`status.sealed`", "x"),
+        line(&format!("`zones.budgets.attempts`, {sealed}")),
+        line(&format!("`zones.budgets.attempts`, {printed} and {sealed}")),
+        named.replace("`part.budgets.attempts`", "`part.budgets.generation`"),
+        named.replace("`part.budgets.attempts`", "part.budgets.attempts"),
         line("`zones.budgets.attempts`"),
         line(&format!("`zones.owners_ended`, then {gate}")),
+        line(&format!(
+            "`zones.budgets.attempts` and `zones.budgets.lsn`, {printed}"
+        )),
     ] {
         assert_eq!(
-            scanned(sealed_unmarked(&rows, &entries, &page(&text))),
+            scanned(part_unnamed(&rows, &entries, &page(&text))),
             found(&[("budget-attempts", &guide)]),
             "{text}"
         );

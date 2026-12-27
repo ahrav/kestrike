@@ -1,11 +1,15 @@
 //! The write-combining kernel and modules' provenance, and the live BAR mapping.
 
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 
 use super::fixture::{CONFIG, ENI_BDF, Fixture, RELEASE, SRCVERSION};
 use super::host::CHUNK;
-use super::wc::{Declares, MappingEvidence, WcError, WcManifest, WcModule, sha256};
+use super::wc::{
+    Declares, KernelFault, ManifestStep, MappingEvidence, ModuleLine, WcError, WcManifest,
+    WcModule, sha256,
+};
 
 /// The approved kernel and module pass; each mismatch is refused: another
 /// kernel release or configuration, a changed module file or one declaring
@@ -22,12 +26,25 @@ fn only_the_approved_modules_pass() {
         kernel: "6.1.0-other".into(),
         ..manifest.clone()
     };
-    assert_eq!(fixture.host.check_wc(&other), Err(WcError::Kernel));
+    assert_eq!(
+        fixture.host.check_wc(&other),
+        Err(WcError::Kernel(KernelFault::Release {
+            running: RELEASE.into(),
+            approved: "6.1.0-other".into(),
+        }))
+    );
     let config = WcManifest {
         config_sha256: "00".repeat(32),
         ..manifest.clone()
     };
-    assert_eq!(fixture.host.check_wc(&config), Err(WcError::Kernel));
+    assert_eq!(
+        fixture.host.check_wc(&config),
+        Err(WcError::Kernel(KernelFault::Digest {
+            release: RELEASE.into(),
+            computed: manifest.config_sha256.clone(),
+            approved: "00".repeat(32),
+        }))
+    );
     let mut digest = manifest.clone();
     digest.modules[0].sha256 = "00".repeat(32);
     assert_eq!(
@@ -87,26 +104,37 @@ fn malformed_manifests_name_the_field() {
             srcversion: "s".into(),
         }]
     );
-    for (text, field) in [
-        (good.replace("patch=p\n", ""), "patch"),
-        (format!("{good}kernel=k2\n"), "kernel"),
-        (format!("{good}extra=1\n"), "key"),
+    for (text, field, module) in [
+        (good.replace("patch=p\n", ""), "patch", None),
+        (format!("{good}kernel=k2\n"), "kernel", None),
+        (format!("{good}extra=1\n"), "key", None),
         (
             good.replace("config_sha256=c", "config_sha256="),
             "config_sha256",
+            None,
         ),
-        (format!("{good}no separator\n"), "line"),
-        (format!("{good}module=vfio_pci:/n.ko:h:s\n"), "module"),
-        (good.replace("/m.ko", "m.ko"), "module"),
-        (good.replace(":s\n", "\n"), "module"),
-        (good.replace("patch=p", "patch=p=1"), "patch"),
-        (good.replace(":h:", ":h=1:"), "module"),
+        (format!("{good}no separator\n"), "line", None),
+        (
+            format!("{good}module=vfio_pci:/n.ko:h:s\n"),
+            "module",
+            Some(ModuleLine::Repeated("vfio_pci".into())),
+        ),
+        (
+            good.replace("/m.ko", "m.ko"),
+            "module",
+            Some(ModuleLine::Form),
+        ),
+        (good.replace(":s\n", "\n"), "module", Some(ModuleLine::Form)),
+        (good.replace("patch=p", "patch=p=1"), "patch", None),
+        (
+            good.replace(":h:", ":h=1:"),
+            "module",
+            Some(ModuleLine::Equals),
+        ),
     ] {
-        assert_eq!(
-            WcManifest::parse(&text),
-            Err(WcError::Manifest(field)),
-            "{field}"
-        );
+        let refused = module.map_or(WcError::Manifest(field), WcError::ManifestModule);
+        assert_eq!(WcManifest::parse(&text), Err(refused.clone()), "{field}");
+        assert_eq!(refused.to_string(), format!("Manifest({field:?})"));
     }
 }
 
@@ -119,11 +147,22 @@ fn only_a_manifest_root_alone_can_write_is_read() {
     let mode = |mode: u32| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
     assert_eq!(
         WcManifest::read(&fixture.root.join("absent")),
-        Err(WcError::Manifest("file"))
+        Err(WcError::ManifestFile {
+            step: ManifestStep::Open,
+            kind: io::ErrorKind::NotFound,
+            os_error: Some(libc::ENOENT),
+        })
     );
     let link = fixture.root.join("link");
     std::os::unix::fs::symlink(&path, &link).unwrap();
-    assert_eq!(WcManifest::read(&link), Err(WcError::Manifest("file")));
+    assert_eq!(
+        WcManifest::read(&link),
+        Err(WcError::ManifestFile {
+            step: ManifestStep::Open,
+            kind: io::Error::from_raw_os_error(libc::ELOOP).kind(),
+            os_error: Some(libc::ELOOP),
+        })
+    );
     for writable in [0o664, 0o646, 0o666] {
         mode(writable);
         assert_eq!(
@@ -138,6 +177,26 @@ fn only_a_manifest_root_alone_can_write_is_read() {
     let owned = WcManifest::read(&path);
     if root {
         assert_eq!(owned.unwrap(), WcManifest::parse(good).unwrap());
+        fs::write(&path, b"kernel=\xff\n").unwrap();
+        assert_eq!(
+            WcManifest::read(&path),
+            Err(WcError::ManifestFile {
+                step: ManifestStep::Read,
+                kind: io::ErrorKind::InvalidData,
+                os_error: None,
+            })
+        );
+        let directory = fixture.root.join("directory");
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            WcManifest::read(&directory),
+            Err(WcError::ManifestFile {
+                step: ManifestStep::Open,
+                kind: io::ErrorKind::InvalidData,
+                os_error: None,
+            })
+        );
     } else {
         assert_eq!(
             owned,
@@ -145,6 +204,231 @@ fn only_a_manifest_root_alone_can_write_is_read() {
             "another user's file"
         );
     }
+}
+
+#[test]
+fn a_manifest_holds_at_most_its_bound_of_bytes() {
+    let fixture = Fixture::new(512);
+    let path = fixture.root.join("manifest");
+    let head = "kernel=k\nconfig_sha256=c\npatch=";
+    let bound = usize::try_from(super::wc::MANIFEST_BYTES).unwrap();
+    let written = |patch: usize| {
+        let text = format!("{head}{}\n", "p".repeat(patch));
+        fs::write(&path, &text).unwrap();
+        (text.len(), WcManifest::text(fs::File::open(&path).unwrap()))
+    };
+    let (whole, taken) = written(bound - head.len() - 1);
+    assert_eq!(whole, bound, "premise: a manifest of exactly the bound");
+    let taken = taken.expect("a manifest of the bound's bytes is read");
+    assert_eq!(
+        WcManifest::parse(&taken).map(|read| read.patch.len()),
+        Ok(bound - head.len() - 1)
+    );
+    let (over, refused) = written(bound - head.len());
+    assert_eq!(over, bound + 1, "premise: one byte above the bound");
+    assert_eq!(
+        refused,
+        Err(WcError::ManifestFile {
+            step: ManifestStep::Read,
+            kind: io::ErrorKind::FileTooLarge,
+            os_error: None,
+        })
+    );
+}
+
+#[test]
+fn a_failed_identity_read_behind_a_manifest_s_reopen_names_its_own_step_and_a_reopen_of_another_file_the_open()
+ {
+    use super::held_directory::{Misplaced, UNCOMPARED};
+    let fixture = Fixture::new(512);
+    let path = fixture.root.join("manifest");
+    fs::write(
+        &path,
+        "kernel=k\nconfig_sha256=c\npatch=p\nmodule=vfio_pci:/m.ko:h:s\n",
+    )
+    .unwrap();
+    let control = WcManifest::read(&path);
+    UNCOMPARED.set(Some(libc::EIO));
+    let unread = WcManifest::read(&path);
+    let left = UNCOMPARED.take();
+    let stepped = |error: WcError| match error {
+        WcError::ManifestFile { step, kind, .. } => Some((step, kind)),
+        _ => None,
+    };
+    let read_error = io::Error::from_raw_os_error(libc::EIO).kind();
+    assert_eq!(
+        (unread.err().and_then(stepped), left),
+        (Some((ManifestStep::Identity, read_error)), None),
+        "(the step and the kind of the read whose comparison of the reopened file with its pin fails with EIO, \
+         the script left over): the control, the same read with no script, answered {control:?}"
+    );
+    assert!(
+        !matches!(control, Err(WcError::ManifestFile { .. })),
+        "premise: the manifest opens and compares where no script stands: {control:?}"
+    );
+    let carried = |cause: io::Error| {
+        let cause = Misplaced::Unread("manifest".into(), cause);
+        stepped(WcManifest::unopened(io::Error::new(
+            io::ErrorKind::InvalidData,
+            cause,
+        )))
+    };
+    let other_file = io::Error::other("the reopen reached another file than the pinned entry");
+    let no_file = WcManifest::unopened(io::ErrorKind::InvalidData.into());
+    assert_eq!(
+        [
+            carried(other_file),
+            carried(io::Error::from_raw_os_error(libc::EIO)),
+            stepped(no_file),
+        ],
+        [
+            Some((ManifestStep::Open, io::ErrorKind::InvalidData)),
+            Some((ManifestStep::Identity, read_error)),
+            Some((ManifestStep::Open, io::ErrorKind::InvalidData)),
+        ],
+        "[a reopen that reached another file, a failed read of an identity, an entry that is no regular file]"
+    );
+}
+
+#[test]
+fn each_manifest_step_prints_its_name() {
+    let names = [
+        ManifestStep::Open,
+        ManifestStep::Identity,
+        ManifestStep::Fstatfs,
+        ManifestStep::Fstat,
+        ManifestStep::Read,
+    ]
+    .map(|step| step.to_string());
+    assert_eq!(names, ["open", "identity read", "fstatfs", "fstat", "read"]);
+}
+
+/// A variant added to `WcError` fails the build at this match until the
+/// match covers that variant.
+const fn first_line_row(error: &WcError) -> usize {
+    match error {
+        WcError::Manifest(_) => 0,
+        WcError::ManifestFile { .. } => 1,
+        WcError::ManifestModule(_) => 2,
+        WcError::Kernel(_) => 3,
+        WcError::Interface(_) => 4,
+        WcError::Module(_) => 5,
+        WcError::Loaded(_) => 6,
+        WcError::Mapping => 7,
+        WcError::Unverifiable => 8,
+    }
+}
+
+/// `WcError` prints one line under `{:?}`, `{:#?}` and `{}` for each row
+/// of `cases`, whose rows hold every variant, and a `BindError` that
+/// holds the refusal prints `Wc(<that line>)` under `{:?}`.
+#[test]
+fn a_refusal_prints_its_first_line_under_debug_and_display_alike() {
+    let file = |step, kind| WcError::ManifestFile {
+        step,
+        kind,
+        os_error: None,
+    };
+    let approved = || "6.1.0-wc".to_owned();
+    let cases: [(usize, WcError, &str); 19] = [
+        (0, WcError::Manifest("mode"), "Manifest(\"mode\")"),
+        (
+            1,
+            file(ManifestStep::Open, io::ErrorKind::NotFound),
+            "Manifest(\"file\")",
+        ),
+        (
+            1,
+            file(ManifestStep::Fstatfs, io::ErrorKind::PermissionDenied),
+            "Manifest(\"file\")",
+        ),
+        (
+            1,
+            file(ManifestStep::Fstat, io::ErrorKind::PermissionDenied),
+            "Manifest(\"file\")",
+        ),
+        (
+            1,
+            file(ManifestStep::Read, io::ErrorKind::InvalidData),
+            "Manifest(\"file\")",
+        ),
+        (
+            2,
+            WcError::ManifestModule(ModuleLine::Form),
+            "Manifest(\"module\")",
+        ),
+        (
+            2,
+            WcError::ManifestModule(ModuleLine::Equals),
+            "Manifest(\"module\")",
+        ),
+        (
+            2,
+            WcError::ManifestModule(ModuleLine::Repeated("vfio".to_owned())),
+            "Manifest(\"module\")",
+        ),
+        (
+            3,
+            WcError::Kernel(KernelFault::ReleaseUnread {
+                approved: approved(),
+            }),
+            "Kernel",
+        ),
+        (
+            3,
+            WcError::Kernel(KernelFault::Release {
+                running: "6.1.0-other".to_owned(),
+                approved: approved(),
+            }),
+            "Kernel",
+        ),
+        (
+            3,
+            WcError::Kernel(KernelFault::ConfigUnread {
+                release: approved(),
+                approved: "00".repeat(32),
+            }),
+            "Kernel",
+        ),
+        (
+            3,
+            WcError::Kernel(KernelFault::Digest {
+                release: approved(),
+                computed: "11".repeat(32),
+                approved: "00".repeat(32),
+            }),
+            "Kernel",
+        ),
+        (4, WcError::Interface("iommu"), "Interface(\"iommu\")"),
+        (
+            4,
+            WcError::Interface("CONFIG_IOMMUFD"),
+            "Interface(\"CONFIG_IOMMUFD\")",
+        ),
+        (5, WcError::Module("vfio".to_owned()), "Module(\"vfio\")"),
+        (
+            6,
+            WcError::Loaded("vfio_pci".to_owned()),
+            "Loaded(\"vfio_pci\")",
+        ),
+        (6, WcError::Loaded("a\"b".to_owned()), "Loaded(\"a\\\"b\")"),
+        (7, WcError::Mapping, "Mapping"),
+        (8, WcError::Unverifiable, "Unverifiable"),
+    ];
+    let mut rows = std::collections::BTreeSet::new();
+    for (row, error, line) in cases {
+        assert_eq!(first_line_row(&error), row, "{line}");
+        rows.insert(row);
+        assert_eq!(format!("{error}"), line, "Display, row {row}");
+        assert_eq!(format!("{error:?}"), line, "Debug, row {row}");
+        assert_eq!(format!("{error:#?}"), line, "alternate Debug, row {row}");
+        let nested = super::BindError::Wc(error);
+        assert_eq!(format!("{nested:?}"), format!("Wc({line})"), "row {row}");
+    }
+    assert_eq!(
+        rows.into_iter().collect::<Vec<_>>(),
+        (0..9).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -312,7 +596,11 @@ fn errors_keep_their_order_across_threads() {
         Err(WcError::Loaded("vfio_pci_core".into()))
     );
     bad.kernel = "6.1.0-other".into();
-    assert_eq!(fixture.host.check_wc(&bad), Err(WcError::Kernel));
+    let other = KernelFault::Release {
+        running: RELEASE.into(),
+        approved: bad.kernel.clone(),
+    };
+    assert_eq!(fixture.host.check_wc(&bad), Err(WcError::Kernel(other)));
 
     fs::remove_file(fixture.root.join("lib/vfio.ko")).unwrap();
     assert_eq!(
@@ -320,9 +608,22 @@ fn errors_keep_their_order_across_threads() {
         Err(WcError::Module("vfio".into()))
     );
     fs::remove_file(fixture.root.join(format!("boot/config-{RELEASE}"))).unwrap();
-    assert_eq!(fixture.host.check_wc(&manifest), Err(WcError::Kernel));
+    let unread = KernelFault::ConfigUnread {
+        release: RELEASE.into(),
+        approved: manifest.config_sha256.clone(),
+    };
+    assert_eq!(
+        fixture.host.check_wc(&manifest),
+        Err(WcError::Kernel(unread))
+    );
     fs::remove_file(fixture.root.join("proc/sys/kernel/osrelease")).unwrap();
-    assert_eq!(fixture.host.check_wc(&manifest), Err(WcError::Kernel));
+    let unread = KernelFault::ReleaseUnread {
+        approved: manifest.kernel.clone(),
+    };
+    assert_eq!(
+        fixture.host.check_wc(&manifest),
+        Err(WcError::Kernel(unread))
+    );
 }
 
 /// The device must be on `vfio-pci` with a prefetchable memory BAR. Under PAT
@@ -571,7 +872,7 @@ fn a_module_name_that_spells_a_path_is_a_malformed_module() {
     ] {
         assert_eq!(
             WcManifest::parse(&manifest_naming(&[name])),
-            Err(WcError::Manifest("module")),
+            Err(WcError::ManifestModule(ModuleLine::Form)),
             "{name} names no module"
         );
     }
@@ -586,9 +887,13 @@ fn a_module_name_that_spells_a_path_is_a_malformed_module() {
 #[test]
 fn one_module_approved_under_two_spellings_is_refused() {
     for second in ["vfio_pci", "./vfio_pci", "../module/vfio_pci"] {
+        let refused = match second {
+            "vfio_pci" => ModuleLine::Repeated(second.into()),
+            _ => ModuleLine::Form,
+        };
         assert_eq!(
             WcManifest::parse(&manifest_naming(&["vfio_pci", second])),
-            Err(WcError::Manifest("module")),
+            Err(WcError::ManifestModule(refused)),
             "vfio_pci beside {second}"
         );
     }
@@ -877,14 +1182,17 @@ fn a_kernel_release_a_mount_covers_does_not_pass_the_manifest() {
         Ok(()),
         "premise: the release as the kernel shows it"
     );
+    let unread = Err(WcError::Kernel(KernelFault::ReleaseUnread {
+        approved: RELEASE.into(),
+    }));
     assert_eq!(
         checked(Some("tmpfs /proc/sys/kernel/osrelease tmpfs rw 0 0\n")),
-        Err(WcError::Kernel),
+        unread,
         "a covered release passed the manifest"
     );
     assert_eq!(
         checked(None),
-        Err(WcError::Kernel),
+        unread,
         "a release beside an unreadable mount table passed the manifest"
     );
 }

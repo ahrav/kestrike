@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-held-write-extent-refuses-reservation-third",
+  "kind": "contract-change",
+  "changed": "The invariant of record held-write-extent-refuses-reservation reads the allocator's hold set behind the service after the late terminal. A fill whose write command the device failed with a Device or Short failure now passes the extents its failed commands wrote to ExtentAllocator::hold when service returns its slot, which takes each while the hold set holds fewer than 64 entries, the held units stay at or below one sixteenth of the payload units, and at least one unit, and the hold leaves its floor. The record's volume holds 17 payload units, a cap of one unit, and the ended fill's extent holds nine, so the hold refuses it, the extent returns as on the earlier code, and every judgment of the record stands as it was. The cases assert the premise that the extent passes the unit cap and that the hold set holds no entry behind that service.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "held-write-extent-refuses-reservation"
+  }
+}

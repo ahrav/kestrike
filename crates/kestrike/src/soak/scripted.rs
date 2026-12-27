@@ -6,7 +6,8 @@ use std::io;
 
 use crate::failover::records::Namespace;
 use crate::storage::store::{
-    Item, Key, Outcome, Refusal, Store, Unavailable, Version, Watermark, WatermarkLog, Write,
+    Instance, Item, Key, Outcome, Refusal, Store, Unavailable, Version, Watermark, WatermarkLog,
+    Write,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub(crate) enum Fault {
 
 thread_local! {
     pub(crate) static FAULT: Cell<Option<Fault>> = const { Cell::new(None) };
+    /// `SHARD_WRITES` counts `Key::Shard` write attempts across `Scripted` instances on the calling thread, including attempts that a scripted fault refuses or unwinds.
+    pub(crate) static SHARD_WRITES: Cell<u64> = const { Cell::new(0) };
 }
 
 fn taken(fault: Fault) -> bool {
@@ -41,6 +44,9 @@ impl<S: Store> Store for Scripted<S> {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        if matches!(key, Key::Shard(_)) {
+            SHARD_WRITES.set(SHARD_WRITES.get() + 1);
+        }
         if taken(Fault::WriteRefused) {
             return Outcome::NotCommitted(Refusal::Condition);
         }
@@ -60,6 +66,10 @@ impl<S: Store> Store for Scripted<S> {
 
     fn namespace(&self) -> Namespace {
         self.0.namespace()
+    }
+
+    fn instance(&self) -> Instance {
+        self.0.instance()
     }
 }
 

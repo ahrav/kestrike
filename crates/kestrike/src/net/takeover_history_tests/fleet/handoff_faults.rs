@@ -88,10 +88,7 @@ pub(crate) enum HandoffFault {
 
 /// The rounds the store-down cell's duty store stays down from its Publish write.
 pub(crate) const OUTAGE_ROUNDS: u64 = 30;
-/// The rounds the store requests of the zone's reconciler fail in the unread-takeover cell. The outage outlasts the
-/// outgoing owner's restart and the target's takeover: on each of roots 1 to 500 it fires at round 51 and the
-/// target's takeover is logged at round 109 or 110.
-pub(crate) const UNREAD_ROUNDS: u64 = 100;
+pub(crate) const UNREAD_ROUNDS: u64 = 200;
 
 impl HandoffFault {
     pub(crate) fn all() -> Vec<Self> {
@@ -357,7 +354,7 @@ pub(crate) fn answered(
     let reply = match outcome {
         Outcome::Committed(_) => Reply::Committed,
         Outcome::NotCommitted(_) => Reply::Refused,
-        Outcome::Unknown => Reply::Unknown,
+        Outcome::Unknown | Outcome::Throttled => Reply::Unknown,
     };
     let wrote = store.0.borrow().versions(key).len() > versions;
     hook.answered.push(Answered { step, reply, wrote });
@@ -370,6 +367,27 @@ pub(super) fn down_open(hook: &FaultHook) -> bool {
     (hook.armed).is_some_and(|(fault, ..)| {
         !hook.answered.is_empty() && hook.down_rounds < fault.down_rounds()
     })
+}
+
+thread_local! {
+    /// When true, [`target_due`] fires once the gate has admitted the transfer.
+    pub(crate) static LOST_AT_ADMISSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn refuse_armed(entry: &str) {
+    assert!(
+        !LOST_AT_ADMISSION.get(),
+        "LOST_AT_ADMISSION is armed, and {entry} stands for a run under no case"
+    );
+}
+
+/// For `target-dies`, [`target_due`] follows [`target_named`] when [`LOST_AT_ADMISSION`] is false and fires at
+/// transfer admission when the flag is true.
+pub(super) fn target_due(fleet: &Fleet<'_>) -> bool {
+    match LOST_AT_ADMISSION.get() {
+        true => fleet.waves.first_transfer().is_some(),
+        false => target_named(fleet),
+    }
 }
 
 /// Whether the handed cell's record names the armed fault's target owner.
@@ -431,7 +449,10 @@ impl<'c> Fleet<'c> {
 
     /// After the duties' turns: counts a round the armed cell's duty store is down, opens the store-down cell's
     /// outage of the duty actor, and drops the tenure a crash cell's write crashed, as a crash drops it, queueing
-    /// the process's next incarnation when the record still names its host.
+    /// the process's next incarnation when the record still names its host. The crash ends the process with its
+    /// host running on, so its supervisor reads the end at once, under no label and with no final status, as a
+    /// kill's end is read ([`Fleet::end_crashed`]): the queued rerun starts from a supervisor that holds no
+    /// child, and under a record that names another owner no later start is left to read the end.
     pub(super) fn crash_handed(&mut self, live: &mut Live<'_>) {
         let down = {
             let mut hook = self.waves.fault.borrow_mut();
@@ -468,6 +489,7 @@ impl<'c> Fleet<'c> {
         drop(serving);
         self.reread_hosts(at);
         let member = self.cells[at].holder;
+        self.end_crashed(member, at, None);
         if self.record_now(at).owner == self.topology.members[member].host {
             let displaced = self.reruns.insert(at, (member, tenure, self.round));
             self.log.rerun_displaced += u32::from(displaced.is_some());

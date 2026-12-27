@@ -111,7 +111,9 @@ fn unplaceable_capture_refused_before_submit() {
 }
 
 /// Steps the device until the staged unit command ends and returns its result.
-fn finish(dev: &mut super::super::volume_fixture::Device<'_, '_>) -> super::checkpoint::UnitDone {
+pub(super) fn finish(
+    dev: &mut super::super::volume_fixture::Device<'_, '_>,
+) -> super::checkpoint::UnitDone {
     (0..1000)
         .find_map(|_| {
             super::super::volume_fixture::step(
@@ -215,9 +217,21 @@ pub(super) fn test_layout() -> Layout {
     }
 }
 
+/// A volume under the session `(3, 0)` whose attach binds [`test_layout`], the layout its case's set stages under.
+pub(super) fn tenure_volume<'s, 'a>(
+    storage: &'s crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
+    buffers: &'a crate::storage::device::BufferArena<crate::storage::test_platform::TestPlatform>,
+) -> super::super::volume_fixture::Device<'s, 'a> {
+    let authority =
+        crate::storage::ServingAuthority::fixture_under(crate::storage::session_at(3, 0))
+            .laid_out(test_layout());
+    let media = crate::storage::device::sim::media(super::super::volume_fixture::MEDIA);
+    super::super::volume_fixture::Device::attached(storage, buffers, media, authority)
+}
+
 /// The layout over the default test volume's prefix of [`TEST_METADATA_UNITS`](crate::storage::TEST_METADATA_UNITS)
-/// units, which that volume admits: three slots of two units, each holding one data unit's entries, and one delta
-/// block.
+/// units, which that volume admits once its attach binds it: three slots of two units, each holding one data unit's
+/// entries, and one delta block.
 pub(super) fn default_prefix_layout() -> Layout {
     Layout {
         units: crate::storage::TEST_METADATA_UNITS,
@@ -237,7 +251,7 @@ fn checkpoint_units_only_to_unnamed_slots() {
 
     let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     dev.control.clear_capture();
     published(&storage, &mut dev, 1..=3);
     let layout = test_layout();
@@ -276,7 +290,14 @@ fn checkpoint_units_only_to_unnamed_slots() {
             Err(UnitRefused::Busy)
         );
         let done = finish(&mut dev);
-        assert_eq!(done, UnitDone::Written { slot, unit });
+        assert_eq!(
+            done,
+            UnitDone::Written {
+                slot,
+                unit,
+                count: 1
+            }
+        );
         dev.volume.stage_unit_read(&possible, (slot, unit)).unwrap();
         let done = finish_for(&mut dev, &mut stage);
         assert_eq!(done, UnitDone::Read { slot, unit });
@@ -324,7 +345,14 @@ fn checkpoint_units_only_to_unnamed_slots() {
         .stage_unit_write(&incomplete, &mut injected, 0)
         .unwrap();
     let done = finish(&mut dev);
-    assert_eq!(done, UnitDone::Written { slot: 1, unit: 0 });
+    assert_eq!(
+        done,
+        UnitDone::Written {
+            slot: 1,
+            unit: 0,
+            count: 1
+        }
+    );
     assert!(
         flagged(&prefix_writes(&dev), &protected(&possible)),
         "an injected write to a named slot is flagged"
@@ -374,7 +402,7 @@ fn a_retried_unit_write_submits_the_staged_bytes_and_changed_content_needs_a_new
 
     let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let layout = test_layout();
     let mut possible = PossiblyNamed::new(dev.pair(), layout, None);
@@ -391,7 +419,14 @@ fn a_retried_unit_write_submits_the_staged_bytes_and_changed_content_needs_a_new
     let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
     dev.control
         .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-    assert_eq!(finish(&mut dev), UnitDone::Failed { slot, unit: 0 });
+    assert_eq!(
+        finish(&mut dev),
+        UnitDone::Failed {
+            slot,
+            unit: 0,
+            count: 1
+        }
+    );
     dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
     assert_eq!(
         finish_for(&mut dev, &mut stage),
@@ -418,7 +453,14 @@ fn a_retried_unit_write_submits_the_staged_bytes_and_changed_content_needs_a_new
     dev.volume
         .stage_unit_write(&possible, &mut stage, 0)
         .unwrap();
-    assert_eq!(finish(&mut dev), UnitDone::Written { slot, unit: 0 });
+    assert_eq!(
+        finish(&mut dev),
+        UnitDone::Written {
+            slot,
+            unit: 0,
+            count: 1
+        }
+    );
     assert_eq!(
         dev.control.device(start, staged.len()),
         staged,
@@ -468,7 +510,7 @@ fn a_unit_write_whose_completion_is_lost_quarantines_its_slot() {
 
     let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let layout = test_layout();
     let mut possible = PossiblyNamed::new(dev.pair(), layout, None);
@@ -512,7 +554,11 @@ fn a_unit_write_whose_completion_is_lost_quarantines_its_slot() {
     );
     assert_eq!(
         ended,
-        [UnitDone::Failed { slot, unit: 0 }],
+        [UnitDone::Failed {
+            slot,
+            unit: 0,
+            count: 1
+        }],
         "the volume's end fails the command once"
     );
     assert!(!stage.verified(), "a lost write never verifies");
@@ -528,7 +574,8 @@ fn a_unit_write_whose_completion_is_lost_quarantines_its_slot() {
 
 /// A unit command runs once: a refused submit, a device failure or a refused read-back each yield `UnitDone::Failed`,
 /// submit nothing again, and leave the metadata open for the next unit; a delivered result not yet taken, a slot or
-/// unit outside the layout, and a prefix unit past the metadata area each refuse at staging.
+/// unit outside the layout, a layout other than the one the attach bound, and a prefix unit past the metadata area
+/// each refuse at staging.
 #[test]
 fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     use super::super::checkpoint::{PossiblyNamed, StagedCheckpoint};
@@ -541,7 +588,7 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
 
     let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let layout = test_layout();
     let mut possible = PossiblyNamed::new(dev.pair(), layout, None);
@@ -561,7 +608,14 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     dev.volume
         .stage_unit_write(&possible, &mut stage, 0)
         .unwrap();
-    assert_eq!(finish(&mut dev), UnitDone::Failed { slot: 0, unit: 0 });
+    assert_eq!(
+        finish(&mut dev),
+        UnitDone::Failed {
+            slot: 0,
+            unit: 0,
+            count: 1
+        }
+    );
     assert_eq!(
         dev.volume.metadata_outcome(),
         super::super::MetadataOutcome::Open,
@@ -580,7 +634,14 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
     dev.control
         .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-    assert_eq!(finish(&mut dev), UnitDone::Failed { slot: 0, unit: 1 });
+    assert_eq!(
+        finish(&mut dev),
+        UnitDone::Failed {
+            slot: 0,
+            unit: 1,
+            count: 1
+        }
+    );
     let writes = submitted(&dev.control, Operation::Write).len();
     for _ in 0..16 {
         poll(&mut dev);
@@ -598,7 +659,14 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
 
     dev.control.refuse_next(refused);
     dev.volume.stage_unit_read(&possible, (0, 0)).unwrap();
-    assert_eq!(finish(&mut dev), UnitDone::Failed { slot: 0, unit: 0 });
+    assert_eq!(
+        finish(&mut dev),
+        UnitDone::Failed {
+            slot: 0,
+            unit: 0,
+            count: 1
+        }
+    );
 
     dev.volume
         .stage_unit_write(&possible, &mut stage, 2)
@@ -620,7 +688,11 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     );
     assert_eq!(
         dev.volume.take_unit(),
-        Some(UnitDone::Written { slot: 0, unit: 2 })
+        Some(UnitDone::Written {
+            slot: 0,
+            unit: 2,
+            count: 1
+        })
     );
     let writes = submitted(&dev.control, Operation::Write).len();
     assert_eq!(
@@ -639,16 +711,14 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
         Err(UnitRefused::Range),
         "a slot past the layout"
     );
-    // The layout keeps the volume's metadata units, so the volume admits it, and its third slot starts past them.
-    let mut beyond = PossiblyNamed::new(
-        dev.pair(),
-        Layout {
-            slot_units: 64,
-            entries: 63 * crate::failover::records::UNIT_ENTRIES as u32,
-            ..layout
-        },
-        None,
-    );
+    // A layout of 64-unit slots keeps the volume's metadata units, and its third slot starts past them. The volume
+    // whose attach bound the four-unit layout refuses it for its layout, ahead of the unit's address.
+    let wide_slots = Layout {
+        slot_units: 64,
+        entries: 63 * crate::failover::records::UNIT_ENTRIES as u32,
+        ..layout
+    };
+    let mut beyond = PossiblyNamed::new(dev.pair(), wide_slots, None);
     let mut far = StagedCheckpoint::reserved_at(
         &mut beyond,
         checkpoint(dev.pair(), 2),
@@ -657,8 +727,38 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     );
     assert_eq!(
         dev.volume.stage_unit_write(&beyond, &mut far, 0),
+        Err(UnitRefused::Layout),
+        "another slot width over the volume's metadata units"
+    );
+    assert_eq!(
+        dev.volume.stage_unit_read(&beyond, (2, 0)),
+        Err(UnitRefused::Layout),
+        "the read-back under that layout"
+    );
+    // A volume whose attach bound the 64-unit layout admits it, and the unit's address lies past its metadata area.
+    let wide_storage = storage_for_layout(|volume| volume.metadata_commands = 2);
+    let wide_buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
+    let mut wide_dev = Device::laid_out(&wide_storage, &wide_buffers, wide_slots);
+    published(&wide_storage, &mut wide_dev, 1..=3);
+    let mut beyond = PossiblyNamed::new(wide_dev.pair(), wide_slots, None);
+    let mut far = StagedCheckpoint::reserved_at(
+        &mut beyond,
+        checkpoint(wide_dev.pair(), 2),
+        2,
+        vec![Box::new([0; super::super::recovery::checkpoint::UNIT_LEN])],
+    );
+    assert!(wide_dev.volume.admits_layout(&wide_slots));
+    let wide_writes = submitted(&wide_dev.control, Operation::Write).len();
+    assert_eq!(
+        wide_dev.volume.stage_unit_write(&beyond, &mut far, 0),
         Err(UnitRefused::Range),
         "a prefix unit past the metadata area"
+    );
+    poll(&mut wide_dev);
+    assert_eq!(
+        submitted(&wide_dev.control, Operation::Write).len(),
+        wide_writes,
+        "the refused staging past the area submits nothing"
     );
     let mut wider = PossiblyNamed::new(
         dev.pair(),
@@ -677,7 +777,7 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     assert_eq!(
         dev.volume.stage_unit_write(&wider, &mut other, 0),
         Err(UnitRefused::Layout),
-        "a layout over other metadata units than the cold volume's"
+        "a layout over other metadata units than the volume's"
     );
     assert_eq!(
         dev.volume.stage_unit_read(&wider, (0, 0)),
@@ -715,7 +815,7 @@ fn a_staged_unit_command_fails_once_on_loss_withdrawal_or_close() {
         for read in [false, true] {
             let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
             let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-            let mut dev = Device::under(&storage, &buffers, crate::storage::session_at(3, 0));
+            let mut dev = tenure_volume(&storage, &buffers);
             published(&storage, &mut dev, 1..=3);
             let before = submitted(&dev.control, Operation::Write).len()
                 + submitted(&dev.control, Operation::Read).len();
@@ -752,7 +852,11 @@ fn a_staged_unit_command_fails_once_on_loss_withdrawal_or_close() {
             }
             assert_eq!(
                 dev.volume.take_unit(),
-                Some(UnitDone::Failed { slot: 0, unit: 0 }),
+                Some(UnitDone::Failed {
+                    slot: 0,
+                    unit: 0,
+                    count: 1
+                }),
                 "{case}, read-back {read}"
             );
             for _ in 0..8 {
@@ -786,7 +890,6 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
     use super::super::checkpoint::{PossiblyNamed, StagedCheckpoint};
     use super::super::device::QuiesceProgress;
     use super::super::device::sim::{QuiesceMode, Unwind};
-    use super::super::volume_fixture::Device;
     use super::checkpoint::{UnitDone, UnitRefused};
     use super::journal_tests::{poll, published};
 
@@ -801,7 +904,7 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
     for read in [false, true] {
         let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
         let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-        let mut dev = Device::under(&storage, &buffers, crate::storage::session_at(3, 0));
+        let mut dev = tenure_volume(&storage, &buffers);
         published(&storage, &mut dev, 1..=3);
         if read {
             dev.volume.stage_unit_read(&possible, (0, 0)).unwrap();
@@ -823,7 +926,11 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
         assert!(dev.volume.is_lost(), "read-back {read}");
         assert_eq!(
             ended,
-            [UnitDone::Failed { slot: 0, unit: 0 }],
+            [UnitDone::Failed {
+                slot: 0,
+                unit: 0,
+                count: 1
+            }],
             "read-back {read}: the lost volume ends the unwound command once"
         );
         assert!(
@@ -854,9 +961,15 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
 
 /// The owner exits while a unit write of the next capture is outstanding and its completion never arrives. The
 /// write was admitted only to the stage's reserved slot, so the named slot holds the bytes its own stage verified,
-/// the store names the same checkpoint, the exposed slot is quarantined, and a reader over the device's prefix loads
-/// every entry of the named checkpoint. A placement over no unavailable slot takes the named slot, which the
-/// named-slot byte comparison guards.
+/// the store holds the seeded record with the checkpoint that stage published, the cut 0 and an empty ancestry, the
+/// exposed slot is quarantined, and a reader of the checkpoint, cut and ancestry the store's record names loads every
+/// entry of the named checkpoint from the device's prefix. A placement over no unavailable slot takes the named slot,
+/// which the named-slot byte comparison guards.
+/// Once a raw exact-version write makes the record name the next slot, a reader built the same way from the store
+/// ends in a load other than the warm load of those entries, so the load follows the slot the store's record names.
+/// The record's cut is 0 and its ancestry is empty under both readers, which differ by the checkpoint's slot alone.
+/// The outstanding write starts at the reserved slot's first unit and each reader's first read at the first unit of
+/// the slot its record names, by the test's own slot arithmetic.
 #[test]
 fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
     use super::super::checkpoint::tests::{Inline, SESSION, entry, load_limits};
@@ -868,17 +981,18 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
     use super::super::recovery::{Capture, CaptureEpoch, GuardedLoad, SideCap};
     use super::super::store::Key;
     use super::super::store_tests::{OWNER, client, record, shard, stored};
-    use super::super::volume_fixture::{Device, step};
+    use super::super::volume_fixture::step;
     use super::bootstrap_tests::submitted;
     use super::checkpoint::UnitDone;
     use super::journal_tests::{poll, published};
-    use crate::failover::records::{Host, ShardRecord};
+    use crate::failover::records::{Host, NamedCheckpoint, ShardRecord};
     use crate::failover::retire::Target;
+    use crate::failover::takeover::tests::rewrite;
     use crate::storage::EngineBudget;
 
     let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-    let mut dev = Device::under(&storage, &buffers, crate::storage::session_at(3, 0));
+    let mut dev = tenure_volume(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
     let layout = test_layout();
     let store = super::super::store::sim::Shared::new();
@@ -917,7 +1031,14 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
         dev.volume
             .stage_unit_write(&possible, &mut first, unit)
             .unwrap();
-        assert_eq!(finish(&mut dev), UnitDone::Written { slot, unit });
+        assert_eq!(
+            finish(&mut dev),
+            UnitDone::Written {
+                slot,
+                unit,
+                count: 1
+            }
+        );
         dev.volume.stage_unit_read(&possible, (slot, unit)).unwrap();
         assert_eq!(
             finish_for(&mut dev, &mut first),
@@ -968,7 +1089,12 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
         .stage_unit_write(&possible, &mut next, 0)
         .unwrap();
     poll(&mut dev);
-    let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
+    let (token, outstanding) = *submitted(&dev.control, Operation::Write).last().unwrap();
+    assert_eq!(
+        outstanding,
+        slot_range(&layout, next.slot()).start,
+        "the outstanding write went to the reserved slot's first unit"
+    );
     dev.control.fault(token, Fault::DropCompletion);
     for _ in 0..64 {
         step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
@@ -990,7 +1116,8 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
         ended,
         [UnitDone::Failed {
             slot: exposed,
-            unit: 0
+            unit: 0,
+            count: 1
         }]
     );
     next.abandon(&mut possible);
@@ -1012,21 +1139,65 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
     let prefix = dev
         .control
         .device(0, layout.units as usize * super::super::IO_UNIT);
-    let mut reader = SlotReader::new(
-        Crc32c::detect(),
-        &layout,
-        shard(),
-        (named, 0, &[]),
-        SESSION,
-        (load_limits(50), &EngineBudget::unlimited()),
-        routing(4),
-    )
-    .unwrap();
-    while let Some(range) = reader.next_read() {
-        let start = range.start() as usize;
-        reader.complete(range, &prefix[start..start + range.byte_len() as usize]);
-    }
-    assert_eq!(whole(reader.load()), GuardedLoad::Warm(entries));
+    assert_eq!(
+        stored(&store).1,
+        ShardRecord {
+            checkpoint: Some(named),
+            ..seeded
+        },
+        "the store holds the seeded record with the checkpoint the stage published, the cut 0 and an empty ancestry"
+    );
+    // The load of the checkpoint, cut and ancestry the store's record names, read from the device's prefix, with the
+    // device start of the reader's first read.
+    let recovered = || {
+        let record = stored(&store).1;
+        let checkpoint = record.checkpoint.expect("the record names a checkpoint");
+        let mut reader = SlotReader::new(
+            Crc32c::detect(),
+            &layout,
+            shard(),
+            (checkpoint, record.cut, record.ancestry.as_slice()),
+            SESSION,
+            (load_limits(50), &EngineBudget::unlimited()),
+            routing(4),
+        )
+        .unwrap();
+        let mut first_read = None;
+        while let Some(range) = reader.next_read() {
+            first_read = first_read.or(Some(range.start()));
+            let start = range.start() as usize;
+            reader.complete(range, &prefix[start..start + range.byte_len() as usize]);
+        }
+        (reader.load(), first_read)
+    };
+    let warm = GuardedLoad::Warm(entries);
+    let (slot_load, first_read) = recovered();
+    assert_eq!(
+        first_read,
+        Some(named_range.start),
+        "the reader's first read starts at the slot the record names"
+    );
+    assert_eq!(whole(slot_load), warm);
+    let redirected = (slot + 1) % layout.slots;
+    rewrite(&store, |record| ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            slot: redirected,
+            ..named
+        }),
+        ..record
+    });
+    // The control's two assertions: the reader of the rewritten record starts at the next slot and does not load the
+    // named checkpoint's entries.
+    let (slot_load, first_read) = recovered();
+    assert_eq!(
+        first_read,
+        Some(slot_range(&layout, redirected).start),
+        "control: a record that names the next slot does not load the named checkpoint's entries"
+    );
+    assert!(
+        slot_load.load() != warm,
+        "control: a record that names the next slot does not load the named checkpoint's entries"
+    );
 }
 
 /// Checkpoint-unit commands under a recovery I/O share of two units per ten ticks, whose bucket holds one unit of
@@ -1050,7 +1221,7 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
         };
     });
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-    let mut dev = super::super::volume_fixture::Device::new(&storage, &buffers);
+    let mut dev = super::super::volume_fixture::Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
     let entries = fifty();
@@ -1089,7 +1260,11 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
         assert_eq!(share_counts(&dev), before, "staging charges nothing");
         assert_eq!(
             finish_at(&mut dev, &mut stage, now),
-            UnitDone::Written { slot, unit }
+            UnitDone::Written {
+                slot,
+                unit,
+                count: 1
+            }
         );
         let written = (before.0 + 1, idle_refused, peak.max(unit_bytes), done);
         assert_eq!(
@@ -1213,7 +1388,7 @@ fn a_unit_write_the_device_refuses_as_full_is_refunded_and_charged_once_when_acc
         };
     });
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
     let entries = fifty();
@@ -1258,7 +1433,11 @@ fn a_unit_write_the_device_refuses_as_full_is_refunded_and_charged_once_when_acc
     assert_eq!(
         (written, share_counts(&dev)),
         (
-            Some(UnitDone::Written { slot, unit: 0 }),
+            Some(UnitDone::Written {
+                slot,
+                unit: 0,
+                count: 1
+            }),
             (submitted + 1, refused + 1, unit_bytes, 0)
         ),
         "the write ends with its bytes charged once"
@@ -1289,7 +1468,8 @@ fn suffix_blocks_keep_their_reserve_while_checkpoint_units_take_the_bulk_room() 
             };
         });
         let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-        let mut dev = super::super::volume_fixture::Device::new(&storage, &buffers);
+        let mut dev =
+            super::super::volume_fixture::Device::laid_out(&storage, &buffers, test_layout());
         published(&storage, &mut dev, 1..=3);
         let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
         let entries = fifty();
@@ -1392,7 +1572,7 @@ fn a_unit_command_with_no_buffer_charges_no_share() {
         };
     });
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
-    let mut dev = super::super::volume_fixture::Device::new(&storage, &buffers);
+    let mut dev = super::super::volume_fixture::Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
     let entries = fifty();
@@ -1438,7 +1618,7 @@ fn a_read_back_that_moves_no_bytes_leaves_its_unit_unverified() {
 
     let storage = storage_for_layout(|volume| volume.metadata_commands = 1);
     let buffers = super::bootstrap_tests::arena_maintaining(1, 4096);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
     let entries = fifty();
@@ -1449,7 +1629,14 @@ fn a_read_back_that_moves_no_bytes_leaves_its_unit_unverified() {
     dev.volume
         .stage_unit_write(&possible, &mut stage, 0)
         .unwrap();
-    assert_eq!(finish(&mut dev), UnitDone::Written { slot, unit: 0 });
+    assert_eq!(
+        finish(&mut dev),
+        UnitDone::Written {
+            slot,
+            unit: 0,
+            count: 1
+        }
+    );
     dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
     poll(&mut dev);
     let (token, _) = *submitted(&dev.control, Operation::Read).last().unwrap();

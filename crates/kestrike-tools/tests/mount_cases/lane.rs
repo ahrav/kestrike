@@ -7,7 +7,7 @@ use std::time::Duration;
 use kestrike_tools::python::hexdigest;
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
-use super::{Ran, Scratch, body, declaration, lane_script, listed, ran, ran_within, top};
+use super::{Ran, Scratch, body, cases, declaration, lane_script, made, ran, ran_within, top};
 use crate::pre_push_checks::push::BINARY;
 use crate::rust_lane::tool::supervising;
 
@@ -54,7 +54,7 @@ fn program(script: &str, declared: &str, after: &str) -> String {
         .map(|name| function(script, name))
         .collect();
     format!(
-        "set -Eeuo pipefail\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{declared}\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
+        "umask 002\nset -Eeuo pipefail\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{declared}\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
          {functions}unheld_case\n[ -z \"${{KESTRIKE_REQUIRE_BODY+set}}\" ]\necho started > \"$SUITE\"\n{after}\n\
          unheld_kept\n"
     )
@@ -74,6 +74,12 @@ fn output(outcomes: &[String], bodies: &[String]) -> String {
 
 fn passing(cases: &[String]) -> Vec<String> {
     cases.iter().map(|case| format!("{case} ... ok")).collect()
+}
+
+/// The lines of `output` that the lane's `tail -n 40` prints for a failed run.
+fn tail(output: &str) -> String {
+    let lines: Vec<&str> = output.split_inclusive('\n').collect();
+    lines[lines.len().saturating_sub(40)..].concat()
 }
 
 struct Plan<'p> {
@@ -122,12 +128,10 @@ impl Lane {
 
 fn lane(plan: &Plan<'_>) -> Lane {
     let script = lane_script();
-    let scratch = Scratch::new();
+    let scratch = made();
     let at = |name: &str| scratch.0.join(name);
     fs::create_dir(at("bin")).expect("the stand-ins' directory is made");
-    fs::write(at("bin/cargo"), STAND_IN_CARGO).expect("the stand-in cargo is written");
-    fs::set_permissions(at("bin/cargo"), fs::Permissions::from_mode(0o755))
-        .expect("the stand-in cargo is made executable");
+    stand_in(&scratch.0, "cargo", STAND_IN_CARGO);
     fs::create_dir(at("evidence")).expect("the evidence directory is made");
     for listing in LISTINGS {
         fs::write(
@@ -212,7 +216,7 @@ fn assert_fails_for(plan: &Plan<'_>, reason: &str) {
     let rest = behind_the_run_s_line(&lane.ran.out).to_owned();
     let Ran { code, err, .. } = &lane.ran;
     assert_eq!((*code, err.as_str()), (Some(1), ""), "{rest}");
-    assert_eq!(rest, format!("{}::error::{reason}\n", plan.output));
+    assert_eq!(rest, format!("{}::error::{reason}\n", tail(&plan.output)));
     assert_eq!(
         lane.read("evidence/unheld.txt").as_deref(),
         Some(plan.output.as_str())
@@ -232,14 +236,8 @@ fn unrun(case: &str, exit: i32) -> String {
     )
 }
 
-fn cases() -> Vec<String> {
-    let cases = listed(&lane_script());
-    assert_eq!(cases.len(), 7, "{cases:?}");
-    cases
-}
-
 #[test]
-fn the_seven_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_start() {
+fn the_listed_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_start() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let lane = lane(&Plan::printing(green.clone()));
@@ -272,6 +270,8 @@ fn the_seven_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_
         "--locked",
         "--workspace",
         "--lib",
+        "--exclude",
+        "kestrike-c",
         "--",
         "--exact",
     ];
@@ -351,31 +351,93 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
 fn each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body() {
     for case in cases() {
         let (module, name) = case.rsplit_once("::").expect("a case is a path");
-        let file = format!("crates/kestrike/src/{}.rs", source_file(module));
+        let file = source_path(module);
         let source =
             fs::read_to_string(top().join(&file)).unwrap_or_else(|error| panic!("{file}: {error}"));
-        let head = format!("\n#[test]\nfn {name}() {{\n    run_body(\n        \"{case}\",\n");
+        let reconciler = RECONCILER.contains(&module);
+        let head = if reconciler {
+            format!("\"{case}\";\n    if !in_a_mount_namespace(ID) {{\n        return;\n    }}\n")
+        } else {
+            format!("\n#[test]\nfn {name}() {{\n    run_body(\n        \"{case}\",\n")
+        };
         assert_eq!(source.matches(&head).count(), 1, "{case}");
+        let opening = format!("\n#[test]\nfn {name}()");
+        let own: Vec<&str> = source
+            .split(&opening)
+            .skip(1)
+            .map(|behind| behind.split_once("\n}\n").map_or(behind, |(body, _)| body))
+            .collect();
+        assert_eq!(own.len(), 1, "{case}");
+        assert_eq!(
+            own[0].contains("const ID: &str =") && own[0].contains(&head),
+            reconciler,
+            "{case}"
+        );
         assert!(
             source.contains("libc::mount(")
                 || source.contains("mounted(")
-                || source.contains("mount_code("),
+                || source.contains("mount_code(")
+                || source.contains("covered("),
             "{case}"
         );
     }
 }
 
-/// The file of `module` below `crates/kestrike/src`, without `.rs`: the module's own file, or, for a module
-/// `tests` with no file of its own, `<parent>_tests.rs` beside its parent's, where a `#[path]` attribute of
-/// the parent places it.
-pub(crate) fn source_file(module: &str) -> String {
-    let own = module.replace("::", "/");
-    match module.strip_suffix("::tests") {
-        Some(parent) if !top().join(format!("crates/kestrike/src/{own}.rs")).exists() => {
-            format!("{}_tests", parent.replace("::", "/"))
-        }
-        _ => own,
+#[test]
+fn each_case_of_the_reconciler_s_library_that_runs_in_a_mount_namespace_is_listed() {
+    let mut mounting = Vec::new();
+    for module in RECONCILER {
+        let file = source_path(module);
+        let source =
+            fs::read_to_string(top().join(&file)).unwrap_or_else(|error| panic!("{file}: {error}"));
+        let found = source
+            .split("\n#[test]\nfn ")
+            .skip(1)
+            .filter(|test| {
+                let body = test.split_once("\n}\n").map_or(*test, |(body, _)| body);
+                body.contains("in_a_mount_namespace(")
+            })
+            .filter_map(|test| test.split_once("()"))
+            .map(|(name, _)| format!("{module}::{name}"));
+        mounting.extend(found);
     }
+    let mut listed: Vec<String> = cases()
+        .into_iter()
+        .filter(|case| {
+            RECONCILER
+                .iter()
+                .any(|module| case.starts_with(&format!("{module}::")))
+        })
+        .collect();
+    mounting.sort();
+    listed.sort();
+    assert_eq!(mounting.len(), 10, "{mounting:?}");
+    assert_eq!(listed, mounting);
+}
+
+const RECONCILER: [&str; 2] = ["state::tests", "status::tests"];
+
+pub(crate) fn source_path(module: &str) -> String {
+    if let Some(name) = RECONCILER
+        .iter()
+        .find(|own| **own == module)
+        .and_then(|own| own.strip_suffix("::tests"))
+    {
+        return format!("crates/kestrike-reconciler/src/{name}_tests.rs");
+    }
+    let own = module.replace("::", "/");
+    if top().join(format!("crates/kestrike/src/{own}.rs")).exists() {
+        return format!("crates/kestrike/src/{own}.rs");
+    }
+    let named = match (
+        module.strip_suffix("::tests"),
+        module.rsplit_once("::tests::"),
+    ) {
+        (Some(parent), _) => format!("{}_tests", parent.replace("::", "/")),
+        (None, Some((parent, child))) => format!("{}_{child}_tests", parent.replace("::", "/")),
+        (None, None) => own,
+    };
+    format!("crates/kestrike/src/{named}.rs")
 }
 
 #[test]
@@ -448,7 +510,7 @@ fn a_listed_case_whose_passing_line_or_body_line_stands_twice_fails_the_lane_wit
 }
 
 #[test]
-fn a_run_that_fails_behind_seven_passing_cases_fails_the_lane_with_its_exit() {
+fn a_run_that_fails_behind_the_listed_passing_cases_fails_the_lane_with_its_exit() {
     let cases = cases();
     let plan = Plan {
         exit: 101,
@@ -459,7 +521,7 @@ fn a_run_that_fails_behind_seven_passing_cases_fails_the_lane_with_its_exit() {
 }
 
 #[test]
-fn a_run_that_changes_a_listing_fails_the_lane_with_seven_passing_cases() {
+fn a_run_that_changes_a_listing_fails_the_lane_with_the_listed_passing_cases() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let plan = Plan {
@@ -530,24 +592,20 @@ fn behind_the_run(gap: &str) -> String {
     format!("{gap}, in a run that exited 0; see unheld.txt in the evidence")
 }
 
-/// The lane's `bash` and the tool read one declaration: each row's list stands in the lane's
-/// program and in the script the tool reads. The stand-in `cargo` prints the lines of the seven
-/// cases of the checkout's list for every row, so a row fails by its list alone, with the tool's
-/// line, behind the run and ahead of the suite.
 #[test]
-fn a_list_that_is_not_seven_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
+fn a_list_that_is_not_thirty_one_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let with = |last: &str| [&cases[..6], &[last.to_owned()]].concat();
-    let quoted = format!("'{}'", cases[6]);
+    let with = |last: &str| [&cases[..30], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[30]);
     let rows = [
         (
-            cases[..6].to_vec(),
-            "MOUNT_CASE lists 6 cases that mount, not seven".to_owned(),
+            cases[..30].to_vec(),
+            "MOUNT_CASE lists 30 cases that mount, not thirty-one".to_owned(),
         ),
         (
             [&cases[..], &["bind::another::case".to_owned()]].concat(),
-            "MOUNT_CASE lists 8 cases that mount, not seven".to_owned(),
+            "MOUNT_CASE lists 32 cases that mount, not thirty-one".to_owned(),
         ),
         (
             with(&cases[1]),
@@ -576,8 +634,6 @@ fn a_list_that_is_not_seven_test_paths_each_once_fails_the_lane_with_the_tool_s_
     }
 }
 
-/// A tool that exits other than 0 with no line, as the launcher does where it cannot build the
-/// tools, fails the lane behind seven passing cases.
 #[test]
 fn a_tool_that_fails_with_no_line_fails_the_lane_ahead_of_the_suite() {
     let cases = cases();
@@ -839,7 +895,7 @@ fn a_log_name_replaced_by_the_tool_s_read_leaves_each_tail_on_the_opened_log() {
         };
         let mut lane = lane(&plan);
         lane.ran.out = behind_the_run_s_line(&lane.ran.out).to_owned();
-        assert_fails_ahead_of_the_suite(&lane, &reason, &green);
+        assert_fails_ahead_of_the_suite(&lane, &reason, &tail(&green));
         assert_eq!(
             lane.read("evidence/unheld.txt"),
             Some(format!("{REPLACED}\n"))
@@ -1080,7 +1136,7 @@ fn refusing_behind(
     bin: Option<&Path>,
 ) -> Option<Ran> {
     let program = format!(
-        "set -Eeuo pipefail\n{prelude}{}fail \"$1\"\n",
+        "umask 002\nset -Eeuo pipefail\n{prelude}{}fail \"$1\"\n",
         function(&lane_script(), "fail")
     );
     let mut command = Command::new("bash");
@@ -1121,7 +1177,7 @@ fn a_fifo_at_an_owned_summary_that_the_unlink_leaves_ends_fail_with_its_line_and
         eprintln!("skipped: uid 0 unlinks an entry of a directory of mode 0500");
         return;
     }
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     let fifo = evidence.join("summary.md");
@@ -1144,7 +1200,7 @@ fn a_fifo_at_an_owned_summary_that_the_unlink_leaves_ends_fail_with_its_line_and
 
 #[test]
 fn an_owned_summary_that_fail_cannot_create_ends_fail_with_its_line() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("absent");
     let reason = "a refusal of the lane";
     let Ran { code, out, err } = refusing_with_an_owned_summary(&scratch.0, &evidence, reason);
@@ -1183,7 +1239,7 @@ fn a_fifo_at_failure_txt_that_the_unlink_leaves_ends_fail_with_its_line_and_no_w
         eprintln!("skipped: uid 0 unlinks an entry of a directory of mode 0500");
         return;
     }
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     let fifo = evidence.join("failure.txt");
@@ -1212,7 +1268,7 @@ fn a_fifo_at_failure_txt_that_the_unlink_leaves_ends_fail_with_its_line_and_no_w
 /// `rm -f` exits 0 for a name under an absent directory, so the create is the step that fails.
 #[test]
 fn a_failure_txt_that_fail_cannot_create_ends_fail_with_its_line_and_the_summary_s() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("absent");
     let reason = "a refusal of the lane";
     let Ran { code, out, err } =
@@ -1252,7 +1308,7 @@ fn an_entry_put_at_failure_txt_behind_fail_s_unlink_stays_and_fail_ends_with_the
     let mut ended = Vec::new();
     let mut expected = Vec::new();
     for put in rows {
-        let scratch = Scratch::new();
+        let scratch = made();
         let evidence = scratch.0.join("evidence");
         fs::create_dir(&evidence).expect("the evidence directory is made");
         let outside = scratch.0.join("outside.txt");
@@ -1326,7 +1382,7 @@ fn an_entry_put_at_failure_txt_behind_fail_s_unlink_stays_and_fail_ends_with_the
 /// directory. If `fail` resolves `rm` to the cached stand-in for `summary.md`, the stale
 /// `summary.md` remains, and rm-calls.txt names that file.
 fn assert_fail_unlinks_by_the_standard_path_s_rm(owned: bool) {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     fs::write(evidence.join("failure.txt"), "stale\n").expect("the stale record is written");
@@ -1406,7 +1462,7 @@ fn an_entry_at_the_staging_name_of_failure_txt_stays_and_fail_ends_with_the_crea
     let mut ended = Vec::new();
     let mut expected = Vec::new();
     for put in rows {
-        let scratch = Scratch::new();
+        let scratch = made();
         let evidence = scratch.0.join("evidence");
         fs::create_dir(&evidence).expect("the evidence directory is made");
         let outside = scratch.0.join("outside.txt");
@@ -1455,7 +1511,7 @@ fn an_entry_at_the_staging_name_of_failure_txt_stays_and_fail_ends_with_the_crea
 
 #[test]
 fn a_file_moved_onto_the_staging_name_of_failure_txt_behind_its_link_stays_as_it_stands() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     fs::write(scratch.0.join("other.txt"), "another writer's file\n")
@@ -1496,7 +1552,7 @@ fn a_file_moved_onto_the_staging_name_of_failure_txt_behind_its_link_stays_as_it
 /// substitution of `fail`, so the write of the reason fails with `EFBIG`.
 #[test]
 fn a_failed_write_of_the_reason_leaves_failure_txt_in_place_and_fail_ends_with_the_create_line() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     let reason = "a refusal of the lane";

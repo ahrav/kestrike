@@ -21,7 +21,7 @@ use crate::{python, shell, test_run};
 
 #[cfg(test)]
 #[path = "run_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 pub(crate) const CASE_SECONDS: u64 = 1100;
 pub(crate) const KILL_GRACE: Duration = Duration::from_secs(10);
@@ -60,21 +60,16 @@ impl std::fmt::Display for ProcessError {
     }
 }
 
-fn run_bounded(
+fn case_child(
     argv: &[OsString],
     cwd: &Path,
     environment: &Environ,
     log: &File,
-    deadline: Duration,
-    grace: Duration,
-    interrupt: &Interrupt,
-) -> Result<Bounded, ProcessError> {
-    bounded(interrupt, deadline, grace, || {
-        let duplicate = || log.try_clone().map_err(ProcessError::Start);
-        test_run::start_with_files(argv, duplicate()?, duplicate()?, Some(cwd), environment)
-            .map_err(ProcessError::Refused)?
-            .map_err(ProcessError::Start)
-    })
+) -> Result<Child, ProcessError> {
+    let duplicate = || log.try_clone().map_err(ProcessError::Start);
+    test_run::start_with_files(argv, duplicate()?, duplicate()?, Some(cwd), environment)
+        .map_err(ProcessError::Refused)?
+        .map_err(ProcessError::Start)
 }
 
 pub(super) fn bounded(
@@ -282,12 +277,25 @@ fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> 
     })();
     result.map_err(|e| at(path, e))
 }
+
+/// A replay case's test starts Quint by the bare name `quint`, so `bin` under `directory` holds
+/// the shim of the selected binary and stands first on the case's `PATH`. A search path splits at
+/// each colon and quotes none: under a `directory` whose path holds one, `bin` would be no entry
+/// of `PATH`, and the search would miss the shim: it could start a `quint` of a piece of the split
+/// entry or of the inherited path, or find none. Such a `directory` is refused ahead of the
+/// making of `bin`.
 fn replay_environment(
     quint: &OsStr,
     session: bool,
     directory: &Path,
     environ: &Environ,
 ) -> Result<Environ, String> {
+    if directory.as_os_str().as_encoded_bytes().contains(&b':') {
+        return Err(at(
+            directory,
+            "holds a colon, so its bin cannot be one entry of the case's PATH",
+        ));
+    }
     let bin = directory.join("bin");
     mkdir(&bin)?;
     let script = shim(quint, session);
@@ -297,6 +305,7 @@ fn replay_environment(
     path.push(environ::get(environ, "PATH").ok_or("'PATH'")?);
     let mut environ = environ.clone();
     environ::set(&mut environ, "PATH", path);
+    environ::set(&mut environ, "CARGO_TERM_QUIET", "false".into());
     environ::remove(&mut environ, "TMPDIR");
     Ok(environ)
 }
@@ -338,6 +347,8 @@ pub struct Runner<'a> {
     grace: Duration,
     #[cfg(test)]
     child_status: Option<i32>,
+    #[cfg(test)]
+    start_hook: Option<&'a dyn Fn(&Path)>,
 }
 
 impl<'a> Runner<'a> {
@@ -350,6 +361,8 @@ impl<'a> Runner<'a> {
             grace: KILL_GRACE,
             #[cfg(test)]
             child_status: None,
+            #[cfg(test)]
+            start_hook: None,
         }
     }
 
@@ -362,6 +375,12 @@ impl<'a> Runner<'a> {
     pub(super) fn with_bounds(mut self, seconds: u64, grace: Duration) -> Self {
         self.seconds = seconds;
         self.grace = grace;
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_start_hook(mut self, hook: &'a dyn Fn(&Path)) -> Self {
+        self.start_hook = Some(hook);
         self
     }
 
@@ -435,18 +454,19 @@ impl<'a> Runner<'a> {
         let replay = (f.command == Command::Replay)
             .then(|| replay_environment(quint, f.family == "session", &directory, self.environ))
             .transpose()?;
-        let (cwd, environ) =
-            replay
-                .as_ref()
-                .map_or((directory.as_path(), self.environ), |environ| {
-                    (
-                        source
-                            .parent()
-                            .filter(|path| !path.as_os_str().is_empty())
-                            .unwrap_or(Path::new(".")),
-                        environ,
-                    )
-                });
+        let mut uncolored = self.environ.clone();
+        environ::set(&mut uncolored, "FORCE_COLOR", "0".into());
+        let (cwd, environ) = replay
+            .as_ref()
+            .map_or((directory.as_path(), &uncolored), |environ| {
+                (
+                    source
+                        .parent()
+                        .filter(|path| !path.as_os_str().is_empty())
+                        .unwrap_or(Path::new(".")),
+                    environ,
+                )
+            });
         let mut started_argv = argv.clone();
         if f.command == Command::Replay
             && started_argv.starts_with(&["cargo".into(), "test".into()])
@@ -460,15 +480,14 @@ impl<'a> Runner<'a> {
         line(self.out, format_args!("RUN  {}", f.name)).map_err(RunError::Progress)?;
         let log_path = directory.join(LOG_NAME);
         let log = create_log(&log_path).map_err(|e| at(&log_path, e))?;
-        let ended = run_bounded(
-            &started_argv,
-            cwd,
-            environ,
-            &log,
-            limit,
-            self.grace,
-            self.interrupt,
-        );
+        let ended = bounded(self.interrupt, limit, self.grace, || {
+            let child = case_child(&started_argv, cwd, environ, &log)?;
+            #[cfg(test)]
+            if let Some(hook) = self.start_hook {
+                hook(&directory);
+            }
+            Ok(child)
+        });
         #[cfg(test)]
         {
             self.child_status = match &ended {

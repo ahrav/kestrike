@@ -1255,7 +1255,9 @@ struct Mixed<'w, 's, 'm> {
 }
 
 /// The storage lenses' output buffers, reused across turns so reading a
-/// binding allocates only while a buffer grows.
+/// binding allocates only while a buffer grows. This `Scratch` stays apart
+/// from the tools crate's checked helper: it holds buffers and names no
+/// directory.
 #[derive(Default)]
 struct Scratch {
     bindings: Vec<crate::storage::lenses::Binding>,
@@ -3244,6 +3246,7 @@ fn mixed_run(
         } else {
             OWNER.maintain_work
         },
+        caller_maintains: plan.manual_maintenance,
         batch: plan.owner_batch(),
         put: super::put::PutConfig {
             commands: plan.put_commands.unwrap_or(OWNER.put.commands),

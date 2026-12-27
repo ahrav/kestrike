@@ -3,7 +3,7 @@
     {"site": "sequence-begin", "symbol": "kestrike::storage::barrier_tests::sequence_begin", "order": "release"},
     {"site": "sequence-terminate", "symbol": "kestrike::storage::barrier_tests::sequence_terminate", "order": "release"},
     {"site": "fill-run", "symbol": "kestrike::storage::barrier_tests::fill_run", "order": "acquire"},
-    {"site": "segment-attempt", "symbol": "kestrike::storage::portable::segment_v2_barrier_tests::segment_attempt", "order": "acquire"}
+    {"site": "segment-attempt", "symbol": "kestrike::storage::portable::segment_v2_barrier_tests::segment_attempt", "order": "acquire", "least": 3}
   ],
   "callers": [
     "storage::barrier_tests::the_sequence_callers_bracket_and_terminate_a_shard",

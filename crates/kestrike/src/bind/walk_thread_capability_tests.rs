@@ -159,6 +159,7 @@ fn holder_process_entry() {
 /// guard's wait would not end there, and no second thread opens a lock file
 /// for the starting holder to share.
 fn undumpable_holder(executable: &Path, target: &Path) -> Option<Child> {
+    crate::exact_child::child_only();
     let mut holder = Command::new(executable)
         .args(["--exact", HOLDER_ENTRY, "--nocapture", "--test-threads=1"])
         .env(HOLDER_TARGET, target)
@@ -315,6 +316,7 @@ fn walk_from_a_thread_without_the_capability(
 /// namespaces and runs the walks in a child, the PID namespace's first
 /// process, whose exit code it returns.
 fn in_namespaces(walks: impl FnOnce() -> i32) -> i32 {
+    crate::exact_child::child_only();
     // SAFETY: both calls read this process's credentials.
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
     // SAFETY: `unshare` takes no memory arguments, and this forked copy has
@@ -358,6 +360,7 @@ fn a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer() {
         "bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer",
         CHILD_DEADLINE,
         || {
+            crate::exact_child::child_only();
             let fixture = Fixture::new(4096);
             let target = fixture.host.dev.join("held");
             std::fs::create_dir_all(&fixture.host.dev).unwrap();

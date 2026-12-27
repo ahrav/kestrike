@@ -28,8 +28,8 @@ const COPY_REAP: Duration = Duration::from_secs(5);
 /// and at the time left to its deadline.
 const COPY_POLL: Duration = Duration::from_millis(10);
 
-pub(super) const NO_USER_NAMESPACE: i32 = 3;
-pub(super) const NO_ID_MAP: i32 = 4;
+pub(crate) const NO_USER_NAMESPACE: i32 = 3;
+pub(crate) const NO_ID_MAP: i32 = 4;
 pub(crate) const NO_CHROOT: i32 = 5;
 pub(crate) const NO_MOUNT: i32 = 6;
 pub(crate) const MOUNT_FAILED: i32 = 16;
@@ -109,6 +109,7 @@ fn aliased(alias: &str) -> Fixture {
 /// A new user namespace grants its creator the capabilities `chroot` and
 /// `mount` require.
 pub(crate) fn own_user_namespace(more: libc::c_int) -> Result<(), i32> {
+    crate::exact_child::child_only();
     // SAFETY: both calls read this process's credentials.
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
     // SAFETY: `unshare` takes its flags by value, and the forked copy has
@@ -135,12 +136,18 @@ fn checked_under(root: &Path) -> i32 {
     }
     let host = Host {
         file_nodes: true,
+        unwatched: true,
         ..Host::system()
     };
     match host.check_unused("nvme1n1").map(drop) {
         Err(IdentityError::Unverifiable("configfs")) => PIN_REFUSED,
         Err(IdentityError::Unverifiable("targets")) => LISTING_READ,
-        Err(IdentityError::Unverifiable("processes")) => WALK_REACHED,
+        // Each label of a refused reading of the processes.
+        Err(IdentityError::Unverifiable(label))
+            if label.starts_with("processes-") || label.starts_with("rings-") =>
+        {
+            WALK_REACHED
+        }
         _ => ANSWERED,
     }
 }
@@ -218,6 +225,7 @@ fn finished_by(copy: libc::pid_t, until: Instant) -> i32 {
 /// returns the copy's process ID, which is positive, and the parent's
 /// unconsumed `run`, which the caller keeps until the copy is reaped.
 fn forked<F: FnOnce() -> i32>(run: F) -> (libc::pid_t, F) {
+    crate::exact_child::child_only();
     // SAFETY: the forked copy runs `run` and ends through `_exit`.
     match unsafe { libc::fork() } {
         0 => {
@@ -233,22 +241,25 @@ fn forked<F: FnOnce() -> i32>(run: F) -> (libc::pid_t, F) {
 }
 
 /// [`ended`] returns `Some(status)` once `waitpid` reaps `copy`, and `None`
-/// once a wait finds `copy` running and the clock has reached `until`. The
-/// caller must be the sole reaper of `copy`. Where a wait of the first
+/// once a wait behind a clock reading at or past `until` finds `copy`
+/// running. Each wait follows its reading of the clock, so a copy that
+/// ended ahead of `until` is reaped before a late reading can end the call.
+/// The caller must be the sole reaper of `copy`. Where a wait of the first
 /// [`ended`] call fails, the call panics before any `kill`.
 fn ended(copy: libc::pid_t, until: Instant) -> Option<libc::c_int> {
     let mut status = 0;
     loop {
+        let late = Instant::now() >= until;
         // SAFETY: `status` is a valid, writable `c_int`.
         match unsafe { libc::waitpid(copy, &mut status, libc::WNOHANG) } {
             0 => {}
             found if found == copy => return Some(status),
             _ => panic!("wait for the copy {copy}: {}", io::Error::last_os_error()),
         }
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if late {
             return None;
         }
+        let left = until.saturating_duration_since(Instant::now());
         thread::sleep(left.min(COPY_POLL));
     }
 }
@@ -943,7 +954,7 @@ fn a_cover_of_a_judged_listing_in_the_second_table_alone_refuses_with_its_label(
         ("/sys/class/rnbd-server", "rnbd"),
         ("/sys/bus/xen-backend", "xen-backends"),
         ("/proc/kallsyms", "layouts"),
-        ("/proc/1234", "processes"),
+        ("/proc/1234", "processes-covered"),
     ];
     for (cover, label) in rows {
         let covered = format!("{TABLE}tmpfs {cover} tmpfs rw 0 0\n");

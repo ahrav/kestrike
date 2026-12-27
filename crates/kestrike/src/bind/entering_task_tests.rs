@@ -20,11 +20,14 @@
 //! a third history the host enters the process behind the walk's third
 //! listing, the first closing pass's, so only the count of entered tasks,
 //! which the host moves as it enters the process, shows that the pass
-//! missed a task.
+//! missed a task. In a fourth history no task holds the namespace, and the
+//! host enters a task behind the listing of every closing pass of the
+//! walk, so the count of entered tasks moves across each of the walk's 300
+//! windows and the check has no answer.
 //!
-//! The namespace is in use at every instant of the check, so the walk's
-//! answer must hold its node and [`Host::check_unused`] must refuse with
-//! `InUse`.
+//! The namespace is in use at every instant of the first three histories,
+//! so the walk's answer must hold its node and [`Host::check_unused`] must
+//! refuse with `InUse`.
 //!
 //! The fixture's process table is a directory tree, so the tests script the
 //! host's steps at the check's own reads. `uptime`, which the walk reads
@@ -35,14 +38,20 @@
 
 use std::fs;
 use std::io::Write;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
+use super::binder::BindError;
 use super::fixture::{Fixture, make_fifo, release};
 use super::host::Host;
 use super::identity::IdentityError;
+use super::tool_tests::refuse;
 use super::walk::Node;
+use crate::exact_child;
 
 /// The process that holds the namespace open when the check begins.
 pub(super) const HOLDER: u32 = 4242;
@@ -53,6 +62,10 @@ pub(super) const ENTERED: u32 = 4243;
 /// entered task starts.
 pub(super) const UPTIME: &str = "100.00 400.00\n";
 pub(super) const ENTERED_TICK: u64 = 10_001;
+/// Bounds the fresh child of the history in which the host enters a task
+/// in every window of the walk: one check that makes 300 closing passes
+/// over a table of one process, with each wait answered at once.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 /// One change the host makes at a read of the check: the read of `path`
 /// waits until `change` has run, and then reads `text`.
@@ -114,11 +127,15 @@ pub(super) fn played<R>(steps: Vec<Step<'_>>, check: impl FnOnce() -> R) -> (R, 
             }
             made
         });
-        let checked = check();
+        let checked = panic::catch_unwind(AssertUnwindSafe(check));
         // A step still waiting for its read opens here and stays unmade.
         ended.store(true, Ordering::SeqCst);
         let _readers: Vec<_> = paths.iter().filter_map(|path| release(path)).collect();
-        (checked, writer.join().unwrap())
+        let made = writer.join().unwrap();
+        match checked {
+            Ok(checked) => (checked, made),
+            Err(raised) => panic::resume_unwind(raised),
+        }
     })
 }
 
@@ -289,7 +306,9 @@ fn a_namespace_held_only_by_a_process_entered_behind_a_closing_pass_s_listing_is
 /// The walk ends only on two equal counts of the tasks the host has
 /// entered. A process table whose `stat` cannot be read shows no count, so
 /// the walk over it has no answer and the check cannot show the namespace
-/// unused.
+/// unused. The check's first reading of the processes is a ring reading,
+/// which ends on the same count, so the check refuses under that reading's
+/// label for a failed read.
 #[test]
 fn a_walk_over_a_process_table_that_shows_no_count_of_entered_tasks_has_no_answer() {
     let fixture = Fixture::new(4096);
@@ -307,7 +326,77 @@ fn a_walk_over_a_process_table_that_shows_no_count_of_entered_tasks_has_no_answe
     assert_eq!(fixture.host.opened(|_| true), None);
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("rings-unread"))
+    );
+}
+
+/// The check of the history in which no task holds the namespace and the
+/// host enters a task behind the listing of each closing pass of the walk.
+/// The walk reads `uptime` once as it begins, which places the history's
+/// steps behind the first ring reading, and lists the process table twice
+/// in its rounds. Each closing pass lists it once more, and the host moves
+/// its count of entered tasks behind that listing, 300 times. Returns the
+/// line the tool prints for the check's refusal.
+///
+/// A filter answers each sleep of the calling thread with success and runs
+/// none, so the wait behind a closing pass returns at once and the 300
+/// windows take no time by the clock.
+///
+/// # Panics
+///
+/// When a premise fails: the check over the same table does not admit the
+/// namespace while the count stands, or the check ended with a step of the
+/// history unmade, as a walk that waited fewer than 300 windows leaves it.
+fn checked_while_a_task_enters_in_every_window_of_the_walk() -> Result<(), String> {
+    refuse(libc::SYS_clock_nanosleep, 0);
+    refuse(libc::SYS_nanosleep, 0);
+    let fixture = Fixture::new(4096);
+    fixture.process(HOLDER);
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Ok(()),
+        "premise: the check admits the namespace while the count of entered tasks stands"
+    );
+    let stat = (fixture.host.proc).join(format!("{HOLDER}/task/{HOLDER}/stat"));
+    let started = fs::read_to_string(&stat).unwrap();
+    let mut steps = vec![Step::at(&fixture.host.proc.join("uptime"), UPTIME, || ())];
+    steps.extend((0..2).map(|_| Step::at(&stat, &started, || ())));
+    let fixture = &fixture;
+    steps.extend((1..=300u32).map(|window| {
+        Step::at(&stat, &started, move || {
+            fixture.file("proc/stat", &format!("processes {}\n", 1 + window));
+        })
+    }));
+    let count = steps.len();
+    let (checked, made) = played(steps, || fixture.host.check_unused("nvme1n1").map(drop));
+    assert_eq!(
+        made, count,
+        "premise: the walk made its two rounds and 300 closing passes, and the host entered a \
+         task behind the listing of each closing pass"
+    );
+    checked.map_err(|refusal| format!("kestrike-bind: {}", BindError::Identity(refusal)))
+}
+
+/// A host that enters a task in every window of the walk leaves the check
+/// without an answer: the walk's own closing passes spend their 300
+/// windows, the walk returns that cause through `Host::opened_through`,
+/// and the check refuses under the walk's moving label, in the line the
+/// tool prints. A walk that answered once its windows ran out on a moved
+/// count would admit the namespace here, as the check does over the same
+/// table while the count stands.
+#[test]
+fn a_check_over_a_host_that_enters_a_task_in_every_window_of_the_walk_refuses_as_moving() {
+    exact_child::run(
+        "bind::entering_task_tests::a_check_over_a_host_that_enters_a_task_in_every_window_of_the_walk_refuses_as_moving",
+        CHILD_DEADLINE,
+        || {
+            assert_eq!(
+                checked_while_a_task_enters_in_every_window_of_the_walk(),
+                Err("kestrike-bind: identity: unverifiable what=processes-moving".to_owned()),
+                "the check answered on a count that moved across every window of the walk, or \
+                 refused under another label"
+            );
+        },
     );
 }
 
@@ -321,4 +410,26 @@ fn a_walk_over_a_process_table_that_shows_no_count_of_entered_tasks_has_no_answe
 )]
 fn a_history_whose_check_ends_before_its_last_step_fails_at_its_premise() {
     history(Entry::Process, 2, |_, _| ());
+}
+
+#[test]
+fn a_check_that_panics_beside_a_step_it_never_read_ends_the_play_with_its_panic() {
+    let fixture = Fixture::new(4096);
+    let unread = fixture.root.join("unread");
+    let (sent, ended) = mpsc::channel();
+    let play = thread::spawn(move || {
+        let steps = vec![Step::at(&unread, "text\n", || ())];
+        let raised = panic::catch_unwind(AssertUnwindSafe(|| {
+            played(steps, || panic!("the check's panic"));
+        }));
+        let message = raised
+            .err()
+            .and_then(|raised| raised.downcast_ref::<&str>().copied());
+        let _ = sent.send(message);
+    });
+    let message = ended
+        .recv_timeout(CHILD_DEADLINE)
+        .expect("the play ends with its check, and holds no thread behind a read that never came");
+    play.join().unwrap();
+    assert_eq!(message, Some("the check's panic"));
 }

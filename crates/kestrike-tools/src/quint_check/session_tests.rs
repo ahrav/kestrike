@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,19 @@ fn session_case(name: &str) -> Case {
         .unwrap()
 }
 
+/// The witnesses the family holds a least trace for, in the table's order.
+fn witnesses() -> Vec<&'static str> {
+    let name = |(witness, _): &(&'static str, u64)| *witness;
+    session_cases::LEAST.iter().map(name).collect()
+}
+
+/// A made model text that declares each of [`witnesses`] once, each line ended by `end`. The family
+/// lists its cases for a model that declares these witnesses and no other.
+fn witnessed(end: &str) -> String {
+    let line = |witness: &str| format!("  val {witness} = true{end}");
+    witnesses().into_iter().map(line).collect()
+}
+
 fn declarations(expected: &[Value], actual: &[Case], same: bool) -> bool {
     let held = expected
         .iter()
@@ -58,7 +72,7 @@ fn declarations(expected: &[Value], actual: &[Case], same: bool) -> bool {
         .eq(held)
 }
 
-fn compare(model: &[u8], mut notices: impl std::io::Write) {
+fn compare(model: &[u8], say: &dyn Fn(&str)) {
     let dir = Scratch::new("session-rows");
     let src = &dir.0;
     let ids: std::collections::BTreeMap<_, _> = recorded_tests::blobs(DOCUMENT)
@@ -67,7 +81,7 @@ fn compare(model: &[u8], mut notices: impl std::io::Write) {
         .collect();
     assert_eq!(ids.len(), 2);
     let same = blob_id::<sha1::Sha1>(model) == ids["quint/session.qnt"];
-    let replay = fs::read(source().join("replay.qnt")).unwrap();
+    let replay = crate::quint_check::sweep_tests::read_bytes(&source(), "replay.qnt").unwrap();
     assert_eq!(
         blob_id::<sha1::Sha1>(&replay),
         ids["quint/replay.qnt"],
@@ -110,15 +124,15 @@ fn compare(model: &[u8], mut notices: impl std::io::Write) {
                 "{name}"
             );
         } else {
-            writeln!(notices, "{name}: skipped simulation argv").unwrap();
+            say(&format!("{name}: skipped simulation argv"));
         }
         let expected = array(get(&input, "texts"));
         assert_eq!(expected.len(), 2);
         if !same {
             if name.starts_with("reach-") {
-                writeln!(notices, "{name}: skipped reach declaration").unwrap();
+                say(&format!("{name}: skipped reach declaration"));
             }
-            writeln!(notices, "{name}: skipped session.qnt digest").unwrap();
+            say(&format!("{name}: skipped session.qnt digest"));
         }
         let actual = DISPATCH.inputs(&case, src).unwrap();
         assert_eq!(actual.len(), 2);
@@ -145,14 +159,17 @@ fn compare(model: &[u8], mut notices: impl std::io::Write) {
 fn recorded_cases_argv_and_texts_skip_only_witness_rows_simulation_argv_and_model_digests_on_model_change()
  {
     compare(
-        &fs::read(source().join("session.qnt")).unwrap(),
-        std::io::stderr(),
+        &crate::quint_check::sweep_tests::read_bytes(&source(), "session.qnt").unwrap(),
+        &recorded_tests::noticed,
     );
-    let mut notices = Vec::new();
-    compare(
-        b"  val witnessOther = true\r\n  action step = any {\r\n    a,\r\n  }\r\n",
-        &mut notices,
+    let notices = RefCell::new(Vec::new());
+    let made = format!(
+        "{}  action step = any {{\r\n    a,\r\n  }}\r\n",
+        witnessed("\r\n")
     );
+    compare(made.as_bytes(), &|line| {
+        notices.borrow_mut().push(line.to_owned())
+    });
     let mut expected = Vec::new();
     for f in rows("cases").iter().map(fields) {
         if f.name == "simulation" {
@@ -163,13 +180,7 @@ fn recorded_cases_argv_and_texts_skip_only_witness_rows_simulation_argv_and_mode
         }
         expected.push(format!("{}: skipped session.qnt digest", f.name));
     }
-    assert_eq!(
-        String::from_utf8(notices)
-            .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(notices.into_inner(), expected);
 }
 
 fn selected(op: &str, n: usize) -> Vec<Value> {
@@ -267,7 +278,7 @@ fn a_setting_on_a_typecheck_or_replay_refuses() {
 #[test]
 fn the_replay_instance_binds_the_runner_constants() {
     let case = session_case("connect-replay");
-    let replay = fs::read_to_string(source().join("replay.qnt")).unwrap();
+    let replay = crate::quint_check::sweep_tests::source_text(&source(), "replay.qnt");
     let inputs = DISPATCH.inputs(&case, &source()).unwrap();
     assert_eq!(
         inputs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
@@ -276,7 +287,7 @@ fn the_replay_instance_binds_the_runner_constants() {
     assert_eq!(inputs[1].1, newlines(replay.clone()));
     assert_eq!(replay.matches("FAULTS = 2").count(), 1);
     let copy = Scratch::new("session-bindings");
-    fs::copy(source().join("session.qnt"), copy.0.join("session.qnt")).unwrap();
+    crate::quint_check::sweep_tests::staged(&source(), "session.qnt", &copy.0).unwrap();
     let mut changed_faults_refused = false;
     for row in selected("bindings", 9) {
         fs::write(
@@ -306,7 +317,10 @@ fn the_replay_instance_binds_the_runner_constants() {
 #[test]
 fn each_mutation_names_one_unique_text_of_the_model() {
     let src = source();
-    let model = newlines(fs::read_to_string(src.join("session.qnt")).unwrap());
+    let model = newlines(crate::quint_check::sweep_tests::source_text(
+        &src,
+        "session.qnt",
+    ));
     let cases = DISPATCH.cases(&src).unwrap();
     let mut n = 0;
     for case in cases
@@ -414,7 +428,10 @@ fn tlc_config_argument_uses_the_lexical_directory() {
 #[test]
 fn a_different_recorded_row_fails_the_comparison() {
     let mut expected = rows("cases");
-    let model = newlines(fs::read_to_string(source().join("session.qnt")).unwrap());
+    let model = newlines(crate::quint_check::sweep_tests::source_text(
+        &source(),
+        "session.qnt",
+    ));
     let cases = DISPATCH
         .family_cases(&session_case("typecheck"), Some(&model))
         .unwrap();
@@ -446,7 +463,15 @@ fn a_different_recorded_row_fails_the_comparison() {
 fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
     let dir = Scratch::new("session-witness");
     let path = dir.0.join("session.qnt");
-    let raw = "  val witness² = 1\r\n  val witness = 2\r  val witnessα = 3\r\n  val witnessá = 4\n   val witnessExtra = 5\n  val witness² = 6\n  val witness\u{870} = 7\n  action step = any {\n    a,\n  }\n";
+    let names = witnesses();
+    let ends = ["\r\n", "\r", "\n"];
+    let declared = names.iter().zip(ends.iter().cycle());
+    let declared: String = declared
+        .map(|(witness, end)| format!("  val {witness} = 1{end}"))
+        .collect();
+    let raw = format!(
+        "{declared}  val witness = 2\r   val witnessExtra = 3\n  val witness\u{870} = 4\n  action step = any {{\n    a,\n  }}\n"
+    );
     fs::write(&path, raw).unwrap();
     let family = session_dispatch();
     let loaded = family.load_cases(&dir.0).unwrap();
@@ -455,10 +480,9 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
         generated
             .iter()
             .map(Case::fields)
-            .filter(|f| f.name.starts_with("reach-"))
-            .map(|f| f.name.as_str())
+            .filter_map(|f| f.name.strip_prefix("reach-"))
             .collect::<Vec<_>>(),
-        ["reach-witness²", "reach-witnessα", "reach-witness²"]
+        names
     );
     let sim = generated
         .iter()
@@ -470,11 +494,13 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
     );
     fs::write(path, "new\rtext\r\n").unwrap();
     assert_eq!(DISPATCH.inputs(sim, &dir.0).unwrap()[0].1, "new\ntext\n");
+    let mut named = vec![OsString::from("--witnesses")];
+    named.extend(names.iter().map(OsString::from));
     assert!(
         loaded
             .command(sim, OsStr::new("quint"), Path::new("/evidence"), None)
             .unwrap()
-            .ends_with(&["--witnesses", "witness²", "witnessα", "witness²"].map(OsString::from))
+            .ends_with(&named)
     );
     assert_eq!(
         DISPATCH
@@ -489,9 +515,9 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
 fn a_session_model_without_a_step_block_lists_no_case() {
     let dir = Scratch::new("session-step");
     let path = dir.0.join("session.qnt");
-    let witnesses = "  val witnessHello = 1\n";
+    let witnesses = witnessed("\n");
     let session = session_dispatch();
-    fs::write(&path, witnesses).unwrap();
+    fs::write(&path, &witnesses).unwrap();
     let sentence = "the model has no `step` action";
     assert_eq!(session.cases(&dir.0).unwrap_err().to_string(), sentence);
     assert_eq!(
@@ -518,6 +544,7 @@ fn missing_and_invalid_model_or_replay_text_names_the_unreadable_file() {
     for row in selected("read", 4) {
         let dir = Scratch::new("session-unreadable");
         let name = text(get(&row, "name"));
+        assert!(crate::paths::single(name.as_ref()), "{row:?}");
         let state = text(get(&row, "state"));
         let path = dir.0.join(name);
         assert_eq!(text(get(&row, "difference")), "file read error");
@@ -525,7 +552,7 @@ fn missing_and_invalid_model_or_replay_text_names_the_unreadable_file() {
             .into_iter()
             .filter(|&s| s != name)
         {
-            fs::copy(source().join(other), dir.0.join(other)).unwrap();
+            crate::quint_check::sweep_tests::staged(&source(), other, &dir.0).unwrap();
         }
         match (state, text(get(&row, "result"))) {
             ("missing", "FileNotFoundError") => (),
@@ -549,7 +576,7 @@ fn missing_and_invalid_model_or_replay_text_names_the_unreadable_file() {
                     .starts_with(&prefix)
             );
         }
-        fs::copy(source().join(name), path).unwrap();
+        crate::quint_check::sweep_tests::restaged(&source(), name, &dir.0).unwrap();
         assert_eq!(DISPATCH.inputs(&c, &dir.0).unwrap().len(), 2);
         seen.push((name.to_owned(), state.to_owned()));
     }

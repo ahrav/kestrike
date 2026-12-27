@@ -25,7 +25,7 @@ pub const INVARIANTS: [&str; 15] = [
     "OwnBumpBeforeFB",
 ];
 
-pub const TAKEOVER_INVARIANTS: [&str; 12] = [
+pub const TAKEOVER_INVARIANTS: [&str; 13] = [
     "NoEpochReuse",
     "OwnBumpBeforeFB",
     "RecordsBeforeDevice",
@@ -37,6 +37,7 @@ pub const TAKEOVER_INVARIANTS: [&str; 12] = [
     "RestartRetiresOnlyOnObservation",
     "DeviceFailureRetainsVolume",
     "OwnBumpBeforePreempt",
+    "TakeoverBehindFence",
     "ArmFbConfirmed",
 ];
 
@@ -91,8 +92,8 @@ pub const DEVICE_FAILURE_TARGET: Replacement = (
     ),
 );
 pub const RECORDED_HOLDER_RETIRES: Replacement = (
-    "else if (lineageHolder) \"reportedHolder\"",
-    "else if (lineageHolder) \"refusedForeign\"",
+    "else if (armed) \"reportedHolder\"",
+    "else if (armed) \"refusedForeign\"",
 );
 pub const CONFIRMED: &str = concat!(
     "val confirmed = holding and holder == q.key\n",
@@ -100,7 +101,10 @@ pub const CONFIRMED: &str = concat!(
     "      and liveKey(q.key)",
 );
 pub const TAKEOVER_HOLDER: &str = "val recordedHolder = holding and holder != q.key and paired(holder) and keyHost(holder) != q.host";
+pub const ARMED: &str = "val armed = lineageHolder and preemptable(holder)";
 pub const NAMED: &str = "val named = rec.standby == h and live(h) and paired(attachKey(h))";
+pub const FENCE_GUARD: &str =
+    "not(named) or (deposed(rec.owner) and fencedBeside(h)), advance(\"takeoverStart\", nextId),";
 pub const TENURE_CHECK: &str =
     "val current = rec.g == q.g and rec.owner == q.host and rec.e == q.n + 1 and liveKey(q.key)";
 pub const BIND_WITHOUT_EVENT: Replacement = (
@@ -162,7 +166,7 @@ const _: () = assert!(
 );
 
 #[rustfmt::skip]
-pub const MUTANTS: [ModelMutant; 51] = [
+pub const MUTANTS: [ModelMutant; 53] = [
     mutant("flip-without-condition", "OneActiveVolumePerShard", &[(FLIP_CONDITION, "true")]),
     mutant("bump-on-counter-alone", "NoBumpAfterFlip", &[
         ("r.g == s.g and r.active == s.active and r.owner == s.owner and r.e == s.e", "r.e == s.e"),
@@ -269,6 +273,13 @@ pub const MUTANTS: [ModelMutant; 51] = [
         ("q.phase == \"bumped\", advance(\"takeoverReport1\", p)",
          "(q.phase == \"bumped\" or q.phase == \"sent\"), advance(\"takeoverReport1\", p)"),
     ]),
+    mutant("takeover-skips-fence", "TakeoverBehindFence", &[(FENCE_GUARD, "advance(\"takeoverStart\", nextId),")]),
+    mutant("takeover-fence-on-end-alone", "TakeoverBehindFence", &[
+        (FENCE_GUARD, concat!(
+            "not(named) or (newest(rec.owner) > 0 and rc.attaches.get(newest(rec.owner)).state == \"ended\"), ",
+            "advance(\"takeoverStart\", nextId),",
+        )),
+    ]),
     mutant("takeover-unnamed-standby", "NamedStandbyTakesOver", &[
         (NAMED, "val named = true"),
         ("bumpHolds(r, s) and s.standby == r.to", "bumpHolds(r, s)"),
@@ -333,6 +344,20 @@ pub const RESTART_ONLY: [&str; 5] = [
 /// Each listed invariant takes a restart case under [`RESTART_STEP`] beside its free case.
 pub const RESTART_ALSO: [&str; 1] = ["NoEpochReuse"];
 
+/// The takeover fence's actions for each host of `hosts`, in order: its end, then its detach and mark.
+pub fn fence(hosts: &[&str]) -> Vec<String> {
+    let both = |h: &&str| [format!("fenceEnd(\"{h}\")"), format!("fenceMark(\"{h}\")")];
+    hosts.iter().flat_map(both).collect()
+}
+
+/// The model edit under which `fenced` reads true of every host, so `takeoverStart` asks the owner's mark alone.
+/// A case whose scenario needs a second successor among three hosts carries it: its recipe fences each owner, and
+/// the hosts beside the owner stay attached for the later takeover.
+pub const OWNER_ALONE: Replacement = (
+    "def fenced(h: str): bool = newest(h) > 0 and",
+    "def fenced(h: str): bool = true or newest(h) > 0 and",
+);
+
 /// `step` names the action a case steps under; `settings` assigns its constants.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Schedule {
@@ -346,8 +371,57 @@ pub const RESTART_STEP: Schedule = Schedule {
 };
 pub const TAKEOVER_STEP: Schedule = Schedule {
     step: "takeoverStep",
-    settings: &[("BOUND", "12")],
+    settings: &[("BOUND", "14")],
 };
+/// The tuple names the witness and sets its post-prefix turn limit.
+///
+/// The case for `FENCED_REACH.0` uses `prefixed` to run `takeoverStep` after the prefix, at a bound of the prefix's
+/// length plus the limit.
+pub const FENCED_REACH: (&str, usize) = ("witnessSupersededPreempt", 12);
+/// The mutant that admits an unnamed standby, with its recipe from `reclaimInit`: the end of `h3` that `endRead`
+/// decided lands behind `h3`'s designation, the fence takes `h1` and `h2`, `h3`'s entry reaches gone, and `h2`,
+/// which the record does not name, submits its CAS behind the fence of both other hosts.
+#[rustfmt::skip]
+pub const UNNAMED_STANDBY: (&str, [&str; 14]) = ("takeover-unnamed-standby", [
+    "endRead(3)", "nameStandby(\"h3\")", "fenceEnd(\"h1\")", "fenceMark(\"h1\")", "fenceEnd(\"h2\")",
+    "fenceMark(\"h2\")", "endWrite(3)", "reportPoll", "dropPair(3)", "detachRequest(3)", "detachDone(3)",
+    "markGone(3)", "takeoverStart(\"h2\")", "decideAny",
+]);
+/// The mutants whose violation lies past the takeover schedule's bound once the fence takes both other hosts. Each
+/// searches `takeoverStep` for [`FENCED_TURNS`] turns behind the fresh owner's activation and the fence of `h1`
+/// and `h3`.
+pub const FENCED_MUTANTS: [&str; 4] = [
+    "takeover-report-before-cas",
+    "restart-retires-recorded-holder",
+    "restart-retires-recorded-holder-observation",
+    "target-activates-on-read",
+];
+pub const FENCED_TURNS: usize = 8;
+/// Each row names a witness, the checked run whose recipe reaches it, and the action that reaches it at or behind
+/// the row's earlier action.
+///
+/// The takeover schedule holds no attach of a further host, and every takeover fences both other hosts, so the
+/// schedule's search reaches no second takeover; a landing behind a takeover's FB lies past its bound.
+pub const RUN_REACHES: [(&str, &str, &str, &str); 3] = [
+    (
+        "witnessTakeoverChain",
+        "interruptedTakeoverFreshHostRecovers",
+        "takeoverStart(\"h4\")",
+        "decideAny",
+    ),
+    (
+        "witnessLandAfterTakeoverFb",
+        "takeoverPredecessorLanding",
+        "restartReport2(2)",
+        "land",
+    ),
+    (
+        "witnessStaleStandbyRefused",
+        "staleStandbyDesignation",
+        "nameStandby(\"h4\")",
+        "decideAny",
+    ),
+];
 
 pub static RESTART_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
     let named = [
@@ -363,12 +437,9 @@ pub static RESTART_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
 pub static TAKEOVER_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
     let named = [
         "witnessTakeoverFb",
-        "witnessTakeoverChain",
         "witnessSupersededPreempt",
-        "witnessLandAfterTakeoverFb",
         "witnessStatusRetires",
         "witnessUnnamedRefused",
-        "witnessStaleStandbyRefused",
         "witnessUnknownThenRestart",
         "witnessRerunAfterForeignRefusal",
         "witnessRerunAfterUnheldRefusal",

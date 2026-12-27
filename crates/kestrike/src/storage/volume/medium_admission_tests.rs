@@ -20,7 +20,7 @@ use super::super::recovery::MetadataOutcome;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::fixture_format;
 use super::gate_fixture::{
-    Control, Reserving, arena, attach_reserving, foreign, gate_log, medium, storage, ticks,
+    Control, Reserving, arena, attach_reserving, foreign, gate_log, medium, own, storage, ticks,
 };
 use super::{GateRefusal, GateStep, ServingAuthority};
 use crate::failover::evidence::Registrant;
@@ -382,7 +382,16 @@ fn a_gate_that_passes_under_a_withdrawn_storage_admits_once_with_no_medium_comma
 /// its own Report.
 #[test]
 fn an_authority_that_carries_a_fencing_boundary_admits_once_with_no_reservation_command_logged() {
-    let crossed = gate_run(ServingAuthority::fixture_pre_boundary(), |_| {}, 32);
+    let held_by_own = |registry: &Control| {
+        let mut registry = registry.borrow_mut();
+        registry.rtype = 2;
+        registry.entries.push(Registrant {
+            cntlid: 10,
+            holder: true,
+            pair: own(),
+        });
+    };
+    let crossed = gate_run(ServingAuthority::fixture_pre_boundary(), held_by_own, 32);
     assert!(
         crossed
             .log

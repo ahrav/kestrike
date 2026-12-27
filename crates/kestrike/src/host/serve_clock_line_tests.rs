@@ -8,9 +8,10 @@ use super::tests::{
 };
 use super::{Attachment, Custody, Handover, Unbrought, bring_up};
 use crate::exact_child::{self, ExactChild};
+use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::report::alarm_tests::controls::{self, Twin};
 use crate::failover::report::alarm_tests::{fired_on_entries, signal_on_entry};
-use crate::failover::report::{RecoveryStatus, RefusedLoad, VolumeEntry};
+use crate::failover::report::{ClockClass, Observed, RecoveryStatus, RefusedLoad, VolumeEntry};
 use crate::failover::restart::tests::{host as a_host, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::holder_of;
@@ -18,15 +19,18 @@ use crate::host::fallback::Verdict;
 use crate::host::link::tests::run;
 use crate::host::link::{Incarnation, Link, Run, Status, StatusCell};
 use crate::host::recover_tests::own_holds;
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::{Control, Ticking, arena_with};
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::portable::{
-    ClockInput, ClockOther, ClockReason, PhysicalClock, ProviderCause, Reading, Trust, Untrusted,
+    ClockContractFailure, ClockInput, ClockOther, ClockReason, PhysicalClock, ProviderCause,
+    Reading, Trust, Untrusted,
 };
+use crate::storage::store::Key;
 use crate::storage::store::sim::Shared;
-use crate::storage::store_tests::shard;
+use crate::storage::store_tests::{client, shard};
 use crate::storage::warm_sim::storage;
 use crate::storage::{EngineBudget, LoadCause, LoadRefusal};
 
@@ -52,6 +56,8 @@ struct Ended {
     exit: Option<Exit>,
     load: Option<RefusedLoad>,
     reason: Option<ClockReason>,
+    /// The owner's own report entry at the bring-up's end, `None` where the owner holds no recorded view.
+    owned: Option<VolumeEntry>,
     installed: u64,
     open: String,
     last: Option<Status>,
@@ -121,6 +127,7 @@ fn incarnation_on(
         holder: holder_of(a_host()),
         shard: shard(),
         run,
+        ended: None,
         status: &link.status,
         recovery: attempts,
         tries: 8,
@@ -129,7 +136,7 @@ fn incarnation_on(
     let taking = taken.then(|| link.status.hold());
     let brought = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             Attachment {
                 clock: physical,
@@ -167,15 +174,26 @@ fn incarnation_on(
             (Some(exit), load, verdict, unpublished, withheld, custody)
         }
     };
-    let Custody::Owner(kept) = &owner else {
+    let mut owner = owner;
+    let Custody::Owner(kept) = &mut owner else {
         panic!("the bring-up returns its owner");
     };
     let (warm, open) = (kept.recovery_report().warm, kept.open_reason().to_string());
+    // The owner's entry needs a recorded view: the shard record and the active volume's record, read here.
+    let mut reads = client(store);
+    let shard = reads
+        .read::<ShardRecord>(Key::Shard(shard()))
+        .expect("the shard record");
+    let active = shard.value().active;
+    let volume = reads.read::<VolumeRecord>(Key::Volume(active));
+    kept.observe_shard_view(active, Some(&shard), volume.ok().as_ref(), None, 0);
+    let owned = kept.report_entry(0, &Observed::UNAVAILABLE);
     drop(release(owner, &control));
     Ended {
         exit,
         load,
         reason: warm.reason,
+        owned,
         installed: warm.installed,
         open,
         last,
@@ -227,7 +245,7 @@ fn held_for_the_clock(ended: &Ended, reason: ClockReason) -> VolumeEntry {
     let load = ended.load.expect("the refused load");
     assert_eq!(
         (load.refusal, load.cause),
-        (LoadRefusal::Unrestorable, Some(LoadCause::Clock))
+        (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock))
     );
     assert_eq!(ended.reason, Some(reason));
     assert_eq!(
@@ -291,6 +309,77 @@ fn a_bring_up_held_on_a_clock_refusal_leaves_one_complete_line_in_its_caller_s_s
         );
         assert_eq!(written.matches('\n').count(), 1, "{reason}: one line");
         keys_in_order(&written);
+    }
+}
+
+/// A warm load the recovery clock refuses reports the class of its reason, for each of the four classes: an absent
+/// segment reads `missing-input`, an unordered writer `writer-order`, a trusted reading with reversed bounds
+/// `contract` and a provider cause of no class of its own `other`. The owner's own entry and the final entry of
+/// the held bring-up both read the refusal `unrestorable`, the cause `clock` and that class; the held entry
+/// encodes and decodes to itself; and the report that seals it is accepted, reads the cause at the row's signal
+/// and fires `load-refused-clock` once. A producer that fills the class from another source than the load's
+/// recorded reason, or leaves it out of either entry, fails the comparison for its class.
+#[test]
+fn a_clock_refusal_of_each_class_reads_its_class_in_the_owner_s_entry_and_in_the_sealed_held_entry()
+{
+    let reversed = Reading {
+        earliest: 1_002_000_000,
+        latest: 1_000_000_000,
+        trust: Trust::Trusted,
+    };
+    let rows = [
+        (
+            untrusted(Untrusted::Missing),
+            ClockReason::MissingInput(ClockInput::Segment),
+            ClockClass::MissingInput,
+        ),
+        (
+            untrusted(Untrusted::UnorderedWriter),
+            ClockReason::WriterOrder,
+            ClockClass::WriterOrder,
+        ),
+        (
+            reads(reversed),
+            ClockReason::Contract(ClockContractFailure::WidthExceeded),
+            ClockClass::Contract,
+        ),
+        (
+            untrusted(Untrusted::NoSnapshot),
+            provider(Untrusted::NoSnapshot),
+            ClockClass::Other,
+        ),
+    ];
+    let clocked = |class| {
+        (
+            Some(LoadRefusal::Unrestorable),
+            Some(LoadCause::Clock),
+            Some(class),
+        )
+    };
+    let labels = |entry: &VolumeEntry| (entry.load_refusal, entry.load_cause, entry.clock_class);
+    for (physical, reason, class) in rows {
+        let ended = incarnation(&world(false), physical, run(2), &mut Vec::new());
+        let held = held_for_the_clock(&ended, reason);
+        assert_eq!(ended.load.and_then(|load| load.class), Some(class));
+        assert_eq!(labels(&held), clocked(class), "{reason}: the held entry");
+        let owned = ended.owned.expect("the owner's own entry");
+        assert_eq!(
+            labels(&owned),
+            clocked(class),
+            "{reason}: the owner's entry"
+        );
+        let bytes = held.encode().expect("the held entry encodes");
+        assert_eq!(VolumeEntry::decode(&bytes), Ok(held), "{reason}");
+        assert_eq!(
+            signal_on_entry("load-refused-clock", held),
+            serde_json::json!("clock"),
+            "{reason}: the sealed report is accepted and reads the cause"
+        );
+        assert_eq!(
+            fired_on_entries("load-refused-clock", &[held]),
+            1,
+            "{reason}"
+        );
     }
 }
 
@@ -459,8 +548,9 @@ impl Write for Unwinding {
     }
 }
 
+/// The payload of an error that counts its drops and unwinds as it drops.
 #[derive(Debug)]
-struct Dropping(Arc<AtomicUsize>);
+pub(crate) struct Dropping(pub(crate) Arc<AtomicUsize>);
 
 impl std::fmt::Display for Dropping {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -596,7 +686,7 @@ fn an_earlier_refusal_of_another_cause_under_an_untrusted_clock_records_no_reaso
     let load = ended.load.expect("the refused load");
     assert_eq!(
         (load.refusal, load.cause, ended.reason),
-        (LoadRefusal::StaleWrite, Some(LoadCause::Saved), None)
+        (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved), None)
     );
     assert_eq!(ended.open, "LoadRefusal::StaleWrite cause=Saved");
     assert!(
@@ -626,10 +716,10 @@ fn both_rows_fire_once_on_a_clock_refusal_s_held_entry_and_the_clock_row_stays_s
     let clean = (saved.withheld)
         .and_then(|status| status.entry)
         .expect("the final status the bring-up retained for the fallback");
-    let pair = |entry: &VolumeEntry| (entry.load_refusal, entry.load_cause);
+    let labels = |entry: &VolumeEntry| (entry.load_refusal, entry.load_cause, entry.clock_class);
     let twin = Twin {
-        fault: pair(&fault),
-        clean: pair(&clean),
+        fault: labels(&fault),
+        clean: labels(&clean),
     };
     assert_eq!(twin, controls::load_refused_clock());
     assert_eq!(fired_on_entries("load-refused", &[fault]), 1);

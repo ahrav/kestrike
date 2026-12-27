@@ -1021,6 +1021,7 @@ fn origin(outside: Outside) {
             Call::Submit
         }
         Outside::AdminPoll => {
+            super::disk_tests::script_accepted();
             handle.request();
             rig.disk.service();
             script(|s| s.admin_runs_io = 1);

@@ -1,14 +1,17 @@
 //! [`judge_launch`] judges one launched role's receipt against the identity its caller supplies, and
 //! [`judge`] judges a profile's receipts from the arguments of the lane's command `judge`. Each reads
 //! the manifest once and runs the caller's registry check over that manifest's `profiles` on every
-//! call, ahead of any reason, so a manifest the check refuses earns no judgment.
+//! call, ahead of any reason, so a manifest the check refuses earns no judgment. [`judge`] reads each
+//! receipt by its path and credits it only beside the files of the same run, which `run_files`
+//! reads from that path; [`judge_launch`] takes a decoded receipt and reads no file of a run.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 use super::constants::manifest_path;
 use super::error::Error;
@@ -19,8 +22,11 @@ use super::shape::{self, Fault, index_by, kind};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::fixtures::close;
 use crate::json::{self, Object, Value};
+use crate::paths;
 use crate::python::{equal, iterated, repr, truthy};
 use crate::text::{Text, text};
+
+mod run_files;
 
 /// The members of a launch's identity that [`judge_launch`] compares with the receipt's section, in
 /// the order of its reasons.
@@ -240,7 +246,28 @@ const OPTIONS: [Opt; 5] = [
 /// `<top>/scripts/hardware-profiles.json`), `--revision` and one or more receipt paths. `judge` reads
 /// the manifest once, calls `registry` once with its `profiles`, reads and decodes each receipt whole
 /// as UTF-8 JSON in order, looks the profile up, and calls `revision` where `--revision` is absent or
-/// empty. It then judges the receipts with [`judge_profile`] under that revision.
+/// empty. It then judges the receipts with [`judge_profile`] under that revision. Where that judgment
+/// leaves no reason, `judge` reads the files of each role's run beside its receipt, in the order of
+/// the receipt paths, and the first defect of each receipt is a reason: a case's standard output or
+/// standard error transcript that does not open as a regular file in the receipt's own directory; a
+/// pair of transcripts that another case of the same judgment has claimed, by the identity of that
+/// directory and the case's stem, as two receipts laid in one directory claim one pair where their
+/// cases share a stem; a transcript that cannot be read, or the two transcripts of a case where
+/// the `test result:` lines they print are not the case's `summary`, or where a witness the
+/// manifest declares for the case stands in them another number of times than the case's
+/// `witness_counts` records; an
+/// `episode` that is no log's name by [`is_episode_name`](crate::hardware_lane::is_episode_name),
+/// for which no log is opened; and an observer's log `../observer/<episode>.jsonl` from that
+/// directory that cannot be read, holds no exit event of the case, holds one whose `status` is not
+/// the recorded case's `exit`, or does not hold the exit event the case records under `end`, which
+/// is null in a receipt of a role that ran with no observer directory; and, for a case that is a
+/// release by its declaration, whatever `mappings_after` it records, a log that does not hold the
+/// start event the case
+/// records under `start`, or the case's two observations of the released record, one of each name
+/// with the recorded digest, the selection behind that start event and ahead of the release and
+/// both ahead of that exit event, or transcripts of the case that do not print the line of each
+/// of the two observations once with the recorded digest. A profile that the receipts'
+/// own values leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
 /// `<profile>: credited on platform row <row>` and 0, with the platform row the first receipt's
@@ -252,7 +279,18 @@ const OPTIONS: [Opt; 5] = [
 /// and returns 2; `-h` writes the help to `out` and returns 0. The caller gives `registry` and
 /// `revision` for the checkout at `top`. `judge` opens each receipt path of `args`, and the
 /// `--manifest` path or `manifest_path(top)`, through any links, and reads each file whole, so the
-/// caller passes paths whose files it trusts.
+/// caller passes paths whose files it trusts. It resolves each receipt's path once, ahead of the read
+/// of its bytes, to the receipt's file behind every link: the receipt's own directory is the
+/// directory that holds that file, whatever directory a link to it stands in. Where the path
+/// resolves, a link on the receipt's own path or the working directory changed behind that read
+/// moves no later read; where it does not resolve, the judge reads the spelling it was given. A
+/// link at a transcript's or the log's name is followed when that file is opened. It reads each
+/// transcript and each observer's log whole at the places that file's path, the receipt's
+/// `episode` and the `id`s of its cases name, with no bound on a transcript's size, so the caller
+/// trusts the receipt's directory and the directory `observer` beside it as well: a receipt copied
+/// beside another run's files is held to those files, and a pair of transcripts copied beside a
+/// receipt that stands alone in its directory is credited where it prints what the receipt
+/// records.
 ///
 /// # Errors
 ///
@@ -373,10 +411,12 @@ fn judged<E: fmt::Display, R: fmt::Display>(
         LaunchError::Manifest(error @ Error::NoNumber) => Text::from(error.to_string()),
         LaunchError::Registry(error) => Text::from(error.to_string()),
     })?;
-    let receipts = paths
+    let (places, receipts): (Vec<PathBuf>, Vec<Value>) = paths
         .iter()
         .map(|path| read_receipt(path))
-        .collect::<Result<Vec<Value>, Text>>()?;
+        .collect::<Result<Vec<_>, Text>>()?
+        .into_iter()
+        .unzip();
     let Some(declared) = profiles(&document).get_text(profile) else {
         return Err(text!("KeyError: ", profile.repr()));
     };
@@ -384,7 +424,7 @@ fn judged<E: fmt::Display, R: fmt::Display>(
         Some(given) => given,
         None => Text::from(read_revision().map_err(|error| Text::from(error.to_string()))?),
     };
-    let reasons = judge_profile(
+    let mut reasons = judge_profile(
         checked(&document, "platforms"),
         profile,
         declared,
@@ -392,6 +432,19 @@ fn judged<E: fmt::Display, R: fmt::Display>(
         &digest,
         Some(&revision),
     )?;
+    if reasons.is_empty() {
+        let roles = keyed(shape::object(declared).ok(), "roles");
+        let roles = shape::object(roles).ok();
+        let mut claims = run_files::Claims::new();
+        for (place, receipt) in places.iter().zip(&receipts) {
+            reasons.extend(run_files::defect(
+                place,
+                section(receipt),
+                roles,
+                &mut claims,
+            ));
+        }
+    }
     if !reasons.is_empty() {
         let reasons = Text::join("; ", &reasons);
         return Ok((1, text!(profile, ": not credited: ", reasons)));
@@ -401,9 +454,18 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     Ok((0, text!(profile, ": credited on platform row ", row)))
 }
 
-/// `read_receipt` reads the file at `path` whole with [`read_whole`], as [`read_checked`] reads the
-/// manifest, and decodes its bytes as strict UTF-8 holding one JSON document.
-fn read_receipt(path: &OsString) -> Result<Value, Text> {
+/// `read_receipt` resolves `path` once, reads the file at that place whole with [`read_whole`], as
+/// [`read_checked`] reads the manifest, and decodes its bytes as strict UTF-8 holding one JSON
+/// document. It returns the place beside the document: the pure POSIX spelling of `path`, which
+/// [`read_whole`] opens, made canonical, so that it names the receipt's file behind every link, or
+/// that spelling as it stands where it does not resolve, as the path of no file and a pipe under
+/// `/dev/fd` do not, so that no path this judge read before it resolved one is refused for the
+/// resolution. The bytes are read through that place, and the caller reads the run's files from
+/// it: where the path resolves, a link on the receipt's own path or the working directory changed
+/// behind this call moves neither read. A link at a transcript's or the log's name is followed
+/// when that file is opened. The sentence of a receipt that cannot be read or decoded names `path`
+/// as it was given.
+fn read_receipt(path: &OsString) -> Result<(PathBuf, Value), Text> {
     let named = Text::from_os(path).repr();
     let unread = |error: io::Error| {
         text!(
@@ -413,7 +475,9 @@ fn read_receipt(path: &OsString) -> Result<Value, Text> {
             error.to_string()
         )
     };
-    let bytes = read_whole(Path::new(path), close).map_err(unread)?;
+    let spelled = PathBuf::from(OsString::from_vec(paths::pure_os(path.as_bytes())));
+    let place = fs::canonicalize(&spelled).unwrap_or(spelled);
+    let bytes = read_whole(&place, close).map_err(unread)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| {
         text!(
             "the receipt ",
@@ -422,14 +486,15 @@ fn read_receipt(path: &OsString) -> Result<Value, Text> {
             error.valid_up_to()
         )
     })?;
-    json::parse(text).map_err(|error| {
+    let receipt = json::parse(text).map_err(|error| {
         text!(
             "the receipt ",
             named,
             " is no JSON document: ",
             error.to_string()
         )
-    })
+    })?;
+    Ok((place, receipt))
 }
 
 #[cfg(test)]

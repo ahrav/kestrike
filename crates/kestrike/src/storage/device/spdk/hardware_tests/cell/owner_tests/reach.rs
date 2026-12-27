@@ -109,11 +109,50 @@ const OTHER_ROOT_READS: usize = crate::failover::records::ROOT_UNITS as usize - 
 
 const _: () = assert!(OTHER_ROOT_READS == 6);
 
-/// If the window expires while the warm open waits at `waiting`, a shard read on the final allowed poll reopens the window and the open returns `Opened::Warm`.
-fn a_window_reopens_on_the_warm_wait_s_last_poll(waiting: crate::storage::Readiness) {
+const SECOND_NOMINAL_READS: usize = 2;
+
+/// The fixture makes a shard read due from poll `REOPENS - 1` of the warm wait, so poll `REOPENS` reopens the window.
+const REOPENS: usize = 24;
+
+/// `polls` counts polls where the volume's readiness differs from `Closed`, even while the record window is closed. `read` indicates whether a shard read followed window expiry.
+struct Reopening {
+    record: OpenRecord,
+    polls: usize,
+    closed_at: usize,
+    held_in: Option<(bool, bool)>,
+    read: bool,
+    owner: bool,
+    attached: bool,
+}
+
+impl Reopening {
+    fn opened(&self) -> (Opened, &str, bool) {
+        let record = &self.record;
+        (record.open, record.reason_code.as_str(), record.fallback)
+    }
+
+    fn waited_closed(&self, waiting: crate::storage::Readiness) {
+        assert!(
+            self.closed_at < REOPENS - 1,
+            "the window closed at poll {}",
+            self.closed_at
+        );
+        assert_eq!(
+            self.held_in,
+            Some((true, false)),
+            "the open waited at {waiting:?} under a closed window at poll {}",
+            REOPENS - 1
+        );
+    }
+}
+
+/// The fixture gives the warm open a `POLLS`-poll budget. On the first `Loaded` poll, it begins replay if `waiting` is `Replaying`, then expires the record window.
+fn reopening<const POLLS: usize>(
+    waiting: crate::storage::Readiness,
+    attach: &mut dyn owner::Attach,
+) -> Reopening {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     use crate::storage::Readiness;
-    const POLLS: usize = 24;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let scratch = Scratch::new();
@@ -127,10 +166,11 @@ fn a_window_reopens_on_the_warm_wait_s_last_poll(waiting: crate::storage::Readin
     let time = Time::default();
     let reads = std::rc::Rc::new(std::cell::Cell::new((0_usize, None, None, None)));
     let noted = std::rc::Rc::clone(&reads);
-    let (mut steps, mut closed, mut held_in) = (0, None, None);
+    let (mut steps, mut unclosed, mut closed, mut held_in) = (0, 0, None, None);
     sim.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, records| {
         held(volume, &time);
         steps += 1;
+        unclosed += usize::from(volume.readiness() != Readiness::Closed);
         if closed.is_none() && volume.readiness() == Readiness::Loaded {
             if waiting == Readiness::Replaying {
                 let begun = super::super::binding::begin_replay(volume, Some(&mut *records));
@@ -140,40 +180,43 @@ fn a_window_reopens_on_the_warm_wait_s_last_poll(waiting: crate::storage::Readin
             volume.authority_event(crate::failover::serving::Event::Expire { now });
             closed = Some((steps, records.sent_at()));
         }
-        if steps == POLLS - 1 {
+        if steps == REOPENS - 1 {
             held_in = Some((volume.readiness() == waiting, volume.record_window_open()));
             time.set(time.get() + READ_DUE_US);
         }
-        noted.set((steps, closed, records.sent_at(), held_in));
+        noted.set((unclosed, closed, records.sent_at(), held_in));
     }));
     let mut rig = Tight::<POLLS>::over(sim);
     let storages = Storages::default();
-    let (second, tenure) = open(
-        &mut rig,
-        scratch.path(),
-        &shape(),
-        &storages,
-        &mut || Ok(()),
-    );
-    let (steps, closed, last_read, held_in) = reads.get();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, attach);
+    let (polls, closed, last_read, held_in) = reads.get();
     let (closed_at, read_ahead) = closed.expect("the load reached Loaded");
-    assert!(
-        closed_at < POLLS - 1,
-        "the window closed at poll {closed_at}"
-    );
-    assert_eq!(
+    let owner = state::read(scratch.path(), state::OWNER).unwrap().is_some();
+    let attached = rig.sim.attached();
+    if let Some(tenure) = tenure {
+        clean_stop(&mut rig, tenure).unwrap();
+    }
+    Reopening {
+        record,
+        polls,
+        closed_at,
         held_in,
-        Some((true, false)),
-        "the open waited at {waiting:?} under a closed window ahead of its last poll"
-    );
-    assert_eq!(steps, POLLS, "the open made every poll of its patience");
-    assert_ne!(last_read, read_ahead, "the last poll made a shard read");
+        read: last_read != read_ahead,
+        owner,
+        attached,
+    }
+}
+
+/// If the window expires while the warm open waits at `waiting`, a shard read on the final allowed poll reopens the window and the open returns `Opened::Warm`.
+fn a_window_reopens_on_the_warm_wait_s_last_poll(waiting: crate::storage::Readiness) {
+    let got = reopening::<REOPENS>(waiting, &mut || Ok(()));
+    got.waited_closed(waiting);
     assert_eq!(
-        (second.open, second.reason_code.as_str(), second.fallback),
-        (Opened::Warm, "Open", false),
-        "{second:?}"
+        got.polls, REOPENS,
+        "the open made every poll of its patience"
     );
-    clean_stop(&mut rig, tenure.unwrap()).unwrap();
+    assert!(got.read, "the last poll made a shard read");
+    assert_eq!(got.opened(), (Opened::Warm, "Open", false), "{:?}", got.record);
 }
 
 #[test]
@@ -184,6 +227,65 @@ fn a_window_closed_at_loaded_that_reopens_on_the_warm_wait_s_last_poll_is_replay
 #[test]
 fn a_window_closed_at_replaying_that_reopens_on_the_warm_wait_s_last_poll_is_replayed() {
     a_window_reopens_on_the_warm_wait_s_last_poll(crate::storage::Readiness::Replaying);
+}
+
+const SHORT: usize = REOPENS - 4;
+
+#[test]
+fn a_caller_s_taken_turns_carry_a_replay_s_wait_past_the_rig_s_patience() {
+    use crate::storage::Readiness;
+    for waiting in [Readiness::Loaded, Readiness::Replaying] {
+        let mut every = Turns {
+            taken: REOPENS,
+            then: Some(Turn::Over),
+        };
+        let taken = reopening::<SHORT>(waiting, &mut every);
+        taken.waited_closed(waiting);
+        assert_eq!(taken.opened(), (Opened::Warm, "Open", false), "{waiting:?}");
+        assert_eq!((taken.polls, taken.read), (REOPENS, true), "{waiting:?}");
+
+        let patient = reopening::<SHORT>(waiting, &mut || Ok(()));
+        assert!(patient.closed_at < SHORT, "{waiting:?}");
+        assert_eq!(
+            patient.opened(),
+            (Opened::Refused, "Replay", false),
+            "{waiting:?}"
+        );
+        assert_eq!((patient.polls, patient.read), (SHORT, false), "{waiting:?}");
+    }
+}
+
+#[test]
+fn a_caller_s_over_or_cut_on_a_replay_turn_ends_the_wait_ahead_of_that_turn_s_poll() {
+    use crate::storage::Readiness;
+    for waiting in [Readiness::Loaded, Readiness::Replaying] {
+        let mut granted = Turns {
+            taken: REOPENS,
+            then: Some(Turn::Over),
+        };
+        let warm = reopening::<{ 1 << 20 }>(waiting, &mut granted);
+        warm.waited_closed(waiting);
+        assert_eq!(warm.opened(), (Opened::Warm, "Open", false), "{waiting:?}");
+        assert_eq!((warm.polls, warm.read), (REOPENS, true), "{waiting:?}");
+
+        let ended = Cut::new("ended");
+        let denials = [
+            (Turn::Over, "Replay", None),
+            (Turn::Cut(ended.clone()), "warm-wait", Some(ended)),
+        ];
+        for (then, code, cut) in denials {
+            let at = format!("{then:?} at {waiting:?}");
+            let taken = REOPENS - 1;
+            let then = Some(then);
+            let mut denied = Turns { taken, then };
+            let got = reopening::<{ 1 << 20 }>(waiting, &mut denied);
+            got.waited_closed(waiting);
+            assert_eq!(got.opened(), (Opened::Refused, code, false), "{at}");
+            assert_eq!(got.record.cut, cut, "{at}");
+            assert_eq!((got.polls, got.read), (REOPENS - 1, false), "{at}");
+            assert_eq!((got.owner, got.attached), (true, false), "{at}");
+        }
+    }
 }
 
 #[test]
@@ -304,9 +406,43 @@ fn a_cold_single_reach_open_whose_tenure_is_superseded_ends_with_the_withdrawal(
 
 #[test]
 fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
+    const POLLS: usize = 512;
+    let (second, owner, (warm, teardown)) = outwaited_in_its_replay::<POLLS>(&mut || Ok(()));
+    assert_eq!(
+        (second.open, second.reason_code.as_str(), second.fallback),
+        (Opened::Refused, "Replay", false),
+        "the warm open's replay ran out with no cold fallback: {second:?}"
+    );
+    assert!(owner, "a verified warm load keeps its owner file");
+    assert_eq!(
+        warm, POLLS,
+        "the load and the replay share one wait; the teardown stepped {teardown} times"
+    );
+}
+
+/// With the replay window closed after load, `Turn::Over` has the same effect as exhausting the poll budget: the warm wait consumes one poll per granted turn, and the open returns `Opened::Refused` with reason `Replay` and `fallback == false`.
+#[test]
+fn a_warm_single_reach_open_whose_caller_ends_the_wait_in_its_replay_is_refused_as_replay() {
+    const TAKEN: usize = 64;
+    let mut turns = Turns {
+        taken: TAKEN,
+        then: Some(Turn::Over),
+    };
+    let (second, owner, (warm, _)) = outwaited_in_its_replay::<{ 1 << 20 }>(&mut turns);
+    assert_eq!(
+        (second.open, second.reason_code.as_str(), second.fallback),
+        (Opened::Refused, "Replay", false),
+        "{second:?}"
+    );
+    assert!(owner, "a verified warm load keeps its owner file");
+    assert_eq!(warm, TAKEN);
+}
+
+fn outwaited_in_its_replay<const POLLS: usize>(
+    attach: &mut dyn owner::Attach,
+) -> (OpenRecord, bool, (usize, usize)) {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     use crate::storage::Readiness;
-    const POLLS: usize = 512;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let scratch = Scratch::new();
@@ -329,32 +465,15 @@ fn a_warm_single_reach_open_spends_one_wait_on_its_load_and_its_replay() {
     }));
     let mut rig = Tight::<POLLS>::over(sim);
     let storages = Storages::default();
-    let (second, tenure) = open(
-        &mut rig,
-        scratch.path(),
-        &shape(),
-        &storages,
-        &mut || Ok(()),
-    );
+    let (second, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, attach);
     assert!(tenure.is_none(), "{second:?}");
-    assert_eq!(
-        (second.open, second.reason_code.as_str(), second.fallback),
-        (Opened::Refused, "Replay", false),
-        "the warm open's replay ran out with no cold fallback: {second:?}"
-    );
-    assert!(
-        state::read(scratch.path(), state::OWNER).unwrap().is_some(),
-        "a verified warm load keeps its owner file"
-    );
+    let owner = state::read(scratch.path(), state::OWNER).unwrap().is_some();
     let seen = rig.seen.take();
     let ended = seen.iter().rposition(|seen| *seen == Seen::Latch).unwrap();
     let poll = |seen: &&Seen| matches!(seen, Seen::Poll { .. });
     let warm = seen[..ended].iter().filter(poll).count();
     let teardown = seen[ended..].iter().filter(poll).count();
-    assert_eq!(
-        warm, POLLS,
-        "the load and the replay share one wait; the teardown stepped {teardown} times"
-    );
+    (second, owner, (warm, teardown))
 }
 
 fn failed_at_the_last_step<const POLLS: usize>() -> (OpenRecord, bool, bool) {
@@ -452,7 +571,7 @@ fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_r
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let state = setup.state.clone();
-    let scratch = Scratch::new();
+    let scratch = super::super::commands_tests::state_scratch();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = single_reach(&mut setup, &arena, scratch.path(), false);
     let time = Time::default();
@@ -795,7 +914,7 @@ fn served_under_a_fill(fail: bool) -> Served {
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let state = setup.state.clone();
-    let scratch = Scratch::new();
+    let scratch = super::super::commands_tests::state_scratch();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = single_reach(&mut setup, &arena, scratch.path(), false);
     let device = Device::default();
@@ -892,7 +1011,7 @@ fn a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_se
     );
     assert_eq!(
         whole.steps.len(),
-        77 + OTHER_ROOT_READS,
+        86 + OTHER_ROOT_READS + SECOND_NOMINAL_READS,
         "a run with no failure steps the rig as often as it did, its open included"
     );
     assert!(
@@ -1113,7 +1232,7 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_owner_s_serving_loop()
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let shard = setup.state.join(crate::soak::STORE_DIR).join("shard-1");
-    let scratch = Scratch::new();
+    let scratch = super::super::commands_tests::state_scratch();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut sim = single_reach(&mut setup, &arena, scratch.path(), false);
     let storages = Storages::default();
@@ -1147,5 +1266,175 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_owner_s_serving_loop()
     assert!(unrenewed, "{cut:?}");
     assert!(turns.get() < 32, "the loop ended at turn {}", turns.get());
     assert!(!sim.attached(), "the driver is stopped");
+}
+
+#[test]
+fn a_publish_whose_look_and_directory_sync_both_fail_does_not_read_as_an_installed_file_left_unsynced()
+ {
+    let mut seen = Vec::new();
+    for interrupted in [0, crate::bind::OPEN_RETRIES + 1] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        state::publish(&scratch.anchored(), "record", b"one\n").unwrap();
+        let observe = Box::new(move |step| {
+            if step == RecordStep::Rename {
+                crate::bind::INTERRUPTED.set(interrupted);
+            }
+        });
+        let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+        let (published, reached) = scripted(vec![failed], observe, || {
+            state::publish(dir, "record", b"two\n")
+        });
+        let left = crate::bind::INTERRUPTED.replace(0);
+        let refused = published.expect_err("the scripted sync fails");
+        assert_eq!(reached.last(), Some(&(failed.0, Some(failed.1))));
+        seen.push((
+            interrupted,
+            left,
+            refused.kind(),
+            super::super::binding::installed_unsynced(&refused),
+            state::read(dir, "record").unwrap(),
+        ));
+    }
+    let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    let two = Some("two\n".to_owned());
+    assert_eq!(
+        seen,
+        [
+            (0, 0, eio, true, two.clone()),
+            (crate::bind::OPEN_RETRIES + 1, 0, eio, false, two),
+        ],
+        "(the opens interrupted behind the rename; those left unused; the sync's error kind; whether the \
+         cause reads as an installed file left unsynced; the record)"
+    );
+}
+
+impl Scratch {
+    /// `selected` makes the directory under the base that the crate's selection returns for `temp`, `home` and
+    /// the calling thread's effective user.
+    ///
+    /// # Panics
+    ///
+    /// `selected` panics with the selection's refusal: the crate's rule admits neither candidate, the rule
+    /// refuses `temp` and `home` names no absolute fallback, or the selection refuses the effective user by its
+    /// reading of the kernel's overflow user ID. It panics as `under` does where the directory cannot be made
+    /// or held under the selected base.
+    pub(super) fn selected(temp: &std::path::Path, home: Option<&std::path::Path>) -> Self {
+        match crate::scratch::select(temp, home, super::super::commands_tests::euid()) {
+            Ok(base) => Self::under(&super::super::binding::scratch_base(base)),
+            Err(refusal) => panic!("{refusal}"),
+        }
+    }
+}
+
+/// The crate's rule refuses a directory of mode 0777 at its own level on every host: its group and others can
+/// write it, and it is not sticky. It refuses a private directory below a directory of that mode on the way to
+/// it. With an absolute home whose fallback the rule admits, the selection makes the fallback under it, so
+/// `selected` makes its root there for either refused directory, and so do `Scratch::new` and the simulator
+/// that `Sim::shaped` builds in a child whose temporary directory is the first of them; with no home the
+/// selection refuses, and `selected` panics with that refusal, as `Scratch::new` does, called alone and by the
+/// simulator, in a child whose home is relative. Each child's reports are compared whole, so a child that
+/// reports a root beside a refusal fails the case. Throughout, the first refused directory holds no entry and
+/// keeps its pinned modification time, which an entry made there and removed would move.
+#[test]
+fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_home_fallback_or_panics_with_the_refusal() {
+    use std::os::unix::fs::PermissionsExt;
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::owner_tests::reach::",
+        "the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_home_fallback_or_panics_with_the_refusal",
+    );
+    const UNDER: &str = "root under ";
+    const REFUSED: &str = "refused ";
+    fn base_of(root: &std::path::Path) -> std::path::PathBuf {
+        std::fs::canonicalize(root.parent().unwrap()).unwrap()
+    }
+    if crate::exact_child::is_child(ID) {
+        crate::exact_child::report(&crate::exact_child::entered(ID));
+        let fixture = || base_of(Scratch::new().path());
+        let simulator = || {
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let simulated = Sim::shaped(&arena, &shape());
+            base_of(simulated.device_path.parent().unwrap())
+        };
+        let builds: [fn() -> std::path::PathBuf; 2] = [fixture, simulator];
+        for build in builds {
+            let told = match std::panic::catch_unwind(build) {
+                Ok(under) => format!("{UNDER}{under:?}"),
+                Err(refusal) => format!("{REFUSED}{:?}", refusal.downcast_ref::<String>()),
+            };
+            crate::exact_child::report(&told);
+        }
+        return;
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = home.filter(|home| home.is_absolute());
+    let home = home.expect("premise: HOME names an absolute directory");
+    let owner = super::super::commands_tests::euid();
+    let own = Scratch::new();
+    let refused = own.path().join("refused");
+    std::fs::create_dir(&refused).unwrap();
+    std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let pinned = std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    let held = std::fs::File::open(&refused).unwrap();
+    held.set_modified(pinned)
+        .expect("premise: the case sets its directory's time");
+    let open = own.path().join("open");
+    std::fs::create_dir(&open).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let below = open.join("private");
+    private(&below);
+    crate::scratch::select(&refused, Some(&home), owner)
+        .expect("premise: the rule admits the fallback under HOME");
+    let fallback = std::fs::canonicalize(home.join(crate::scratch::HOME_BASE)).unwrap();
+    let refusal = crate::scratch::select(&refused, None, owner)
+        .expect_err("premise: with no home the selection refuses the directory");
+    crate::scratch::select(&below, None, owner)
+        .expect_err("premise: the selection refuses a private directory below one that others can write");
+
+    for temp in [&refused, &below] {
+        let scratch = Scratch::selected(temp, Some(&home));
+        assert_eq!(
+            base_of(scratch.path()),
+            fallback,
+            "the root's parent directory is the home fallback: {}",
+            temp.display()
+        );
+    }
+    let text = refused.as_os_str();
+    let told = |env: &[(&str, &std::ffi::OsStr)]| {
+        let told = super::super::tools_tests::told_by_a_child_this_process_reaps(ID, env);
+        let made = |line: &String| line.starts_with(UNDER) || line.starts_with(REFUSED);
+        told.into_iter().filter(made).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        told(&[("TMPDIR", text)]),
+        vec![format!("{UNDER}{fallback:?}"); 2],
+        "a child's `Scratch::new` and its simulator make their roots under the home fallback"
+    );
+    assert_eq!(
+        told(&[("TMPDIR", text), ("HOME", "relative".as_ref())]),
+        vec![format!("{REFUSED}{:?}", Some(&refusal)); 2],
+        "with no absolute home a child's `Scratch::new` panics with the selection's refusal, under its simulator too"
+    );
+    let ended = std::panic::catch_unwind(|| drop(Scratch::selected(&refused, None)));
+    let ended = ended.expect_err("with no fallback the fixture panics");
+    assert_eq!(
+        ended.downcast_ref::<String>(),
+        Some(&refusal),
+        "the panic carries the selection's refusal"
+    );
+    let entries: Vec<_> = std::fs::read_dir(&refused).unwrap().collect();
+    assert!(
+        entries.is_empty(),
+        "the refused directory holds {entries:?}"
+    );
+    if cfg!(kestrike_tsan) {
+        return;
+    }
+    assert_eq!(
+        held.metadata().unwrap().modified().unwrap(),
+        pinned,
+        "an entry was made in the refused directory and removed"
+    );
 }
 }

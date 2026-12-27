@@ -9,7 +9,7 @@
 //! - BARRIER-GATED-REUSE: the tenure's LSNs lie below `min(floor, start) + J`, `J` the layout's delta blocks and
 //!   `floor` the lowest LSN a replay of the settled record reads. LSN `L` reuses the unit of `L - J`, below the floor
 //!   and the start: an earlier tenure wrote it and its fence ended that write. A tenure writes at most `J` blocks.
-//! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT`, the highest LSN a position names, and an
+//! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
 //!   `u64::MAX`, the saturated value lies at or above the bound and the append returns `Exhausted`. The head of an
@@ -27,8 +27,8 @@
 //!   its extents. A publication is therefore refused while the membership it leaves holds rows past the cap, also when
 //!   a replay of the stored record alone would stay within it. A tenure whose record names a checkpoint or a suffix of
 //!   another tenure ([`inherits`](SuffixLog::inherits)) cannot count what a later load rebuilds from them: its warm load omits
-//!   entries the record keeps, and it takes a suffix block it misread for the unflushed tail, which a later load can
-//!   read with the removals and inserts it holds. Its bound is the slot count until a store step reads a record that
+//!   entries the record keeps and mistakes a suffix block for the unflushed tail. The tenure's bound is the slot count
+//!   until a store step reads a record that
 //!   names a checkpoint and suffixes of this tenure alone, and at least the membership's rows, so under an entry cap
 //!   below the slot count it records no insert until then. So the set a replay rebuilds after every recorded
 //!   publication stays within the entry cap of a checkpoint slot and of the warm load, and a layout whose entry cap
@@ -45,6 +45,15 @@
 use std::collections::VecDeque;
 
 use crate::net::ownership::Shard;
+
+pub(crate) fn past_cap(inherited: bool, (rows, slots): (u64, usize), entry_cap: u64) -> bool {
+    let replayed = if inherited {
+        rows.max(slots as u64)
+    } else {
+        rows
+    };
+    replayed > entry_cap
+}
 
 use super::super::device::BlockWrite;
 use super::super::record::Crc32c;
@@ -75,6 +84,10 @@ impl SuffixLimits {
     pub fn bounded(&self) -> bool {
         self.queue_blocks > 0 && self.uncertified > 0 && self.oldest_ns > self.flush_ns
     }
+}
+
+pub fn widest_span() -> u64 {
+    Packer::widest(BlockWrite::Atomic).max(Packer::widest(BlockWrite::Sealed)) as u64
 }
 
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first
@@ -191,7 +204,7 @@ impl SuffixLog {
     /// block, a stall bound at or below the flush interval, a suffix of session 0, one certified past its start,
     /// whose blocks this log never wrote, or one that starts below `floor`, whose first blocks no replay from that
     /// floor reads, place the log at `suffix.start` with admission closed and leave it unopened, still required when
-    /// it was. If `suffix.start` exceeds `LSN_LIMIT`, the highest LSN a position names, the log sets its head to
+    /// it was. If `suffix.start` exceeds `LSN_LIMIT`, the highest LSN a tenure's journal issues, the log sets its head to
     /// `suffix.start` and stays closed (LSN-WITHIN-LIMIT). A used log is unchanged.
     pub fn open(
         &mut self,
@@ -232,9 +245,25 @@ impl SuffixLog {
         self.identity.map(|(_, shard)| (shard, self.session))
     }
 
+    /// Returns `true` if the log's pair differs from `pair`, or if the log opened and is pairless. An unopened log
+    /// returns `false` for every `pair`. A log takes a record only once it opened.
+    pub(crate) fn of_another(&self, pair: (Shard, u64)) -> bool {
+        match self.tenure() {
+            Some(own) => own != pair,
+            None => self.session != 0,
+        }
+    }
+
     /// The layout the log opened over; `None` for a log that never opened, which maps no block to a unit.
     pub(crate) fn layout(&self) -> Option<Layout> {
         self.layout
+    }
+
+    /// A planted state no production path builds: the log keeps its blocks and loses its pair, so
+    /// [`tenure`](Self::tenure) reads `None` over a log that holds a record.
+    #[cfg(test)]
+    pub(crate) fn drop_pair(&mut self) {
+        self.identity = None;
     }
 
     /// Sets the packer of an unused log to pack under `write`: a log that never opened, holds no sealed or outstanding
@@ -302,12 +331,7 @@ impl SuffixLog {
     /// tenure it is also at least `slots`, the entries a replay keeps, which share no slot. False while admission
     /// is not open, when `record` refuses every change.
     pub fn past_entry_cap(&self, rows: u64, slots: usize) -> bool {
-        let replayed = if self.inherited {
-            rows.max(slots as u64)
-        } else {
-            rows
-        };
-        self.open.is_some() && replayed > self.entry_cap
+        self.open.is_some() && past_cap(self.inherited, (rows, slots), self.entry_cap)
     }
 
     /// Closes admission and drops the open block with every record in it; the sealed blocks keep draining through
@@ -384,7 +408,7 @@ impl SuffixLog {
     }
 
     /// Whether admission is open: an append is recorded or refused, never left unrecorded.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -403,6 +427,10 @@ impl SuffixLog {
     /// Whether the log holds no record: no open block and no block awaiting durability.
     pub fn idle(&self) -> bool {
         self.opened.is_none() && self.sealed.is_empty()
+    }
+
+    pub fn empty_from(&self, cut: u64) -> bool {
+        self.open.is_some() && self.opened.is_none() && self.head == cut
     }
 
     /// Whether a sealed block waits for its write and none is outstanding: the delta write goes before any
@@ -445,6 +473,7 @@ impl SuffixLog {
     }
 
     /// The highest end the log admits: `min(floor, start) + J` for the settled floor.
+    #[cfg(test)]
     pub fn capacity(&self) -> u64 {
         self.capacity
     }
@@ -469,10 +498,42 @@ impl SuffixLog {
 
     /// Whether the tenure should record a higher reserved end: the head is within `margin` blocks of it and the
     /// capacity admits more.
+    #[cfg(test)]
     pub fn needs_extension(&self, margin: u64) -> bool {
         self.open.is_some()
             && self.reserved < self.capacity
             && self.head.saturating_add(margin) >= self.reserved
+    }
+
+    pub fn extension(&self, step: u64, margin: u64) -> Option<u64> {
+        self.extension_at((self.head, self.durable), step, margin)
+    }
+
+    pub fn extension_at(&self, (head, durable): (u64, u64), step: u64, margin: u64) -> Option<u64> {
+        let end = head.saturating_add(step).min(self.capacity);
+        let near = self.open.is_some()
+            && self.reserved < self.capacity
+            && head.saturating_add(margin) >= self.reserved;
+        let due = near || self.certification_due_at((head, durable), margin);
+        (due && end > self.reserved).then_some(end)
+    }
+
+    pub fn certification_due(&self, margin: u64) -> bool {
+        self.certification_due_at((self.head, self.durable), margin)
+    }
+
+    fn certification_due_at(&self, (head, durable): (u64, u64), margin: u64) -> bool {
+        self.open.is_some_and(|(limits, _)| {
+            durable > self.certified
+                && head.saturating_add(margin) >= self.certified.saturating_add(limits.uncertified)
+        })
+    }
+
+    /// Different stamps imply that `head`, `durable`, `certified`, `reserved`, or `capacity` changed between reads.
+    pub fn ends_stamp(&self) -> u64 {
+        [self.durable, self.certified, self.reserved, self.capacity]
+            .iter()
+            .fold(self.head, |sum, end| sum.wrapping_add(*end))
     }
 
     #[cfg(test)]
@@ -577,6 +638,13 @@ impl SuffixLog {
     pub(crate) fn queued(&self) -> (usize, usize) {
         let open = self.packer.open.len();
         (self.sealed.len() + usize::from(open > 0), open)
+    }
+
+    /// `last_block` identifies the block containing the latest record's final bytes.
+    #[cfg(test)]
+    pub(crate) fn last_block(&self) -> u64 {
+        self.head
+            .saturating_sub(u64::from(self.packer.open.is_empty()))
     }
 
     #[cfg(test)]

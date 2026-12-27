@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use crate::pre_push_checks::file_size::started;
 use crate::pre_push_checks::push::{BINARY, finished, top};
-use crate::weaken_orderings::Scratch;
+use crate::weaken_orderings::scratch;
 
 fn command() -> Command {
     let mut cmd = Command::new(BINARY);
@@ -23,7 +23,7 @@ fn command() -> Command {
 
 #[test]
 fn help_returns_120_when_the_file_size_limit_prevents_the_append() {
-    let dir = Scratch::new("envelope-stream");
+    let dir = scratch("envelope-stream");
     let help = "usage: qualified-envelope [-h] {asan,qemu,minutes}\n\nWrite an enveloped domain's envelope.\n";
     let mut bounds = libc::rlimit64 {
         rlim_cur: 0,
@@ -77,7 +77,7 @@ fn help_returns_120_when_the_file_size_limit_prevents_the_append() {
 
 #[test]
 fn a_read_only_output_descriptor_reports_a_write_failure() {
-    let dir = Scratch::new("envelope-readonly");
+    let dir = scratch("envelope-readonly");
     let path = dir.0.join("stream");
     File::create_new(&path).unwrap();
     for stdout in [true, false] {

@@ -3,10 +3,11 @@ use std::num::NonZeroU64;
 
 use crate::failover::attachments::Unlisted;
 use crate::failover::loss::Health;
-use crate::failover::records::{ERA, Host, VolumeId};
+use crate::failover::records::{ERA, Host, Reach, VolumeId};
 use crate::failover::report::tests as report_tests;
 use crate::failover::report::{
-    BOOTS, BootAdmission, BuildIdentity, Gauge, HostReport, Reader, ReportKey, Writer, field_at,
+    BOOTS, BootAdmission, BuildIdentity, Gauge, HostReport, Reader, ReportKey, VolumeEntry, Writer,
+    field_at,
 };
 use crate::failover::sim::host;
 use crate::failover::standbys::Zone as ZoneNumber;
@@ -431,8 +432,14 @@ fn a_delayed_report_of_another_boot_stamps_once_and_the_live_boot_stamps_again()
         reports.silence(host(1), START + 20 * S),
         silence(true, 10 * S)
     );
+    assert_eq!(
+        reports.gap_us(host(1)),
+        Some(9 * S),
+        "the live boot's advance"
+    );
     intake(&mut reader, &mut reports, &old, START + 20 * S);
     assert_eq!(reports.silence(host(1), START + 20 * S), silence(true, 0));
+    assert_eq!(reports.gap_us(host(1)), None, "the stale boot's report");
     intake(&mut reader, &mut reports, &live.seal(2_002), START + 30 * S);
     assert_eq!(
         reports.silence(host(1), START + 30 * S),
@@ -1388,7 +1395,9 @@ fn a_second_listing_in_one_tick_extends_no_error_run() {
     memory.observe(Ok(&error), 0, at(0)).unwrap();
     memory.observe(Ok(&error), 0, at(0) + S).unwrap();
     assert_eq!(memory.health(volume(1), 0), Some(Health::Impaired));
+    assert_eq!(memory.error_views(volume(1), 0), Some(1));
     observe(&mut memory, &error, 1);
+    assert_eq!(memory.error_views(volume(1), 1), Some(2));
     assert_eq!(memory.health(volume(1), 1), Some(Health::Lost));
     let serving = [(
         volume(1),
@@ -1398,11 +1407,58 @@ fn a_second_listing_in_one_tick_extends_no_error_run() {
     memory.observe(Ok(&serving), 1, at(1) + S).unwrap();
     assert_eq!(memory.health(volume(1), 1), Some(Health::Available));
     assert!(!memory.erring(volume(1), 1));
+    assert_eq!(memory.error_views(volume(1), 1), Some(0));
     memory.observe(Ok(&error), 1, at(1) + 2 * S).unwrap();
     assert_eq!(memory.health(volume(1), 1), Some(Health::Impaired));
     assert!(!memory.erring(volume(1), 1));
+    assert_eq!(memory.error_views(volume(1), 1), Some(1));
     observe(&mut memory, &error, 2);
     assert!(memory.erring(volume(1), 2));
+    assert_eq!(memory.error_views(volume(1), 2), Some(1));
+}
+
+#[test]
+fn a_failed_listing_and_a_gap_each_start_the_run_of_error_views_again_whatever_the_status_reads() {
+    for status in [
+        VolumeStatus::Ok,
+        VolumeStatus::Impaired,
+        VolumeStatus::InsufficientData,
+    ] {
+        let mut memory = VolumeMemory::new(&bounds());
+        let error = [(volume(1), condition(ListedVolumeState::Error, status))];
+        observe(&mut memory, &error, 0);
+        observe(&mut memory, &error, 1);
+        assert_eq!(
+            memory.error_views(volume(1), 1),
+            Some(2),
+            "{status:?}: two ticks"
+        );
+        assert_eq!(memory.observe(Err(Unlisted), 2, at(2)), Err(Unlisted));
+        assert_eq!(
+            memory.error_views(volume(1), 2),
+            None,
+            "{status:?}: a failed listing"
+        );
+        observe(&mut memory, &error, 3);
+        assert_eq!(
+            memory.error_views(volume(1), 3),
+            Some(1),
+            "{status:?}: behind the failed listing"
+        );
+        let far = 4 + LISTING_GAP_TICKS;
+        observe(&mut memory, &error, far);
+        assert_eq!(
+            memory.error_views(volume(1), far),
+            Some(1),
+            "{status:?}: behind a gap"
+        );
+        observe(&mut memory, &[], far + 1);
+        assert_eq!(
+            memory.error_views(volume(1), far + 1),
+            Some(0),
+            "{status:?}: a whole listing without the volume"
+        );
+    }
 }
 
 #[test]
@@ -1726,6 +1782,160 @@ fn report_memory_holds_no_report_of_an_instance_the_directory_replaced() {
     assert!(reports.latest(host(1)).is_none());
 }
 
+/// A report whose entries are the waits of `volumes`, each in phase `Standby`.
+fn waiting(sequence: u64, volumes: impl Iterator<Item = usize>) -> HostReport {
+    use crate::failover::report::{Phase, RecordedRole};
+    let wait = |at: usize| VolumeEntry {
+        phase: Some(Phase::Standby),
+        named: Some(true),
+        ..report_tests::bare(&format!("vol-{at:x}"), RecordedRole::Standby)
+    };
+    HostReport {
+        entries: volumes.map(wait).collect(),
+        ..report(1, sequence)
+    }
+}
+
+fn waited(reports: &ReportMemory, at: usize) -> Option<u64> {
+    let entry = &waiting(1, at..=at).entries[0];
+    reports.waited(host(1), entry.shard, entry.volume)
+}
+
+#[test]
+fn a_report_that_promotes_no_boot_stamps_its_wait_entries() {
+    let mut reports = ReportMemory::default();
+    reports.track(&directory(1, 1), START);
+    let first = report(1, 1).writer.boot;
+    reports.accepted(report(1, 1), BootAdmission::New { slot: 0 }, START);
+    let mut second = report(1, 1);
+    second.writer.boot = [0x5c; 16];
+    reports.accepted(second, BootAdmission::New { slot: 1 }, START + S);
+    let older = waiting(2, 1..=1);
+    assert_eq!(older.writer.boot, first);
+    reports.accepted(
+        older.clone(),
+        BootAdmission::Kept { slot: 0 },
+        START + 2 * S,
+    );
+    let held = reports.latest(host(1)).map(|held| held.writer.boot);
+    assert_eq!(
+        held,
+        Some([0x5c; 16]),
+        "the second boot's report stays held"
+    );
+    let behind_second = silence(true, S);
+    assert_eq!(
+        reports.silence(host(1), START + 2 * S),
+        behind_second,
+        "the older boot's report stamps no advance"
+    );
+    assert_eq!(waited(&reports, 1), Some(START + 2 * S));
+    assert_eq!(reports.taken_us(host(1)), Some(START + 2 * S));
+    reports.accepted(older, BootAdmission::Kept { slot: 0 }, START + 3 * S);
+    assert_eq!(
+        (reports.taken_us(host(1)), waited(&reports, 1)),
+        (Some(START + 2 * S), Some(START + 2 * S)),
+        "a sequence the slot holds is not recorded"
+    );
+}
+
+/// The second report holds `MAX_ENTRIES` other waits. A memory that keeps the latest `MAX_ENTRIES` stamps drops
+/// the first report's stamp, 10 s old, on the second.
+#[test]
+fn a_wait_stamp_leaves_by_its_age_behind_the_host_s_last_report_alone() {
+    use crate::failover::report::MAX_ENTRIES;
+    let bound = 93 * S;
+    let mut reports = ReportMemory::default();
+    reports.track(&directory(2, 1), START);
+    reports.accepted(waiting(1, 0..=0), BootAdmission::New { slot: 0 }, START);
+    let kept = BootAdmission::Kept { slot: 0 };
+    reports.accepted(waiting(2, 1..=MAX_ENTRIES), kept, START + TICK);
+    reports.expire_waits(bound);
+    assert_eq!(waited(&reports, 0), Some(START));
+    assert_eq!(waited(&reports, MAX_ENTRIES), Some(START + TICK));
+    reports.expire_waits(bound);
+    reports.accepted(waiting(3, 1..=1), kept, START + bound);
+    reports.expire_waits(bound);
+    assert_eq!(waited(&reports, 0), Some(START), "at the bound");
+    let other = BootAdmission::New { slot: 0 };
+    reports.accepted(report(2, 1), other, START + bound + 1);
+    reports.expire_waits(bound);
+    assert_eq!(reports.taken_us(host(2)), Some(START + bound + 1));
+    assert_eq!(waited(&reports, 0), Some(START), "behind host 2's report");
+    reports.accepted(waiting(4, 1..=1), kept, START + bound + 1);
+    assert_eq!(waited(&reports, 0), Some(START), "until the caller expires");
+    reports.expire_waits(bound);
+    assert_eq!(waited(&reports, 0), None, "past the bound");
+    assert_eq!(waited(&reports, 2), Some(START + TICK));
+    assert_eq!(waited(&reports, 1), Some(START + bound + 1));
+}
+
+#[test]
+fn the_unhealthy_count_runs_over_promoted_reports_of_one_boot_and_ends_at_one_that_reads_otherwise()
+{
+    use crate::failover::report::Health;
+    let mut reports = ReportMemory::default();
+    reports.track(&directory(1, 1), START);
+    let sealed = |sequence: u64, health: Option<Health>| {
+        let mut report = report(1, sequence);
+        report.host.health = health;
+        report
+    };
+    let unhealthy = Some(Health::Unhealthy);
+    let kept = BootAdmission::Kept { slot: 0 };
+    let count = |reports: &ReportMemory| reports.unhealthy(host(1));
+    reports.accepted(sealed(1, unhealthy), BootAdmission::New { slot: 0 }, START);
+    reports.accepted(sealed(2, unhealthy), kept, START + S);
+    assert_eq!(count(&reports), 2);
+    reports.accepted(sealed(2, unhealthy), kept, START + 2 * S);
+    assert_eq!(count(&reports), 2, "a repeated sequence");
+    let mut risen = sealed(1, Some(Health::Healthy));
+    risen.writer.boot = [0x5c; 16];
+    reports.accepted(risen, BootAdmission::Kept { slot: 1 }, START + 3 * S);
+    assert_eq!(reports.latest(host(1)).map(|held| held.sequence), Some(2));
+    assert_eq!(count(&reports), 2, "a report that promotes no boot");
+    reports.unanswered(host(1), START + 4 * S);
+    assert_eq!(count(&reports), 2, "a failed read");
+    reports.accepted(sealed(3, unhealthy), kept, START + 5 * S);
+    assert_eq!(count(&reports), 3);
+    reports.accepted(sealed(4, Some(Health::Healthy)), kept, START + 6 * S);
+    assert_eq!(count(&reports), 0, "a healthy report");
+    reports.accepted(sealed(5, unhealthy), kept, START + 7 * S);
+    reports.accepted(sealed(6, None), kept, START + 8 * S);
+    assert_eq!(count(&reports), 0, "a report with no health bit");
+    reports.accepted(sealed(7, unhealthy), kept, START + 9 * S);
+    reports.accepted(sealed(8, unhealthy), kept, START + 10 * S);
+    assert_eq!(count(&reports), 2);
+    let mut rebooted = sealed(1, unhealthy);
+    rebooted.writer.boot = [0x6d; 16];
+    reports.accepted(rebooted, BootAdmission::New { slot: 2 }, START + 11 * S);
+    assert_eq!(count(&reports), 1, "a new boot");
+    let of_boot = |boot: u8, sequence: u64| {
+        let mut report = sealed(sequence, unhealthy);
+        report.writer.boot = [boot; 16];
+        report
+    };
+    reports.accepted(
+        of_boot(0x6d, 2),
+        BootAdmission::Kept { slot: 2 },
+        START + 12 * S,
+    );
+    assert_eq!(count(&reports), 2);
+    reports.accepted(
+        of_boot(0x5c, 2),
+        BootAdmission::Kept { slot: 1 },
+        START + 13 * S,
+    );
+    assert_eq!(count(&reports), 2, "a kept boot's first rise");
+    reports.accepted(
+        of_boot(0x5c, 3),
+        BootAdmission::Kept { slot: 1 },
+        START + 14 * S,
+    );
+    assert_eq!(count(&reports), 1, "a kept boot that becomes current");
+    assert_eq!(reports.unhealthy(host(2)), 0, "an untracked host");
+}
+
 /// A report that takes no baseline and stamps no advance leaves the held report as it was, so the held report and
 /// the stamp the silence reads stay those of one accepted report. Three direct calls stamp nothing: a slot at or
 /// above [`BOOTS`], the sequence the slot already holds for the boot, and a kept admission of another boot on the
@@ -1789,11 +1999,11 @@ fn judging_every_volume_at_once_leaves_each_shards_own_volumes_out() {
     };
     let own = |volumes: &[u8]| named(volumes);
     let subjects = [
-        (volume(1), own(&[1])),
-        (volume(1), own(&[1, 5])),
-        (volume(4), own(&[4])),
-        (volume(2), own(&[2])),
-        (volume(7), own(&[7])),
+        (volume(1), own(&[1]), Reach::Shared),
+        (volume(1), own(&[1, 5]), Reach::Shared),
+        (volume(4), own(&[4]), Reach::Shared),
+        (volume(2), own(&[2]), Reach::Shared),
+        (volume(7), own(&[7]), Reach::Shared),
     ];
     let expected = [
         judged(Some(Health::Lost), 2, false),
@@ -1809,7 +2019,7 @@ fn judging_every_volume_at_once_leaves_each_shards_own_volumes_out() {
     let peer = memory.judge(volume(2), &named(&[2, 4]), 1);
     assert_eq!(peer, judged(Some(Health::Available), 0, false));
     assert_eq!(memory.observe(Err(Unlisted), 2, at(2)), Err(Unlisted));
-    let failed = memory.judge_each(&[(volume(2), own(&[2]))], &named(&[2]), 2);
+    let failed = memory.judge_each(&[(volume(2), own(&[2]), Reach::Shared)], &named(&[2]), 2);
     assert_eq!(failed, [judged(None, 0, false)]);
 }
 
@@ -2274,4 +2484,34 @@ fn answers_no_probe_reads_a_down_instance_or_dwelt_impairment_under_a_silent_rep
             "{instance:?} {silence:?} answered {answered_us}"
         );
     }
+}
+
+#[test]
+fn a_rekeyed_host_s_statement_is_carried_for_one_fresh_window_or_until_its_next_report() {
+    let fresh = 30 * S;
+    let mut reports = ReportMemory::default();
+    reports.track(&directory(1, 1), START);
+    let mut stating = report(1, 1);
+    stating.host.instance = Some(instance(7));
+    reports.accepted(stating, BootAdmission::New { slot: 0 }, START);
+    assert_eq!(reports.stated(host(1), START, fresh), Some(instance(7)));
+    reports.forget(host(1));
+    reports.track(&directory(1, 1), START + 10 * S);
+    assert!(reports.latest(host(1)).is_none());
+    let once = reports.stated(host(1), START + 10 * S, fresh);
+    assert_eq!(once, Some(instance(7)));
+    // The first key change clears the held report. A second key change inside the fresh window keeps the
+    // carried statement.
+    reports.forget(host(1));
+    reports.track(&directory(1, 1), START + 10 * S);
+    let carried = |at: u64| reports.stated(host(1), START + at * S, fresh);
+    assert_eq!(
+        [carried(10), carried(30), carried(31)],
+        [Some(instance(7)), Some(instance(7)), None]
+    );
+    let mut next = report(1, 2);
+    next.host.instance = Some(instance(8));
+    reports.accepted(next, BootAdmission::New { slot: 0 }, START + 20 * S);
+    let stated = reports.stated(host(1), START + 20 * S, fresh);
+    assert_eq!(stated, Some(instance(8)));
 }

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::json::{self, Field, Value};
 use super::ops::{Class, Request, STAGED_LIMIT, overstaged};
@@ -14,8 +14,8 @@ use crate::storage::layout::ObjectGeometry;
 
 pub(crate) const USAGE: &str = "\
 measure: one workload file against a bound EBS volume in five phases.
-The owner runs from the kestrike test build under a fixture authority with harness-saved coverage;
-no shipped binary serves here. A run overwrites the volume's metadata units and writes the workload's
+The owner runs from the kestrike test build or from the measure binary kestrike-measure, under a fixture
+authority with harness-saved coverage; no product binary serves here. A run overwrites the volume's metadata units and writes the workload's
 objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file and soak store: name a
 disposable volume and a state directory of this cell alone. An admitted run removes the state directory's
 cell-record and cell-samples of an earlier run ahead of the bind: save them before a retry.
@@ -25,8 +25,8 @@ over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 
 of 0 and buffers of 16384 bytes, whatever rates.concurrency reads, and read operations of the larger of
 rates.concurrency and 2. RECORD states under io the bounds the run's last volume attach was tried with, also
 where that attach was refused, and null where the run tried no volume attach; under shape it states the record
-that was read: null for the default, else an object of the file's sha256 and its six members. Two runs compare by
-the six members; the digest names the file.
+that was read: null for the default, else an object of the file's sha256 and its members, write_join among them
+where it is nonzero. Two runs compare by those members; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
 shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
@@ -37,15 +37,18 @@ placement is best effort. A thread that may use that CPU alone is refused with r
 ahead of the state directory's creation, and RECORD states that CPU and the count of the others under cpus.
 The driver's environment starts on a CPU below 128, its lcore bound: a thread that runs on CPU 128 or above at the input
 check is refused there with recovery-cpus, ahead of the state directory's creation.
-RECORD's warm.install_run is the warm load's install tick the test executable was built with: the entries a
+RECORD's warm.install_run is the warm load's install tick the executable was built with: the entries a
 lane installs, and the pairs a destination publishes, in one tick.
-A measured run starts the cell recipe's measure executable, built with KESTRIKE_MEASURE_INSTALL_RUN=shipped,
-whose RECORD reads 1048576 there; the publication's run of 4 and the group bits of 2 stay the test build's, so
-the result is no timing of a shipped build.
+A measured run of the start form starts the cell recipe's measure executable, built with
+KESTRIKE_MEASURE_INSTALL_RUN=shipped, whose RECORD reads 1048576 there; the publication's run of 4 and the
+group bits of 2 stay the test build's, so that result is no timing of a shipped build.
+A measured run of a later build starts the recipe's copy of the binary as <binary> measure: the binary is built
+outside tests with the shipped tick, publication run and group bits, and its RECORD reads 1048576 there.
 Each MEASURE line carries the same number as members.warm_install_run, its last member: 1048576 from the
-measure executable and 16 from any other test executable.
-Run the ignored case as root in the host's PID namespace:
+measure executable or the binary and 16 from any other test executable.
+Run the command as root in the host's PID namespace, as the ignored case or as the binary's subcommand:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
+  <binary> measure
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
@@ -53,9 +56,15 @@ Required variables:
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
   KESTRIKE_CELL_STATE        the state directory, an absolute path with no .. component (a path with one is
-                             refused by the variable's name): mode 0700 under root-only ancestors,
+                             refused by the variable's name, the path and that rule): mode 0700 under
+                             root-only ancestors,
                              outside /run, on a file system that gives an unnamed file (O_TMPFILE) with
-                             /proc mounted, since the identity record is linked from such a file
+                             /proc mounted, since the identity record is linked from such a file; the
+                             measure of the cell and of io2 also hold it, behind the owner lock and ahead of
+                             the device probe, to the soak store's rule for its state directory: owned by
+                             the command's user under ancestors only root or that user can write, outside
+                             /run and /var/run by path and by identity, on a file system whose type reads
+                             other than tmpfs and ramfs (io2's characterize applies no such rule)
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC the command may take, 1 to 604800
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks, an absolute path: a regular file
                              owned by root and writable by root alone, its last name no symbolic link
@@ -63,8 +72,11 @@ Required variables:
   KESTRIKE_CELL_SEED         one of the workload's seeds
   KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 lowercase hexadecimal digits
   KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable of at most 1 GiB, an absolute path:
-                             a build with both `measure-tape tape` and `measure-judge samples`; the judge
-                             first runs behind the phases and the release
+                             a regular file that root or the command's user owns, with no write right for
+                             its group or for others, read from the status of the descriptor that is copied;
+                             a build with both `measure-tape tape` and `measure-judge samples`,
+                             whose judge prints GETS lines only under its flag --gets; the judge first
+                             runs behind the phases and the release
   KESTRIKE_CELL_TOP          the checkout the tools binary runs on, an absolute path
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
   KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other:
@@ -78,6 +90,10 @@ at or below such a name, and a path where that walk or that resolution fails. Th
 with the state directory's resolved path; an input that reaches an entry at or below such a name through another
 mount of the state directory, of a directory above it or of an entry under it, or through a hard link to a file
 under it, is the operator's to keep out of a run.
+The comparison is by bytes: on a state directory that folds case, a kept name spelled in another case passes the
+check and is the operator's to keep out as well. A kept name's staging suffix .tmp is read as the build's
+record writer reads a staging name: in any ASCII case, past bytes outside ASCII and ahead of trailing periods
+in a build of the later tree, and as the literal .tmp in the start form, whose writer stages at that name alone.
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
@@ -97,15 +113,29 @@ The targets file is read once, ahead of the bind, into a memory file that the ke
 The judge reads that copy, and a file put at KESTRIKE_CELL_TARGETS behind the copy is not read.
 RECORD's targets_sha256 is the SHA-256 of the copy's bytes, null for a run with no targets file, and a copy that
 cannot be made or sealed refuses KESTRIKE_CELL_TARGETS as an unreadable targets file does.
+RECORD states the native library's two patch sets: install_patches, the digest that the build record of the
+linked install states, null where the build read none, and commit_patches, the digest of the patch set the
+build read. A run of the class candidate asks for a sealed row, which a run takes over the commit's library
+alone: where install_patches is null or differs from commit_patches, the input check refuses
+KESTRIKE_CELL_CLASS with both, ahead of the state directory's creation. Every other class runs on, and its
+RECORD shows the difference. A build of the start commit's form, whose binding crate states no patch set,
+writes the word start-form in both members and refuses no class by them.
 Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path in UTF-8 (a value that is not UTF-8 is refused
-by its variable's name, for this and each other KESTRIKE_CELL variable): a regular file of at most 1 MiB,
+by its variable's name, the value's lossy decoding and that rule, for this and each other KESTRIKE_CELL variable):
+a regular file of at most 1 MiB,
 its last name no symbolic link, that holds one JSON object
 with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands,
-each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32). A tenure's plan takes read_ops,
-read_commands, read_ahead and metadata_commands, and each of its recovery limits holds at least one read window:
-buffer_bytes, at most 256 KiB, in, and 24 times that out. The read, receive and maintenance pools hold buffers of
+and optionally write_join, each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32, u32); an
+absent write_join reads 0. A tenure's plan takes read_ops, read_commands, read_ahead, metadata_commands and
+write_join, and each of its recovery limits holds at least one read window:
+buffer_bytes, at most 256 KiB, in, and 24 times that out; a warm plan's limits hold the smaller of 16 and
+table_depth such windows, beside two guards in. The read, receive and maintenance pools hold buffers of
 buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,
-and the maintenance pool metadata_commands. Each attach's command table is table_depth deep over a requested SPDK
+and the maintenance pool the larger of metadata_commands and the smaller of 16 and table_depth. A clean stop writes
+its checkpoint in runs of consecutive units, one
+command a run of at most the volume's checkpoint run: one unit at write_join 0, and otherwise the least of
+write_join, buffer_bytes and the recovery I/O share's bulk room, in 4096-byte units, at least one. Each attach's
+command table is table_depth deep over a requested SPDK
 queue of the larger of 10 and table_depth. Each get asks the volume for read_ahead grants ahead, at its start and
 again behind each turn's deliveries, until the volume has added them or the read's last command is submitted.
 The get asks once more for each chunk whose grant merged into a kept grant, up to read_ahead grants ahead.
@@ -113,9 +143,13 @@ The input check runs the build's attach checks on the selected shape, the defaul
 harness's reservation limits, a heap arena and no device.
 Exit 2 with the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check:
 a shape those checks refuse (a table_depth below 8, or above the 192 commands that the pinned driver's default
-I/O queue of 256 entries holds (Table), or a zero in a member other than read_ahead), read_ops below
+I/O queue of 256 entries holds (Table), a write_join that is no multiple of 4096 or above the bytes one write
+command carries (WriteJoin), or a zero in a member other than read_ahead and write_join), read_ops below
 rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
-charge above the 2^28 bytes of a tenure's attach budget (Envelope). A shape has a warm guard where the bitmaps a
+charge that leaves under one hundredth of a tenure's attach budget (Envelope, with the
+charge, the bytes the check admits, the budget and the units of the checkpoint that a warm attach is charged
+over). The attach budget is 2^28 bytes, and 2^30 bytes for a workload of the kind nvme; a build of the start
+commit's form holds 2^28 bytes for every kind. A shape has a warm guard where the bitmaps a
 warm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64
 of the payload's 4096-byte units, the payload being KESTRIKE_CELL_BYTES less its metadata prefix, each count rounded up
 to a multiple of 64; a tenure of such a shape can open warm. The dry charge is what the build's attach
@@ -123,9 +157,13 @@ charge computes for the plan at the workload's population over the heap arena an
 where the shape has no warm guard.
 The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
 if the other early checks pass, it builds the heap arena before calling the product's attach checks.
-Where the shape has a warm guard the input check charges the warm attach at a checkpoint of one unit; the
-checkpoint's further units are charged at the clean stop ahead of the restart, against the attach budget of
-2^28 bytes, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
+Where the shape has a warm guard the input check charges the warm attach of the restart: the attach behind a
+clean stop whose checkpoint holds one unit and one more for each 41 keys of the plan, rounded up, the units a
+clean stop writes for that many objects of one extent each. The check runs once more behind the bind, on the
+plan sized for the tape, whose keys hold the tape's new keys, and a refusal there ends the run ahead of its
+first open with exit 1 and its cut. The clean stop charges the checkpoint it wrote, by the function the input
+check charges with, ahead of the restart, against that attach
+budget, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
 with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256
 of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop: a later
@@ -135,7 +173,8 @@ the owner file, its scope line and the authorization stay as they stood. The sto
 For an owner file that is not canonical or names another
 device, an open goes on to a cold attach and removes the file ahead of it. An open refuses a canonical owner file
 naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file)
-or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept. The
+or names another digest, run, cycle or byte count (owner-scope), with nothing attached, the owner file kept and
+cell-owner-scope kept where it stands. The
 run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run
 meets no such file. No exercise command zeroes: there such a file stands until the operator empties the state
 directory. A clean stop also publishes, ahead of cell-owner-scope,
@@ -178,7 +217,7 @@ directory's owner lock holds one user of the device from the line's read through
 directory; no lock spans two state directories, so the claim covers tenures of one device that run one after
 another and none that overlap. A tenure on another host revokes nothing here, and a medium and line rolled back
 together, or a line restored from a copy, lie outside the claim. Read behind the bind: the keys the tape adds, at the
-plan's sizing, and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
+plan's sizing, the sized plan's dry charge and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
 its cut. Zeroing checks the live driver's grant against the shape's table depth ahead of its first write, a
 grant below it cut as `table DepthExceedsDevice`, then its own four-command table, the device transfer limit for
 its writes, and the persistence profile and prefix area. Each volume attach checks that depth against the live
@@ -186,19 +225,35 @@ grant again and checks the plan against the device's transfer and atomic-write g
 load's first open after zeroing. A
 refusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open
 ends it with exit 1, its cut and that open's entry.
+The restart's open gives its warm load the restart's span: each turn of the load's wait starts with a reading of
+the run's clock, and the load is polled in that turn while the reading stands under the reading ahead of the
+open's first attach, which the samples file's restart line states as command_us, plus durations.restart_span_s.
+At a reading at or past that instant and under the command's limit with the load still running, the open shuts
+the warm volume and, where the reading ahead of the fallback's attach stands under the limit too, attaches cold
+as the fallback with the reason Bootstrapping; the span has then passed, and the restart is cut with limit where
+the first reading of its replay stands at or past the command's limit, and as replay-behind where that reading
+stands under the limit and a row was due the slack or more before the span's end. Where the reading ahead of the
+fallback's attach stands at or past the limit, the open starts no cold attach, the run is cut with limit, and
+that open's entry reads refused with the reason attach. A failed reading in that wait, or one at or past the
+command's limit, shuts the warm volume and cuts the run with clock or limit, and that open's entry reads refused
+with the reason warm-wait.
 Optional: KESTRIKE_CELL_STEP, the gate of a unit. A unit is one measure command of N on one host, each with a
 device, a state directory and a CPU set of its own, stepped by one starter. The value is <go>,<ready>: two
 distinct descriptor numbers of 3 or above that the starter left open, go the read end of a pipe and ready the
 write end of another pipe. Another form, a descriptor that is not open or not such a pipe end (one opened with
 O_PATH among them), or the two ends of one pipe is refused at the input check, ahead of the state directory's
-creation. The command marks both close-on-exec and works through close-on-exec copies of them, which it sets
-non-blocking; the two numbers stay open until the process ends. A thread of the command's own makes every
-write to ready and every read of go, so a peer that stalls inside the kernel's copy of a pipe write or read
-holds that thread and not the owner's. At each of five
+creation. The starter hands both numbers to the command, which works through close-on-exec copies of them,
+sets those non-blocking and closes the two numbers behind that check. A thread of the command's own makes every
+write to ready and every read of go and closes go, and a second one closes ready, so a peer that stalls inside
+the kernel's copy of a pipe write or read holds those threads and not the owner's. At each of five
 points it writes a word and a line feed to ready and waits until go holds the same line: load behind the first
 zeroing and ahead of the load's open; steady and saturation ahead of their opening readings, with the tenure
 open and the rig stepped between looks; restart behind the clean stop and ahead of its first reading; refill
-behind the second zeroing and ahead of its first reading. No wait stands inside a timed span. Each turn of a
+behind the second zeroing and ahead of its first reading. No wait stands inside a timed span. RECORD's
+restart_wait_us holds the restart's wait in microseconds, from the wait's first reading behind the clean stop to the
+restart's first reading: the clean stop's time is the saturation's end_us to the restart's begin_us in
+cell-samples less restart_wait_us. It is null where the gate is unset and on a run cut ahead of that reading.
+Each turn of a
 wait reads the run's clock and, where no look is pending, asks one look at go: on an empty pipe whose writer
 stands open the look waits
 up to 5 ms, and it returns at once where the pipe holds a byte or its writer has closed. A turn asks to wait
@@ -208,16 +263,24 @@ turn asking to wait up to 5 ms for that same answer, to its limit. These bounds 
 wait for an answer; they bound neither the thread's scheduling nor the rig's step in a turn, so a wait can
 return later than its limit by more than them. Behind the answer that ends a wait the command reads the clock
 once more,
-and a failed reading or one at the limit ends the wait with clock or limit. The command reads go one page of
-the kernel at a time, 4096 bytes or more, and is refused at the input check where it cannot read the page's
-size,
-and keeps the bytes behind a word for the next wait, which compares them ahead of its look,
-so a packet of a packet-mode pipe is taken whole. A wait ends with the cut
-step at other bytes, at the end of go, or at a refused write or read, a ready with no room for the word among
+and a failed reading or one at the limit ends the wait with clock or limit. Each read of go has room for the
+pipe's whole size, which the thread reads ahead of it, so a packet of a packet-mode pipe is taken whole
+whatever stream bytes stand ahead of it; the command keeps the bytes behind a word for the next wait, which
+compares them ahead of its look. A wait ends with the cut
+step at other bytes, at the end of go, at a go whose pipe holds more than 1 MiB, at a read of more bytes than the
+size read ahead of it, where the pipe grew behind that reading and a packet can be cut, or at a refused write or
+read, a ready with no room for the word among
 them; with clock at a failed reading; and with limit at the command's limit. A cut with the tenure open stops
-the tenure. The starter keeps one pipe pair a unit: it holds the write end of each unit's go and the read end
+the tenure. Behind the refill, or behind the cut and the tenure's stop, the command ends its gate: it waits up
+to 1 s on the monotonic clock, past its own limit where that is reached, for the two threads to close go and
+ready. A command that is refused ahead of its first phase and writes a record ends its gate the same way, behind
+the device's release and ahead of the record. A thread that a stalled peer still holds inside a pipe call passes
+that bound. The run's cut is then step-held where the run had no cut, and else its cut with `; stop step-held`
+behind it. ready stays open where the held call is the write to it or its close, and the command goes on to its
+teardown, its record and exit 1; the kernel keeps the process, behind a SIGKILL too, until the peer's copy ends.
+The starter keeps one pipe pair a unit: it holds the write end of each unit's go and the read end
 of its ready, and no other process holds a copy of a unit's go reader or ready writer, so that a closed go and
-a unit's end each end their pipe. It releases a phase by writing its word to every unit's go once every
+the end of a unit's gate each end their pipe. It releases a phase by writing its word to every unit's go once every
 unit's word stands on its ready, and closes every go where one ready ends early; the rig signals no unit.
 Unset, the run makes no wait and writes to no descriptor.
 Optional: KESTRIKE_CELL_HUGEPAGES, the unit's share of the host's 2 MiB hugepages, a whole number of 1 or more.
@@ -232,6 +295,10 @@ host-wide count, under hugepages, and null where the variable is unset. The shar
 the driver's own allocations draw on the same pool. The check holds node 0's count to this unit's arena
 alone: on a host of several nodes the starter gives the units it starts together shares that sum to no more
 than node 0's free pages.
+Optional: KESTRIKE_CELL_ADMITTED_SERIAL, the serial the caller admitted for the volume: 1 to 20 printable
+ASCII characters with no space and no =. The device probe refuses, under KESTRIKE_CELL_DEVICE and ahead of
+the identity record and the bind, a node whose serial reads otherwise and a bound volume of this boot whose
+mappings record holds another serial. Unset, the probe takes the serial it reads under the node's name.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
 set up ahead of the first of them. It makes those bytes only
@@ -249,12 +316,52 @@ count, or the compared bytes or the share pass it. The probe's form of generator
 six members, each an integer from 0 to 18446744073709551615. A run whose five phases ran with no cut and whose
 generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE
 line, so a record of exit 0 holds a generator of the probe's form.
-Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
-there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
-driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
-the host before the next bind. Under that mark every tenure and every release of the boot is refused.
+The timed loop of each phase counts its turns. A turn runs from the loop's clock reading ahead of one poll of
+the rig to its reading ahead of the next, or to the loop's last reading. A turn is busy where its poll hands
+the loop a read event, a verified chunk or a read's end, and idle otherwise. A busy turn holds that poll, the
+settle behind it with the compare of each chunk, and the starts that follow; the last busy turn of a phase
+ends at the loop's last reading, which can stand ahead of that turn's settle. The count takes the loop's own
+readings, the one ahead of each poll and the loop's last, and makes no reading of its own. Beside exit 0 the
+command prints one line BUSY, behind
+the MEASURE lines and ahead of RECORD, with a JSON object of the saturation's loop: phase, busy_ns (the summed
+length of the busy turns, whole microseconds stated in nanoseconds), busy_turns, idle_turns, hits (the gets
+that read hit), span_us (the saturation's end_us less its begin_us), and cpu_ns and owner_cpu_ns, the
+processor time of the process (CLOCK_PROCESS_CPUTIME_ID) and of the owner's thread (CLOCK_THREAD_CPUTIME_ID)
+from the loop's entry to its return. busy_ns is null where the count in nanoseconds passes the largest 64-bit
+count, and cpu_ns or owner_cpu_ns is null where a reading of its clock failed or fell. cell-record holds no
+member of the line.
+Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. There a run starts its environment only
+where every hugepage of the host stands in a reserved pool: it refuses, with a reason that starts with
+hugepages, an overcommit setting (/proc/sys/vm/nr_overcommit_hugepages), or a size's nr_overcommit_hugepages
+or surplus_hugepages (under /sys/kernel/mm/hugepages), that reads above 0 or as no count. A run the
+controller ends at its limit there is a killed owner, and it leaves the stop mark of this boot: reboot the
+host before the next bind. A run whose RECORD holds `unstopped` ended with a driver's stop unproven, an arena
+registration that failed with its error retained or a registration's undo that failed, or found the stop mark
+of such a run of this boot, and the device is still bound: reboot the host before the next bind. Under that
+mark every release of the boot is refused, and every run of the boot is refused at its admission, ahead of
+any tenure, by the mark's standing line. Behind its admission a tenure reads the mark once more, ahead of its
+environment, and that read removes a mark of this boot only behind a proof that the volume's controller is
+quiet while it cannot write memory; a run meets it only where the mark appears behind its admission. Under
+the owner lock and the lock of the controller's address the tenure holds the PCI pair of the function at the
+recorded address to the record's pair, reads the hugepage
+counts above, opens the function by its config file, refuses a function that has a function-level reset,
+opens the function's device file through its group, at which the kernel clears bus mastering, reads the
+command register and the controller's capabilities, configuration and status, and where the enable bit reads
+set waits for ready, writes the bit clear and reads the status until ready reads clear; it reads the
+configuration and the status again as a proven disable with bus mastering still clear, and closes every
+descriptor. Each of its two
+waits is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter. That proof
+alone removes the mark, by its bytes, and the environment starts behind it: no variable, option or word
+removes a mark of this boot. Where a step is refused the tenure ends with the mark kept, nothing mapped and no
+environment, and its reason names the step: reboot the host, by a platform reset and no kexec, before the
+next bind. On a host with an IOMMU the device file's container is refused, so there that read refuses as
+well. The proof covers what the controller writes from then on and undoes no write made before it: from a
+kill to the close of the dead owner's device file the controller can still write the memory the owner held,
+which an IOMMU alone closes, and the hugepage counts keep that memory in the pool that one later owner maps.
 Where the stop mark cannot be written behind an unproven stop, the command does not end: it keeps the owner
 lock and writes the mark again each second, and ending it there is a killed owner.
+Where a driver's attach refuses with its controller still attached, the command does not end either: its
+thread parks behind the attach's refusal, and ending it there is a killed owner.
 The command installs the stop mark by a link of a file it wrote with no name and holds that file open. A file
 that another writer puts at cell-unstopped stays: a tenure that finds one at its install is refused, a clean end
 removes the mark only where the name still holds the file the command installed, and the write behind an
@@ -274,11 +381,29 @@ A get whose read ends while a command of it is still on the device is reported a
 drained. RECORD counts such gets under gets_reported_from_draining for each of the five phases, as hit and
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
-that ended in error that way counts under other and cuts nothing.
+that ended in error or mismatched that way counts under other and cuts nothing.
+RECORD counts under payload_writes, for each of the five phases, the payload write commands the volume submitted
+in the phase's timed loop and the segments they carried, as commands and members; a phase that did not run reads
+0 for both.
 Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge
 exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands.
-Where no end of exit 1 stands, a judge that exits 0 with empty standard output ends the command with exit 0, no
+Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no
 MEASURE line and a RECORD whose measures is 0 and whose verdict is none.
+The command runs the judge without its flag --gets. In that run a tools build that meets the condition under
+KESTRIKE_CELL_TOOLS prints MEASURE lines alone, and the command takes no other line: a GETS line there ends the
+command with exit 1. A tools build that takes --gets prints, in a run of `measure-judge samples --gets` over the
+published samples file that exits 0, one GETS line for each phase behind its MEASURE lines: the phase's gets and
+those of them that ended refused and error. A run of it that exits 1 gives no count, and it exits 1 for a file
+with a phase left open or absent, for one in which a get ended mismatched and for one in which one measure
+counts more than 2^25 rows, the judge's limit of rows of one measure. A GETS line counts every get row of its
+phase, and its counts are held to no limit of rows.
+A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's,
+or more bytes than its class holds, whether the read then completed or failed; its read completed under another
+key than the one asked; it completed under another version than its first chunk's; it completed with another
+split of metadata and body than its class's; it completed with another count of bytes than its class's. A read
+that did not complete and handed off the pattern's bytes alone, no more than its class holds, or none, ends
+error. A samples file in which a get ended mismatched is one the judge refuses: it exits 1 and the command ends
+with exit 1 and no MEASURE line.
 Exit 1: the identity record stood linked and unsynced, or
 linked with the entry at its name unread, or the claim's mark cell-identity.tmp, which stands beside the
 identity from the claim's link until the claim's verdict removes it, held this command's line under a second
@@ -295,7 +420,8 @@ file was not published, the tools binary's recheck behind the judge failed, in a
 head form the state directory's path did not name the locked directory at the judge (the start commit's build
 makes no such check), the judge did not start, its wait failed, the capture or the read of its output failed,
 it exited otherwise, or it printed output the command refuses (past 65536 bytes, not UTF-8, or a line it
-refuses), or the record did not sync; no MEASURE line. The record's publication and the output follow the last
+refuses), or the record's publication failed (RECORD's unsynced names the first error's kind, WouldBlock where
+the command held no lock to seal under); no MEASURE line. The record's publication and the output follow the last
 reading of the clock: a limit that passes while the record syncs or the lines are printed is not read, and that
 run ends with exit 0 where no other end of exit 1 stands. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
@@ -306,10 +432,21 @@ sync is refused, the levels made ahead of it stay. Behind the creation the comma
 lifecycle lock, cell-lifecycle.lock, without waiting, and keeps it until its tenure holds the owner lock, or
 until it has handed the device back where no tenure does. While a start, a fill, a check, a stop or another
 measure command of the state directory holds that lock, the command exits 2 ahead of the owner lock and binds
-nothing. A refusal behind the creation (the directory's rule, the lifecycle lock, the owner lock, the device,
-the device's size, the identity record) leaves that directory; a refusal of the owner lock, of the device, of
-its size or of the identity record leaves its cell-lifecycle.lock, and a refusal of the device,
-of its size or of the identity record leaves its bind.lock too.
+nothing. A holder keeps the lock as a lock on the state directory's own descriptor, and each command reads that
+directory for another holder's lock as it takes its own, so the lock has one holder whatever stands at the name
+cell-lifecycle.lock: a file that is removed, moved aside or replaced under a holder gives no second holder. The
+file at that name is locked only while a command takes the lock. The commands make it where it is absent, the
+operator keeps it between the cell's passes that empty the state directory, and a file put in its place is
+taken for it where it is a regular file.
+A refusal behind the creation (the directory's rule, the lifecycle lock, the owner lock, the soak store's
+rule for the state directory, the device, the device's size, the identity record) leaves that directory; a
+refusal of the owner lock, of the store's rule, of the device, of its size or of the identity record leaves its
+cell-lifecycle.lock, and a refusal of the store's rule, of the device, of its size or of the identity record
+leaves its bind.lock too; the owner lock itself refuses a ramfs state directory, and the store's rule a tmpfs one.
+Exit 2 also where, behind the admission, the command cannot open the admitted directory or an entry at
+cell-identity, cell-identity.tmp, cell-record or cell-samples in it. By then it has bound nothing, its
+cell-identity stands, and an earlier run's cell-record and cell-samples are removed where that removal did not
+fail. A verdict identity-unsynced of that admission is dropped: the refusal names the unread directory alone.
 A command killed between its release's restore and the removal of its mappings record leaves a record of this
 boot over a controller on its kernel driver. Each later command of the boot refuses that device with exit 2
 (`<name> is a live node beside the bound volume`, or `the recorded controller <address> is off vfio-pci beside
@@ -319,10 +456,16 @@ While cell-identity.tmp holds a command's line under a second link, at cell-iden
 cell-identity.<pid>.aside of an identity's removal that stopped, each later measure or start of that run, cycle,
 size and device that reaches the mark is cut as identity-unsynced, until the cell's pass that empties the state
 directory, or the operator on the rig at rest, removes the entry of the mark's device and inode number at one of
-those two names and then the mark. A cell-identity of another device or inode number stays. Where a mappings
-record of this boot stands in the state directory, the operator removes the mark alone and leaves cell-identity:
-a command that finds a bound volume and no identity record refuses the state directory with exit 2. The next
-command that goes on to claim or admit removes a mark with one link.";
+those two names and then the mark. A sync of the state directory goes between the two removals: without it a
+loss of power can bring the entry back with no mark beside it. A cell-identity of another device or inode number
+stays. Where a mappings record of this boot stands in the state directory, the operator removes the mark alone
+and leaves cell-identity: a command that finds a bound volume and no identity record refuses the state directory
+with exit 2. The next command that goes on to claim or admit removes a mark with one link.
+Ahead of that removal, and where no mark stands, the command lists the state directory, at most 16384 entries,
+and refuses it with exit 2 while an entry cell-identity.<pid>.aside stands that is another file than the mark:
+an identity that a removal took from cell-identity and did not return. A listing that fails or holds more
+entries refuses the same way. The mark and the entry stay until the cell's pass that empties the state
+directory, or the operator on the rig at rest, removes that entry.";
 
 pub(crate) const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
@@ -347,6 +490,7 @@ pub(crate) struct Inputs {
     pub(crate) shape: Option<PathBuf>,
     pub(crate) step: Option<(i32, i32)>,
     pub(crate) hugepages: Option<u64>,
+    pub(crate) admitted_serial: Option<String>,
 }
 
 pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<OsString>);
@@ -418,7 +562,7 @@ impl Reader<'_> {
         self.base_by(placed).map(|(base, _)| base)
     }
 
-    /// On success, `base_by` pairs the `Base` with `Some(kind)` for `Overlap::DeviceUnread(kind)` and `None` otherwise. It returns `Err(Self::name("STATE"))` for `Overlap::Overlapping`. For `Overlap::StateUnread(InvalidInput)`, it continues validation if the state path contains `Component::ParentDir`. It returns the same error for every other `Overlap::StateUnread`.
+    /// On success, `base_by` pairs the `Base` with `Some(kind)` for `Overlap::DeviceUnread(kind)` and `None` otherwise. For `Overlap::StateUnread(InvalidInput)`, it continues validation if the state path contains `Component::ParentDir`.
     pub(crate) fn base_by(
         &self,
         placed: Placed<'_>,
@@ -440,7 +584,7 @@ impl Reader<'_> {
         Ok((base, unread))
     }
 
-    /// `state` reads `KESTRIKE_CELL_STATE` as an absolute path and returns `Err(Self::name("STATE"))` for `Overlap::Overlapping`. It pairs the path with `Some(kind)` for `Overlap::DeviceUnread(kind)` and with `None` for `Overlap::Apart`. For `Overlap::StateUnread(InvalidInput)` it returns the path with `None` when the path contains `Component::ParentDir`, and it returns the variable's name for every other `Overlap::StateUnread`.
+    /// `state` reads `KESTRIKE_CELL_STATE` as an absolute path. It pairs the path with `Some(kind)` for `Overlap::DeviceUnread(kind)` and with `None` for `Overlap::Apart`. For `Overlap::StateUnread(InvalidInput)` it returns the path with `None` when the path contains `Component::ParentDir`. It returns [`Self::misplaced`] for `Overlap::Overlapping` and for every other `Overlap::StateUnread`.
     pub(crate) fn state(
         &self,
         placed: Placed<'_>,
@@ -451,32 +595,61 @@ impl Reader<'_> {
             Overlap::Apart => Ok((state, None)),
             Overlap::DeviceUnread(kind) => Ok((state, Some(kind))),
             Overlap::StateUnread(std::io::ErrorKind::InvalidInput) if stepped => Ok((state, None)),
-            Overlap::Overlapping | Overlap::StateUnread(_) => Err(Self::name("STATE")),
+            Overlap::Overlapping => Err(Self::misplaced(&state, None)),
+            Overlap::StateUnread(kind) => Err(Self::misplaced(&state, Some(kind))),
         }
+    }
+
+    pub(crate) fn misplaced(state: &Path, unread: Option<std::io::ErrorKind>) -> String {
+        let device = super::device::DEVICE_DIR;
+        let rule = match unread {
+            None => format!(
+                "a directory apart from the device directory {device}: none at, inside or holding it"
+            ),
+            Some(kind) => format!("a path that resolves: the read gave {kind:?}"),
+        };
+        Self::refused("STATE", &state.display().to_string(), &rule)
+    }
+
+    pub(crate) fn socketed(state: &Path) -> Result<(), String> {
+        let socket = state.join(super::channel::SOCKET);
+        let fits = std::os::unix::net::SocketAddr::from_pathname(&socket).is_ok();
+        let rule = format!(
+            "a directory whose {} path fits a Unix socket address: that path is {} bytes, and an address takes at most {SOCKET_ROOM} bytes with no NUL byte",
+            super::channel::SOCKET,
+            socket.as_os_str().len()
+        );
+        Self::held("STATE", state.display(), &rule, fits)
     }
 
     /// `launch` reads the pair [`Launch::passed`] writes, and `None` where neither variable is set.
     ///
     /// # Errors
     ///
-    /// The name of the variable that is malformed, or of the one that is missing beside the other.
+    /// `launch` requires exactly 32 lowercase hexadecimal digits in the identifier and returns [`Self::refused`] on a format error. A malformed `STATE_ID` refusal names `STATE_ID`; when only one variable in the pair is set, the refusal names the missing variable.
     pub(crate) fn launch(&self) -> Result<Option<Launch>, String> {
         let number = |text: &str| {
             let plain = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
             (plain.then(|| text.parse::<u64>().ok()).flatten())
                 .filter(|number| number.to_string() == text)
         };
+        let lone = |unset: &str, set: &str| {
+            let (unset, set) = (Self::name(unset), Self::name(set));
+            format!("{unset} is not set: a launch sets it beside {set}, which is set")
+        };
         match (self.set("LAUNCH")?, self.set("STATE_ID")?) {
             (None, None) => Ok(None),
             (Some(id), Some(state)) => {
-                Self::held("LAUNCH", Launch::formed(&id))?;
-                let state = (state.split_once(':'))
+                let rule = "32 lowercase hexadecimal digits";
+                Self::held("LAUNCH", &id, rule, Launch::formed(&id))?;
+                let rule = "<device>:<inode>, two whole numbers of digits alone, each at most 18446744073709551615 with no leading zero";
+                let numbers = (state.split_once(':'))
                     .and_then(|(device, inode)| Some((number(device)?, number(inode)?)));
-                let state = state.ok_or_else(|| Self::name("STATE_ID"))?;
+                let state = numbers.ok_or_else(|| Self::refused("STATE_ID", &state, rule))?;
                 Ok(Some(Launch { id, state }))
             }
-            (None, Some(_)) => Err(Self::name("LAUNCH")),
-            (Some(_), None) => Err(Self::name("STATE_ID")),
+            (None, Some(_)) => Err(lone("LAUNCH", "STATE_ID")),
+            (Some(_), None) => Err(lone("STATE_ID", "LAUNCH")),
         }
     }
 
@@ -484,57 +657,87 @@ impl Reader<'_> {
         format!("KESTRIKE_CELL_{short}")
     }
 
-    /// # Errors
-    ///
-    /// `set` returns the variable's name when the provider holds a value that is not UTF-8. An absent variable is `Ok(None)`.
-    pub(crate) fn set(&self, short: &str) -> Result<Option<String>, String> {
-        let value = (self.0)(&Self::name(short)).map(OsString::into_string);
-        value.transpose().map_err(|_| Self::name(short))
+    /// `refused` formats a refusal as `KESTRIKE_CELL_{short}: {shown(value)}: {rule}`.
+    pub(crate) fn refused(short: &str, value: &str, rule: &str) -> String {
+        format!("{}: {}: {rule}", Self::name(short), shown(value))
     }
 
+    /// # Errors
+    ///
+    /// `set` returns [`Self::refused`] with the lossy decoding of a value that is not UTF-8. An absent variable is `Ok(None)`.
+    pub(crate) fn set(&self, short: &str) -> Result<Option<String>, String> {
+        let value = (self.0)(&Self::name(short)).map(OsString::into_string);
+        (value.transpose())
+            .map_err(|value| Self::refused(short, &value.to_string_lossy(), "a value in UTF-8"))
+    }
+
+    /// # Errors
+    ///
+    /// `text` propagates errors from [`Self::set`] and returns `Err("KESTRIKE_CELL_{short} is not set")` for an absent variable.
     pub(crate) fn text(&self, short: &str) -> Result<String, String> {
-        self.set(short)?.ok_or_else(|| Self::name(short))
+        (self.set(short)?).ok_or_else(|| format!("{} is not set", Self::name(short)))
     }
 
     pub(crate) fn number(&self, short: &str) -> Result<u64, String> {
         let text = self.text(short)?;
         let plain = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-        (plain.then(|| text.parse::<u64>().ok()).flatten()).ok_or_else(|| Self::name(short))
+        let number = plain.then(|| text.parse::<u64>().ok()).flatten();
+        let rule = format!("a whole number of digits alone, at most {}", u64::MAX);
+        number.ok_or_else(|| Self::refused(short, &text, &rule))
     }
 
     pub(crate) fn path(&self, short: &str) -> Result<PathBuf, String> {
-        let path = PathBuf::from(self.text(short)?);
-        (path.is_absolute())
-            .then_some(path)
-            .ok_or_else(|| Self::name(short))
+        Self::absolute(short, self.text(short)?)
     }
 
-    pub(crate) fn held(short: &str, holds: bool) -> Result<(), String> {
-        holds.then_some(()).ok_or_else(|| Self::name(short))
+    pub(crate) fn absolute(short: &str, text: String) -> Result<PathBuf, String> {
+        Self::held(
+            short,
+            &text,
+            "an absolute path",
+            Path::new(&text).is_absolute(),
+        )?;
+        Ok(PathBuf::from(text))
+    }
+
+    pub(crate) fn held(
+        short: &str,
+        value: impl std::fmt::Display,
+        rule: &str,
+        holds: bool,
+    ) -> Result<(), String> {
+        holds
+            .then_some(())
+            .ok_or_else(|| Self::refused(short, &value.to_string(), rule))
     }
 
     pub(crate) fn run(&self) -> Result<String, String> {
         let run = self.text("RUN")?;
-        Self::held("RUN", super::ledger::named(&run))?;
+        let rule = "1 to 64 of A-Z a-z 0-9 . _ -";
+        Self::held("RUN", &run, rule, super::ledger::named(&run))?;
         Ok(run)
     }
 
     pub(crate) fn device(&self) -> Result<PathBuf, String> {
         let node = self.text("DEVICE")?;
         let named = node.strip_prefix("/dev/").is_some_and(node_name);
-        Self::held("DEVICE", named)?;
+        let rule = "/dev/<name> with a name of letters and digits";
+        Self::held("DEVICE", &node, rule, named)?;
         Ok(PathBuf::from(node))
     }
 
     pub(crate) fn bytes(&self) -> Result<u64, String> {
         let bytes = self.number("BYTES")?;
-        Self::held("BYTES", bytes > 0 && bytes.is_multiple_of(4096))?;
+        let whole = bytes > 0 && bytes.is_multiple_of(4096);
+        Self::held("BYTES", bytes, "a multiple of 4096 above 0", whole)?;
         Ok(bytes)
     }
 
     pub(crate) fn limit_s(&self) -> Result<u64, String> {
         let limit_s = self.number("LIMIT_S")?;
-        Self::held("LIMIT_S", (1..=MAX_LIMIT_S).contains(&limit_s))?;
+        let rule = format!("1 to {MAX_LIMIT_S} seconds");
+        let inside = (1..=MAX_LIMIT_S).contains(&limit_s);
+        Self::held("LIMIT_S", limit_s, &rule, inside)?;
         Ok(limit_s)
     }
 }
@@ -553,9 +756,6 @@ impl Inputs {
         }
     }
 
-    /// # Errors
-    ///
-    /// The name of the first variable that is missing or malformed, in the usage text's order.
     pub(crate) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let reader = Reader(var);
         let Base {
@@ -571,25 +771,47 @@ impl Inputs {
         let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
         let commit = reader.text("COMMIT")?;
         let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-        Reader::held("COMMIT", commit.len() == 40 && commit.bytes().all(hex))?;
+        let formed = commit.len() == 40 && commit.bytes().all(hex);
+        Reader::held("COMMIT", &commit, "40 lowercase hexadecimal digits", formed)?;
         let (tools, top) = (reader.path("TOOLS")?, reader.path("TOP")?);
         let class = reader.text("CLASS")?;
-        Reader::held("CLASS", CLASSES.contains(&class.as_str()))?;
+        let rule = "baseline, noise, characterization or candidate";
+        Reader::held("CLASS", &class, rule, CLASSES.contains(&class.as_str()))?;
         let targets = match (class == "candidate", reader.set("TARGETS")?) {
-            (true, Some(targets)) => Some(PathBuf::from(targets)),
+            (true, Some(targets)) => Some(Reader::absolute("TARGETS", targets)?),
             (false, None) => None,
-            _ => return Err(Reader::name("TARGETS")),
+            (true, None) => {
+                let name = Reader::name("TARGETS");
+                return Err(format!(
+                    "{name} is not set: the class candidate takes a targets file"
+                ));
+            }
+            (false, Some(targets)) => {
+                let rule = format!(
+                    "a targets file beside the class candidate alone, and {} reads {class}",
+                    Reader::name("CLASS")
+                );
+                return Err(Reader::refused("TARGETS", &targets, &rule));
+            }
         };
-        let absolute = |targets: &PathBuf| targets.is_absolute();
-        Reader::held("TARGETS", targets.as_ref().is_none_or(absolute))?;
-        let shape = reader.set("SHAPE")?.map(PathBuf::from);
-        Reader::held("SHAPE", shape.as_ref().is_none_or(absolute))?;
-        let step = reader.set("STEP")?.map(|pair| descriptors(&pair));
-        let step = step.map(|pair| pair.ok_or_else(|| Reader::name("STEP")));
+        let shape = reader.set("SHAPE")?;
+        let shape = shape.map(|shape| Reader::absolute("SHAPE", shape));
+        let shape = shape.transpose()?;
+        let rule = "<go>,<ready>: two different descriptor numbers, each 3 to 2147483647 in digits alone with no leading zero";
+        let step = reader.set("STEP")?;
+        let step =
+            step.map(|pair| descriptors(&pair).ok_or_else(|| Reader::refused("STEP", &pair, rule)));
         let step = step.transpose()?;
-        let hugepages = reader.set("HUGEPAGES")?.map(|count| pages(&count));
-        let hugepages = hugepages.map(|count| count.ok_or_else(|| Reader::name("HUGEPAGES")));
+        let rule = "a whole number of digits alone, 1 to 18446744073709551615";
+        let hugepages = reader.set("HUGEPAGES")?;
+        let hugepages = hugepages
+            .map(|count| pages(&count).ok_or_else(|| Reader::refused("HUGEPAGES", &count, rule)));
         let hugepages = hugepages.transpose()?;
+        let admitted_serial = reader.set("ADMITTED_SERIAL")?;
+        if let Some(serial) = &admitted_serial {
+            let rule = "1 to 20 printable ASCII characters with no space and no =";
+            Reader::held("ADMITTED_SERIAL", serial, rule, serial_formed(serial))?;
+        }
         Ok(Self {
             run,
             cycle,
@@ -608,12 +830,37 @@ impl Inputs {
             shape,
             step,
             hugepages,
+            admitted_serial,
         })
     }
 }
 
+fn serial_formed(serial: &str) -> bool {
+    let printable = |byte: u8| (b'!'..=b'~').contains(&byte) && byte != b'=';
+    (1..=20).contains(&serial.len()) && serial.bytes().all(printable)
+}
+
 pub(crate) fn node_name(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+const SHOWN_BYTES: usize = 200;
+
+/// A Linux Unix socket address holds a path of at most 107 bytes: `sun_path` is 108 bytes with its terminating NUL.
+const SOCKET_ROOM: usize = 107;
+
+/// `shown` escapes control characters in the longest UTF-8 prefix of `value` that fits in `SHOWN_BYTES` bytes. When truncation occurs, `shown` appends ` (the first {kept} of {total} bytes)` using the byte counts before escaping.
+fn shown(value: &str) -> String {
+    let kept = &value[..value.floor_char_boundary(SHOWN_BYTES)];
+    let escaped = |character: char| match character.is_control() {
+        true => character.escape_default().collect(),
+        false => character.to_string(),
+    };
+    let mut shown: String = kept.chars().map(escaped).collect();
+    if kept.len() < value.len() {
+        shown += &format!(" (the first {} of {} bytes)", kept.len(), value.len());
+    }
+    shown
 }
 
 fn pages(count: &str) -> Option<u64> {

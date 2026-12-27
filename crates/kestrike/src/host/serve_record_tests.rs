@@ -120,6 +120,12 @@ impl World {
         ))
     }
 
+    fn first_generation() -> Self {
+        let record =
+            crate::failover::single_reach::tests::first_generation(fresh_tests::shard_record(0));
+        Self::over(fresh_tests::store(record, fresh_tests::volume_record()))
+    }
+
     fn over(store: Shared) -> Self {
         if shard_now(&store).1.reach == crate::failover::records::Reach::Shared {
             rewrite(&store, |record| {
@@ -1668,7 +1674,11 @@ fn a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_nex
     use crate::failover::serving::Event;
     let (rising, target, commands, readiness) = ended_while_loading(Event::Close, false);
     assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
-    assert_eq!(readiness, Readiness::Loading, "premise: the load is open");
+    assert_eq!(
+        readiness,
+        Readiness::Withheld,
+        "the volume holds the load of the closed authority on that turn"
+    );
     assert_eq!(commands, 0, "premise: no naming read opened the window");
     let (rising, target, commands, readiness) = ended_while_loading(Event::Close, true);
     assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
@@ -1852,9 +1862,10 @@ fn a_future_expiry_before_the_record_fence_crosses_closes_at_the_authority_s_sam
         );
         owner.authority_event(Event::Expire { now: u64::MAX }, world.now());
         let (_, _, expired) = owner.serving_window();
-        assert!(
-            expired.is_some_and(|at| at <= world.serving()),
-            "the expiry is held to the authority's sample: {expired:?}"
+        assert_eq!(
+            expired,
+            Some(world.serving()),
+            "the close is recorded at the authority's sample"
         );
     });
 }
@@ -1927,7 +1938,8 @@ fn a_failed_read_sampled_past_the_authority_s_own_closes_the_window_at_that_samp
     assert_eq!(
         outcome,
         crate::failover::serving::Outcome::Stayed(crate::failover::serving::Reason::WindowClosed),
-        "the dispatcher returns the outcome of the expiry at the authority's sample"
+        "the dispatch answers with the window's close, which the failed read's step and the expiry behind it \
+         both give past the window's start"
     );
     assert_eq!(
         failed_at,
@@ -2073,7 +2085,7 @@ fn a_volume_latched_before_the_crossing_gives_way_to_the_bump_s_volume_at_the_li
     });
 }
 
-fn no_instance(
+pub(crate) fn no_instance(
     _: crate::failover::records::Host,
 ) -> Option<crate::failover::attachments::InstanceId> {
     None
@@ -2130,6 +2142,7 @@ fn first_duty_turn(holder: fn(VolumeId) -> VolumeId, latched: Option<VolumeId>) 
             run: crate::host::link::tests::run(42),
             status_us: crate::host::duties::tests::TEST_VIEW_US,
             recovery: None,
+            ended: None,
         });
         let before = world.timed.reads.borrow().len();
         let exit = duties.turn(&mut owner, world.now());
@@ -2404,6 +2417,45 @@ fn live_with_duties(
             periods.expect("a view period the window admits"),
         );
         run(&world, &mut owner, &mut duties, &control, risen);
+    });
+}
+
+pub(crate) fn entries_across_an_expiry(
+    mut each: impl FnMut(u64, crate::failover::report::VolumeEntry),
+) {
+    use crate::failover::report::{Observed, Refusal};
+    live_with_duties(|world, owner, duties, control, _| {
+        let mut publish = |owner: &Serving<'_, '_, '_>, refused: bool| {
+            let entry = owner.report_entry(world.now(), &Observed::UNAVAILABLE);
+            let entry = entry.expect("an entry over the recorded view");
+            let (_, record) = shard_now(&world.store);
+            let epoch = crate::net::ownership::ActivatedEpoch::new(2 * record.attempts)
+                .filter(|epoch| epoch.is_activated());
+            let tenure = (record.generation, epoch.expect("an activated attempt"));
+            assert_eq!(
+                (entry.volume, entry.shard, entry.tenure),
+                (record.active, record.shard, Some(tenure)),
+                "the producer's entry names its own record's volume, shard and tenure"
+            );
+            let raw = expired().filter(|_| refused);
+            assert_eq!(owner.authority_report().refusal, raw);
+            let refusal = raw.map(Refusal::from);
+            assert_eq!(
+                (entry.serving, entry.refusal),
+                (Some(State::Serving), refusal)
+            );
+            each(world.now(), entry);
+        };
+        let (sent_at, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        publish(owner, false);
+        advance(owner, world, sent_at + DELTA - world.serving());
+        publish(owner, true);
+        advance(owner, world, DELTA);
+        publish(owner, true);
+        let (_, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None);
+        publish(owner, false);
     });
 }
 
@@ -2994,7 +3046,13 @@ fn a_naming_read_of_shared_reach_extends_no_window_a_single_reach_read_opened() 
 }
 
 #[path = "serve_label_tests.rs"]
-mod label_tests;
+pub(crate) mod label_tests;
 
 #[path = "serve_reach_fallback_tests.rs"]
 mod reach_fallback_tests;
+
+#[path = "serve_reach_spent_tests.rs"]
+mod reach_spent_tests;
+
+#[path = "serve_reach_roll_tests.rs"]
+mod reach_roll_tests;

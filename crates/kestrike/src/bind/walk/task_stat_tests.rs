@@ -24,7 +24,7 @@ use std::io;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::{Facts, Node, Os, Queue, Status, TASK_LINKS, Walker, answer};
+use super::{Facts, Node, Os, Queue, Status, TASK_LINKS, Unanswered, Walker, answer};
 
 /// Above every ID the kernel assigns, so the process is not the test's own.
 const PID: u32 = 1 << 23;
@@ -70,6 +70,8 @@ struct Execs {
 /// What one walk of [`Execs`] did.
 struct Walked {
     answer: Option<Vec<Node>>,
+    /// The cause of a walk that has no answer.
+    unanswered: Option<Unanswered>,
     listed: bool,
     refused: bool,
     execed: bool,
@@ -105,12 +107,14 @@ impl Execs {
             walkers: 1,
         };
         let queue = Queue::<String>::default();
-        let found = Mutex::new(Some(Vec::new()));
+        let found = Mutex::new(Ok(Vec::new()));
         let listed = queue.list(&tasks, &String::new(), &mut Default::default());
         Walker::new(&tasks, &queue, &|_| true, facts).walk(&found);
+        let answer = answer(found, listed);
         Walked {
-            answer: answer(found, listed),
-            listed,
+            unanswered: answer.as_ref().err().copied(),
+            answer: answer.ok(),
+            listed: listed.is_ok(),
             refused: tasks.refused.load(Ordering::Acquire),
             execed: tasks.execed.load(Ordering::Acquire),
             counted: tasks.counted.load(Ordering::Acquire),
@@ -280,6 +284,11 @@ fn a_refused_stat_of_the_task_directory_of_a_present_process_fails_the_walk() {
         walked.answer, None,
         "a stat of a present process's task directory that fails with ENOMEM fails the walk"
     );
+    assert_eq!(
+        walked.unanswered,
+        Some(Unanswered::Unread),
+        "the refused stat is a failed read"
+    );
 }
 
 /// One process the host releases while the walk stats its `task`
@@ -356,16 +365,16 @@ fn a_process_released_during_the_stat_of_its_task_directory_is_skipped() {
         walkers: 1,
     };
     let queue = Queue::<String>::default();
-    let found = Mutex::new(Some(Vec::new()));
+    let found = Mutex::new(Ok(Vec::new()));
     let listed = queue.list(&tasks, &String::new(), &mut Default::default());
     Walker::new(&tasks, &queue, &|_| true, facts).walk(&found);
-    assert!(listed, "premise: the process table was listed");
+    assert!(listed.is_ok(), "premise: the process table was listed");
     assert!(
         tasks.counted.load(Ordering::Acquire) >= 1,
         "premise: the walk stat-ed the task directory"
     );
     assert_eq!(
-        answer(found, listed),
+        answer(found, listed).ok(),
         Some(Vec::new()),
         "a process that vanishes during the walk is skipped"
     );

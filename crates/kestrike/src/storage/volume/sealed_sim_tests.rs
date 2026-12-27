@@ -25,10 +25,12 @@ use super::bootstrap_tests::{
     FORMAT, LAYOUT, arena as root_arena, arena_maintaining, attach, generations, hold_new, over,
     place, read_starts, run, submitted, tick,
 };
-use super::metadata::{JOURNAL, Target, scan_step};
+use super::metadata::scan_step;
 use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
-use super::warm::sim_tests::{PREFIX, predecessor_session, storage as suffix_storage, tenure};
+use super::warm::sim_tests::{
+    first_write, predecessor_session, prefix, storage as suffix_storage, tenure,
+};
 use crate::failover::records::{Layout as Slots, ROOT_UNITS, UNIT_ENTRIES};
 
 const SEEDS: [u64; 18] = [
@@ -62,21 +64,34 @@ const SLOTS: Slots = Slots {
 const SLOT_ZERO_FIRST_UNIT: u64 = ROOT_UNITS + 1;
 
 fn sealed_area() -> Area {
+    sealed_area_of(LAYOUT.metadata_units)
+}
+
+fn sealed_area_of(units: u64) -> Area {
     use super::super::device::identify_fixture::{NVME_CD01, facts as captured};
     let profile = PersistenceProfile::derive(&captured(NVME_CD01)).expect("the capture derives");
-    Area::new(profile, LAYOUT.metadata_units, BlockWrite::Sealed).expect("sealed")
+    Area::new(profile, units, BlockWrite::Sealed).expect("sealed")
+}
+
+pub(super) fn sectored(units: u64, format: FormatId, root: &Root, slot: Slot) -> Vec<u8> {
+    let mut block = vec![0; 4096];
+    let area = sealed_area_of(units);
+    encode_in(Crc32c::detect(), &area, format, root, slot, &mut block);
+    block
 }
 
 pub(super) fn place_sectored(store: &Media, format: FormatId, root: &Root, slot: Slot) {
-    let mut block = vec![0; 4096];
-    encode_in(
-        Crc32c::detect(),
-        &sealed_area(),
-        format,
-        root,
-        slot,
-        &mut block,
-    );
+    place_sectored_over(store, LAYOUT.metadata_units, format, root, slot);
+}
+
+pub(super) fn place_sectored_over(
+    store: &Media,
+    units: u64,
+    format: FormatId,
+    root: &Root,
+    slot: Slot,
+) {
+    let block = sectored(units, format, root, slot);
     let at = slot.block() as usize * 4096;
     store.borrow_mut()[at..at + 4096].copy_from_slice(&block);
 }
@@ -202,7 +217,7 @@ fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
     let held = tenure.get();
     let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
     let buffers = arena(16);
-    let authority = ServingAuthority::fixture_under(tenure);
+    let authority = ServingAuthority::fixture_under(tenure).laid_out(SLOTS);
     let (mut volume, control) = attach_under(&storage, &buffers, &store, authority)
         .map_err(|refused| format!("the sealed attach refused {refused:?}"))?;
     bootstrap(&mut volume, &control);
@@ -238,6 +253,7 @@ fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
                 != Some(super::checkpoint::UnitDone::Written {
                     slot: 0,
                     unit: at as u32,
+                    count: 1,
                 })
             {
                 return Err(format!("unit {at} ended {done:?}"));
@@ -295,18 +311,14 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
-    let mut write = None;
-    for _ in 0..8 {
-        tick(&mut dev.volume, &dev.control);
-        let staged = (dev.volume.metadata.commands[JOURNAL].as_ref()).map(|command| command.target);
-        if staged == Some(Target::Delta(LSN)) {
-            write = delta_writes(&dev.control).last().copied();
-            break;
-        }
-    }
-    let (token, unit) = write.ok_or("the block of LSN 0 was not submitted")?;
-    if unit != DELTA + LSN {
-        return Err(format!("the block of LSN 0 went to unit {unit}"));
+    let token = first_write(&mut dev, LSN).ok_or("the block of LSN 0 was not submitted")?;
+    let went = (delta_writes(&dev.control).into_iter())
+        .find_map(|(write, unit)| (write == token).then_some(unit));
+    let unit = DELTA + LSN;
+    if went != Some(unit) {
+        return Err(format!(
+            "the block of LSN 0 went to {went:?}, its unit of the delta region or none"
+        ));
     }
     let start = unit * IO_UNIT as u64;
     let store = dev.control.shared_media();
@@ -343,7 +355,7 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     seen.count(&bytes, (&old, false), &new, whole)?;
     let roots = Layout {
         unit: 4096,
-        metadata_units: PREFIX,
+        metadata_units: prefix(),
     };
     let held = decoded_roots(&store, roots).map(|root| root.map(|(_, root)| root.generation));
     if held != [Some(predecessor_session().get()); 2] {
@@ -1434,7 +1446,7 @@ fn a_stage_encoded_under_the_other_verdict_is_refused_before_any_unit_write() {
         let held = tenure.get();
         let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
         let buffers = arena(16);
-        let authority = ServingAuthority::fixture_under(tenure);
+        let authority = ServingAuthority::fixture_under(tenure).laid_out(SLOTS);
         let (mut volume, control) =
             attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
         bootstrap(&mut volume, &control);
@@ -1500,7 +1512,7 @@ fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_b
     });
     assert_eq!(opened, Ok(true), "the log opens with no verdict stored");
     let store = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(predecessor_session());
+    let authority = ServingAuthority::fixture_under(predecessor_session()).laid_out(layout());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &store, authority).expect("the sealed attach admits");
     bootstrap(&mut volume, &control);
@@ -1546,7 +1558,7 @@ fn a_stage_of_another_session_or_shard_is_refused_before_any_unit_write() {
         let held = session_at(3, 1).get();
         let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
         let buffers = arena(16);
-        let authority = ServingAuthority::fixture_under(session_at(3, 1));
+        let authority = ServingAuthority::fixture_under(session_at(3, 1)).laid_out(SLOTS);
         let (mut volume, control) =
             attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
         bootstrap(&mut volume, &control);
@@ -1652,7 +1664,8 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
             let storage = suffix_storage(1);
             let buffers = arena_with(4, 9);
             let store = media(MEDIA);
-            let authority = ServingAuthority::fixture_under(predecessor_session());
+            let authority =
+                ServingAuthority::fixture_under(predecessor_session()).laid_out(layout());
             let (mut volume, control) =
                 attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
             bootstrap(&mut volume, &control);
@@ -1827,6 +1840,74 @@ fn the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_
             Some(unsupported_at_b),
             "{name}: a whole block of another version and another role"
         );
+    }
+}
+
+#[test]
+fn a_scan_whose_candidates_ran_out_ends_by_its_pair_its_label_and_its_bootstrap() {
+    use super::super::recovery::Labeled;
+    use super::metadata::{ScanEnd, scan_end};
+    let zeroed = || Some(Err(Undecodable::Blank));
+    let blank = (zeroed(), zeroed());
+    let damaged = (Some(invalid_probe()), Some(invalid_probe()));
+    let own = (Some(valid_probe()), Some(valid_probe()));
+    let refused = |outcome| ScanEnd::Refused(outcome);
+    let rows = [
+        (
+            "a blank pair under a committed label",
+            &blank,
+            Labeled::Committed(FORMAT),
+            refused(MetadataOutcome::BlankDevice),
+        ),
+        (
+            "a damaged pair under a committed label",
+            &damaged,
+            Labeled::Committed(FORMAT),
+            refused(MetadataOutcome::SlotUnreadable { slot: Slot::A }),
+        ),
+        (
+            "a blank pair under a pending label",
+            &blank,
+            Labeled::Pending(FORMAT),
+            refused(MetadataOutcome::OtherDevice),
+        ),
+        (
+            "a blank pair under no label",
+            &blank,
+            Labeled::Unlabeled,
+            refused(MetadataOutcome::OtherDevice),
+        ),
+        (
+            "the label's own pair",
+            &own,
+            Labeled::Committed(FORMAT),
+            ScanEnd::Rooted,
+        ),
+        (
+            "a blank pair under the shared label",
+            &blank,
+            Labeled::Shared,
+            ScanEnd::Rooted,
+        ),
+    ];
+    for (case, pair, label, warm) in rows {
+        assert_eq!(
+            scan_end(pair, label, false, true),
+            warm,
+            "{case}: a warm bootstrap ends by its gate"
+        );
+        assert_eq!(
+            scan_end(pair, label, false, false),
+            ScanEnd::Decide,
+            "{case}: a cold bootstrap decides the pair, which is no warm pass"
+        );
+        for kind in [false, true] {
+            assert_eq!(
+                scan_end(pair, label, true, kind),
+                ScanEnd::Confirm,
+                "{case}: the cold-root reads confirm, warm {kind}"
+            );
+        }
     }
 }
 

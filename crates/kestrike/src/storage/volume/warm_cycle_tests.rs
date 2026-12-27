@@ -28,60 +28,99 @@
 //! the tools crate's `recovery_packages` library parses; `scripts/recovery-package-lines.json` holds one fixed instance of each
 //! line, which the formatters and the package judge's tests both read.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
+#[cfg(test)]
 use super::super::super::checkpoint::{PossiblyNamed, StagedCheckpoint};
+#[cfg(test)]
 use super::super::super::device::sim::{Media, QuiesceMode, SimControl, media};
+#[cfg(test)]
 use super::super::super::ledger::EngineBudget;
+#[cfg(test)]
 use super::super::super::lookup::LookupError;
+#[cfg(test)]
 use super::super::super::lookup_tests::lookup;
+#[cfg(test)]
 use super::super::super::publication_tests::{DEADLINE, payload as with_metadata, reserved};
+#[cfg(test)]
 use super::super::super::publish_tests::{TRIES, budget, key};
+#[cfg(test)]
 use super::super::super::record::Crc32c;
+#[cfg(test)]
+use super::super::super::recovery::Session;
+#[cfg(test)]
 use super::super::super::recovery::capture_tests::drain;
+#[cfg(test)]
 use super::super::super::recovery::checkpoint::Checkpoint;
-use super::super::super::recovery::{Session, session_at};
+#[cfg(test)]
+use super::super::super::recovery::session_at;
+#[cfg(test)]
 use super::super::super::store_tests::record;
 use super::super::super::test_platform::TestPlatform;
+#[cfg(test)]
+use super::super::super::volume_fixture::{BUFFER, open_stepping, pools_with};
+#[cfg(test)]
 use super::super::super::volume_fixture::{
-    BUFFER, MEDIA, ample_io, attach_under, close_and_release, device_byte, fenced, open_stepping,
-    pools_with, record_bytes, step,
+    MEDIA, ample_io, close_and_release, device_byte, fenced, record_bytes,
 };
-use super::super::super::{
-    BufferArena, Disk, ExtentLease, MetadataOutcome, QuiesceStatus, Quiesced, ReadEvent,
-    ReadStatus, ReserveError, ServingAuthority, Storage, Volume, WorkBudget,
-};
+#[cfg(test)]
+use super::super::super::volume_fixture::{attach_granted, step};
+#[cfg(test)]
+use super::super::super::{BufferArena, ExtentLease, ReadStatus, Storage};
+use super::super::super::{Disk, ReadEvent, ServingAuthority, Volume};
+#[cfg(test)]
+use super::super::super::{MetadataOutcome, QuiesceStatus, Quiesced, ReserveError, WorkBudget};
+#[cfg(test)]
 use super::super::checkpoint::UnitDone;
+#[cfg(test)]
+use super::HOLD_SKIPS_RESTORE;
+use super::WarmSource;
+#[cfg(test)]
 use super::sim_tests::{layout, storage};
+#[cfg(test)]
 use super::tests::live;
-use super::{HOLD_SKIPS_RESTORE, WarmSource};
-use crate::failover::records::{Ancestry, NamedCheckpoint, ShardRecord};
+use crate::failover::records::NamedCheckpoint;
+#[cfg(test)]
+use crate::failover::records::{Ancestry, ShardRecord};
+#[cfg(test)]
 use crate::index::ShardIndex;
+#[cfg(test)]
 use crate::net::ownership::ShardGeneration;
 
 /// Tenure one fills objects `1..=OBJECTS`, keyed [`key`].
+#[cfg(test)]
 pub(crate) const OBJECTS: u8 = 24;
 /// The object the fixture's INVALIDATE names, which the warm treatment's coverage copy holds.
+#[cfg(test)]
 pub(crate) const COVERED: u8 = 5;
 /// The capture identity tenure one's checkpoint carries.
+#[cfg(test)]
 const CAPTURE: u32 = 9;
 /// A byte of a record's header, which the record's checks cover.
+#[cfg(test)]
 const HEADER_BYTE: usize = 8;
 /// The controller-reset hardware case, whose profile `cr1-controller-reset` declares the witnesses this module formats.
+#[cfg(test)]
 const RESET_CASE: &str = "storage::device::spdk::hardware_tests::warm_cycle::a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm";
 /// The process-kill hardware case, whose profile `pk1-process-kill` declares the witnesses this module formats.
+#[cfg(test)]
 const KILL_CASE: &str = "storage::device::spdk::hardware_tests::warm_cycle::a_killed_owner_keeps_the_retained_set_warm_for_its_restart";
 
 /// Object `n`'s payload: four metadata bytes, the key's first four, then a 40-byte body of `n`.
+#[cfg(test)]
 pub(crate) fn payload(n: u8) -> Vec<u8> {
     with_metadata(&key(n), &[n; 40])
 }
 
 /// S: the captured objects other than [`COVERED`], in key order.
+#[cfg(test)]
 fn eligible() -> Vec<u8> {
     (1..=OBJECTS).filter(|&n| n != COVERED).collect()
 }
 
+#[cfg(test)]
 pub(crate) fn arena_on<P: super::super::super::Platform>(platform: P) -> BufferArena<P> {
     pools_with(platform, (4, BUFFER), (9, BUFFER), BUFFER, 2)
 }
@@ -91,6 +130,10 @@ pub(crate) type RigVolume<'s, 'a, D> = Volume<'s, 'a, TestPlatform, D>;
 
 /// How long one operation of the cycle waits before the cycle fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the measure build waits by wall time alone")
+)]
 pub(crate) enum Patience {
     /// At most this many device steps, for a device whose commands progress only on its steps.
     Polls(usize),
@@ -110,6 +153,7 @@ impl Patience {
 
 /// The class-bound recovery package whose fault ends tenure one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum Fault {
     /// The volume closes and releases its driver, and the controller is disabled until the driver proves the
     /// stop.
@@ -126,6 +170,7 @@ pub(crate) trait Rig<'a> {
     const PATIENCE: Patience;
 
     /// Attaches `storage`'s volume over a fresh driver of the rig's media under `authority`.
+    #[cfg(test)]
     fn attach<'s>(
         &mut self,
         storage: &'s Storage<TestPlatform>,
@@ -141,9 +186,11 @@ pub(crate) trait Rig<'a> {
 
     /// The package's fault, which ends tenure one's incarnation after its checkpoint `captured` is written; its index
     /// ends with its storage. A rig whose fault ends the process does not return.
+    #[cfg(test)]
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured);
 
     /// Closes the recovered tenure's volume and releases its driver.
+    #[cfg(test)]
     fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>);
 }
 
@@ -196,6 +243,7 @@ impl Captured {
 
 /// How tenure two treats the record: the warm load, or one of the three controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum Treatment {
     /// The warm load: the warm source names the checkpoint and the coverage copy holds the INVALIDATE of
     /// [`COVERED`].
@@ -213,6 +261,7 @@ pub(crate) enum Treatment {
 /// installed, the retired slots against the fill reservations the cycle dropped, and every other quantity against
 /// zero.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct Residuals {
     pub(crate) filling: i64,
     pub(crate) reserved_bytes: i64,
@@ -223,6 +272,7 @@ pub(crate) struct Residuals {
     pub(crate) retired_slots: i64,
 }
 
+#[cfg(test)]
 impl Residuals {
     /// Each residual under the name the residual line prints it with, in the line's order.
     fn named(&self) -> [(&'static str, i64); 7] {
@@ -239,6 +289,7 @@ impl Residuals {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct Retirement {
     pub(crate) bytes: u64,
     pub(crate) waste: u64,
@@ -246,6 +297,7 @@ pub(crate) struct Retirement {
 
 /// What tenure two served.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct Retained {
     /// Objects served their exact bytes, in key order, [`COVERED`] included when it served.
     pub(crate) served: Vec<u8>,
@@ -275,12 +327,14 @@ pub(crate) struct Retained {
     pub(crate) retirement: Retirement,
 }
 
-/// Tenure one: attaches cold under `authority`, fills [`OBJECTS`] objects and reads each back, captures them, writes
-/// the checkpoint, and hands the live volume to the rig's fault.
+/// Tenure one: attaches cold under `authority` carrying [`layout`], which the attach binds, fills [`OBJECTS`]
+/// objects and reads each back, captures them, writes the checkpoint under that layout, and hands the live volume
+/// to the rig's fault.
+#[cfg(test)]
 pub(crate) fn before<'a, R: Rig<'a>>(rig: &mut R, authority: ServingAuthority) -> Captured {
     let storage = storage(1);
     let (tenure, session) = (authority.session().shard(), authority.session().get());
-    let mut volume = rig.attach(&storage, authority);
+    let mut volume = rig.attach(&storage, authority.laid_out(layout()));
     let mut out = Vec::with_capacity(16);
     open(rig, &mut volume, &mut out);
     for n in 1..=OBJECTS {
@@ -326,7 +380,8 @@ pub(crate) fn before<'a, R: Rig<'a>>(rig: &mut R, authority: ServingAuthority) -
             done,
             UnitDone::Written {
                 slot: stage.slot(),
-                unit
+                unit,
+                count: 1
             }
         );
     }
@@ -341,6 +396,7 @@ pub(crate) fn before<'a, R: Rig<'a>>(rig: &mut R, authority: ServingAuthority) -
 
 /// Tenure two: attaches a new storage over the same media under `authority`, as `treatment` builds it, loads,
 /// reaches `Live` and reads every object tenure one filled.
+#[cfg(test)]
 pub(crate) fn after<'a, R: Rig<'a>>(
     rig: &mut R,
     mut authority: ServingAuthority,
@@ -409,7 +465,7 @@ pub(crate) fn after<'a, R: Rig<'a>>(
         reserved: 0,
         overlapping: 0,
         first_hit: None,
-        omitted: warm.omitted,
+        omitted: warm.left_out(),
         installed: warm.installed,
         session,
         checkpoint_session: captured.named.session,
@@ -486,6 +542,7 @@ pub(crate) fn install_run() -> usize {
 /// The second tenure uses the first tenure's checkpoint as its warm source. The tuple holds the fullest lane's
 /// pending entries before one install tick, the slots that tick makes resident, the entries pending after it, and
 /// whether the load is then at its publication stage.
+#[cfg(test)]
 pub(crate) fn install_tick() -> (usize, usize, usize, bool) {
     let arena = arena_on(TestPlatform::heap(4096));
     let mut rig = Simulated::new(&arena, Fault::ControllerReset);
@@ -544,6 +601,7 @@ pub(crate) fn read_arrays(read_ops: u32) -> usize {
 
 /// The pool's residuals against the cycle's account, with `installed` the entries the warm load installed, and its
 /// retirement counts.
+#[cfg(test)]
 fn inventory(
     storage: &Storage<TestPlatform>,
     installed: u64,
@@ -576,6 +634,7 @@ fn inventory(
 /// `DisjointAllocation` when a reservation overlapped a served object's units or zero reservations opened, and
 /// `ResidualsZero` when a residual is nonzero. The load's counts show how many entries it omitted; the covered
 /// object's miss shows which.
+#[cfg(test)]
 pub(crate) fn judge(retained: &Retained) -> Result<(), &'static str> {
     if retained.served.contains(&COVERED) {
         return Err("CoveredObjectMisses");
@@ -600,6 +659,7 @@ pub(crate) fn judge(retained: &Retained) -> Result<(), &'static str> {
 }
 
 /// The units `locator` names, as a half-open range.
+#[cfg(test)]
 fn units(locator: super::super::super::ExtentLocator) -> (u64, u64) {
     let start = locator.start_unit();
     (start, start + u64::from(locator.len_units()))
@@ -607,6 +667,7 @@ fn units(locator: super::super::super::ExtentLocator) -> (u64, u64) {
 
 /// The retained-set witness line: the members of S served of S's size, the bytes served to members of S, the load's
 /// counts, the first hit, the sessions, the fixture legs, and `episode`, the run's episode.
+#[cfg(test)]
 pub(crate) fn witness(retained: &Retained, episode: &str) -> String {
     let s = eligible();
     let members = (retained.served.iter()).filter(|n| s.contains(n)).count();
@@ -636,6 +697,7 @@ pub(crate) fn witness(retained: &Retained, episode: &str) -> String {
 }
 
 /// The residual line reports retirement counts alongside the residuals checked by `judge`.
+#[cfg(test)]
 pub(crate) fn residuals(retained: &Retained) -> String {
     let mut line = String::from("residual");
     for (name, value) in retained.residuals.named() {
@@ -648,6 +710,7 @@ pub(crate) fn residuals(retained: &Retained) -> String {
 
 /// The persisted-checkpoint witness line: tenure one's captured checkpoint, and the entries the warm load installed
 /// and omitted from it.
+#[cfg(test)]
 pub(crate) fn persisted(captured: &Captured, retained: &Retained) -> String {
     format!(
         "persisted {} installed {} omitted {}",
@@ -658,6 +721,7 @@ pub(crate) fn persisted(captured: &Captured, retained: &Retained) -> String {
 }
 
 /// The reset fault witness: the controller's CC and CSTS registers after its disable, and tenure one's checkpoint.
+#[cfg(test)]
 pub(crate) fn reset_witness(cc: u32, csts: u32, captured: &Captured) -> String {
     format!(
         "controller-reset cc {cc:#x} csts {csts:#x} after {}",
@@ -666,6 +730,7 @@ pub(crate) fn reset_witness(cc: u32, csts: u32, captured: &Captured) -> String {
 }
 
 /// The kill fault witness: the process SIGKILL ended, and the checkpoint it reported before.
+#[cfg(test)]
 pub(crate) fn kill_witness(pid: u32, captured: &Captured) -> String {
     format!("process-kill signal 9 pid {pid} after {}", captured.line())
 }
@@ -675,6 +740,7 @@ pub(crate) fn kill_witness(pid: u32, captured: &Captured) -> String {
 /// # Panics
 ///
 /// With `what` once the rig's [`Patience`] refuses another step.
+#[cfg(test)]
 fn wait<T>(patience: Patience, what: &str, mut attempt: impl FnMut() -> Option<T>) -> T {
     let (started, mut polls) = (Instant::now(), 0);
     while patience.allows(polls, started.elapsed()) {
@@ -690,6 +756,7 @@ fn wait<T>(patience: Patience, what: &str, mut attempt: impl FnMut() -> Option<T
 }
 
 /// Ticks the bootstrap until the volume reaches `Live`, formatting a volume the bootstrap reports `Unformatted`.
+#[cfg(test)]
 fn open<'a, R: Rig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
@@ -707,6 +774,7 @@ fn open<'a, R: Rig<'a>>(
 }
 
 /// Fills object `n`, publishes it, and services both index shards' fills.
+#[cfg(test)]
 fn publish<'s, 'a, R: Rig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
@@ -745,6 +813,7 @@ fn publish<'s, 'a, R: Rig<'a>>(
 }
 
 /// Reads `lease`'s object to its `Done`, granting each next command after a chunk.
+#[cfg(test)]
 fn read<'s, 'a, R: Rig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'s, 'a, R::Disk>,
@@ -775,6 +844,7 @@ fn read<'s, 'a, R: Rig<'a>>(
 
 /// What the simulated rig writes over one object's record on the medium between the tenures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 enum Damage {
     /// One byte of the record header flips, so the record's checks refuse the read.
     Header(u8),
@@ -784,14 +854,17 @@ enum Damage {
 
 /// The uncredited proxy rig: one simulated medium every incarnation attaches, the fault it plants, and the damage
 /// it writes over one object's record after the fault.
+#[cfg(test)]
 pub(crate) struct Simulated<'a> {
     media: Media,
     arena: &'a BufferArena<TestPlatform>,
     control: Option<SimControl>,
     fault: Fault,
     damage: Option<Damage>,
+    grant: u32,
 }
 
+#[cfg(test)]
 impl<'a> Simulated<'a> {
     pub(crate) fn new(arena: &'a BufferArena<TestPlatform>, fault: Fault) -> Self {
         Self {
@@ -800,10 +873,12 @@ impl<'a> Simulated<'a> {
             control: None,
             fault,
             damage: None,
+            grant: BUFFER,
         }
     }
 }
 
+#[cfg(test)]
 impl<'a> Rig<'a> for Simulated<'a> {
     type Disk = super::super::super::device::sim::SimDisk;
 
@@ -814,8 +889,15 @@ impl<'a> Rig<'a> for Simulated<'a> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> RigVolume<'s, 'a, Self::Disk> {
-        let (volume, control) =
-            attach_under(storage, self.arena, &self.media, authority).expect("attach");
+        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
+        let (volume, control) = attach_granted(
+            storage,
+            self.arena,
+            &self.media,
+            (authority, clock),
+            self.grant,
+        )
+        .expect("attach");
         self.control = Some(control);
         volume
     }
@@ -896,6 +978,7 @@ impl<'a> Rig<'a> for Simulated<'a> {
 /// One cycle over the simulated device under `fault` and `treatment`, with `damage` written over one object's
 /// record on the medium between the tenures when it names one. Tenure one serves under session `(3, 2)`, tenure
 /// two under `(3, 3)`.
+#[cfg(test)]
 fn cycle(fault: Fault, treatment: Treatment, damage: Option<Damage>) -> (Captured, Retained) {
     cycle_under(
         (session_at(3, 2), session_at(3, 3)),
@@ -905,6 +988,7 @@ fn cycle(fault: Fault, treatment: Treatment, damage: Option<Damage>) -> (Capture
     )
 }
 
+#[cfg(test)]
 fn cycle_under(
     (first, second): (Session, Session),
     fault: Fault,
@@ -927,6 +1011,7 @@ fn cycle_under(
 
 /// A passing cycle's account: every member of S served, the load's counts of the warm treatment, and disjoint
 /// reservations.
+#[cfg(test)]
 fn passing() -> Retained {
     Retained {
         served: eligible(),
@@ -949,6 +1034,7 @@ fn passing() -> Retained {
     }
 }
 
+#[cfg(test)]
 fn assert_retained(captured: &Captured, retained: &Retained) {
     assert_eq!(judge(retained), Ok(()), "{}", witness(retained, "sim"));
     assert!(retained.first_hit.is_some());
@@ -1193,6 +1279,7 @@ fn a_damaged_unit_leaves_the_witness_byte_split_unmeasured() {
     );
 }
 
+#[cfg(test)]
 fn fixture_checkpoint() -> Captured {
     Captured {
         named: NamedCheckpoint {
@@ -1205,6 +1292,7 @@ fn fixture_checkpoint() -> Captured {
     }
 }
 
+#[cfg(test)]
 fn fixture_lines() -> [(&'static str, String); 5] {
     let captured = fixture_checkpoint();
     [
@@ -1363,4 +1451,199 @@ fn a_capture_line_parses_only_in_its_own_shape() {
         None
     );
     assert_eq!(Captured::parse("entered"), None);
+}
+
+#[test]
+fn a_full_extent_fill_cut_between_its_two_commands_over_a_131_072_grant_reads_missing_after_a_warm_reopen()
+ {
+    const GRANT: u32 = 131_072;
+    const CUT: u8 = 0xC7;
+    let kept = [1u8, 2];
+    let body_cap = super::super::super::geometry::EXTENT_PAYLOAD as usize;
+    let arena = pools_with(TestPlatform::heap(4096), (4, GRANT), (9, GRANT), BUFFER, 2);
+    let mut rig = Simulated::new(&arena, Fault::ProcessDeath);
+    rig.grant = GRANT;
+    let storage = super::sim_tests::storage_bodied(65 + 64, body_cap);
+    let authority = ServingAuthority::fixture_under(session_at(3, 2));
+    let (tenure, session) = (authority.session().shard(), authority.session().get());
+    let mut volume = rig.attach(&storage, authority.laid_out(layout()));
+    let mut out = Vec::with_capacity(16);
+    open(&mut rig, &mut volume, &mut out);
+    for n in kept {
+        let lease = publish(&mut rig, &storage, &mut volume, n, &mut out);
+        let (bytes, status) = read(&mut rig, &mut volume, lease, &mut out);
+        assert_eq!((status, bytes == payload(n)), (ReadStatus::Complete, true));
+    }
+    storage.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(&storage);
+    let mut possible = PossiblyNamed::new((tenure, session), layout(), None);
+    let checkpoint = Checkpoint {
+        shard: tenure,
+        session,
+        capture: CAPTURE,
+    };
+    let mut stage = StagedCheckpoint::new(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        &mut possible,
+        (checkpoint, &entries),
+        &EngineBudget::unlimited(),
+    )
+    .unwrap();
+    for unit in 0..stage.units().len() as u32 {
+        volume
+            .stage_unit_write(&possible, &mut stage, unit)
+            .unwrap();
+        let _ = wait(Simulated::PATIENCE, "a checkpoint unit", || {
+            rig.step(&mut volume, &mut out);
+            out.clear();
+            volume.take_unit()
+        });
+    }
+    let captured = Captured {
+        named: stage.named(),
+        entries: entries.len(),
+    };
+    let control = rig.control.clone().expect("an attached disk");
+    let writes = |control: &SimControl| -> Vec<crate::storage::CommandToken> {
+        (control.capture().events.iter())
+            .filter_map(|event| match event {
+                super::super::super::device::sim::Captured::Submitted {
+                    token,
+                    operation: crate::storage::Operation::Write,
+                    ..
+                } => Some(*token),
+                _ => None,
+            })
+            .collect()
+    };
+    let before = writes(&control).len();
+    let body = vec![0x5c; body_cap];
+    let mut fill = super::super::super::writable_tests::reserve_at(
+        &storage,
+        &key(CUT),
+        crate::storage::CacheVersion(0),
+        0,
+        body.len(),
+    )
+    .expect("a full-extent reservation");
+    let (mut taken, mut held) = (0, None);
+    wait(Simulated::PATIENCE, "the cut fill's two commands", || {
+        if taken < body.len()
+            && let Ok(count) = fill.receive(&mut volume, &body[taken..], &mut ample_io())
+        {
+            taken += count;
+        }
+        let ours = writes(&control)[before..].to_vec();
+        if held.is_none()
+            && let [_, header] = ours[..]
+        {
+            control.hold(header);
+            held = Some(header);
+        }
+        rig.step(&mut volume, &mut out);
+        out.clear();
+        (held.is_some() && control.outstanding() == 1).then_some(())
+    });
+    let ready = fill.is_ready(&volume);
+    let published = (fill.publish(&mut volume, DEADLINE, TRIES, &mut budget())).map(|_| ());
+    let _cut = control.cut(0xC7);
+    std::mem::forget(volume);
+    std::mem::forget(storage);
+    rig.control = None;
+
+    let storage = super::sim_tests::storage_bodied(65 + 64, body_cap);
+    let mut authority = ServingAuthority::fixture_under(session_at(3, 3));
+    let record = ShardRecord {
+        shard: authority.session().shard(),
+        generation: ShardGeneration::new(authority.session().generation().get()).unwrap(),
+        checkpoint: Some(captured.named),
+        cut: 0,
+        ancestry: Ancestry::new(&[]).unwrap(),
+        ..record()
+    };
+    let coverage = fenced(&[]);
+    let source = WarmSource::new(&record, layout(), authority.session(), &coverage);
+    authority.warm = source.map(Box::new);
+    let mut volume = rig.attach(&storage, authority);
+    wait(Simulated::PATIENCE, "the warm load", || {
+        if volume.readiness().initializing() {
+            rig.step(&mut volume, &mut out);
+            out.clear();
+        }
+        (!volume.readiness().initializing()).then_some(())
+    });
+    let outcome = volume.metadata_outcome();
+    live(&storage, &mut volume);
+    let installed = volume.recovery_report().warm.installed;
+    let mut reader = storage.register().unwrap();
+    let mut served = Vec::new();
+    for n in kept {
+        let lease = lookup(&mut reader, &key(n), 4).expect("a retained object");
+        let (bytes, status) = read(&mut rig, &mut volume, lease, &mut out);
+        served.push((n, status, bytes == payload(n)));
+    }
+    let cut = lookup(&mut reader, &key(CUT), 4).map(|_| ());
+    drop((reader, out));
+    rig.close(volume);
+    assert!(
+        held.is_some() && !ready,
+        "premise: the header segment never landed"
+    );
+    assert_eq!(
+        published,
+        Err(crate::storage::FillPublishError::Incomplete),
+        "a fill cut between its two commands publishes nothing"
+    );
+    assert_eq!(outcome, MetadataOutcome::Open, "the warm load commits");
+    assert_eq!(installed, kept.len() as u64);
+    assert_eq!(
+        served,
+        [
+            (1, ReadStatus::Complete, true),
+            (2, ReadStatus::Complete, true)
+        ]
+    );
+    assert_eq!(cut, Err(LookupError::Missing));
+}
+
+#[test]
+fn metadata_writes_over_a_131_072_grant_carry_whole_blocks_of_a_16_384_byte_unit_in_one_command_each()
+ {
+    const GRANT: u32 = 131_072;
+    let _unit = super::super::super::volume_fixture::Unit::hold(16_384);
+    let arena = pools_with(TestPlatform::heap(4096), (4, GRANT), (9, GRANT), BUFFER, 2);
+    let mut rig = Simulated::new(&arena, Fault::ProcessDeath);
+    rig.grant = GRANT;
+    let storage = storage(1);
+    let authority = ServingAuthority::fixture_under(session_at(3, 2));
+    let mut volume = rig.attach(&storage, authority.laid_out(layout()));
+    let mut out = Vec::with_capacity(16);
+    open(&mut rig, &mut volume, &mut out);
+    let capture = rig.control.clone().expect("an attached disk").capture();
+    // The offset cutoff selects metadata writes that start before the delta region.
+    let region = layout().units - crate::failover::records::delta_blocks(&layout());
+    let region = region * crate::storage::IO_UNIT as u64;
+    let writes: Vec<u32> = (capture.events.iter())
+        .filter_map(|event| match event {
+            super::super::super::device::sim::Captured::Submitted {
+                operation: crate::storage::Operation::Write,
+                device,
+                ..
+            } if device.start() < region => Some(device.byte_len()),
+            _ => None,
+        })
+        .collect();
+    drop(out);
+    rig.close(volume);
+    assert!(
+        !capture.overflow,
+        "premise: the capture holds every command"
+    );
+    assert!(!writes.is_empty(), "premise: the bootstrap wrote metadata");
+    for len in &writes {
+        assert!(
+            len.is_multiple_of(16_384) && *len <= GRANT,
+            "a metadata command of {len} bytes splits a block of the unit: {writes:?}"
+        );
+    }
 }

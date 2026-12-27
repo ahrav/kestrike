@@ -1,4 +1,4 @@
-//! The writer emits one header line, then an opening line, rows, and a closing line for each phase. The file limit counts line feeds; [`LINE_LIMIT`] applies to the bytes before each line feed.
+//! The writer starts the file with one header line. [`Samples::begin`] writes a phase's opening line. [`Samples::rows`] writes staged rows and leaves the phase open. [`Samples::end`] or [`Samples::end_compared`] writes the closing line. If the run cuts an open phase, the file ends with that phase's opening line and any rows already written, and [`Samples::whole`] returns `false`.
 
 use std::fmt::Write as _;
 
@@ -18,7 +18,7 @@ pub(crate) const FILE_LIMIT: u64 = 8 << 30;
 pub(crate) const LINE_LIMIT: usize = 4096;
 
 /// `ROW_MAX` allows 20 digits for each timestamp, key, and byte count, the longest `Op` and `Outcome` words, and 13 bytes for punctuation and the line feed.
-const ROW_MAX: usize = 5 * 20 + "invalidate".len() + "refused".len() + 13;
+const ROW_MAX: usize = 5 * 20 + "invalidate".len() + "mismatched".len() + 13;
 const _: () = assert!(ROW_MAX <= LINE_LIMIT);
 
 const OPENING_MAX: usize =
@@ -62,11 +62,12 @@ enum Hits<'s> {
     Passed,
 }
 
+/// The rows the samples form holds: a get of `steady`, `saturation` or `restart` that ended `hit`, `miss`, `refused`, `error` or `mismatched`, and a fill of any phase that ended `acked`, `refused` or `error`.
 fn listed(phase: Option<&str>, op: Op, outcome: Outcome) -> bool {
-    use Outcome::{Acked, Error, Hit, Miss, Refused};
+    use Outcome::{Acked, Error, Hit, Mismatched, Miss, Refused};
     match (phase, op, outcome) {
         (None, ..) | (Some("load" | "refill"), Op::Get, _) => false,
-        (_, Op::Get, Hit | Miss | Refused | Error) => true,
+        (_, Op::Get, Hit | Miss | Refused | Error | Mismatched) => true,
         (_, Op::Fill, Acked | Refused | Error) => true,
         _ => false,
     }
@@ -210,14 +211,17 @@ impl Samples {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn text_capacity(&self) -> usize {
         self.text.capacity()
     }
 
+    #[cfg(test)]
     pub(crate) fn staged_bytes(&self) -> usize {
         self.staged.capacity() * std::mem::size_of::<Sample>()
     }
 
+    #[cfg(test)]
     pub(crate) fn kept_keys_capacity(&self) -> usize {
         self.flushed.capacity()
     }
@@ -316,7 +320,12 @@ impl Samples {
         self.open.is_none()
     }
 
+    #[cfg(test)]
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(crate) fn taken_text(&mut self) -> String {
+        std::mem::take(&mut self.text)
     }
 }

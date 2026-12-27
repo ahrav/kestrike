@@ -8,8 +8,9 @@
 //! change, `Pool::suffix_tail` after it, and the allocator's free units after every slot service: the services
 //! that run while the volume's durable prefix has not passed that LSN, and the one that runs after the volume's
 //! ticks persisted the block and published the prefix past it. The test passes when `suffix_tail` is one past
-//! the position of the record's block (a position packs the LSN into the high 32 bits, so that is
-//! `(lsn << 32) + 1`), no service before the prefix passed the LSN changed the free units, and the service
+//! the position of the record's block (a position packs the LSN above its low `LSN_SHIFT` bits, so that is
+//! `(lsn << LSN_SHIFT) + 1`), each service preserved the free-unit count while the durable prefix was at or
+//! below the LSN, and the service
 //! after it returned units.
 //!
 //! The control runs the same publication, invalidation and slot service on a tenure whose suffix never opened.
@@ -30,6 +31,7 @@ use super::super::budget::WorkBudget;
 use super::super::publication_tests::{drain as serve, publish as fill};
 use super::super::publish_tests::key;
 use super::super::record::Crc32c;
+use super::super::recovery::LSN_SHIFT;
 use super::super::store_tests::shard;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{Device, arena_with};
@@ -195,7 +197,7 @@ fn check(what: &str, seen: &Removal) {
     );
     assert_eq!(
         (seen.tail, &seen.early[..]),
-        ((seen.lsn << 32) + 1, &[][..]),
+        ((seen.lsn << LSN_SHIFT) + 1, &[][..]),
         "the {what} raised suffix_tail to one past its block's position, and no slot service returned the \
          removed slot's units before the durable prefix passed that block: {seen:?}"
     );

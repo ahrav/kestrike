@@ -69,6 +69,9 @@ fn dispatched(top: &Path, family: &str) -> String {
             "mutations",
             Value::Array(fields.mutations.iter().map(pair).collect()),
         );
+        let steps = fields.recipe.iter().map(|step| text(step));
+        members.insert("recipe", Value::Array(steps.collect()));
+        members.insert("step", optional(&fields.step));
         members.insert("inputs", Value::Object(inputs));
         members.insert("module", Value::Null);
         listed.push(Value::Object(members));
@@ -200,6 +203,25 @@ fn tla_properties_come_from_the_bounded_read_even_if_the_base_is_replaced() {
     assert!(properties.contains("ClosedIsFinal"), "{properties:?}");
 }
 
+#[test]
+fn a_module_the_tla_runner_refuses_ends_the_judgment_as_a_crash_that_names_the_runner() {
+    let fault = super::models::tla_properties(
+        Path::new("/made/tla/Lifecycle.tla"),
+        " stray\n---- MODULE Lifecycle ----\n====\n",
+        |path, _, _| {
+            panic!(
+                "{}: no base is read behind a refused module",
+                path.display()
+            )
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        fault.to_string(),
+        "Crash: tla-check cannot list the properties of Lifecycle.tla: module text 'stray' precedes its first line at column 0"
+    );
+}
+
 const JOINS: &str = "module coverage_join {\n  val ExclusionCovered = and {\n    Covered,\n    Excluded,\n  }\n  val Covered = true\n  val Excluded = true\n}\n\nmodule other_join {\n  val Unreached = true\n}\n";
 
 fn planted(model: &str, text: &str) -> Scratch {
@@ -280,7 +302,7 @@ fn a_join_case_whose_module_the_joins_model_lacks_is_a_crash() {
     let fault = model_gap(&top.0, &cases, &model, "Covered").unwrap_err();
     assert_eq!(
         fault.to_string(),
-        "Crash: quint/check.py cannot list the properties of joins.qnt: joins.qnt declares no module absent_join"
+        "Crash: quint-check cannot list the properties of joins.qnt: joins.qnt declares no module absent_join"
     );
 }
 
@@ -304,7 +326,7 @@ fn a_join_case_s_module_name_of_any_length_and_text_is_read_as_plain_text() {
     );
     let model = Value::String("quint/joins.qnt".into());
     let fault = model_gap(&top.0, &cases, &model, "Covered").unwrap_err();
-    let head = "Crash: quint/check.py cannot list the properties of joins.qnt: joins.qnt declares no module aaa";
+    let head = "Crash: quint-check cannot list the properties of joins.qnt: joins.qnt declares no module aaa";
     assert!(fault.to_string().starts_with(head));
     let cases = format!(
         "[{}]",

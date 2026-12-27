@@ -10,7 +10,7 @@ use crate::failover::poll::{Holder, Reads};
 use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeRecord};
 use crate::failover::restart::Restart;
 use crate::failover::single_reach;
-use crate::failover::takeover::Takeover;
+use crate::failover::takeover::{Attachments, Takeover};
 use crate::net::ownership::Shard;
 use crate::storage::ReservationLimits;
 
@@ -53,6 +53,11 @@ impl Inputs {
 
     pub fn bounds(&self) -> Bounds {
         self.bounds
+    }
+
+    /// The validated reservation limits, which a fencer of these inputs' sequences takes.
+    pub fn limits(&self) -> ReservationLimits {
+        self.limits
     }
 }
 
@@ -137,6 +142,7 @@ pub fn single_restart<'a>(
         reach,
         execution,
         peers,
+        bounds: inputs.bounds,
         intervals: inputs.intervals,
     }
 }
@@ -155,14 +161,24 @@ pub fn single_fresh(
     }
 }
 
-/// `None` under each refusal of [`Takeover::nominated`]: a witness of another shard, or one that expired.
+/// `takeover` returns `None` if the nomination witness names another shard or `now` is at or past its expiry.
 pub fn takeover<'a>(
     inputs: &Inputs,
     peers: &'a [Peer],
     witness: &Revalidated,
     now: u64,
+    attachments: Attachments<'a>,
 ) -> Option<Takeover<'a>> {
-    Takeover::nominated(restart(inputs, peers), witness, now)
+    Takeover::nominated(restart(inputs, peers), witness, now, attachments)
+}
+
+pub fn at_mark<'a>(
+    inputs: &Inputs,
+    peers: &'a [Peer],
+    witness: &Revalidated,
+    attachments: Attachments<'a>,
+) -> Option<Takeover<'a>> {
+    Takeover::at_mark(restart(inputs, peers), witness, attachments)
 }
 
 /// The reads of one check, each `None` when its read returned no value. The caller takes them in READ-ORDER: the

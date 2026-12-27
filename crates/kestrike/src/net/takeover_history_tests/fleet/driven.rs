@@ -3,16 +3,17 @@ use super::*;
 use crate::failover::evidence::NotSole;
 use crate::failover::fresh::tests::registrant;
 use crate::failover::restart::Check;
-use crate::failover::route::{FrameKind, HolderFrame};
+use crate::failover::route::FrameKind;
 use crate::failover::takeover::tests::Card;
 use crate::net::link::{Faults, network};
 use crate::net::owner_tests::{client_config, configured_client};
-use crate::net::ownership::ActivatedEpoch;
 use crate::storage::RefusalReason;
 
-struct Driven<'c, 'w> {
-    fleet: Fleet<'c>,
-    live: Live<'w>,
+/// A fleet a case steps itself, with its live tenures: `driven` boots it, and a sibling module's case reads the
+/// fleet and the tenures through it.
+pub(super) struct Driven<'c, 'w> {
+    pub(super) fleet: Fleet<'c>,
+    pub(super) live: Live<'w>,
     draws: Draws,
     spare: Vec<(&'w Grounds, &'w Pools<'w>)>,
 }
@@ -43,25 +44,7 @@ impl Driven<'_, '_> {
     }
 
     fn raise_route(&self, at: usize, kind: FrameKind) {
-        let cell = &self.fleet.cells[at];
-        let shard = cell.placement.shard;
-        let Some(HighWater::Bound(bound)) = cell.world.routes.route(shard) else {
-            panic!("cell {at} serves on a bound route");
-        };
-        let later = crate::net::ownership::Tenure {
-            epoch: ActivatedEpoch::new(bound.epoch.get() + 2).expect("a later epoch"),
-            ..bound
-        };
-        let frame = HolderFrame {
-            tenure: later,
-            kind,
-        };
-        let raised = cell.world.routes.observe(shard, frame);
-        let expected = match kind {
-            FrameKind::Ready => HighWater::Bound(later),
-            _ => HighWater::Candidate(later),
-        };
-        assert_eq!(raised, Some(expected));
+        self.fleet.cells[at].world.raise_route(kind);
     }
 
     fn record_later_attempt(&self, at: usize) {
@@ -130,7 +113,7 @@ impl Driven<'_, '_> {
         assert_eq!(serving.client.state(), SessionState::Active);
     }
 
-    fn judged(mut self) -> Report {
+    pub(super) fn judged(mut self) -> Report {
         for (cell, serving) in self.fleet.cells.iter_mut().zip(&self.live) {
             if let Some(serving) = serving {
                 cell.close(serving, true);
@@ -142,7 +125,7 @@ impl Driven<'_, '_> {
     }
 }
 
-fn driven<R>(
+pub(super) fn driven<R>(
     config: &Config,
     (boot, again): (&[usize], &[usize]),
     prepare: impl FnOnce(&mut Fleet<'_>),
@@ -152,9 +135,7 @@ fn driven<R>(
     let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
     prepare(&mut fleet);
     let slots = boot.iter().chain(again);
-    let grounds: Vec<Grounds> = slots
-        .map(|&at| Grounds::over(storage_shared(1, fleet.share(at))))
-        .collect();
+    let grounds: Vec<Grounds> = slots.map(|&at| Grounds::shared(fleet.share(at))).collect();
     let pools: Vec<Pools<'_>> = grounds.iter().map(Pools::new).collect();
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
     let _inline = Inline::set();
@@ -329,7 +310,7 @@ fn a_shard_that_lacks_one_condition_of_a_served_shard_is_not_served() {
         held[at] = false;
         held
     };
-    let faults: [(&str, Fault, [bool; 5]); 7] = [
+    let faults: [(&str, Fault, [bool; 5]); 8] = [
         (
             "an expired Report window",
             |fleet| {
@@ -372,6 +353,17 @@ fn a_shard_that_lacks_one_condition_of_a_served_shard_is_not_served() {
         (
             "a route bound to a later tenure",
             |fleet| fleet.raise_route(2, FrameKind::Ready),
+            every,
+        ),
+        (
+            "a record with no standby",
+            |fleet| {
+                let record = ShardRecord {
+                    standby: None,
+                    ..fleet.fleet.cells[2].record_read()
+                };
+                super::tests::commit_shard(&fleet.fleet, &record);
+            },
             every,
         ),
     ];
@@ -418,7 +410,7 @@ fn a_recovery_takes_longer_the_more_owners_its_hosts_share_divides_over() {
             owners,
             ..fleet.share(0)
         };
-        let grounds = Grounds::over(storage_shared(1, share));
+        let grounds = Grounds::shared(share);
         let pools = Pools::new(&grounds);
         let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
         let _inline = Inline::set();
@@ -596,7 +588,10 @@ fn the_workload_s_fill_takes_a_duty_turn_after_each_owner_poll() {
         |_| {},
         |mut fleet| {
             let serving = fleet.live[0].as_mut().expect("a live tenure");
-            assert!(duties_opened(serving), "the duties' open");
+            assert!(
+                duties_opened(serving, &mut actors::duties),
+                "the duties' open"
+            );
             let viewed = |fleet: &Fleet<'_>| fleet.duty_views(0).volume;
             // Turns up to the one that submits a view, then the turns before the next view falls due.
             let mut before = viewed(&fleet.fleet);
@@ -613,7 +608,12 @@ fn the_workload_s_fill_takes_a_duty_turn_after_each_owner_poll() {
             }
             let (turn, before) = (serving.turn, viewed(&fleet.fleet));
             let n = fleet.fleet.config.shape.objects + 1;
-            assert!(filled(&mut fleet.fleet.cells[0].world, serving, n));
+            assert!(filled(
+                &mut fleet.fleet.cells[0].world,
+                serving,
+                n,
+                &mut actors::duties_alone
+            ));
             (serving.turn - turn, viewed(&fleet.fleet) - before)
         },
     );
@@ -721,6 +721,90 @@ fn a_swept_tenure_whose_account_holds_fewer_objects_than_its_sweep_fails_the_his
     assert_eq!(report.verdicts.retained, short);
 }
 
+/// `ACCOUNT` rejects `Some((1, 1))` for a multi-object sweep even though the recorded counts match.
+#[test]
+fn a_sweep_the_fence_cut_fails_the_account_with_its_partial_count_and_passes_with_none() {
+    let (passed, partial, none) = driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let passed = fleet.fleet.cells[0].judged();
+            let cell = &mut fleet.fleet.cells[0];
+            let recovered = cell.recoveries.last_mut().expect("the boot recovery");
+            let (eligible, served) = recovered.sweep.expect("the boot's sweep");
+            assert!(
+                eligible > 1 && eligible == served,
+                "a whole sweep of several objects"
+            );
+            recovered.sweep = Some((1, 1));
+            let partial = cell.judged();
+            let recovered = cell.recoveries.last_mut().expect("the boot recovery");
+            recovered.sweep = None;
+            (passed, partial, cell.judged())
+        },
+    );
+    assert_eq!(passed, Judged::Passed);
+    assert_eq!(partial, Judged::Violated(oracles::ACCOUNT));
+    assert_eq!(none, Judged::Passed);
+}
+
+/// The fleet records `None` when a sweep encounters a fenced tenure. `Cell::fenced_tenure` recognizes the fence when
+/// the owner's latest event has kind `Ended` in the volume record named by `record.active`.
+#[test]
+fn a_sweep_that_meets_its_tenure_fenced_records_no_counts() {
+    let (whole, fenced, judged) = driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let tenure = fleet.live[0].as_ref().expect("s0's boot tenure").tenure;
+            let sweep = |fleet: &mut Driven<'_, '_>| {
+                let swept = fleet
+                    .fleet
+                    .recovered(&mut fleet.live, 0, tenure, 0, (false, false));
+                swept.expect("a sweep that stops on no wait");
+                let recovered = fleet.fleet.cells[0].recoveries.last();
+                recovered.expect("the sweep's recovery").sweep
+            };
+            let whole = sweep(&mut fleet);
+            let record = fleet.fleet.cells[0].record_read();
+            assert!(!fleet.fleet.cells[0].fenced_tenure(tenure, &record));
+            fleet.fleet.end_owner_entry(0);
+            assert!(fleet.fleet.cells[0].fenced_tenure(tenure, &record));
+            let fenced = sweep(&mut fleet);
+            (whole, fenced, fleet.fleet.cells[0].judged())
+        },
+    );
+    let (eligible, served) = whole.expect("a whole sweep");
+    assert!(eligible > 0 && eligible == served, "{whole:?}");
+    assert_eq!(fenced, None);
+    assert_eq!(judged, Judged::Passed);
+}
+
+#[test]
+fn a_sweep_the_fence_meets_at_a_get_leaves_no_counts_and_no_unserved_object() {
+    let config = six();
+    for met in [2, config.shape.objects] {
+        let report = driven(
+            &config,
+            (&ALL, &[]),
+            |fleet| fleet.fence_sweep = Some((0, met)),
+            |fleet| fleet.judged(),
+        );
+        let shard = &report.shards[0];
+        let [boot] = shard.recoveries[..] else {
+            panic!("one recovery: {:?}", shard.recoveries);
+        };
+        let retained = report.verdicts.retained.clone();
+        assert_eq!(
+            (boot.sweep, &shard.unserved[..], retained),
+            (None, &[][..], Verdict::Unrun(oracles::UNSWEPT)),
+            "the fence at the GET of object {met}"
+        );
+    }
+}
+
 #[test]
 fn a_recovery_reports_its_rounds_from_the_crash_its_owners_peak_and_its_storages_share() {
     let config = six();
@@ -731,7 +815,7 @@ fn a_recovery_reports_its_rounds_from_the_crash_its_owners_peak_and_its_storages
         ..fleet.share(1)
     };
     assert_ne!(odd, fleet.share(1));
-    let grounds = [fleet.share(0), odd].map(|share| Grounds::over(storage_shared(1, share)));
+    let grounds = [fleet.share(0), odd].map(Grounds::shared);
     let pools = [Pools::new(&grounds[0]), Pools::new(&grounds[1])];
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
     let _inline = Inline::set();
@@ -1046,7 +1130,10 @@ fn a_default_tenure_holds_a_capture_policy_and_a_plain_cell_s_tenure_holds_none(
                 .collect();
             for (at, seeded) in seeded.iter().enumerate() {
                 let serving = fleet.live[at].as_mut().expect("a live tenure");
-                assert!(duties_opened(serving), "the duties' open");
+                assert!(
+                    duties_opened(serving, &mut actors::duties),
+                    "the duties' open"
+                );
                 for _ in 0..4 * OPEN_ROUNDS {
                     assert_eq!(actors::duties(serving), None);
                 }
@@ -1091,7 +1178,11 @@ fn a_published_capture_records_its_checkpoints_entries_after_the_resident_set_ch
         |mut fleet| {
             let serving = fleet.live[0].as_mut().expect("a live tenure");
             let world = &mut fleet.fleet.cells[0].world;
-            assert!(duties_opened(serving), "the duties' open");
+            assert!(
+                duties_opened(serving, &mut actors::duties),
+                "the duties' open"
+            );
+            owe_publication(serving);
             for _ in 0..4 * OPEN_ROUNDS {
                 if unobserved(world).is_some() {
                     break;
@@ -1133,6 +1224,7 @@ fn a_published_capture_records_its_checkpoints_entries_after_the_resident_set_ch
                         label,
                         units,
                         cut: of,
+                        ..
                     } if *of == cut => Some((*n, *label, *units)),
                     _ => None,
                 })
@@ -1236,10 +1328,19 @@ fn unobserved(world: &super::super::World) -> Option<crate::failover::records::N
     named.filter(|named| world.cuts.iter().all(|(of, _)| of != named))
 }
 
+fn owe_publication(serving: &mut super::super::Serving<'_>) {
+    let duties = serving.duties.as_mut().expect("the tenure's duties");
+    duties.owe_publication();
+}
+
 /// Turns `serving`'s duties, with no observation after a turn, until the shard record names a checkpoint `world`
 /// holds no capture of: a Publish the World has yet to observe.
 fn publish_unobserved(world: &super::super::World, serving: &mut super::super::Serving<'_>) {
-    assert!(duties_opened(serving), "the duties' open");
+    assert!(
+        duties_opened(serving, &mut actors::duties),
+        "the duties' open"
+    );
+    owe_publication(serving);
     for _ in 0..4 * OPEN_ROUNDS {
         if unobserved(world).is_some() {
             return;
@@ -1330,7 +1431,12 @@ fn an_acknowledgement_loop_entered_after_an_exit_still_records_a_published_captu
     deposed_after_an_unobserved_publish(None, |world, serving| {
         assert_eq!(serving.duty_exit, Some(Exit::Deposed));
         let round = serving.turn;
-        assert!(!duties_acknowledged(world, serving, 1, actors::duties));
+        assert!(!duties_acknowledged(
+            world,
+            serving,
+            1,
+            &mut actors::duties_alone
+        ));
         assert_eq!(serving.turn, round, "an ended tenure takes no turn");
         let cut = world.cut_named().expect("the record names a checkpoint");
         assert_eq!(
@@ -1357,7 +1463,12 @@ fn an_acknowledgement_turn_that_names_an_exit_still_records_a_published_capture(
     deposed_after_an_unobserved_publish(Some(exit - 1), |world, serving| {
         assert_eq!(serving.duty_exit, None, "one turn short of the exit");
         let round = serving.turn;
-        assert!(!duties_acknowledged(world, serving, 1, actors::duties));
+        assert!(!duties_acknowledged(
+            world,
+            serving,
+            1,
+            &mut actors::duties_alone
+        ));
         assert_eq!(serving.duty_exit, Some(Exit::Deposed));
         assert_eq!(serving.turn, round + 1, "the loop's first turn ended it");
         let cut = world.cut_named().expect("the record names a checkpoint");
@@ -1434,6 +1545,63 @@ fn a_takeover_from_a_checkpoint_published_after_the_fill_sweeps_the_filled_objec
     );
 }
 
+#[test]
+fn a_restart_sweeps_an_object_filled_at_a_later_version_behind_its_invalidate() {
+    use super::super::{Event, readmitted};
+    const AT: usize = 0;
+    const LATER: crate::oracle::Label = crate::oracle::Label(101);
+    let config = Config::fallback(1, hosts::Fallback::Intact);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.capturing = vec![AT];
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        let recaptured = |fleet: &Fleet<'_>| {
+            fleet.cells[AT].world.events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Captured {
+                        n: BOOT_INVALIDATE,
+                        label: LATER,
+                        version: 1,
+                        ..
+                    }
+                )
+            })
+        };
+        assert!(fleet.cells[AT].invalidated.contains(&BOOT_INVALIDATE));
+        let serving = live[AT].as_mut().expect("the boot tenure");
+        let world = &mut fleet.cells[AT].world;
+        assert!(readmitted::fill_as(
+            world,
+            serving,
+            BOOT_INVALIDATE,
+            1,
+            LATER
+        ));
+        let mut rounds = 0;
+        while !recaptured(fleet) {
+            assert!(rounds < 2_000, "no capture of the later version");
+            fleet.turn(live);
+            rounds += 1;
+        }
+        let serving = live[AT].as_mut().expect("the boot tenure");
+        serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+        fleet.run_hosts(live, slots)
+    });
+    let report = ran.expect("a run inside the limits");
+    let shard = &report.shards[AT];
+    let sweeps: Vec<_> = shard.recoveries.iter().map(|r| r.sweep).collect();
+    assert_eq!(
+        (sweeps, report.hosts.stale_hits, shard.judged),
+        (vec![Some((8, 8)), Some((9, 9))], 0, Judged::Passed),
+        "{}",
+        report.summary()
+    );
+}
+
 /// The objects cut `cut`'s `Captured` rows name in `world`, in ascending order.
 fn rows_of(world: &super::super::World, cut: crate::oracle::CutId) -> Vec<u8> {
     use super::super::Event;
@@ -1449,7 +1617,7 @@ fn rows_of(world: &super::super::World, cut: crate::oracle::CutId) -> Vec<u8> {
 /// What a shard's World holds, read from its events: the tenure of its last activation and the cut that activation
 /// named, the objects that cut's `Captured` rows name, the objects the seeded cut's rows name, and every object the
 /// history knows, each list in ascending order.
-struct Loaded {
+pub(super) struct Loaded {
     tenure: Tenure,
     cut: Option<crate::oracle::CutId>,
     rows: Vec<u8>,
@@ -1601,6 +1769,22 @@ fn a_takeover_from_a_published_cut_that_holds_no_key_of_a_group_passes_retention
     );
 }
 
+fn invalidate_every_object(fleet: &mut Fleet<'_>) {
+    let fill = fleet.config.shape.objects + 1;
+    fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
+}
+
+/// The taker loads a published checkpoint that contains no entry.
+pub(super) fn taken_over_from_no_entry() -> &'static (Report, Loaded) {
+    static RUN: std::sync::OnceLock<(Report, Loaded)> = std::sync::OnceLock::new();
+    refuse_armed_controls();
+    RUN.get_or_init(|| {
+        lost_after_a_capture_of_the_invalidated_set(invalidate_every_object, |world| {
+            Loaded::of(world)
+        })
+    })
+}
+
 /// F3 over a takeover from a published checkpoint of no entry. s0's boot tenure acknowledges an INVALIDATE of every
 /// object it holds, the eight seeded ones and its workload's FILL, and a capture pass that walked after them
 /// publishes; H0 is then lost and H3 takes s0 over from that checkpoint. The premise is read from the World's
@@ -1611,13 +1795,7 @@ fn a_takeover_from_a_published_cut_that_holds_no_key_of_a_group_passes_retention
 #[test]
 fn a_takeover_from_a_published_checkpoint_of_no_entry_passes_retention() {
     const H3: u64 = 1004;
-    let (report, loaded) = lost_after_a_capture_of_the_invalidated_set(
-        |fleet| {
-            let fill = fleet.config.shape.objects + 1;
-            fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
-        },
-        |world| Loaded::of(world),
-    );
+    let (report, loaded) = taken_over_from_no_entry();
     let shard = &report.shards[0];
     let last = shard.recoveries.last().expect("a takeover");
     assert_eq!(last.tenure, loaded.tenure, "the last activation is H3's");
@@ -1665,11 +1843,10 @@ fn control_a_takeover_from_a_published_cut_the_history_does_not_record_fails_ret
         let other = |n: &u8| *n != BOOT_INVALIDATE;
         fleet.also_invalidated = boot_group(fleet).into_iter().filter(other).collect();
     };
-    let every_object: fn(&mut Fleet<'_>) = |fleet| {
-        let fill = fleet.config.shape.objects + 1;
-        fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
-    };
-    for (case, prepare) in [("a group", a_group), ("every object", every_object)] {
+    for (case, prepare) in [
+        ("a group", a_group),
+        ("every object", invalidate_every_object),
+    ] {
         let (report, records) = lost_after_a_capture_of_the_invalidated_set(prepare, |world| {
             let activated = Loaded::of(world).cut.filter(|cut| *cut != CUT);
             let before = world.events.len();
@@ -1748,7 +1925,8 @@ fn turned_until_a_cut_of(
         }
         fleet.turns(1);
     }
-    published(&fleet.fleet).unwrap_or_else(|| panic!("no pass published a cut of {rows:?}"))
+    published(&fleet.fleet)
+        .unwrap_or_else(|| panic!("no pass published a cut of {rows:?} from index {from}"))
 }
 
 /// F3 over a restart from a published cut that leaves out both objects of one group while the history holds them
@@ -1779,10 +1957,13 @@ fn a_restart_from_a_published_cut_that_leaves_out_a_live_group_fails_retention()
             let group = [seeded.len() as u8 + 1, seeded.len() as u8 + 2];
             let serving = fleet.live[0].as_mut().expect("a live tenure");
             let world = &mut fleet.fleet.cells[0].world;
-            assert!(duties_opened(serving), "the duties' open");
+            assert!(
+                duties_opened(serving, &mut actors::duties),
+                "the duties' open"
+            );
             for n in group {
                 assert!(
-                    filled(world, serving, n),
+                    filled(world, serving, n, &mut actors::duties_alone),
                     "the FILL of object {n} published"
                 );
             }
@@ -1796,7 +1977,10 @@ fn a_restart_from_a_published_cut_that_leaves_out_a_live_group_fails_retention()
             let recorded = fleet.fleet.cells[0].world.cuts.len();
             let serving = fleet.live[0].as_mut().expect("a live tenure");
             for n in group {
-                assert!(drop_from_ram(serving, n), "object {n} left the index");
+                assert!(
+                    drop_from_ram(serving, n, &mut actors::duties),
+                    "object {n} left the index"
+                );
             }
             let cut = turned_until_a_cut_of(&mut fleet, recorded, &seeded);
             assert!(cut != earlier && cut != CUT, "a later published cut");
@@ -1858,7 +2042,10 @@ fn control_a_restart_from_a_checkpoint_of_no_entry_fails_retention_where_an_entr
             assert_eq!(fleet.fleet.cells[0].invalidated, seeded.collect());
             let recorded = fleet.fleet.cells[0].world.cuts.len();
             let serving = fleet.live[0].as_mut().expect("a live tenure");
-            assert!(drop_from_ram(serving, fill), "the FILL left the index");
+            assert!(
+                drop_from_ram(serving, fill, &mut actors::duties),
+                "the FILL left the index"
+            );
             let cut = turned_until_a_cut_of(&mut fleet, recorded, &[]);
             assert_ne!(cut, CUT, "a published cut");
             fleet.crash(0);
@@ -1910,6 +2097,8 @@ fn control_a_published_cut_that_holds_an_entry_the_history_removed_fails_retenti
             (world.members.borrow_mut()).set(tenure, BOOT_INVALIDATE, false);
             assert!(world.off_walk.is_empty(), "the boot tenure's first cut");
             let recorded = world.cuts.len();
+            fleet.turns(2);
+            owe_publication(fleet.live[0].as_mut().expect("a live tenure"));
             let next = turned_until_a_cut_of(&mut fleet, recorded, &seeded);
             let world = &fleet.fleet.cells[0].world;
             assert!(
@@ -1917,6 +2106,8 @@ fn control_a_published_cut_that_holds_an_entry_the_history_removed_fails_retenti
                 "a pass that can have walked first"
             );
             let recorded = world.cuts.len();
+            fleet.turns(2);
+            owe_publication(fleet.live[0].as_mut().expect("a live tenure"));
             let last = turned_until_a_cut_of(&mut fleet, recorded, &seeded);
             assert!(boot != next && next != last, "three published cuts");
             assert_eq!(fleet.fleet.cells[0].world.off_walk, [last]);
@@ -1957,7 +2148,7 @@ fn a_hold_after_a_recovery_that_served_counts_both_attempts() {
             let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
             for attempts in [2, 3] {
                 fleet.held(0, member, super::volumes::Held::of_restart(Some(refusal)));
-                let (_, held, _) = fleet.holds(&live, member).next().expect("the hold");
+                let (_, held) = fleet.holds(&live, member).next().expect("the hold");
                 assert_eq!(held.status().recovery(0).attempts, Some(attempts));
             }
         },
@@ -1989,7 +2180,7 @@ fn a_hold_after_its_hosts_crash_counts_from_one() {
             let idle: Live<'_> = fleet.cells.iter().map(|_| None).collect();
             let held = |fleet: &mut Fleet<'_>| {
                 fleet.held(0, member, super::volumes::Held::of_restart(Some(refusal)));
-                let (_, held, _) = fleet.holds(&idle, member).next().expect("the hold");
+                let (_, held) = fleet.holds(&idle, member).next().expect("the hold");
                 held.status().recovery(0).attempts
             };
             assert_eq!(held(fleet), Some(2), "the boot recovery and the hold");

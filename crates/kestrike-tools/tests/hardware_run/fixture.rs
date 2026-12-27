@@ -4,7 +4,9 @@
 //! hardware manifest with that row supported.
 //!
 //! The stand-in test executable lists each case it is asked for once and runs a case by writing
-//! `plan.out` to standard output and `plan.err` to standard error. [`State::lane`] restarts the
+//! `plan.out` to standard output and `plan.err` to standard error and then running the shell text
+//! of `plan.then`, which is empty until a case writes one. A copy that fails is the stand-in's
+//! exit status, and `plan.then` does not run behind it. [`State::lane`] restarts the
 //! Rust test harness in the checkout, where [`lane_role`] calls the library's `run` with the
 //! arguments of `args.json` and writes its exit code and both streams to the state.
 
@@ -104,7 +106,7 @@ impl Lane {
 
 fn git(tree: &Path, args: &[&str]) -> String {
     let mut command = Command::new("/usr/bin/git");
-    command
+    crate::git_support::unmaintained(&mut command)
         .args([
             "-c",
             "user.name=lane",
@@ -182,11 +184,12 @@ impl State {
                 ("checkout/tracked", "tracked\n"),
                 ("plan.out", ""),
                 ("plan.err", ""),
+                ("plan.then", ""),
             ],
         );
         let listing = "if [ \"$1\" = --list ]; then\n    for last; do :; done\n    echo \"$last: test\"\n    exit 0\nfi\n";
         let stands = format!(
-            "#!/bin/sh\n{listing}/usr/bin/cat '{root}/plan.out'\n/usr/bin/cat '{root}/plan.err' >&2\n"
+            "#!/bin/sh\n{listing}/usr/bin/cat '{root}/plan.out' &&\n/usr/bin/cat '{root}/plan.err' >&2 &&\n. '{root}/plan.then'\n"
         );
         executable(&path.join("kestrike-stand-in"), &stands);
         let metadata = format!(
@@ -276,6 +279,13 @@ impl State {
 
     pub fn at(&self, name: &str) -> PathBuf {
         self.path.join(name)
+    }
+
+    /// The observer directory at the place a sweep gives it by default: `observer` under the
+    /// artifacts directory that [`State::lane`] names, beside the run directory of each role.
+    pub fn observer(&self) -> String {
+        let root = self.path.to_str().expect("the scratch path is UTF-8");
+        format!("{root}/artifacts/observer")
     }
 
     pub fn disposition(&mut self, profile: &str, disposition: &str) {

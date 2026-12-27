@@ -15,7 +15,8 @@ use super::binding::OwnerLock;
 use super::inputs::Workload;
 use super::measure::published;
 use super::measure_tests::{
-    Quoted, WORKLOAD, clock, inputs, provenance, released, sh, shell_word, stand_in,
+    Quoted, WORKLOAD, clock, counts_of_no_get, inputs, provenance, released, sh, shell_word,
+    stand_in,
 };
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
@@ -70,7 +71,7 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     scratch.held();
 }
 
-/// When a faulting write leaves a zero-length pipe slot, `poll` reports the pipe as readable. With `out` open, `drained` must consume the slot and return `Output::Quiet`. The change in readiness distinguishes consumption from an early return. If the read blocks, the closer drops `out` after 60 seconds and the test fails.
+/// When a faulting write leaves a zero-length pipe slot, `poll` reports the pipe as readable. With `out` open, `drained` must consume the slot and return `Output::Quiet`. The change in readiness distinguishes consumption from an early return. If the read blocks, the closer drops `out` after 60 seconds and the test fails. A kernel whose pipe write copies ahead of taking its slot leaves the pipe unreadable behind the fault, and the case then reports that it did not run.
 #[test]
 fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read() {
     let (mut pipe, out) = piped().unwrap();
@@ -79,12 +80,12 @@ fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read
     let fault = io::Error::last_os_error().raw_os_error();
     assert_eq!((faulted, fault), (-1, Some(libc::EFAULT)));
     let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
-    assert_eq!(
-        readable(&pipe).ok(),
-        Some(true),
-        "kernel {} leaves no empty slot behind a write that faults: the case cannot run on it",
-        kernel.trim()
-    );
+    if !readable(&pipe).expect("the pipe is polled") {
+        return eprintln!(
+            "not run: kernel {} leaves no empty slot behind a write that faults",
+            kernel.trim()
+        );
+    }
     let scratch = Scratch::new();
     let mut stage = File::create(scratch.path().join("stage")).unwrap();
     let mut left = 9;
@@ -111,7 +112,8 @@ fn a_timed_write_ends_at_its_deadline_on_a_full_pipe_and_lands_once_the_pipe_has
     use std::io::Read;
     let case = "a timed write";
     let (mut pipe, out) = io::pipe().unwrap();
-    let fd = out.as_raw_fd();
+    let mut filling = filler_of(&out);
+    let fd = filling.as_raw_fd();
     let unread = written_within(fd, b"line", &mut || None, 1);
     assert_eq!(unread.ok(), Some(4), "a writable pipe needs no reading");
     let mut line = [0; 4];
@@ -121,7 +123,6 @@ fn a_timed_write_ends_at_its_deadline_on_a_full_pipe_and_lands_once_the_pipe_has
     let capped = written_within(fd, &long, &mut || None, 1);
     assert_eq!(capped.ok(), Some(libc::PIPE_BUF));
 
-    let mut filling = filler_of(&out);
     let held = libc::PIPE_BUF + topped_up(case, &mut filling);
     let mut readings = 0_u64;
     let mut stepping = || {
@@ -152,11 +153,61 @@ fn a_timed_write_ends_at_its_deadline_on_a_full_pipe_and_lands_once_the_pipe_has
         Some(readings)
     };
     let wrote = written_within(fd, b"line", &mut draining, 1);
-    assert_eq!((wrote.ok(), readings), (Some(4), 3));
+    assert_eq!(
+        (wrote.ok(), readings),
+        (Some(4), 4),
+        "the window's reading, then one reading behind each poll, the writable one included"
+    );
     assert!(filler[..libc::PIPE_BUF].iter().all(|byte| *byte == b'x'));
     assert!(filler[libc::PIPE_BUF..].iter().all(|byte| *byte == 0));
     pipe.read_exact(&mut line).unwrap();
     assert_eq!(&line, b"line");
+}
+
+/// The second clock reading drains the full pipe behind the first waiting poll, so the second waiting poll reports the pipe writable. The third reading must precede `DEADLINE` for `written_within` to write.
+#[test]
+fn a_timed_write_whose_pipe_takes_bytes_at_or_past_the_deadline_writes_no_byte() {
+    use super::commands_tests::{filler_of, topped_up};
+    use std::io::Read;
+    const OPENED: u64 = 7;
+    const DEADLINE: u64 = OPENED + 1_000_000;
+    let (mut pipe, out) = io::pipe().unwrap();
+    let mut filling = filler_of(&out);
+    let fd = filling.as_raw_fd();
+    let mut row = |behind_the_writable_poll: Option<u64>| {
+        let mut held = vec![0; topped_up("readiness at the deadline", &mut filling)];
+        let mut readings = 0_u64;
+        let mut clock = || {
+            readings += 1;
+            match readings {
+                1 => Some(OPENED),
+                2 => {
+                    pipe.read_exact(&mut held).unwrap();
+                    Some(DEADLINE - 1)
+                }
+                3 => behind_the_writable_poll,
+                _ => panic!("reading {readings} follows the one behind the writable poll"),
+            }
+        };
+        let wrote = written_within(fd, b"line", &mut clock, 1);
+        let mut arrived = vec![0; 8];
+        let took = if readable(&pipe).unwrap() {
+            pipe.read(&mut arrived).unwrap()
+        } else {
+            0
+        };
+        arrived.truncate(took);
+        (wrote.map_err(|error| error.kind()), readings, arrived)
+    };
+    let refused = (Err(io::ErrorKind::TimedOut), 3, Vec::new());
+    assert_eq!(row(Some(DEADLINE)), refused, "at the deadline");
+    assert_eq!(row(Some(DEADLINE + 1)), refused, "past the deadline");
+    assert_eq!(row(None), refused, "no reading");
+    assert_eq!(
+        row(Some(DEADLINE - 1)),
+        (Ok(4), 3, b"line".to_vec()),
+        "one microsecond ahead of the deadline"
+    );
 }
 
 #[test]
@@ -243,6 +294,7 @@ const UNFINISHED: &str = "storage::device::spdk::hardware_tests::cell::tools_tes
 const FILTERED_MERGE: &str = super::merge_tests::FILTERED;
 const OUTLIVED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status";
 const STARTED_MERGE: &str = super::merge_tests::STARTED;
+const UNREAD_WRITER: &str = super::binding_tests::UNREAD_WRITER;
 const LINGERING: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself";
 const STAYS: &str = "cell launcher fixture: stays alive as process ";
 const ENDS: &str = "cell launcher fixture: ends by itself";
@@ -255,10 +307,88 @@ fn this_process_reaps() {
     assert!(!ignored(libc::SIGCHLD));
 }
 
+/// After spawning a one-case child, a helper of this file waits up to `CHILD_WAIT` for it to exit.
+pub(crate) const CHILD_WAIT: Duration = Duration::from_secs(60);
+
+const LAUNCH: Duration = Duration::from_secs(60);
+const REAP: Duration = Duration::from_secs(5);
+const SLACK: Duration = Duration::from_secs(15);
+
+/// `outlasting` budgets time for a starter to spawn its child, wait up to `wait` for it to exit, and still have time to kill it, reap it, and drain its pipes.
+pub(crate) fn outlasting(wait: Duration) -> Duration {
+    SLACK + LAUNCH + wait + REAP + crate::exact_child::DRAINS
+}
+
+pub(super) fn waitable(
+    kind: libc::idtype_t,
+    id: libc::id_t,
+    more: libc::c_int,
+) -> (libc::c_int, Option<i32>) {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT | more;
+    // SAFETY: `info` provides writable storage for one `siginfo_t`. `WNOHANG` makes `waitid` return immediately, and `WNOWAIT` leaves an exited child waitable.
+    let waited = unsafe { libc::waitid(kind, id, info.as_mut_ptr(), options) };
+    let error = io::Error::last_os_error().raw_os_error();
+    (waited, error.filter(|_| waited == -1))
+}
+
+/// The child detects the starter's exit by polling its parent process ID.
+fn stalled(starter: u32, most: Duration) -> bool {
+    let began = Instant::now();
+    while began.elapsed() < most {
+        if std::os::unix::process::parent_id() != starter {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn a_stall_lasts_its_cap_under_the_real_parent_and_ends_at_once_for_another_id() {
+    let parent = std::os::unix::process::parent_id();
+    let cap = Duration::from_millis(200);
+    let began = Instant::now();
+    assert!(!stalled(parent, cap), "the parent of this process stands");
+    assert!(began.elapsed() >= cap, "{:?}", began.elapsed());
+    let began = Instant::now();
+    assert!(
+        stalled(parent ^ 1, CHILD_WAIT),
+        "another ID than the parent's"
+    );
+    assert!(began.elapsed() < CHILD_WAIT, "{:?}", began.elapsed());
+}
+
 /// Runs `body` as case `id` in a one-case child of the test executable, which this process reaps.
 pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
     this_process_reaps();
-    crate::exact_child::run(id, Duration::from_secs(60), body);
+    crate::exact_child::run(id, CHILD_WAIT, body);
+}
+
+pub(crate) trait ChildValue {
+    fn of(value: &OsStr) -> &Self;
+}
+
+impl ChildValue for OsStr {
+    fn of(value: &OsStr) -> &Self {
+        value
+    }
+}
+
+impl ChildValue for str {
+    fn of(value: &OsStr) -> &Self {
+        value
+            .to_str()
+            .expect("a child's environment value is UTF-8")
+    }
+}
+
+pub(crate) fn child_env<'a, V: ChildValue + ?Sized>(
+    env: &[(&'a str, &'a OsStr)],
+) -> Vec<(&'a str, &'a V)> {
+    env.iter()
+        .map(|&(key, value)| (key, V::of(value)))
+        .collect()
 }
 
 /// Runs only case `id` in a child with `env` and returns the lines the case reports.
@@ -266,10 +396,10 @@ pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
 /// # Panics
 ///
 /// Panics unless the child reports its entry into `id` and its one case passes.
-pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) -> Vec<String> {
+pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &OsStr)]) -> Vec<String> {
     this_process_reaps();
-    let child = crate::exact_child::ExactChild::spawn(id, env).unwrap();
-    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+    let child = crate::exact_child::ExactChild::spawn(id, child_env(env).as_slice()).unwrap();
+    let outcome = child.finish(Instant::now() + CHILD_WAIT);
     let credited = crate::exact_child::credited(id, &outcome);
     assert!(credited, "{id} in a fresh child: {outcome:?}");
     let crate::exact_child::Outcome::Completed { reports } = outcome else {
@@ -282,7 +412,7 @@ const BODY_RAN: &str = "the case's body ran";
 const NOT_RUN: &str = "not run: this host refuses `unshare(CLONE_FILES)`";
 
 /// Returns whether the body of case `id` ran in a one-case child started with `env` added to its command. The child must report exactly one of [`BODY_RAN`] and [`NOT_RUN`].
-pub(crate) fn ran_in_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) -> bool {
+pub(crate) fn ran_in_a_child_this_process_reaps(id: &str, env: &[(&str, &OsStr)]) -> bool {
     let reports = told_by_a_child_this_process_reaps(id, env);
     let ends = reports.iter().map(String::as_str);
     let ends: Vec<&str> = ends
@@ -296,16 +426,30 @@ pub(crate) fn ran_in_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) 
 }
 
 /// Runs `body` as case `id` in a one-case child with `env`, which this process reaps. `body` returns `false` where `unshare(CLONE_FILES)` is refused, and this process then prints [`NOT_RUN`].
+///
+/// # Panics
+///
+/// Panics before any spawn if the calling thread's name differs from `id`.
 pub(crate) fn on_a_table_of_its_own_in_a_child(
     id: &str,
-    env: &[(&str, &str)],
+    env: &[(&str, &OsStr)],
     body: impl FnOnce() -> bool,
 ) {
+    on_a_table_started_by(id, body, || ran_in_a_child_this_process_reaps(id, env));
+}
+
+fn on_a_table_started_by(id: &str, body: impl FnOnce() -> bool, started: impl FnOnce() -> bool) {
+    let caller = std::thread::current();
+    assert_eq!(
+        caller.name(),
+        Some(id),
+        "the test on this thread declares another ID"
+    );
     if crate::exact_child::is_child(id) {
         crate::exact_child::report(&crate::exact_child::entered(id));
         return crate::exact_child::report(if body() { BODY_RAN } else { NOT_RUN });
     }
-    if !ran_in_a_child_this_process_reaps(id, env) {
+    if !started() {
         eprintln!("{NOT_RUN}");
     }
 }
@@ -330,18 +474,22 @@ pub(super) fn launcher(id: &str, said: &Path) -> Command {
 }
 
 /// `fresh` is the test executable with no word, its standard error the new file `said`, and a case environment that holds neither spelling of the child marker and no `KESTRIKE_CELL_CASE_` setting.
-fn fresh(said: &Path) -> Command {
+pub(super) fn fresh(said: &Path) -> Command {
     let mut launched = Command::new(std::env::current_exe().unwrap());
     launched
         .env_remove("EXACT_CHILD")
         .env_remove("KESTRIKE_EXACT_CHILD")
         .stderr(File::create_new(said).unwrap());
+    without_case_markers(&mut launched);
+    launched
+}
+
+pub(super) fn without_case_markers(launched: &mut Command) {
     for (name, _) in std::env::vars_os() {
         if name.as_encoded_bytes().starts_with(b"KESTRIKE_CELL_CASE_") {
             launched.env_remove(name);
         }
     }
-    launched
 }
 
 fn launcher_under_signals(id: &str, said: &Path, marker: Option<&str>) -> Command {
@@ -614,6 +762,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (FILTERED_MERGE, 1),
         (OUTLIVED, 3),
         (STARTED_MERGE, 2),
+        (UNREAD_WRITER, 4),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let other_kinds = [
@@ -662,7 +811,7 @@ fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status
         assert_eq!(children_awaited(), Ok(()));
         let scratch = Scratch::new();
         let said = scratch.path().join("stderr");
-        let limit = Duration::from_secs(super::commands_tests::CHILD_LIMIT_S + 30);
+        let limit = outlasting(CHILD_WAIT);
         let ran = launched_alone_within(OUTLIVED, &said, Some(MARKED), limit);
         let said = error_stream(&said);
         let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
@@ -700,6 +849,156 @@ fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status
     let ran = other.join().unwrap();
     assert!(!ignored(libc::SIGCHLD));
     assert_eq!(ran.map(|(status, _)| status.code()), Ok(Some(3)));
+}
+
+#[test]
+fn a_starter_s_limit_covers_its_child_s_launch_its_wait_the_reap_and_both_pipe_drains() {
+    for wait_s in [2, 5, 60] {
+        let bounds = Duration::from_secs(60 + wait_s + 5 + 2 * 5);
+        let limit = outlasting(Duration::from_secs(wait_s));
+        assert!(
+            limit > bounds,
+            "a wait of {wait_s} s: {limit:?} against {bounds:?}"
+        );
+    }
+}
+
+const STALLS: &str = "KESTRIKE_CELL_CASE_STALLS";
+
+#[test]
+fn a_starter_whose_one_case_child_stalls_ends_and_reaps_it_inside_a_limit_that_outlasts_its_wait() {
+    const NAME: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::",
+        "a_starter_whose_one_case_child_stalls_ends_and_reaps_it_inside_a_limit_that_outlasts_its_wait",
+    );
+    const WAIT: Duration = Duration::from_secs(5);
+    if crate::exact_child::is_child(NAME) {
+        let starter = std::os::unix::process::parent_id();
+        crate::exact_child::report(&crate::exact_child::entered(NAME));
+        let _ = stalled(starter, 4 * outlasting(WAIT));
+        return;
+    }
+    if std::env::var_os(STALLS).is_some() {
+        this_process_reaps();
+        let ended = ended_by(NAME, &[], WAIT);
+        let entry = crate::exact_child::entered(NAME);
+        let stalled =
+            |outcome: &String| outcome.starts_with("stalled\n") && outcome.contains(&entry);
+        let stalled = ended.as_ref().is_err_and(stalled);
+        assert!(stalled, "the supervisor's outcome: {ended:?}");
+        let none = (-1, Some(libc::ECHILD));
+        return assert_eq!(waitable(libc::P_ALL, 0, 0), none, "the starter's children");
+    }
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let said = scratch.path().join("stderr");
+    let mut starter = launcher(NAME, &said);
+    starter.arg("--nocapture").env(STALLS, "starter");
+    let ran = super::units_tests::ran_within(NAME, starter, true, outlasting(WAIT));
+    let said = error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+    assert!(passed, "{status:?}\n{printed}\n{said}");
+}
+
+#[test]
+fn a_stalled_child_ends_once_the_process_that_started_it_has_ended() {
+    use std::io::BufRead;
+    const NAME: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::",
+        "a_stalled_child_ends_once_the_process_that_started_it_has_ended",
+    );
+    const ABANDONED: &str = "KESTRIKE_CELL_CASE_ABANDONED";
+    const STALLS_UNDER: &str = "the child read its starter's process ID";
+    const ENDED: &str = "the stalled child ended behind its starter";
+    const BESIDE: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::",
+        "a_starter_s_limit_covers_its_child_s_launch_its_wait_the_reap_and_both_pipe_drains",
+    );
+    let role = std::env::var_os(ABANDONED);
+    match role.as_deref().map(|role| (role.to_str(), role)) {
+        Some((Some("child"), _)) => {
+            let starter = std::os::unix::process::parent_id();
+            eprintln!("{STALLS_UNDER}");
+            if stalled(starter, 2 * CHILD_WAIT) {
+                crate::exact_child::report(ENDED);
+            }
+            return;
+        }
+        Some((Some("starter"), _)) => {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", NAME, "--nocapture", "--test-threads=1"]);
+            child.env(ABANDONED, "child").stdin(Stdio::null());
+            child.stderr(Stdio::piped());
+            let mut quiet = super::binding::spawn_quiet();
+            let spawned = super::binding::spawned(&mut quiet, child.stdout(Stdio::inherit()));
+            drop(quiet);
+            let erred = spawned.unwrap().stderr.take().unwrap();
+            let mut entered = String::new();
+            let read = io::BufReader::new(erred).read_line(&mut entered);
+            assert!(read.is_ok() && entered.trim_end() == STALLS_UNDER);
+            return;
+        }
+        Some((_, other)) => panic!("the case takes no role {other:?}"),
+        None => {}
+    }
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let said = scratch.path().join("stderr");
+    let mut starter = fresh(&said);
+    starter.args(["--exact", NAME, BESIDE, "--test-threads=1", "--nocapture"]);
+    starter.env(ABANDONED, "starter");
+    let ran = super::units_tests::ran_within(NAME, starter, true, CHILD_WAIT);
+    let said = error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    let behind = printed.split_once("test result: ok. 2 passed; 0 failed");
+    let ended = behind.is_some_and(|(_, behind)| behind.contains(ENDED));
+    assert!(
+        status.success() && ended,
+        "the child reports behind the starter's summary of its two cases: {status:?}\n{printed}\n{said}"
+    );
+    let said = scratch.path().join("shared");
+    let mut shared = fresh(&said);
+    shared.args(["--exact", NAME, BESIDE, "--test-threads=1"]);
+    shared.env(ABANDONED, "another role");
+    let ran = super::units_tests::ran_within("a shared harness", shared, true, CHILD_WAIT);
+    let said = error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    let whole = printed.contains("test result: FAILED. 1 passed; 1 failed");
+    assert!(
+        status.code() == Some(101) && whole,
+        "a harness of two cases under an unknown role: {status:?}\n{printed}\n{said}"
+    );
+}
+
+#[test]
+fn the_table_helper_refuses_an_id_its_calling_thread_does_not_carry_ahead_of_its_start_of_a_child()
+{
+    const NAME: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::",
+        "the_table_helper_refuses_an_id_its_calling_thread_does_not_carry_ahead_of_its_start_of_a_child",
+    );
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let starts = AtomicUsize::new(0);
+    let started = || {
+        starts.fetch_add(1, Ordering::SeqCst);
+        true
+    };
+    let unentered = || -> bool { panic!("the body runs in a child of the case alone") };
+    let misnamed = std::thread::Builder::new().name("another-case".to_owned());
+    let ended = std::thread::scope(|scope| {
+        let call = || on_a_table_started_by(NAME, unentered, started);
+        misnamed.spawn_scoped(scope, call).unwrap().join()
+    });
+    let refused = ended.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+    let refused = refused.err().flatten().unwrap_or_default();
+    let another = "the test on this thread declares another ID";
+    assert!(refused.contains(another), "the helper's end: {refused:?}");
+    let behind = starts.load(Ordering::SeqCst);
+    assert_eq!(behind, 0, "the starts of a child behind the refusal");
+    on_a_table_started_by(NAME, unentered, started);
+    let carried = starts.load(Ordering::SeqCst);
+    assert_eq!(carried, 1, "premise: a caller that carries the ID starts");
 }
 
 /// The launcher clears both inherited spellings of the one-case child marker: `EXACT_CHILD` and `KESTRIKE_EXACT_CHILD`.
@@ -882,6 +1181,9 @@ fn every_prctl_call_in_the_cell_s_sources_passes_the_option_and_four_operands_of
     assert_eq!(prctl_operands(made), [(5, 5, 4), (12, 5, 2), (15, 5, 0)]);
 }
 
+/// The launcher takes each inherited `KESTRIKE_CELL_CASE_` setting out of the environment of the case it starts. A
+/// launcher that left `DIGEST_LAUNCH` there would start that case as the digest child, which passes and prints
+/// `ENDED`.
 #[test]
 fn the_case_launcher_scrubs_an_inherited_case_marker() {
     use super::commands_tests::{CHILD_LIMIT_S, DIGEST_LAUNCH, ENDED, lines_of};
@@ -896,9 +1198,10 @@ fn the_case_launcher_scrubs_an_inherited_case_marker() {
         let scratch = Scratch::new();
         let made = scratch.path().join("made");
         super::owner_tests::private(&made);
-        let made = made.to_str().unwrap();
+        let made = made.as_os_str();
         let inherited = [(DIGEST_LAUNCH, made), ("TMPDIR", made)];
-        let child = crate::exact_child::ExactChild::spawn(CASE, &inherited).unwrap();
+        let inherited = child_env(&inherited);
+        let child = crate::exact_child::ExactChild::spawn(CASE, inherited.as_slice()).unwrap();
         let outcome = child.finish(Instant::now() + Duration::from_secs(LIMIT_S));
         assert!(crate::exact_child::credited(CASE, &outcome), "{outcome:?}");
         return;
@@ -1116,8 +1419,13 @@ fn a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit() {
 
 /// The clock starts the silent child's 300-millisecond capture limit on the first clock read that observes `sent > 0`. The sender sleeps 200 microseconds between `SIGUSR1` attempts; repeated signals must preserve the capture deadline. The case unblocks `SIGUSR1` on the capturing thread itself, and the handler's count shows that signals reached that thread inside the capture.
 fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    struct Stopping<'a>(&'a AtomicBool);
+    impl Drop for Stopping<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
     let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let held = sh();
@@ -1134,41 +1442,40 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     assert!(!listed("SigBlk:", libc::SIGUSR1));
     // SAFETY: `pthread_self` reads the calling thread's own handle.
     let capturing = unsafe { libc::pthread_self() };
-    let (sent, done) = (
-        Arc::new(AtomicU64::new(0)),
-        Arc::new(AtomicBool::new(false)),
-    );
-    let (counted, stopped) = (sent.clone(), done.clone());
-    let sender = std::thread::spawn(move || {
-        let mut refused = 0u64;
-        while !stopped.load(Ordering::SeqCst) {
-            if pid.exists() {
-                // SAFETY: the capturing thread joins this one before it ends, so `capturing` names a live thread.
-                let code = unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
-                refused += u64::from(code != 0);
-                counted.fetch_add(1, Ordering::SeqCst);
+    let (sent, done) = (AtomicU64::new(0), AtomicBool::new(false));
+    let (ended, during, taken, refused) = std::thread::scope(|scope| {
+        let sender = scope.spawn(|| {
+            let mut refused = 0u64;
+            while !done.load(Ordering::SeqCst) {
+                if pid.exists() {
+                    // SAFETY: the capturing thread joins this one before it ends, so `capturing` names a live thread.
+                    let code = unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
+                    refused += u64::from(code != 0);
+                    sent.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_micros(200));
             }
-            std::thread::sleep(Duration::from_micros(200));
-        }
-        refused
+            refused
+        });
+        let stopping = Stopping(&done);
+        let mut first = None;
+        let mut clock = || {
+            if first.is_none() && sent.load(Ordering::SeqCst) > 0 {
+                first = Some(Instant::now());
+            }
+            Some(first.map_or(0, |first| first.elapsed().as_micros() as u64))
+        };
+        let words: [&OsStr; 1] = ["word".as_ref()];
+        let ended = tool(
+            (&inputs, &held),
+            &words,
+            ("cell-out", 4096),
+            (&mut clock, 300_000),
+        );
+        let (during, taken) = (sent.load(Ordering::SeqCst), NOTED.load(Ordering::SeqCst));
+        drop(stopping);
+        (ended, during, taken, sender.join().unwrap())
     });
-    let mut first = None;
-    let mut clock = || {
-        if first.is_none() && sent.load(Ordering::SeqCst) > 0 {
-            first = Some(Instant::now());
-        }
-        Some(first.map_or(0, |first| first.elapsed().as_micros() as u64))
-    };
-    let words: [&OsStr; 1] = ["word".as_ref()];
-    let ended = tool(
-        (&inputs, &held),
-        &words,
-        ("cell-out", 4096),
-        (&mut clock, 300_000),
-    );
-    let (during, taken) = (sent.load(Ordering::SeqCst), NOTED.load(Ordering::SeqCst));
-    done.store(true, Ordering::SeqCst);
-    let refused = sender.join().unwrap();
     assert_eq!(ended, Err("cell-out: unfinished at the limit".to_owned()));
     assert!(during > 0, "the capture ended ahead of the first signal");
     assert!(
@@ -1213,12 +1520,14 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     };
     let ended = |last: Option<char>| {
         let exits = ["-c", "exit 3"];
-        let quiet = super::binding::spawn_quiet();
-        let mut child = std::process::Command::new("/bin/sh")
-            .args(exits)
-            .stderr(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn();
+        let mut quiet = super::binding::spawn_quiet();
+        let mut child = super::binding::spawned(
+            &mut quiet,
+            std::process::Command::new("/bin/sh")
+                .args(exits)
+                .stderr(Stdio::null())
+                .stdout(Stdio::null()),
+        );
         drop(quiet);
         let child = child.as_mut().unwrap();
         let began = Instant::now();
@@ -1236,7 +1545,8 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
 }
 
 /// `unset_outputs` reports sorted, 1-based line numbers for `.status()` and `.spawn()` calls whose own method
-/// chain sets no `.stdout(..)`, and for each `Command::status` or `Command::spawn` path call.
+/// chain sets no `.stdout(..)`, and for each `Command::status` or `Command::spawn` path call. It reports a
+/// `spawned(..)` call when the method chain of its last argument leaves stdout unset.
 fn unset_outputs(text: &str) -> Vec<usize> {
     let tokens = crate::oracle::guard_tests::tokens(text);
     let line = |token: &str| {
@@ -1244,13 +1554,34 @@ fn unset_outputs(text: &str) -> Vec<usize> {
         text[..at.min(text.len())].matches('\n').count() + 1
     };
     let mut unset = Vec::new();
+    let mut imported = false;
     for (at, start) in tokens.iter().enumerate() {
-        if at == 0 || !matches!(*start, "status" | "spawn") || tokens.get(at + 1) != Some(&"(") {
+        let import = *start == "use" && tokens.get(at + 1) != Some(&"<");
+        imported = (imported || import) && *start != ";";
+        if at == 0 {
             continue;
         }
-        let set = match tokens[at - 1] {
-            "." if tokens.get(at + 2) == Some(&")") => chain_sets_stdout(&tokens[..at - 1]),
-            "::" if at >= 2 && tokens[at - 2] == "Command" => false,
+        let called = tokens.get(at + 1) == Some(&"(");
+        let set = match (*start, tokens[at - 1]) {
+            ("status" | "spawn", ".") if called && tokens.get(at + 2) == Some(&")") => {
+                chain_sets_stdout(&tokens[..at - 1])
+            }
+            ("status" | "spawn", "::") if called && at >= 2 && tokens[at - 2] == "Command" => false,
+            ("spawned", "::") if !called => false,
+            ("spawned", before) if !called && imported && before != "as" => false,
+            ("spawned", before) if called && !matches!(before, "." | "fn") => {
+                let mut depth = 0_usize;
+                let close = tokens[at + 1..].iter().position(|token| {
+                    depth += usize::from(*token == "(");
+                    depth -= usize::from(*token == ")");
+                    depth == 0
+                });
+                close.is_some_and(|close| {
+                    let last = &tokens[..at + 1 + close];
+                    let attributed = last[at + 2..].contains(&"#");
+                    !attributed && chain_sets_stdout(last.strip_suffix(&[","]).unwrap_or(last))
+                })
+            }
             _ => continue,
         };
         if !set {
@@ -1304,9 +1635,13 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
     let mut tree = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
     let tests: Vec<_> = (tree.iter())
-        .filter(|(path, _)| path.ends_with("_tests.rs"))
+        .filter(|(path, _)| path.ends_with("_tests.rs") || path.contains("_tests/"))
         .collect();
     assert!(tests.len() > 20, "{}", tests.len());
+    for below in ["owner_tests/reach.rs", "binding_tests/stand_in.rs"] {
+        let read = tests.iter().any(|(path, _)| path == below);
+        assert!(read, "{below}: a file below a directory of test files");
+    }
     let unset: Vec<(&str, Vec<usize>)> = (tests.iter())
         .map(|(path, text)| (path.as_str(), unset_outputs(text)))
         .filter(|(_, lines)| !lines.is_empty())
@@ -1386,6 +1721,59 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
         unset_outputs(unseen),
         [4, 5, 6, 7, 8],
         "a branch, a second command of a statement, a path call, spaced and commented calls"
+    );
+    let lent = concat!(
+        "fn lent() {\n",
+        "    let set = super::binding::spawned(&mut quiet, command.stdout(Stdio::null()));\n",
+        "    let unset = super::binding::spawned(&mut quiet, &mut command);\n",
+        "    let other = spawned(&mut quiet, command.arg(\"x\").stderr(Stdio::null()));\n",
+        "    let wrapped = spawned(\n        &mut quiet,\n        command.stdout(out).stderr(err),\n    );\n",
+        "    let first = spawned(command.stdout(out), &mut second);\n",
+        "    let named = spawned.map_err(drop);\n",
+        "    let gated = spawned(&mut quiet, &mut command, #[cfg(any())] command.stdout(out));\n",
+        "    let value = super::binding::spawned;\n",
+        "}\n",
+        "use super::binding::spawned as started;\n",
+        "use super::binding::spawned;\n",
+    );
+    assert_eq!(
+        unset_outputs(lent),
+        [3, 4, 9, 11, 12, 14, 15],
+        "starts through the start function: a named command, a chain with no output, a first argument's output, an argument under an attribute, and the function's path as a value, under another name and imported"
+    );
+    let renamed = concat!(
+        "use super::binding::{spawn_quiet, spawned as started};\n",
+        "fn renamed() {\n",
+        "    let child = started(&mut quiet, &mut command);\n",
+        "}\n",
+    );
+    let valued = concat!(
+        "use super::{\n    binding::{spawn_quiet, spawned},\n    units::Ran,\n};\n",
+        "fn valued() {\n",
+        "    let start = spawned;\n",
+        "    let child = start(&mut quiet, &mut command);\n",
+        "}\n",
+    );
+    let ended = concat!(
+        "use super::binding::spawn_quiet;\n",
+        "fn ended() {\n",
+        "    let seen = spawned.is_some();\n",
+        "}\n",
+    );
+    let captured = concat!(
+        "fn captured<'a>(spawned: &'a u8) -> impl Sized + use<'a> {\n",
+        "    spawned\n",
+        "}\n",
+        "fn empty(spawned: u8) -> impl Sized + use<> {\n",
+        "    spawned\n",
+        "}\n",
+    );
+    let aliased = "use std::thread::{self as spawned};\n";
+    let found = [renamed, valued, ended, captured, aliased].map(unset_outputs);
+    assert_eq!(
+        found,
+        [vec![1], vec![2], vec![], vec![], vec![]],
+        "the start function in a grouped import: under another name and called by it, as a value, its name behind an import's end, a local of that name behind a capture bound, and another item imported under that name"
     );
 }
 
@@ -1504,22 +1892,24 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
 }
 
 /// `Scripted` answers each `try_wait` from `waits` and records every call, with the bound of each pause in `pauses`. `refused` is the error number of its kill and `lost` that of its blocking wait; `None` lets the call succeed.
-struct Scripted {
+pub(super) struct Scripted {
     waits: std::collections::VecDeque<io::Result<Option<ExitStatus>>>,
     calls: Vec<&'static str>,
     pauses: Vec<Duration>,
-    refused: Option<i32>,
+    pub(super) refused: Option<i32>,
     lost: Option<i32>,
+    unreaped: bool,
 }
 
 impl Scripted {
-    fn new(waits: impl IntoIterator<Item = io::Result<Option<ExitStatus>>>) -> Self {
+    pub(super) fn new(waits: impl IntoIterator<Item = io::Result<Option<ExitStatus>>>) -> Self {
         Self {
             waits: waits.into_iter().collect(),
             calls: Vec::new(),
             pauses: Vec::new(),
             refused: None,
             lost: None,
+            unreaped: false,
         }
     }
 }
@@ -1547,9 +1937,9 @@ impl Watched for Scripted {
             .map_or(Ok(()), |code| Err(io::Error::from_raw_os_error(code)))
     }
 
-    fn wait(&mut self) -> io::Result<ExitStatus> {
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.calls.push("wait");
-        let killed = ExitStatus::from_raw(libc::SIGKILL);
+        let killed = (!self.unreaped).then(|| ExitStatus::from_raw(libc::SIGKILL));
         self.lost
             .map_or(Ok(killed), |code| Err(io::Error::from_raw_os_error(code)))
     }
@@ -1646,11 +2036,94 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
     assert_eq!(ended, Err(late));
     assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
 
+    let mut child = Scripted::new([running()]);
+    child.unreaped = true;
+    let ended = watched(named, &mut child, |_| Ok(Output::Quiet), || Duration::ZERO);
+    let late = "cell-out: unfinished at the limit; it still runs behind its kill";
+    assert_eq!(ended, Err(late.to_owned()));
+    assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
+    assert_eq!(children_awaited(), Ok(()));
+    let mut quiet = super::binding::spawn_quiet();
+    let sleeper = super::binding::spawned(
+        &mut quiet,
+        Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::null()),
+    );
+    drop(quiet);
+    let mut sleeper = sleeper.unwrap();
+    let running = super::tools::exited_within(&mut sleeper, 3);
+    assert!(matches!(running, Ok(None)), "{running:?}");
+    sleeper.kill().unwrap();
+    let killed = Watched::wait(&mut sleeper).unwrap();
+    let killed = killed.and_then(|status| status.signal());
+    assert_eq!(killed, Some(libc::SIGKILL));
+
     let mut child = Scripted::new([exited()]);
     child.refused = Some(libc::EPERM);
     let ended = watched(named, &mut child, |_| Ok(Output::Over), || AMPLE);
     assert_eq!(ended, Err("cell-out: printed more than 9 bytes".to_owned()));
     assert_eq!(child.calls, ["try_wait"]);
+}
+
+#[test]
+fn a_poll_s_wait_rounds_up_to_whole_milliseconds_and_stops_at_the_call_s_largest_wait() {
+    use super::tools::poll_ms;
+    let rows = [
+        (Duration::ZERO, 0),
+        (Duration::from_nanos(1), 1),
+        (Duration::from_micros(999), 1),
+        (super::tools::POLL, 5),
+        (Duration::from_micros(5_001), 6),
+        (Duration::from_secs(1), 1_000),
+        (
+            Duration::from_millis(libc::c_int::MAX as u64),
+            libc::c_int::MAX,
+        ),
+        (
+            Duration::from_millis(libc::c_int::MAX as u64 + 1),
+            libc::c_int::MAX,
+        ),
+        (Duration::MAX, libc::c_int::MAX),
+    ];
+    for (wait, most) in rows {
+        assert_eq!(poll_ms(wait), most, "{wait:?}");
+    }
+}
+
+#[test]
+fn the_unit_runner_s_reap_names_a_child_that_still_runs_behind_its_kill_and_no_wait_blocks() {
+    use super::units::reaped;
+    let late = "cell-out: unfinished at the limit; it still runs behind its kill";
+    let mut child = Scripted::new([Ok(None)]);
+    child.unreaped = true;
+    let mut clock = || Some(10_u64);
+    let ended = reaped(&mut child, "cell-out", (&mut clock, 10), &mut || Ok(()));
+    let unknown = Ran::Unknown(late.to_owned());
+    assert_eq!(ended, Err(unknown), "the unit runner's reap");
+    assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
+
+    let source = include_str!("tools.rs");
+    let own = &source[source.find("\nimpl Watched for Child {").unwrap()..];
+    let own = &own[..own.find("\n}\n").unwrap()];
+    let bounded = "\n    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {\n        exited_within(self, REAPS)\n    }";
+    assert_eq!(own.matches(bounded).count(), 1, "a child's wait: {own}");
+    assert_eq!(own.matches("fn wait(").count(), 1, "{own}");
+    let count = "\nconst REAPS: u32 = 2_000;\n";
+    assert_eq!(source.matches(count).count(), 1, "the count of exit checks");
+    assert_eq!(
+        source.matches("\n    for check in 0..checks {\n").count(),
+        1
+    );
+    assert_eq!(source.matches("Child::wait(").count(), 0);
+    assert_eq!(
+        source.matches(".wait()").count(),
+        1,
+        "the one wait of `stopped`"
+    );
+    assert_eq!(include_str!("units.rs").matches(".wait()").count(), 0);
 }
 
 /// A turn that stages the last bytes of a pipe whose writers have all closed has read neither the pipe's end nor an open writer. Behind the child's exit at the limit, its text says that the end stayed unread and says nothing of a writer.
@@ -1709,7 +2182,10 @@ fn a_read_that_sleeps_holds_neither_the_clock_nor_the_kill_of_its_capture() {
 }
 
 /// `Traced` writes each call on its child into a trace that the case's output and clock write into as well.
-struct Traced<'t>(Scripted, &'t std::cell::RefCell<Vec<&'static str>>);
+pub(super) struct Traced<'t>(
+    pub(super) Scripted,
+    pub(super) &'t std::cell::RefCell<Vec<&'static str>>,
+);
 
 impl Watched for Traced<'_> {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
@@ -1726,7 +2202,7 @@ impl Watched for Traced<'_> {
         self.0.kill()
     }
 
-    fn wait(&mut self) -> io::Result<ExitStatus> {
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.1.borrow_mut().push("wait");
         self.0.wait()
     }
@@ -1853,7 +2329,7 @@ impl Watched for Spending<'_> {
         self.child.kill()
     }
 
-    fn wait(&mut self) -> io::Result<ExitStatus> {
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.child.wait()
     }
 }
@@ -1924,13 +2400,15 @@ fn the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound() {
     let closed = heard(&results, bound).map_err(|error| error.kind());
     assert_eq!(closed, Err(io::ErrorKind::BrokenPipe));
 
-    let quiet = super::binding::spawn_quiet();
-    let spawned = Command::new("/bin/sh")
-        .args(["-c", ":"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn();
+    let mut quiet = super::binding::spawn_quiet();
+    let spawned = super::binding::spawned(
+        &mut quiet,
+        Command::new("/bin/sh")
+            .args(["-c", ":"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::null()),
+    );
     drop(quiet);
     let mut child = spawned.unwrap();
     let began = Instant::now();
@@ -2008,8 +2486,8 @@ fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", &body]).stdin(Stdio::null());
         command.stderr(Stdio::null());
-        let quiet = super::binding::spawn_quiet();
-        let spawned = command.stdout(out).spawn();
+        let mut quiet = super::binding::spawn_quiet();
+        let spawned = super::binding::spawned(&mut quiet, command.stdout(out));
         drop(quiet);
         drop(command);
         spawned.map_err(|error| format!("{:?}", error.kind()))
@@ -2372,6 +2850,7 @@ fn a_line_outside_the_judges_form_is_refused() {
     assert!(relayed("\n", "made").is_err());
     assert!(relayed(&format!("{whole}\n"), "made").is_err());
     let id = "\"target\": \"made.origin-load\"";
+    let counts = counts_of_no_get();
     for refused in [
         format!("MEASURE {{{id}, \"value\": 2, \"high\": 3}}"),
         format!("MEASURE {{{id}, \"low\": 1, \"high\": 3}}"),
@@ -2416,6 +2895,8 @@ fn a_line_outside_the_judges_form_is_refused() {
         "MEASURE {}".to_owned(),
         "RECORD {}".to_owned(),
         format!("\n{valid}"),
+        counts[0].clone(),
+        counts.join("\n"),
     ] {
         assert!(
             relayed(&format!("{refused}\n"), "made").is_err(),
@@ -2424,6 +2905,9 @@ fn a_line_outside_the_judges_form_is_refused() {
         let behind = format!("{valid}\n{refused}\n");
         assert!(relayed(&behind, "made").is_err(), "{refused}");
     }
+    let alone = relayed(&format!("{}\n", counts.join("\n")), "made");
+    let first = format!("measure-judge printed {:?}", counts[0]);
+    assert_eq!(alone, Err(first), "the five GETS lines alone");
     let twice = format!("{valid}\n{}\n", line("made.origin-load", "4", "4", "4"));
     let refused = relayed(&twice, "made").unwrap_err();
     assert_eq!(refused, "measure-judge printed origin-load twice");
@@ -2539,10 +3023,10 @@ pub(crate) fn dumpable() -> libc::c_int {
 /// `ended_by` prefixes spawn errors with `the child's start: ` and reports the child's status and stderr on case failure. For an unfinished child, it returns the debug representation of the outcome from `finish`.
 pub(crate) fn ended_by(
     id: &str,
-    env: &[(&str, &str)],
+    env: &[(&str, &OsStr)],
     limit: Duration,
 ) -> Result<Option<i32>, String> {
-    let child = crate::exact_child::ExactChild::spawn(id, env)
+    let child = crate::exact_child::ExactChild::spawn(id, child_env(env).as_slice())
         .map_err(|error| format!("the child's start: {error}"))?;
     match child.finish(Instant::now() + limit) {
         crate::exact_child::Outcome::Completed { .. } => Ok(None),
@@ -2573,7 +3057,7 @@ fn a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys() {
     }
     assert_eq!(children_awaited(), Ok(()));
     let limit = Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
-    let unstarted = ended_by(CASE, &[("\0", "")], limit).unwrap_err();
+    let unstarted = ended_by(CASE, &[("\0", OsStr::new(""))], limit).unwrap_err();
     assert!(unstarted.starts_with("the child's start: "), "{unstarted}");
     if let Err(premise) = filter_premise(limit) {
         eprintln!("skipped: {CASE}: {premise}");
@@ -2662,7 +3146,7 @@ fn the_cell_s_sources_name_no_standard_output_of_the_library_and_one_read_of_the
     assert_eq!(naming(&["println", "!"]), Vec::<&str>::new());
     assert_eq!(
         naming(&["Printed"]).len(),
-        4,
+        6,
         "premise: the scan reads the commands' sources"
     );
     let images = sources().map(|(_, text)| text.matches("/proc/self/exe").count());
@@ -3084,4 +3568,147 @@ fn an_interrupted_or_short_positional_read_leaves_the_digest_of_the_whole_input(
     }
     let ended = sha256_read_at(|_, _| Ok(0), 1).map_err(|error| error.kind());
     assert_eq!(ended, Err(io::ErrorKind::UnexpectedEof));
+}
+
+#[test]
+fn a_text_moved_into_its_sealed_copy_holds_one_piece_beyond_its_own_bytes() {
+    const PIECE: usize = 1 << 20;
+    let text: Vec<u8> = (0..(9 * PIECE + 4097) as u32)
+        .map(|at| b'a' + (at % 23) as u8)
+        .collect();
+    let (length, digest) = (text.len(), sha256_of(&text));
+    let whole = text.clone();
+    let (mut pieces, mut most) = (0, 0);
+    let mut held = |copy: &File, capacity: usize| {
+        pieces += 1;
+        let copied = usize::try_from(copy.metadata().unwrap().blocks() * 512).unwrap();
+        most = most.max(capacity + copied);
+    };
+    let copy = memory_file(anonymous).unwrap();
+    let pinned = Pinned::moved_into(copy, text, PIECE, &mut held).unwrap();
+    assert_eq!(pieces, 10, "nine whole pieces and the text's head");
+    let page = 1 << 16;
+    assert!(
+        (length..=length + PIECE + page).contains(&most),
+        "the text's capacity and the copy's allocated bytes reached {most} of {length}"
+    );
+    assert_eq!(pinned.sha256(), digest);
+    let mapped = pinned.mapped().unwrap();
+    assert!(*mapped == *whole, "the mapping reads the moved bytes");
+    drop(mapped);
+    let read = File::open(pinned.path()).unwrap();
+    assert_eq!(sha256_through(&read).unwrap(), digest);
+
+    let empty = Pinned::moved(String::new()).unwrap();
+    assert_eq!(empty.sha256(), sha256_of(b""));
+    assert!(empty.mapped().unwrap().is_empty());
+
+    let shorter = memory_file(anonymous).unwrap();
+    shorter.write_all_at(&[b'x'; 8], 0).unwrap();
+    let longer = Pinned::moved_into(shorter, b"text".to_vec(), 2, &mut |_, _| ());
+    let refused = longer.map(drop).map_err(|error| error.kind());
+    assert_eq!(
+        refused,
+        Err(io::ErrorKind::InvalidData),
+        "a copy that held bytes"
+    );
+}
+
+#[test]
+fn a_tool_s_capture_is_read_back_with_a_clock_reading_ahead_of_each_read() {
+    use super::tools::read_back;
+    let mut stage = memory_file(anonymous).unwrap();
+    stage.write_all(b"MEASURE one\n").unwrap();
+    let named = ("measure-judge", 64);
+    let mut readings = 0_u64;
+    let mut counting = || {
+        readings += 1;
+        Some(readings)
+    };
+    stage.rewind().unwrap();
+    let text = read_back(&stage, named, (&mut counting, u64::MAX));
+    assert_eq!(text.as_deref(), Ok("MEASURE one\n"));
+    assert!(
+        readings >= 2,
+        "{readings} readings for the bytes and the end"
+    );
+
+    let late = Err("measure-judge: its read reached the limit".to_owned());
+    stage.rewind().unwrap();
+    assert_eq!(
+        read_back(&stage, named, (&mut || Some(7), 7)),
+        late,
+        "at the limit"
+    );
+    stage.rewind().unwrap();
+    assert_eq!(
+        read_back(&stage, named, (&mut || None, u64::MAX)),
+        late,
+        "an unread clock"
+    );
+    let mut ticks = 0_u64;
+    let mut second = || {
+        ticks += 1;
+        Some(ticks)
+    };
+    stage.rewind().unwrap();
+    assert_eq!(
+        read_back(&stage, named, (&mut second, 2)),
+        late,
+        "behind the first read"
+    );
+
+    stage.rewind().unwrap();
+    let over = read_back(&stage, ("measure-judge", 4), (&mut clock(), u64::MAX));
+    assert!(
+        over.is_err_and(|why| why.starts_with("measure-judge: ")),
+        "past its budget"
+    );
+    stage.set_len(0).unwrap();
+    stage.rewind().unwrap();
+    stage.write_all(&[0xff, b'\n']).unwrap();
+    stage.rewind().unwrap();
+    let text = read_back(&stage, named, (&mut clock(), u64::MAX));
+    assert_eq!(text, Err("measure-judge: not UTF-8".to_owned()));
+}
+
+#[test]
+fn a_tools_file_of_another_owner_or_with_a_write_right_beyond_its_owner_is_refused() {
+    use super::tools::supplied;
+    let (root, caller, other) = (0, 1000, 1001);
+    for (owner, mode, admitted) in [
+        (root, 0o755, true),
+        (caller, 0o755, true),
+        (caller, 0o500, true),
+        (other, 0o755, false),
+        (caller, 0o775, false),
+        (caller, 0o757, false),
+        (root, 0o777, false),
+    ] {
+        assert_eq!(supplied(owner, mode, caller), admitted, "{owner} {mode:o}");
+    }
+    assert!(
+        !supplied(caller, 0o755, root),
+        "another user's file under root"
+    );
+
+    let scratch = Scratch::new();
+    let copy = scratch.path().join("tools");
+    std::fs::copy("/bin/sh", &copy).unwrap();
+    let pinned = |mode: u32| {
+        std::fs::set_permissions(&copy, PermissionsExt::from_mode(mode)).unwrap();
+        Tools::pinned(&copy).map(|tools| tools.sha256().to_owned())
+    };
+    assert_eq!(
+        pinned(0o755),
+        Ok(sha256_of(&std::fs::read("/bin/sh").unwrap()))
+    );
+    for open in [0o775, 0o757, 0o777] {
+        assert_eq!(pinned(open), Err(Unpinned::File), "{open:o}");
+    }
+    assert_eq!(pinned(0o644), Err(Unpinned::File), "no execute bit");
+    assert_eq!(
+        pinned(0o700),
+        Ok(sha256_of(&std::fs::read("/bin/sh").unwrap()))
+    );
 }

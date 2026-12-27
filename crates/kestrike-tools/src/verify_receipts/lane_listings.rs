@@ -9,7 +9,9 @@ use super::lane::{Arch, LaneRoot};
 use super::values::{items, member, members};
 use super::witnesses::{LibtestRoot, libtest_root};
 use crate::json::Value;
-use crate::selector::{self, Day, Registry, custom_harnesses, judge_ordinary, judge_registry};
+use crate::selector::{
+    self, Day, Registry, custom_harnesses, judge_ordinary, judge_registry, runs_custom_harness,
+};
 use crate::text::Text;
 
 fn judged(error: selector::Error) -> Fault {
@@ -89,7 +91,7 @@ pub fn libtest_roots(
             continue;
         };
         for (target, _) in members(required)?.iter() {
-            if custom.contains(target) {
+            if runs_custom_harness(&custom, target) {
                 continue;
             }
             let (krate, target) = (name(krate)?, name(target)?);
@@ -227,8 +229,8 @@ impl<'a> LaneJudge<'a> {
     /// architecture, followed, when the target omits the unbuilt-module list for that
     /// architecture, by any refusal for the same listing judged without an architecture,
     /// formatted as `<crate>/<target> with no architecture, compiled for <arch>: <reason>`.
-    /// Targets of one root text and one module directory share one lane root, so each scope is
-    /// read once.
+    /// Targets of one root file, one root text and one module directory share one lane root.
+    /// A fault names the target's own root file even when another root file has identical text.
     ///
     /// # Errors
     ///
@@ -237,7 +239,9 @@ impl<'a> LaneJudge<'a> {
     pub fn lane_listings(&self, top: &Path) -> Result<Vec<String>, Fault> {
         let roots = libtest_roots(top, self.inventory)?;
         let same = |left: &LibtestRoot, right: &LibtestRoot| {
-            left.text() == right.text() && left.directory() == right.directory()
+            left.source() == right.source()
+                && left.text() == right.text()
+                && left.directory() == right.directory()
         };
         let first: Vec<usize> = (0..roots.len())
             .map(|at| (0..at).find(|&earlier| same(&roots[earlier].2, &roots[at].2)))

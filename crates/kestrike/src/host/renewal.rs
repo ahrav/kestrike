@@ -3,7 +3,7 @@
 //!
 //! RECORD-WINDOW: [`Renewal::read`] samples `sent_at` on the tenure's serving clock, then sends exactly one read of
 //! the shard record. A record that names the tenure's generation, owner, attempt and active volume steps
-//! `Event::Refresh` at `sent_at`, which opens or renews the window `[sent_at, sent_at + delta)`. Every other
+//! `Event::Refresh` at `sent_at`; an accepted step opens or renews the window `[sent_at, sent_at + delta)`. Every other
 //! returned record withdraws the machine by its `(generation, attempts)` pair against the tenure's: a lower pair
 //! with `Cause::Regression` and an equal or higher pair with `Cause::Flipped`, both causes that withdraw alone. An
 //! unavailable read steps `Event::ReadFailed` at `sent_at`, a client regression withdraws with
@@ -117,7 +117,7 @@ impl<P: Platform, D: Disk> Tenancy for Volume<'_, '_, P, D> {
 /// `own` records a successful equality check of the enrolled read against the handle's client read, or a label
 /// write through the handle.
 pub struct Renewal<'c> {
-    client: &'c mut dyn ShardRead,
+    client: Reader<'c>,
     sent_at: Option<u64>,
     enrolled: Option<Enrolled>,
     own: bool,
@@ -128,18 +128,43 @@ pub struct Renewal<'c> {
 pub(crate) enum Own {
     /// The client's record equals the enrolled read.
     Matched,
-    /// The client's record names a tenure other than the session's.
+    /// The client's record names a tenure other than the session's at a version other than the enrolled read's.
     Superseded,
-    /// The client's record names the session's tenure and differs from the enrolled read, or the handle holds no
-    /// enrolled read.
+    /// The client's record differs from the enrolled read and either names the session's tenure or carries the enrolled read's version, or the handle holds no enrolled read.
     Foreign,
+}
+
+enum Reader<'c> {
+    Lent(&'c mut dyn ShardRead),
+    #[cfg(any(test, feature = "measure"))]
+    Owned(Box<dyn ShardRead + 'c>),
+}
+
+impl Reader<'_> {
+    fn get(&mut self) -> &mut dyn ShardRead {
+        match self {
+            Self::Lent(client) => &mut **client,
+            #[cfg(any(test, feature = "measure"))]
+            Self::Owned(client) => &mut **client,
+        }
+    }
 }
 
 impl<'c> Renewal<'c> {
     /// A shard record must name the tenure session's active volume to renew the window.
     pub fn new<S: Store, L: WatermarkLog>(client: &'c mut Client<S, L>) -> Self {
         Self {
-            client,
+            client: Reader::Lent(client),
+            sent_at: None,
+            enrolled: None,
+            own: false,
+        }
+    }
+
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn owning<S: Store + 'c, L: WatermarkLog + 'c>(client: Client<S, L>) -> Self {
+        Self {
+            client: Reader::Owned(Box::new(client)),
             sent_at: None,
             enrolled: None,
             own: false,
@@ -157,8 +182,8 @@ impl<'c> Renewal<'c> {
 
     /// `enrolled_own` compares the enrolled and client reads using `Read<ShardRecord>` equality. With an enrolled
     /// read and `own == false`, each call reads the shard through the client. A match lets later calls reuse
-    /// [`Own::Matched`] for the same enrollment. A client read that differs answers [`Own::Foreign`] when it names
-    /// `session`'s tenure, else [`Own::Superseded`]; the next call rechecks the shard.
+    /// [`Own::Matched`] for the same enrollment.
+    /// A client read that differs answers [`Own::Foreign`] when it names `session`'s tenure or carries the enrolled read's version, else [`Own::Superseded`]; the next call rechecks the shard.
     ///
     /// # Errors
     ///
@@ -171,7 +196,7 @@ impl<'c> Renewal<'c> {
             return Ok(Own::Matched);
         }
         let read = enrolled.read();
-        let current = self.client.current(read.value().shard)?;
+        let current = self.client.get().current(read.value().shard)?;
         self.own = current == *read;
         Ok(if self.own {
             Own::Matched
@@ -196,13 +221,12 @@ impl<'c> Renewal<'c> {
         let Some(enrolled) = self.enrolled.as_ref() else {
             return Err(StoreError::Absent);
         };
-        let written = self.client.label(enrolled, (session, id), state)?;
+        let written = self.client.get().label(enrolled, (session, id), state)?;
         self.enrolled = Some(written);
         self.own = true;
         Ok(())
     }
 
-    #[cfg(test)]
     pub(crate) fn sent_at(&self) -> Option<u64> {
         self.sent_at
     }
@@ -210,6 +234,7 @@ impl<'c> Renewal<'c> {
     /// A naming answer renews the window from the pre-read serving-clock sample `sent_at`; `now_us` is the caller's
     /// turn time. `read` requires `tenancy.basis() == Some(Basis::Record)` to issue a shard read and step
     /// `tenancy`.
+    /// `read` returns `Ok(())` for a naming answer even when `Volume::authority_renewal` detects a latched device loss and rejects the renewal.
     ///
     /// # Errors
     ///
@@ -226,7 +251,10 @@ impl<'c> Renewal<'c> {
         }
         let sent_at = tenancy.sample(now_us);
         self.sent_at = Some(sent_at);
-        let read = self.client.read_shard(tenancy.session().shard(), sent_at);
+        let read = self
+            .client
+            .get()
+            .read_shard(tenancy.session().shard(), sent_at);
         #[cfg(test)]
         let read = plant::answered(tenancy, read, now_us);
         let naming = read
@@ -271,18 +299,7 @@ impl<'c> Renewal<'c> {
 
 #[cfg(test)]
 pub(crate) fn read_naming<P: Platform, D: Disk>(volume: &mut Volume<'_, '_, P, D>) {
-    let session = volume.tenure();
-    let (shard, target, active) = (session.shard(), session.target(), session.active());
-    let record = ShardRecord {
-        shard,
-        generation: target.generation,
-        owner: target.owner,
-        attempts: target.attempts,
-        active,
-        ..crate::storage::store_tests::record()
-    };
-    let record = crate::storage::store_tests::instance_reach(record);
-    let store = crate::storage::store_tests::planted(&record);
+    let store = crate::storage::store_tests::naming_store(volume.tenure());
     let mut client = crate::storage::store_tests::client(&store);
     Renewal::new(&mut client)
         .read(volume, 0)

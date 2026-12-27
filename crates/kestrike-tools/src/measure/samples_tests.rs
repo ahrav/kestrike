@@ -1,9 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 
-use super::{Op, Outcome, PHASES, Phase, PhaseName, Problem, Row, Samples, unanswered_fill};
+use super::{
+    Departure, Op, Outcome, PHASES, Phase, PhaseName, Problem, Row, Samples, unanswered_fill,
+};
 use crate::heap::asked;
 use crate::measure::reader::{self, FaultKind, Value};
 use crate::measure::sha256;
+use crate::measure::tape::Tape;
+use crate::measure::workload::Workload;
 
 const GOLDEN: &str = include_str!("../../tests/measure/samples.jsonl");
 const WORKLOAD: &[u8] = include_bytes!("../../tests/measure/workload.json");
@@ -173,6 +177,7 @@ fn words(op: Op, outcome: Outcome) -> (&'static str, &'static str) {
         Outcome::Acked => "acked",
         Outcome::Refused => "refused",
         Outcome::Error => "error",
+        Outcome::Mismatched => "mismatched",
     };
     (op, outcome)
 }
@@ -475,6 +480,7 @@ fn a_row_of_another_length_or_with_an_unknown_word_is_refused_with_its_number() 
         format!(r#"[{times},"fill",{key},{bytes},"miss"]"#),
         format!(r#"[{times},"get",{key},{bytes},"acked"]"#),
         format!(r#"[{times},"fill",{key},{bytes},"done"]"#),
+        format!(r#"[{times},"fill",{key},{bytes},"mismatched"]"#),
         format!(r#"[{times},"fill","{key}",{bytes},"acked"]"#),
         format!(r#"[{times},"fill",-1,{bytes},"acked"]"#),
         format!(r#"[{times},"fill",{key},1.5,"acked"]"#),
@@ -491,6 +497,40 @@ fn a_row_of_another_length_or_with_an_unknown_word_is_refused_with_its_number() 
             (number, Problem::Row),
             "{text}"
         );
+    }
+}
+
+/// A get reads `mismatched` as an outcome of its own in each phase that holds gets, and the same
+/// row written `error` reads `Error`. Every other row of the file reads as it does in the golden
+/// file.
+#[test]
+fn a_get_that_ended_mismatched_reads_as_its_own_outcome_beside_error() {
+    let golden = Samples::read(GOLDEN.as_bytes()).expect("the golden file reads");
+    for phase in [1, 2, 3] {
+        let (number, hit) = first(phase, "get", "hit");
+        for (word, outcome) in [
+            ("mismatched", Outcome::Mismatched),
+            ("error", Outcome::Error),
+        ] {
+            let row = Fields {
+                outcome: word.to_owned(),
+                ..hit.clone()
+            };
+            let text = replaced(number, &row.line());
+            let samples = Samples::read(text.as_bytes()).expect("the file reads");
+            let at = number - opens()[phase] - 1;
+            let read = samples.phases()[phase].rows()[at];
+            assert_eq!((read.op(), read.outcome()), (Op::Get, outcome), "{word}");
+            for (name, held) in ORDER.into_iter().zip(golden.phases()) {
+                let rows = samples.phase(name).expect("the phase reads").rows();
+                let others = |rows: &[Row]| -> Vec<Row> {
+                    let kept = |(index, _): &(usize, &Row)| name != ORDER[phase] || *index != at;
+                    let rows = rows.iter().enumerate().filter(kept);
+                    rows.map(|(_, row)| *row).collect()
+                };
+                assert_eq!(others(rows), others(held.rows()), "{name:?}");
+            }
+        }
     }
 }
 
@@ -1256,7 +1296,7 @@ fn a_header_of_a_32_byte_kind_reads_at_4096_bytes_and_is_refused_at_4097() {
 #[test]
 fn a_get_in_load_or_refill_is_refused_with_its_number() {
     for phase in [0, 4] {
-        for outcome in ["hit", "miss", "refused", "error"] {
+        for outcome in ["hit", "miss", "refused", "error", "mismatched"] {
             let line = row_line(phase, 0);
             let get = Fields {
                 op: "get".to_owned(),
@@ -1336,7 +1376,7 @@ fn a_command_us_before_begin_us_is_refused_in_refill_as_in_restart() {
 #[test]
 fn a_fill_whose_matching_get_did_not_miss_is_refused_at_its_line() {
     let ((miss_line, miss), (line, _)) = answered(1);
-    for outcome in ["hit", "refused", "error"] {
+    for outcome in ["hit", "refused", "error", "mismatched"] {
         let other = Fields {
             outcome: outcome.to_owned(),
             ..miss.clone()
@@ -1646,4 +1686,122 @@ fn each_new_pair_of_competing_refusals_reports_the_one_checked_first() {
         refused(&replaced(line, &reversed_and_early)),
         (line, Problem::TimeOrder)
     );
+}
+
+const QUICK: &str = concat!(
+    r#"{"kind":"quick","inputs":[],"sizes":{"object_bytes":[4096],"metadata_bytes":[64],"#,
+    r#""weights":[1],"large_object_bytes":4096,"volume_gib":1,"population_objects":4,"#,
+    r#""keys":"uniform"},"rates":{"concurrency":1,"requests_per_second":20,"miss_share":0.25,"#,
+    r#""raw_flush":false},"durations":{"steady_s":1,"saturation_s":1,"restart_span_s":2,"#,
+    r#""refill_cap_s":1},"seeds":[1]}"#
+);
+
+fn whole_run(workload: &Workload, left_out: usize) -> String {
+    let tape = Tape::of(workload, 1).expect("seed 1 is the workload's");
+    let mut text = format!(
+        "{{\"form\":1,\"kind\":\"quick\",\"seed\":1,\"workload_sha256\":\"{}\",\"run\":\"r\"}}\n",
+        workload.sha256()
+    );
+    let fills = |text: &mut String, from: u64| {
+        for key in tape.load() {
+            let at = from + key;
+            text.push_str(&format!(
+                "[{at},{at},{},\"fill\",{key},4096,\"acked\"]\n",
+                at + 1
+            ));
+        }
+    };
+    let gets = |text: &mut String, origin: u64, rows: Vec<(u64, u64)>| {
+        for (offset, key) in rows {
+            let at = origin + offset;
+            text.push_str(&format!(
+                "[{at},{at},{},\"get\",{key},4096,\"hit\"]\n",
+                at + 1
+            ));
+        }
+    };
+    text.push_str("{\"phase\":\"load\",\"begin_us\":10}\n");
+    fills(&mut text, 10);
+    text.push_str(
+        "{\"phase\":\"load\",\"end_us\":100}\n{\"phase\":\"steady\",\"begin_us\":1000}\n",
+    );
+    gets(&mut text, 1000, tape.open().take(20).collect());
+    text.push_str("{\"phase\":\"steady\",\"end_us\":2000000}\n");
+    text.push_str("{\"phase\":\"saturation\",\"begin_us\":2000000}\n");
+    let cycle = tape.saturation().cycle().take(6).zip(0u64..);
+    gets(
+        &mut text,
+        2_000_000,
+        cycle.map(|(key, at)| (at, key)).collect(),
+    );
+    text.push_str("{\"phase\":\"saturation\",\"end_us\":3000000}\n");
+    text.push_str("{\"phase\":\"restart\",\"begin_us\":3000000,\"command_us\":3000000}\n");
+    gets(
+        &mut text,
+        3_000_000,
+        tape.open().take(40 - left_out).collect(),
+    );
+    text.push_str("{\"phase\":\"restart\",\"end_us\":6000000}\n");
+    text.push_str("{\"phase\":\"refill\",\"begin_us\":6000000,\"command_us\":6000000}\n");
+    fills(&mut text, 6_000_000);
+    text.push_str("{\"phase\":\"refill\",\"end_us\":7000000}\n");
+    text
+}
+
+#[test]
+fn a_restart_takes_each_row_of_its_span_less_the_last_rows_inside_the_cutoff_s_slack() {
+    let workload = Workload::read(QUICK.as_bytes()).expect("the made workload reads");
+    let taped = |left_out: usize| {
+        let text = whole_run(&workload, left_out);
+        let samples = Samples::read(text.as_bytes()).expect("the made file reads");
+        samples.taped(&workload)
+    };
+    for left_out in 0..=3 {
+        assert_eq!(taped(left_out), Ok(()), "{left_out} rows left out");
+    }
+    let tape = Tape::of(&workload, 1).expect("seed 1 is the workload's");
+    let (offset, key) = tape.open().nth(36).expect("the open section holds 40 rows");
+    assert_eq!(offset, 1_800_000);
+    let missing = Departure::Missing {
+        phase: PhaseName::Restart,
+        section: "open",
+        row: 36,
+        key,
+    };
+    assert_eq!(taped(4), Err(missing));
+}
+
+#[test]
+fn a_file_of_a_seed_the_workload_does_not_list_has_no_tape() {
+    let workload = Workload::read(WORKLOAD).expect("the golden workload reads");
+    let other = GOLDEN.replacen("\"seed\":6", "\"seed\":7", 1);
+    let samples = Samples::read(other.as_bytes()).expect("the file reads");
+    assert_eq!(samples.taped(&workload), Err(Departure::Seed));
+    let golden = Samples::read(GOLDEN.as_bytes()).expect("the golden file reads");
+    assert_eq!(golden.taped(&workload), Ok(()));
+}
+
+#[test]
+fn gets_that_start_at_one_reading_pass_the_saturation_cycle_in_either_order() {
+    let workload = Workload::read(WORKLOAD).expect("the golden workload reads");
+    let (five, zero) = (
+        "[8500000,8500000,8700000,\"get\",5,1048576,\"hit\"]",
+        "[8500000,8500000,8700000,\"get\",0,1048576,\"hit\"]",
+    );
+    let all = lines();
+    let at = all.iter().position(|line| line == five).expect("the row");
+    assert_eq!(all[at + 1], zero);
+    let mut swapped = all.clone();
+    swapped.swap(at, at + 1);
+    let samples = Samples::read(joined(&swapped).as_bytes()).expect("the file reads");
+    assert_eq!(samples.taped(&workload), Ok(()));
+    let mut early = all;
+    early[at + 1] = zero.replacen("8500000,8500000", "8400000,8400000", 1);
+    let samples = Samples::read(joined(&early).as_bytes()).expect("the file reads");
+    let cycle = Departure::Cycle {
+        line: at + 2,
+        key: 0,
+        taped: 5,
+    };
+    assert_eq!(samples.taped(&workload), Err(cycle));
 }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-chaos-points-are-cataloged-seeded-and-absent-outside-test-builds-measure-binary",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of chaos-points-are-cataloged-seeded-and-absent-outside-test-builds. The crate holds a sixth binary source, kestrike-measure, which the feature measure builds without cfg(test) and which the census of the soak_cli scan leaves out by its manifest table. The invariant said that no non-test binary holds the catalog's mark or the control mark and that the scan searches each of its five non-test binaries. It now says that no non-test binary of a build without the feature measure holds either mark, that the scan searches the five binaries such a build makes, and, in a sentence that opens \"by the source, where the workspace job scans no build with that feature\", that no non-test binary of a build with the feature holds either mark, kestrike-measure among them, with the reason: the chaos! macro expands to false in every build without cfg(test), the catalog's mark and its two readers are cfg(test) items, and the control mark stands in a cfg(test) module. No point, catalog row, mark, scan or rule text changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "chaos-points-are-cataloged-seeded-and-absent-outside-test-builds",
+    "reason": "The record claimed a scan of every non-test binary while the scan's census leaves out one binary that is built without cfg(test). The restated clauses bound the scan to the builds it reads and state why a non-test binary of a build with the feature, the five the scan reads in a build without it and kestrike-measure, holds neither mark. The first clause keeps the words non-test binary: the test executables of a build without the feature are binaries that hold the control mark, as the invariant's clause on the scenario lookup states. The sentence on a build with the feature states its ground, the source: the workspace job builds and scans with no feature, no case reads the bytes of a binary built with the feature, one dev-profile build of kestrike-measure on aarch64 held neither mark, and the claim rests on the cfg attributes the sentence names."
+  }
+}

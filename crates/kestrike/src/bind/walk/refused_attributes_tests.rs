@@ -39,6 +39,7 @@ struct Copy(libc::pid_t);
 
 impl Copy {
     fn fork() -> Self {
+        crate::exact_child::child_only();
         let parent = libc::pid_t::try_from(std::process::id()).unwrap();
         // SAFETY: Between `fork` and termination, the child calls
         // `libc::prctl` to set its parent-death signal and otherwise calls
@@ -94,6 +95,7 @@ impl Holder {
     /// The open directory survives its process, so the holder inherits a
     /// descriptor for the exited process's `fd` directory.
     fn of(target: &Path) -> Self {
+        crate::exact_child::child_only();
         let exited = Copy::fork();
         let directory = File::open(format!("/proc/{}/fd", exited.id())).unwrap();
         drop(exited);
@@ -152,9 +154,9 @@ pub(super) fn walked(os: &Procfs<'_>, pid: u32, target: Node) -> Option<Vec<Node
         begun: boot_ticks(os.proc),
         walkers: 1,
     };
-    let found = Mutex::new(Some(Vec::new()));
+    let found = Mutex::new(Ok(Vec::new()));
     Walker::new(os, &queue, &|found| found == target, facts).walk(&found);
-    answer(found, true)
+    answer(found, Ok(())).ok()
 }
 
 /// `statx` through a table returns `ENOENT` both for a vacant number and

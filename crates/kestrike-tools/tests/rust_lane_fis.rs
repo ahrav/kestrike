@@ -134,6 +134,11 @@ fn the_fis_lane_builds_the_library_tests_before_its_campaign() {
             "127",
             "the fis-controller tool did not build for the campaign; see fis.txt",
         ),
+        (
+            "STUB_CAMPAIGN_EXIT",
+            "126",
+            "the fis-controller tool did not build for the campaign; see fis.txt",
+        ),
     ] {
         for file in ["at-campaign", "evidence/failure.txt"] {
             match fs::remove_file(fis.lane.path(file)) {
@@ -248,6 +253,10 @@ fn the_fis_campaign_budget_is_what_the_build_left_of_the_step() {
     let fis = Fis::new(&format!(
         "[ \"$1 $2\" != 'fis-controller --help' ] || {{ sleep 2; exit 0; }}\nprintf '%s\\n' \"$*\" >> \"$STUB_AT_CAMPAIGN\"\n[ \"${{2:-}}\" != campaign ] || {date} +%s > \"$STUB_AT_CAMPAIGN.second\"\n",
     ));
+    let launcher = fis.root.join("scripts/tool.sh");
+    let text = fs::read_to_string(&launcher).unwrap();
+    let delayed = format!("[ \"$1 $2\" != 'lane-read evidence' ] || sleep 3\n{text}");
+    fs::write(&launcher, delayed).unwrap();
     let (_, cargo) = STUB_CARGO.split_once('\n').unwrap();
     executable(
         &fis.lane.bin().join("cargo"),
@@ -272,8 +281,8 @@ fn the_fis_campaign_budget_is_what_the_build_left_of_the_step() {
     let [budget] = numbers(r"--budget-seconds (\d+)", &campaign);
     let allowance = step_seconds.checked_sub(120).unwrap();
     assert!(
-        budget <= allowance.checked_sub(4).unwrap(),
-        "both builds consume two seconds: {campaign}"
+        budget <= allowance.checked_sub(7).unwrap(),
+        "the evidence check consumes three seconds and both builds two: {campaign}"
     );
     let reached: i128 = fis.lane.read("at-campaign.second").trim().parse().unwrap();
     let spent = reached.checked_sub(began).unwrap();

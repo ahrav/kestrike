@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses-takeover-at-the-mark",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses, on what settles the ended-target handoff: the designated host's takeover at the mark of the parked target.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses",
+    "reason": "The invariant states it in the clause on the ended-target handoff's producer-missing. The stated alarm sets are unchanged."
+  }
+}

@@ -84,6 +84,7 @@ use super::support::{
     COMMIT, Document, Outcome, PYTHON, Part, Snapshot, Tree, array, document, items_of, object,
     snapshot, string, text_of, with_exit, with_text,
 };
+use crate::limit_support::Limit;
 use crate::pre_push_checks::push::{alive, fresh, process_id};
 use crate::scratch_support::{executable_on, scratch_root};
 use crate::stand_in::executable;
@@ -102,8 +103,9 @@ const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
 /// The replay treats a tool still running after 120 seconds as hung.
 const LIMIT: Duration = Duration::from_secs(120);
 
-/// The shell exits with `REFUSED` when `ulimit -v` fails. The replay fails a start that ends
-/// with this status.
+/// The shell of a limited start exits with `REFUSED` when its `ulimit` step fails, and the replay
+/// fails a limited start that returns `REFUSED`. The shell of an unlimited start executes the
+/// tool directly, so the replay compares `REFUSED` as the tool's exit status.
 const REFUSED: i32 = 125;
 
 /// The count of the rows for which [`conditional`] gives `false`.
@@ -765,15 +767,21 @@ fn limits_ahead(command: &mut Command, step: Step, ceiling: Option<u64>) {
     use std::os::unix::process::CommandExt as _;
 
     let raised = matches!(step, Step::Raised);
-    if let Some(ceiling) = ceiling {
-        under(command, if raised { ceiling / 2 } else { ceiling }, ceiling);
+    if let Some(hard_bytes) = ceiling {
+        let soft_ahead_of_the_raise = hard_bytes / 2;
+        let soft_bytes = if raised {
+            soft_ahead_of_the_raise
+        } else {
+            hard_bytes
+        };
+        under(command, soft_bytes, hard_bytes);
     }
     if !raised {
         return;
     }
-    // SAFETY: the closure runs in the child between fork and exec. It passes an `rlimit64` of
-    // its own frame to `getrlimit64` and `setrlimit64`. If a call fails, the closure reads
-    // `errno` immediately.
+    // SAFETY: the closure runs in the child between fork and exec, where it must take no lock
+    // and allocate nothing. Its calls are `getrlimit64` and `setrlimit64` on an `rlimit64` of its
+    // own frame. The closure reads `errno` immediately after a failed limit call.
     unsafe {
         command.pre_exec(|| {
             let mut limit = libc::rlimit64 {
@@ -792,7 +800,15 @@ fn limits_ahead(command: &mut Command, step: Step, ceiling: Option<u64>) {
     }
 }
 
-fn started_below(tree: &Tree, row: &Object, step: Step, ceiling: Option<u64>) -> (Outcome, bool) {
+/// The shell executes `program` behind its limit step. The replays pass the built tool, and
+/// [`probed`] passes a stand-in that reads its own limits.
+fn started_below(
+    tree: &Tree,
+    row: &Object,
+    step: Step,
+    ceiling: Option<u64>,
+    program: &OsStr,
+) -> (Outcome, bool) {
     assert_eq!(row.get("cwd").and_then(string), Some("<scratch>"));
     let search = std::env::var_os("PATH").expect("the test process has a search path");
     let kept = tree.root.parent().expect("a tree stands in its scratch");
@@ -803,7 +819,7 @@ fn started_below(tree: &Tree, row: &Object, step: Step, ceiling: Option<u64>) ->
         Step::Raised => None,
     };
     let mut script = match &shell_step {
-        Some((step, _)) => format!("{step} 2>/dev/null || exit {REFUSED}; exec \"$@\""),
+        Some((set, _)) => format!("{set} 2>/dev/null || exit {REFUSED}; exec \"$@\""),
         None => "exec \"$@\"".to_owned(),
     };
     for (number, name) in [(1, "stdout"), (2, "stderr")] {
@@ -814,7 +830,8 @@ fn started_below(tree: &Tree, row: &Object, step: Step, ceiling: Option<u64>) ->
     let words = items_of(row, "args").iter();
     let mut command = Command::new(executable_on("sh", &search));
     command
-        .args(["-c", &script, "sh", env!("CARGO_BIN_EXE_kestrike-tools")])
+        .args(["-c", &script, "sh"])
+        .arg(program)
         .arg(&tree.root)
         .arg(tool_of(row))
         .args(words.map(|word| tree.fill(string(word).expect("an argument is text"))))
@@ -951,7 +968,8 @@ impl Observation {
         planted(&tree, row);
         let before = snapshot(&tree.root);
         let step = limit.map_or(Step::Raised, Step::Both);
-        let (result, captured) = started_below(&tree, row, step, ceiling);
+        let tool = OsStr::new(env!("CARGO_BIN_EXE_kestrike-tools"));
+        let (result, captured) = started_below(&tree, row, step, ceiling, tool);
         Self {
             tree,
             before,
@@ -1164,22 +1182,37 @@ fn a_start_whose_shell_cannot_set_the_limit_fails_and_gives_no_result() {
     assert!(items_of(row, "written").is_empty());
     let ceiling = finite_ceiling();
     let limit = ceiling / 1024 + 1;
+    let within = ceiling - ceiling % 1024;
+    let taken = |step| probed(row, step, ceiling);
+    assert_eq!(taken(Step::Soft(limit - 1)), [Some(within), Some(ceiling)]);
+    assert_eq!(taken(Step::Both(limit - 1)), [Some(within); 2]);
+    let owed = |state: &str| {
+        format!("{START}{state}: the shell could not set an address space limit of {limit} KiB")
+    };
+    let both = || taken(Step::Both(limit));
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(both)) {
+        // If the child has permission to raise its hard limit, `Step::Both(limit)` sets both
+        // limits to `limit` KiB.
+        Ok(raised) => assert_eq!(raised, [limit.checked_mul(1024); 2]),
+        Err(said) => {
+            let said = said.downcast::<String>().expect("a panic with a message");
+            assert!(said.contains(&owed("closed")), "{said}");
+        }
+    }
+    let tool = OsStr::new(env!("CARGO_BIN_EXE_kestrike-tools"));
     for state in ["closed", "broken", "full"] {
         let row = found(state);
         assert_eq!(end(row, "stderr"), state);
         let tree = Tree::build(&document, row);
         tree.sources("chaos_judges");
         let before = snapshot(&tree.root);
-        let start = || started_below(&tree, row, Step::Soft(limit), Some(ceiling));
+        let start = || started_below(&tree, row, Step::Soft(limit), Some(ceiling), tool);
         let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
         let said = match refused {
             Ok((result, _)) => panic!("{state}: a refused limit gave exit {}", result.exit),
             Err(said) => *said.downcast::<String>().expect("a panic with a message"),
         };
-        let owed = format!(
-            "{START}{state}: the shell could not set an address space limit of {limit} KiB"
-        );
-        assert!(said.contains(&owed), "{said}");
+        assert!(said.contains(&owed(state)), "{said}");
         assert_eq!(
             snapshot(&tree.root),
             before,
@@ -1188,10 +1221,32 @@ fn a_start_whose_shell_cannot_set_the_limit_fails_and_gives_no_result() {
     }
 }
 
+/// The hard address space limit, in bytes, that a case sets in a forked child: 2^40 + 1, one byte
+/// above a multiple of the shell's kibibyte, capped by [`Limit::ceiling`] at the test process's
+/// own hard limit.
 fn finite_ceiling() -> u64 {
     const CEILING: u64 = (1 << 40) + 1;
-    let own = rustix::process::getrlimit(rustix::process::Resource::As).maximum;
-    own.map_or(CEILING, |own| own.min(CEILING))
+    Limit::AddressSpace.ceiling(CEILING)
+}
+
+/// `probed` starts a stand-in through [`started_below`], with `row`'s streams and with `ceiling`
+/// as the hard limit before `step`. `probed` returns the soft and hard address space limits, in
+/// that order, that the stand-in reads from its own `/proc/self/limits`.
+///
+/// # Panics
+///
+/// `probed` panics if [`started_below`] panics, if the stand-in exits with a nonzero status, or
+/// if [`Limit::shown`] returns an error.
+fn probed(row: &Object, step: Step, ceiling: u64) -> [Option<u64>; 2] {
+    let tree = Tree::empty();
+    let kept = tree.root.parent().expect("a tree stands in its scratch");
+    let probe = kept.join("probe");
+    executable(&probe, "#!/bin/sh\nexec cat /proc/self/limits\n");
+    let (reader, _) = started_below(&tree, row, step, Some(ceiling), probe.as_os_str());
+    let said = String::from_utf8_lossy(&reader.stderr);
+    assert_eq!(reader.exit, 0, "{said}");
+    let shown = Limit::AddressSpace.shown(&reader.stdout);
+    shown.unwrap_or_else(|fault| panic!("{fault}"))
 }
 
 #[test]
@@ -1214,23 +1269,12 @@ fn an_unlimited_start_below_a_finite_hard_limit_gives_the_recorded_completion() 
 
 #[test]
 fn an_unlimited_start_sets_its_soft_limit_to_a_finite_hard_limit() {
+    let (document, _) = document(NAME);
+    let captured = |row: &&Object| end(row, "stdout").is_empty() && end(row, "stderr").is_empty();
+    let row = document.rows().find(captured);
+    let row = row.expect("the file holds a row whose output streams are files");
     let ceiling = finite_ceiling();
-    let mut probe = Command::new("cat");
-    probe.arg("/proc/self/limits");
-    limits_ahead(&mut probe, Step::Raised, Some(ceiling));
-    let shown = crate::restart::bounded(probe, LIMIT);
-    let text = String::from_utf8_lossy(&shown.stdout);
-    let row = text
-        .lines()
-        .find_map(|line| line.strip_prefix("Max address space"));
-    let read: Vec<&str> = row.unwrap_or_default().split_whitespace().collect();
-    let bytes = ceiling.to_string();
-    assert_eq!(
-        read,
-        [bytes.as_str(), bytes.as_str(), "bytes"],
-        "{text}{}",
-        String::from_utf8_lossy(&shown.stderr)
-    );
+    assert_eq!(probed(row, Step::Raised, ceiling), [Some(ceiling); 2]);
 }
 
 #[test]

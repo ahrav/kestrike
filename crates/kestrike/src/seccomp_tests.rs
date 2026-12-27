@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -526,7 +527,7 @@ fn a_listener_install_behind_a_filter_that_answers_f_getfd_with_ebadf_returns_it
 #[test]
 fn the_openat_0_case_passes_under_rust_backtrace() {
     let id = "seccomp_tests::a_plain_install_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves_descriptor_0";
-    let outcome = ExactChild::spawn(id, &[("RUST_BACKTRACE", "1")])
+    let outcome = ExactChild::spawn(id, &[("RUST_BACKTRACE", OsStr::new("1"))])
         .expect("the case's child spawns")
         .finish(Instant::now() + CHILD_DEADLINE);
     assert!(exact_child::credited(id, &outcome), "{outcome:?}");
@@ -720,11 +721,16 @@ fn a_plain_install_refuses_a_status_number_that_names_a_file_outside_procfs_or_a
     );
 }
 
-/// The memfd supplies a regular file outside procfs.
+/// The memfd supplies a regular file outside procfs. A kernel older than `MFD_NOEXEC_SEAL`
+/// refuses the flag with `EINVAL`, so `anonymous` retries with `MFD_CLOEXEC` alone.
 fn anonymous() -> fs::File {
     // SAFETY: `memfd_create` requires the name pointer to remain valid
     // through the terminating NUL until the call returns.
-    let made = unsafe { libc::memfd_create(c"outside".as_ptr(), libc::MFD_CLOEXEC) };
+    let created = |flags| unsafe { libc::memfd_create(c"outside".as_ptr(), flags) };
+    let mut made = created(libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL);
+    if made < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+        made = created(libc::MFD_CLOEXEC);
+    }
     assert!(
         made >= 0,
         "premise: the case makes a memory file: {}",
@@ -868,7 +874,7 @@ const OPENS: &[libc::c_long] = &[
 
 /// A filter that reports each call whose number is in `calls` to its
 /// listener.
-fn reporting(calls: &[libc::c_long]) -> Vec<libc::sock_filter> {
+pub(crate) fn reporting(calls: &[libc::c_long]) -> Vec<libc::sock_filter> {
     answering_each(calls, libc::SECCOMP_RET_USER_NOTIF)
 }
 

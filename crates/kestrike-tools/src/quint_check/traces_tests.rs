@@ -202,14 +202,15 @@ fn changed(
 }
 
 fn copied(from: &Path, to: &Path) {
-    let mut committed = File::open(from).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
+    let committed = crate::quint_check::sweep_tests::path_bytes(from)
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
     let mut copy = File::options()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(to)
         .unwrap();
-    io::copy(&mut committed, &mut copy).unwrap();
+    std::io::Write::write_all(&mut copy, &committed).unwrap();
 }
 
 #[test]
@@ -261,6 +262,7 @@ fn a_directory_binds_or_is_refused_at_its_first_fault() {
             }
         }
         let trace = text(get(row, "trace"));
+        assert!(crate::paths::single(trace.as_ref()), "{row:?}");
         let path = directory.join(format!("{trace}{ENDING}"));
         let original = fs::read_to_string(&path).unwrap();
         let extra = directory.join(format!("extra{ENDING}"));
@@ -1099,6 +1101,11 @@ fn the_reader_refuses_a_pipe_a_nul_byte_a_grown_file_and_a_failed_close() {
         sized(io::Cursor::new(vec![7u8; 4]), 4, path),
         Ok(vec![7; 4])
     );
+    let mut shrunk = io::Cursor::new(vec![7u8; 3]);
+    let found = sized(&mut shrunk, 4, path).unwrap_err();
+    assert_eq!(found, Refusal("p shrank while it was read".into()));
+    assert_eq!(shrunk.position(), 3);
+    assert_eq!(sized(io::Cursor::new(Vec::new()), 0, path), Ok(Vec::new()));
     #[cfg(target_os = "linux")]
     if fs::metadata("/proc/self/status").is_ok_and(|status| status.len() == 0) {
         let status = Path::new("/proc/self/status");

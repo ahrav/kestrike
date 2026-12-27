@@ -332,14 +332,14 @@ pub(super) fn capture(mut command: Command, state: &Path, row: &Value, console: 
 
 #[test]
 fn the_final_group_stop_collects_a_term_ignoring_pipe_writer_after_the_leader_exits() {
-    use crate::genmc_declaration::Scratch;
+    use crate::genmc_declaration::Stage;
     use std::os::unix::fs::DirBuilderExt;
     if !alone(
         "guest_binder::sleeping::the_final_group_stop_collects_a_term_ignoring_pipe_writer_after_the_leader_exits",
     ) {
         return;
     }
-    let scratch = Scratch::new("guest-writer");
+    let scratch = Stage::new("guest-writer");
     let state = scratch.path().join("state");
     fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
     let row = kestrike_tools::json::parse(r#"{"name":"surviving writer","state":{"grandchild.pid":"<child>"},"sleep":{"ignores_term":false,"children":[true],"streams":[true,true]}}"#).unwrap();

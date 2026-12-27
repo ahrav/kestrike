@@ -13,12 +13,13 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::fis_support::absent;
+use crate::locale_support::turkish;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::Lane;
 use crate::rust_lane::suite::{RUSTC, body, first, made};
 use crate::rust_lane::tool;
-use crate::rust_lane_deadline::{await_untracked, cut, lane_script, tracked};
+use crate::rust_lane_deadline::{PAIR, await_untracked, cut, lane_script, tracked};
 use crate::rust_lane_workflows::workflow::workflow_jobs;
 use kestrike_tools::json::{self, Text, Value};
 
@@ -33,22 +34,25 @@ type Case<'a> = (&'a str, Vec<(&'a str, String)>, Vec<(String, bool)>);
 const FEATURES: [&str; 3] = [
     "tree --locked --workspace --prefix none --format {p} [{f}]",
     "tree --locked --workspace --prefix none --format {p} [{f}] --exclude campaign-supervisor --exclude \
-     kept-threads --exclude kestrike-aws --exclude kestrike-tools --exclude sim-host --exclude source-anchors \
-     --exclude spdk-sys --exclude unit-test-attribute",
+     kept-threads --exclude kestrike-aws --exclude kestrike-c --exclude kestrike-tools --exclude sim-host \
+     --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute",
     "tree --locked --workspace --prefix none --format {p} [{f}] --exclude campaign-supervisor --exclude \
-     kept-threads --exclude kestrike-aws --exclude sim-host --exclude spdk-sys --exclude unit-test-attribute",
+     kept-threads --exclude kestrike-aws --exclude kestrike-c --exclude sim-host --exclude spdk-sys \
+     --exclude unit-test-attribute",
 ];
 
-const BUILDS: [&str; 7] = [
+const BUILDS: [&str; 8] = [
     "test --locked --workspace --no-run --test sim_worker",
     "test --locked --workspace --no-run --test net_unit",
     "test --locked --workspace --no-run --test failover_unit",
     "test --locked --workspace --no-run --test storage_unit",
+    "test --locked --workspace --no-run --test cell_unit",
     "test --locked --workspace --no-run --lib --exclude campaign-supervisor --exclude kept-threads \
-     --exclude kestrike-aws --exclude kestrike-tools --exclude sim-host --exclude source-anchors \
-     --exclude spdk-sys --exclude unit-test-attribute",
+     --exclude kestrike-aws --exclude kestrike-c --exclude kestrike-tools --exclude sim-host \
+     --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute",
     "test --locked --workspace --no-run --lib --exclude campaign-supervisor --exclude kept-threads \
-     --exclude kestrike-aws --exclude sim-host --exclude spdk-sys --exclude unit-test-attribute",
+     --exclude kestrike-aws --exclude kestrike-c --exclude sim-host --exclude spdk-sys \
+     --exclude unit-test-attribute",
     "test --locked --workspace --no-run --message-format=json-render-diagnostics",
 ];
 
@@ -69,10 +73,24 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
         .parse()
         .expect("the bound is a count");
     assert!(
-        mib < 12 << 10,
-        "the bound stands under a build runner's memory maximum of 12 GiB"
+        mib < 16 << 10,
+        "the bound stands under the memory maximum of 16 GiB that a build runner of this lane gives its service"
     );
     let at = mib << 10;
+    let remedy_line = first(r#"(?m)^COMPILER_REMEDY="([^"\n]+)"$"#, &script);
+    for named in [
+        "the compile of Kestrike's whole module tree to shrink",
+        "test support",
+        "each target of the tree compiles again",
+    ] {
+        assert!(
+            remedy_line[1].contains(named),
+            "the remedy names {named}: {}",
+            &remedy_line[1]
+        );
+    }
+    let remedy = format!("; {}", &remedy_line[1]);
+    let remedy_line = remedy_line[0].to_owned();
     let row = |kib: u64| format!("cargo\texit 0\t{kib}\n");
     let said = |step: &str, figure: u64, word: &str| {
         format!(
@@ -131,7 +149,7 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
             }
             let program = format!(
                 "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"summary: ${{1#- }}\"; }}\n\
-                 EVIDENCE={}\nCOMPILER_PEAK_MIB={mib}\ncompiler_bound() {{{bound}\n}}\ncompiler_bound first second\n",
+                 EVIDENCE={}\nCOMPILER_PEAK_MIB={mib}\n{remedy_line}\ncompiler_bound() {{{bound}\n}}\ncompiler_bound first second\n",
                 shell_word(&evidence)
             );
             let mut command = bash(&lane, &program);
@@ -182,12 +200,174 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
             for (line, (expected, fails)) in logged.iter().zip(read) {
                 assert!(line.starts_with(expected.as_str()), "{shown}");
                 assert_eq!(line.ends_with(&ran), *fails && jobs != Some("2"), "{shown}");
+                let stated = line.strip_suffix(&ran).unwrap_or(line);
+                let above = expected.contains(" above its bound of ");
+                assert_eq!(
+                    stated.ends_with(&remedy),
+                    above && jobs == Some("2"),
+                    "{shown}"
+                );
                 if !expected.ends_with(": ") {
-                    assert_eq!(line.strip_suffix(&ran).unwrap_or(line), expected, "{shown}");
+                    assert_eq!(
+                        stated.strip_suffix(&remedy).unwrap_or(stated),
+                        expected,
+                        "{shown}"
+                    );
                 }
             }
         }
     }
+}
+
+#[test]
+fn a_build_step_that_fails_states_its_peak_and_its_remedy_ahead_of_the_lane_s_failure() {
+    if tool::host().is_none() {
+        return;
+    }
+    let script = lane_script();
+    let (bound, step) = (body(&script, "compiler_bound"), body(&script, "step"));
+    let mib: u64 = first(r"(?m)^COMPILER_PEAK_MIB=(\d+)$", &script)[1]
+        .parse()
+        .expect("the bound is a count");
+    let at = mib << 10;
+    let remedy_line = first(r#"(?m)^COMPILER_REMEDY="([^"\n]+)"$"#, &script);
+    let remedy = format!("; {}", &remedy_line[1]);
+    let said = |end: &str, figure: u64, word: &str| {
+        format!(
+            "the largest process of the build-net step, cargo ({end}) peaked at {figure} MiB resident, {word} its bound of {mib} MiB"
+        )
+    };
+    let other = "; the bound is judged on two Cargo jobs, and this build ran on 8";
+    let cases: [(&str, Option<String>, &str, Option<String>); 6] = [
+        (
+            "build-net-peak.txt",
+            Some(format!("cargo\texit 101\t{}\n", at + 1)),
+            "2",
+            Some(format!("{}{remedy}", said("exit 101", mib + 1, "above"))),
+        ),
+        (
+            "build-net-peak.txt",
+            Some(format!("cargo\tsignal 9\t{}\n", at + 1)),
+            "2",
+            Some(format!("{}{remedy}", said("signal 9", mib + 1, "above"))),
+        ),
+        (
+            "build-net-peak.txt",
+            Some(format!("cargo\texit 101\t{at}\n")),
+            "2",
+            Some(said("exit 101", mib, "within")),
+        ),
+        (
+            "build-net-peak.txt",
+            None,
+            "2",
+            Some("no peak resident memory recorded: No such file or directory: ".to_owned()),
+        ),
+        (
+            "build-net-peak.txt",
+            Some(format!("cargo\texit 101\t{}\n", at + 1)),
+            "8",
+            Some(format!("{}{other}", said("exit 101", mib + 1, "above"))),
+        ),
+        (
+            "other-peak.txt",
+            Some(format!("cargo\texit 101\t{}\n", at + 1)),
+            "2",
+            None,
+        ),
+    ];
+    let lane = Lane::new();
+    for (count, (record, row, jobs, verdict)) in cases.into_iter().enumerate() {
+        let evidence = lane.path(&format!("evidence-{count}"));
+        made(&evidence);
+        let written = row.map_or_else(String::new, |row| {
+            format!(
+                "printf %s {} > \"$PEAK_RSS_RECORD\"; ",
+                shell_word(row.as_ref())
+            )
+        });
+        let build = format!("{written}echo 'error: the unit does not compile'; exit 101");
+        let program = format!(
+            "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"summary: ${{1#- }}\"; }}\n\
+             EVIDENCE={}\nCOMPILER_PEAK_MIB={mib}\n{}\ncompiler_bound() {{{bound}\n}}\nstep() {{{step}\n}}\n\
+             step build-net env PEAK_RSS_RECORD=\"$EVIDENCE/{record}\" bash -c {}\necho behind the step\n",
+            shell_word(&evidence),
+            &remedy_line[0],
+            shell_word(build.as_ref()),
+        );
+        let mut command = bash(&lane, &program);
+        command.current_dir(top()).env("CARGO_BUILD_JOBS", jobs);
+        let judged = lane.run(command);
+        let shown = format!("case {count}: {judged:?}");
+        let mut lines = judged.stdout.lines();
+        let took = lines.next().unwrap_or_default();
+        assert!(
+            took.starts_with("build-net took ") && took.ends_with(" s"),
+            "{shown}"
+        );
+        assert_eq!(
+            lines.next(),
+            Some("error: the unit does not compile"),
+            "{shown}"
+        );
+        if let Some(verdict) = verdict {
+            let stated = lines.next().unwrap_or_default();
+            match verdict.strip_suffix(": ") {
+                Some(_) => assert!(stated.starts_with(&verdict), "{shown}"),
+                None => assert_eq!(stated, verdict, "{shown}"),
+            }
+        }
+        assert_eq!(
+            (
+                lines.next(),
+                lines.next(),
+                judged.code,
+                judged.stderr.as_str()
+            ),
+            (
+                Some("build-net failed; see build-net.txt in the evidence"),
+                None,
+                Some(1),
+                ""
+            ),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
+fn a_build_step_that_fails_states_its_failure_where_the_peak_s_check_does_not_answer() {
+    let script = lane_script();
+    let (bound, step) = (body(&script, "compiler_bound"), body(&script, "step"));
+    assert_eq!(bound.matches("limited=(timeout 30s)").count(), 1, "{bound}");
+    let lane = Lane::new();
+    let (root, evidence) = (lane.path("root"), lane.path("evidence"));
+    made(&root.join("scripts"));
+    made(&evidence);
+    executable(&root.join("scripts/tool.sh"), "#!/bin/sh\nexec sleep 600\n");
+    let program = format!(
+        "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"summary: ${{1#- }}\"; }}\n\
+         EVIDENCE={}\nCOMPILER_PEAK_MIB=1\nCOMPILER_REMEDY=remedy\ncompiler_bound() {{{bound}\n}}\nstep() {{{step}\n}}\n\
+         step build-net env PEAK_RSS_RECORD=\"$EVIDENCE/build-net-peak.txt\" false\n",
+        shell_word(&evidence),
+    );
+    let mut command = bash(&lane, &program);
+    command.current_dir(&root).env("CARGO_BUILD_JOBS", "2");
+    let began = Instant::now();
+    let judged = lane.run_within(command, Duration::from_secs(300));
+    let lines: Vec<&str> = judged.stdout.lines().collect();
+    assert_eq!(
+        (&lines[1..], judged.code),
+        (
+            &[
+                "the peak record of the build-net step gave no verdict inside 30 s",
+                "build-net failed; see build-net.txt in the evidence"
+            ][..],
+            Some(1)
+        ),
+        "{judged:?}"
+    );
+    assert!(began.elapsed() >= Duration::from_secs(30), "{judged:?}");
 }
 
 /// The stand-in Cargo of the feature comparison: a `tree` call prints the file `part` of
@@ -775,7 +955,11 @@ fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
         let minutes: u64 = found[1].parse().expect("the minutes are a count");
         format!("deadline {}s ", minutes * LISTING_MINUTE)
     });
-    let bound = first(r"(?m)^COMPILER_PEAK_MIB=\d+$", &script)[0].to_owned();
+    let bound = first(
+        r#"(?m)^COMPILER_PEAK_MIB=\d+\nCOMPILER_REMEDY="[^"\n]+"$"#,
+        &script,
+    )[0]
+    .to_owned();
     let program = format!(
         "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{bound}\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
          trap 'echo \"$SECONDS\" > \"$EVIDENCE/../seconds\"' EXIT\n{cut}trap on_signal TERM INT\n{scaled}\
@@ -863,6 +1047,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
         "build-net",
         "build-failover",
         "build-storage",
+        "build-cell",
         "build-library",
         "build-tools-library",
         "build",
@@ -871,6 +1056,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
     .map(|step| listed.evidence(&format!("{step}.txt")))
     .collect();
     let expected = [
+        finished.to_owned(),
         finished.to_owned(),
         finished.to_owned(),
         finished.to_owned(),
@@ -891,6 +1077,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
         "build-net",
         "build-failover",
         "build-storage",
+        "build-cell",
         "build-library",
         "build-tools-library",
         "build",
@@ -902,7 +1089,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
     }
     let record = record(lane);
     let summary = format!(
-        r"\A(- the largest process of the build(-worker|-net|-failover|-storage|-library|-tools-library)? step, cargo \(exit 0\) peaked at \d+ MiB resident, within its bound of \d+ MiB\n){{7}}- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, a copy that keeps the time of the build record {}\n\z",
+        r"\A(- the largest process of the build(-worker|-net|-failover|-storage|-cell|-library|-tools-library)? step, cargo \(exit 0\) peaked at \d+ MiB resident, within its bound of \d+ MiB\n){{8}}- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, a copy that keeps the time of the build record {}\n\z",
         regex::escape(&record.display().to_string())
     );
     first(&summary, &lane.read("summary.md"));
@@ -957,9 +1144,15 @@ fn a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline() {
         listed.calls,
         stable_calls(&BUILDS, &["test --locked --workspace -- --list"])
     );
-    let stopped =
-        format!("    Finished the test profile\ndeadline: cargo passed {limit}s; stopping it\n");
-    assert_eq!(listed.evidence("list.txt"), stopped);
+    // The tool gives the write of its limit line one second and goes on to its stop, so the line
+    // stands behind the listing's own line or is absent. `exit.txt` holds the stop either way.
+    let finished = "    Finished the test profile\n";
+    let stopped = format!("{finished}deadline: cargo passed {limit}s; stopping it\n");
+    let list = listed.evidence("list.txt");
+    assert!(
+        list == stopped || list == finished,
+        "list.txt holds another line than the listing's and the tool's limit line: {list}"
+    );
     assert_eq!(
         listed.ran.stdout.lines().last(),
         Some(format!("::error::{reason}").as_str())
@@ -1054,6 +1247,7 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
             "build-net",
             "build-failover",
             "build-storage",
+            "build-cell",
             "build-library",
             "build-tools-library",
             "build",
@@ -1142,7 +1336,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     let lane_text = body(&script, "workspace");
     let run = "\n  runner_variable\n  RUN=(env \"$RUNNER=$BUILT . peak-rss run\" PEAK_RSS_RECORD=\"$EVIDENCE/peak-rss.txt\" \
                WEAKEN_BUILD_RECORD=\"$record\" \"${HELD[@]}\"\n    \"${STABLE_CARGO[@]}\" test --locked --workspace \
-               --no-fail-fast)\n  rm -f \"$EVIDENCE/peak-rss.txt\"\n  judge 140m --cfg ordinary\n";
+               --no-fail-fast)\n  rm -f \"$EVIDENCE/peak-rss.txt\"\n  judge 123m --cfg ordinary\n";
     assert!(lane_text.contains(run), "{lane_text}");
     first(
         r"\n  suite_hold\n(?:  #[^\n]*\n)*  runner_variable\n",
@@ -1192,7 +1386,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     );
     let again = body(&script, "unheld_case");
     let second: u64 = first(
-        r#"\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib -- --exact \\\n    "\$\{MOUNT_CASE\[@\]\}" --show-output >&"\$log" 2>&1 \{log\}>&- \|\| code=\$\?\n"#,
+        r#"\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib \\\n    --exclude kestrike-c -- --exact "\$\{MOUNT_CASE\[@\]\}" --show-output >&"\$log" 2>&1 \{log\}>&- \|\| code=\$\?\n"#,
         again,
     )[1]
         .parse()
@@ -1212,12 +1406,13 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     );
     first(r"\nLIBRARY_PEAK_MIB=\d+\n", &script);
     first(
-        r"\nUNIT_TEST_PROCESSES=\('kestrike-\[0-9a-f\]\+' 'net_unit-\[0-9a-f\]\+' 'failover_unit-\[0-9a-f\]\+' 'storage_unit-\[0-9a-f\]\+'\)\n",
+        r"\nUNIT_TEST_PROCESSES=\('kestrike-\[0-9a-f\]\+' 'net_unit-\[0-9a-f\]\+' 'failover_unit-\[0-9a-f\]\+' 'storage_unit-\[0-9a-f\]\+' 'cell_unit-\[0-9a-f\]\+'\)\n",
         &script,
     );
     let bound = body(&script, "peak_bound");
-    let checked = "for process in \"${UNIT_TEST_PROCESSES[@]}\"; do\n    verdict=$(bash scripts/tool.sh peak-rss check \
-                   \"$EVIDENCE/peak-rss.txt\" \"$process\" \"$LIBRARY_PEAK_MIB\")";
+    let checked = "for process in \"${UNIT_TEST_PROCESSES[@]}\"; do\n    verdict=$(bash scripts/tool.sh peak-rss own \
+                   \"$EVIDENCE/peak-rss.txt\" \"$process\" \"$LIBRARY_PEAK_MIB\" \\\n      \
+                   \"$LIBRARY_TREE_PEAK_MIB\")";
     assert!(bound.contains(checked), "{bound}");
     assert!(bound.contains("|| fail \"$verdict\""), "{bound}");
     let program = body(&script, "runner_variable");
@@ -1232,6 +1427,63 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
         "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\ntarget/tools/aarch64-unknown-linux-gnu/debug/kestrike-tools\n",
     );
     assert_eq!((ran.code, ran.stdout.as_str()), expected, "{}", ran.stderr);
+}
+
+/// The `printf` override makes the uppercase host target empty, exercising `runner_variable`'s
+/// error path.
+#[test]
+fn the_runner_variable_holds_ascii_capitals_under_a_turkish_locale_and_an_empty_name_is_refused() {
+    let lane = Lane::new();
+    executable(&lane.bin().join("rustc"), RUSTC);
+    let script = lane_script();
+    let function = format!(
+        "fail() {{ echo \"$1\" >&2; exit 1; }}\nSTABLE=1.99.0\nrunner_variable() {{{}\n}}\n",
+        body(&script, "runner_variable")
+    );
+    let emptied =
+        format!("{function}printf() {{ :; }}\nrunner_variable\necho \"reached $RUNNER\"\n");
+    let ran = lane.run(bash(&lane, &emptied));
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(1),
+            "",
+            "the host target aarch64-unknown-linux-gnu has no upper-case form in the C locale, so \
+             Cargo's runner variable has no name\n"
+        )
+    );
+    let Some(locale) = turkish(lane.dir()) else {
+        return;
+    };
+    let mut named = bash(
+        &lane,
+        &format!("{function}runner_variable\necho \"$RUNNER\"\n"),
+    );
+    named.envs(locale.iter().map(|(name, value)| (name, value)));
+    let ran = lane.run(named);
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(0),
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n",
+            ""
+        )
+    );
+    let attributed = format!(
+        "declare -l LC_ALL\ndeclare -p LC_ALL\n{function}runner_variable\necho \"$RUNNER\"\n"
+    );
+    let mut attributed = bash(&lane, &attributed);
+    attributed.envs(locale.iter().map(|(name, value)| (name, value)));
+    let ran = lane.run(attributed);
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(0),
+            "declare -xl LC_ALL=\"tr_TR.UTF-8\"\nCARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n",
+            ""
+        ),
+        "a lowercase attribute on LC_ALL"
+    );
 }
 
 #[test]
@@ -1254,6 +1506,10 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
     let lane = Lane::new();
     made(&lane.path("evidence"));
     let no_host = regex::escape("rustc +1.99.0 -vV names no host target\n");
+    let other = "rustc +1.99.0 -vV names a host target of another form than lowercase letters, \
+                 digits, `_` and `-`: ";
+    let two = regex::escape(&format!("{other}$'a-b\\nc-d'\n"));
+    let slash = regex::escape(&format!("{other}a/b\n"));
     let command = r#"rust-lane\.sh failed at line \d+: host=\$\(rustc "\+\$STABLE" -vV \| sed -n 's/\^host: //p'\)\n"#;
     for (case, stand_in, reason, once) in [
         (
@@ -1263,6 +1519,18 @@ fn a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_r
             true,
         ),
         ("rustc fails", "exit 1", command, false),
+        (
+            "two host lines",
+            "echo 'host: a-b'; echo 'host: c-d'",
+            two.as_str(),
+            true,
+        ),
+        (
+            "a host with a slash",
+            "echo 'host: a/b'",
+            slash.as_str(),
+            true,
+        ),
     ] {
         let rustc = lane.bin().join("rustc");
         fs::remove_file(&rustc).expect("the lane's rustc is removed");
@@ -1307,6 +1575,7 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
         cleared(&evidence, true);
         let checkout = lane.path(name);
         made(&checkout);
+        tool::evidenced(&checkout);
         let mut command = lane.command("bash");
         command
             .arg(top().join("scripts/rust-lane.sh"))
@@ -1392,6 +1661,122 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
         );
         let text = fs::read_to_string(&record).expect("the record reads");
         first(r"\Aspaced-[0-9a-f]+\texit 0\t[0-9]+\n", &text);
+    }
+}
+
+/// `owner_fixture` writes under `root` a package `kestrike-aws` with no dependency, a workspace of its own, and
+/// one binary, `kestrike-owner`, which prints `built by cargo with N variables patches=` and [`PAIR`] on
+/// standard error for the N variables of its environment and exits 2.
+fn owner_fixture(root: &Path) {
+    made(root);
+    made(&root.join("src"));
+    fresh(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"kestrike-aws\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [[bin]]\nname = \"kestrike-owner\"\npath = \"src/main.rs\"\n\n[workspace]\n",
+    );
+    fresh(
+        &root.join("Cargo.lock"),
+        "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\n\
+         version = 4\n\n[[package]]\nname = \"kestrike-aws\"\nversion = \"0.0.0\"\n",
+    );
+    fresh(
+        &root.join("src/main.rs"),
+        &format!(
+            "fn main() {{\n    eprintln!(\"built by cargo with {{}} variables patches={{}}\", \
+             std::env::vars_os().count(), {PAIR:?});\n    std::process::exit(2);\n}}\n"
+        ),
+    );
+}
+
+/// The workspace lane starts the lab-built owner binary through Cargo, so it starts the file Cargo built for
+/// the package and no file left where a build without a target triple puts the binary. The lane's own line,
+/// taken from its text, runs behind the lane's `fail`, `step` and `runner_variable` over the pinned
+/// stable's Cargo and a fixture package whose binary states the count of its environment's variables; the
+/// launcher is a stand-in that starts the tools' binary Cargo built for this test executable. With the
+/// host triple named as Cargo's build target, and with no target named, the probe passes on the built binary's
+/// line, which counts no variable and ends with a pair of digests, while a stand-in that prints another line and
+/// exits 2 stands at the host
+/// path ahead of the start. Under the triple the stand-in keeps its bytes: Cargo wrote the binary elsewhere.
+#[test]
+fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_host_path() {
+    let stable = pinned_stable();
+    let Some((cargo, host)) = pinned_cargo(
+        &stable,
+        "the case builds a fixture package with the pinned stable's Cargo",
+    ) else {
+        return;
+    };
+    let script = lane_script();
+    let start = first(
+        r#"\n  (step lab-line deadline 1m bash scripts/tool\.sh lane-probe pair 2 '' "\$lab_line" env "\$RUNNER=env -i nice -n 0" "\$\{lab\[@\]\}" run [^\n]+)\n"#,
+        body(&script, "workspace"),
+    )[1]
+    .to_owned();
+    let functions = cut(&script, &["fail", "step", "runner_variable"]);
+    let program = format!(
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}deadline() {{ shift; \"$@\"; }}\nrunner_variable\n\
+         lab=(env CARGO_TARGET_DIR=\"$LAB\" CARGO_BUILD_BUILD_DIR=\"$LAB\" cargo \"+$STABLE\")\n\
+         lab_line='built by cargo with 0 variables patches='\nset -o noclobber\n{start}\n"
+    );
+    let left = "#!/bin/sh\necho 'left at the host path' >&2\nexit 2\n";
+    let rows = [
+        (
+            "the host triple named as the build target",
+            Some(host.as_str()),
+        ),
+        ("no build target named", None),
+    ];
+    for (row, target) in rows {
+        let lane = Lane::new();
+        for program in [cargo.clone(), cargo.with_file_name("rustc")] {
+            let stand_in = lane
+                .bin()
+                .join(program.file_name().expect("a program has a name"));
+            executable(
+                &stand_in,
+                &format!(
+                    "#!/usr/bin/env bash\nexec {} \"$@\"\n",
+                    shell_word(&program)
+                ),
+            );
+        }
+        let package = lane.path("package");
+        owner_fixture(&package);
+        made(&package.join("scripts"));
+        executable(
+            &package.join("scripts/tool.sh"),
+            &format!(
+                "#!/bin/bash\nexec {} . \"$@\"\n",
+                shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
+            ),
+        );
+        let lab = lane.path("lab");
+        made(&lab);
+        made(&lab.join("debug"));
+        let standing = lab.join("debug/kestrike-owner");
+        executable(&standing, left);
+        let mut command = bash(&lane, &program);
+        command
+            .current_dir(&package)
+            .envs(tool::homes())
+            .env("STABLE", &stable)
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .env("LAB", &lab)
+            .env_remove("CARGO_BUILD_TARGET");
+        if let Some(target) = target {
+            command.env("CARGO_BUILD_TARGET", target);
+        }
+        let ran = lane.run(command);
+        let shown = format!("{}{}", ran.stdout, ran.stderr);
+        assert_eq!(ran.code, Some(0), "{row}: {shown}");
+        assert_eq!(
+            lane.read("evidence/lab-line.txt"),
+            format!("built by cargo with 0 variables patches={PAIR}\n"),
+            "{row}: {shown}"
+        );
+        let kept = fs::read_to_string(&standing).unwrap_or_default() == left;
+        assert_eq!(kept, target.is_some(), "{row}: {shown}");
     }
 }
 

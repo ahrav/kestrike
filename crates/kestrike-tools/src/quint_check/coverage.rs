@@ -1,15 +1,12 @@
-//! `read` returns a model's text with `\r\n` and `\r` read as `\n`. `framed` returns two texts in
-//! order: the model's copy with the case's mutations applied, then `case.qnt`, which imports the
-//! model under `bindings` and adds the case's `extra` and its grouped recipe.
+//! `read` returns a model's text with `\r\n` and `\r` read as `\n`. The coverage family's inputs
+//! include `case.qnt`, which imports the mutated model under `bindings`.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io;
 use std::path::Path;
 
 use super::dispatch::{Family, Module};
 use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings, Traces, forms};
-use crate::fixtures::case::{grouped, module};
+use crate::fixtures::case::grouped;
 
 #[cfg(test)]
 #[path = "coverage_tests.rs"]
@@ -18,41 +15,7 @@ pub(super) mod tests;
 /// On open, read, UTF-8 decoding or close failure, `read` returns a `Refusal` containing the path
 /// and the I/O error message; a failed close stands ahead of a failed read.
 pub(super) fn read(source: &Path, name: &str) -> Result<String, Refusal> {
-    read_closing(source, name, crate::fixtures::close)
-}
-
-fn read_closing(
-    source: &Path,
-    name: &str,
-    close: impl FnOnce(File) -> io::Result<()>,
-) -> Result<String, Refusal> {
-    let path = source.join(name);
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    super::dispatch::read_model_closing(&path, close).map_err(failed)
-}
-
-pub(super) fn framed(
-    case: &Case,
-    source: &Path,
-    model: &str,
-    bindings: &str,
-) -> Result<InputTexts, Refusal> {
-    let file = format!("{model}.qnt");
-    let text = forms::mutate(case, read(source, &file)?)?;
-    let f = case.fields();
-    let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
-    let extra = format!("{}{}", f.extra, grouped(Some(&recipe)));
-    let instance = module(&format!("{model}Case"), model, bindings, &extra);
-    Ok(vec![(file, text), ("case.qnt".into(), instance)])
-}
-
-pub(super) fn setting<'a>(case: &'a Case, name: &str, default: &'a str) -> &'a str {
-    case.fields()
-        .settings
-        .entries()
-        .iter()
-        .find(|(key, _)| key == name)
-        .map_or(default, |(_, value)| value)
+    super::dispatch::read_model(&forms::pure_joined(source, name))
 }
 
 pub(super) fn verify(
@@ -96,13 +59,6 @@ pub(super) fn framed_argv(
 
 pub(super) fn steps(actions: &[&str]) -> Vec<String> {
     actions.iter().map(|&action| action.into()).collect()
-}
-
-pub(super) fn declared(family: &str, name: String) -> CaseFields {
-    CaseFields {
-        family: family.into(),
-        ..CaseFields::new(name)
-    }
 }
 
 /// A mutant's name, the invariant it must violate and its replacements of the model's text.
@@ -227,6 +183,30 @@ const MUTANTS: &[Planted] = &[
                 "acks.union(Set({ t: r.t, k: r.k, v: r.v, id: r.id })) else acks, ",
                 "adoptions' = adoptions, succeeded' = succeeded.union(Set(r.id)),"
             ),
+        )],
+    ),
+    (
+        "repeat-from-coverage",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "val answers = blocked(p, pg).contains((k, v))",
+            "val answers = covered(cov.get(t), k, v)",
+        )],
+    ),
+    (
+        "repeat-on-committed-timeout",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "val wrote = succeeded.filter(i =>",
+            "val wrote = results.keys().filter(i =>",
+        )],
+    ),
+    (
+        "repeat-without-acknowledged-write",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "live(t), fenced.get(t) == PAGES, wrote != Set(), answers, tick,",
+            "live(t), fenced.get(t) == PAGES, answers, tick,",
         )],
     ),
 ];
@@ -461,7 +441,7 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
         (
             "fencedBeforeFirstFill",
             [
-                first,
+                first.clone(),
                 invalidate(1, 1, 1, 3),
                 fence(2, 0, 4),
                 fence(2, 1, 5),
@@ -469,6 +449,43 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
             ]
             .concat(),
             "fenced.get(2) == PAGES and refused == Set((2, 1, 1)) and resident == Set((2, 2, 1))",
+        ),
+        (
+            "repeatRestsOnAcknowledgedWrite",
+            [
+                first.clone(),
+                invalidate(1, 1, 1, 3),
+                steps(&["repeat(1, 1, 1)"]),
+                invalidate(1, 3, 1, 4),
+                steps(&["repeat(1, 1, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "acks == Set({ t: 1, k: 1, v: 1, id: 3 }, { t: 1, k: 3, v: 1, id: 4 }, ",
+                "{ t: 1, k: 1, v: 1, id: 4 }) and nextId == 5 and pages.get(0).sat"
+            ),
+        ),
+        (
+            "repeatBesideSuccessorsFences",
+            [
+                first,
+                steps(&[
+                    "invalidate(1, 3, 1)",
+                    "rejectId(3)",
+                    "replyId(3)",
+                    "saturateId(3)",
+                    "applyId(4)",
+                    "replyId(4)",
+                ]),
+                fence(2, 0, 5),
+                fence(2, 1, 6),
+                steps(&["repeat(1, 1, 1)", "fill(2, 1, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "acks == Set({ t: 1, k: 3, v: 1, id: 4 }, { t: 1, k: 1, v: 1, id: 4 }) ",
+                "and fenced.get(2) == PAGES and refused == Set((2, 1, 1)) and nextId == 7"
+            ),
         ),
     ]
 }
@@ -480,7 +497,7 @@ fn unfenced() -> Settings {
 }
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    let named = |name: String| declared("coverage", name);
+    let named = |name: String| forms::declaration("coverage", name);
     let mut cases = vec![
         forms::typecheck("coverage")?,
         forms::safety("coverage")?,
@@ -532,12 +549,13 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let bindings = CONSTANTS
-        .iter()
-        .map(|&(name, value)| format!("{name} = {}", setting(case, name, value)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    framed(case, source, "coverage", &bindings)
+    forms::framed(
+        case,
+        source,
+        "coverage",
+        &forms::bindings(CONSTANTS, case),
+        grouped,
+    )
 }
 
 fn argv(

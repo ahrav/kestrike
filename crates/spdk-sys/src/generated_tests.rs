@@ -163,7 +163,7 @@ fn every_output_exposes_register_report_acquire_and_their_types() {
         );
         assert_eq!(
             surface("spdk_nvme_ctrlr_cmd_"),
-            ["get_feature", "get_log_page"],
+            ["get_feature", "get_log_page", "set_feature"],
             "{} controller command surface",
             dir.display()
         );
@@ -349,6 +349,42 @@ fn get_feature_links_with_the_pinned_signature() {
         *mut c_void,
     ) -> c_int = spdk_nvme_ctrlr_cmd_get_feature;
     let _ = core::hint::black_box(get_feature);
+}
+
+#[test]
+fn the_removal_flag_getter_links_with_the_declared_signature() {
+    use crate::*;
+
+    let is_removed: unsafe extern "C" fn(*mut spdk_pci_device) -> bool = spdk_pci_device_is_removed;
+    let _ = core::hint::black_box(is_removed);
+    for dir in outputs() {
+        let bindings = fs::read_to_string(dir.join("bindings.rs")).unwrap();
+        assert!(
+            !bindings.contains("fn spdk_pci_device_is_removed("),
+            "{} generates the getter, which `lib.rs` declares by hand",
+            dir.display()
+        );
+    }
+}
+
+#[test]
+// As for Get Features: the driver sets the Host Identifier feature through this declaration, whose two command
+// words stand ahead of the payload.
+fn set_feature_links_with_the_pinned_signature() {
+    use crate::*;
+    use core::ffi::{c_int, c_void};
+
+    let set_feature: unsafe extern "C" fn(
+        *mut spdk_nvme_ctrlr,
+        u8,
+        u32,
+        u32,
+        *mut c_void,
+        u32,
+        spdk_nvme_cmd_cb,
+        *mut c_void,
+    ) -> c_int = spdk_nvme_ctrlr_cmd_set_feature;
+    let _ = core::hint::black_box(set_feature);
 }
 
 #[test]
@@ -539,7 +575,7 @@ fn every_record_names_an_output_and_every_output_is_named() {
 /// its output record, in that order. The build held to the first what `native/header-digest.sh`
 /// printed for the words of `digest_words` and the install's flags, and to the second what
 /// `native/generator-digest.sh` printed.
-fn selected_digests() -> (&'static str, &'static str) {
+pub(crate) fn selected_digests() -> (&'static str, &'static str) {
     let bindings = include_str!(concat!(env!("SPDK_SYS_GENERATED"), "/bindings.rs"));
     let install = include_str!(env!("SPDK_SYS_INSTALL"));
     let recorded = |text: &'static str, prefix: &str| {
@@ -571,7 +607,7 @@ fn the_pins_name_each_recorded_digest_under_its_own_label() {
 /// What the build keeps of the answers `pkg-config` gives its queries, `metadata::QUERIES`, from
 /// the metadata directory the build script reads: the one `SPDK_PKG_CONFIG_PATH` names, or
 /// `/usr/local/lib/pkgconfig` where the variable is unset.
-fn install_answers() -> Answers {
+pub(crate) fn install_answers() -> Answers {
     let directory =
         std::env::var("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|_| "/usr/local/lib/pkgconfig".into());
     answers(QUERIES.map(|query| {

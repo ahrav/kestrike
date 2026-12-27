@@ -5,44 +5,19 @@ use std::cell::Cell;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-use super::{executable, executable_private, install, install_with, sampled};
+use super::{Stage, executable, executable_private, install, install_with, sampled, work_in};
+use crate::paths::tests::Scratch;
 
 const SCRIPT: &str = "#!/bin/sh\nexit 7\n";
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        for _ in 0..128 {
-            let index = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "kestrike-stand-in-case-{}-{index}",
-                std::process::id()
-            ));
-            match DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("the case directory could not be made: {error}"),
-            }
-        }
-        panic!("the case names are occupied");
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn replacing_a_leaf_link_keeps_the_target_and_installs_a_regular_executable() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("stand-in-case");
     let target = scratch.0.join("target");
     let leaf = scratch.0.join("executable");
     fs::write(&target, b"held bytes").unwrap();
@@ -64,7 +39,7 @@ fn replacing_a_leaf_link_keeps_the_target_and_installs_a_regular_executable() {
 
 #[test]
 fn an_open_file_keeps_its_bytes_and_mode_when_the_same_name_is_written_again() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("stand-in-case");
     let leaf = scratch.0.join("executable");
     executable(&leaf, SCRIPT);
     let mut first = File::open(&leaf).unwrap();
@@ -84,7 +59,7 @@ fn an_open_file_keeps_its_bytes_and_mode_when_the_same_name_is_written_again() {
 
 #[test]
 fn a_moved_stage_keeps_its_output_and_cleanup_keeps_the_directory_at_its_old_name() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("stand-in-case");
     let leaf = scratch.0.join("published");
     let moved = scratch.0.join("moved");
     let mut old_name = None;
@@ -102,9 +77,57 @@ fn a_moved_stage_keeps_its_output_and_cleanup_keeps_the_directory_at_its_old_nam
     assert!(fs::symlink_metadata(old_name.unwrap()).unwrap().is_dir());
 }
 
+/// The writer takes its working directory from the descriptor of the staging directory, through
+/// the descriptor's entry under `/proc/self/fd`, and from no path that names the staging
+/// directory. The leaf is named through this thread's entry of `/proc/self/task`, which stands in
+/// this process alone: the writer's process has no task of that id. The case rejects a writer
+/// started with the staging directory's path as its working directory, which finds no directory
+/// at that path in its own process and fails its start. The case needs Linux's procfs for that
+/// entry, so it stands on Linux alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_writer_enters_a_staging_directory_whose_path_its_own_process_cannot_resolve() {
+    let scratch = Scratch::new("stand-in-case");
+    let task = fs::read_link("/proc/thread-self").unwrap();
+    let thread = task.file_name().expect("the entry ends in the thread's id");
+    let root = Path::new("/proc/self/task").join(thread).join("root");
+    let beneath = scratch
+        .0
+        .strip_prefix("/")
+        .expect("a scratch has an absolute path");
+    executable(&root.join(beneath).join("executable"), SCRIPT);
+    let published = scratch.0.join("executable");
+    assert_eq!(fs::read(published).unwrap(), SCRIPT.as_bytes());
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+}
+
+/// A writer works in the directory its stage holds open, whatever stands at the staging
+/// directory's name when the writer starts. The case gives a writer its working directory through
+/// `work_in`, the step [`install_with`] takes, then moves the staging directory to another name,
+/// makes an empty directory at the first name and only then starts the writer. The case rejects a
+/// writer that takes its working directory by a path of the staging directory, the path the
+/// kernel gives for the open directory among them: such a writer writes at the first name.
+#[test]
+fn a_writer_given_its_directory_before_the_stage_moves_writes_into_the_moved_stage() {
+    let scratch = Scratch::new("stand-in-case");
+    let stage = Stage::beside(&scratch.0).unwrap();
+    let mut writer = Command::new("/bin/sh");
+    writer.args(["-c", ": > executable"]).env_clear();
+    work_in(&mut writer, &stage).unwrap();
+    let mut entries = fs::read_dir(&scratch.0).unwrap();
+    let first = entries.next().unwrap().unwrap().path();
+    assert!(entries.next().is_none());
+    let moved = scratch.0.join("moved");
+    fs::rename(&first, &moved).unwrap();
+    DirBuilder::new().mode(0o700).create(&first).unwrap();
+    assert!(writer.status().unwrap().success());
+    assert!(moved.join("executable").is_file());
+    assert_eq!(fs::read_dir(&first).unwrap().count(), 0);
+}
+
 #[test]
 fn directory_form_suffixes_refuse_before_staging() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("stand-in-case");
     let leaf = scratch.0.join("executable");
     executable(&leaf, SCRIPT);
     let before = fs::metadata(&leaf).unwrap();
@@ -120,7 +143,7 @@ fn directory_form_suffixes_refuse_before_staging() {
 
 #[test]
 fn a_slow_writer_times_out_without_replacing_the_leaf() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("stand-in-case");
     let leaf = scratch.0.join("executable");
     executable(&leaf, SCRIPT);
     let before = fs::metadata(&leaf).unwrap();
@@ -155,7 +178,7 @@ fn a_slow_writer_times_out_without_replacing_the_leaf() {
 /// return, which load on the host cannot break.
 #[test]
 fn a_timeout_comes_no_sooner_than_the_limit_behind_the_callback_s_return() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("stand-in-case");
     let leaf = scratch.0.join("executable");
     let limit = Duration::from_millis(500);
     let mut returned = None;

@@ -20,7 +20,7 @@
 //!
 //! The window of a key's slots is derived from its fingerprint by
 //! [`window_of`], so every path that knows the key can hint the window's
-//! record lines before it touches them: a lookup hints them beside its
+//! record lines before it touches them: a lookup that derives its own route hints them beside its
 //! bucket hint, for the validation and retain that follow the bucket read,
 //! and the fill's grant hints them for the claim on targets whose atomic
 //! exchange proceeds past outstanding hints.

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-fourteenth",
+  "kind": "contract-change",
+  "changed": "The twelfth clause of the invariant of zone-loop-attach-reclaim states the binding of the standby's Unfenced refusal as nominates in failover/zone_loop/plan.rs reads it: the refusal is bound to the shard, its active volume, the predecessor's tenure and the standby's current boot, where the clause had named the predecessor and its attachment; a stale refusal, or one of an earlier boot, nominates nothing, and a refusal at the same tenure against an earlier attachment of the predecessor on the same volume reads as current. The code, every other clause of the nomination, the end, the detach, the mark and their settle times are as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in \"the refusal bound to the shard, its active volume, the predecessor's tenure and the standby's current boot, so that a stale refusal, or one of an earlier boot, nominates nothing; a refusal at the same tenure against an earlier attachment of the predecessor on the same volume reads as current\". The standby's waiting entry carries the shard, the active volume and the tenure held_tenure(Target::of(record)) of the (g, owner, E) its takeover aimed at, and no attachment number, so the clause names what the entry binds. failover::zone_loop::tests::takeover_fence::the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal and failover::zone_loop::tests::takeover_fence::a_kept_earlier_boot_s_return_behind_a_measured_nomination_plans_no_end_until_a_measured_advance hold the binding as before."
+  }
+}

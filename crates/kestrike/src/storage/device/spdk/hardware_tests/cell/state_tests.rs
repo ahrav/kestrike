@@ -457,20 +457,103 @@ fn a_publish_refuses_an_entry_at_its_name_that_is_not_the_file_it_wrote() {
 
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
-    let record = dir.join("record");
+    let (record, moved) = (dir.join("record"), dir.join("moved"));
+    let aside = moved.clone();
     let observe = Box::new(move |at| {
         if at == RecordStep::DirectorySync {
-            std::fs::remove_file(&record).unwrap();
+            std::fs::rename(&record, &aside).unwrap();
         }
     });
-    let (published, _) =
-        super::owner_tests::scripted(Vec::new(), observe, || publish(&dir, "record", b"two\n"));
+    let ((written, published), _) = super::owner_tests::scripted(Vec::new(), observe, || {
+        super::state::published(&dir, "record", b"two\n")
+    });
     let kind = std::io::ErrorKind::NotFound;
     let removed = published.unwrap_err();
     assert_eq!(removed.kind(), kind, "a name removed behind the rename");
     assert!(!super::state::replaced(&removed), "a name removed");
+    // The writer returned success, and the publication's own look failed: the written file is handed back
+    // beside that look's error.
+    let written = written.expect("the written file beside the look's error");
+    let (written, moved) = (
+        written.metadata().unwrap(),
+        std::fs::symlink_metadata(&moved).unwrap(),
+    );
+    assert_eq!(
+        (written.dev(), written.ino()),
+        (moved.dev(), moved.ino()),
+        "the file this call wrote"
+    );
     let other = std::io::Error::other("an error of kind Other");
     assert!(!super::state::replaced(&other), "{other}");
+}
+
+/// A publication that fails removes the staging file it created and no other. Behind a failed file sync,
+/// ahead of its rename, nothing of the call stands at the staging name, and a regular file that another writer
+/// put in the staging file's place at that sync keeps its inode and its bytes: the writer's cleanup unlinks
+/// the staging name only while that name links the file this call created. Behind a failed directory sync,
+/// which follows the rename, the publication hands its file back and unlinks nothing at the staging name, so
+/// a regular file that another writer put there at that sync keeps its inode and its bytes. Both forms of the
+/// binding file hold each row.
+#[test]
+fn a_failed_publish_removes_the_staging_file_it_created_and_no_other() {
+    use super::binding::{RecordStep, Scripted};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    for (at, foreign) in [
+        (RecordStep::FileSync, false),
+        (RecordStep::FileSync, true),
+        (RecordStep::DirectorySync, true),
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().to_owned();
+        publish(&dir, "record", b"one\n").unwrap();
+        let staged = dir.join("record.tmp");
+        let (planted, name) = (Rc::new(Cell::new(None)), staged.clone());
+        let seen = Rc::clone(&planted);
+        // At the failing step another writer puts its file at the staging name, in the place of the staging
+        // file that the start form's writer holds there ahead of its rename.
+        let observe = Box::new(move |step| {
+            if foreign && step == at && seen.get().is_none() {
+                let _ = std::fs::remove_file(&name);
+                std::fs::write(&name, b"another writer's file").unwrap();
+                seen.set(Some(inode(&name)));
+            }
+        });
+        let failed = (at, Scripted::Errno(libc::EIO));
+        let publication = || super::state::published(&dir, "record", b"two\n");
+        let ((written, published), reached) =
+            super::owner_tests::scripted(vec![failed], observe, publication);
+        let refused = published.expect_err("the scripted step fails");
+        let row = format!("{at:?}, another writer's file: {foreign}");
+        assert_eq!(
+            (
+                refused.kind(),
+                super::state::foreign_staging(&refused),
+                super::state::replaced(&refused)
+            ),
+            (eio, false, false),
+            "{row}"
+        );
+        assert_eq!(reached.last(), Some(&(failed.0, Some(failed.1))), "{row}");
+        assert_eq!(planted.get().is_some(), foreign, "{row}: premise");
+        let renamed = at == RecordStep::DirectorySync;
+        assert_eq!(
+            written.is_some(),
+            renamed,
+            "{row}: the written file is handed back behind the rename alone"
+        );
+        let stands = std::fs::symlink_metadata(&staged)
+            .is_ok()
+            .then(|| (inode(&staged), std::fs::read(&staged).unwrap()));
+        let kept = planted
+            .get()
+            .map(|planted| (planted, b"another writer's file".to_vec()));
+        assert_eq!(stands, kept, "{row}: the entry at the staging name");
+        let record = read(&dir, "record").unwrap();
+        let holds = if renamed { "two\n" } else { "one\n" };
+        assert_eq!(record.as_deref(), Some(holds), "{row}");
+    }
 }
 
 /// A removal by the bytes read unlinks the name only where the predicate accepts the bytes of the file it opened and that file still stands at the name. A file of other bytes, a file longer than the limit, a link and a directory stay, and an absent name reads as nothing removed.
@@ -632,7 +715,7 @@ fn an_install_links_the_file_it_wrote_whatever_arrives_at_the_staging_name() {
         };
         PLACING.set(Some(Box::new(arrive)));
         let installed = match held {
-            true => lodged_held(dir, "record", b"one\n"),
+            true => lodged_held(dir, "record", b"one\n").map_err(|unlodged| unlodged.error),
             false => lodged(dir, "record", b"one\n"),
         };
         assert!(PLACING.take().is_none(), "premise: the file arrived");
@@ -717,8 +800,23 @@ fn a_removal_that_returns_another_writer_s_file_and_fails_its_sync_reports_both(
         TAKING.set(Some(Box::new(arrive)));
         let failed = (RecordStep::DirectorySync, Scripted::Errno(errno));
         let remove = || remove_read(dir, "record", 8, |_| true);
+        let returned = {
+            let (record, arrived) = (record.clone(), arrived.clone());
+            move |step: RecordStep| {
+                if step == RecordStep::DirectorySync {
+                    let stands = std::fs::symlink_metadata(&record).ok();
+                    let stands = stands.map(|_| inode(&record));
+                    assert!(stands.is_some(), "the sync finds the name empty");
+                    assert_eq!(
+                        stands,
+                        arrived.get(),
+                        "the other writer's file, at its name"
+                    );
+                }
+            }
+        };
         let (removed, reached) =
-            super::owner_tests::scripted(vec![failed], Box::new(|_| {}), remove);
+            super::owner_tests::scripted(vec![failed], Box::new(returned), remove);
         assert!(TAKING.take().is_none(), "premise: the file arrived");
         assert!(reached.contains(&(failed.0, Some(failed.1))), "{reached:?}");
         let refused = removed.unwrap_err();
@@ -927,35 +1025,90 @@ fn a_file_swapped_onto_the_aside_name_between_a_removal_s_comparison_and_its_unl
     }
 }
 
+/// Three code tokens by which a source of the cell could call the bind module's record writer: `write_kept`,
+/// which hands its file back on success alone, `write_bytes`, which hands none back, and `write_kept_answered`,
+/// which returns the written file beside the writer's answer. The guard reads no other write of that module,
+/// such as `write_private` or the typed `Mappings::write`.
+const WRITERS: [&str; 3] = ["write_kept", "write_bytes", "write_kept_answered"];
+
 fn names_a_record_writer(text: &str) -> bool {
     let tokens = crate::oracle::guard_tests::tokens(text);
-    (tokens.iter()).any(|token| matches!(*token, "write_kept" | "write_bytes"))
+    (tokens.iter()).any(|token| WRITERS.contains(token))
 }
 
+/// The cell calls the record writer by one of the names of `WRITERS` in one place, the head form's item
+/// `written`, which `state::published` calls, so the one reader of the writer's refusals reads every write that
+/// a source of the cell makes by one of those names. The handoff's typed write of the mappings record, in
+/// `handed` of both binding files, stands outside them and reads its own error. Among the cell's sources
+/// that hold no cases, the head form's binding file alone names a writer, once and in that item: the entry
+/// point that returns the written file. The start form's file names none: its item `written` is the
+/// harness's own writer, which hands its file back behind its rename as that entry point does. A second source
+/// that called the entry point itself would pass a reading of `write_kept` and `write_bytes` alone.
 #[test]
-fn only_the_state_module_of_the_cell_names_write_kept_or_write_bytes() {
+fn only_the_binding_file_s_item_written_names_a_record_writer_of_the_cell() {
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/storage/device/spdk/hardware_tests/cell");
     let mut sources = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut sources);
     let unchecked: Vec<&str> = (sources.iter())
         .filter(|(path, text)| {
-            path != "state.rs" && !path.ends_with("_tests.rs") && names_a_record_writer(text)
+            let binding = path == "binding.rs" || path == "binding_start.rs";
+            !binding && !path.ends_with("_tests.rs") && names_a_record_writer(text)
         })
         .map(|(path, _)| path.as_str())
         .collect();
     assert_eq!(
         unchecked,
         Vec::<&str>::new(),
-        "a code reference to write_kept or write_bytes outside state.rs"
+        "a code reference to a record writer outside the two binding files"
     );
+    let source = |file: &str| {
+        let found = (sources.iter()).find(|(path, _)| path == file);
+        let (_, text) = found.unwrap_or_else(|| panic!("{file} is a source of the cell"));
+        text.as_str()
+    };
+    let named = |file: &str| {
+        let tokens = crate::oracle::guard_tests::tokens(source(file));
+        WRITERS.map(|writer| tokens.iter().filter(|token| **token == writer).count())
+    };
+    let item = |file: &str| {
+        let text = source(file);
+        let opening = "pub(crate) fn written(path: &Path, bytes: &[u8])";
+        let from = text.find(opening);
+        let body = &text[from.unwrap_or_else(|| panic!("{file} holds the item written"))..];
+        &body[..body.find("\n}\n").expect("the item's closing brace")]
+    };
+    // Laid over the start commit, `binding.rs` holds the bytes of `binding_start.rs`, so there neither file
+    // names a writer.
+    let built = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => [0, 0, 0],
+        false => [0, 0, 1],
+    };
+    for (file, writers) in [("binding_start.rs", [0, 0, 0]), ("binding.rs", built)] {
+        assert_eq!(named(file), writers, "{file}: {WRITERS:?}");
+        let in_its_item = names_a_record_writer(item(file));
+        assert_eq!(in_its_item, writers != [0, 0, 0], "{file}: in its item");
+    }
     for (text, names) in [
         ("let write = Files::write_kept;\n", true),
         ("Files::write_bytes (path, b\"x\")?;\n", true),
+        ("Mappings::write_kept_answered(path, bytes)\n", true),
         ("// write_kept(path)\nlet text = \"write_bytes(\";\n", false),
     ] {
         assert_eq!(names_a_record_writer(text), names, "{text}");
     }
+}
+
+fn outside_the_start_form(path: &str) -> bool {
+    matches!(
+        path,
+        "binding.rs"
+            | "commands_tests/replaced.rs"
+            | "holds_tests/gone.rs"
+            | "owner_tests/reach.rs"
+            | "replace_tests/act.rs"
+            | "returned_tests/act.rs"
+    ) || path.starts_with("binding/")
 }
 
 #[test]
@@ -966,12 +1119,7 @@ fn only_the_binding_files_and_the_head_form_s_bodies_name_an_item_of_the_bind_mo
     crate::oracle::guard_tests::sources(&cell, &cell, &mut sources);
     let needles = [concat!("crate::", "bind::"), concat!("crate::", "bind;")];
     let names = |text: &str| needles.iter().any(|needle| text.contains(needle));
-    let head_only = |path: &str| {
-        matches!(
-            path,
-            "binding.rs" | "binding_start.rs" | "owner_tests/reach.rs"
-        ) || path.starts_with("binding/")
-    };
+    let head_only = |path: &str| path == "binding_start.rs" || outside_the_start_form(path);
     let naming: Vec<&str> = (sources.iter())
         .filter(|(path, text)| !head_only(path) && names(text))
         .map(|(path, _)| path.as_str())
@@ -989,6 +1137,65 @@ fn only_the_binding_files_and_the_head_form_s_bodies_name_an_item_of_the_bind_mo
         held.contains(&"binding.rs"),
         "the scan finds the name where it stands: {held:?}"
     );
+}
+
+/// An empty entry marks a match of the scratch module's path that lacks a direct item name.
+fn scratch_items(text: &str) -> Vec<&str> {
+    let module = concat!("crate::", "scratch");
+    let named = |(at, _): (usize, &str)| {
+        let item = text[at + module.len()..].strip_prefix("::").unwrap_or("");
+        let word = |c: char| c == '_' || c.is_ascii_alphanumeric();
+        &item[..item.find(|c| !word(c)).unwrap_or(item.len())]
+    };
+    text.match_indices(module).map(named).collect()
+}
+
+/// The start commit's scratch module supplies `own_dir` as its only item available to cell files.
+#[test]
+fn a_file_the_start_form_compiles_names_own_dir_alone_of_the_scratch_module() {
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut sources = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut sources);
+    let compiled = || (sources.iter()).filter(|(path, _)| !outside_the_start_form(path));
+    let named: Vec<(&str, &str)> = compiled()
+        .flat_map(|(path, text)| {
+            let items = scratch_items(text).into_iter();
+            items.map(move |item| (path.as_str(), item))
+        })
+        .collect();
+    let lacked: Vec<&(&str, &str)> = (named.iter())
+        .filter(|(_, item)| *item != "own_dir")
+        .collect();
+    assert_eq!(
+        lacked,
+        Vec::<&(&str, &str)>::new(),
+        "a file the start form compiles names an item the start commit's scratch module lacks"
+    );
+    assert!(
+        named.contains(&("device_tests.rs", "own_dir")),
+        "the scan finds the name where it stands: {named:?}"
+    );
+    let module = concat!("crate::", "scratch");
+    for (text, items) in [
+        (
+            format!("let dir = {module}::own_dir(base, \"cell\", 0o700);"),
+            vec!["own_dir"],
+        ),
+        (
+            format!("let base = {module}::select(temp, home, owner);"),
+            vec!["select"],
+        ),
+        (format!("use {module}::{{own_dir, select}};"), vec![""]),
+        (format!("use {module};"), vec![""]),
+        (format!("{module}_tests::base()"), vec![""]),
+        (
+            format!("{module}::own_dir(a); {module}::temp_base(b)"),
+            vec!["own_dir", "temp_base"],
+        ),
+    ] {
+        assert_eq!(scratch_items(&text), items, "{text}");
+    }
 }
 
 #[test]
@@ -1020,6 +1227,41 @@ fn a_removal_whose_directory_sync_reports_not_found_returns_that_error_with_no_s
         super::owner_tests::scripted(vec![], Box::new(|_| {}), || remove(dir, "record"));
     assert_eq!(absent.map_err(|error| error.kind()), Ok(()));
     assert_eq!(reached.len(), 3, "{reached:?}");
+
+    let other = Scratch::new();
+    for (synced, kind) in [(dir, Err(Some(libc::EIO))), (other.path(), Ok(()))] {
+        publish(dir, "record", b"one\n").unwrap();
+        let failed = (RecordStep::DirectorySync, super::binding::eio_on(synced));
+        let (removed, reached) =
+            super::owner_tests::scripted(vec![failed], Box::new(|_| {}), || remove(dir, "record"));
+        let sync = "the removal syncs the directory that held the record";
+        assert_eq!(
+            removed.map_err(|error| error.raw_os_error()),
+            kind,
+            "{sync}"
+        );
+        assert_eq!(reached.len(), 3, "{reached:?}");
+        assert!(!dir.join("record").exists());
+        assert!(other.path().read_dir().unwrap().next().is_none());
+    }
+
+    publish(dir, "record", b"one\n").unwrap();
+    let unopened = (RecordStep::DirectoryOpen, Scripted::Errno(libc::ENOENT));
+    let (removed, reached) =
+        super::owner_tests::scripted(vec![unopened], Box::new(|_| {}), || remove(dir, "record"));
+    assert_eq!(
+        removed.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound),
+        "a directory open that reports NotFound"
+    );
+    assert_eq!(
+        reached,
+        [
+            (RecordStep::Unlink, None),
+            (RecordStep::DirectoryOpen, Some(unopened.1)),
+        ]
+    );
+    assert!(!dir.join("record").exists());
 }
 
 #[test]
@@ -1141,4 +1383,47 @@ fn a_file_rewritten_in_place_between_a_removal_s_read_and_its_take_stays_at_the_
     assert_eq!(names(dir), ["record"]);
     assert!(remove_read(dir, "record", 16, |held| held == b"two\ntail\n").unwrap());
     assert_eq!(names(dir), [""; 0]);
+}
+
+#[test]
+fn a_held_install_that_fails_ahead_of_its_link_says_so_and_the_first_one_s_file_stays() {
+    use super::state::{REFUSED, lodged_held, own, remove_own};
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    assert!(lodged_held(dir, "record", b"one\n").unwrap());
+    let first = inode(&dir.join("record"));
+
+    REFUSED.set(Some(libc::ENOSPC));
+    let second = lodged_held(dir, "record", b"two\n").unwrap_err();
+    assert!(
+        REFUSED.take().is_none(),
+        "premise: the second install was refused"
+    );
+    assert_eq!(
+        (second.linked, second.error.raw_os_error()),
+        (false, Some(libc::ENOSPC)),
+        "the call made no link"
+    );
+    assert!(
+        own(dir, "record").unwrap(),
+        "the first install is still held"
+    );
+    assert_eq!(read(dir, "record").unwrap().as_deref(), Some("one\n"));
+    assert_eq!(inode(&dir.join("record")), first, "by its inode");
+
+    use super::binding::{RecordStep, Scripted};
+    let other = Scratch::new();
+    let dir = other.path();
+    let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let install = || lodged_held(dir, "record", b"one\n");
+    let (linked, _) = super::owner_tests::scripted(unsynced, Box::new(|_| {}), install);
+    let linked = linked.unwrap_err();
+    assert_eq!(
+        (linked.linked, linked.error.raw_os_error()),
+        (true, Some(libc::EIO)),
+        "the call linked its file ahead of the failed sync"
+    );
+    assert!(own(dir, "record").unwrap(), "and holds it for its removal");
+    remove_own(dir, "record").unwrap();
+    assert_eq!(names(dir), Vec::<String>::new());
 }

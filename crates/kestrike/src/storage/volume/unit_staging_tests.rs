@@ -25,7 +25,7 @@ const CAPTURE: u32 = 2;
 /// Ticks after the refusal, enough for any staged command to reach the device.
 const TICKS: usize = 32;
 
-/// A storage whose metadata prefix holds the units of [`test_layout`], so its volume admits that layout.
+/// A storage whose metadata prefix holds the units of [`test_layout`], the layout each case's attach binds.
 fn storage() -> Storage<TestPlatform> {
     prefixed_storage_with(|volume| volume.metadata_commands = 2)
 }
@@ -153,7 +153,7 @@ fn judge_nothing_staged(
 fn a_serving_tenure_stages_the_unit_write_and_the_read_back() {
     let storage = storage();
     let buffers = buffers();
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
     let (mut possible, mut stage) = reserved(dev.pair());
@@ -167,7 +167,11 @@ fn a_serving_tenure_stages_the_unit_write_and_the_read_back() {
     );
     assert_eq!(
         finish_for(&mut dev, &mut stage),
-        UnitDone::Written { slot, unit: 0 },
+        UnitDone::Written {
+            slot,
+            unit: 0,
+            count: 1
+        },
         "premise: the staged write reaches the device and ends written"
     );
     assert_eq!(
@@ -199,7 +203,7 @@ fn a_serving_tenure_stages_the_unit_write_and_the_read_back() {
 fn a_withdrawn_tenure_refuses_the_unit_write_unadmitted() {
     let storage = storage();
     let buffers = buffers();
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
     let (possible, mut stage) = reserved(dev.pair());
@@ -222,7 +226,7 @@ fn a_withdrawn_tenure_refuses_the_unit_write_unadmitted() {
 fn a_withdrawn_tenure_refuses_the_unit_read_unadmitted() {
     let storage = storage();
     let buffers = buffers();
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
     let (possible, stage) = reserved(dev.pair());
@@ -246,7 +250,7 @@ fn a_withdrawn_tenure_refuses_the_unit_read_unadmitted() {
 fn a_withdrawal_between_the_write_and_the_read_back_refuses_the_read_back() {
     let storage = storage();
     let buffers = buffers();
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
     let (possible, mut stage) = reserved(dev.pair());
@@ -259,7 +263,11 @@ fn a_withdrawal_between_the_write_and_the_read_back_refuses_the_read_back() {
     );
     assert_eq!(
         finish_for(&mut dev, &mut stage),
-        UnitDone::Written { slot, unit: 0 },
+        UnitDone::Written {
+            slot,
+            unit: 0,
+            count: 1
+        },
         "premise: the staged write reaches the device and ends written"
     );
     dev.control.clear_capture();

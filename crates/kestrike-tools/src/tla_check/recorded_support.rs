@@ -331,6 +331,24 @@ pub(super) fn object_of(value: &Value) -> &Object {
     object_in(Some(value)).unwrap_or_else(|| panic!("{} is no object", json::line(value)))
 }
 
+/// `hex` decodes lowercase hexadecimal byte pairs in recorded rows, and panics on an odd count of
+/// digits or any byte outside `0`-`9` and `a`-`f`.
+pub(super) fn hex(text: &str) -> Vec<u8> {
+    assert!(
+        text.len().is_multiple_of(2),
+        "{text} has an odd count of digits"
+    );
+    assert!(
+        text.bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "{text} holds a character outside the lowercase hexadecimal digits"
+    );
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("a hexadecimal byte"))
+        .collect()
+}
+
 fn owned(value: &Value) -> String {
     text_of(value).to_owned()
 }

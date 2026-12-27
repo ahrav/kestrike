@@ -13,7 +13,7 @@ index 862c95be..09797e5e 100644
      /// The package's fault, which ends tenure one's incarnation after its checkpoint `captured` is written; its index
      /// ends with its storage. A rig whose fault ends the process does not return.
      fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured);
-@@ -467,6 +471,76 @@ pub(crate) fn after<'a, R: Rig<'a>>(
+@@ -467,6 +471,77 @@ pub(crate) fn after<'a, R: Rig<'a>>(
      retained
  }
  
@@ -31,6 +31,7 @@ index 862c95be..09797e5e 100644
 +/// The second tenure uses the first tenure's checkpoint as its warm source. The tuple holds the fullest lane's
 +/// pending entries before one install tick, the slots that tick makes resident, the entries pending after it, and
 +/// whether the load is then at its publication stage.
++#[cfg(test)]
 +pub(crate) fn install_tick() -> (usize, usize, usize, bool) {
 +    let arena = arena_on(TestPlatform::heap(4096));
 +    let mut rig = Simulated::new(&arena, Fault::ControllerReset);

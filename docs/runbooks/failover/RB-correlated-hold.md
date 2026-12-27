@@ -3,20 +3,20 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 50 |
 | Status | DRAFT |
-| Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach the loss is retained and no replacement comes: its row reads `Protected`, or `Initial` at `E = 0`, the escalation is recorded, and the page stays with the table of the device guide's step G1. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
+| Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach the loss is retained and no replacement comes: its row reads `Protected`, or `Initial` at `E = 0`, while its owner's host answers, and `LossUnconfirmed` while it does not, the escalation is recorded, and the page stays with the table of the device guide's step G1. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
 | Entry conditions | One of the entry points below. |
 | Global abort | At step 4 and at every retry of it: the zone diagnosis is incomplete, the requester is the approver, or the receipt names another replacement than the one diagnosed. The release checks the last of the three only against the request it is given: `Reconciler::release_hold` (`failover/reconcile.rs`) reads the receipt alone, refuses `ReconcileError::Stale` for a request that differs from the receipt's, and reads no diagnosis and no person. So step 4's Precondition and Target proof hold the three before each attempt. At any step: the volume's contents matter to a rehearsal. Steps 1 to 3 run before the diagnosis is complete, since they produce it: they write nothing, and a held receipt stays held under any later decision for its replacement until `release_hold` (`Reconciler::replacement`, same file). The read-only steps of a volume lost alone (step A1) and of an exhausted generation (step X1) run with the zone diagnosis incomplete. |
-| Required access | `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`. The release command's access: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`. The release command's access: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` for the read-only steps of a volume lost alone and an exhausted generation, steps A1 and X1. The decision of step X2 reads `TBD - BLOCKS EXECUTION`, as its effect does: no code or owner ruling names an exit for a shard at its last generation or who decides it, and `{oncall}` escalates to `{escalation_owner}`. For the release, `{oncall}` requests and `{approver}`, a different person, approves. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED; the effect of step X2 reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes the release step. |
-| Verification | A release: the receipt reads `held: false, released: true`, and the shard row moves from `ReplacementHeld` to `Replacing`. A release whose replacement stays at `Open`, `Issued` or `Created` past `{replacement_wait}` (step 5's deviation): the receipt reads `released: true`, the row reads `Replacing`, and the escalation is acknowledged. A hold that stays, by the diagnosis, at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with no release write issued: the receipt reads as before, `held: true`, the shard row still reads `ReplacementHeld`, and the diagnosis and the escalation are recorded. Behind a shard row that reads `RetirementRequested` the row shows neither a release nor a hold that stays: `assess` in `failover/zone_loop/plan.rs` returns the request ahead of the receipt, so the row keeps `RetirementRequested` under both. There the release shows in the receipt alone, `held: false, released: true`, and where step 3 of [RB-retirement](RB-retirement.md) takes exit B behind the release, by the receipt's phase, that exit carries the verification; a hold that stays shows in the receipt as before, `held: true`, with the diagnosis and the escalation recorded. A held row with a volume of step 1's set that still reads no value after that step's further reads (step 1's Deviation), with no release write issued: the shard row still reads `ReplacementHeld`, the receipt as step 2 reads it is recorded, and both escalations are acknowledged. A release write whose outcome stays unknown (step 4's deviation) verifies as neither: the escalation is acknowledged with the receipt versions read. A stop with no receipt, or with an unheld one whose request's generation is one above the shard record's (step 2's deviation): the read that shows it, the shard row as before, and the recorded stop. A receipt at or below the shard record's generation, or more than one above it (step 2's deviation): the receipt and the record as read, no release write issued, and the escalation acknowledged. A volume lost alone: the shard row leaves `Replacing` and reads `Initial`, the temporary state of a record at `E = 0` on the new volume, or, once the new owner's bump raised `E` to 1 (`Fresh::run` in `failover/fresh.rs`), a state the plan reaches past its `E = 0` test: `Protected`, `StandbyUnknown`, `OwnerUnknown`, `Enrolling`, `NoCandidate` or `Closed` (`assess` in `failover/zone_loop/plan.rs`); or the row reads `ReplacementHeld`, which opens step 1; or the row reads `ReplacementExhausted`, which opens step X1; or the row reads `VolumeImpaired`, which `assess` returns ahead of its `E = 0` test where the new active volume reads impaired and which opens [an impaired volume](RB-hold-device.md#an-impaired-volume); or the row reads `RetirementRequested`, which `assess` returns ahead of the receipt and of the volume's health and which opens [RB-retirement](RB-retirement.md); or, past `{replacement_wait}`, the row reads `Replacing` at `Open` or `Issued`, a confirmed loss whose replacement has not completed, `Replacing` at `Created`, a created volume whose attach, naming as the spare or flip has not completed or whose record reads retired under the receipt, or `LossUnconfirmed`, unresolved evidence, and step A1's escalation is acknowledged with which of the three it read. For a row at `Open` or `Issued` that step A1 read under a hold, the escalation also names the hold, and the record states the stall as hold-driven beside the confirmed loss. At `Issued` the receipt records no outcome of its create, so a volume can stand under the attempt's token: the escalation carries the zone's listing of the volumes under that token, as step 5's Deviation reads it, and the record states the create's outcome as unknown. For `Created` the escalation goes to `{escalation_owner}` with the row and the `describe-volumes` reply. The one state left, `Unobserved`, is a tick that did not read the shard: read the next status, and the row's `source` as the `shard-silent` row of the telemetry guide does. A retained loss of a shard of single reach: the row reads `Protected`, or `Initial` at `E = 0`, with no replacement state behind `LossUnconfirmed`, the escalation to `{escalation_owner}` is acknowledged with the row and the volume, and the `volume-lost` page is left to the table of the device guide's step G1. An exhausted generation: the shard row reads `ReplacementExhausted`, nothing is provisioned and the escalation is recorded, with the generation confirmed or marked not confirmed. |
-| Escalation | `{escalation_provider}` for the zone's volumes; `{escalation_owner}` for the release, for an exhausted generation, for a held row with a volume of step 1's set that still reads no value (step 1's Deviation) and for a lone loss whose replacement does not complete. |
+| Verification | A release: the receipt reads `held: false, released: true`, and the shard row moves from `ReplacementHeld` to `Replacing`, or, where the active volume reads available and the shard record names no spare of the receipt, to the state that the shard's own records give it (step 5's deviation): the release committed there as well. A release whose replacement stays at `Open`, `Issued` or `Created` past `{replacement_wait}` (step 5's deviation): the receipt reads `released: true`, the row reads `Replacing`, and the escalation is acknowledged. A hold that stays, by the diagnosis, at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with no release write issued: the receipt reads as before, `held: true`, the shard row still reads `ReplacementHeld`, and the diagnosis and the escalation are recorded. Behind a shard row that reads `RetirementRequested` the row shows neither a release nor a hold that stays: `assess` in `failover/zone_loop/plan.rs` returns the request ahead of the receipt, so the row keeps `RetirementRequested` under both. There the release shows in the receipt alone, `held: false, released: true`, and where step 3 of [RB-retirement](RB-retirement.md) takes exit B behind the release, by the receipt's phase, that exit carries the verification; a hold that stays shows in the receipt as before, `held: true`, with the diagnosis and the escalation recorded. A held row with a volume of step 1's set that still reads no value after that step's further reads (step 1's Deviation), with no release write issued: the shard row still reads `ReplacementHeld`, the receipt as step 2 reads it is recorded, and both escalations are acknowledged. A release write whose outcome stays unknown (step 4's deviation) verifies as neither: the escalation is acknowledged with the receipt versions read. A stop with no receipt (step 2's deviation): the read that shows it, the shard row as the stop recorded it, the case opened with `{escalation_provider}` where step 1's list holds an impaired or lost volume, and the escalation to `{escalation_owner}` acknowledged. A stop with a receipt or a shard record that the read leaves unread (step 2's deviation): the read's output, the shard row as the stop recorded it, no release write issued, the case opened with `{escalation_provider}` where step 1's list holds an impaired or lost volume, and the escalation to `{escalation_owner}` acknowledged. A stop with an unheld receipt whose request's generation is one above the shard record's (step 2's deviation): the read that shows it, the shard row as the stop recorded it, and the recorded stop. A receipt at or below the shard record's generation, or more than one above it (step 2's deviation): the receipt and the record as read, no release write issued, and the escalation acknowledged. A volume lost alone: the shard record names another active volume at a higher generation than step A1's opening reading, and the shard row of the second new document behind that record's read reads `Initial`, the temporary state of a record at `E = 0` on the new volume, or, once the new owner's bump raised `E` to 1 (`Fresh::run` in `failover/fresh.rs`), which the record's `attempts:` line shows at 1 or above, a state the plan reaches past its `E = 0` test: `Protected`, `StandbySilent`, `StandbyUnknown`, `OwnerUnknown`, `Enrolling`, `NoCandidate` or `Closed` (`assess` in `failover/zone_loop/plan.rs`); or step A1 ended its watch with no replacement recorded, which verifies by the row as that step read it, the output of each record read and the two routes the step took, the row's by its blocker and the volume's by the device guide's table, and which shows neither a replacement nor that none took place; or the row reads `ReplacementHeld`, which opens step 1; or the row reads `ReplacementExhausted`, which opens step X1; or the row reads `VolumeImpaired`, which `assess` returns ahead of its `E = 0` test where the recorded active volume reads impaired and which opens [an impaired volume](RB-hold-device.md#an-impaired-volume); or the row reads `RetirementRequested`, which `assess` returns ahead of the receipt and of the volume's health and which opens [RB-retirement](RB-retirement.md); or, past `{replacement_wait}`, the row reads `Replacing` at `Open` or `Issued`, a confirmed loss whose replacement has not completed, `Replacing` at `Created`, a created volume whose attach, naming as the spare or flip has not completed or whose record reads retired under the receipt, or `LossUnconfirmed`, unresolved evidence, and step A1's escalation is acknowledged with which of the three it read. For a row at `Open` or `Issued` that step A1 read under a hold, the escalation also names the hold, and the record states the stall as hold-driven beside the confirmed loss. At `Issued` the receipt records no outcome of its create, so a volume can stand under the attempt's token: the escalation carries the zone's listing of the volumes under that token, as step 5's Deviation reads it, and the record states the create's outcome as unknown. For `Created` the escalation goes to `{escalation_owner}` with the row and the `describe-volumes` reply. The one state left, `Unobserved`, is a tick that did not read the shard: read the next status, and the row's `source` as the `shard-silent` row of the telemetry guide does. A retained loss of a shard of single reach: the row reads `Protected`, or `Initial` at `E = 0`, with no replacement state behind `LossUnconfirmed`, or stays at `LossUnconfirmed` while its owner's host does not answer, the escalation to `{escalation_owner}` is acknowledged with the row and the volume, and the `volume-lost` page is left to the table of the device guide's step G1. An exhausted generation: the shard row reads `ReplacementExhausted`, nothing is provisioned and the escalation is recorded, with the generation confirmed or marked not confirmed. |
+| Escalation | `{escalation_provider}` for the zone's volumes, and for the case step 2 opens for a held row with no receipt, or with a receipt or a shard record that the read leaves unread, where step 1's list holds an impaired or lost volume; `{escalation_owner}` for the release, for an exhausted generation, for a held row with a volume of step 1's set that still reads no value (step 1's Deviation), for a held row with no receipt, or with a receipt or a shard record that the read leaves unread (step 2's Deviation), and for a lone loss whose replacement does not complete. |
 | Entry points | `replacement-held` (page); blocker `CorrelatedHold`; `replacement-exhausted` and `volume-lost` (page, through the recovery and device guides). |
-| Evidence | Each volume's EC2 status, the receipt before and after, both persons' names, in `{evidence_store}`; for a volume lost alone and an exhausted generation, the shard rows, the record read and the escalation record, and for step X1 the item's `ver` where the record was not decoded and the gauge with its tick where it refuted the row. |
+| Evidence | Each volume's EC2 status, the receipt before and after, both persons' names, in `{evidence_store}`; for a volume lost alone and an exhausted generation, the shard rows, the record read and the escalation record, and for step X1 the lines the read printed where the record was not read or decoded and the gauge with its tick where it refuted the row. |
 
 Why the release is IRREVERSIBLE: a released receipt stays unheld for every later attempt of its replacement
 (`failover/loss.rs`, CORRELATED-HOLD), and the replacement's owner activates by the fresh path at `E = 0`, a cold
@@ -29,6 +29,35 @@ or lost (LOSS-NEEDS-EVIDENCE). A loss beside another impaired or lost volume ret
 `Reconciler::replacement` latches the receipt held, and every create step that reads a held receipt refuses
 before its provider call until `Reconciler::release_hold`, the operator's write after diagnosis
 (`failover/loss.rs`, `failover/reconcile.rs`). `add_spare` and `flip` refuse while the receipt holds the volume.
+
+A hold of a receipt at `Created` counts from a second write. Behind the receipt's hold the step writes the shard
+record back unchanged (HOLD-BARRIER, `Reconciler::latch`), and a flip that read the receipt ahead of the hold can
+commit until that write commits. The loop repeats the write on later ticks while it has not committed. Where the flip
+commits first the hold is lost: the shard record stands at the receipt's generation with the replacement active, the
+receipt still reads `held: true`, the step ends in `Step(HoldLost)`, and `zones.events.errors.held` of `status.json`
+counts it once. A loop that stops between the hold's two writes leaves that count as it stood: a later loop reads the
+receipt as an earlier replacement's. No row fires on that count. Step 2 reads such a receipt as an earlier replacement's and releases
+nothing.
+
+While a held receipt at `Created` records the volume that the shard record names its spare, and the active volume's
+record holds no standing mark of the owner, the fence of a takeover stands down for every displaced host of that
+record (`flip_awaits` in `failover/zone_loop/plan.rs`): a standby that nominates a takeover waits. The release
+ends that wait by one of the attempt's three ends behind it: the flip, the abandon of the attempt, or the rejection of
+the replacement (`ZoneLoop::reject` in `failover/zone_loop/replace.rs`), which takes the spare out of the shard record
+and leaves the receipt at `Created`. Behind an abandon or a rejection, each host but the owner that the attempt
+detached holds an ended entry in the volume's record, which every takeover refuses, so a host with a later attach entry
+takes the shard over.
+The loss fence's own bound ends that wait too, where the
+running loop holds a fence of that attempt that sent no detach and the receipt holds no fence mark
+(`ZoneLoop::lapse`). A build that writes no fence mark has no lapse, and no build outside the tests writes one: there
+the release alone ends the wait. Until then `replacement-held` stands, and `fence-overdue` pages for each displaced
+host: for a held end from three settle times behind the first survey that held the nomination, and for a held mark
+from three settle times behind the first detach request of the ended entry, or behind the first survey that showed
+that entry where no request was sent
+([RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence)). A standing mark of the owner closes the
+loss path until the takeover commits: the fence then ends and marks every other displaced host under the hold as well,
+and the takeover waits for no release.
+
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is retained by the decision for
 every evidence, given no standby need, and refused by the flip and by `Reconciler::replacement` with
 `SingleReach`, so the loop writes no receipt and latches no hold for it; a receipt stored beside it drives no
@@ -36,7 +65,7 @@ step, names no created volume and makes its shard no issuer in the zone's eviden
 device of a `Reach::Instance` shard out of the zone's evidence while the provider's volume listing holds no row
 for it, so that absence leaves every other shard's judgement complete; a listed row under its name counts like
 any other volume of the zone. The active volume of a `Reach::Attached` shard counts like any other volume of the zone: while
-it lists impaired or lost, a loss beside it holds, and while the listing omits it, no other shard's loss confirms.
+it lists impaired or lost, a loss beside it holds, and while the listing omits it, no other shard's loss confirms. A retained single-reach loss keeps its volume listed in `error` for as long as its record stands, so the hold of a later loss beside it has no end by itself: step 4's release ends it.
 
 A displaced volume that a crash left recorded active and named by no shard counts beside every later loss of the
 zone while it lists impaired or lost: clear it first with [RB-volume-unnamed](RB-volume-unnamed.md). A volume
@@ -60,7 +89,8 @@ pending receipt step 2 admits, does not wait for it.
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`
   and
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`.
-  Join the two listings by volume id and classify each volume as `volume_health` does
+  Join them by volume id with the form of
+  [joining the zone's two volume listings](README.md#joining-the-zones-two-volume-listings) and classify each volume as `volume_health` does
   (`failover/zone_loop/evidence.rs`). Status checks `insufficient-data`, or a volume the status listing leaves out,
   read no value whatever the state, and end an `error` run. Among the volumes with a value, state `error`,
   `creating`, `deleting` or `deleted`, or status checks `warning` or `impaired`, read impaired, and state `error`
@@ -71,8 +101,12 @@ pending receipt step 2 admits, does not wait for it.
   candidates `unnamed_volumes` counts ([RB-volume-unnamed](RB-volume-unnamed.md)). A `Replacing` row at `Created`
   names the created volume in `volume`. A `ReplacementHeld` row prints none: take it from the `phase` of
   `replacement#<shard>`, the read of step 2. A `RetirementRequested` row prints none either: `assess` returns
-  that state before it reads the shard's receipt, so a receipt at `Created` stands behind the row unseen. Read
-  `replacement#<shard>` of each shard whose row reads `RetirementRequested`, as step 2 reads a receipt, and
+  that state before it reads the shard's receipt, so a receipt at `Created` stands behind the row unseen. So does
+  an unheld one behind each other state of a shard whose active volume reads available while its record names no
+  spare of the receipt (`resumes` in `failover/zone_loop/plan.rs`): the row reads what the shard's own records give
+  it, as `Protected`, `Enrolling` or `NoCandidate`. Read
+  `replacement#<shard>` and `shard#<shard>` of each shard whose row reads neither `Replacing` nor
+  `ReplacementHeld`, as step 2 reads a receipt, and
   where its request's generation is above the shard record's, that record states shared reach and its `phase`
   records a created volume, take that volume into the second group. A receipt beside a shard record of single
   reach (`Reach::Instance` or `Reach::Attached`) adds no volume to the second group at any generation: such a
@@ -115,18 +149,38 @@ pending receipt step 2 admits, does not wait for it.
 - **Timeout:** none.
 - **Deviation:** The shard's row reads `RetirementRequested` and step 3 of
   [RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds its request at its first decision, a
-  `foreign-format` request whose root version reads `0x8005`, is unread in either slot, or is a newer build's
-  while a rollback is open: steps 1 and 2 read and record for that shard, release nothing, and escalate to
+  `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds:
+  steps 1 and 2 read and record for that shard, release nothing, and escalate to
   `{escalation_owner}` with the receipt, the record and the request. The hold of one shard stops no release of
   another shard's receipt that passes step 4's target proof. An owner entry that is missing or unread does not
   show the hold resolved: such a shard stays held until its entry and its root version are read.
   The shard record states single reach (`Reach::Instance` or `Reach::Attached`): stop, release
   nothing and escalate to `{escalation_owner}` with the receipt and the record. No step of the loop advances a
   receipt beside such a record (`pending` in `failover/zone_loop/plan.rs`). While the receipt reads held,
-  `Reconciler::create_attempt` refuses it `Held` ahead of its shard read and `Reconciler::abandon` refuses it
+  `Reconciler::create_attempt` refuses it `Held` ahead of its shard read at `Open` and at `Issued`, and at `Created`
+  it reads the shard record first, for the hold's own write-back, and refuses it `SingleReach`;
+  `Reconciler::abandon` refuses it
   `Held` or `Stale`; once released, `create_attempt` refuses it `SingleReach` behind its shard read. The page `replacement-held` can still count that
   receipt, since the status counts the held receipts of a later generation whatever the record's reach. No item: no receipt exists (on this tree no production path writes one, since the loop's
-  actuation is behind `StandbyGate`); stop. Read the request's generation before `held`. The request's
+  actuation is behind `StandbyGate`). Nothing is held and nothing can be released: with no receipt of a later
+  generation the row's `ReplacementHeld` is the tick's own loss decision, which no receipt latches (`assess` in
+  `failover/zone_loop/plan.rs`). Where step 1's list holds an impaired or lost volume, open the case of step 3's
+  Action with `{escalation_provider}`, naming each. Escalate to `{escalation_owner}` with the rows, the listing
+  and the read, and stop, as step A1's Deviation does for a lone loss. This escalation ends the route of the
+  row: the device guide's table and step A1 send a row that reads `ReplacementHeld` back to step 1. A read of the
+  receipt or of the shard record that ends otherwise than with the item's fields, `no item:` for the shard
+  record among them, leaves the step without its two readings, and nothing is released. `key refused`:
+  read the key again from the row's `shard` and read once more. `no decoder`: correct the decoder's build or
+  its place on `PATH`, as the store read's section states, and read once more. `read failed` whose message on
+  standard error names a fault of the operator's side: correct it and read once more, as the store read's
+  section states. Where the outcome stands, and for `no item:` for the shard record, a `read failed` that names
+  the store or the read's deadline,
+  `item unreadable` and a `ver:` line with a `val:` line and no field (the decoder refused the
+  value or ended on another status or a signal, and its message, where it printed one, says why): open the
+  provider's case as for no item where step 1's list holds an impaired or lost volume, escalate to
+  `{escalation_owner}` with the rows, the listing and the output, and stop. Steps 3 to 5 wait for the decoded
+  receipt, whose fields step 4's target proof reads. Read the
+  request's generation before `held`. The request's
   generation is at or below the shard record's, whatever `held` reads: the receipt is an earlier replacement's,
   which a flip to another volume left in place, since a flip stops only over a held receipt whose created volume
   is its target (`unheld` in `failover/reconcile.rs`), and so goes ahead over a receipt at `Issued`, held or
@@ -149,7 +203,7 @@ pending receipt step 2 admits, does not wait for it.
   `{escalation_owner}`. The request's generation is more than one above the record's: the loop's replace step
   refuses such a receipt as a conflict, and no step writes one; stop and escalate to `{escalation_owner}` with
   the receipt and the record. The request's generation is one above the record's and the receipt reads
-  `held: false`: nothing to release; stop.
+  `held: false`: nothing to release; record the shard row and stop.
 - **Retry or reconcile:** reread right before step 4.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the receipt and its version.
@@ -172,9 +226,17 @@ pending receipt step 2 admits, does not wait for it.
   the receipt and the volume's state, and stop; a latched receipt stays held until a release, and this procedure
   releases only a volume step 3 found lost. The exit of a held receipt whose volume recovered:
   `TBD - BLOCKS EXECUTION`. No code clears a hold but the release, so the row keeps reading `ReplacementHeld`,
-  ahead of the volume's health, and `replacement-held` keeps firing. Do not release it to end the page: a released
+  ahead of the volume's health, and each status keeps counting the held receipt (`zones.receipts.held`). The row
+  `replacement-held` fires at the first status that counts a held receipt, and again at each status that counts more
+  of them than the last one read, so a second shard's hold pages beside the first one's; it fires no second time
+  while the count stands or falls (`again` 0 of the row). A status that counts none on a complete read of the store
+  ends the firing, and the next hold fires anew (`counted` of the reference evaluator in
+  `failover/report/alarm_tests/mod.rs`, and the row's guard on `zones.flags.store`). So this receipt's one firing
+  stands for as long as the receipt reads held. Do not release it to end the page: a released
   receipt stays unheld for every later attempt, and over a volume that is not lost the row then reads `Replacing`
-  while the replace step waits for a confirmed loss.
+  while the replace step waits for a confirmed loss. Over a volume that reads available, with no spare of the
+  receipt named, the row reads the state that the shard's records give it, and the receipt waits behind it
+  (`resumes` in `failover/zone_loop/plan.rs`).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the case id and the diagnosis.
@@ -197,8 +259,8 @@ pending receipt step 2 admits, does not wait for it.
   incomplete, or the diagnosis changed, keep the hold and return to step 3.
   One more read applies only to a shard whose row reads `RetirementRequested`, or last read it, with a
   `foreign-format` request that step 3 of [RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds at its
-  first decision (a root version of `0x8005`, one unread in either slot, or a newer build's while a rollback is
-  open): read its owner entry again now, before this attempt and before every retry, release nothing while the
+  first decision (the hold of [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal)): read its
+  owner entry again now, before this attempt and before every retry, release nothing while the
   entry still raises that request, and escalate to `{escalation_owner}`; a missing or unread owner entry of
   such a shard keeps its receipt held. For every other shard this target proof is the list above alone.
 - **Action:** `TBD - BLOCKS EXECUTION`. The release is `Reconciler::release_hold(&OperatorRelease, request)`
@@ -226,7 +288,8 @@ pending receipt step 2 admits, does not wait for it.
   states single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
   stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** the shard row.
-- **Action:** read the shard row on later ticks: `Replacing` with its `phase` (`Open`, `Issued`, `Created`).
+- **Action:** read the shard row on later ticks: `Replacing` with its `phase` (`Open`, `Issued`, `Created`), or the
+  row of a volume that recovered (Deviation).
 - **Expected invariant:** the loop starts no new replacement while `replacements_inflight_max` (default 1) are in
   flight; a released replacement already in flight can raise the count above it. A receipt at `Created` whose
   volume's row of the zone listing refuses its layout counts as none in flight (`listed_layout` and REPLACE in
@@ -247,7 +310,19 @@ pending receipt step 2 admits, does not wait for it.
   zone listing refuses its layout, by its capacity or by its `kestrike:layout` tag (`listed_layout`, same file). With `replacements_inflight_max` such receipts in flight, another
   shard's released replacement at `Open` gets no step until this request ends, so the escalation of RB-retirement
   for this request, and the escalation for a row that waits at `Open` for a free unit, name this shard, its
-  request and its receipt. The row stays `ReplacementHeld`: reread the receipt, whatever the three holds of
+  request and its receipt.
+  The row reads neither `ReplacementHeld`, `Replacing` nor `RetirementRequested`, and the receipt of
+  the released request reads `held: false, released: true`: the release committed, and the active volume reads
+  available again while the shard record names no spare of the receipt. Nothing is left to release or to repeat.
+  Record the receipt, the `active:` and `generation:` lines of the shard record and the row, and end the watch: the
+  shard keeps its volume and enrolls a standby beside the receipt. The receipt stays pending, and the row reads
+  `Replacing` again once the volume reads impaired, lost or without a value. At `Open` it holds no in-flight unit. At
+  `Issued` it holds one for as long as the volume reads available, and no step of the loop ends it: where another
+  shard's replacement waits for the unit, escalate to `{escalation_owner}` with both shards. At
+  `Created` it holds one until the loop retires the created volume and opens the next attempt, which it does by
+  itself past three settle times of the attempt and `loss_ticks` ticks on which the volume read available
+  (`withdraws` in `failover/zone_loop/replace.rs`).
+  The row stays `ReplacementHeld`: reread the receipt, whatever the three holds of
   `status.json` read. The row's state is the receipt's: `assess` in `failover/zone_loop/plan.rs` returns `ReplacementHeld` for a
   pending receipt that reads `held: true` and reads no hold, and `plan` (same file) calls it on the records of
   every shard it read, ahead of its return under the warm-up hold. So the row reads the same under a hold as under
@@ -270,28 +345,46 @@ pending receipt step 2 admits, does not wait for it.
   reads it, or its run of complete views is short. At `Open` and `Issued` the step waits; the one call it still
   makes at `Issued` is the settling read of a receipt whose layout the adapter refuses, which sends no create
   ([RB-orphan-cleanup](RB-orphan-cleanup.md), What the code does). At `Created` it
-  attaches, names and flips nothing, and three acts still run: it retires a created volume that itself reads lost
-  on a complete view over the loss run and opens the next attempt, it retires one whose attachment listing
-  it rejected, and it finishes an abandon whose entry it keeps in memory, whatever the retired volume then
+  attaches, names and flips nothing, and four acts still run: it retires a created volume that itself reads lost
+  on a complete view over the loss run and opens the next attempt; it withdraws an attempt that has
+  stood past the loss stage's bound, three settle times, while the active volume read available on each of the last
+  `loss_ticks` ticks, which retires the created volume, named spare or not, retired already or not, and opens the
+  next attempt (`withdraws` in `failover/zone_loop/replace.rs`); it retires one whose attachment listing
+  it rejected; and it finishes an abandon whose entry it keeps in memory, whatever the retired volume then
   reads: with the retirement's witness in the entry it repeats the receipt's move, and with no witness, on a
   survey that reads the volume's record retired and paired with the shard, it settles the shard record and then
   moves the receipt, whichever writer retired the volume
-  ([RB-orphan-cleanup](RB-orphan-cleanup.md), step 2).
+  ([RB-orphan-cleanup](RB-orphan-cleanup.md), step 2). One receipt at `Created` goes on to its flip under such a
+  loss: where the running loop itself sent a detach for this attempt's loss fence, the evidence that the receipt's
+  fence mark keeps stands in place of the reading, on a tick whose view is complete (`ZoneLoop::loss_kept`), and the
+  flip follows two clean listings of the active volume. A restarted loop keeps no such detach and waits until
+  it has sent its own.
+  A detached active volume can list no status value (the row DETACHED-STATUS of `docs/storage-assumptions.md`), and
+  then neither the flip nor the withdrawal of a restarted loop, or of a loop whose build writes no fence mark, comes:
+  both ask for a value. `fence-overdue` pages for the shard, whose former hosts are detached, so it serves nothing.
+  List the volume with its state and its status checks. Where it reads `error`, open the case with
+  `{escalation_provider}`; where it reads available, wait for its first check. In both cases escalate to
+  `{escalation_owner}` with the listing, the receipt and the shard record: a person decides whether the volume is
+  given up, and the retirement or the attach by hand is his; no command of this tree sends either. Once the
+  volume lists a value the loop goes on by itself.
   Otherwise read the receipt as step 2 does and go by its phase.
-  At `Open` one of five holds: the released receipt waits for a free in-flight unit
-  (`replacements_inflight_max`), which a receipt behind a `RetirementRequested` row that reads `held: false` and is
-  past `Open`, released or not, can hold with no row showing it: read `replacement#<shard>` of each such shard, as
-  step 1 does; the previous attempt's created volume read lost and the step retired it, which
-  moved the receipt to its next attempt, at `Open` with a raised `attempt` (`abandon` in
-  `failover/reconcile.rs`; `failover/loss.rs` names the one other event that raises an attempt, a create
-  refused for good, which is a reply the EC2 adapter does not return); the new attempt waits out its backoff
+  At `Open` one of six holds: the released receipt waits for a free in-flight unit
+  (`replacements_inflight_max`), which a receipt that reads `held: false` and is past `Open`, released or not, can
+  hold with no row showing it, behind a `RetirementRequested` row and behind the row of a shard whose active volume
+  reads available: read `replacement#<shard>` of each shard whose row reads neither `Replacing` nor
+  `ReplacementHeld`, as step 1 does; the previous attempt's created volume read lost, or the host its attach event names read lost or was
+  listed retired in the directory (`spare_host_lost` in `failover/zone_loop/replace.rs`), and the step retired the
+  volume, which moved the receipt to its next attempt, at `Open` with a raised `attempt` (`abandon` in
+  `failover/reconcile.rs`; `failover/loss.rs` names the two other events that raise an attempt: a create
+  refused for good, which is a reply the EC2 adapter does not return, and a second settling read in a row that finds
+  no volume under the token of a receipt whose layout the adapter refuses); the new attempt waits out its backoff
   behind the earlier create, `create_backoff_us` up to `create_backoff_max_us`, which the step checks ahead of
   the budget and of the provider call, from the create times the loop holds in memory; the receipt's `attempt`
   stands above
   `create_attempts_max` (default 3), where the plan gives the receipt its step with no in-flight unit
   (`fn replacements` in `failover/zone_loop/plan.rs`) and the step sends no create; or earlier steps of the
   tick spent its write and
-  call budget, and the step waits ahead of the provider call and repeats that on each tick of a busy zone. At
+  call budget, and the step waits ahead of the provider call and repeats that on each tick of a busy zone. The sixth is the receipt's own layout, where this build refuses it ahead of the issue (`unissuable` in `failover/zone_loop/plan.rs`), as it refuses a delta region of fewer than six blocks, which a receipt that a build older than that floor started can hold: the step sends no create and spends no budget, each replace step that reaches its layout check ends in the `Layout` step error, and the receipt holds no in-flight unit. The receipt keeps its layout through every attempt, and a changed `replacement` layout in the zone configuration reaches a receipt started behind the change alone (`Reconciler::replacement` in `failover/reconcile.rs` refuses `Conflict` for a layout other than a pending receipt's). Read the `layout` line of the decoded receipt: where its `units`, less 9 and less `slots` times `slot_units`, is below 6, the escalation to `{escalation_owner}` below names that count beside the receipt. At
   `Issued` the receipt records no outcome of the create, and the step repeats the token once the settle time
   `create_settle_us` (default 300 s) has passed since the loop's previous call for that attempt and the tick's
   budget reaches it; so a repeat comes about once per settle time and not on each tick, and a restarted loop,
@@ -309,24 +402,33 @@ pending receipt step 2 admits, does not wait for it.
   listing. With no volume under the token, and for a row at `Open`, no step of this procedure repeats a
   create: escalate to
   `{escalation_provider}` with the zone's volume listing and to `{escalation_owner}` with the rows and the
-  receipt, and stop; the receipt stays released. Where the receipt's `attempt` is raised, name in the provider
-  case the volume of the earlier attempt, which the listing shows under that attempt's token and its record
-  shows retired: it is one more lost volume of the zone. The journal holds no create error to send: the loop
-  receives no
+  receipt, and stop; the receipt stays released. Where the receipt's `attempt` is raised, read the volume of the
+  earlier attempt, which the listing shows under that attempt's token and its record shows retired. In state
+  `error` it is one more lost volume of the zone: name it in the provider case. In any other state its attempt
+  ended with its attach host, so the provider case leaves it out. Where the listing shows no volume under that
+  token, two settling reads found none and raised the attempt: there is no volume to read, and none for the provider
+  case. The journal holds no create error to send: the
+  loop receives no
   provider error text (`CreateError` in `failover/loss.rs`). The row stays at `Created` past `{replacement_wait}`:
   the volume exists, and the row's `volume` names it. One of two holds. Its attach, its naming as the shard's
   spare or the flip has not completed, for example while no host qualifies to attach it (`replacement_host` in
-  `failover/zone_loop/plan.rs`), or while the zone listing shows the volume with a capacity that leaves the
-  receipt's layout fewer than two payload units or with a `kestrike:layout` tag that states another layout or
-  none (`listed_layout` in `failover/zone_loop/plan.rs`): the loop then attaches, names and flips nothing, each
+  `failover/zone_loop/plan.rs`), while the host its attach event names reads unknown or in conflict, or drains and
+  does not own the shard (`admits` in `failover/zone_loop/replace.rs`), or while the zone listing shows the volume
+  with a capacity that leaves the receipt's layout fewer than two payload units or with a `kestrike:layout` tag that states another layout or
+  none, or the receipt's layout holds fewer than six delta blocks, as one issued by a build older than that floor can (`listed_layout` in `failover/zone_loop/plan.rs`): the loop then attaches, names and flips nothing, each
   replace step that reaches its layout check ends in the `Layout` step error, and the receipt holds no in-flight
   unit. Or the volume's record reads retired under the receipt, which step 2 of
-  [RB-orphan-cleanup](RB-orphan-cleanup.md) reads: a rejection, which waits for the operator, or an abandon
-  whose receipt write has not landed. A running loop that keeps the abandon's entry in memory finishes it, on a
+  [RB-orphan-cleanup](RB-orphan-cleanup.md) reads: a rejection, which waits for the operator while the active volume
+  reads lost, or an abandon
+  whose receipt write has not landed. Two readings end either by themselves, in any loop: the active volume read
+  available for the withdrawal's count above, and, over a lost active volume, the host that the created volume's
+  attach event names reads lost while the volume's listing shows no foreign attachment (`abandon_cut` in
+  `failover/zone_loop/replace.rs`). A loss that comes ahead of that count leaves the receipt where it stands: the
+  step then raises `Foreign` on each tick and `fence-foreign` pages. A running loop that keeps the abandon's entry in memory finishes it, on a
   tick that leaves the step a write and behind a receipt read that equals the survey's: with the retirement's
   witness in the entry it repeats the receipt's write, and with no witness it first settles the shard record
   over a retired record that is paired with the shard, whichever writer retired the volume. The records show neither the entry nor the
-  retirement's writer, and a loop with no entry, a restarted loop among them, reads the receipt as a
+  retirement's writer, and outside the two readings above a loop with no entry, a restarted loop among them, reads the receipt as a
   rejection's. One retirement leaves the running loop no entry either: a retired-state write that returned
   unknown and committed behind the read of a survey that the loop then actuated. That survey read the record
   short of retired and its actuation ended the entry, so the loop makes no repeat and reads the receipt as a
@@ -356,41 +458,86 @@ rehearse the release on a volume whose contents matter.
 evidence leaves the loss undecided (`assess` in `failover/zone_loop/plan.rs`). With no other impaired or lost
 volume in the zone, `loss::decide` provisions a replacement for a shard record of shared reach without an
 operator (LOSS-NEEDS-EVIDENCE) and retains every record of single reach, whatever the other volumes and the
-generation read: such a shard's row then reads
+generation read: while its owner's host answers, such a shard's row then reads
 `Protected`, with a blocker only where the owner's side gives one (`RestartHeld`, `RecordedHolderHold` or
 `DeviceFailureHold`), or `Initial` at `E = 0`, while `volume-lost` keeps counting its volume, so the absence of a loss row does not end the
-incident; escalate to `{escalation_owner}` with the row and the volume. Beside
+incident; escalate to `{escalation_owner}` with the row and the volume. While its owner's host does not answer,
+outside the loop's warm-up, such a shard's row stays at `LossUnconfirmed` behind the decided loss as well
+([RB-blocker](RB-blocker.md#a-single-reach-shard-whose-host-does-not-answer)). Beside
 another, a record of shared reach holds, and this runbook's step 1 applies. At the last generation a replacement can activate it
 provisions none for such a record: the row reads `ReplacementExhausted`, the alarm still counts the volume, and
 [an exhausted generation](#an-exhausted-generation) applies in place of step A1.
 
+The owner of the lost volume holds, and its host reports itself unhealthy where the lost shard's record names a
+standby on another host. The standbys of that host's other shards keep each one whose tenure the host's
+unhealthy heartbeat lists on an active volume, so the loss moves the lost shard and leaves each neighbour the
+host serves. A neighbour that still loads names no tenure and moves with the lost shard. One heartbeat holds 128
+entries: on a host that serves more tenures, the tenures the heartbeat leaves out are open to a takeover beside
+the lost shard, and every shard of the host is once its heartbeats stop.
+
 ### Step A1: Watch the replacement
 
 - **Effect:** READ-ONLY
-- **Precondition:** a shard row reads `Replacing`, `LossUnconfirmed` or `ReplacementHeld`.
-- **Target proof:** the shard, named by its row. The id of the volume it lost is in the shard record, and the
-  command that decodes a record reads `TBD - BLOCKS EXECUTION`
+- **Precondition:** a shard row whose `state` reads `Replacing`, `LossUnconfirmed` or `ReplacementHeld`. A row
+  whose `state` reads `StandbyUnknown` or `NoCandidate` can print `LossUnconfirmed` in its `blocker`: there the
+  word names the named standby's host, or for `NoCandidate` the one host the shard's start may reserve, and no
+  loss of the active volume
+  ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)), and this step does not admit the row. A
+  `LossUnconfirmed` row beside a shard record of single reach goes first to
+  [a single-reach shard whose host does not answer](RB-blocker.md#a-single-reach-shard-whose-host-does-not-answer),
+  and this step takes it only where that section sends it here.
+- **Target proof:** the shard, named by its row. The id of the volume it lost is in the shard record:
+  `kestrike-record 'shard#<shard>'` prints it in its `active:` line and the spare in its `spare:` line
   ([reading a store record](README.md#reading-a-store-record)); a `Replacing` row's `volume` names the
-  replacement. So the zone's volumes in state `error`, listed in step 1, are read as a set, and the set does not
-  say which volume each shard lost. One such row beside one such volume is a pair only where the row's shard
-  record names that volume active; the row can belong to another shard, and a volume the record names its spare
-  is recorded as that record's spare and goes by the table as unmatched. While that match is unread, say
-  so in the record and take the volume by the table of
+  replacement. Record that read's `generation:` and `active:` lines as the watch's opening reading, or, where
+  the record cannot be read or decoded, record that the watch has no opening reading. The zone's volumes in
+  state `error`, listed in step 1, are a set, and the set does not say which
+  volume each shard lost. One such row beside one such volume is a pair only where the row's shard record names
+  that volume active; the row can belong to another shard, and a volume the record names its spare is recorded
+  as that record's spare and goes by the table as unmatched. Where the record cannot be read or decoded, the
+  match is unread: say so in the record and take the volume by the table of
   [step G1 of the device guide](RB-route-device.md#step-g1-read-the-alarms-series): the row's procedure first
   (its row 3), the volume by its rows 5 to 11. The step
   acts on no volume, so it needs the shard alone.
-- **Action:** read the shard row on later ticks: `LossUnconfirmed` until the loss is confirmed, then `Replacing`
-  with its `phase`, or `ReplacementHeld` (go to step 1). A row that goes from `LossUnconfirmed` to
+- **Action:** read the shard row's `state` on later ticks: `LossUnconfirmed` until the loss is confirmed, then `Replacing`
+  with its `phase`, or `ReplacementHeld` (go to step 1). Take the three words from `state` alone: a row that
+  left them for `StandbyUnknown` or `NoCandidate` and prints `LossUnconfirmed` in its `blocker` has left this
+  step's states. A row that left the three states shows no replacement by the state it then reads, whatever
+  its `blocker` prints: `assess` returns `Replacing` at `Open` for a confirmed lone loss with no receipt, and
+  the same record reads another state once a later tick judges the volume otherwise. `ReplacementHeld`,
+  `ReplacementExhausted`, `VolumeImpaired` and `RetirementRequested` go by the Deviation, and `Unobserved` is
+  a tick to read again. For every other state read the shard record again and hold it against the opening
+  reading: a replacement is shown only where both readings decode and the later one names another volume in
+  its `active:` line at a higher `generation:`. That record shows the flip alone, and its `attempts:` line at
+  1 or above shows the new owner's bump. The row read ahead of that record can be the row of the generation
+  before the flip, so read the shard's row again from the second new document behind the record's read, since
+  the tick of the first can have read the shard ahead of the flip, and the Verification row reads that later
+  row by its `state`. In every other case, a watch with no opening reading, a record that cannot be read or
+  decoded, the same active volume or no higher generation, end the watch with no replacement recorded, which
+  does not say that none took place: take the shard and its row to
+  [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard) by the blocker the row prints, where it
+  prints one, and take the volume by the listing and the
+  table below, as for a row that reads `Protected`. A row that goes from `LossUnconfirmed` to
   `Protected`, or to `Initial` at `E = 0`, with no replacement state between reads so behind a retained loss,
-  which the decision gives a shard of single reach, and behind a volume that reads healthy again. The step reads
-  no record's reach, and the row does not tell the two apart. List the zone's volumes again as step 1
+  which the decision gives a shard of single reach, behind a volume that reads healthy again, and behind the host of
+  a single-reach owner that answers again. A row that leaves `Replacing` for another state at the same active volume
+  reads so behind a healthy volume as well: its receipt stays pending with no spare named, and the shard enrolls a
+  standby beside it. The row does not tell the three apart. List the zone's volumes again as step 1
   does, joined with their status checks, and take the listing to the table in the Deviation of
   [step G1 of the device guide](RB-route-device.md#step-g1-read-the-alarms-series): its rows 5 to 11 judge the
   volume and name the escalation, and its row 12 alone gives the page's last act.
 - **Expected invariant:** one replacement per shard of shared reach, from a receipt that records each attempt's token before its
   create call; the new owner starts cold at `E = 0` on the new volume.
-- **Timeout:** `{replacement_wait}`.
-- **Deviation:** `Replacing` in any phase for many ticks or past the timeout: first read `holds.operator`,
+- **Timeout:** `{replacement_wait}`, counted from the `observed_at_us` of the first document this step read
+  whose row for the shard reads `Replacing` or `LossUnconfirmed` in its `state`. The clock is the reconciler
+  host's wall clock, which stamps `observed_at_us` at each tick's start
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)). Neither the row nor the receipt
+  prints a time of the loss or of the replacement's start, so the wait counts from this step's own first
+  reading, and a wait that began under `LossUnconfirmed` runs on once the row reads `Replacing`.
+- **Deviation:** a `Replacing` row whose `blocker` reads `ForeignVolume`: the active volume's record names another
+  shard, and the loop issues and advances no replacement while it does. Go to
+  [RB-shard-unserved step 3](RB-shard-unserved.md#step-3-read-a-volume-record-that-names-another-shard).
+  `Replacing` in any phase for many ticks or past the timeout: first read `holds.operator`,
   `holds.zone_host` and `holds.warm_up`, and while one of them reads true treat the stall as hold-driven as step
   5's Deviation does. One `Replacing` case below is read under a hold as well, the row at `Open` or `Issued`
   whose loss is confirmed, and it states its act for a hold that reads true and for all three false; read the
@@ -398,9 +545,11 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
   `complete` and the active volume's health as step 5's Deviation does. On an unheld shared-reach receipt one
   generation ahead, with all holds false and no latch due, while active loss is not confirmed on a complete view
   the step sends no create, waits at `Open` and `Issued`, and at `Created` attaches, names and flips nothing
-  and takes the three acts step 5's Deviation names and no other: the retirement of a lost created volume if
-  the view and its run suffice, the retirement of a rejected volume, and the finish of an abandon whose entry
-  this loop process keeps in memory. That finish needs the entry, a write of the tick's budget and a receipt
+  and takes the four acts step 5's Deviation names and no other: the retirement of a lost created volume if
+  the view and its run suffice, the withdrawal of an attempt over a volume that reads healthy again, the retirement
+  of a rejected volume, and the finish of an abandon whose entry
+  this loop process keeps in memory. The flip on kept evidence that step 5's Deviation states stands apart from the
+  four. That finish needs the entry, a write of the tick's budget and a receipt
   that reads as the survey read it, and under an entry with no witness a survey that reads the volume's record
   retired and paired with the shard; the records show no entry, and a restarted loop keeps none, nor does a
   loop that actuated a survey
@@ -418,10 +567,11 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
   5's Deviation reads it and escalates to the owner and to the provider. A
   token EC2 dropped shows as two or more volumes under one token value ([RB-orphan-cleanup](RB-orphan-cleanup.md)).
   `Replacing` at `Open` for many ticks: the receipt waits for a free in-flight unit, the previous attempt's
-  created volume read lost and was retired, which moved the receipt to its next attempt, that attempt waits
-  out its backoff, its `attempt` stands above `create_attempts_max`, where the step sends no create, or the
+  created volume read lost, or its attach host read lost or was listed retired, and the step retired the volume,
+  which moved the receipt to its next attempt, that attempt waits out its backoff, its `attempt` stands above `create_attempts_max`, where the step sends no create, its layout is one this build refuses ahead of its issue, where the step sends no create either, or the
   tick's budget was spent before its create; the receipt read of step 2 shows the raised `attempt` and the
-  bound, and a raised `attempt` names one more lost volume for the provider case, as step 5's Deviation says.
+  bound, and a raised `attempt` names one more lost volume for the provider case where that volume lists in state
+  `error`, as step 5's Deviation says.
   `Replacing` at `Open` or `Issued` past the timeout, under a hold or under none, with the active loss
   confirmed: the replacement has not completed and the active volume still reads lost.
   With no retirement request or pending receipt, `assess` returns `Replacing` at `Open` for a confirmed lone
@@ -444,24 +594,36 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
   `Open` or `Issued` past `{replacement_wait}` without waiting for a hold to end. `Replacing` at `Created`
   past the timeout: the volume exists, and its attach, its naming as the spare or the flip has not completed, or
   its record reads retired under the receipt, a rejection or an abandon whose receipt write has not landed; read
-  it as step 5's Deviation does and escalate to `{escalation_owner}` with the row and the reply. The three rows
+  it as step 5's Deviation does and escalate to `{escalation_owner}` with the row and the reply. An attach pending
+  on a host that reads lost, or that the directory lists retired, needs no act: while the active loss is confirmed
+  on a complete view the step retires the volume and opens the next attempt, and the row goes back to `Open`. The
+  three rows
   that follow are read whatever the three holds read: `assess` returns `LossUnconfirmed`, `VolumeImpaired` and
-  `ReplacementExhausted` from the volume's judgement and the loss decision and reads no hold
-  (`failover/zone_loop/plan.rs`). `LossUnconfirmed` past the timeout, under a hold or under none: the evidence is
+  `ReplacementExhausted` from the volume's judgement and the loss decision and reads no hold for them
+  (`failover/zone_loop/plan.rs`); the `LossUnconfirmed` it returns for a single-reach owner's host, outside warm-up
+  alone, is the Precondition's. `LossUnconfirmed` past the timeout, under a hold or under none: the evidence is
   unresolved. The volume already reads `error` on `loss_ticks` observations;
   what a lone loss still lacks is a complete view of the zone, a run of `loss_ticks` complete views of the shard,
   or a zone with no unread shard, since `assess` in `failover/zone_loop/plan.rs` decides a lone loss only while no
   shard of the zone reads `Unobserved` (read that row's `source` as the `shard-silent` row of the telemetry guide
-  does); a loss beside another impaired or lost volume waits for its confirmation. The row fences nothing, and the
+  does); a loss beside another impaired or lost volume waits for its confirmation. A run of complete views counts
+  only ticks that read every shard, so the wait grows with the zone: read the status lines of the wait in the
+  journal, and where no two ticks in a row print `store` in `complete=`, name the store's unread shards as the
+  cause in the record and the escalation, with the share of ticks that print it
+  ([Store reads](../../agents/reconciler.md#store-reads) gives the wait for a share). The row fences nothing, and the
   owner may still serve from the recorded active volume. Escalate to `{escalation_provider}` with the zone's
   volumes and to `{escalation_owner}` with the rows, and record that the row read unresolved evidence.
   `VolumeImpaired` on a row that left `Replacing`, under a hold
-  or under none: the new active volume reads impaired, and `assess` returns that row ahead of its `E = 0` test; go
+  or under none: the recorded active volume reads impaired, and `assess` returns that row ahead of its `E = 0`
+  test. The row does not name that volume: it is the replacement only where the shard record shows the flip by
+  the Action's comparison. Go
   to [an impaired volume](RB-hold-device.md#an-impaired-volume). `ReplacementExhausted`, under a hold or under
   none: go to [an exhausted generation](#an-exhausted-generation).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the rows.
+- **Evidence:** each shard row this step read, with the `observed_at_us` of its document, and the output of both
+  reads of the shard record: the watch's opening reading, or the record that it has none, and the later reading where
+  the step made one.
 
 ## An exhausted generation
 
@@ -477,24 +639,24 @@ replacement can follow, and `ReconcileError::Exhausted` asks an operator to diag
 - **Action:** read the record and compare `g` with `2^32 - 2`, the last generation a replacement can activate
   (`decide` in `failover/loss.rs` names a replacement at `g + 1` only below `2^32 - 1`). Take the generation from
   the record: the row's `target` in `status.json` is the census slot's and reads `null` for a shard with no slot,
-  which an exhausted shard can be. The command that decodes the record reads `TBD - BLOCKS EXECUTION`, and only
-  that read confirms `g`. The zone's gauge `zones.budgets.generation` lives only in the sealed status, whose
-  reader is blocked as well, and it is the highest generation over the shards the tick read, capped at
-  `2^32 - 2` (`shard` and `finish` in `failover/report/status/build.rs`): it names no shard. Once its reader
-  exists, a gauge below `2^32 - 2` on the row's tick refutes the row (the Deviation), and a gauge at `2^32 - 2`
-  shows that some shard the tick read stands there, which is this shard only in a zone of one shard. Until the
-  decoder exists this step confirms nothing beyond the row: record the row and the item's `ver`, mark the
-  generation not confirmed, and go to step X2's escalation.
+  which an exhausted shard can be. `kestrike-record 'shard#<shard>'` prints `g` in its `generation:` line, and
+  only that read confirms `g`. The zone's gauge `zones.budgets.generation` reads at `part.budgets.generation` of
+  `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)), and it is the highest generation over the shards the tick read, capped at
+  `2^32 - 2` (`shard` and `finish` in `failover/report/status/build.rs`): it names no shard. A gauge below `2^32 - 2` on the row's tick refutes the row (the Deviation), and a gauge at `2^32 - 2`
+  shows that some shard the tick read stands there, which is this shard only in a zone of one shard. Where the
+  record cannot be read or decoded, this step confirms nothing beyond the row: record the row and the lines the
+  read printed, the `ver:` and `val:` lines among them where the commands printed them, mark the generation not
+  confirmed, and go to step X2's escalation.
 - **Expected invariant:** the record's `g` is `2^32 - 2` or above; the volume stays recorded active; nothing is
   provisioned.
 - **Timeout:** none.
-- **Deviation:** the record's `g` is below `2^32 - 2`, or the gauge sealed on the row's tick reads below it: the
+- **Deviation:** the record's `g` is below `2^32 - 2`, or the gauge of the row's document reads below it: the
   row and the read disagree. Read the next status; if the row still reads `ReplacementExhausted`, escalate to
   `{escalation_owner}` with the row and the record or the gauge.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the record where the decoder read it; until then the row and the item's `ver`, with the
-  generation marked not confirmed; for the Deviation, the row and the record or the gauge with the tick it was
+- **Evidence:** the record's `ver` and its decode; where the record cannot be read or decoded, the row and the
+  lines the read printed, with the generation marked not confirmed; for the Deviation, the row and the record or the gauge with the tick it was
   sealed on.
 
 ### Step X2: Exit of an exhausted shard

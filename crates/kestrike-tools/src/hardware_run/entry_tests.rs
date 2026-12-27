@@ -533,6 +533,30 @@ fn a_malformed_manifest_is_rejected() {
     });
 }
 
+/// The lane's start reads the manifest through the shared check, so a case that can receive both
+/// selectors of its mappings file ends the role as rejected input ahead of its run: the release
+/// case of the committed profile `prerequisites` names `KESTRIKE_RELEASE_STATE_DIR`, and with
+/// `KESTRIKE_MAPPINGS` in its role's `env` the role exits 2 with the check's sentence, records its
+/// end alone and writes no artifact.
+#[test]
+fn a_case_with_both_selectors_of_its_mappings_file_is_rejected_ahead_of_the_run() {
+    let name = "a_case_with_both_selectors_of_its_mappings_file_is_rejected_ahead_of_the_run";
+    in_role(name, || {
+        let row = parsed(
+            r#"{"edits": [[["profiles", "prerequisites", "roles", "host", "env"],
+                           "{\"KESTRIKE_MAPPINGS\": \"/var/lib/kestrike/mappings\"}"]],
+                "args": ["--profile", "prerequisites", "--role", "host", "--manifest",
+                         "{root}/manifest"],
+                "result": [2, "rejected input: malformed hardware manifest: case bind::group_hardware_tests::a_device_only_holder_refuses_release names both KESTRIKE_MAPPINGS and KESTRIKE_RELEASE_STATE_DIR, two selectors of its mappings file\n", ""],
+                "log": [{"episode": "sample", "host": null, "kind": "end", "monotonic_ns": null,
+                         "ordinal": 1, "profile": "prerequisites", "role": "host", "status": 2,
+                         "wall_diagnostic": null}],
+                "written": []}"#,
+        );
+        malformed(std::slice::from_ref(&row));
+    });
+}
+
 #[test]
 fn the_wait_counts_every_predecessor_case_deadline_and_its_observer_waits() {
     let rows = document();

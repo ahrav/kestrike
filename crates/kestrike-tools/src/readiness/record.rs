@@ -410,7 +410,7 @@ pub const GAMEDAY_PREREQUISITES: [(&str, u64); 14] = [
     ("GD-10", 6),
     ("GD-11", 4),
     ("GD-12", 9),
-    ("GD-13", 11),
+    ("GD-13", 12),
     ("GD-14", 4),
 ];
 

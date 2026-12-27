@@ -405,14 +405,25 @@ fn slot_load(
         if !flight.is_empty() {
             let range: DeviceRange = flight.remove(pick(flight.len()));
             let start = range.start() as usize;
-            let job = reader.completed(
-                range,
-                bytes[start..start + range.byte_len() as usize].to_vec(),
-            );
+            let job = reader
+                .completed(
+                    range,
+                    bytes[start..start + range.byte_len() as usize].to_vec(),
+                )
+                .job();
             match job {
                 Some(job) => {
                     helpers.dispatch(window, Job::Slot(job));
                 }
+                None => helpers.unreserve(window),
+            }
+            if threaded {
+                adopt(helpers, &mut reader);
+            }
+        }
+        while reader.waits() && helpers.reserve(window) {
+            match reader.resume() {
+                Some(job) => _ = helpers.dispatch(window, Job::Slot(job)),
                 None => helpers.unreserve(window),
             }
             if threaded {
@@ -587,10 +598,12 @@ fn a_cancelled_slot_load_adopts_no_terminal_and_releases_every_charge() {
         assert!(helpers.reserve(window));
         let range = reader.next_read().unwrap();
         let start = range.start() as usize;
-        let job = reader.completed(
-            range,
-            bytes[start..start + range.byte_len() as usize].to_vec(),
-        );
+        let job = reader
+            .completed(
+                range,
+                bytes[start..start + range.byte_len() as usize].to_vec(),
+            )
+            .job();
         match job {
             Some(job) => {
                 helpers.dispatch(window, Job::Slot(job));
@@ -628,6 +641,7 @@ fn a_cancelled_slot_load_adopts_no_terminal_and_releases_every_charge() {
             range,
             bytes[start..start + range.byte_len() as usize].to_vec(),
         )
+        .job()
         .expect("a slot read");
     helpers.dispatch(window, Job::Slot(job));
     assert!(helpers.reserve(window), "a reservation the cancel releases");
@@ -664,6 +678,7 @@ fn a_slot_terminal_landing_after_the_cancel_publishes_nothing() {
                 range,
                 bytes[start..start + range.byte_len() as usize].to_vec(),
             )
+            .job()
             .expect("a slot read");
         helpers.dispatch(window, Job::Slot(job));
     }
@@ -697,6 +712,79 @@ fn a_slot_terminal_landing_after_the_cancel_publishes_nothing() {
     );
     assert_eq!(helpers.held(), (0, Charge::default()));
     assert!(!reader.done(), "the moved guard never returns");
+}
+
+/// A slot read that completes ahead of unit 0's read leaves no job and gives its charge back. Unit 0's read then
+/// fails its first check and passes its second, the decode hands the stored window out under a charge of its own,
+/// and the load ends with no charge held and the shards of a load whose reads completed in order. A cancel beside a
+/// stored window leaves no charge held.
+#[test]
+fn a_window_read_ahead_of_unit_0_is_dispatched_once_unit_0_settles_and_every_charge_returns() {
+    use crate::storage::checkpoint::Taken;
+    let entries = crate::storage::checkpoint::tests::entries(41 * 64 * 2);
+    let limits = crate::storage::checkpoint::tests::load_limits(entries.len());
+    let (layout, ck, bytes) = slot_image(&entries, false);
+    let window = Charge::decode(READ_LEN as usize);
+    let read = |range: DeviceRange| {
+        let start = range.start() as usize;
+        bytes[start..start + range.byte_len() as usize].to_vec()
+    };
+    let mut control = Helpers::start(slot_limits(4), 1).unwrap();
+    let reader = slot_reader(&layout, ck, limits, 4);
+    let ordered = slot_load(&mut control, reader, &bytes, |_| 0).expect("no helper failed");
+    assert_eq!(ordered.verdict, Ok(()), "premise: the image loads");
+
+    let mut helpers = Helpers::start(slot_limits(4), 2).unwrap();
+    let mut reader = slot_reader(&layout, ck, limits, 4);
+    assert!(helpers.reserve(window) && helpers.reserve(window));
+    let head = reader.next_read().expect("unit 0's read");
+    let later = reader.next_read().expect("a second window's read");
+    assert!(later.start() > head.start(), "premise: the read order");
+    let parked = reader.completed(later, read(later));
+    assert!(matches!(parked, Taken::Parked), "{parked:?}");
+    helpers.unreserve(window);
+    assert!(!reader.waits(), "unit 0 is still to be read");
+    let mut torn = read(head);
+    torn[4095] ^= 1;
+    let Taken::Job(first) = reader.completed(head, torn) else {
+        panic!("unit 0's window gives its job");
+    };
+    helpers.dispatch(window, Job::Slot(first));
+    let started = std::time::Instant::now();
+    while reader.decode().pending_reread().is_none() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        adopt(&mut helpers, &mut reader);
+        std::thread::yield_now();
+    }
+    assert!(helpers.reserve(window), "a charge for unit 0's second read");
+    assert_eq!(reader.next_read(), Some(head), "unit 0's read again");
+    let Taken::Job(second) = reader.completed(head, read(head)) else {
+        panic!("unit 0's second read gives its job");
+    };
+    helpers.dispatch(window, Job::Slot(second));
+    assert!(reader.waits(), "unit 0 settled the routing");
+    super::warm::resume_windows(&mut reader, &mut helpers, window);
+    assert!(
+        !reader.waits(),
+        "the warm read's helper dispatched the window"
+    );
+    let load = slot_load(&mut helpers, reader, &bytes, |_| 0).expect("no helper failed");
+    assert_eq!(helpers.held(), (0, Charge::default()));
+    assert_eq!(load.shards, ordered.shards);
+    let unread = load.damage.as_ref().map(|damage| damage.unread.clone());
+    assert_eq!(unread, Some(vec![0]), "unit 0's two reads differ");
+
+    let mut helpers = Helpers::start(slot_limits(4), 3).unwrap();
+    let mut reader = slot_reader(&layout, ck, limits, 4);
+    assert!(helpers.reserve(window) && helpers.reserve(window));
+    let _head = reader.next_read().expect("unit 0's read");
+    let later = reader.next_read().expect("a second window's read");
+    let parked = reader.completed(later, read(later));
+    assert!(matches!(parked, Taken::Parked), "{parked:?}");
+    helpers.unreserve(window);
+    helpers.cancel();
+    assert!(drain(&mut helpers).is_empty());
+    assert_eq!(helpers.held(), (0, Charge::default()));
 }
 
 /// A slot job that panics on a helper ends as a `Panicked` terminal; the owner fails the decode, whose finish returns
@@ -782,6 +870,7 @@ fn a_saturated_pool_holds_slot_reads_until_a_terminal_releases_its_charge() {
             range,
             bytes[start..start + range.byte_len() as usize].to_vec(),
         )
+        .job()
         .expect("a slot read");
     helpers.dispatch(window, Job::Slot(job));
     assert_eq!(
@@ -845,7 +934,7 @@ fn suffix_case(
 /// spans 40 windows and three suffix levels.
 #[test]
 fn a_slot_and_suffix_load_gets_the_batch_verdict_at_one_four_and_many_helpers() {
-    let mut rng = SplitMix64::new(0x14467);
+    let mut rng = SplitMix64::new(0x1446c);
     let (mut warm, mut superseded, mut withheld) = (0, 0, 0);
     for case in 0..8 {
         let (mut entries, mut limits) = match case {
@@ -898,8 +987,10 @@ fn a_slot_and_suffix_load_gets_the_batch_verdict_at_one_four_and_many_helpers() 
             let mut helpers = Helpers::start(slot_limits(threads), 1).unwrap();
             WAIT.with(|cell| cell.set(true));
             let reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(shards));
+            let mut picks =
+                SplitMix64::new(case as u64 * 64 + u64::from(threads) * 17 + shards as u64);
             let slot = slot_load(&mut helpers, reader, &bytes, |len| {
-                rng.next_u64() as usize % len
+                picks.next_u64() as usize % len
             })
             .expect("no helper failed");
             let what = format!("case {case}: {threads} helpers, {shards} shards");
@@ -969,7 +1060,7 @@ fn a_full_helper_queue_case() {
         issued += 1;
         let start = range.start() as usize;
         let read = bytes[start..start + range.byte_len() as usize].to_vec();
-        let job = reader.completed(range, read).expect("a slot read");
+        let job = reader.completed(range, read).job().expect("a slot read");
         helpers.dispatch(window, Job::Slot(job));
     }
     assert_eq!(issued, 2, "the pool admits two windows");

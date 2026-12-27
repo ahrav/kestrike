@@ -3,6 +3,7 @@
 //! the last stage begun, and `restore` loses the link without a port call.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::super::burst_tests::{
     Containment, LOCAL, PEERS, RECOVERY_DEADLINE, StallClock, watch_on,
@@ -18,6 +19,18 @@ use crate::storage::{EngineBudget, PoolKind};
 /// clock this fixture moved past the deadline, and the supervisor that
 /// counts the expiry's containment request.
 fn expired_burst() -> (Burst<'static, MockPort>, Arc<Containment>) {
+    let (burst, clock, containment) = armed_burst();
+    clock.expire(RECOVERY_DEADLINE);
+    containment.wait_requested();
+    assert!(
+        burst.watch.expired(),
+        "the worker records the expiry before it asks to contain"
+    );
+    (burst, containment)
+}
+
+/// The watch is armed, and the clock still reads the instant the watch armed.
+fn armed_burst() -> (Burst<'static, MockPort>, StallClock, Arc<Containment>) {
     let (clock, containment) = (StallClock::default(), Arc::new(Containment::default()));
     let arena = mock::arena();
     let header = mock::arena_pool(arena, PoolKind::PacketHeader, Role::Header);
@@ -42,13 +55,7 @@ fn expired_burst() -> (Burst<'static, MockPort>, Arc<Containment>) {
 
     assert!(burst.watch.arm(), "the episode's watchdog arms");
     assert!(!burst.watch.expired(), "the clock has not moved");
-    clock.expire(RECOVERY_DEADLINE);
-    containment.wait_requested();
-    assert!(
-        burst.watch.expired(),
-        "the worker records the expiry before it asks to contain"
-    );
-    (burst, containment)
+    (burst, clock, containment)
 }
 
 /// `staged` under a watchdog that has already expired returns `None`,
@@ -86,10 +93,50 @@ fn a_stage_whose_watchdog_already_expired_stays_unrun_and_the_expiry_falls_on_th
     assert!(burst.watch.disarm(), "the watchdog had expired");
 }
 
-/// `restore` under a watchdog that expired before its first stage loses the
-/// link and leaves the episode as it was, with no stage begun and no expiry
-/// stage, and the port's call count stays zero: the device is left as the
-/// expiry found it. The expiry asked to contain once.
+#[test]
+fn a_stage_the_owner_finds_due_with_the_expiry_flag_clear_stays_unrun_and_contains_once() {
+    let short = RECOVERY_DEADLINE - Duration::from_nanos(1);
+    let stop = Some(RecoveryStage::Stop);
+    for (reading, due) in [(short, false), (RECOVERY_DEADLINE, true)] {
+        let (mut burst, clock, containment) = armed_burst();
+        let mut episode = RecoveryEpisode {
+            reached: stop,
+            ..RecoveryEpisode::default()
+        };
+        clock.cross(RECOVERY_DEADLINE, reading);
+        assert!(
+            !burst.watch.expired(),
+            "{reading:?}: the expiry flag is clear"
+        );
+        let mut runs = 0;
+        let outcome = burst.staged(&mut episode, RecoveryStage::Recheck, |_| runs += 1);
+        assert_eq!(
+            (outcome.is_some(), runs),
+            (!due, u32::from(!due)),
+            "{reading:?}"
+        );
+        let begun = if due {
+            stop
+        } else {
+            Some(RecoveryStage::Recheck)
+        };
+        assert_eq!(
+            (episode.reached, episode.expired_at),
+            (begun, due.then_some(RecoveryStage::Stop)),
+            "{reading:?}: the last stage begun and the expiry's stage"
+        );
+        assert_eq!(
+            burst.watch.expired(),
+            due,
+            "{reading:?}: the flag ahead of the disarm"
+        );
+        assert_eq!(burst.watch.disarm(), due, "{reading:?}");
+        assert_eq!(containment.count(), u32::from(due), "{reading:?}");
+    }
+}
+
+/// If the watchdog expires before `restore` begins its first stage, the episode retains its initial state.
+/// Expiry requests containment exactly once.
 #[test]
 fn restore_under_an_already_expired_watchdog_loses_the_link_without_a_port_call() {
     let (mut burst, containment) = expired_burst();

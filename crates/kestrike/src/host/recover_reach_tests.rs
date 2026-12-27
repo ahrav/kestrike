@@ -15,6 +15,7 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::failover::single_reach::tests::{
     execution_bytes, fenced_under, fresh_store, instance, reaches, restart_store, single,
 };
+use crate::host::time_namespace::Source;
 use crate::storage::BufferArena;
 use crate::storage::device::sim::{Media, SimControl, SimDisk, media, sim_attached};
 use crate::storage::gate_fixture::{ZeroClock, arena_with, limits, medium};
@@ -25,7 +26,7 @@ use crate::storage::volume_fixture::{BUFFER, MEDIA, config_for, facts};
 
 /// The mapped device of the mappings fixture, recorded as `kind` with the PCI identity of that kind's first
 /// single-reach row: `Instance` for `nvme` and `Attached` for `hdd`.
-fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
+pub(super) fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
     let nvme = crate::bind::mappings_tests::sample(None).nvme.unwrap();
     let pci = match kind {
         DeviceKind::Nvme => (0x1d0f, 0xcd01),
@@ -35,7 +36,7 @@ fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
 }
 
 /// The mapped device whose kind and PCI identity classify as `reach`.
-fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding {
+pub(crate) fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding {
     match reach {
         crate::failover::records::Reach::Attached => mapped(DeviceKind::Hdd),
         _ => mapped(DeviceKind::Nvme),
@@ -43,7 +44,7 @@ fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding
 }
 
 /// An admission that passes.
-fn compared() -> crate::storage::device::connect::Compared {
+pub(crate) fn compared() -> crate::storage::device::connect::Compared {
     crate::storage::device::connect::Compared::assumed()
 }
 
@@ -59,7 +60,7 @@ fn spdk_config() -> crate::storage::SpdkConfig {
     }
 }
 
-fn admission_of(
+pub(super) fn admission_of(
     entry: crate::bind::NvmeBinding,
 ) -> crate::storage::device::connect::FreshAdmission {
     let authority = crate::bind::AttachAuthority::of(fresh_tests::local_record(), entry);
@@ -92,7 +93,11 @@ fn disk_over(
     (disk, control)
 }
 
-fn local_for(role: Role, store: &Shared, log: &fresh_tests::Log) -> fresh_tests::Records {
+pub(crate) fn local_for(
+    role: Role,
+    store: &Shared,
+    log: &fresh_tests::Log,
+) -> fresh_tests::Records {
     match role {
         Role::Fresh => fresh_tests::records(log),
         _ if role_pair(role, store) == fresh_tests::own() => {
@@ -108,18 +113,17 @@ pub(crate) fn recovered<'a>(
     arena: &'a BufferArena<TestPlatform>,
 ) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl) {
     let log = fresh_tests::Log::default();
-    recovered_as(
-        store,
-        device,
-        arena,
-        (&inputs(), |role| local_for(role, store, &log)),
-    )
+    let sources = (&inputs(), |role| local_for(role, store, &log));
+    recovered_under(store, device, (arena, Box::new(ZeroClock)), sources)
 }
 
-pub(crate) fn recovered_as<'a, R>(
+pub(crate) fn recovered_under<'a, R>(
     store: &Shared,
     (device, stated): (&Media, bool),
-    arena: &'a BufferArena<TestPlatform>,
+    clocked: (
+        &'a BufferArena<TestPlatform>,
+        Box<dyn crate::storage::ServingClock>,
+    ),
     (inputs, local): (&super::Inputs, impl FnOnce(Role) -> R),
 ) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl)
 where
@@ -130,16 +134,76 @@ where
     let (disk, control) = disk_over(device, stated.then_some(record.reach), own);
     let connect = super::fencer::Admitted(move |_| Ok((disk, own, compared())));
     let mut local = local(role);
-    let recovery = recovered_over(store, (role, record), (inputs, &mut local), connect, arena);
+    let selected = (role, record);
+    let recovery = recovered_clocked(store, selected, (inputs, &mut local), connect, clocked);
+    (recovery, control)
+}
+
+struct PastWait {
+    inner: Box<dyn crate::storage::ServingClock>,
+    disk: Rc<std::cell::OnceCell<SimControl>>,
+}
+
+impl crate::storage::ServingClock for PastWait {
+    fn now_us(&self) -> Option<u64> {
+        let crossed = self.disk.get().is_some_and(|disk| disk.admissions() > 0);
+        let waited = u64::from(crossed) * (crate::failover::single_reach::GENERATION_WAIT_US + 1);
+        self.inner.now_us().map(|now| now + waited)
+    }
+}
+
+pub(crate) fn recovered_past_the_wait<'a, R>(
+    store: &Shared,
+    device: (&Media, bool),
+    (arena, inner): (
+        &'a BufferArena<TestPlatform>,
+        Box<dyn crate::storage::ServingClock>,
+    ),
+    sources: (&super::Inputs, impl FnOnce(Role) -> R),
+) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl)
+where
+    R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
+{
+    let disk = Rc::<std::cell::OnceCell<_>>::default();
+    let clock = PastWait {
+        inner,
+        disk: Rc::clone(&disk),
+    };
+    let clocked: (_, Box<dyn crate::storage::ServingClock>) = (arena, Box::new(clock));
+    let (recovery, control) = recovered_under(store, device, clocked, sources);
+    assert!(disk.set(control.clone()).is_ok(), "the control is set once");
     (recovery, control)
 }
 
 fn recovered_over<'a, C, R>(
     store: &Shared,
+    selected: (Role, ShardRecord),
+    sources: (&super::Inputs, &mut R),
+    connect: C,
+    arena: &'a BufferArena<TestPlatform>,
+) -> Recovery<'a, TestPlatform, SimDisk>
+where
+    C: super::fencer::Connect<SimDisk>,
+    R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
+{
+    recovered_clocked(
+        store,
+        selected,
+        sources,
+        connect,
+        (arena, Box::new(ZeroClock)),
+    )
+}
+
+pub(super) fn recovered_clocked<'a, C, R>(
+    store: &Shared,
     (role, record): (Role, ShardRecord),
     (inputs, local): (&super::Inputs, &mut R),
     connect: C,
-    arena: &'a BufferArena<TestPlatform>,
+    (arena, serving): (
+        &'a BufferArena<TestPlatform>,
+        Box<dyn crate::storage::ServingClock>,
+    ),
 ) -> Recovery<'a, TestPlatform, SimDisk>
 where
     C: super::fencer::Connect<SimDisk>,
@@ -154,7 +218,7 @@ where
     )
     .expect("nvme is recorded as single-reach");
     recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (role, Reached::of(&record, execution_bytes())),
         (inputs, &[]),
         Sources {
@@ -164,7 +228,7 @@ where
             refusals: &mut Refusals::default(),
         },
         fencer,
-        Box::new(ZeroClock),
+        serving,
         (
             &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
             0,
@@ -354,6 +418,12 @@ fn restart_recovery_under_the_carried_hold(reach: crate::failover::records::Reac
         Exit::Refused(super::Refusal::SingleReach(SingleReachCheck::Unconfirmed)),
         "{reach:?}: the incarnation parks"
     );
+    let unconfirmed = crate::storage::OpenReason::SingleReach(SingleReachCheck::Unconfirmed);
+    assert_eq!(
+        parked.cause,
+        Some(super::cause::Cause::Open(unconfirmed)),
+        "{reach:?}: the refusal's cause is the single-reach check"
+    );
     assert_eq!(shard_now(&store), named, "{reach:?}: no bump");
     assert_eq!(medium(&control), 0, "{reach:?}");
     assert!(local.stands(), "{reach:?}: the hold stands");
@@ -388,7 +458,7 @@ fn a_shared_record_over_a_single_reach_driver_runs_todays_restart_whose_ready_wa
     let clock = ZeroClock;
     let fencer = Fencer::new(&gate, move || Ok((disk, own)), limits(), &arena, &clock);
     let recovery = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (Role::Restart, Reached::of(&record, execution_bytes())),
         (&inputs(), &[]),
         Sources {
@@ -465,6 +535,178 @@ fn an_unnamed_attach_error_is_the_single_reach_refusal_s_code() {
     );
     assert!(matches!(fencer.release(), Release::Unconnected));
     assert_eq!(shard_now(&store), record);
+}
+
+/// A single-reach restart whose connect returns an attach error ends with the sequence's check, which wraps the
+/// error, as its cause: the copy the fencer kept replaces no check that names the refusal.
+#[test]
+fn a_single_reach_restart_s_attach_error_stays_the_cause_its_check_wraps() {
+    let record = single(crate::failover::restart::tests::shard_record(3), instance());
+    let store = restart_store(record);
+    let arena = arena_with(16, 9);
+    let log = fresh_tests::Log::default();
+    let mut local = local_for(Role::Restart, &store, &log);
+    let connect = super::fencer::Admitted(|_| {
+        Err(crate::storage::device::connect::ConnectError::Attach(
+            crate::storage::SpdkAttachError::Config,
+        ))
+    });
+    let selected = (Role::Restart, record);
+    let recovery = recovered_over(&store, selected, (&inputs(), &mut local), connect, &arena);
+    let Recovery::Ended(ended) = recovery else {
+        panic!("the restart acquired a tenure or waits");
+    };
+    let check = SingleReachCheck::Attach(crate::storage::SpdkAttachError::Config);
+    assert_eq!(
+        ended.cause,
+        Some(super::cause::Cause::Open(
+            crate::storage::OpenReason::SingleReach(check)
+        ))
+    );
+    assert!(matches!(ended.device, Release::Unconnected));
+    assert_eq!(shard_now(&store), record);
+}
+
+/// A single-reach fencer whose connect returned an attach error that names no driver condition answers each later
+/// start with that error and runs its connect once. A restart that is given such a fencer refuses on the attach
+/// its check wraps, whichever error the fencer kept: `Config` parks, and a refused device lock holds at the
+/// record's tenure with no bump. A later start that read as success would end the restart on the ready step, with
+/// a cause that names nothing.
+#[test]
+fn a_refused_single_reach_fencer_answers_each_later_start_with_its_attach_error() {
+    use crate::failover::single_reach::{Device as _, Start};
+    use crate::storage::SpdkAttachError::{Config, DeviceLock};
+    for kept in [Config, DeviceLock(std::io::ErrorKind::PermissionDenied)] {
+        let record = single(crate::failover::restart::tests::shard_record(3), instance());
+        let store = restart_store(record);
+        let arena = arena_with(16, 9);
+        let log = fresh_tests::Log::default();
+        let mut local = local_for(Role::Restart, &store, &log);
+        let runs = std::cell::Cell::new(0);
+        let refusal = kept.clone();
+        let connect = super::fencer::Admitted(|_| {
+            runs.set(runs.get() + 1);
+            Err(crate::storage::device::connect::ConnectError::Attach(
+                refusal,
+            ))
+        });
+        let gate = HostGate::qualified();
+        let mapped = mapped_at(record.reach);
+        let mut fencer: Fencer<'_, TestPlatform, SimDisk, _> =
+            single_fencer(&gate, &mapped, (connect, admitted()), &arena)
+                .expect("nvme is recorded as single-reach");
+        for _ in 0..2 {
+            let started = fencer.start(record.reach);
+            assert_eq!(started, Err(Start::Attach(kept.clone())));
+        }
+        assert_eq!(fencer.refused_attach(), Some(&kept));
+        let recovery = recover(
+            (&gate, &Source::INITIAL),
+            (Role::Restart, Reached::of(&record, execution_bytes())),
+            (&inputs(), &[]),
+            Sources {
+                client: &mut client(&store),
+                local: &mut local,
+                plane: &mut fresh_tests::plane(),
+                refusals: &mut Refusals::default(),
+            },
+            fencer,
+            Box::new(ZeroClock),
+            (
+                &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+                0,
+            ),
+        );
+        let Recovery::Ended(ended) = recovery else {
+            panic!("the restart acquired a tenure or waits");
+        };
+        assert_eq!(runs.get(), 1, "{kept:?}: the connect ran once");
+        let check = SingleReachCheck::Attach(kept.clone());
+        match kept {
+            Config => {
+                let parks = Exit::Refused(super::Refusal::SingleReach(check.clone()));
+                assert_eq!(ended.exit, parks);
+            }
+            _ => assert!(
+                matches!(ended.exit, Exit::Held { recovery } if recovery.attempts == record.attempts),
+                "{kept:?}: {:?}",
+                ended.exit
+            ),
+        }
+        assert_eq!(
+            ended.cause,
+            Some(super::cause::Cause::Open(
+                crate::storage::OpenReason::SingleReach(check)
+            )),
+            "{kept:?}"
+        );
+        assert!(matches!(ended.device, Release::Unconnected), "{kept:?}");
+        assert_eq!(shard_now(&store), record, "{kept:?}: no bump");
+    }
+}
+
+/// A fresh first acquisition admits ahead of its bump and connects behind it. Given a single-reach fencer whose
+/// connect already returned an attach error, it refuses at the admission with that error and commits no bump:
+/// the shard record stays as it was at `E = 0`, the connect ran once, and the cause is the attach error the
+/// fencer kept, whichever it is.
+#[test]
+fn a_refused_single_reach_fencer_refuses_a_fresh_admission_ahead_of_the_bump() {
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::{Device as _, Start};
+    use crate::storage::SpdkAttachError::{Config, DeviceLock};
+    for kept in [Config, DeviceLock(std::io::ErrorKind::PermissionDenied)] {
+        let record = single(fresh_tests::shard_record(0), Reach::Instance);
+        let store = fresh_store(record);
+        let arena = arena_with(16, 9);
+        let log = fresh_tests::Log::default();
+        let mut local = local_for(Role::Fresh, &store, &log);
+        let runs = std::cell::Cell::new(0);
+        let refusal = kept.clone();
+        let connect = super::fencer::Admitted(|_| {
+            runs.set(runs.get() + 1);
+            Err(crate::storage::device::connect::ConnectError::Attach(
+                refusal,
+            ))
+        });
+        let gate = HostGate::qualified();
+        let mapped = mapped_at(record.reach);
+        let mut fencer: Fencer<'_, TestPlatform, SimDisk, _> =
+            single_fencer(&gate, &mapped, (connect, admitted()), &arena)
+                .expect("nvme is recorded as single-reach");
+        let started = fencer.start(record.reach);
+        assert_eq!(started, Err(Start::Attach(kept.clone())));
+        let recovery = recover(
+            (&gate, &Source::INITIAL),
+            (Role::Fresh, Reached::of(&record, execution_bytes())),
+            (&inputs(), &[]),
+            Sources {
+                client: &mut client(&store),
+                local: &mut local,
+                plane: &mut fresh_tests::plane(),
+                refusals: &mut Refusals::default(),
+            },
+            fencer,
+            Box::new(ZeroClock),
+            (
+                &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+                0,
+            ),
+        );
+        let Recovery::Ended(ended) = recovery else {
+            panic!("the fresh acquisition acquired a tenure or waits");
+        };
+        assert_eq!(runs.get(), 1, "{kept:?}: the connect ran once");
+        let check = SingleReachCheck::Attach(kept.clone());
+        assert_eq!(
+            ended.cause,
+            Some(super::cause::Cause::Open(
+                crate::storage::OpenReason::SingleReach(check)
+            )),
+            "{kept:?}"
+        );
+        assert!(matches!(ended.device, Release::Unconnected), "{kept:?}");
+        assert_eq!(shard_now(&store), record, "{kept:?}: no bump");
+    }
 }
 
 #[test]
@@ -575,6 +817,7 @@ fn a_single_reach_fencer_over_a_kind_recorded_as_reserving_refuses_before_any_bu
         "the connect never runs, and with no fencer no sequence runs, so no bump"
     );
     assert_eq!(medium(&control), 0, "no device command");
+    assert_eq!(refused_construction(&mapped(DeviceKind::Ebs)), refused);
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
         let _assumed = crate::storage::device::assume_supplies(kind);
         let built = Fencer::<'_, TestPlatform, SimDisk, fn() -> _>::single_reach(
@@ -811,7 +1054,7 @@ fn shared_dispatch_over(
         .borrow()
         .commit_count(&crate::storage::store::Key::Shard(shard()));
     let recovery = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (role, Reached::of(&selector, execution_bytes())),
         (&inputs(), &[]),
         Sources {
@@ -1032,6 +1275,80 @@ fn a_fresh_record_that_names_a_checkpoint_at_e_zero_parks_with_no_write() {
 }
 
 #[test]
+fn a_single_reach_restart_over_a_chain_past_the_last_lsn_parks_with_no_write_and_no_device_command()
+{
+    use crate::failover::records::{Label, LabelState, Reach};
+    use crate::failover::restart::tests::{past_limit, writes};
+    use crate::storage::FormatId;
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
+    let committed = Label {
+        state: LabelState::Committed,
+        id: FormatId([0x5a; 16]),
+    };
+    let record = ShardRecord {
+        label: Some(committed),
+        ..single(restart::tests::shard_record(3), Reach::Instance)
+    };
+    let store = restart_store(record);
+    let past = ending_at(record, LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = writes(&store);
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let (recovery, control) = recovered(&store, (&device, true), &arena);
+    let exit = ended(recovery);
+    assert_eq!(
+        exit,
+        Exit::Refused(super::Refusal::SingleReach(SingleReachCheck::PastLimit(
+            crate::failover::records::PastLimit {
+                version: 7,
+                ..past_limit(3)
+            }
+        )))
+    );
+    assert!(exit.parks(), "the process parks");
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+    assert_eq!(
+        writes(&store),
+        unwritten,
+        "no bump and no page write is sent"
+    );
+    assert_eq!(medium(&control), 0, "no device command");
+
+    plant_chain(&store, &ending_at(record, LSN_LIMIT + 1));
+    let (recovery, _control) = recovered(&store, (&device, true), &arena);
+    let taken = tenure(recovery);
+    assert_eq!(
+        (
+            taken.authority.session().target().attempts,
+            shard_now(&store).attempts
+        ),
+        (4, 4),
+        "a chain that ends at the last LSN's successor bumps and acquires its tenure"
+    );
+
+    drop(narrow);
+    let store = restart_store(record);
+    plant_chain(&store, &past);
+    let (recovery, _control) = recovered(&store, (&device, true), &arena);
+    let taken = tenure(recovery);
+    let bumped = shard_now(&store);
+    assert_eq!(
+        (taken.authority.session().target().attempts, bumped.attempts),
+        (4, 4),
+        "this build bumps the same chain and acquires its tenure"
+    );
+    assert_eq!(
+        (bumped.version(), bumped.cut, bumped.ancestry),
+        (7, past.cut, past.ancestry),
+        "the bump stores the chain in the wide version of its length"
+    );
+}
+
+#[test]
 fn the_fencer_mints_only_from_a_statement_of_the_reach_its_sequence_checked() {
     use crate::failover::records::Reach;
     use crate::failover::single_reach::{Device, Statement};
@@ -1205,6 +1522,10 @@ fn a_single_reach_fencer_over_a_kind_and_identity_of_shared_reach_refuses_at_con
     );
     assert_eq!(
         built.map(drop).unwrap_err(),
+        SingleReachCheck::Statement(crate::failover::single_reach::Statement::Neither)
+    );
+    assert_eq!(
+        refused_construction(&off_table),
         SingleReachCheck::Statement(crate::failover::single_reach::Statement::Neither)
     );
 }
@@ -1532,31 +1853,20 @@ fn a_driver_that_states_reservation_limits_beside_single_reach_reads_both_and_mi
     assert_eq!(medium(&control), 0);
 }
 
+/// A kind the build attaches no device of refuses at construction, `Unsupplied`, with neither closure called.
+/// The constructor drops the two closures it was given, each once and outside the other's unwind, so the check
+/// returns where a closure's capture unwinds as it drops.
 #[test]
 fn single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of() {
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
         let entry = mapped(kind);
         let arena = arena_with(16, 9);
         let gate = HostGate::qualified();
-        let called = Rc::new(std::cell::Cell::new(0));
-        let (connects, admits) = (Rc::clone(&called), Rc::clone(&called));
-        let connect = move || -> super::fencer::Connected<SimDisk> {
-            connects.set(connects.get() + 1);
-            Err(crate::storage::device::connect::ConnectError::Attach(
-                crate::storage::SpdkAttachError::Config,
-            ))
-        };
-        let admit: super::fencer::Admit<'_> = Box::new(move |_| {
-            admits.set(admits.get() + 1);
-            Ok(admission_of(mapped(kind)))
-        });
-        let built = Fencer::single_reach(&gate, &entry, (connect, admit), &arena);
         assert_eq!(
-            built.err(),
-            Some(SingleReachCheck::Unsupplied),
+            refused_construction(&entry),
+            SingleReachCheck::Unsupplied,
             "{kind:?}: a supply slot of the kind names no mechanism in this build"
         );
-        assert_eq!(called.get(), 0, "{kind:?}: no admission and no connect");
         let supplied = single_fencer(
             &gate,
             &entry,
@@ -1825,7 +2135,7 @@ fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
     let log = fresh_tests::Log::default();
     let mut local = fresh_tests::holding(&log, crate::failover::assignment_tests::record());
     let recovery = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (
             Role::Restart,
             Reached::of(&shard_now(&store), execution_bytes()),
@@ -1851,6 +2161,80 @@ fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
     assert!(matches!(ended.device, Release::Driver(_)));
     assert_eq!(shard_now(&store).attempts, 4, "no second bump");
     assert_eq!(medium(&control), 0);
+}
+
+#[test]
+fn a_window_above_the_ceiling_parks_each_single_reach_role_under_its_own_word() {
+    use crate::failover::report::RecoveryStatus;
+    use crate::failover::restart::tests::writes;
+    let fixed = inputs();
+    let bounds = crate::storage::gate_fixture::bounds_with(limits(), 10_000_001, 0);
+    let over =
+        super::Inputs::new(fixed.shard(), *fixed.holder(), bounds, limits(), 4).expect("inputs");
+    for (role, reach) in [
+        (Role::Restart, instance()),
+        (Role::Fresh, crate::failover::records::Reach::Attached),
+    ] {
+        let store = match role {
+            Role::Fresh => fresh_store(single(fresh_tests::shard_record(0), reach)),
+            _ => restart_store(single(restart::tests::shard_record(3), reach)),
+        };
+        let (record, received) = (shard_now(&store), writes(&store));
+        let own = role_pair(role, &store);
+        let (disk, control) = disk_over(&media(MEDIA), Some(reach), own);
+        let connected = Rc::new(std::cell::Cell::new(false));
+        let called = Rc::clone(&connected);
+        let connect = super::fencer::Admitted(move |_| {
+            called.set(true);
+            Ok((disk, own, compared()))
+        });
+        let (gate, arena) = (HostGate::qualified(), arena_with(16, 9));
+        let fencer = single_fencer(&gate, &mapped_at(reach), (connect, admitted()), &arena);
+        let log = fresh_tests::Log::default();
+        let mut local = local_for(role, &store, &log);
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        let recovery = recover(
+            (&gate, &Source::INITIAL),
+            (role, Reached::of(&record, execution_bytes())),
+            (&over, &[]),
+            Sources {
+                client: &mut client(&store),
+                local: &mut local,
+                plane: &mut fresh_tests::plane(),
+                refusals: &mut Refusals::default(),
+            },
+            fencer.expect("a single-reach mapping"),
+            Box::new(ZeroClock),
+            (&mut status, 0),
+        );
+        let Recovery::Ended(ended) = recovery else {
+            panic!("{role:?}: a window above the ceiling started")
+        };
+        let check = SingleReachCheck::Window(10_000_001);
+        assert_eq!(
+            ended.exit,
+            Exit::Refused(super::Refusal::SingleReach(check.clone())),
+            "{role:?}"
+        );
+        assert!(ended.exit.parks(), "{role:?}");
+        assert_eq!(
+            ended.cause,
+            Some(super::cause::Cause::Open(
+                crate::storage::OpenReason::SingleReach(check)
+            )),
+            "{role:?}"
+        );
+        let part = status.recovery(0);
+        assert_eq!(
+            (part.check, part.next, part.store),
+            (Some(RecoveryCheck::Window), Some(RecoveryNext::Stop), None),
+            "{role:?}"
+        );
+        assert_eq!(writes(&store), received, "{role:?}: no store write");
+        assert!(!connected.get(), "{role:?}: no connect");
+        assert_eq!(medium(&control), 0, "{role:?}: no device command");
+        assert!(log.borrow().is_empty(), "{role:?}: no host-local record");
+    }
 }
 
 #[test]
@@ -1884,7 +2268,7 @@ fn an_invalid_configuration_refused_by_the_fresh_admission_parks_with_no_bump() 
         )
         .expect("a single-reach mapping");
         let recovery = recover(
-            &gate,
+            (&gate, &Source::INITIAL),
             (Role::Fresh, Reached::of(&record, execution_bytes())),
             (&inputs(), &[]),
             Sources {
@@ -2366,6 +2750,616 @@ fn a_single_reach_fencer_with_an_admitted_connector_refuses_a_start_under_the_ot
                 false
             ),
             "a mapping of {mapping:?} reach started under {other:?}: no connect"
+        );
+    }
+}
+
+/// What a case's admission closure holds, watched as a connector's capture is
+/// ([`WatchedCapture`](super::recover_tests::WatchedCapture)). A single-reach fencer keeps its admission closure
+/// whether or not a sequence called it, so the closure drops with what it holds as the fencer's sequence ends.
+struct WatchedAdmission {
+    watch: super::recover_tests::Watch,
+    unwinds: bool,
+}
+
+impl Drop for WatchedAdmission {
+    fn drop(&mut self) {
+        let panicking = std::thread::panicking();
+        self.watch.borrow_mut().push(("admission", panicking));
+        if self.unwinds && !panicking {
+            std::panic::resume_unwind(Box::new("the admission's capture unwound"));
+        }
+    }
+}
+
+/// The calls of the two closures a case lent a single-reach fencer: the connects and the admissions.
+pub(super) type Calls = Rc<std::cell::Cell<(u32, u32)>>;
+
+/// The two closures a case lends a single-reach fencer, each over a watched capture that unwinds as it drops
+/// where its flag of `unwinds` is set: a connector that returns `disk` connected as `own`, and an admission
+/// that passes where `admits` and returns an invalid configuration otherwise. Each call of either is counted.
+pub(super) fn lent<'a>(
+    watch: &super::recover_tests::Watch,
+    (connector_unwinds, admission_unwinds): (bool, bool),
+    (disk, own): (SimDisk, crate::failover::evidence::Pair),
+    admits: bool,
+) -> (
+    (
+        impl super::fencer::Connect<SimDisk>,
+        super::fencer::Admit<'a>,
+    ),
+    Calls,
+) {
+    let calls = Calls::default();
+    let connector = super::recover_tests::WatchedCapture {
+        watch: Rc::clone(watch),
+        unwinds: connector_unwinds,
+    };
+    let admission = WatchedAdmission {
+        watch: Rc::clone(watch),
+        unwinds: admission_unwinds,
+    };
+    let (connects, admissions) = (Rc::clone(&calls), Rc::clone(&calls));
+    let connect = super::fencer::Admitted(move |_| {
+        let _held = &connector;
+        let (connected, admitted) = connects.get();
+        connects.set((connected + 1, admitted));
+        Ok((disk, own, compared()))
+    });
+    let admit: super::fencer::Admit<'a> = Box::new(move |reach| {
+        let _held = &admission;
+        let (connected, admitted) = admissions.get();
+        admissions.set((connected, admitted + 1));
+        match admits {
+            true => Ok(admission_of(mapped_at(reach))),
+            false => Err(crate::storage::SpdkAttachError::Config),
+        }
+    });
+    ((connect, admit), calls)
+}
+
+/// The check of a single-reach construction over `entry` that the constructor refuses, given a connector and an
+/// admission that each hold a watched capture whose drop unwinds where its thread is not panicking. The
+/// constructor owns both closures at the refusal: each drops once, outside the other's unwind, the connector
+/// first, and neither was called. An unwind that leaves the constructor fails the case, and so does a fencer.
+fn refused_construction(entry: &crate::bind::NvmeBinding) -> SingleReachCheck {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let watch = super::recover_tests::Watch::default();
+    let (device, arena) = (media(MEDIA), arena_with(16, 9));
+    let own = crate::failover::restart::tests::own();
+    let (disk, _) = disk_over(&device, Some(instance()), own);
+    let (parts, calls) = lent(&watch, (true, true), (disk, own), true);
+    let gate = HostGate::qualified();
+    let built = catch_unwind(AssertUnwindSafe(|| {
+        Fencer::single_reach(&gate, entry, parts, &arena).err()
+    }));
+    let refused = built.unwrap_or_else(|payload| {
+        panic!(
+            "an unwind left the constructor with {:?} behind the drops {:?}",
+            payload.downcast_ref::<&str>(),
+            watch.borrow()
+        )
+    });
+    assert_eq!(calls.get(), (0, 0), "no connect and no admission");
+    assert_eq!(
+        *watch.borrow(),
+        [("connector", false), ("admission", false)],
+        "each closure dropped once, outside the other's unwind"
+    );
+    refused.expect("the constructor built a fencer")
+}
+
+fn fresh_refused_at_its_admission(admit: Option<super::fencer::Admit<'_>>) {
+    let record = single(fresh_tests::shard_record(0), instance());
+    let store = fresh_store(record);
+    let (device, arena) = (media(MEDIA), arena_with(16, 9));
+    let own = role_pair(Role::Fresh, &store);
+    let (disk, _control) = disk_over(&device, Some(instance()), own);
+    let connects = std::cell::Cell::new(0);
+    let connect = super::fencer::Admitted(|_| {
+        connects.set(connects.get() + 1);
+        Ok((disk, own, compared()))
+    });
+    let gate = HostGate::qualified();
+    let emptied = admit.is_none();
+    let parts = (connect, admit.unwrap_or_else(admitted));
+    let mut fencer = single_fencer(&gate, &mapped_at(instance()), parts, &arena)
+        .expect("nvme is recorded as single-reach");
+    if emptied {
+        drop(fencer.admission());
+    }
+    let log = fresh_tests::Log::default();
+    let recovery = recover(
+        (&gate, &Source::INITIAL),
+        (Role::Fresh, Reached::of(&record, execution_bytes())),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client(&store),
+            local: &mut local_for(Role::Fresh, &store, &log),
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        fencer,
+        Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
+    );
+    assert_eq!(shard_now(&store), record, "no bump behind the admission");
+    assert_eq!(connects.get(), 0, "no connect behind the admission");
+    let Recovery::Ended(ended) = recovery else {
+        panic!("the fresh acquisition acquired a tenure or waits");
+    };
+    let binding = crate::failover::admission::AdmissionError::Binding;
+    let check = SingleReachCheck::Attach(crate::storage::SpdkAttachError::Authority(binding));
+    let open = crate::storage::OpenReason::SingleReach(check);
+    assert_eq!(ended.cause, Some(super::cause::Cause::Open(open)));
+}
+
+#[test]
+fn a_fresh_start_of_a_single_reach_fencer_with_no_admission_is_refused_ahead_of_its_bump() {
+    fresh_refused_at_its_admission(None);
+}
+
+#[test]
+fn a_fresh_admission_that_read_another_host_id_than_the_enrolled_one_is_refused_ahead_of_the_bump()
+{
+    let enrolled = fresh_tests::local_record();
+    let mut other = enrolled.pair().exhid.bytes();
+    other[0] ^= 1;
+    let key = crate::failover::records::attachment_key(0).unwrap();
+    let binding = enrolled.binding().clone();
+    let replaced = crate::failover::record::LocalRecord::fresh(binding, key, || Some(other));
+    let replaced = replaced.expect("a record of the same binding and key");
+    assert_eq!(replaced.binding(), enrolled.binding());
+    assert_eq!(replaced.pair().key, enrolled.pair().key);
+    assert_ne!(replaced.pair(), enrolled.pair());
+    fresh_refused_at_its_admission(Some(Box::new(move |reach| {
+        let authority = crate::bind::AttachAuthority::of(replaced.clone(), mapped_at(reach));
+        let admission = crate::storage::device::connect::FreshAdmission::of;
+        Ok(admission(authority, spdk_config()))
+    })));
+}
+
+/// A release of a single-reach fencer by `recover`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Releasing {
+    /// A fresh sequence whose admission returns an invalid configuration: it refuses ahead of its bump and of
+    /// its connect, and its fencer releases nothing connected.
+    Admission,
+    /// A restart whose driver states no single reach: it refuses its statement behind its connect, and its
+    /// fencer releases the driver.
+    Statement,
+    /// A restart that reaches the fencing boundary: its fencer releases the driver for the tenure.
+    Success,
+    /// A restart role given a fencer that an earlier sequence connected: `recover` runs no sequence and its
+    /// fencer releases the driver.
+    Connected,
+}
+
+/// What a case reads of one `recover` over a single-reach fencer.
+#[derive(Debug, Clone, PartialEq)]
+struct Lent {
+    /// The exit, the cause and the refusal's class of an end, and `None` for a tenure.
+    end: Option<(
+        Exit,
+        Option<super::cause::Cause>,
+        Option<super::recover_tests::Class>,
+    )>,
+    /// What reached the caller: `driver`, in a tenure or in an end, `outstanding` or `unconnected`.
+    device: &'static str,
+    /// The connects and the admissions that ran.
+    calls: (u32, u32),
+}
+
+/// One `recover` on `path` over a single-reach fencer whose connector and admission hold watched captures,
+/// under a watched serving clock; each of the three unwinds as it drops where its flag of `unwinds` is set, in
+/// the order clock, connector, admission. Returns what `recover` returned and the watched drops as they stood
+/// when it did. An unwind that leaves `recover` fails the case.
+fn lent_recovery(
+    path: Releasing,
+    (clock_unwinds, connector_unwinds, admission_unwinds): (bool, bool, bool),
+) -> (Lent, Vec<(&'static str, bool)>) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use super::recover_tests::{Watch, WatchedClock, class_of};
+    use crate::failover::single_reach::tests::restart_for;
+    let reach = instance();
+    let watch = Watch::default();
+    let (device, arena) = (media(MEDIA), arena_with(16, 9));
+    let (gate, log) = (HostGate::qualified(), fresh_tests::Log::default());
+    let (role, store) = match path {
+        Releasing::Admission => {
+            let record = single(fresh_tests::shard_record(0), reach);
+            (Role::Fresh, fresh_store(record))
+        }
+        _ => {
+            let record = single(restart::tests::shard_record(3), reach);
+            (Role::Restart, restart_store(record))
+        }
+    };
+    let own = role_pair(role, &store);
+    let stated = (path != Releasing::Statement).then_some(reach);
+    let (disk, control) = disk_over(&device, stated, own);
+    let unwinds = (connector_unwinds, admission_unwinds);
+    let admits = path != Releasing::Admission;
+    let (parts, calls) = lent(&watch, unwinds, (disk, own), admits);
+    let mut fencer = single_fencer(&gate, &mapped_at(reach), parts, &arena)
+        .expect("nvme is recorded as single-reach");
+    if path == Releasing::Connected {
+        restart_for(restart::tests::restart().holder, reach)
+            .run(&mut client(&store), &restart::tests::sample(), &mut fencer)
+            .map(drop)
+            .expect("the earlier sequence reaches the fencing boundary over the fencer");
+    }
+    let mut local = local_for(role, &store, &log);
+    let serving = Box::new(WatchedClock {
+        watch: Rc::clone(&watch),
+        unwinds: clock_unwinds,
+    });
+    let reached = Reached::of(&shard_now(&store), execution_bytes());
+    let run = AssertUnwindSafe(|| {
+        recover(
+            (&gate, &Source::INITIAL),
+            (role, reached),
+            (&inputs(), &[]),
+            Sources {
+                client: &mut client(&store),
+                local: &mut local,
+                plane: &mut fresh_tests::plane(),
+                refusals: &mut Refusals::default(),
+            },
+            fencer,
+            serving,
+            (
+                &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+                0,
+            ),
+        )
+    });
+    let recovery = catch_unwind(run).unwrap_or_else(|payload| {
+        panic!(
+            "{path:?}: an unwind left `recover` with {:?} behind the drops {:?}",
+            payload.downcast_ref::<&str>(),
+            watch.borrow()
+        )
+    });
+    let drops = watch.borrow().clone();
+    assert_eq!(medium(&control), 0, "{path:?}: no medium command");
+    let (end, device) = match recovery {
+        Recovery::Tenure(_) => (None, "driver"),
+        Recovery::Ended(ended) => {
+            let super::recover::Ended {
+                exit,
+                device,
+                refusal,
+                cause,
+                ..
+            } = *ended;
+            let device = match device {
+                Release::Driver(_) => "driver",
+                Release::Outstanding(_) => "outstanding",
+                Release::Unconnected => "unconnected",
+            };
+            (Some((exit, cause, class_of(refusal))), device)
+        }
+        Recovery::Waits => panic!("{path:?}: the role waits"),
+    };
+    let lent = Lent {
+        end,
+        device,
+        calls: calls.get(),
+    };
+    (lent, drops)
+}
+
+/// A single-reach fencer holds two closures of its caller: the connector, which a call consumes, and the
+/// admission, which stays in the fencer whether or not its sequence called it. On each release of the fencer
+/// `recover` takes a connector that was never called and then the admission out of it and drops each once,
+/// inside an unwind boundary of its own, apart from the clock's, and calls neither to dispose of it. So beside
+/// an admission whose capture unwinds as it drops, alone and with a clock and an uncalled connector that unwind
+/// too, no unwind leaves `recover`, no value drops while its thread is panicking, and each release keeps what
+/// it carries where all three drop in quiet but its exit:
+///
+/// - a fresh admission that returns an invalid configuration refuses ahead of its bump and of its connect. The
+///   clock drops first, then the connector, never called, then the admission, which ran once. The end keeps
+///   the refusal's class, its cause and its unconnected release, and its exit reads `Rerun(Unwound)` where it
+///   read the parked refusal;
+/// - a restart that refuses its statement behind its connect, which consumed the connector, drops the clock and
+///   then the admission, and its end keeps the class, the cause and the driver;
+/// - a restart given a fencer an earlier sequence connected drops the clock and then the admission, each ahead
+///   of its fencer's release of the driver, and its end keeps the driver and takes the fault it read as its
+///   cause;
+/// - a restart that reaches the boundary takes its tenure where the admission drops in quiet. Where that drop
+///   unwinds it takes none: the end reads `Rerun(Unwound)` with the driver for the caller's stop, and the clock
+///   drops with the authority the sequence built, behind the admission.
+///
+/// An admission left in the fencer drops in the frame of the fencer's release: its unwind leaves `recover` and
+/// takes the released driver with it.
+#[test]
+fn each_release_of_a_single_reach_fencer_keeps_its_end_beside_an_admission_whose_drop_unwinds() {
+    use super::cause::Cause;
+    use crate::storage::{OpenReason, SpdkAttachError};
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let (clock, connector, admission) =
+        (("clock", false), ("connector", false), ("admission", false));
+    let config = SingleReachCheck::Attach(SpdkAttachError::Config);
+    let taker = "a single-reach sequence took a fencer that had connected";
+    let paths = [
+        (
+            Releasing::Admission,
+            &[clock, connector, admission][..],
+            (0, 1),
+        ),
+        (
+            Releasing::Statement,
+            &[connector, clock, admission][..],
+            (1, 0),
+        ),
+        (
+            Releasing::Connected,
+            &[connector, clock, admission][..],
+            (1, 0),
+        ),
+    ];
+    for (path, order, calls) in paths {
+        let (quiet, drops) = lent_recovery(path, (false, false, false));
+        assert_eq!(drops, order, "{path:?}: the quiet drops");
+        assert_eq!(
+            quiet.calls, calls,
+            "{path:?}: the connects and the admissions"
+        );
+        let (exit, cause, class) = quiet.end.clone().expect("a release with no tenure ends");
+        let (parked, device) = match path {
+            Releasing::Admission => {
+                let parked = Exit::Refused(super::Refusal::SingleReach(config.clone()));
+                let open = Cause::Open(OpenReason::SingleReach(config.clone()));
+                assert_eq!(cause, Some(open), "{path:?}");
+                assert!(class.is_some(), "{path:?}: the refusal's class");
+                (parked, "unconnected")
+            }
+            Releasing::Statement => {
+                assert!(
+                    matches!(cause, Some(Cause::Open(OpenReason::SingleReach(_))))
+                        && class.is_some(),
+                    "{path:?}: {cause:?} {class:?}"
+                );
+                (exit.clone(), "driver")
+            }
+            _ => {
+                assert_eq!((&cause, class), (&None, None), "{path:?}");
+                (Exit::Fault(taker.to_owned()), "driver")
+            }
+        };
+        assert_eq!(
+            (&exit, quiet.device),
+            (&parked, device),
+            "{path:?}: the quiet end"
+        );
+        assert_ne!(exit, unwound, "{path:?}: the quiet end's exit");
+        // The connector of a sequence that connected was consumed by that call, inside the sequence.
+        let uncalled = path == Releasing::Admission;
+        for unwinds in [(false, false, true), (true, uncalled, true)] {
+            let (burst, drops) = lent_recovery(path, unwinds);
+            assert_eq!(drops, order, "{path:?} {unwinds:?}");
+            let kept = Lent {
+                end: Some((
+                    unwound.clone(),
+                    cause.clone().or(Some(Cause::Exit(exit.clone()))),
+                    class,
+                )),
+                ..quiet.clone()
+            };
+            assert_eq!(burst, kept, "{path:?} {unwinds:?}: the exit alone changes");
+        }
+    }
+    let (quiet, drops) = lent_recovery(Releasing::Success, (false, false, false));
+    assert_eq!(drops, [connector, admission], "the tenure holds the clock");
+    assert_eq!(
+        (quiet.end, quiet.device, quiet.calls),
+        (None, "driver", (1, 0))
+    );
+    for unwinds in [(false, false, true), (true, false, true)] {
+        let (burst, drops) = lent_recovery(Releasing::Success, unwinds);
+        assert_eq!(drops, [connector, admission, clock], "{unwinds:?}");
+        let end = Some((unwound.clone(), Some(Cause::Exit(unwound.clone())), None));
+        assert_eq!(
+            (burst.end, burst.device, burst.calls),
+            (end, "driver", (1, 0)),
+            "{unwinds:?}: no tenure, and the driver for the stop"
+        );
+    }
+}
+
+/// The wait of a standby calls its caller's signals outside its unwind boundary, with the fencer unconnected.
+/// Behind an unwind of one of them `stand_by` drops the serving clock, then the connector, which was never
+/// called, then the admission, then the rest of the fencer, each inside an unwind boundary of its own, and
+/// resumes the unwind with its own payload. So beside a connector and an admission whose captures both unwind
+/// as they drop, under a clock that drops in quiet and under one whose drop unwinds, the caller of `stand_by`
+/// receives the view period's own payload, each of the three values drops once and in that order while its
+/// thread is not panicking, and neither closure was called. Where the two closures drop inside one boundary,
+/// the admission drops as the connector's unwind passes it: it enters its drop while its thread is panicking,
+/// which a capture whose drop always unwinds turns into a second panic.
+#[test]
+fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_lent_closure() {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::sync::atomic::AtomicBool;
+
+    use super::recover::{Signals, stand_by};
+    use super::recover_tests::{Watch, WatchedClock};
+    use crate::failover::reconcile::StandbyGate;
+    for clock_unwinds in [false, true] {
+        let reach = instance();
+        let watch = Watch::default();
+        let (device, arena) = (media(MEDIA), arena_with(16, 9));
+        let store = restart_store(single(restart::tests::shard_record(3), reach));
+        let own = restart::tests::own();
+        let (disk, control) = disk_over(&device, Some(reach), own);
+        let (parts, calls) = lent(&watch, (true, true), (disk, own), true);
+        let gate = HostGate::qualified();
+        let fencer = single_fencer(&gate, &mapped_at(reach), parts, &arena)
+            .expect("nvme is recorded as single-reach");
+        let serving = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds: clock_unwinds,
+        });
+        let (stop, link) = (AtomicBool::new(false), super::Link::default());
+        let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+        let run = AssertUnwindSafe(|| {
+            stand_by(
+                (&gate, &StandbyGate::qualified(), &Source::INITIAL),
+                (&inputs(), &|_| None, &mut |_, _, _, _| Ok(())),
+                (
+                    &mut client(&store),
+                    &mut crate::failover::sim::Plane::default(),
+                ),
+                &restart::tests::sample(),
+                (
+                    |_| panic!("a wait whose first view period unwinds persists nothing"),
+                    &mut || panic!("a wait whose first view period unwinds asks for no device"),
+                ),
+                fencer,
+                serving,
+                Signals {
+                    stop: &stop,
+                    period: |_| -> bool { resume_unwind(Box::new("the view period unwound")) },
+                    nominations: || None,
+                    now: || 0,
+                    status: &link.status,
+                    run: crate::host::link::tests::run(7),
+                    window_us: 2 * super::duties::STATUS_US,
+                    recovery: &mut attempts,
+                    settling: &mut crate::host::Settling::new(false),
+                },
+            )
+            .map(drop)
+            .map_err(drop)
+        });
+        let payload = catch_unwind(run).expect_err("the view period's unwind leaves `stand_by`");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the view period unwound"),
+            "{clock_unwinds}: the unwind leaves with its own payload"
+        );
+        assert_eq!(
+            *watch.borrow(),
+            [("clock", false), ("connector", false), ("admission", false)],
+            "{clock_unwinds}"
+        );
+        assert_eq!(calls.get(), (0, 0), "{clock_unwinds}: neither closure ran");
+        assert_eq!(medium(&control), 0, "{clock_unwinds}");
+    }
+}
+
+#[test]
+fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fires_fresh_refused_alone_among_the_entry_rows()
+ {
+    use super::recover::fresh_rerun_status;
+    use crate::failover::report::alarm_tests::{
+        catalog, entry_rows, fired_on_entries, row, window_of,
+    };
+    use crate::failover::report::{RecoveryOutcome, RecoveryStatus};
+    use crate::storage::SpdkAttachError;
+    let refusal = SpdkAttachError::KernelBinding;
+    for reach in reaches() {
+        let record = single(fresh_tests::shard_record(0), reach);
+        let store = fresh_store(record);
+        let arena = arena_with(16, 9);
+        let gate = HostGate::qualified();
+        let own = fresh_tests::own();
+        let log = fresh_tests::Log::default();
+        let mut local = fresh_tests::records(&log);
+        let mut start = || {
+            let device = media(MEDIA);
+            let (disk, control) = disk_over(&device, Some(reach), own);
+            let refused = refusal.clone();
+            let fencer = single_fencer(
+                &gate,
+                &mapped_at(reach),
+                (
+                    super::fencer::Admitted(move |_| Ok((disk, own, compared()))),
+                    Box::new(move |_| Err(refused.clone())),
+                ),
+                &arena,
+            )
+            .expect("a single-reach mapping");
+            let mut status = RecoveryStatus::NO_ATTEMPT;
+            let recovery = recover(
+                (&gate, &Source::INITIAL),
+                (Role::Fresh, Reached::of(&record, execution_bytes())),
+                (&inputs(), &[]),
+                Sources {
+                    client: &mut client(&store),
+                    local: &mut local,
+                    plane: &mut fresh_tests::plane(),
+                    refusals: &mut Refusals::default(),
+                },
+                fencer,
+                Box::new(ZeroClock),
+                (&mut status, 0),
+            );
+            let exit = ended(recovery);
+            assert_eq!(medium(&control), 0, "{reach:?}: no medium command");
+            assert_eq!(shard_now(&store), record, "{reach:?}: E stays 0");
+            (exit, status)
+        };
+        let (exit, status) = start();
+        assert_eq!(
+            start(),
+            (exit.clone(), status),
+            "{reach:?}: the next start, over the host-local records the first start left, refuses alike"
+        );
+        assert!(
+            !local.refused,
+            "{reach:?}: the refused admission retains no refusal marker in the host-local records"
+        );
+        let part = status.recovery(0);
+        assert_eq!(
+            (exit.clone(), part.kind, part.outcome, part.check, part.next),
+            (
+                Exit::Rerun(Rerun::Unactivated),
+                Some(RecoveryKind::Fresh),
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Driver),
+                Some(RecoveryNext::Stop)
+            ),
+            "{reach:?}: the refused admission reruns and reads driver with next stop"
+        );
+        let key = (
+            &fresh_tests::holder(),
+            shard(),
+            crate::host::link::tests::run(7),
+        );
+        let handed = fresh_rerun_status(key, &exit, &status, 0);
+        let entry = handed.and_then(|status| status.entry);
+        let entry = entry.expect("the rerun's final status holds an entry");
+        let (counted, timed) = entry_rows();
+        let longest = counted.iter().map(|id| window_of(id)).max();
+        let longest = longest.expect("a counted row");
+        let history = vec![entry; longest + 1];
+        let fired: Vec<(&str, usize)> = (counted.iter())
+            .map(|id| (id.as_str(), fired_on_entries(id, &history)))
+            .filter(|(_, count)| *count != 0)
+            .collect();
+        assert_eq!(
+            fired,
+            [("fresh-refused", 1)],
+            "{reach:?}: the entry-scoped rows that count reports, over {} reports of the entry the rerun's final status holds",
+            longest + 1
+        );
+        let timed: Vec<(&str, &str)> = (timed.iter())
+            .map(|(id, signal)| (id.as_str(), signal.as_str()))
+            .collect();
+        assert_eq!(
+            timed,
+            [("store-unknown-rate", "entries.store.unknown")],
+            "{reach:?}: the one timed entry-scoped row reads a store count, which the entry holds unchanged"
+        );
+        assert_eq!(
+            row(&catalog(), "fresh-refused")["runbook"],
+            "RB-blocker",
+            "the row's runbook"
         );
     }
 }

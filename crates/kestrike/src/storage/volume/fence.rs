@@ -4,6 +4,8 @@
 //!
 //! SINGLE-REACH: when the driver states single reach and no reservation limits at the gate step, the gate passes a pending [`Fenced`] value only on [`Basis::Record`], ends `Unfenced(Unsupported)` for a [`Basis::Report`] value of the driver's pair, or uses the statement to mint [`Fenced::single_reach`] for the held serving token's pair.
 //!
+//! GENERATION-WAIT: Only a single-reach tenure that opens in generation 2 or later with [`Labeled::Unlabeled`] requires a generation wait. For such a tenure, the gate samples the serving clock before taking or minting a fence. If the sample is unavailable, that gate step defers crossing and preserves the phase, pending fence and last close. Under a held token with no pending fence, the deadline pass that reads the same clock fault ends the attach `Unfenced(AuthorityLost)`. On crossing, the gate records `now.saturating_add(GENERATION_WAIT_US)` as the serving machine's last close. Only a naming shard-record read sent after that close can open the window. The bootstrap waits for the window to open before submitting device commands.
+//!
 //! ADMISSION-CAPABILITY: a [`Fenced`] value licenses the volume's medium work under its tenure. A Report establishes admission by showing the own pair holding after the sequence's reservation commands complete. [`Fenced::single_reach`] relies solely on the attached driver's statement of single reach for the own pair at the gate step. The reservation is a deposition observable and stops the ordinary new writes of a preempted registration. The Report shows the registrant set at one instant and the controller's view of completed commands, so the recovery order after the boundary, the record checks and the preservation mechanism carry the residual of an earlier registration's effect that is already past the controller.
 //!
 //! `pass_gate` admits medium commands only after the serving machine crosses its fencing boundary into `Recovering`. If the machine rejects the crossing, the medium gate stays shut. With debug assertions enabled, `pass_gate` panics; otherwise it ends the attach with `Unfenced(AuthorityLost)`.
@@ -22,7 +24,7 @@ use super::super::device::{
 };
 use super::super::os::Platform;
 use super::super::readiness::Event;
-use super::super::recovery::MetadataOutcome;
+use super::super::recovery::{Labeled, MetadataOutcome};
 use super::attach::Volume;
 use super::authority::Unsent;
 use super::metadata::Phase;
@@ -30,6 +32,7 @@ use super::tick::{busy, lost};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{NotSole, Pair, Report};
 use crate::failover::serving::State;
+use crate::failover::single_reach::GENERATION_WAIT_US;
 
 /// The volume's admission of medium commands for the pair `own`; the bootstrap holds one from the gate on. In a value minted from a Report, `own` is the pair that Report showed as the one holder of the type-2 reservation, with one record carrying its host ID. The fresh Report and the attach gate's Report also showed it as the one registrant; restart Report #2 and the takeover's Report #2 may list the volume record's recorded pairs as non-holding registrants. In a value minted by [`Fenced::single_reach`], `own` is the pair the attached driver's single-reach statement names.
 ///
@@ -270,10 +273,19 @@ pub enum GateStep {
     Report,
 }
 
+impl super::authority::ServingAuthority {
+    pub(crate) fn generation_wait_us(&self) -> u64 {
+        match self.label == Labeled::Unlabeled && self.session.generation().get() > 1 {
+            true => GENERATION_WAIT_US,
+            false => 0,
+        }
+    }
+}
+
 impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// An authority carrying [`Fenced::restarted`] immediately satisfies the attach gate on a reservation-capable driver.
     ///
-    /// A full table or device queue, an unavailable clock sample or exhausted ordinals return zero and leave the step for a later tick; a refusal for the device's loss loses the volume; any other refusal ends the attach `Unfenced(CommandFailed)`. A driver that states reservation limits and single reach, or neither, ends `Unfenced(Unsupported)`; while [`UNGATED`] holds, test builds instead pass a driver that states neither under a pending value, or under a held token through [`Fenced::assumed_for`] that token's pair, so simulated-device fixtures without reservation commands run the bootstrap after the gate. On a driver that states single reach alone, the gate passes a pending value on [`Basis::Record`], ends `Unfenced(Unsupported)` for a pending [`Basis::Report`] value of the driver's pair, or mints [`Fenced::single_reach`] for the held token's pair, with no gate command; a pending value or token of a pair other than the driver's ends `Unfenced(NotHolder)`. A driver that states reservation limits ends `Unfenced(Unsupported)` for a pending [`Basis::Record`] value unless a held token of another pair ends it `Unfenced(NotHolder)` first. On every arm, a pending value under a held token of another pair ends `Unfenced(NotHolder)`.
+    /// A full table or device queue, an unavailable clock sample or exhausted ordinals return zero and leave the step for a later tick; a refusal for the device's loss loses the volume; any other refusal ends the attach `Unfenced(CommandFailed)`. A driver that states reservation limits and single reach, or neither, ends `Unfenced(Unsupported)`; while [`UNGATED`] holds, test builds instead pass a driver that states neither under a pending value, or under a held token through [`Fenced::assumed_for`] that token's pair, so simulated-device fixtures without reservation commands run the bootstrap after the gate. On a driver that states single reach alone, the gate passes a pending value on [`Basis::Record`], ends `Unfenced(Unsupported)` for a pending [`Basis::Report`] value of the driver's pair, or mints [`Fenced::single_reach`] for the held token's pair, with no gate command; a pending value or token of a pair other than the driver's ends `Unfenced(NotHolder)`. A driver that states reservation limits ends `Unfenced(Unsupported)` for a pending [`Basis::Record`] value unless a held token of another pair ends it `Unfenced(NotHolder)` first. On every arm, a pending value under a held token of another pair ends `Unfenced(NotHolder)`, unless [`pass_gate`](Self::pass_gate) reads a device loss ahead of its pair check: the bootstrap then stops with its outcome at `Bootstrapping`.
     pub(super) fn gate_step(&mut self) -> u32 {
         let Phase::Gate {
             step,
@@ -283,16 +295,20 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             return 0;
         };
         if self.table.reservation_limits().is_none() {
+            let waits = self.waits_out_predecessor();
+            let now = waits.then(|| self.authority.reading()).flatten();
+            let closed_until = now.map(|now| now.saturating_add(GENERATION_WAIT_US));
             match self.single_reach_arm() {
+                ReachArm::Pending | ReachArm::Minted(_) if waits && now.is_none() => return 0,
                 ReachArm::Unstated => {}
                 ReachArm::Wait => return 0,
                 ReachArm::Pending => {
                     let fenced = self.authority.pending_fence.take();
-                    self.pass_gate(fenced.expect("the arm read a pending value"));
+                    self.pass_gate(fenced.expect("the arm read a pending value"), closed_until);
                     return 0;
                 }
                 ReachArm::Minted(fenced) => {
-                    self.pass_gate(fenced);
+                    self.pass_gate(fenced, closed_until);
                     return 0;
                 }
                 ReachArm::Foreign => {
@@ -307,12 +323,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             #[cfg(test)]
             if UNGATED.get() {
                 if let Some(fenced) = self.authority.pending_fence.take() {
-                    self.pass_gate(fenced);
+                    self.pass_gate(fenced, None);
                 } else if let Some(token) = self.serving_token() {
-                    self.pass_gate(Fenced::assumed_for(Pair {
+                    let own = Pair {
                         exhid: token.exhid,
                         key: token.key,
-                    }));
+                    };
+                    self.pass_gate(Fenced::assumed_for(own), None);
                 }
                 return 0;
             }
@@ -328,7 +345,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 self.end(MetadataOutcome::Unfenced(GateRefusal::Unsupported));
                 return 0;
             }
-            self.pass_gate(fenced);
+            self.pass_gate(fenced, None);
             return 0;
         }
         let Some(token) = self.serving_token() else {
@@ -363,6 +380,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         };
         self.metadata.gate_since = self.authority.now;
         1
+    }
+
+    /// Returns whether the crossing records a close ahead of the clock (GENERATION-WAIT).
+    fn waits_out_predecessor(&self) -> bool {
+        self.authority.generation_wait_us() > 0
     }
 
     fn single_reach_arm(&self) -> ReachArm {
@@ -448,7 +470,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.metadata_admitted(crate::failover::serving::MetadataKind::CheckpointRoot, now)
     }
 
-    #[cfg(test)]
+    /// The Report window's start, its end and its last close, read with no clock sample.
     pub(crate) fn serving_window(&self) -> (Option<u64>, Option<u64>, Option<u64>) {
         let machine = &self.authority.machine;
         (
@@ -456,6 +478,18 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             machine.window_end(),
             machine.expired_at(),
         )
+    }
+
+    /// The refusal the authority recorded, which its report states in the place of its read gate's denial. Read
+    /// with no clock sample.
+    pub(crate) fn authority_refusal(&self) -> Option<super::authority::AuthorityRefusal> {
+        self.authority.refusal
+    }
+
+    /// The inputs of the availability withhold, which the authority's report judges at its clock reading. Read
+    /// with no clock sample.
+    pub(crate) fn withhold_inputs(&self) -> crate::failover::withhold::Withhold {
+        *self.authority.machine.withhold()
     }
 
     /// Whether the serving machine withdrew, closed or reached its window's end while the gate runs. A gated machine
@@ -518,17 +552,22 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// Passes the gate under `verdict`'s value, or ends the attach `Unfenced` with its refusal.
     pub(super) fn gate_judged(&mut self, verdict: Result<Fenced, GateRefusal>) {
         match verdict {
-            Ok(fenced) => self.pass_gate(fenced),
+            Ok(fenced) => self.pass_gate(fenced, None),
             Err(refusal) => self.end(MetadataOutcome::Unfenced(refusal)),
         }
     }
 
-    /// If `fenced.own()` and a held serving token differ in `exhid` or `key`, `pass_gate` ends the attach with `Unfenced(NotHolder)` before attempting the crossing. The driver admits medium commands only after the serving machine crosses its fencing boundary into `Recovering` under `fenced`. The bootstrap then probes slot A, and the readiness word becomes `Loading`. If the machine rejects the crossing, the driver keeps its medium gate shut: `pass_gate` panics with debug assertions enabled; otherwise, it records [`AuthorityRefusal::Boundary`](super::authority::AuthorityRefusal::Boundary) and ends the attach with `Unfenced(AuthorityLost)`.
-    fn pass_gate(&mut self, fenced: Fenced) {
+    /// `pass_gate` first reads the driver's latched loss: a lost volume stops its bootstrap ahead of the crossing and keeps the driver's medium gate shut. If `fenced.own()` and a held serving token differ in `exhid` or `key`, `pass_gate` ends the attach with `Unfenced(NotHolder)` before attempting the crossing. The driver admits medium commands only after the serving machine crosses its fencing boundary into `Recovering` under `fenced`. The bootstrap then probes slot A, and the readiness word becomes `Loading`. If the machine rejects the crossing, the driver keeps its medium gate shut: `pass_gate` panics with debug assertions enabled; otherwise, it records [`AuthorityRefusal::Boundary`](super::authority::AuthorityRefusal::Boundary) and ends the attach with `Unfenced(AuthorityLost)`.
+    ///
+    /// When `closed_until` is `Some`, a successful crossing records it as the machine's last close (GENERATION-WAIT).
+    fn pass_gate(&mut self, fenced: Fenced, closed_until: Option<u64>) {
         debug_assert!(
             self.metadata.fenced.is_none() && matches!(self.metadata.phase, Phase::Gate { .. }),
             "the gate passes once, from its own phase"
         );
+        if self.observe_driver_loss() {
+            return;
+        }
         if self.held_by_another(&fenced) {
             self.end(MetadataOutcome::Unfenced(GateRefusal::NotHolder));
             return;
@@ -549,6 +588,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             self.authority_effects();
             self.end(MetadataOutcome::Unfenced(GateRefusal::AuthorityLost));
             return;
+        }
+        if let Some(until) = closed_until {
+            let machine = &mut self.authority.machine;
+            machine.step(crate::failover::serving::Event::Expire { now: until });
         }
         self.table.admit_medium(&fenced);
         self.authority_effects();

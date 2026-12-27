@@ -1,6 +1,7 @@
 //! Codec checks against frames assembled byte by byte at the specification's offsets, with a bitwise crc32c independent of the crate's.
 
 use crate::storage::Crc32c;
+use crate::storage::record::mechanisms;
 
 use super::datagram::HEADER_LEN;
 use super::frame::{
@@ -41,7 +42,7 @@ impl Raw {
     /// A GET of key `0x07..` from a live session.
     pub(super) fn get() -> Self {
         Self {
-            version: 3,
+            version: 4,
             kind: 5,
             principal: 0x0102_0304,
             key_epoch: 9,
@@ -242,15 +243,13 @@ pub(super) fn reseal(bytes: &mut [u8]) {
     bytes[160..164].copy_from_slice(&crc.to_be_bytes());
 }
 
-/// Non-DATA `datagram`, sealed under `ring`'s key for `peer` at owner `endpoint` and `direction`, recast to version
-/// 2: the version field holds 2, and the header crc and the whole-body tag are recomputed over the recast header, so
-/// only the version differs from a canonical, authentic frame.
-pub(super) fn recast_to_version_2(
+pub(super) fn recast_to_version(
     ring: &super::auth::KeyRing,
     peer: super::datagram::PeerId,
     endpoint: u32,
     datagram: &[u8],
     direction: Direction,
+    version: u16,
 ) -> Vec<u8> {
     assert_ne!(
         datagram[10],
@@ -258,7 +257,7 @@ pub(super) fn recast_to_version_2(
         "a DATA tag covers a body digest"
     );
     let mut bytes = datagram.to_vec();
-    bytes[8..10].copy_from_slice(&2u16.to_be_bytes());
+    bytes[8..10].copy_from_slice(&version.to_be_bytes());
     reseal(&mut bytes);
     let (head, body) = bytes.split_at(HEADER_LEN);
     let input = super::frame::MacInput {
@@ -525,7 +524,7 @@ fn every_truncation_below_the_header_is_short_and_the_truncation_flag_wins() {
     );
 }
 
-/// The fixed fields fail in order: magic, header length, version, kind, flags, then each reserved field; a frame whose version field holds 1 or 2 fails at the version, after the magic and header length.
+/// The parser reports the first invalid field in this order: magic, header length, version, kind, flags, then each reserved field.
 #[test]
 fn fixed_field_faults_fail_in_the_processing_order() {
     let raw = Raw::get();
@@ -544,19 +543,21 @@ fn fixed_field_faults_fail_in_the_processing_order() {
         ),
         (raw.edited(|b| b[9] = 1), FrameError::Version { found: 1 }),
         (raw.edited(|b| b[9] = 2), FrameError::Version { found: 2 }),
+        (raw.edited(|b| b[9] = 3), FrameError::Version { found: 3 }),
+        (raw.edited(|b| b[9] = 5), FrameError::Version { found: 5 }),
         (
             raw.edited(|b| {
                 b[9] = 2;
-                b[10] = 29
+                b[10] = 30
             }),
             FrameError::Version { found: 2 },
         ),
         (
             raw.edited(|b| b[8] = 1),
-            FrameError::Version { found: 0x0103 },
+            FrameError::Version { found: 0x0104 },
         ),
         (raw.edited(|b| b[10] = 0), FrameError::Kind { found: 0 }),
-        (raw.edited(|b| b[10] = 29), FrameError::Kind { found: 29 }),
+        (raw.edited(|b| b[10] = 30), FrameError::Kind { found: 30 }),
         (
             raw.edited(|b| b[10] = 0xFF),
             FrameError::Kind { found: 0xFF },
@@ -1036,7 +1037,6 @@ fn the_encoder_refuses_noncanonical_headers() {
     assert_eq!(out, [0xEE; HEADER_LEN]);
 }
 
-/// The MAC input is the 16-byte domain block, the header's first 176 bytes and the covered body: the whole body of every kind but DATA, empty for a kind whose body is empty, and for DATA a body digest under its session's data key, which neither builder makes.
 #[test]
 fn the_mac_input_is_the_domain_block_the_header_and_the_control_body() {
     let hello = Raw::hello().bytes();
@@ -1062,7 +1062,11 @@ fn the_mac_input_is_the_domain_block_the_header_and_the_control_body() {
     let ack = ack.bytes();
     let frame = parse(crc(), &ack, false).unwrap();
     let input = frame.mac_input(7, Direction::ClientToOwner).unwrap();
-    assert_eq!(input.domain()[..5], [0, 0, 0, 7, 1]);
+    assert_eq!(
+        input.domain(),
+        [0, 0, 0, 7, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0],
+        "the endpoint, the direction, the session epoch and three zero bytes"
+    );
     assert_eq!(input.body_len(), 0, "an ACK's input covers no body");
     let mut encoded = [0u8; HEADER_LEN];
     encoded.copy_from_slice(&hello[..HEADER_LEN]);
@@ -1106,24 +1110,16 @@ fn the_mac_input_is_the_domain_block_the_header_and_the_control_body() {
     );
     let put = Raw::put_data(10, 20_000, 2).bytes();
     let frame = parse(crc(), &put, false).unwrap();
-    let input = frame.mac_input(7, Direction::ClientToOwner).unwrap();
-    assert_eq!(
-        input.body,
-        [&put[HEADER_LEN..], &[][..]],
-        "a PUT body is covered whole"
+    assert!(
+        frame.mac_input(7, Direction::ClientToOwner).is_none(),
+        "a PUT DATA frame's input needs its session's data key"
     );
     let mut put_header = [0u8; HEADER_LEN];
     put_header.copy_from_slice(&put[..HEADER_LEN]);
     let (first, second) = put[HEADER_LEN..].split_at(1000);
-    let split = mac_input_for(&put_header, [first, second], 7, Direction::ClientToOwner).unwrap();
-    assert_eq!(
-        split.body,
-        [first, second],
-        "a PUT body is covered in its slices"
-    );
     assert!(
-        mac_input_for(&put_header, [first, &[]], 7, Direction::ClientToOwner).is_none(),
-        "a PUT body shorter than its declared length is no MAC input"
+        mac_input_for(&put_header, [first, second], 7, Direction::ClientToOwner).is_none(),
+        "an encoded PUT DATA header's input needs its session's data key"
     );
     let begin = Raw::put_begin().bytes();
     let mut begin_header = [0u8; HEADER_LEN];
@@ -1191,9 +1187,9 @@ fn statuses_cover_one_through_twenty_eight() {
     }
 }
 
-/// The goldens of kinds 1 through 20 parse with their wire numbers, every kind keeps its wire number from 1 through 28, and 0 and 29 through 255 reject as kinds, so the kind set is closed; 12 through 20 are the PUT kinds.
+/// The goldens of kinds 1 through 20 parse with their wire numbers, every kind keeps its wire number from 1 through 29, and 0 and 30 through 255 reject as kinds, so the kind set is closed; 12 through 20 are the PUT kinds.
 #[test]
-fn kinds_cover_one_through_twenty_eight() {
+fn kinds_cover_one_through_twenty_nine() {
     let mut seen = [false; 21];
     for (name, raw) in goldens() {
         let kind = parse(crc(), &raw.bytes(), false)
@@ -1206,7 +1202,7 @@ fn kinds_cover_one_through_twenty_eight() {
     }
     assert!(seen[1..].iter().all(|&seen| seen), "a golden of every kind");
     let raw = Raw::get();
-    for kind in (0..=255u8).filter(|kind| !(1..=28).contains(kind)) {
+    for kind in (0..=255u8).filter(|kind| !(1..=29).contains(kind)) {
         assert_eq!(
             parse(crc(), &raw.edited(|b| b[10] = kind), false).err(),
             Some(FrameError::Kind { found: kind })
@@ -1475,7 +1471,7 @@ fn put_grants_and_receipt_masks_stay_within_their_bounds() {
     );
 }
 
-/// Every golden with 1 in its version field fails at the version check, after the magic and header length, and the encoder writes version 3 into every header.
+/// Every golden with 1 in its version field fails at the version check, after the magic and header length, and the encoder writes version 4 into every header.
 #[test]
 fn version_one_frames_fail_after_magic_and_header_length() {
     for (name, raw) in goldens() {
@@ -1512,7 +1508,7 @@ fn version_one_frames_fail_after_magic_and_header_length() {
         let header = parse(crc(), &bytes, false).expect("canonical").header();
         let mut out = [0u8; HEADER_LEN];
         encode(crc(), &header, [&raw.payload, &[]], &mut out).expect("canonical");
-        assert_eq!(out[8..10], [0, 3], "{name}");
+        assert_eq!(out[8..10], [0, 4], "{name}");
     }
 }
 
@@ -1608,9 +1604,15 @@ pub(super) fn header_of(raw: &Raw) -> Header {
     }
 }
 
-/// The encoder's combined test of the common kinds changes cost, not results: every golden with one constrained field set on either side of its bounds encodes exactly when its bytes parse, to those bytes, and otherwise fails on the field the parser names.
+/// For each crc32c mechanism the host has and each single-field boundary edit of a golden, `parse` supplies the expected result for both encoders: they reproduce each accepted header byte for byte or report the same field error.
 #[test]
 fn the_encoder_accepts_exactly_the_headers_the_parser_accepts() {
+    for (mechanism, crc) in mechanisms() {
+        encoder_accepts_exactly_the_parsed_headers(mechanism, crc);
+    }
+}
+
+fn encoder_accepts_exactly_the_parsed_headers(mechanism: &str, crc: Crc32c) {
     let edits: [fn(&mut Raw, u64); 13] = [
         |raw, value| raw.allocation = value,
         |raw, value| raw.total = value,
@@ -1627,6 +1629,7 @@ fn the_encoder_accepts_exactly_the_headers_the_parser_accepts() {
         |raw, value| raw.owner = [value as u8; 16],
     ];
     for (name, golden) in goldens() {
+        let name = format!("{mechanism}: {name}");
         let near = [golden.index, golden.count, golden.grant].map(u64::from);
         let values: Vec<u64> = [0, 1, 2, 17, 18, 23, 24, 28, 29, 4096, 4097, 8192, u64::MAX]
             .into_iter()
@@ -1644,8 +1647,8 @@ fn the_encoder_accepts_exactly_the_headers_the_parser_accepts() {
                     raw.payload.split_at(raw.payload.len() / 2)
                 };
                 let mut out = [0u8; HEADER_LEN];
-                let encoded = encode(crc(), &header_of(&raw), [first, second], &mut out);
-                let parsed = parse(crc(), &bytes, false).map(|_| ());
+                let encoded = encode(crc, &header_of(&raw), [first, second], &mut out);
+                let parsed = parse(crc, &bytes, false).map(|_| ());
                 assert_eq!(encoded, parsed, "{name} field {field} = {value:#x}");
                 if encoded.is_ok() {
                     assert_eq!(
@@ -1657,7 +1660,7 @@ fn the_encoder_accepts_exactly_the_headers_the_parser_accepts() {
                 // The zeroed buffers expose a difference in output bytes even when both encoders return the same error.
                 let mut supplied = [0u8; HEADER_LEN];
                 let with_crc = encode_with_body_crc(
-                    crc(),
+                    crc,
                     &header_of(&raw),
                     [first, second],
                     bitwise_crc32c(&raw.payload),
@@ -1673,9 +1676,8 @@ fn the_encoder_accepts_exactly_the_headers_the_parser_accepts() {
     }
 }
 
-/// Every golden frame encodes, with its body split at the start, after one byte, at the middle and at the end, into a header placed at every alignment within a 16-byte line, to the bytes assembled with the bitwise crc, parses from every alignment to its own fields and body, and with the low bit of any one sequence byte flipped parses to a header crc refusal whose computed value is the bitwise crc of the flipped bytes.
-fn every_golden_header_encodes_and_parses_as_the_bitwise_crc() {
-    let crc = crc();
+/// At offsets 0 to 15 of a 16-byte line, both encoders under `crc` reproduce the golden header assembled with the bitwise crc, and `parse` recovers the golden fields and body. `encode_with_body_crc` receives the body's bitwise crc. Empty payloads and kinds 1 to 4 use the end split; other payloads use splits at 0, 1, half the length and the end. Flipping the low bit of any sequence byte yields a header crc error whose computed crc is the bitwise crc of the modified header bytes.
+fn every_golden_header_encodes_and_parses_as_the_bitwise_crc(mechanism: &str, crc: Crc32c) {
     let goldens = goldens();
     let longest = goldens
         .iter()
@@ -1684,7 +1686,9 @@ fn every_golden_header_encodes_and_parses_as_the_bitwise_crc() {
         .unwrap();
     let mut line = vec![0u8; 16 + longest];
     for (name, raw) in goldens {
+        let name = format!("{mechanism}: {name}");
         let golden = raw.bytes();
+        let body_crc = bitwise_crc32c(&raw.payload);
         let header = parse(crc, &golden, false)
             .unwrap_or_else(|error| panic!("{name}: {error:?}"))
             .header();
@@ -1704,6 +1708,14 @@ fn every_golden_header_encodes_and_parses_as_the_bitwise_crc() {
                     &out[..],
                     &golden[..HEADER_LEN],
                     "{name} at {at} split {split}"
+                );
+                out.fill(0xA5);
+                encode_with_body_crc(crc, &header, [first, second], body_crc, out)
+                    .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+                assert_eq!(
+                    &out[..],
+                    &golden[..HEADER_LEN],
+                    "{name} at {at} split {split}, the body crc supplied"
                 );
             }
             let placed = &mut line[at..at + golden.len()];
@@ -1741,7 +1753,7 @@ fn the_lane_fold_encodes_and_parses_every_golden_header_as_the_bitwise_crc() {
         "crc-lanes",
         detected!(aarch64: "crc", "aes"),
         || runs(Kernel::CrcLanes),
-        every_golden_header_encodes_and_parses_as_the_bitwise_crc,
+        || every_golden_header_encodes_and_parses_as_the_bitwise_crc("detected", crc()),
     );
 }
 
@@ -1753,8 +1765,15 @@ fn the_chain_join_encodes_and_parses_every_golden_header_as_the_bitwise_crc() {
         "crc-chains",
         detected!(x86_64: "sse4.2", "pclmulqdq"),
         || runs(Kernel::CrcChains),
-        every_golden_header_encodes_and_parses_as_the_bitwise_crc,
+        || every_golden_header_encodes_and_parses_as_the_bitwise_crc("detected", crc()),
     );
+}
+
+#[test]
+fn every_mechanism_encodes_and_parses_every_golden_header_as_the_bitwise_crc() {
+    for (mechanism, crc) in mechanisms() {
+        every_golden_header_encodes_and_parses_as_the_bitwise_crc(mechanism, crc);
+    }
 }
 
 /// The encoded header of `header` as one received datagram.

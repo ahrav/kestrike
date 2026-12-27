@@ -18,6 +18,7 @@ use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::text::Text;
 use crate::tla_check;
+use crate::verify_receipts::{COMMIT_RECORD, pin_lines};
 
 /// The evidence files whose digests a receipt binds where they exist, in the receipt's order.
 const EVIDENCE: [&str; 6] = [
@@ -183,7 +184,7 @@ fn inputs(
                 error.utf8_error().valid_up_to()
             )
         })?;
-        *provenance = Text::from(decoded).strip().splitlines();
+        *provenance = pin_lines(&decoded, true, |bound| format!("pins.txt holds {bound}"))?;
     }
     for below in COMMITTED {
         let bytes = read_evidence(top, Path::new(below))?;
@@ -215,6 +216,33 @@ fn unwrapped(error: &Error) -> String {
     }
 }
 
+/// `ran_on` binds the digest of the evidence's [`COMMIT_RECORD`] in `found` and compares the
+/// bytes of that one read with `revision` and one line feed. An absent record leaves `found`
+/// unchanged and returns `Ok(())`.
+///
+/// # Errors
+///
+/// `ran_on` returns `Err` on a read error. A present record requires `Some(revision)` and must
+/// match the revision bytes followed by one line feed.
+fn ran_on(evidence: &Path, revision: Option<&Text>, found: &mut Object) -> Result<(), String> {
+    let read = present(evidence, COMMIT_RECORD);
+    let Some(record) = read.map_err(|words| format!("a receipt input is unreadable: {words}"))?
+    else {
+        return Ok(());
+    };
+    found.insert(COMMIT_RECORD, text(&python::hexdigest(&record)));
+    let named = revision.map(|revision| [revision.as_bytes(), b"\n"].concat());
+    if named.as_deref() == Some(&record[..]) {
+        return Ok(());
+    }
+    let head = record[..record.len().min(80)].escape_ascii();
+    let revision =
+        revision.map_or_else(|| "null".to_owned(), |revision| revision.repr().to_string());
+    Err(format!(
+        "{COMMIT_RECORD} holds \"{head}\", and the receipt's revision is {revision}: the lane ran on another commit than the receipt would name"
+    ))
+}
+
 /// `derive` judges the evidence under `profile` and returns the report and the receipt as values.
 /// `host` tells whether the judgment runs on the lane's host, and `environ` supplies the receipt's
 /// `ci` members.
@@ -241,8 +269,8 @@ pub fn derive(
         &mut inputs,
         &mut provenance,
     );
-    if let Err(words) = read {
-        let unread = format!("a receipt input is unreadable: {words}");
+    let read = read.map_err(|words| format!("a receipt input is unreadable: {words}"));
+    if let Err(unread) = read.and_then(|()| ran_on(evidence, revision, &mut inputs)) {
         outcome.reason = Some(match outcome.reason.take() {
             Some(reason) if !reason.is_empty() => format!("{reason}; {unread}"),
             _ => unread,

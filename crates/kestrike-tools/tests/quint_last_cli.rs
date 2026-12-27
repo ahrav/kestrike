@@ -17,7 +17,7 @@ fn session_and_creation_replay_their_recorded_cli_results() {
                 module_path: "quint/check.py",
                 module_blob: "8747df080ea10438b2836b802fe1524cc37038d0",
                 model_path: "quint/session.qnt",
-                model_blob: "b961b316b5251da9e71b399cfee064d302024397",
+                model_blob: "1f9be188ed7f3906c001d8d31a7858a497e6644c",
             },
             include_str!("quint_session_cli_recorded.json"),
         ),

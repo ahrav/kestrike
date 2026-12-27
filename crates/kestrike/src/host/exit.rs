@@ -8,6 +8,7 @@
 
 use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach};
+use crate::storage::MetadataOutcome;
 
 /// How one incarnation ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,10 +30,6 @@ pub enum Exit {
     Held {
         recovery: Target,
     },
-    /// A later tenure of the shard exists: a sequence's records name another owner or another active volume, a
-    /// coverage page holds a later activated session's fence, or a serving tenure's authority observed one
-    /// (`serve::ended`) through a later shard record, such a coverage page, or a store write refused for a later
-    /// tenure.
     /// The process ends, and the exit carries no retirement request (ROLE-BOUND).
     Deposed,
     /// A flip request at `target`, the `(g, owner, E)` the request names. A sequence refusal that requests the flip
@@ -43,8 +40,9 @@ pub enum Exit {
     /// [`Exit::Fault`]. On `Retire`, the process parks and retains the volume, leaving the flip request pending.
     Retire(Target),
     /// A sequence refused with neither a flip request nor a hold, or with a hold that recurs on every rerun: a
-    /// suffix-only record, nobody holding the reservation beside recorded registrants, or a coverage page that fails
-    /// the fencing checks (malformed entries, a record that does not decode, no record, or a fence that is no
+    /// suffix-only record, a named checkpoint the volume's layout cannot hold, nobody holding the reservation
+    /// beside recorded registrants, or a coverage page that fails
+    /// the fencing checks (a malformed page, a record that does not decode, no record, or a newer fence that is no
     /// activated session), and a `C_page` below the encoded empty page. The process parks until its role changes.
     /// A takeover that stopped ends no incarnation: its standby stays in the wait. A restart's refusal of its
     /// host-local record parks the same way, except an unreadable record, which reruns as [`Rerun::Records`], and a
@@ -57,10 +55,14 @@ pub enum Exit {
 }
 
 impl Exit {
-    /// Whether the process parks: it keeps running, holds no device and rereads its role once per view period, and
-    /// leaves with [`Rerun::RoleChanged`] when the role changed, with [`Rerun::Records`] when a role read fails on
-    /// a withdrawn store client, and with [`Exit::Stopped`] on its stop request.
-    /// [`Exit::Retire`], [`Exit::Refused`] and [`Exit::Retired`] park; every other kind ends the process.
+    /// Whether the exit asks for a park. A process that parks keeps running, holds no device and rereads its role
+    /// once per view period, and leaves with [`Rerun::RoleChanged`] when the role changed, with
+    /// [`Rerun::Records`] when a role read fails on a withdrawn store client, with [`Rerun::Unwound`] when a role
+    /// read unwinds, and with [`Exit::Stopped`] on its stop request.
+    /// [`Exit::Retire`], [`Exit::Refused`] and [`Exit::Retired`] ask for one; every other kind ends the process.
+    /// An incarnation parks behind such an exit only behind a stop that is proven and with its store client, and
+    /// its result says whether a park ran (`incarnation::Ending::left`).
+    /// After a park takes a parked status for another shard's name, `Err(VolumeMismatch::ForeignShard)` keeps it parked, and any other `volume_state(record, volume)` result on a successful role read ends it with [`Rerun::RoleChanged`].
     pub fn parks(&self) -> bool {
         match self {
             Self::Retire(_) | Self::Refused(_) | Self::Retired => true,
@@ -78,19 +80,41 @@ pub enum Rerun {
     /// The serving tenure's attach lost its device (`net::Owner::lost`). A controller event is one cause: the driver
     /// refuses every later submit, so the volume loses its device at its next command.
     ControllerEvent,
+    /// The serving tenure's volume ended its metadata `MetadataFailed` (`net::Owner::volume_metadata_outcome`), which
+    /// closes the storage's admission until the next attach.
+    Metadata,
+    /// The serving tenure's own receive returned its transport closed (`net::Owner::transport_closed`), on a turn
+    /// that read the owner unpoisoned and no loss of its volume's device. The owner ends its tenure at the first
+    /// such receive, since `DatagramError::Closed` is final for a receive. The burst logic returns it for a link
+    /// that is down behind a failed restart and for a link that is lost alike, and the owner cannot tell the two.
+    /// The turn names the exit and the tenure serves no more. The incarnation ends once its teardown returns the
+    /// owner's parts: behind a lost link whose device holds a live request's transmit the closed owner stays
+    /// blocked, and no parts come back (`serve::Served::Kept` once the caller's patience ends). The next
+    /// incarnation derives its role again, over the transport its own caller builds.
+    PortClosed,
     /// The serving tenure withdrew because a Report showed a recorded pair of another host holding the reservation,
     /// and its authority had observed no later tenure. While the shard record still names this host owner at its
     /// tenure, the next incarnation's same-host restart preempts the holder through its lineage arm after its own
     /// acknowledged bump; a record that moved on gives that incarnation another role.
     RecordedHolder,
     /// The owner entered the serving turn already poisoned (`net::Owner::poisoned`): an earlier turn of it unwound
-    /// outside `serve`.
+    /// outside the serving loop, where neither `serve` nor a caller that steps its turns caught it.
     Poisoned,
-    /// A serving turn, the owner's poll or the caller's duties, unwound inside `serve`, which caught it, or a job
+    /// A serving turn, the owner's poll or the caller's duties, unwound and was caught, by `serve` or by a caller
+    /// that steps `serve::turn` itself and calls `serve::unwound` behind it; or a job
     /// the tenure's duties submitted to the store lane completed as `host::lane::Done::Panicked`: the job unwound
     /// on the lane thread or that thread ended with the job outstanding, and the possibly-named set the job carried
     /// is lost. In builds whose panics unwind, a restart or fresh sequence that unwinds inside `recover` ends
-    /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`.
+    /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`. So does a role read that
+    /// unwinds, ahead of a sequence in `incarnation::begin` and in a park's or a standby's wait (`serve::wait_with`),
+    /// and the caller's clock, lookup or vetting step that unwinds in `incarnation::begin` ahead of a sequence,
+    /// and a standby's takeover that unwinds inside its run, the caller's connect among it (`recover::stand_by`).
+    /// An unwind of what a standby's wait calls outside that run and its role reads ends no incarnation and
+    /// leaves through `begin`: the view period, the witness clock, the step that persists the local record, a
+    /// store request of the enrollment and the lookup of a peer's instance that a takeover asks ahead of its run.
+    /// The incarnation's
+    /// driver ends further unwinds this way, which its module lists (`incarnation`'s CAUSE-KEPT and
+    /// STOP-BEFORE-WAIT).
     Unwound,
     /// A waiting standby's takeover refused and `Takeover::next` returned `takeover::Next::Restart`. The next
     /// incarnation reads its role. If the record names this host as owner, the incarnation runs the same-host
@@ -99,7 +123,10 @@ pub enum Rerun {
     /// version.
     Takeover,
     /// A waiting or parked process read a restart or fresh role other than the one it waited in.
+    /// Once a park holds its parked status for another shard's name, a successful role read keeps it waiting while `volume_state(record, volume)` returns `Err(VolumeMismatch::ForeignShard)`, and every other `volume_state` result ends it with `RoleChanged`.
     RoleChanged,
+    /// A waiting or parked process whose run began unsettled read a role that ends its wait.
+    RoleUnsettled,
     /// An incarnation whose role read fails ends with `Records`: `role` returns the store error before any sequence
     /// starts, and that read issued no store write and touched no device. A restart or a fresh first acquisition
     /// ends with `Records` when a record read fails or its step-1 record names the other sequence. A restart also ends
@@ -132,6 +159,10 @@ pub enum Rerun {
     /// `Records` or parks as `Refused`. The next incarnation's role read finds `E = 0` and runs the fresh path again,
     /// or finds `E = 1` once the bump committed and runs the same-host restart.
     Unactivated,
+    /// `time_namespace::check` refused the process at the start of `incarnation::begin`, `recover::stand_by` or
+    /// `serve::bring_up` (CHECK-FIRST of `time_namespace`). The end's cause carries the refusal, and the next
+    /// incarnation's process makes the check again.
+    TimeNamespace,
 }
 
 /// The check that refused a sequence, for [`Exit::Refused`].
@@ -139,6 +170,11 @@ pub enum Rerun {
 pub enum Refusal {
     Restart(restart::Check),
     Fresh(fresh::Check),
-    /// `recover::single_exit` keeps `refused.check` here when a single-reach sequence parks.
+    /// `recover::single_exit` and `incarnation::begin` build `SingleReach` from the `SingleReachCheck` that refused.
+    /// `incarnation::begin` refuses ahead of the sequence, `recover::single_exit` maps the sequence's refusal.
     SingleReach(single_reach::SingleReachCheck),
+    Device {
+        outcome: MetadataOutcome,
+        tenure: Target,
+    },
 }

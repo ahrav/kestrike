@@ -37,17 +37,18 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/process.rs", "started_by"),
     // `prepared` builds the command that a target other than Linux starts.
     ("src/git.rs", "prepared"),
-    // `start` constructs the Quint command on non-Linux targets and in the sealed Linux branch.
-    // In the sealed branch, `start` calls `exec_last` with `Environment::Cleared`.
-    ("src/fixtures/quint.rs", "start"),
+    // `spawned` constructs the Quint command on targets other than Linux.
+    ("src/fixtures/quint.rs", "spawned"),
     // These go through the standard library's own start with the inherited environment, so the
     // standard library searches `PATH` for a bare program name.
     ("src/fis_controller/aws.rs", "child"),
     ("src/guest_binder/check.rs", "version"),
     ("src/plants_due.rs", "git"),
     ("src/plants_due.rs", "named"),
+    // `probe` starts the command of `lane-probe` with the tool's environment, unchanged.
+    ("src/tools/lane_probe/command.rs", "probe"),
+    ("src/tools/suite_with_selection/calls.rs", "cargo"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
-    ("src/tools/suite_with_selection/mod.rs", "judged"),
     ("src/verify_receipts/command.rs", "git_revision"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),
@@ -68,7 +69,11 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/native_install/cleared.rs", "cleared"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
+    // `prepared` makes the command of a fence row's string, which `ran` starts with the tool's
+    // environment, unchanged.
+    ("src/tools/probe_fence.rs", "prepared"),
     ("src/tools/reach_measure/hold.rs", "held"),
+    ("src/tools/suite_with_selection/runner.rs", "entered"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
     ("src/tools/weaken_orderings/run.rs", "differs"),
     ("src/tools/weaken_orderings/run.rs", "run"),
@@ -104,6 +109,11 @@ const MAKERS: &[(&str, &str)] = &[
         "src/restart/mod.rs",
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
     ),
+    ("src/restart/mod.rs", "quiet"),
+    (
+        "src/restart/mod.rs",
+        "red_green_frames_the_outcome_libtest_writes_under_a_padded_reset_and_under_the_8_bit_csi",
+    ),
     (
         "src/restart/mod.rs",
         "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line",
@@ -116,7 +126,7 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/measure_judge.rs", "launch"),
     ("src/tools/measure_trace/linux/evidence.rs", "head"),
     ("src/tools/measure_trace/linux/evidence.rs", "tree"),
-    ("src/tools/measure_trace/linux/trace.rs", "run"),
+    ("src/tools/measure_trace/linux/trace.rs", "traced"),
     ("src/verify_receipts/starts.rs", "run"),
 ];
 
@@ -190,9 +200,14 @@ fn ahead(t: &[Token], at: usize) -> Option<&Token> {
     t.get(at.checked_sub(if raw { 3 } else { 1 })?)
 }
 
+/// `process::session` registers a `pre_exec` hook on its command. The test rejects each bare or
+/// path-qualified `session` call in the arguments to `spawned` or `git_spawned`.
+const SESSION: &str = "session";
+
 fn barred(t: &[Token], at: usize) -> bool {
     let method = punct(ahead(t, at), '.') || punct(ahead(t, at), ':');
-    method && argued(t, at) && BARRED.iter().any(|name| ident(t.get(at), name))
+    let named = |names: &[&str]| names.iter().any(|name| ident(t.get(at), name));
+    (named(&[SESSION, "closed_above_2"]) || method && named(&BARRED)) && argued(t, at)
 }
 
 /// `functions` gives each function of `t` as its name and the range of its tokens, from its `fn`
@@ -381,6 +396,9 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
         "Err(git.exec())",
         "Err(CommandExt::exec(git))",
         "Err(CommandExt::r#exec(git))",
+        "process::session(git); Ok(())",
+        "session(git); Ok(())",
+        "closed_above_2(git); Ok(())",
     ] {
         let text = format!("fn started() {{ git::spawned(&e, \"git\", |git| {{ {inside} }}); }}");
         assert_eq!(
@@ -397,6 +415,7 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
         "git.gid(0); Ok(())",
         "Err(git.exec())",
         "Err(CommandExt::exec(git))",
+        "process::session(git); Ok(())",
     ] {
         for start in [
             "git::git_spawned(&e, ",
@@ -415,6 +434,12 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
     assert_eq!(planted("src/planted.rs", wrapped), Vec::<String>::new());
     let settings = "fn started() { crate::process::spawned(p, &e, &mut |git| { git.args(a).env(\"A\", \"1\").current_dir(d); Ok(()) })?.wait_with_output(); }";
     assert_eq!(planted("src/planted.rs", settings), Vec::<String>::new());
+    let hooked = "fn started() { process::spawned_hooked(p, &e, o, &mut |git| { process::session(git); Ok(()) }); }";
+    assert_eq!(
+        planted("src/planted.rs", hooked),
+        Vec::<String>::new(),
+        "the launcher for a command with a hook takes a session"
+    );
     for defined in [
         "fn spawned(set: [u8; a.status()]) {}",
         "fn r#spawned(set: [u8; a.status()]) {}",

@@ -6,15 +6,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::super::super::connect::attach_or_hold;
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
+#[cfg(test)]
+use super::super::super::native::Native;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
-use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
+use super::binding::{
+    Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
+};
 use super::cap::Capped;
-use super::measure::{Untenured, marked};
+use super::measure::{Untenured, hugepages_pooled};
 use super::owner::{
-    CellRig, Cpus, Cut, ENGINE_BUDGET, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
-    condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
-    state_admitted, store_absent, variant,
+    CellRig, Cpus, Cut, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape, condemned_at_draw,
+    condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero, state_admitted,
+    store_absent, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -22,8 +27,12 @@ use crate::failover::evidence::Pair;
 use crate::native::{
     ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
 };
-use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+#[cfg(test)]
+use crate::storage::ControllerEvent;
+use crate::storage::test_platform::TestPlatform;
+#[cfg(test)]
+use crate::storage::warm_cycle::Captured;
+use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
     ServingAuthority, Storage, Volume,
@@ -33,6 +42,22 @@ const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
 pub(crate) const DEVICE_DIR: &str = "/var/lib/kestrike-cell";
 const HOST_ROOT: &str = "/proc/1/root";
+
+#[cfg(test)]
+thread_local! {
+    static HALTED: std::cell::Cell<Option<ControllerEvent>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn held<N: Native>(disk: &SpdkDisk<'_, N>) {
+    HALTED.set(disk.controller_event());
+}
+
+/// `halted_event` returns the `controller_event()` value that `Spdk::halt` sampled through [`held`] before its latest quiesce on this thread, and `None` after a later driver start.
+#[cfg(test)]
+pub(crate) fn halted_event() -> Option<ControllerEvent> {
+    HALTED.get()
+}
 
 /// `Viewed` reads the device number, the inode number and the mount id of the entry a path names.
 pub(crate) type Viewed<'v> = &'v dyn Fn(&Path) -> std::io::Result<(u64, u64, u64)>;
@@ -226,6 +251,11 @@ fn taken(lock: &OwnerLock, drawn: Result<Queued, Refused>) -> Result<ServingAuth
     Ok(tenancy(lock, drawn)?.authority)
 }
 
+pub(crate) fn untaken(said: &str) -> Refused {
+    noted("store", &said);
+    Refused::store(said)
+}
+
 /// `tenancy` checks [`drawable`] before a deferred take can create or open the store. For both deferred and eager draws, `tenancy` returns the session only if [`store_absent`] confirms an entry at the live store name after the take. [`drawn_behind_zero`] finishes retrying before `tenancy` runs, so each refusal ends the open.
 ///
 /// `tenancy` returns `Refused::new("store")` before taking the session if `queued.of` differs from the latest draw ordinal for `lock`'s state directory or the lookup fails.
@@ -235,10 +265,7 @@ fn tenancy(lock: &OwnerLock, queued: Queued) -> Result<super::binding::Tenancy, 
         return Err(Refused::new("store"));
     }
     drawable(lock).map_err(|_| Refused::new("store"))?;
-    let taken = queued.take(lock).map_err(|error| {
-        noted("store", &error);
-        Refused::new("store")
-    })?;
+    let taken = queued.take(lock).map_err(|error| untaken(&error))?;
     match store_absent(&super::binding::held_state(lock)) {
         Ok(false) => Ok(taken),
         Ok(true) => {
@@ -253,6 +280,7 @@ fn tenancy(lock: &OwnerLock, queued: Queued) -> Result<super::binding::Tenancy, 
 }
 
 /// The authorities of `count` sessions drawn under `lock`, each taken as it is drawn: the queue a simulated rig takes its opens' authorities from.
+#[cfg(test)]
 pub(crate) fn taken_authorities(
     lock: &mut OwnerLock,
     count: usize,
@@ -271,11 +299,12 @@ pub(crate) fn bound(
         &Host::system(),
         (state, boot),
         binding,
-        marked,
-        started(cpus),
+        |held, boot| quiet(&Host::system(), binding, held, boot),
+        pooled(&Host::system(), no_iommu_allowed(), started(cpus)),
     )
 }
 
+/// `unmarked` takes the owner lock of `state`, admits the volume, and makes `read`, the read of the stop mark, under that lock and ahead of `start`, the environment's start: `read` is given the directory the lock holds and the boot. The admitted record equals `binding`, so a `read` that needs the volume takes it from there. A refused `read` ends the tenure as marked, with no environment started.
 pub(crate) fn unmarked<E>(
     host: &Host,
     (state, boot): (&Path, &str),
@@ -296,6 +325,20 @@ pub(crate) fn started(
     initialized(cpus, Environment::initialize)
 }
 
+/// `pooled` holds `start`, an environment's start, behind the host's hugepage counts where `early` is set, which is custody on a host with no IOMMU behind the volume: the environment starts only where [`hugepages_pooled`] holds, and a count it refuses is the start's refusal by its line, with no environment and no mark written. Where `early` is clear it reads nothing and is `start`.
+pub(crate) fn pooled<E>(
+    host: &Host,
+    early: bool,
+    start: impl FnOnce(&Recorded) -> Result<E, Refused>,
+) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
+    move |nvme| {
+        if early {
+            hugepages_pooled(host).map_err(Refused::new)?;
+        }
+        start(nvme)
+    }
+}
+
 pub(crate) fn initialized<E, F>(
     cpus: Option<Cpus>,
     initialize: impl FnOnce(&EnvConfig<'_>) -> Result<E, F>,
@@ -312,11 +355,19 @@ pub(crate) fn initialized<E, F>(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn arena(
     shape: &Shape,
     platform: TestPlatform,
 ) -> Result<BufferArena<TestPlatform>, Refused> {
     (shape.try_arena(platform)).map_err(|why| Refused::new(format!("arena {why}")))
+}
+
+pub(crate) fn cell_arena(
+    shape: &Shape,
+    platform: TestPlatform,
+) -> Result<BufferArena<TestPlatform>, Refused> {
+    (shape.try_cell_arena(platform)).map_err(|why| Refused::new(format!("arena {why}")))
 }
 
 pub(crate) fn allows_no_iommu(value: Option<&str>) -> bool {
@@ -452,9 +503,30 @@ pub(crate) fn held_dir_with(
     Ok(held.to_owned())
 }
 
+/// The tenure retains ownership of the lock while its drive borrows the lock through `Lent`.
+pub(crate) struct Lent<'b>(&'b mut OwnerLock);
+
+impl<'b> Lent<'b> {
+    pub(crate) fn of(lock: &'b mut OwnerLock) -> Self {
+        Self(lock)
+    }
+
+    pub(crate) fn lock(&self) -> &OwnerLock {
+        self.0
+    }
+
+    pub(crate) fn sessions(&mut self) -> Sessions<'_> {
+        Sessions::new(self.0)
+    }
+
+    pub(crate) fn drawn(&mut self) -> Result<u64, Refused> {
+        drawn(self.0)
+    }
+}
+
 /// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
-    pub(crate) lock: &'b mut OwnerLock,
+    lock: &'b mut OwnerLock,
     pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
@@ -464,6 +536,10 @@ impl<'b> Sessions<'b> {
             lock,
             drawn: VecDeque::new(),
         }
+    }
+
+    pub(crate) fn lent(&mut self) -> (&OwnerLock, VecDeque<Result<Queued, Refused>>) {
+        (&*self.lock, std::mem::take(&mut self.drawn))
     }
 
     /// The returned directory contains the soak store that supplies sessions for the run's opens.
@@ -495,6 +571,7 @@ impl<'b> Sessions<'b> {
     }
 
     /// Takes every session of the last draw under the lock, in draw order, and returns their authorities.
+    #[cfg(test)]
     pub(crate) fn take(&mut self) -> VecDeque<Result<ServingAuthority, Refused>> {
         let drawn = std::mem::take(&mut self.drawn);
         drawn
@@ -514,6 +591,7 @@ pub(crate) struct Bound<'a, 'b> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
+    pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -526,6 +604,11 @@ impl Bound<'_, '_> {
             false => Ok(()),
         }
     }
+
+    pub(crate) fn under(&mut self, budget: usize) -> &mut Self {
+        self.budget = budget;
+        self
+    }
 }
 
 impl<'a> Bench<'a> for Bound<'a, '_> {
@@ -535,13 +618,14 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         stretch: Stretch,
     ) -> Result<(), Cut> {
         self.stopped()?;
+        let (lock, authorities) = self.sessions.lent();
         let mut rig = Spdk {
-            lock: &*self.sessions.lock,
+            lock,
             host: Host::system(),
             env: self.env,
             arena: self.arena,
             registration: None,
-            authorities: std::mem::take(&mut self.sessions.drawn),
+            authorities,
             pair: crate::storage::gate_fixture::own(),
             records: None,
             failed: None,
@@ -551,21 +635,20 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            budget: self.budget,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
             limits: None,
         };
         let ended = run.stretch(&mut rig, stretch);
+        self.unstopped = !rig.idle();
         let Spdk {
-            registration,
             authorities,
-            unstopped,
             io,
             started,
             ..
         } = rig;
-        self.unstopped = unstopped || registration.is_some();
         self.io = io.or(self.io.take());
         (self.sessions.drawn, self.started) = (authorities, started);
         ended
@@ -587,7 +670,14 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
 
 /// Ends the environment, then releases the arena.
 pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Result<(), String> {
-    unbound(env)?;
+    finish_by((env, arena), unbound)
+}
+
+pub(crate) fn finish_by(
+    (env, arena): Teardown,
+    ended: impl FnOnce(Environment) -> Result<(), String>,
+) -> Result<(), String> {
+    ended(env)?;
     match arena.release() {
         Ok(crate::storage::Released::Complete) => Ok(()),
         Ok(partial) => {
@@ -601,7 +691,10 @@ pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Resu
     }
 }
 
+pub(crate) type Teardown = (Environment, BufferArena<TestPlatform>);
+
 /// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
+/// `start_by` also sets `unstopped` where `register` fails with an error whose `retained` flag is set.
 pub(crate) struct Spdk<'a, 'l> {
     pub(crate) lock: &'l OwnerLock,
     pub(crate) host: Host,
@@ -620,6 +713,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
+    pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -636,12 +730,19 @@ pub(super) enum Medium {
 }
 
 impl<'a, 'l> Spdk<'a, 'l> {
+    pub(crate) fn idle(&self) -> bool {
+        self.registration.is_none() && !self.unstopped
+    }
+
     fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {
+        #[cfg(test)]
+        held(&disk);
         let halted = self.halted(disk);
         self.unstopped |= halted.is_err();
         halted
     }
 
+    /// `start_under` passes the pair returned by `admitted` to `start_by`. `admitted` requires `binding::authority_pair(authority)` to equal `Some(self.pair)`; otherwise `admitted` returns `Err(Refused::new("pair"))`.
     pub(super) fn admitted(&self, authority: &ServingAuthority) -> Result<Pair, Refused> {
         let pair = self.pair;
         if super::binding::authority_pair(authority) != Some(pair) {
@@ -681,6 +782,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
 
     /// `start_gated` starts a driver under the rig's `pair` and `Medium::Gate`.
     /// An owner that fences the device itself issues its first medium read or write after its fence passes the gate.
+    #[cfg(test)]
     pub(crate) fn start_gated(&mut self) -> Result<Capped<SpdkDisk<'l>>, Refused> {
         self.start_by(
             (self.pair, Medium::Gate),
@@ -700,7 +802,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         bind: impl FnOnce(
             &Host,
             &'l OwnerLock,
-            &mut ArenaRegistration<'a>,
+            &mut ArenaRegistration<'_>,
             SpdkConfig,
             Pair,
             ReservationLimits,
@@ -710,6 +812,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         self.start_by((pair, Medium::Gate), register, bind)
     }
 
+    /// If `medium` differs from `Medium::Gate`, `start_by` reads the canary with a five-second timeout. If `ready` or `Capped::new` returns an error, `start_by` calls `halt(disk)`.
     pub(super) fn start_by(
         &mut self,
         (pair, medium): (Pair, Medium),
@@ -721,12 +824,14 @@ impl<'a, 'l> Spdk<'a, 'l> {
         bind: impl FnOnce(
             &Host,
             &'l OwnerLock,
-            &mut ArenaRegistration<'a>,
+            &mut ArenaRegistration<'_>,
             SpdkConfig,
             Pair,
             ReservationLimits,
         ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
     ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        #[cfg(test)]
+        HALTED.set(None);
         let policy = DmaPolicy {
             allow_no_iommu: no_iommu_allowed(),
         };
@@ -735,14 +840,16 @@ impl<'a, 'l> Spdk<'a, 'l> {
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)
             .map_err(|_| Refused::new("registration"))?;
-        let attached = bind(
-            &self.host,
-            self.lock,
-            &mut registration,
-            requested(self.depth),
-            pair,
-            limits,
-        );
+        let attached = attach_or_hold(&mut registration, |registration| {
+            bind(
+                &self.host,
+                self.lock,
+                registration,
+                requested(self.depth),
+                pair,
+                limits,
+            )
+        });
         let mut disk = match attached {
             Ok(disk) => disk,
             Err(error) => {
@@ -801,6 +908,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
 
     const PATIENCE: Patience = Patience::Wall(PATIENCE);
 
+    #[cfg(test)]
     fn attach<'s>(
         &mut self,
         storage: &'s Storage<TestPlatform>,
@@ -825,10 +933,12 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
         self.failed.clone()
     }
 
+    #[cfg(test)]
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, _: Captured) {
         self.close(volume);
     }
 
+    #[cfg(test)]
     fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
         super::owner::shut(self, volume).expect("the driver stops");
     }
@@ -855,7 +965,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         Planner {
             table_depth: self.depth,
             tick: TICK,
-            budget: ENGINE_BUDGET,
+            budget: self.budget,
         }
     }
 
@@ -879,20 +989,25 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;
+        let Planner {
+            table_depth,
+            tick,
+            budget,
+        } = self.planner();
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        self.io = Some(io_shape(storage, self.arena, self.depth, reserved));
+        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));
         let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
-        let mut budget = EngineBudget::new(ENGINE_BUDGET);
+        let mut budget = EngineBudget::new(budget);
         match Volume::attach(
             storage,
             self.arena,
             disk,
             clock,
             authority,
-            self.depth,
-            TICK,
+            table_depth,
+            tick,
             &mut budget,
         ) {
             Ok(volume) => Ok(volume),

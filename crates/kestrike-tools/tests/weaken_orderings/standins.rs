@@ -722,7 +722,7 @@ fn lane(args: &[String], plan: &Path) -> i32 {
 /// fails, and the directories on both sides keep their files.
 #[test]
 fn the_lane_stand_in_acts_on_the_one_directory_it_holds_under_the_base() {
-    let scratch = super::Scratch::new("standin-run");
+    let scratch = super::scratch("standin-run");
     let top = scratch.0.canonicalize().expect("the scratch resolves");
     let (base, outside) = (top.join("base"), top.join("outside"));
     let copy = base.join("copy");

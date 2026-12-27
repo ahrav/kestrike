@@ -5,7 +5,9 @@
 
 use std::time::Duration;
 
-use super::fixture::{CAUSE, Fixture, patch_of, text_of, write_plant};
+use super::fixture::{CAUSE, Fixture, patch_of, quoted, text_of, write_plant};
+use super::repository::git_in;
+use crate::restart::shell_word;
 
 fn field(fx: &Fixture, name: &str, member: &str) -> String {
     let (_, plants) = fx.results();
@@ -212,6 +214,56 @@ fn a_failed_git_step_names_its_command_and_keeps_its_message_in_the_work_directo
     assert!(kept.contains("a signer refused"), "{kept}");
 }
 
+#[test]
+fn a_planted_commit_in_a_tree_whose_git_entry_is_away_leaves_the_repository_above_as_it_was() {
+    let mut fx = Fixture::new();
+    let above = |fx: &Fixture, args: &[&str]| git_in(&fx.scratch, &fx.env, args);
+    above(&fx, &["init", "--quiet"]);
+    for text in ["one\n", "two\n"] {
+        std::fs::write(fx.scratch.join("above"), text).expect("written");
+        above(&fx, &["add", "above"]);
+        if text == "one\n" {
+            let commit = ["commit", "--quiet", "--no-gpg-sign", "--message", "above"];
+            above(&fx, &commit);
+        }
+    }
+    let head = above(&fx, &["rev-parse", "HEAD"]);
+    let entry = quoted(&fx.work.join("plants/p-miss/tree/.git"));
+    let (away, moved) = (fx.scratch.join("away"), fx.scratch.join("moved"));
+    let action = format!(
+        "mv {entry} {away} && : > {moved}; \"$real\" \"$@\"; code=$?; mv {away} {entry}; exit $code",
+        away = quoted(&away),
+        moved = quoted(&moved),
+    );
+    let (name, path) = fx.git_shim("commit", &action);
+    let outside = fx
+        .scratch
+        .parent()
+        .expect("the scratch lies in a directory");
+    let outside = outside
+        .to_str()
+        .expect("a scratch path is UTF-8")
+        .to_owned();
+    let ceiling = ("GIT_CEILING_DIRECTORIES", outside.as_str());
+    let done = fx.run(&["p-miss"], &[(name, &path), ceiling]);
+    assert!(moved.exists(), "the entry was away at the commit");
+    assert_eq!(
+        above(&fx, &["rev-parse", "HEAD"]),
+        head,
+        "the repository above gained a commit"
+    );
+    assert_eq!(above(&fx, &["diff", "--cached", "--name-only"]), "above\n");
+    assert_eq!(done.code, 3, "{}", done.stderr);
+    fx.verdict(
+        "p-miss",
+        "no verdict",
+        "`git commit` exited 128; its error is in plants/p-miss/git.err",
+    );
+    let kept =
+        std::fs::read_to_string(fx.work.join("plants/p-miss/git.err")).expect("the error is kept");
+    assert!(kept.contains("not a git repository"), "{kept}");
+}
+
 /// A failed Git step's error is appended to `git.err` by its name, so a link a child left at that name
 /// takes the append, and the file it names holds the error while the link stays.
 #[test]
@@ -287,7 +339,9 @@ fn a_patch_that_adds_a_lockfile_leaves_no_verdict() {
     assert!(fx.calls(&[]).is_empty());
 }
 
-/// Commit signing in the caller's configuration signs no scratch commit.
+/// Commit signing in the caller's configuration signs no scratch commit. The signer, started by its
+/// path ahead of the run, writes its mark and exits 1 as its text says, so the mark's absence behind
+/// the run shows that the commit started no signer.
 #[test]
 fn commit_signing_in_the_caller_s_configuration_signs_no_scratch_commit() {
     let mut fx = Fixture::new();
@@ -296,7 +350,7 @@ fn commit_signing_in_the_caller_s_configuration_signs_no_scratch_commit() {
         &signer,
         &format!(
             "#!/bin/sh\ntouch {}\nexit 1\n",
-            fx.scratch.join("signed").display()
+            shell_word(&fx.scratch.join("signed"))
         ),
     );
     std::fs::write(
@@ -307,6 +361,13 @@ fn commit_signing_in_the_caller_s_configuration_signs_no_scratch_commit() {
         ),
     )
     .expect("written");
+    let signed = fx.scratch.join("signed");
+    let control = std::process::Command::new(&signer)
+        .status()
+        .expect("the signer starts");
+    assert_eq!(control.code(), Some(1), "the signer ends as its text says");
+    assert!(signed.exists(), "the signer writes its mark where it runs");
+    std::fs::remove_file(&signed).expect("the mark is removed");
     let done = fx.run(&["p-miss"], &[]);
     assert_eq!(done.code, 0, "{}", done.stderr);
     fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");

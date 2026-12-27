@@ -13,8 +13,8 @@ use kestrike_tools::python::hexdigest;
 
 use crate::host_stop_support::step_one::{Change, ROWS, Reader, TEXTS};
 use crate::host_stop_support::{
-    START, Scratch, TARGET, bounds, gd2_mut, json, met, object, operator, package, past_limit,
-    rewrite, set, value,
+    START, TARGET, bounds, gd2_mut, json, met, object, operator, package, past_limit, rewrite,
+    scratch, set, snapshot, value, write,
 };
 
 /// A change of a JSON value.
@@ -26,8 +26,8 @@ type Boxed = Box<dyn Fn(&mut Value)>;
 /// file and the package's check, or the package's read past the limit, read in a scratch directory
 /// that holds the operator file beside a copy of the snapshot.
 fn read_row(change: Change) -> Result<(), Refusal> {
-    let scratch = Scratch::new("step-one");
-    scratch.snapshot();
+    let scratch = scratch("step-one");
+    snapshot(&scratch);
     let mut catalog = met();
     let (mut o, mut raw) = (operator(), package());
     let mut text = None;
@@ -59,13 +59,17 @@ fn read_row(change: Change) -> Result<(), Refusal> {
                 read_bytes(&path, &Text::from("a file within the limit"), limit)
                     .expect("the catalog and the operator file are read within the limit");
             }
-            let path = scratch.write("package.json", &raw);
+            let path = write(&scratch, "package.json", &raw);
             return read_bytes(&path, &Text::from("the package"), limit).map(drop);
         }
         Change::Evidence(evidence) => unreachable!("the run decides the row {evidence:?}"),
     }
     let gd2 = gd2_of(&catalog)?;
-    let path = scratch.write("operator.json", text.unwrap_or_else(|| json(&o)).as_bytes());
+    let path = write(
+        &scratch,
+        "operator.json",
+        text.unwrap_or_else(|| json(&o)).as_bytes(),
+    );
     let operator = read_operator(&path, &gd2, FILE_LIMIT)?;
     check_run(&raw, &operator, Number::from(START), &bounds()).map(drop)
 }
@@ -75,7 +79,7 @@ fn read_row(change: Change) -> Result<(), Refusal> {
 /// of the inputs those rows leave to the run.
 #[test]
 fn each_refusal_of_step_1_a_reader_decides_is_the_readers_sentence() {
-    assert_eq!(ROWS.len(), 48, "the first step's rows");
+    assert_eq!(ROWS.len(), 49, "the first step's rows");
     let mut read = 0;
     for row in ROWS.iter().filter(|row| row.reader != Reader::Run) {
         let refusal = read_row(row.change).expect_err(row.name).message().clone();
@@ -86,7 +90,7 @@ fn each_refusal_of_step_1_a_reader_decides_is_the_readers_sentence() {
         assert!(line.contains(row.reason), "{}: {line}", row.name);
         read += 1;
     }
-    assert_eq!(read, 41, "the rows the readers decide");
+    assert_eq!(read, 42, "the rows the readers decide");
     let mut passed = 0;
     for row in ROWS.iter().filter(|row| row.reader == Reader::Run) {
         if let Change::Catalog(_) = row.change {
@@ -99,7 +103,7 @@ fn each_refusal_of_step_1_a_reader_decides_is_the_readers_sentence() {
 
 /// The fixture operator file as the reader returns it, its snapshot path standing for the fixture's
 /// own directory.
-const FIXTURE_OPERATOR: &str = r#"{"region":"us-west-2","identity":"arn:aws:sts::account:assumed-role/gameday-operator/gd2-run","approval":{"approver":"synthetic fixture of the host stop controller's cases under crates/kestrike-tools/tests/: no owner approved a run","package_sha256":"30759c81708af91aa8ad1e953f902fb6001cb6465e84e2231726463af9292056","instance":"i-h1","not_after":"1970-01-01T01:00:00Z"},"instances":["i-h1","i-h2","i-h3","i-h4"],"snapshot":"SNAPSHOT","snapshot_max_age_seconds":60,"alarms":{"any generation change":"gd2-guardrail-1","any CreateVolume by the reconciler principal":"gd2-guardrail-2","any replacement receipt written by the reconciler principal":"gd2-guardrail-3","a takeover of a shard with no role on the stopped host":"gd2-guardrail-4","a shard that changes hands twice":"gd2-guardrail-5","the zone's origin request rate above its baseline past the origin-load budget":"gd2-guardrail-6","a shard without a standby or a named blocker past the re-enrollment drain":"gd2-guardrail-7","two hosts activating one tenure of a shard":"gd2-guardrail-8"},"effect_timeout_seconds":60,"observe_seconds":45,"deadline_seconds":290}"#;
+const FIXTURE_OPERATOR: &str = r#"{"region":"us-west-2","identity":"arn:aws:sts::account:assumed-role/gameday-operator/gd2-run","approval":{"approver":"synthetic fixture of the host stop controller's cases under crates/kestrike-tools/tests/: no owner approved a run","package_sha256":"30759c81708af91aa8ad1e953f902fb6001cb6465e84e2231726463af9292056","instance":"i-h1","not_after":"1970-01-01T01:00:00Z","evidence":"evidence"},"instances":["i-h1","i-h2","i-h3","i-h4"],"snapshot":"SNAPSHOT","snapshot_max_age_seconds":60,"alarms":{"any generation change":"gd2-guardrail-1","any CreateVolume by the reconciler principal":"gd2-guardrail-2","any replacement receipt written by the reconciler principal":"gd2-guardrail-3","a takeover of a shard with no role on the stopped host":"gd2-guardrail-4","a shard that changes hands twice":"gd2-guardrail-5","the zone's origin request rate above its baseline past the origin-load budget":"gd2-guardrail-6","a shard without a standby or a named blocker past the re-enrollment drain":"gd2-guardrail-7","two hosts activating one tenure of a shard":"gd2-guardrail-8"},"effect_timeout_seconds":60,"observe_seconds":45,"deadline_seconds":290}"#;
 
 /// The committed operator file says it is a synthetic fixture, and it reads as [`FIXTURE_OPERATOR`]
 /// holds it: every field, each bound of its kind, and the snapshot beside the file. The held package
@@ -126,6 +130,7 @@ fn the_committed_fixtures_say_they_are_synthetic() {
         ("package_sha256", approval.package_sha256()),
         ("instance", approval.instance()),
         ("not_after", approval.not_after()),
+        ("evidence", approval.evidence()),
     ];
     let mut approved = Object::new();
     for (key, value) in fields {
@@ -180,8 +185,8 @@ fn the_committed_fixtures_say_they_are_synthetic() {
 /// path with a NUL byte is refused with the library's words for it.
 #[test]
 fn values_exactly_at_their_bounds_are_admitted() {
-    let scratch = Scratch::new("bounds");
-    let snapshot = scratch.snapshot();
+    let scratch = scratch("bounds");
+    let snapshot = snapshot(&scratch);
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
     let mut o = operator();
@@ -195,7 +200,7 @@ fn values_exactly_at_their_bounds_are_admitted() {
         &["alarms", TEXTS[2]],
         Value::String(Text::from(alarm)),
     );
-    let path = scratch.write("operator.json", json(&o).as_bytes());
+    let path = write(&scratch, "operator.json", json(&o).as_bytes());
     let read = read_operator(&path, &gd2, FILE_LIMIT).expect("the bounds are admitted");
     let named = read
         .alarm(&Text::from(TEXTS[2]))
@@ -210,7 +215,7 @@ fn values_exactly_at_their_bounds_are_admitted() {
     set(&mut admitted, &["deadline_seconds"], value("300"));
     let absolute = Text::from(snapshot.to_str().expect("a UTF-8 path"));
     set(&mut admitted, &["snapshot"], Value::String(absolute));
-    let path = scratch.write("admitted.json", json(&admitted).as_bytes());
+    let path = write(&scratch, "admitted.json", json(&admitted).as_bytes());
     let admitted = read_operator(&path, &gd2, FILE_LIMIT).expect("the operator file is admitted");
     assert_eq!(
         admitted.snapshot(),
@@ -271,7 +276,7 @@ fn values_exactly_at_their_bounds_are_admitted() {
     assert_eq!(counters, limits);
 
     let limit = u64::try_from(raw.len()).expect("a length fits");
-    let path = scratch.write("package.json", &raw);
+    let path = write(&scratch, "package.json", &raw);
     let what = Text::from("the package");
     assert_eq!(
         read_bytes(&path, &what, limit).expect("a file of the limit"),
@@ -365,6 +370,56 @@ fn a_relative_operator_path_names_the_snapshot_beside_it() {
     assert_eq!(o.snapshot(), beside.as_path());
 }
 
+#[test]
+fn the_operator_files_directory_is_the_directory_the_kernel_reads_the_file_in() {
+    let catalog = met();
+    let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
+    let scratch = scratch("operator-directory");
+    let top = scratch
+        .0
+        .canonicalize()
+        .expect("the scratch directory resolves");
+    let home = top.join("op");
+    for directory in [home.join("sub"), home.join("snapshot"), top.join("snap")] {
+        fs::create_dir_all(&directory).expect("the directory is made");
+    }
+    std::os::unix::fs::symlink(home.join("sub"), top.join("lnk")).expect("the link is made");
+    std::os::unix::fs::symlink(&home, top.join("dirlink")).expect("the link is made");
+    let rows: [(&str, &str, &str, &str); 4] = [
+        (
+            "a .. behind a link",
+            "lnk/../operator.json",
+            "snapshot",
+            "op/snapshot",
+        ),
+        (
+            "a link to the directory",
+            "dirlink/operator.json",
+            "snapshot",
+            "op/snapshot",
+        ),
+        (
+            "a relative ../snap",
+            "lnk/../operator.json",
+            "../snap",
+            "snap",
+        ),
+        ("no link", "op/operator.json", "snapshot", "op/snapshot"),
+    ];
+    for (row, path, named, snapshot) in rows {
+        let mut o = operator();
+        set(&mut o, &["snapshot"], Value::String(Text::from(named)));
+        fs::write(home.join("operator.json"), json(&o)).expect("the operator file is written");
+        let read = read_operator(&top.join(path), &gd2, FILE_LIMIT).expect("the file is admitted");
+        assert_eq!(read.directory(), home.as_path(), "{row}");
+        let resolved = read
+            .snapshot()
+            .canonicalize()
+            .expect("the snapshot resolves");
+        assert_eq!(resolved, top.join(snapshot), "{row}");
+    }
+}
+
 /// The operator file's names at their edges, each through the readers with the row's outcome: an
 /// instance ID of 17 characters after `i-` is admitted and one of 18, none
 /// or a capital is refused; an approval instance is an ID; an alarm name with outer white space as
@@ -450,10 +505,10 @@ fn values_exactly_at_their_bounds_are_admitted_and_one_past_each_is_refused() {
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
     for (name, path, new, expected) in rows {
-        let scratch = Scratch::new("edges");
+        let scratch = scratch("edges");
         let mut o = operator();
         set(&mut o, path, value(&new));
-        let file = scratch.write("operator.json", json(&o).as_bytes());
+        let file = write(&scratch, "operator.json", json(&o).as_bytes());
         let found = read_operator(&file, &gd2, FILE_LIMIT)
             .and_then(|o| check_run(&package(), &o, Number::from(START), &bounds()));
         match (found, expected) {
@@ -474,14 +529,14 @@ fn values_exactly_at_their_bounds_are_admitted_and_one_past_each_is_refused() {
 /// instance the statuses lack is left out, and so is the standby of a shard another host owns.
 #[test]
 fn too_few_roles_or_an_unhealthy_or_unread_standby_aborts_on_reach_with_no_stop() {
-    let scratch = Scratch::new("standbys");
-    let snapshot = scratch.snapshot();
+    let scratch = scratch("standbys");
+    let snapshot = snapshot(&scratch);
     rewrite(&snapshot.join("hosts.jsonl"), |rows| {
         set(&mut rows[1], &["report"], Value::Null)
     });
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
-    let path = scratch.write("operator.json", json(&operator()).as_bytes());
+    let path = write(&scratch, "operator.json", json(&operator()).as_bytes());
     let o = read_operator(&path, &gd2, FILE_LIMIT).expect("the fixture is admitted");
     let run = check_run(&package(), &o, Number::from(START), &bounds()).expect("admitted");
     let read = read_snapshot(
@@ -532,6 +587,35 @@ fn too_few_roles_or_an_unhealthy_or_unread_standby_aborts_on_reach_with_no_stop(
             expected,
             "{held:?}"
         );
+    }
+}
+
+#[test]
+fn restoration_steps_admit_a_line_break_and_no_other_control_character() {
+    let read = |character: char| {
+        let mut catalog = met();
+        let gd2 = crate::host_stop_support::gd2_mut(&mut catalog);
+        let mut restoration = gd2.remove("restoration").expect("restoration");
+        let steps = format!("start{character}the instance");
+        set(
+            &mut restoration,
+            &["steps"],
+            Value::String(Text::from(steps)),
+        );
+        gd2.insert("restoration", restoration);
+        gd2_of(&catalog)
+            .map(drop)
+            .map_err(|refusal| refusal.message().to_string())
+    };
+    let sentence = "GD-2's restoration steps hold a control character other than a line break, \
+                    which a terminal does not print as written";
+    for refused in [
+        '\0', '\t', '\r', '\u{1b}', '\u{1f}', '\u{7f}', '\u{80}', '\u{9b}', '\u{9f}',
+    ] {
+        assert_eq!(read(refused), Err(sentence.to_owned()), "{refused:?}");
+    }
+    for admitted in ['\n', ' ', '~', '\u{a0}', '\u{e9}'] {
+        assert_eq!(read(admitted), Ok(()), "{admitted:?}");
     }
 }
 
@@ -628,11 +712,11 @@ fn the_operator_bounds_are_admitted_at_their_edges_and_refused_past_them() {
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
     let outcome = |change: &dyn Fn(&mut Value)| {
-        let scratch = Scratch::new("bound-edges");
+        let scratch = scratch("bound-edges");
         let mut o = operator();
         edges(&mut o);
         change(&mut o);
-        let path = scratch.write("operator.json", json(&o).as_bytes());
+        let path = write(&scratch, "operator.json", json(&o).as_bytes());
         read_operator(&path, &gd2, FILE_LIMIT)
             .and_then(|o| check_run(&package(), &o, Number::from(START), &bounds()))
     };
@@ -676,8 +760,8 @@ fn the_operator_bounds_are_admitted_at_their_edges_and_refused_past_them() {
 /// admits a time exactly that age before the read and refuses one a second older.
 #[test]
 fn the_operator_bounds_read_as_their_own_keys() {
-    let scratch = Scratch::new("bounds-apart");
-    scratch.snapshot();
+    let scratch = scratch("bounds-apart");
+    snapshot(&scratch);
     let mut o = operator();
     for (bound, seconds) in [
         ("snapshot_max_age_seconds", "90"),
@@ -689,7 +773,7 @@ fn the_operator_bounds_read_as_their_own_keys() {
     }
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
-    let path = scratch.write("operator.json", json(&o).as_bytes());
+    let path = write(&scratch, "operator.json", json(&o).as_bytes());
     let o = read_operator(&path, &gd2, FILE_LIMIT).expect("the deadline holds the two");
     let read = [
         o.snapshot_max_age_seconds(),
@@ -723,8 +807,8 @@ const ROLES: &str = r#"{"package_sha256":"30759c81708af91aa8ad1e953f902fb6001cb6
 /// refused as the mark is built.
 #[test]
 fn the_roles_mark_is_the_controllers_for_the_snapshot() {
-    let scratch = Scratch::new("roles");
-    let snapshot = scratch.snapshot();
+    let scratch = scratch("roles");
+    let snapshot = snapshot(&scratch);
     rewrite(&snapshot.join("shards.jsonl"), |rows| {
         for row in rows.iter_mut() {
             set(row, &["time"], value("100.25"));
@@ -736,7 +820,7 @@ fn the_roles_mark_is_the_controllers_for_the_snapshot() {
     });
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
-    let path = scratch.write("operator.json", json(&operator()).as_bytes());
+    let path = write(&scratch, "operator.json", json(&operator()).as_bytes());
     let o = read_operator(&path, &gd2, FILE_LIMIT).expect("the fixture is admitted");
     let run = check_run(&package(), &o, Number::from(START), &bounds()).expect("admitted");
     let now = Number::from(START + 0.2);

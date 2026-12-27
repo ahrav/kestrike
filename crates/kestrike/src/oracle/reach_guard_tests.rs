@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::guard_tests::{ends_in_name, tokens};
+use super::guard_tests::{ends_in_name, raw_identifier, string_value, tokens};
 
 const FAMILIES: [&str; 3] = ["storage", "net", "failover"];
 
@@ -42,6 +42,28 @@ const FALSE: [&str; 8] = [
     "miri",
     "kestrike_lab",
 ];
+
+/// The build model treats `feature = "measure"` as false.
+const MEASURE: &str = "feature = \"measure\"";
+
+/// `measure_read` collapses `feature = "measure"` to [`MEASURE`] so `evaluate` can match it as a
+/// single token.
+fn measure_read<'a>(text: &'a str, tokens: Vec<&'a str>) -> Vec<&'a str> {
+    let mut read = Vec::with_capacity(tokens.len());
+    let mut at = 0;
+    while at < tokens.len() {
+        if let ["feature", "=", "\"\"", ..] = tokens[at..]
+            && string_value(text, tokens[at]).as_deref() == Some("measure")
+        {
+            read.push(MEASURE);
+            at += 3;
+        } else {
+            read.push(tokens[at]);
+            at += 1;
+        }
+    }
+    read
+}
 
 const KEYS: [&str; 8] = [
     "enum", "variant", "sites", "state", "count", "measured", "reason", "cause",
@@ -172,13 +194,16 @@ fn variant_parts<'a, 'b>(tokens: &'b [&'a str]) -> Vec<&'b [&'a str]> {
     parts
 }
 
-fn evaluate(predicate: &[&str]) -> Option<bool> {
+fn evaluate(text: &str, predicate: &[&str]) -> Option<bool> {
     match predicate {
-        ["true"] => Some(true),
-        ["false"] => Some(false),
-        [name] if FALSE.contains(name) => Some(false),
+        [literal @ ("true" | "false")] if !raw_identifier(text, literal) => {
+            Some(*literal == "true")
+        }
+        ["true" | "false"] => None,
+        [name] if FALSE.contains(name) || *name == MEASURE => Some(false),
         [name, "(", inner @ .., ")"] => {
-            let values: Vec<Option<bool>> = arguments(inner).into_iter().map(evaluate).collect();
+            let each = |part| evaluate(text, part);
+            let values: Vec<Option<bool>> = arguments(inner).into_iter().map(each).collect();
             match *name {
                 "all" if values.contains(&Some(false)) => Some(false),
                 "all" if values.iter().all(|value| *value == Some(true)) => Some(true),
@@ -197,13 +222,16 @@ fn evaluate(predicate: &[&str]) -> Option<bool> {
 
 /// True when the attribute body `attribute`, the tokens between `#[` and
 /// `]`, excludes its item.
-fn gates(attribute: &[&str]) -> bool {
+fn gates(text: &str, attribute: &[&str]) -> bool {
     match attribute {
-        ["cfg", "(", predicate @ .., ")"] => evaluate(predicate) == Some(false),
+        ["cfg", "(", predicate @ .., ",", ")"] | ["cfg", "(", predicate @ .., ")"] => {
+            evaluate(text, predicate) == Some(false)
+        }
         ["cfg_attr", "(", inner @ .., ")"] => {
             let parts = arguments(inner);
             parts.split_first().is_some_and(|(predicate, applied)| {
-                evaluate(predicate) == Some(true) && applied.iter().any(|part| gates(part))
+                evaluate(text, predicate) == Some(true)
+                    && applied.iter().any(|part| gates(text, part))
             })
         }
         _ => {
@@ -219,16 +247,16 @@ fn gates(attribute: &[&str]) -> bool {
 /// True when the attribute body is a `cfg_attr` whose predicate the build
 /// model leaves true or unknown and that applies `path`, directly or
 /// through a nested `cfg_attr`.
-fn sets_path(attribute: &[&str]) -> bool {
+fn sets_path(text: &str, attribute: &[&str]) -> bool {
     let ["cfg_attr", "(", inner @ .., ")"] = attribute else {
         return false;
     };
     let parts = arguments(inner);
     parts.split_first().is_some_and(|(predicate, applied)| {
-        evaluate(predicate) != Some(false)
+        evaluate(text, predicate) != Some(false)
             && applied
                 .iter()
-                .any(|part| part.first() == Some(&"path") || sets_path(part))
+                .any(|part| part.first() == Some(&"path") || sets_path(text, part))
     })
 }
 
@@ -314,7 +342,7 @@ impl Scan<'_> {
         if !self.walked.insert(rel.to_owned()) {
             return;
         }
-        let tokens = tokens(text);
+        let tokens = measure_read(text, tokens(text));
         let directory = rel.rsplit_once('/').map_or("", |(directory, _)| directory);
         let stem = rel
             .rsplit('/')
@@ -350,7 +378,7 @@ impl Scan<'_> {
         let (mut arm, mut turbofish) = (false, 0usize);
         let mut i = 0;
         while i < tokens.len() {
-            let gated = || attributes.iter().any(|attribute| gates(attribute));
+            let gated = || attributes.iter().any(|attribute| gates(text, attribute));
             let next = tokens.get(i + 1).copied();
             match tokens[i] {
                 "=" if next == Some(">") => {
@@ -383,7 +411,7 @@ impl Scan<'_> {
                 }
                 "#" if next == Some("!") && tokens.get(i + 2) == Some(&"[") => {
                     let end = closing(tokens, i + 2);
-                    if gates(&tokens[i + 3..end - 1]) {
+                    if gates(text, &tokens[i + 3..end - 1]) {
                         return;
                     }
                     i = end;
@@ -448,7 +476,10 @@ impl Scan<'_> {
                         self.found.push(Listed {
                             path: path.join("::"),
                             file: rel.to_owned(),
-                            variants: variants(&tokens[(open + 1).min(end)..end.saturating_sub(1)]),
+                            variants: variants(
+                                text,
+                                &tokens[(open + 1).min(end)..end.saturating_sub(1)],
+                            ),
                         });
                     }
                     attributes.clear();
@@ -481,7 +512,10 @@ impl Scan<'_> {
         attributes: &[&[&str]],
     ) {
         let name = path.join("::");
-        if attributes.iter().any(|attribute| sets_path(attribute)) {
+        if attributes
+            .iter()
+            .any(|attribute| sets_path(text, attribute))
+        {
             self.problems.push(format!(
                 "{rel}: `mod {name}` takes its file from a `cfg_attr` the build model cannot rule out"
             ));
@@ -533,13 +567,13 @@ impl Scan<'_> {
     }
 }
 
-fn variants(body: &[&str]) -> Vec<String> {
+fn variants(text: &str, body: &[&str]) -> Vec<String> {
     let mut found = Vec::new();
     for part in variant_parts(body) {
         let (mut k, mut gated) = (0, false);
         while part.get(k) == Some(&"#") && part.get(k + 1) == Some(&"[") {
             let end = closing(part, k + 1);
-            gated |= gates(&part[k + 2..end - 1]);
+            gated |= gates(text, &part[k + 2..end - 1]);
             k = end;
         }
         if let Some(name) = part.get(k)
@@ -1115,6 +1149,35 @@ fn violations(read: &Read, family: &str, text: &str) -> Vec<String> {
             ));
         }
     }
+    let mut ordered: Vec<&Listed> = listed.iter().collect();
+    ordered.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut places: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for listed in ordered {
+        for variant in &listed.variants {
+            let place = places.len();
+            places
+                .entry((listed.path.as_str(), variant.as_str()))
+                .or_insert(place);
+        }
+    }
+    let (mut placed, mut last) = (BTreeSet::new(), 0);
+    for row in &register.rows {
+        let key = (row.enum_path.as_str(), row.variant.as_str());
+        let Some(&place) = places.get(&key).filter(|_| placed.insert(key)) else {
+            continue;
+        };
+        if place < last {
+            found.push(format!(
+                "line {}: the row {}::{} stands behind a row that the tool writes after it: {}",
+                row.line,
+                row.enum_path,
+                row.variant,
+                sync(family)
+            ));
+            break;
+        }
+        last = place;
+    }
     let mut keys: BTreeMap<&str, (&str, Option<&str>, Option<&str>)> = BTreeMap::new();
     for (id, Reason { line, fields }) in cited {
         let (kind, missing) = (string(fields, "kind"), string(fields, "missing"));
@@ -1449,6 +1512,11 @@ fn an_enum_in_an_inline_module_takes_the_module_in_its_path() {
         r#"{"enum":"storage::disk::gen::InnerRefusal","variant":"Busy","sites":[],"state":"unmeasured"}"#,
     );
     assert_eq!(fixture(&raw, &register), Vec::<String>::new());
+    let raw = format!("{DISK}pub mod r#true {{\n    pub enum InnerRefusal {{ r#false }}\n}}\n");
+    let register = with_row(
+        r#"{"enum":"storage::disk::true::InnerRefusal","variant":"false","sites":[],"state":"unmeasured"}"#,
+    );
+    assert_eq!(fixture(&raw, &register), Vec::<String>::new());
 }
 
 /// Each line of the tool's `gating-cases.txt` is `gated` or `kept` and an
@@ -1497,6 +1565,30 @@ fn a_row_without_a_variant_fails_and_names_the_sync_command() {
         "the row storage::disk::DiskError::Missing names no listed variant",
     );
     assert!(found[0].ends_with(SYNC), "{found:#?}");
+}
+
+#[test]
+fn a_row_out_of_the_tool_s_order_fails_and_names_the_sync_command() {
+    let rows: Vec<&str> = REGISTER.lines().collect();
+    let mut swapped = rows.clone();
+    swapped.swap(8, 9);
+    assert!(rows[8].contains(r#""variant":"Full""#) && rows[9].contains(r#""variant":"Gone""#));
+    let found = fixture(DISK, &format!("{}\n", swapped.join("\n")));
+    one(
+        found.clone(),
+        "line 10: the row storage::disk::DiskError::Full stands behind a row that the tool writes after it",
+    );
+    assert!(found[0].ends_with(SYNC), "{found:#?}");
+    let disk = format!("{DISK}pub enum AreaError {{ Bad }}\n");
+    let area =
+        r#"{"enum":"storage::disk::AreaError","variant":"Bad","sites":[],"state":"unmeasured"}"#;
+    let found = fixture(&disk, &with_row(area));
+    one(
+        found,
+        "line 12: the row storage::disk::AreaError::Bad stands behind a row that the tool writes after it",
+    );
+    let first = REGISTER.replace("\"rows\": [\n", &format!("\"rows\": [\n{area},\n"));
+    assert_eq!(fixture(&disk, &first), Vec::<String>::new());
 }
 
 #[test]

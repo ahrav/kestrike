@@ -11,7 +11,7 @@ use kestrike_tools::measure::fio;
 use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::tools::measure_judge::launch;
 
-use super::{Scratch, golden, read};
+use super::{Bench, golden, read};
 use crate::process_support::Pinned;
 
 const RELEASE: &[u8] = b"fio-3.32\n";
@@ -36,8 +36,8 @@ exit 0
 
 #[test]
 fn launch_starts_its_program_with_sigusr1_blocked_and_refuses_a_path_env_reads_otherwise() {
-    let scratch = Scratch::new();
-    let printer = scratch.0.join("printer");
+    let scratch = Bench::new();
+    let printer = scratch.path().join("printer");
     crate::stand_in::executable(&printer, MASK_PRINTER);
     let printer = printer.to_str().expect("UTF-8");
     let mut command = launch(printer, &[]).expect("an absolute path with no '=' is taken");
@@ -129,7 +129,7 @@ fn a_run_of_sigusr1_moves_no_write_of_a_launched_job_past_its_last_whole_block_a
         return;
     };
     const { assert!(WHOLE < SPAN && WHOLE + SIZE > SPAN && WHOLE + SIZE <= LENGTH) };
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let job = scratch.file("job.fio", derived_job().as_bytes());
     let device = scratch.sparse("device.img", LENGTH);
     let mut held = fs::OpenOptions::new();
@@ -139,7 +139,7 @@ fn a_run_of_sigusr1_moves_no_write_of_a_launched_job_past_its_last_whole_block_a
     held.write_all(&vec![MARK; tail])
         .expect("the tail is marked");
     held.sync_all().expect("the marks are synced");
-    let output = scratch.0.join("out.json");
+    let output = scratch.path().join("out.json");
     let arguments = [
         format!(
             "--filename={}",
@@ -150,12 +150,12 @@ fn a_run_of_sigusr1_moves_no_write_of_a_launched_job_past_its_last_whole_block_a
         format!("--output={}", output.to_str().expect("UTF-8")),
         job,
     ];
-    let said = scratch.0.join("fio.err");
+    let said = scratch.path().join("fio.err");
     let mut errors = fs::OpenOptions::new();
     let errors = errors.write(true).create_new(true).open(&said);
     let mut command = launch(&program, &arguments).expect("the path of fio is taken");
     command
-        .env(TOKEN, &scratch.0)
+        .env(TOKEN, scratch.path())
         .stdout(Stdio::null())
         .stderr(errors.expect("the file of fio's standard error is made"));
     let mut child = command.spawn().expect("env starts");
@@ -168,7 +168,7 @@ fn a_run_of_sigusr1_moves_no_write_of_a_launched_job_past_its_last_whole_block_a
         }
         assert!(begun.elapsed() < LIMIT, "fio ran past {LIMIT:?}");
         if job.is_none() {
-            job = job_of(child.id(), scratch.0.as_os_str());
+            job = job_of(child.id(), scratch.path().as_os_str());
         }
         let taken = job.as_ref().map(|job: &Pinned| job.signal(libc::SIGUSR1));
         sent += u64::from(taken.is_some_and(|taken| taken.expect("the signal is sent")));

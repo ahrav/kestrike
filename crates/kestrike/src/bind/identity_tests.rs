@@ -1,6 +1,7 @@
 //! Controller resolution and the in-use checks over a fixture host tree.
 
 use std::array;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -14,16 +15,19 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use super::binder::BindError;
 use super::fixture::{
-    BDF, ENI_BDF, ENI_NETDEV, Fixture, TRACER, VOLUME, hold_readers, hold_ring, inotify_premise,
-    make_fifo, mountinfo, release, ring_info, temp_base, tmpfs_or_temp_dir,
+    BDF, BOOT, ENI_BDF, ENI_NETDEV, Fixture, INSTANCE, RELEASE, TRACER, VOLUME, held_at_opens,
+    hold_readers, hold_ring, inotify_premise, listened_behind_opens, make_fifo, mountinfo, release,
+    ring_info, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::Host;
-use super::identity::{Controller, ControllerIdentity, IdentityError};
+use super::identity::{Controller, ControllerIdentity, IdentityError, Try, walk_label};
 use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
+use super::reading_label_tests::printed;
 use super::rings::Kernel;
-use super::walk::{Directory, Node};
+use super::walk::{Directory, Node, Unanswered};
 use crate::exact_child;
 
 /// The check's result is no wider with the path of the claimed node beside
@@ -32,7 +36,9 @@ use crate::exact_child;
 /// fails this, 40 bytes against 32; a boxed path passes it.
 #[test]
 fn the_check_s_result_is_no_wider_for_the_claimed_node_s_path() {
-    fn width_of<T>(_: fn(&Host, &str, bool) -> T) -> usize {
+    type Asked = RefCell<Vec<&'static str>>;
+    type Pause<'p> = &'p dyn Fn(Duration) -> bool;
+    fn width_of<T>(_: fn(&Host, &str, bool, &Asked, Pause<'_>) -> T) -> usize {
         size_of::<T>()
     }
     assert_eq!(
@@ -207,6 +213,56 @@ fn ambiguous_foreign_and_malformed_identities_refuse() {
         none.host.resolve(&DeviceRequest::ebs(VOLUME)),
         Err(IdentityError::Namespaces(0))
     );
+}
+
+#[test]
+fn a_namespace_name_with_a_leading_zero_is_refused_alone_and_beside_the_kernel_s_own() {
+    let fixture = Fixture::new(4096);
+    let class = fixture.host.sys.join("class/nvme");
+    let resolved = || {
+        let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+        found.map(|controller| controller.namespace)
+    };
+    let renamed = |from: &str, to: &str| fs::rename(class.join(from), class.join(to)).unwrap();
+    fs::create_dir(class.join("nvme1/nvme1n01")).unwrap();
+    assert_eq!(resolved(), Err(IdentityError::Namespaces(2)));
+    fs::remove_dir(class.join("nvme1/nvme1n01")).unwrap();
+    assert_eq!(resolved().as_deref(), Ok("nvme1n1"));
+
+    let unnamed = Err(IdentityError::Attribute("namespace"));
+    renamed("nvme1/nvme1n1", "nvme1/nvme1n01");
+    assert_eq!(resolved(), unnamed);
+    renamed("nvme1/nvme1n01", "nvme1/nvme1n10");
+    assert_eq!(resolved().as_deref(), Ok("nvme1n10"));
+    renamed("nvme1/nvme1n10", "nvme1/nvme01n1");
+    renamed("nvme1", "nvme01");
+    assert_eq!(resolved(), unnamed);
+}
+
+#[test]
+fn a_namespace_with_a_number_the_kernel_does_not_print_names_no_character_node() {
+    let checked = |controller: &str, namespace: &str| {
+        let fixture = Fixture::new(4096);
+        fixture.controller(controller, "0000:00:1d.0", "vol0123456789abcdef1", 4096);
+        let class = format!("sys/class/nvme/{controller}");
+        for entry in [&*class, "sys/block", "sys/class/block", "dev"] {
+            let entry = fixture.root.join(entry);
+            let made = entry.join(format!("{controller}n1"));
+            fs::rename(made, entry.join(namespace)).unwrap();
+        }
+        fixture.host.check_unused(namespace).map(drop)
+    };
+    assert_eq!(checked("nvme90", "nvme90n10"), Ok(()));
+    for (controller, namespace) in [
+        ("nvme090", "nvme090n1"),
+        ("nvme90", "nvme90n01"),
+        ("nvme90", "nvme90n00"),
+        ("nvme90", "nvme90n"),
+        ("nvme90", "nvme90n1x"),
+    ] {
+        let unnamed = Err(IdentityError::Unverifiable("devices"));
+        assert_eq!(checked(controller, namespace), unnamed, "{namespace}");
+    }
 }
 
 #[test]
@@ -534,6 +590,19 @@ fn refuses_open_character_node(node: &str, sysfs: &str) {
         Err(IdentityError::InUse("nvme1n1".into())),
         "{node} open in process 4242"
     );
+}
+
+#[test]
+fn a_namespace_that_its_named_controller_does_not_list_is_unverifiable() {
+    let fixture = Fixture::new(4096);
+    let checked = || fixture.host.check_unused("nvme1n1").map(drop);
+    assert_eq!(checked(), Ok(()));
+    let controller = fixture.host.sys.join("class/nvme/nvme1");
+    fs::rename(controller.join("nvme1n1"), controller.join("nvme1c1n1")).unwrap();
+    let generic = fixture.host.dev.join("ng1n1");
+    fs::write(&generic, "").unwrap();
+    fixture.open(4242, &generic);
+    assert_eq!(checked(), Err(IdentityError::Unverifiable("devices")));
 }
 
 /// A process that holds the namespace's generic node `ng<c>n<n>` open is a
@@ -911,9 +980,15 @@ fn a_walk_without_the_ptrace_capability_is_unverifiable() {
         "Name:\ttest\nCapEff:\t000001fffff7ffff\n",
     );
     assert_eq!(fixture.host.opened(|_| true), None);
+    let refused = fixture.host.opened_through(|_| true, true);
+    assert_eq!(refused, Err(Unanswered::Capability));
+    assert_eq!(
+        refused.map_err(|cause| printed(walk_label(cause))),
+        Err("kestrike-bind: identity: unverifiable what=processes-capability".to_owned())
+    );
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("processes-capability"))
     );
     fixture.file(
         "proc/self/status",
@@ -939,10 +1014,83 @@ fn a_walk_outside_the_initial_user_namespace_is_unverifiable() {
     assert_eq!(fixture.host.opened(|_| true), None);
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("processes-capability"))
     );
     fs::remove_file(&user).unwrap();
     assert_eq!(fixture.host.opened(|_| true), None);
+    assert_eq!(
+        fixture.host.opened_through(|_| true, true),
+        Err(Unanswered::Capability),
+        "a namespace file the walk cannot read shows no place in the initial namespace"
+    );
+}
+
+/// The kernel refuses a caller without `CAP_SYS_PTRACE`, or outside the
+/// initial user namespace, the descriptors of another user's process, and
+/// the check's first reading of the processes, a ring reading, meets that
+/// refusal as a failed read of its own. The check tests its caller ahead
+/// of that reading, so such a caller reads the capability's label. Each
+/// fixture's one process shows a file where its descriptor table stands,
+/// which no reading can open: under a status with the capability and the
+/// initial namespace's file that table refuses the check as `rings-unread`,
+/// which `a_table_or_descriptor_that_cannot_be_read_fails_the_walk` holds.
+#[test]
+fn a_caller_the_walk_would_refuse_reads_the_capability_label_ahead_of_the_first_ring_reading() {
+    let capability = Fixture::new(4096);
+    capability.process(55);
+    capability.file("proc/55/fd", "");
+    // Every capability of Linux 6.12 but bit 19, `CAP_SYS_PTRACE`.
+    capability.file(
+        "proc/self/status",
+        "Name:\ttest\nCapEff:\t000001fffff7ffff\n",
+    );
+    let refused = capability.host.check_unused("nvme1n1").map(drop);
+    assert_eq!(
+        refused,
+        Err(IdentityError::Unverifiable("processes-capability")),
+        "a caller without the capability"
+    );
+    assert_eq!(
+        refused.map_err(|refusal| format!("kestrike-bind: {}", BindError::Identity(refusal))),
+        Err("kestrike-bind: identity: unverifiable what=processes-capability".to_owned())
+    );
+    // The check a bind makes first, without closing passes, tests its
+    // caller the same way.
+    assert_eq!(
+        (capability.host)
+            .check_unused_through("nvme1n1", false, &RefCell::default(), &|_| true)
+            .map(drop),
+        Err(IdentityError::Unverifiable("processes-capability")),
+        "a caller without the capability, in the check without closing passes"
+    );
+    // A cover of an entry the readings judge still answers first: the
+    // test of the caller stands behind the test for a cover.
+    let covered = Fixture::new(4096);
+    covered.file(
+        "proc/self/status",
+        "Name:\ttest\nCapEff:\t000001fffff7ffff\n",
+    );
+    covered.mounts(
+        "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n\
+         tmpfs /proc/stat tmpfs rw 0 0\n",
+    );
+    assert_eq!(
+        covered.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("processes-covered")),
+        "a cover answers ahead of the test of the caller"
+    );
+    let namespace = Fixture::new(4096);
+    namespace.process(55);
+    namespace.file("proc/55/fd", "");
+    // An ordinary inode, as every user namespace but the initial one has.
+    let user = namespace.host.proc.join("self/ns/user");
+    fs::remove_file(&user).unwrap();
+    fs::write(&user, "").unwrap();
+    assert_eq!(
+        namespace.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("processes-capability")),
+        "a caller outside the initial user namespace"
+    );
 }
 
 #[test]
@@ -957,8 +1105,13 @@ fn a_table_or_descriptor_that_cannot_be_read_fails_the_walk() {
     table.file("proc/55/fd", "");
     assert_eq!(table.host.opened(|_| true), None);
     assert_eq!(
+        table.host.opened_through(|_| true, true),
+        Err(Unanswered::Unread)
+    );
+    assert_eq!(
         table.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("rings-unread")),
+        "the check's first reading, a ring reading, opens the same table"
     );
     let descriptor = Fixture::new(4096);
     descriptor.process(56);
@@ -971,6 +1124,15 @@ fn a_table_or_descriptor_that_cannot_be_read_fails_the_walk() {
     );
     std::os::unix::fs::symlink("3", fd.join("3")).unwrap();
     assert_eq!(descriptor.host.opened(|_| true), None);
+    assert_eq!(
+        descriptor.host.opened_through(|_| true, true),
+        Err(Unanswered::Unread)
+    );
+    assert_eq!(
+        descriptor.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("processes-unread")),
+        "a ring reading reads the link's text and passes it; the walk cannot identify its file"
+    );
 }
 
 #[test]
@@ -997,7 +1159,9 @@ fn a_thread_s_table_is_read_when_the_process_leader_s_is_empty() {
 /// processes under one ID, of which the walk read the first alone. The
 /// walk then has no answer and the check cannot show the namespace unused,
 /// whether the process table shows a start tick for other processes or for
-/// none.
+/// none. The check's first reading of the processes, a ring reading, lists
+/// the process twice as well, so the check refuses under that reading's
+/// label for a failed read.
 #[test]
 fn a_process_no_listing_reads_a_start_tick_for_leaves_the_walk_without_an_answer() {
     for others in [0, 3] {
@@ -1014,7 +1178,7 @@ fn a_process_no_listing_reads_a_start_tick_for_leaves_the_walk_without_an_answer
         assert_eq!(fixture.host.opened(|_| true), None, "{others} others");
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
-            Err(IdentityError::Unverifiable("processes")),
+            Err(IdentityError::Unverifiable("rings-unread")),
             "{others} others"
         );
     }
@@ -1109,12 +1273,14 @@ fn threads_that_share_one_table_report_each_device_once() {
 /// descriptors, so no lock file of a concurrent test stays locked through
 /// it.
 fn unshare_files() -> bool {
+    crate::exact_child::child_only();
     // SAFETY: `unshare` takes no memory arguments.
     unsafe { libc::unshare(libc::CLONE_FILES) == 0 }
 }
 
-/// Bounds each descriptor case's fresh child, which runs two threads and a
-/// few fixture walks.
+/// Bounds a case's fresh child: a descriptor case runs two threads and a
+/// few fixture walks, and a ring case a few in-use checks over a fixture,
+/// one of them under a listener of system calls.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 // Each descriptor case runs in a fresh child of the test executable that
@@ -1130,6 +1296,7 @@ fn a_thread_kcmp_reports_sharing_its_leader_s_table_is_read_through_the_leader()
 }
 
 fn a_thread_sharing_the_leader_s_table_is_read_through_the_leader() {
+    crate::exact_child::child_only();
     // The fixture's process is this test process, so `kcmp` compares its
     // real threads: one shares the leader's table and one holds its own
     // after `unshare(CLONE_FILES)`. procfs shows a shared table identically
@@ -1259,6 +1426,7 @@ fn a_share_read_through_a_thread_is_kept_only_while_that_thread_uses_the_leader_
 }
 
 fn a_share_is_kept_only_while_the_thread_uses_the_leader_s_table() {
+    crate::exact_child::child_only();
     let pid = std::process::id();
     let found = thread::scope(|scope| {
         let (sender, reported) = mpsc::channel();
@@ -1474,6 +1642,50 @@ fn a_walker_that_panics_fails_the_walk() {
     let fixture = Fixture::new(4096);
     fixture.open(7, &fixture.host.dev.join("nvme1n1"));
     assert_eq!(fixture.host.opened(|_| panic!("the matcher panics")), None);
+    assert_eq!(
+        (fixture.host).opened_through(|_| panic!("the matcher panics"), true),
+        Err(Unanswered::Walker)
+    );
+}
+
+/// `refuse_new_threads` makes each later start of a thread by the calling thread fail with `EAGAIN`.
+fn refuse_new_threads() {
+    super::tool_tests::refuse(libc::SYS_clone3, libc::EAGAIN);
+    super::tool_tests::refuse(libc::SYS_clone, libc::EAGAIN);
+}
+
+/// A walker thread that cannot start fails the walk as a failed walker. A
+/// filter answers this thread's calls that start a thread with `EAGAIN`,
+/// as a host at its limit of threads does, so no walker starts and the
+/// table of the one process that holds the device stays unread. The walk
+/// runs without closing passes, so no pass of the calling thread reads
+/// that table in a walker's place: it has no answer, where the same walk
+/// ahead of the filter names the device, and the check prints the cause
+/// under the walker label.
+#[test]
+fn a_walker_that_cannot_start_fails_the_walk_under_the_walker_label() {
+    exact_child::run(
+        "bind::identity_tests::a_walker_that_cannot_start_fails_the_walk_under_the_walker_label",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let device = fixture.host.dev.join("nvme1n1");
+            fixture.open(7, &device);
+            let held = Host::node(&device).unwrap();
+            assert_eq!(
+                (fixture.host).opened_through(|node| node == held, false),
+                Ok(vec![held]),
+                "premise: a walk whose walkers start names the device"
+            );
+            refuse_new_threads();
+            let refused = (fixture.host).opened_through(|node| node == held, false);
+            assert_eq!(refused, Err(Unanswered::Walker));
+            assert_eq!(
+                refused.map_err(|cause| printed(walk_label(cause))),
+                Err("kestrike-bind: identity: unverifiable what=processes-walker".to_owned())
+            );
+        },
+    );
 }
 
 #[test]
@@ -1502,8 +1714,13 @@ fn a_vanished_thread_is_skipped_and_an_unreadable_thread_table_fails_the_walk() 
     unreadable.file("proc/93/task/94/fd", "");
     assert_eq!(unreadable.host.opened(|_| true), None);
     assert_eq!(
+        unreadable.host.opened_through(|_| true, true),
+        Err(Unanswered::Unread)
+    );
+    assert_eq!(
         unreadable.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("rings-unread")),
+        "the check's first reading, a ring reading, opens the same table"
     );
 }
 
@@ -2396,12 +2613,10 @@ fn a_ring_pass_beside_exiting_threads_completes() {
         let every = |_: &str| true;
         let reads = || {
             let mut names = BTreeSet::new();
-            (fixture.host)
-                .ring_runs(kernel, &every, &mut names)
-                .is_some()
+            (fixture.host).ring_runs(kernel, &every, &mut names).is_ok()
                 && (fixture.host)
                     .ring_closing(kernel, &every, &mut names)
-                    .is_some()
+                    .is_ok()
         };
         let complete =
             (0..2000).all(|_| reads()) && (0..16).all(|_| fixture.host.registered(every).is_some());
@@ -2471,7 +2686,9 @@ fn a_namespace_registered_with_an_io_uring_and_closed_is_in_use() {
 /// A ring's registered-file table the check cannot read whole leaves the
 /// namespace unverifiable, not unused: a kernel that cannot take the ring's
 /// lock prints the table's count and no slot, so a count with no slot line
-/// after it, or a ring with no count, may hide the namespace. A ring that
+/// after it, or a ring with no count, may hide the namespace. So may a ring
+/// whose `fdinfo` is missing while its descriptor stands: no pass read its
+/// table, and the check refuses under the rings' passes label. A ring that
 /// vanished with its `fdinfo` holds nothing.
 #[test]
 fn a_ring_whose_table_is_not_listed_whole_is_unverifiable() {
@@ -2490,14 +2707,23 @@ fn a_ring_whose_table_is_not_listed_whole_is_unverifiable() {
         hold_ring(&fixture, "4242", 5, info);
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
-            Err(IdentityError::Unverifiable("processes")),
+            Err(IdentityError::Unverifiable("rings-reads")),
             "{info}"
         );
     }
     let fixture = Fixture::new(4096);
     hold_ring(&fixture, "4242", 5, &whole);
     fs::remove_file(fixture.root.join("proc/4242/fdinfo/5")).unwrap();
-    assert!(fixture.host.check_unused("nvme1n1").is_ok());
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("rings-passes")),
+        "a ring's link with no record"
+    );
+    fs::remove_file(fixture.root.join("proc/4242/fd/5")).unwrap();
+    assert!(
+        fixture.host.check_unused("nvme1n1").is_ok(),
+        "a ring that vanished with its record"
+    );
 }
 
 /// Linux 6.12 prints a registered file's name as it is, a line break
@@ -3393,95 +3619,63 @@ fn a_namespace_handed_from_a_descriptor_to_a_file_backstore_during_the_check_is_
 /// process opens and the device-mapper device then releases is in use at
 /// every instant: held by another block device until a descriptor holds it.
 /// The process's descriptor takes no exclusive claim, so the final exclusive
-/// open does not see it. The ring's `fdinfo` and `uptime` are FIFOs here.
-/// The handoff happens at the first opening of the `fdinfo` after the walk
-/// began by reading `uptime`: inside the ring reading after the walk, once
-/// the walk read every descriptor table and before the check reads the
-/// namespace's holders again.
+/// open does not see it. A listener of system calls times the handoff by
+/// two of the check's calls. It happens while the ring reading stands
+/// inside its first open of the ring's `fdinfo` after the walk began by
+/// reading `uptime`: inside the ring reading after the walk, once the walk
+/// read every descriptor table and before the check reads the namespace's
+/// holders again.
 #[test]
 fn a_namespace_handed_from_a_holder_to_a_descriptor_during_the_check_is_in_use() {
-    use std::io::Write;
-
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let fixture = Fixture::new(4096);
-    let node = fixture.host.dev.join("nvme1n1");
-    let holder = fixture.host.sys.join("block/nvme1n1/holders/dm-0");
-    fs::write(&holder, "").unwrap();
-    hold_ring(&fixture, "5000", 3, &ring_info(&[]));
-    fixture.process(4242);
-    assert_eq!(
-        fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "premise: the holder alone is found"
-    );
-    let info = fixture.root.join("proc/5000/fdinfo/3");
-    fs::remove_file(&info).unwrap();
-    make_fifo(&info);
-    let uptime = fixture.host.proc.join("uptime");
-    fs::remove_file(&uptime).unwrap();
-    make_fifo(&uptime);
-    let table = fixture.root.join("proc/4242/fd");
-    let stop = std::sync::Arc::new(AtomicBool::new(false));
-    let walking = std::sync::Arc::new(AtomicBool::new(false));
-    // Serves `text` to every opening of `fifo` until `stop`, running
-    // `opened` after each opening and before the text is written.
-    let serve = |fifo: &Path, text: String, mut opened: Box<dyn FnMut() + Send>| {
-        let (fifo, stop) = (fifo.to_owned(), stop.clone());
-        thread::spawn(move || {
-            while !stop.load(Ordering::SeqCst) {
-                let Ok(mut sink) = fs::OpenOptions::new().write(true).open(&fifo) else {
-                    break;
-                };
-                opened();
-                let _sent = sink.write_all(text.as_bytes());
-            }
-        })
-    };
-    // The walk reads the uptime as it begins, after the ring reading before it.
-    let clock = serve(&uptime, "100.00 400.00\n".to_owned(), {
-        let walking = walking.clone();
-        Box::new(move || walking.store(true, Ordering::SeqCst))
-    });
-    // The first opening of the ring after the walk began is the ring reading after the walk.
-    let ring = serve(&info, ring_info(&[]), {
-        let (walking, table, holder, node) =
-            (walking.clone(), table.clone(), holder.clone(), node.clone());
-        Box::new(move || {
-            if walking.load(Ordering::SeqCst) && holder.exists() {
-                fs::create_dir_all(&table).unwrap();
-                symlink(&node, table.join("3")).unwrap();
-                fs::remove_file(&holder).unwrap();
-            }
-        })
-    });
-    let checked = fixture.host.check_unused("nvme1n1").map(drop);
-    // The check is over, so each writer is released from its next opening.
-    stop.store(true, Ordering::SeqCst);
-    while !(clock.is_finished() && ring.is_finished()) {
-        for fifo in [&info, &uptime] {
-            let _reader = release(fifo);
-        }
-        thread::yield_now();
-    }
-    clock.join().unwrap();
-    ring.join().unwrap();
-    for (fifo, text) in [
-        (&info, ring_info(&[])),
-        (&uptime, "100.00 400.00\n".to_owned()),
-    ] {
-        fs::remove_file(fifo).unwrap();
-        fs::write(fifo, text).unwrap();
-    }
-    assert!(!holder.exists(), "premise: the handoff ran");
-    assert_eq!(
-        fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "premise: after the handoff the descriptor alone is found"
-    );
-    assert_eq!(
-        checked,
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "a namespace in use at every instant of the check was admitted"
+    exact_child::run(
+        "bind::identity_tests::a_namespace_handed_from_a_holder_to_a_descriptor_during_the_check_is_in_use",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let node = fixture.host.dev.join("nvme1n1");
+            let holder = fixture.host.sys.join("block/nvme1n1/holders/dm-0");
+            fs::write(&holder, "").unwrap();
+            hold_ring(&fixture, "5000", 3, &ring_info(&[]));
+            fixture.process(4242);
+            assert_eq!(
+                fixture.host.check_unused("nvme1n1").map(drop),
+                Err(IdentityError::InUse("nvme1n1".into())),
+                "premise: the holder alone is found"
+            );
+            let info = fs::canonicalize(fixture.root.join("proc/5000/fdinfo/3")).unwrap();
+            let uptime = fs::canonicalize(fixture.host.proc.join("uptime")).unwrap();
+            let table = fixture.root.join("proc/4242/fd");
+            let mut walking = false;
+            let checked = listened_behind_opens(
+                || fixture.host.check_unused("nvme1n1").map(drop),
+                |call, open| {
+                    if call == libc::SYS_read && open == uptime {
+                        // The walk reads the uptime as it begins, after the
+                        // ring reading before it.
+                        walking = true;
+                    } else if call == libc::SYS_statx && open == info && walking && holder.exists()
+                    {
+                        // The first open of the ring's record after the walk
+                        // began is the ring reading after the walk.
+                        fs::create_dir_all(&table).unwrap();
+                        symlink(&node, table.join("3")).unwrap();
+                        fs::remove_file(&holder).unwrap();
+                    }
+                    None
+                },
+            );
+            assert!(!holder.exists(), "premise: the handoff ran");
+            assert_eq!(
+                fixture.host.check_unused("nvme1n1").map(drop),
+                Err(IdentityError::InUse("nvme1n1".into())),
+                "premise: after the handoff the descriptor alone is found"
+            );
+            assert_eq!(
+                checked,
+                Err(IdentityError::InUse("nvme1n1".into())),
+                "a namespace in use at every instant of the check was admitted"
+            );
+        },
     );
 }
 
@@ -3906,98 +4100,127 @@ fn an_nvme_target_export_under_a_mount_inside_configfs_is_not_read_as_no_export(
 /// check, installs the registered file in its descriptor table
 /// (`IORING_OP_FIXED_FD_INSTALL`) and then removes it from the ring keeps
 /// the namespace open at every instant: registered with the ring until the
-/// descriptor holds it. The handoff happens while the check's first read
-/// of the ring's `fdinfo`, a FIFO here, waits; that read and every later
-/// one find the ring's table empty.
+/// descriptor holds it. The handoff happens while a listener holds the
+/// check's first read of the ring's `fdinfo` inside its open of the
+/// record, which the case writes in place there; that read and every
+/// later one find the ring's table empty. The listener reports the
+/// reader's reads of the record as well, and none comes ahead of the
+/// handoff: a reader that read a piece of the record ahead of its query
+/// of the opened file's type would hold the table as it stood before the
+/// handoff, and would find the namespace through the ring.
 #[test]
 fn a_namespace_handed_from_a_ring_to_a_descriptor_during_the_check_is_in_use() {
-    use std::io::Write;
-
-    let fixture = Fixture::new(4096);
-    let node = fixture.host.dev.join("nvme1n1");
-    hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
-    assert_eq!(
-        fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "premise: the ring's registration alone is found"
-    );
-    let info = fixture.host.proc.join("4242/fdinfo/5");
-    make_fifo(&info);
-    let descriptor = fixture.host.proc.join("4242/fd/6");
-    let writer = {
-        let (info, node, descriptor) = (info.clone(), node.clone(), descriptor.clone());
-        thread::spawn(move || {
-            let mut sink = fs::OpenOptions::new().write(true).open(&info).unwrap();
-            symlink(&node, &descriptor).unwrap();
-            fs::remove_file(&info).unwrap();
-            fs::write(&info, ring_info(&[])).unwrap();
-            let _sent = sink.write_all(ring_info(&[]).as_bytes());
-        })
-    };
-    let checked = fixture.host.check_unused("nvme1n1").map(drop);
-    // A check that never read the ring's listing releases the writer here.
-    let _reader = release(&info);
-    writer.join().unwrap();
-    assert_eq!(fs::read_link(&descriptor).unwrap(), node, "premise");
-    assert_eq!(
-        fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "premise: after the handoff the descriptor alone is found"
-    );
-    assert_eq!(
-        checked,
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "a namespace in use at every instant of the check was admitted"
+    exact_child::run(
+        "bind::identity_tests::a_namespace_handed_from_a_ring_to_a_descriptor_during_the_check_is_in_use",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let node = fixture.host.dev.join("nvme1n1");
+            hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
+            assert_eq!(
+                fixture.host.check_unused("nvme1n1").map(drop),
+                Err(IdentityError::InUse("nvme1n1".into())),
+                "premise: the ring's registration alone is found"
+            );
+            let info = fs::canonicalize(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
+            let descriptor = fixture.host.proc.join("4242/fd/6");
+            let mut handed = false;
+            // Whether the reader read a piece of the record ahead of the
+            // handoff.
+            let mut read_ahead = false;
+            let checked = listened_behind_opens(
+                || fixture.host.check_unused("nvme1n1").map(drop),
+                |call, open| {
+                    if open == info && !handed {
+                        if call == libc::SYS_read {
+                            read_ahead = true;
+                        } else {
+                            handed = true;
+                            symlink(&node, &descriptor).unwrap();
+                            fs::write(&info, ring_info(&[])).unwrap();
+                        }
+                    }
+                    None
+                },
+            );
+            assert!(
+                handed,
+                "premise: the handoff ran at the check's first open of the ring's record"
+            );
+            assert!(
+                !read_ahead,
+                "premise: no read of the ring's record came ahead of the handoff"
+            );
+            assert_eq!(fs::read_link(&descriptor).unwrap(), node, "premise");
+            assert_eq!(
+                fixture.host.check_unused("nvme1n1").map(drop),
+                Err(IdentityError::InUse("nvme1n1".into())),
+                "premise: after the handoff the descriptor alone is found"
+            );
+            assert_eq!(
+                checked,
+                Err(IdentityError::InUse("nvme1n1".into())),
+                "a namespace in use at every instant of the check was admitted"
+            );
+        },
     );
 }
 
 /// A process that holds the namespace through a descriptor and, during the
 /// check, registers it with its ring and closes the descriptor keeps the
 /// namespace open at every instant: through the descriptor until the ring
-/// holds it. The handoff happens while the check's first read of the ring's
-/// `fdinfo`, a FIFO here, waits; that read finds the table empty, as a read
+/// holds it. The handoff happens while a listener holds the check's first
+/// read of the ring's `fdinfo` inside its open of the record: the case
+/// puts a record that lists the namespace at the path, and the held reader
+/// reads the file it opened. So that read finds the table empty, as a read
 /// begun before the registration does, and every later one lists the
 /// namespace.
 #[test]
 fn a_namespace_handed_from_a_descriptor_to_a_ring_during_the_check_is_in_use() {
-    use std::io::Write;
-
-    let fixture = Fixture::new(4096);
-    let node = fixture.host.dev.join("nvme1n1");
-    hold_ring(&fixture, "4242", 5, &ring_info(&[]));
-    let descriptor = fixture.host.proc.join("4242/fd/6");
-    symlink(&node, &descriptor).unwrap();
-    assert_eq!(
-        fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "premise: the descriptor alone is found"
-    );
-    let info = fixture.host.proc.join("4242/fdinfo/5");
-    make_fifo(&info);
-    let writer = {
-        let (info, descriptor) = (info.clone(), descriptor.clone());
-        thread::spawn(move || {
-            let mut sink = fs::OpenOptions::new().write(true).open(&info).unwrap();
-            fs::remove_file(&info).unwrap();
-            fs::write(&info, ring_info(&["nvme1n1"])).unwrap();
-            fs::remove_file(&descriptor).unwrap();
-            let _sent = sink.write_all(ring_info(&[]).as_bytes());
-        })
-    };
-    let checked = fixture.host.check_unused("nvme1n1").map(drop);
-    // A check that never read the ring's listing releases the writer here.
-    let _reader = release(&info);
-    writer.join().unwrap();
-    assert!(fs::symlink_metadata(&descriptor).is_err(), "premise");
-    assert_eq!(
-        fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "premise: after the handoff the ring's registration alone is found"
-    );
-    assert_eq!(
-        checked,
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "a namespace in use at every instant of the check was admitted"
+    exact_child::run(
+        "bind::identity_tests::a_namespace_handed_from_a_descriptor_to_a_ring_during_the_check_is_in_use",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let node = fixture.host.dev.join("nvme1n1");
+            hold_ring(&fixture, "4242", 5, &ring_info(&[]));
+            let descriptor = fixture.host.proc.join("4242/fd/6");
+            symlink(&node, &descriptor).unwrap();
+            assert_eq!(
+                fixture.host.check_unused("nvme1n1").map(drop),
+                Err(IdentityError::InUse("nvme1n1".into())),
+                "premise: the descriptor alone is found"
+            );
+            let info = fs::canonicalize(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
+            let registered = fixture.root.join("registered");
+            fs::write(&registered, ring_info(&["nvme1n1"])).unwrap();
+            let mut handed = false;
+            let checked = held_at_opens(
+                || fixture.host.check_unused("nvme1n1").map(drop),
+                |open| {
+                    if open == info && !handed {
+                        handed = true;
+                        fs::rename(&registered, &info).unwrap();
+                        fs::remove_file(&descriptor).unwrap();
+                    }
+                },
+            );
+            assert!(
+                handed,
+                "premise: the handoff ran at the check's first open of the ring's record"
+            );
+            assert!(fs::symlink_metadata(&descriptor).is_err(), "premise");
+            assert_eq!(
+                fixture.host.check_unused("nvme1n1").map(drop),
+                Err(IdentityError::InUse("nvme1n1".into())),
+                "premise: after the handoff the ring's registration alone is found"
+            );
+            assert_eq!(
+                checked,
+                Err(IdentityError::InUse("nvme1n1".into())),
+                "a namespace in use at every instant of the check was admitted"
+            );
+        },
     );
 }
 
@@ -4005,17 +4228,23 @@ fn a_namespace_handed_from_a_descriptor_to_a_ring_during_the_check_is_in_use() {
 /// namespace registered to another descriptor number while the check reads
 /// its rings. The table holds a ring with an empty table and the ring
 /// holding the namespace, in the order its listing yields them. A move runs
-/// while a ring reading has listed the table and reads the empty ring's
-/// `fdinfo`, a FIFO for that read. With `onto` unset the ring moves to a
-/// number the listing did not return and that lists after the empty ring,
-/// as `dup2(ring, n)` and `close(ring)` leave it, so its old number reads
-/// `ENOENT`; it moves so during each of the check's two ring readings. With
-/// `onto` set it moves once onto the empty ring's number, which the reading
-/// has read, and an `open` reuses its old number, so no read fails. The
-/// process holds the ring as a descriptor at every instant.
+/// while a ring reading has listed the table and a listener holds it inside
+/// its open of the empty ring's `fdinfo`. With `onto` unset the ring moves
+/// to a number the listing did not return and that lists after the empty
+/// ring, as `dup2(ring, n)` and `close(ring)` leave it, so its old number
+/// reads `ENOENT`; it moves so at each of the reading's first two opens of
+/// the empty ring's record. With `onto` set it moves once onto the empty
+/// ring's number, which the reading has read, and an `open` reuses its old
+/// number, so no read fails: the held reader reads the empty table of the
+/// file it opened. The process holds the ring as a descriptor at every
+/// instant.
+///
+/// # Panics
+///
+/// When a premise fails: the ring is not found before the moves or behind
+/// them, no number lists after the empty ring, or a move did not run
+/// during the check.
 fn checks_beside_a_ring_moved_during_the_pass(onto: bool) -> Result<(), IdentityError> {
-    use std::io::Write;
-
     let fixture = Fixture::new(4096);
     fixture.file("var/log", "");
     let table = fixture.root.join("proc/4242/fd");
@@ -4038,65 +4267,55 @@ fn checks_beside_a_ring_moved_during_the_pass(onto: bool) -> Result<(), Identity
         Err(IdentityError::InUse("nvme1n1".into())),
         "premise: the ring listed last is found"
     );
-    let fifo = info.join(&pause);
-    make_fifo(&fifo);
-    let writer = {
-        let (fifo, table, info, pause) = (fifo.clone(), table.clone(), info.clone(), pause.clone());
-        let log = fixture.root.join("var/log");
-        thread::spawn(move || {
-            let shift = |from: &str, to: &str| {
-                fs::rename(table.join(from), table.join(to)).unwrap();
-                fs::rename(info.join(from), info.join(to)).unwrap();
-            };
-            // The ring moves to an unlisted number the next listing yields
-            // after the empty ring, so that listing reaches the FIFO first.
-            let away = |from: &str, numbers: std::ops::Range<u32>| {
-                for number in numbers {
-                    let to = number.to_string();
-                    shift(from, &to);
-                    if listed(&table) != [pause.clone(), to.clone()] {
-                        // A file system that lists the newest name first
-                        // lists the empty ring first once its name is the
-                        // newer one. The pass waits in the FIFO meanwhile.
-                        fs::rename(table.join(&pause), table.join("renamed")).unwrap();
-                        fs::rename(table.join("renamed"), table.join(&pause)).unwrap();
-                    }
-                    if listed(&table) == [pause.clone(), to.clone()] {
-                        return to;
-                    }
-                    shift(&to, from);
-                }
-                panic!("premise: no number lists after the empty ring");
-            };
-            let mut sink = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
-            let to = if onto {
-                shift(&ring, &pause);
-                symlink(&log, table.join(&ring)).unwrap();
-                pause.clone()
-            } else {
-                let first = away(&ring, 12..100);
-                make_fifo(&fifo);
-                let _sent = sink.write_all(ring_info(&[]).as_bytes());
-                drop(sink);
-                sink = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
-                let second = away(&first, 100..200);
-                // A later reading of the empty ring finds a file again, as the first premise did.
-                fs::remove_file(&fifo).unwrap();
-                fs::write(&fifo, ring_info(&[])).unwrap();
-                second
-            };
-            let _sent = sink.write_all(ring_info(&[]).as_bytes());
-            to
-        })
+    let paused = fs::canonicalize(info.join(&pause)).unwrap();
+    let log = fixture.root.join("var/log");
+    let shift = |from: &str, to: &str| {
+        fs::rename(table.join(from), table.join(to)).unwrap();
+        fs::rename(info.join(from), info.join(to)).unwrap();
     };
-    let checked = fixture.host.check_unused("nvme1n1").map(drop);
-    // A check that read the FIFO fewer times than the writer waits for
-    // releases the writer here: the writer makes the FIFO again between its
-    // waits, so one read end of each is held until the writer has ended.
-    hold_readers(&[&fifo], || writer.is_finished());
-    let to = writer.join().unwrap();
+    // The ring moves to an unlisted number the next listing yields after
+    // the empty ring, so that listing reaches the held open first.
+    let away = |from: &str, numbers: std::ops::Range<u32>| {
+        for number in numbers {
+            let to = number.to_string();
+            shift(from, &to);
+            if listed(&table) != [pause.clone(), to.clone()] {
+                // A file system that lists the newest name first
+                // lists the empty ring first once its name is the
+                // newer one. The pass stands inside its open meanwhile.
+                fs::rename(table.join(&pause), table.join("renamed")).unwrap();
+                fs::rename(table.join("renamed"), table.join(&pause)).unwrap();
+            }
+            if listed(&table) == [pause.clone(), to.clone()] {
+                return to;
+            }
+            shift(&to, from);
+        }
+        panic!("premise: no number lists after the empty ring");
+    };
+    let wanted = if onto { 1 } else { 2 };
+    let mut at = ring;
+    let mut moves = 0u32;
+    let checked = held_at_opens(
+        || fixture.host.check_unused("nvme1n1").map(drop),
+        |open| {
+            if open != paused || moves == wanted {
+                return;
+            }
+            if onto {
+                shift(&at, &pause);
+                symlink(&log, table.join(&at)).unwrap();
+                at = pause.clone();
+            } else {
+                let numbers = if moves == 0 { 12..100 } else { 100..200 };
+                at = away(&at, numbers);
+            }
+            moves += 1;
+        },
+    );
+    assert_eq!(moves, wanted, "premise: each move ran during the check");
     assert_eq!(
-        fs::read_to_string(info.join(&to)).unwrap(),
+        fs::read_to_string(info.join(&at)).unwrap(),
         ring_info(&["nvme1n1"]),
         "premise: the move ran"
     );
@@ -4108,17 +4327,24 @@ fn checks_beside_a_ring_moved_during_the_pass(onto: bool) -> Result<(), Identity
     checked
 }
 
-/// A ring a process moves, during each ring reading of the check, to a
-/// descriptor number that reading's listing of its table did not return
-/// stays a descriptor of that process, and the namespace it holds
-/// registered stays in use, though each reading reads `ENOENT` under the
-/// ring's old number.
+/// A ring a process moves, in each of a ring reading's first two passes
+/// over its table, to a descriptor number that pass's listing did not
+/// return stays a descriptor of that process, and the namespace it holds
+/// registered stays in use, though each of those passes reads `ENOENT`
+/// under the ring's old number.
 #[test]
 fn a_ring_moved_to_an_unlisted_number_during_the_ring_pass_is_in_use() {
-    assert_eq!(
-        checks_beside_a_ring_moved_during_the_pass(false),
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "a namespace registered with a ring some task held at every instant of the check was admitted"
+    exact_child::run(
+        "bind::identity_tests::a_ring_moved_to_an_unlisted_number_during_the_ring_pass_is_in_use",
+        CHILD_DEADLINE,
+        || {
+            assert_eq!(
+                checks_beside_a_ring_moved_during_the_pass(false),
+                Err(IdentityError::InUse("nvme1n1".into())),
+                "a namespace registered with a ring some task held at every instant of the check \
+                 was admitted"
+            );
+        },
     );
 }
 
@@ -4126,27 +4352,47 @@ fn a_ring_moved_to_an_unlisted_number_during_the_ring_pass_is_in_use() {
 /// `open` reuses its old number, so the pass reads no vanished descriptor.
 #[test]
 fn a_ring_moved_onto_a_read_number_during_the_ring_pass_is_in_use() {
-    assert_eq!(
-        checks_beside_a_ring_moved_during_the_pass(true),
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "a namespace registered with a ring some task held at every instant of the check was admitted"
+    exact_child::run(
+        "bind::identity_tests::a_ring_moved_onto_a_read_number_during_the_ring_pass_is_in_use",
+        CHILD_DEADLINE,
+        || {
+            assert_eq!(
+                checks_beside_a_ring_moved_during_the_pass(true),
+                Err(IdentityError::InUse("nvme1n1".into())),
+                "a namespace registered with a ring some task held at every instant of the check \
+                 was admitted"
+            );
+        },
     );
 }
 
 /// A ring a child inherits at a fork stays held as a descriptor when the
 /// parent exits, and the namespace it holds registered stays in use. Here
-/// the holder forks and exits each time the in-use check reads another
-/// process's ring, a FIFO for each of its first `READINGS` reads, so each
-/// fork runs after a listing of the process table passed the holder's ID.
-/// Each child's ID is one no listing returned and lists after the other
-/// process, so a pass that lists the table once finds the holder vanished
-/// and never lists its child.
+/// the holder forks and exits at each of the in-use check's first
+/// `READINGS` opens of another process's ring record, where a listener
+/// holds the reader. Those opens are the check's first reading of that
+/// process, in the first round of its first run, so each fork runs after
+/// that round's listing of the process table passed the holder's ID. Each
+/// child's ID is one no listing had returned and lists after the other
+/// process, so that round finds the holder vanished and lists no child.
+/// The last child holds the ring from then on, and every later listing of
+/// the check returns it: the case holds that the check lists the process
+/// table again behind the forks and reads the process it then finds. A
+/// run of one round passes the case, since the run behind it lists the
+/// last child.
 #[test]
 fn a_ring_inherited_by_a_child_forked_during_the_ring_pass_is_in_use() {
-    use std::io::Write;
+    exact_child::run(
+        "bind::identity_tests::a_ring_inherited_by_a_child_forked_during_the_ring_pass_is_in_use",
+        CHILD_DEADLINE,
+        a_child_forked_during_the_ring_pass_inherits_the_ring,
+    );
+}
 
-    /// The check reads the rings on both sides of the descriptor walk and
-    /// each process's table twice in each reading.
+fn a_child_forked_during_the_ring_pass_inherits_the_ring() {
+    /// The opens of the other process's ring record that a fork follows,
+    /// the first the check makes: a reading reads a process's table twice
+    /// before it lists the process's threads and twice behind them.
     const READINGS: u32 = 4;
     let fixture = Fixture::new(4096);
     let proc = fixture.root.join("proc");
@@ -4168,66 +4414,51 @@ fn a_ring_inherited_by_a_child_forked_during_the_ring_pass_is_in_use() {
         Err(IdentityError::InUse("nvme1n1".into())),
         "premise: the parent's ring is found"
     );
-    let fifo = proc.join(&pause).join("fdinfo/5");
-    make_fifo(&fifo);
-    let writer = {
-        let (fifo, proc, pause) = (fifo.clone(), proc.clone(), pause.clone());
-        thread::spawn(move || {
-            // Puts the process `from` under the ID `to`, its leader's
-            // entry with it, as procfs shows a process.
-            let renumber = |from: &str, to: &str| {
-                fs::rename(proc.join(from), proc.join(to)).unwrap();
-                let tasks = proc.join(to).join("task");
-                fs::rename(tasks.join(from), tasks.join(to)).unwrap();
-            };
-            // The child holds what its parent held, the parent is gone, and
-            // the child's ID lists after the paused process, so the next
-            // listing reaches the pause first.
-            let fork = |from: &str, ids: std::ops::Range<u32>| {
-                for id in ids {
-                    let child = id.to_string();
-                    renumber(from, &child);
-                    if listed(&proc) != [pause.clone(), child.clone()] {
-                        // A file system that lists the newest name first
-                        // lists the paused process first once its name is
-                        // the newer one. The pass waits in the FIFO meanwhile.
-                        fs::rename(proc.join(&pause), proc.join("renamed")).unwrap();
-                        fs::rename(proc.join("renamed"), proc.join(&pause)).unwrap();
-                    }
-                    if listed(&proc) == [pause.clone(), child.clone()] {
-                        return child;
-                    }
-                    renumber(&child, from);
-                }
-                panic!("premise: no child ID lists after the paused process");
-            };
-            let mut holder = parent;
-            for reading in 1..=READINGS {
-                let mut sink = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
-                holder = fork(&holder, 6000 + 100 * reading..6100 + 100 * reading);
-                if reading < READINGS {
-                    make_fifo(&fifo);
-                } else {
-                    // A later reading of this ring finds a file again, as the first premise did.
-                    fs::remove_file(&fifo).unwrap();
-                    fs::write(&fifo, ring_info(&[])).unwrap();
-                }
-                let _sent = sink.write_all(ring_info(&[]).as_bytes());
-            }
-            holder
-        })
+    let paused = fs::canonicalize(proc.join(&pause).join("fdinfo/5")).unwrap();
+    // Puts the process `from` under the ID `to`, its leader's
+    // entry with it, as procfs shows a process.
+    let renumber = |from: &str, to: &str| {
+        fs::rename(proc.join(from), proc.join(to)).unwrap();
+        let tasks = proc.join(to).join("task");
+        fs::rename(tasks.join(from), tasks.join(to)).unwrap();
     };
-    let checked = fixture.host.check_unused("nvme1n1").map(drop);
-    // A check that read the FIFO fewer than `READINGS` times releases the
-    // writer here.
-    while !writer.is_finished() {
-        let _reader = release(&fifo);
-        thread::yield_now();
-    }
-    let holder = writer.join().unwrap();
+    // The child holds what its parent held, the parent is gone, and
+    // the child's ID lists after the paused process, so the next
+    // listing reaches the held open first.
+    let fork = |from: &str, ids: std::ops::Range<u32>| {
+        for id in ids {
+            let child = id.to_string();
+            renumber(from, &child);
+            if listed(&proc) != [pause.clone(), child.clone()] {
+                // A file system that lists the newest name first
+                // lists the paused process first once its name is
+                // the newer one. The pass stands inside its open meanwhile.
+                fs::rename(proc.join(&pause), proc.join("renamed")).unwrap();
+                fs::rename(proc.join("renamed"), proc.join(&pause)).unwrap();
+            }
+            if listed(&proc) == [pause.clone(), child.clone()] {
+                return child;
+            }
+            renumber(&child, from);
+        }
+        panic!("premise: no child ID lists after the paused process");
+    };
+    let mut holder = parent;
+    let mut forks = 0u32;
+    let checked = held_at_opens(
+        || fixture.host.check_unused("nvme1n1").map(drop),
+        |open| {
+            if open != paused || forks == READINGS {
+                return;
+            }
+            forks += 1;
+            holder = fork(&holder, 6000 + 100 * forks..6100 + 100 * forks);
+        },
+    );
+    assert_eq!(forks, READINGS, "premise: every fork ran during the check");
     assert!(
         proc.join(&holder).join("fd/5").is_symlink(),
-        "premise: every fork ran"
+        "premise: the last child holds the ring"
     );
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
@@ -4475,7 +4706,7 @@ struct BackstoreCheck {
 fn check_beside_a_moving_backstore(moves: bool) -> BackstoreCheck {
     const PADDING: u32 = 20_000;
     const PROCESSES: u32 = 2_000;
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     let core = fixture.host.sys.join("kernel/config/target/core");
     for adapter in 0..3 {
         fs::create_dir_all(core.join(format!("fileio_{adapter}"))).unwrap();
@@ -4784,7 +5015,7 @@ fn check_beside_a_use_handed_over(
 ) -> Result<(), IdentityError> {
     use std::io::Write;
     use std::os::unix::fs::symlink;
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     for (entry, text) in idle {
         match text {
             Some(text) => fixture.file(entry, text),
@@ -4976,10 +5207,11 @@ fn a_namespace_handed_to_a_use_inside_the_kernel_and_back_during_the_check_is_no
 /// send a uevent. Here a subsystem's `passthru/enable` is a link to a FIFO
 /// outside configfs, so a read of it waits and reports to no watch. The
 /// first reading is answered at once. The counter moves by two while the
-/// second reading waits, and the check refuses. The same pauses with the
-/// counter left alone are admitted.
+/// second reading waits, and the try returns `Try::Moved`. With the same
+/// pauses and an unchanged counter, `unused_try` returns `Ok` with a
+/// variant other than `Try::Moved`.
 #[test]
-fn a_uevent_sent_during_the_last_second_configfs_reading_refuses_the_check() {
+fn a_uevent_sent_during_the_last_second_configfs_reading_moves_the_try() {
     use std::io::Write;
     use std::os::unix::fs::symlink;
     let checked = |sent: bool| {
@@ -5017,16 +5249,17 @@ fn a_uevent_sent_during_the_last_second_configfs_reading_refuses_the_check() {
                 });
             })
         };
-        let checked = fixture.host.check_unused("nvme1n1").map(drop);
+        let checked =
+            (fixture.host.unused_try("nvme1n1", true)).map(|answer| matches!(answer, Try::Moved));
         // A check that never read a FIFO releases the writer here.
         hold_readers(&[&uptime, &enable], || writer.is_finished());
         writer.join().unwrap();
         checked
     };
-    assert_eq!(checked(false), Ok(()), "premise: the pauses alone");
+    assert_eq!(checked(false), Ok(false), "premise: the pauses alone");
     assert_eq!(
         checked(true),
-        Err(IdentityError::Unverifiable("loops")),
+        Ok(true),
         "uevents sent during the last second configfs reading went unseen"
     );
 }
@@ -5046,7 +5279,7 @@ fn checked_across_lun_moves(every_pass: bool) -> ([Result<(), IdentityError>; 3]
     use std::sync::atomic::{AtomicBool, Ordering};
     const FUNCTION: &str = "sys/kernel/config/usb_gadget/g1/functions/mass_storage.usb0";
     const USED: &str = "/dev/nvme1n1\n";
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     let function = fixture.root.join(FUNCTION);
     for lun in ["lun.0", "lun.1", "lun.2"] {
         fixture.file(&format!("{FUNCTION}/{lun}/file"), "\n");
@@ -5164,7 +5397,7 @@ fn checked_across_target_moves(every_pass: bool) -> ([Result<(), IdentityError>;
     const NAMESPACES: &str =
         "sys/kernel/config/nvmet/subsystems/nqn.2026-11.test:export/namespaces";
     const USED: &str = "/dev/nvme1n1\n";
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     let namespaces = fixture.root.join(NAMESPACES);
     for nsid in ["1", "2", "3"] {
         fixture.file(&format!("{NAMESPACES}/{nsid}/enable"), "0\n");
@@ -5287,7 +5520,7 @@ fn checked_across_heartbeat_moves(every_pass: bool) -> ([Result<(), IdentityErro
     use std::sync::atomic::{AtomicBool, Ordering};
     const HEARTBEAT: &str = "sys/kernel/config/cluster/c1/heartbeat";
     const USED: &str = "nvme1n1\n";
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     let heartbeat = fixture.root.join(HEARTBEAT);
     for region in ["0123ABCD", "4567EF01", "89AB2345"] {
         fixture.file(&format!("{HEARTBEAT}/{region}/dev"), "");
@@ -5462,7 +5695,12 @@ fn checked_with_paused_backend(
                 // then a second open would add its answer to the same read.
                 // The next read waits in its open with no descriptor, so
                 // this wait does not open the FIFO and end that read empty.
+                // `done` signals that `check_unused` has completed its FIFO
+                // reads.
                 while held_open(pause) {
+                    if done.load(Ordering::SeqCst) {
+                        return;
+                    }
                     thread::sleep(Duration::from_millis(1));
                 }
             }
@@ -5604,11 +5842,11 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         ),
         ("/sys/block/nvme1n1/holders", "holders"),
         ("/sys/class/nvme/nvme1/dev", "devices"),
-        ("/proc/loadavg", "processes"),
-        ("/proc/uptime", "processes"),
-        ("/proc/stat", "processes"),
-        ("/proc/sys/kernel/osrelease", "processes"),
-        ("/proc/sys", "processes"),
+        ("/proc/loadavg", "processes-covered"),
+        ("/proc/uptime", "processes-covered"),
+        ("/proc/stat", "processes-covered"),
+        ("/proc/sys/kernel/osrelease", "processes-covered"),
+        ("/proc/sys", "processes-covered"),
     ];
     let mut read = Vec::new();
     for (covered, label) in rows {
@@ -5793,7 +6031,8 @@ fn a_use_by_a_process_whose_proc_directory_a_mount_covers_is_not_read_as_ended()
     }
     let admitted: Vec<(bool, &str)> = cases()
         .filter(|&(ring, at)| {
-            checked(ring, Some(at), Some(at)) != Err(IdentityError::Unverifiable("processes"))
+            checked(ring, Some(at), Some(at))
+                != Err(IdentityError::Unverifiable("processes-covered"))
         })
         .collect();
     assert!(
@@ -5989,7 +6228,7 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
         let mut names = BTreeSet::new();
         let made = (fixture.host).ring_runs(kernel, &|_: &str| true, &mut names);
         seen = mover.join().unwrap();
-        made.map(|()| names.into_iter().collect())
+        made.ok().map(|()| names.into_iter().collect())
     });
     // SAFETY: `watch` is an open descriptor this function owns; the calls take no pointer.
     unsafe {
@@ -6056,7 +6295,7 @@ fn a_ring_either_process_keeps_during_the_ring_pass_is_reported() {
 /// after the detach's uevent finds no loop device over the namespace. The
 /// kernel sends a uevent at each handoff, so the counter the second reading
 /// settles on is not the one the first reading settled on, and the check
-/// refuses.
+/// retries once: the second try finds the descriptor.
 #[test]
 fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
     use std::io::Write;
@@ -6116,7 +6355,10 @@ fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
             let _sent = sink.write_all(b"/var/disk.img\n");
         })
     };
-    let checked = fixture.host.check_unused("nvme1n1").map(drop);
+    let asked = RefCell::default();
+    let checked = (fixture.host)
+        .check_unused_through("nvme1n1", true, &asked, &|_| true)
+        .map(drop);
     // A check that never read a FIFO releases the writer here.
     while !writer.is_finished() {
         for fifo in [&uptime, &backing(&pause)] {
@@ -6138,9 +6380,9 @@ fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
         "premise: after both handoffs the descriptor alone is found"
     );
     assert_eq!(
-        checked,
-        Err(IdentityError::Unverifiable("loops")),
-        "a namespace in use at every instant of the check was admitted"
+        (asked.take(), checked),
+        (vec!["loops"], Err(IdentityError::InUse("nvme1n1".into()))),
+        "(retries, answer): a namespace in use at every instant of the check was admitted"
     );
 }
 
@@ -6293,36 +6535,42 @@ fn an_unconfigured_linked_loop_device_beside_a_covered_directory_leaves_the_name
 }
 
 /// A ring that lists the namespace is held at every instant of the check
-/// while a thread execs with it in each ring reading, and the check finds
-/// it. The check reads the rings before and after the descriptor walk and
-/// lists the process table twice each time, which makes four readings.
-/// Thread 4243 holds the ring in a private table and execs, so the ring
-/// comes under the process's ID and the thread's entry goes. The process
-/// then starts a thread without `CLONE_FILES`, which gets a copy of the
-/// table, and closes the ring in its own table and opens an empty one.
-/// That thread execs in the next reading, and so on. Each exec comes after
-/// a reading read the table under the process's ID for the last time
-/// before it lists the threads, so readings that read that table only
-/// before the threads find the ring in none.
+/// while a thread execs with it in each of the check's first four
+/// readings, and the check finds it. The check reads the rings before and
+/// after the descriptor walk, each time in two runs over the process table
+/// and then in its closing passes; each run and each closing pass reads
+/// every process, and is a reading here. Thread 4243 holds the ring in a
+/// private table and execs, so the ring comes under the process's ID and
+/// the thread's entry goes. The process then starts a thread without
+/// `CLONE_FILES`, which gets a copy of the table, and closes the ring in
+/// its own table and opens an empty one. That thread execs in the next
+/// reading, and so on through the check's first four readings. Each exec
+/// comes after a reading read the table under the process's ID for the
+/// last time before it lists the threads, so readings that read that
+/// table only before the threads find the ring in none of those four.
 ///
-/// The fixture times the moves by the reads of an empty ring's `fdinfo`, a
-/// FIFO per read. A reading reads a table twice, and each exec comes while
-/// the second read of the process's ring waits. The start of a thread
-/// comes while a read of the ring of process 5000 waits, the first such
-/// read after an exec: that is after one reading listed the threads of
-/// 4242 and before the next reads its table, in whichever order a reading
-/// lists the two processes.
+/// A listener holds each ring reading inside its opens of the two
+/// processes' ring records, and the fixture times the moves by those
+/// opens. A reading reads the process's table twice before it lists the
+/// threads, and each exec comes at the second of those opens of the
+/// process's empty ring: the case puts the record of the ring that lists
+/// the namespace at the path, and the held reader reads the empty table
+/// of the file it opened. The start of a thread comes at an open of the
+/// ring of process 5000, the first such open after an exec: that is after
+/// one reading listed the threads of 4242 and before the next reads its
+/// table, in whichever order a reading lists the two processes.
 #[test]
 fn a_ring_a_thread_execs_with_in_each_ring_reading_is_in_use() {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-    use std::sync::{Arc, Barrier};
+    exact_child::run(
+        "bind::identity_tests::a_ring_a_thread_execs_with_in_each_ring_reading_is_in_use",
+        CHILD_DEADLINE,
+        a_thread_execs_with_the_ring_in_each_ring_reading,
+    );
+}
 
-    /// The ring readings of one check.
-    const READINGS: usize = 4;
-    /// The moves of the ring: an exec in each reading and the start of a
-    /// thread between two.
+fn a_thread_execs_with_the_ring_in_each_ring_reading() {
+    /// The moves of the ring: an exec in each of the check's first four
+    /// readings and the start of a thread between two.
     const MOVES: u8 = 7;
     /// The ID of the thread that execs in the first reading; the thread
     /// of each later reading has the next ID.
@@ -6339,24 +6587,8 @@ fn a_ring_a_thread_execs_with_in_each_ring_reading_is_in_use() {
         Err(IdentityError::InUse("nvme1n1".into())),
         "premise: the ring in the first thread's table is found"
     );
-    let fifo = |name: String| {
-        let fifo = root.join(name);
-        make_fifo(&fifo);
-        fifo
-    };
-    // The FIFOs the reads of the process's empty ring wait on, two for
-    // each reading: the ring the process holds during that reading is
-    // read twice before its threads are listed.
-    let leader: Vec<_> = (0..2 * READINGS)
-        .map(|read| fifo(format!("leader-{read}")))
-        .collect();
-    // The FIFOs the reads of the other process's ring wait on, more than
-    // the readings take at two reads each.
-    let other: Vec<_> = (0..8 * READINGS)
-        .map(|read| fifo(format!("other-{read}")))
-        .collect();
-    let info = process.join("fdinfo/5");
-    let other_info = fixture.host.proc.join("5000/fdinfo/5");
+    let info = fs::canonicalize(process.join("fdinfo/5")).unwrap();
+    let other_info = fs::canonicalize(fixture.host.proc.join("5000/fdinfo/5")).unwrap();
     // Puts a link to `file` at `at` in one step.
     let place = {
         let staged = root.join("staged");
@@ -6369,136 +6601,52 @@ fn a_ring_a_thread_execs_with_in_each_ring_reading_is_in_use() {
     fs::write(&held, ring_info(&["nvme1n1"])).unwrap();
     let empty = root.join("empty");
     fs::write(&empty, ring_info(&[])).unwrap();
-    place(&leader[0], &info);
-    place(&other[0], &other_info);
     // The moves made so far: an odd count after an exec, an even one after
     // the start of the next thread.
-    let moves = Arc::new(AtomicU8::new(0));
-    let stop = Arc::new(AtomicBool::new(false));
-    let started = Arc::new(Barrier::new(2));
-    // Waits for a read of `fifo` and returns the end that answers it, or
-    // `None` once the check is over.
-    let reader = {
-        let stop = Arc::clone(&stop);
-        move |fifo: &Path| {
-            let sink = fs::OpenOptions::new().write(true).open(fifo).unwrap();
-            (!stop.load(Ordering::SeqCst)).then_some(sink)
-        }
-    };
-    let execs = {
-        let (leader, info, held, process) =
-            (leader.clone(), info.clone(), held.clone(), process.clone());
-        let (moves, started, reader, place) = (
-            Arc::clone(&moves),
-            Arc::clone(&started),
-            reader.clone(),
-            place.clone(),
-        );
-        thread::spawn(move || {
-            for reading in 0..READINGS {
-                let reads = &leader[2 * reading..];
-                let Some(mut first) = reader(&reads[0]) else {
-                    return;
-                };
-                place(&reads[1], &info);
-                let _sent = first.write_all(ring_info(&[]).as_bytes());
-                drop(first);
-                let Some(mut second) = reader(&reads[1]) else {
-                    return;
-                };
-                // The exec: the thread's table, with the ring that lists
-                // the namespace as descriptor 5, becomes the process's, and
-                // the thread's own entry goes.
-                place(&held, &info);
-                let thread = format!("task/{}", FIRST + reading);
-                fs::remove_dir_all(process.join(thread)).unwrap();
-                moves.fetch_add(1, Ordering::SeqCst);
-                let _sent = second.write_all(ring_info(&[]).as_bytes());
-                drop(second);
-                if reading + 1 < READINGS {
-                    // The next thread has started and the process's ring
-                    // is an empty one again once the other thread passes
-                    // here.
-                    started.wait();
+    let mut moves = 0u8;
+    // The opens of the process's empty ring since a thread last started.
+    let mut opens = 0u8;
+    let checked = held_at_opens(
+        || fixture.host.check_unused("nvme1n1").map(drop),
+        |open| {
+            let empty_ring = moves.is_multiple_of(2);
+            // The reading the next exec falls in, counted from zero. The
+            // thread that execs in it has the ID `FIRST + reading`.
+            let reading = usize::from(moves).div_ceil(2);
+            if open == info && empty_ring {
+                opens += 1;
+                if opens == 2 {
+                    // The exec: the thread's table, with the ring that
+                    // lists the namespace as descriptor 5, becomes the
+                    // process's, and the thread's own entry goes.
+                    place(&held, &info);
+                    let thread = format!("task/{}", FIRST + reading);
+                    fs::remove_dir_all(process.join(thread)).unwrap();
+                    moves += 1;
                 }
+            } else if open == other_info && !empty_ring && moves < MOVES {
+                // The process starts a thread on a copy of its table,
+                // closes its own descriptor for the ring and opens an
+                // empty ring, which takes the freed number.
+                let thread = process.join(format!("task/{}", FIRST + reading));
+                fs::create_dir_all(thread.join("fd")).unwrap();
+                // Start tick 0, as the fixture gives the first thread.
+                let stat = format!("{} (thread) S{} 0\n", FIRST + reading, " 0".repeat(18));
+                fs::write(thread.join("stat"), stat).unwrap();
+                fs::create_dir_all(thread.join("fdinfo")).unwrap();
+                fs::hard_link(&held, thread.join("fdinfo/5")).unwrap();
+                // The file the descriptor names, as `hold_ring` gives a
+                // table: an open descriptor always resolves.
+                fs::write(thread.join("fd/anon_inode:[io_uring]"), "").unwrap();
+                symlink("anon_inode:[io_uring]", thread.join("fd/5")).unwrap();
+                place(&empty, &info);
+                opens = 0;
+                moves += 1;
             }
-        })
-    };
-    let starts = {
-        let (leader, other, info, other_info, process) = (
-            leader.clone(),
-            other.clone(),
-            info.clone(),
-            other_info.clone(),
-            process.clone(),
-        );
-        let (moves, started, held, place) = (
-            Arc::clone(&moves),
-            Arc::clone(&started),
-            held.clone(),
-            place.clone(),
-        );
-        thread::spawn(move || {
-            for read in 0..other.len() {
-                let Some(mut sink) = reader(&other[read]) else {
-                    return;
-                };
-                if let Some(next) = other.get(read + 1) {
-                    place(next, &other_info);
-                }
-                let made = moves.load(Ordering::SeqCst);
-                if !made.is_multiple_of(2) && made < MOVES {
-                    // The process starts a thread on a copy of its table,
-                    // closes its own descriptor for the ring and opens an
-                    // empty ring, which takes the freed number.
-                    let reading = usize::from(made).div_ceil(2);
-                    let thread = process.join(format!("task/{}", FIRST + reading));
-                    fs::create_dir_all(thread.join("fd")).unwrap();
-                    // Start tick 0, as the fixture gives the first thread.
-                    let stat = format!("{} (thread) S{} 0\n", FIRST + reading, " 0".repeat(18));
-                    fs::write(thread.join("stat"), stat).unwrap();
-                    fs::create_dir_all(thread.join("fdinfo")).unwrap();
-                    fs::hard_link(&held, thread.join("fdinfo/5")).unwrap();
-                    // The file the descriptor names, as `hold_ring` gives a
-                    // table: an open descriptor always resolves.
-                    fs::write(thread.join("fd/anon_inode:[io_uring]"), "").unwrap();
-                    symlink("anon_inode:[io_uring]", thread.join("fd/5")).unwrap();
-                    place(&leader[2 * reading], &info);
-                    moves.store(made + 1, Ordering::SeqCst);
-                    started.wait();
-                }
-                let _sent = sink.write_all(ring_info(&[]).as_bytes());
-            }
-        })
-    };
-    let checked = fixture.host.check_unused("nvme1n1").map(drop);
-    let moved = moves.load(Ordering::SeqCst);
-    // The check is over: every thread that waits for a read, or for the
-    // other thread, is released, and the rings read without waiting.
-    stop.store(true, Ordering::SeqCst);
-    if moved.is_multiple_of(2) {
-        place(&empty, &info);
-    }
-    place(&empty, &other_info);
-    let _readers: Vec<_> = leader
-        .iter()
-        .chain(&other)
-        .map(|fifo| {
-            fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(fifo)
-        })
-        .collect();
-    if !moved.is_multiple_of(2) && moved < MOVES {
-        // An exec was made and no read of the other process's ring
-        // followed it.
-        started.wait();
-    }
-    starts.join().unwrap();
-    execs.join().unwrap();
+        },
+    );
     assert_eq!(
-        moved, MOVES,
+        moves, MOVES,
         "premise: every exec and every start of a thread came during the check"
     );
     assert_eq!(
@@ -6860,7 +7008,7 @@ fn check_beside_a_moving_export(base: &Path, moves: bool) -> Option<ExportCheck>
     })
 }
 
-/// The base directories the export fixture is tried under, in their order: the temporary directory, then `/dev/shm` where that is a tmpfs.
+/// The export fixture tries the scratch base first, then `/dev/shm` if it is a distinct tmpfs base.
 fn export_bases() -> Vec<PathBuf> {
     let temp = temp_base();
     let shm = tmpfs_or_temp_dir();
@@ -6872,7 +7020,7 @@ fn export_bases() -> Vec<PathBuf> {
 }
 
 /// What a case of the export fixture reports where no base holds the fixture.
-const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "not run: neither the temporary directory nor `/dev/shm` lists its entries in an order the export fixture can be built on";
+const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "not run: neither the scratch base nor `/dev/shm` lists its entries in an order the export fixture can be built on";
 
 /// Runs `check` under the first of `bases` that holds its fixture, up to five times there, and returns the first run that `placed` what the case needs placed. A run answers `None` where the file system under its base cannot hold the fixture, which is fixed for the base, so the first run under a base decides: the next base is then taken, and the answer is `None` where no base holds the fixture.
 ///
@@ -7220,6 +7368,34 @@ fn the_binder_s_and_the_attach_s_id_reads_share_one_bound_and_one_trim() {
     }
 }
 
+#[test]
+fn the_report_s_instance_is_the_binder_s_shown_id_where_that_is_an_instance_id() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::report::shown_instance;
+    let fixture = Fixture::new(512);
+    let shown = fixture.host.shown_instance_and_boot();
+    assert_eq!(shown, Some((INSTANCE.to_owned(), BOOT.to_owned())));
+    let stated = shown_instance(&fixture.host);
+    assert_eq!(
+        stated.map(|id| id.as_str().to_owned()),
+        Some(INSTANCE.to_owned())
+    );
+    assert_eq!(stated, InstanceId::new(INSTANCE));
+    for text in [
+        "i".repeat(4097),
+        "i-0123".to_owned(),
+        "I-0123456789ABCDEF0".to_owned(),
+        String::new(),
+    ] {
+        fixture.file("sys/devices/virtual/dmi/id/board_asset_tag", &text);
+        assert_eq!(shown_instance(&fixture.host), None, "{text:?}");
+    }
+    fixture.file("sys/devices/virtual/dmi/id/board_asset_tag", INSTANCE);
+    fs::remove_file(fixture.host.proc.join("sys/kernel/random/boot_id")).unwrap();
+    assert_eq!(fixture.host.shown_instance_and_boot(), None);
+    assert_eq!(shown_instance(&fixture.host), InstanceId::new(INSTANCE));
+}
+
 /// On a five-second timeout, the helper tries to unblock the reader before joining it and failing the test.
 fn within_five_seconds<T: Send + 'static>(
     fifo: &Path,
@@ -7361,12 +7537,65 @@ fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
         cut,
         Err("the mount table exceeds 67108864 bytes".to_owned())
     );
-    fs::remove_file(fixture.host.proc.join("thread-self/mountinfo")).unwrap();
+    let table = fixture.host.proc.join("thread-self/mountinfo");
+    fs::remove_file(&table).unwrap();
     let absent = fixture
         .host
         .mount_table()
-        .map_err(|error| error.to_string());
-    assert_eq!(absent, Err("the mount table is unreadable".to_owned()));
+        .map_err(|error| (error.kind(), error.to_string()));
+    let cause = io::Error::from_raw_os_error(libc::ENOENT);
+    let line = format!(
+        "the mount table is unreadable: {}: {cause}",
+        table.display()
+    );
+    assert_eq!(absent, Err((io::ErrorKind::Other, line)));
+}
+
+#[test]
+fn a_mount_table_whose_open_meets_the_descriptor_limit_reads_as_that_limit() {
+    exact_child::run(
+        "bind::identity_tests::a_mount_table_whose_open_meets_the_descriptor_limit_reads_as_that_limit",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(512);
+            let read = fixture.host.mount_table().is_ok();
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `limit` is writable for one record.
+            assert_eq!(
+                unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+                0
+            );
+            let zero = libc::rlimit {
+                rlim_cur: 0,
+                ..limit
+            };
+            // SAFETY: `zero` is one initialized record; the lowered limit stays inside this one-case child.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &zero) }, 0);
+            let refused = fixture.host.mount_table();
+            // SAFETY: `limit` is one initialized record.
+            let restored = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+            assert_eq!(restored, 0, "{}", io::Error::last_os_error());
+            let cause = refused.as_ref().err().and_then(|error| {
+                let source = std::error::Error::source(error.get_ref()?)?;
+                source.downcast_ref::<io::Error>()?.raw_os_error()
+            });
+            let said = refused.map_err(|error| (error.kind(), error.to_string()));
+            let line = format!(
+                "the mount table is unreadable: {}: Too many open files (os error 24)",
+                fixture.host.proc.join("thread-self/mountinfo").display()
+            );
+            drop(fixture);
+            assert_eq!(
+                (read, said, cause),
+                (true, Err((io::ErrorKind::Other, line)), Some(libc::EMFILE)),
+                "(the table reads ahead of the limit, the read at a soft limit of no descriptor, the error \
+                 number of its cause)"
+            );
+        },
+    );
 }
 
 fn own_thread_status(fixture: &Fixture) {
@@ -7393,6 +7622,11 @@ fn the_walk_s_status_reads_refuse_a_file_one_byte_past_their_bound() {
     fixture.file("proc/thread-self/status", &format!("{thread} "));
     assert!(super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
     assert_eq!(fixture.host.opened(|_| true), None);
+    assert_eq!(
+        fixture.host.opened_through(|_| true, true),
+        Err(Unanswered::Capability),
+        "a status the walk refuses to read shows no capability"
+    );
     fixture.file("proc/thread-self/status", &thread);
     fixture.file("proc/self/status", &format!("{leader} "));
     assert!(!super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
@@ -7424,6 +7658,11 @@ fn the_walk_s_status_reads_find_their_fields_beside_a_name_outside_utf8() {
     torn.extend_from_slice(b"CapEff:\t000001ffffffffff\xff\n");
     fs::write(proc.join("thread-self/status"), torn).unwrap();
     assert_eq!(fixture.host.opened(|_| true), None);
+    assert_eq!(
+        fixture.host.opened_through(|_| true, true),
+        Err(Unanswered::Capability),
+        "a malformed `CapEff` line shows no capability"
+    );
     let mut other = leader.clone();
     other.truncate(leader.len() - 1);
     other.extend_from_slice(b"\xff\n");
@@ -7570,7 +7809,9 @@ fn a_controller_listing_under_a_mount_or_that_fails_to_open_is_unverifiable() {
 
 /// An absent controller listing that no mount covers is the kernel's own absence: the kernel lists no controller,
 /// so no controller holds the serial. Under a mount the same absence is the mount's, and resolution answers
-/// `Unverifiable("controllers")`.
+/// `Unverifiable("controllers")`. With no `sysfs` in the table a listing that holds the serial is read only
+/// where the fixture plants no mount ID at the base and so states nothing of the mount the base stands on; with
+/// the root file system's ID planted there the listing is refused.
 #[test]
 fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifiable_under_one() {
     let fixture = Fixture::new(4096);
@@ -7634,7 +7875,14 @@ fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifia
     );
     assert!(
         listed.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
-        "a found answer with no sysfs at the base keeps today's rule"
+        "a found answer with no sysfs at the base and no mount ID planted there, where the fixture states nothing \
+         of the mount the base stands on"
+    );
+    fs::write(listed.host.sys.join(super::identity::PLANTED_BASE), "20\n").unwrap();
+    assert_eq!(
+        listed.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a listing that holds the serial, with no sysfs at the base and the base on the root file system"
     );
 }
 
@@ -7756,6 +8004,8 @@ fn a_record_with_an_empty_or_malformed_mandatory_field_makes_the_table_unreadabl
         "21 20 x:25 / /sys rw - sysfs sysfs rw\n".to_owned(),
         "21 20 025 / /sys rw - sysfs sysfs rw\n".to_owned(),
         "21 20 :25 / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 0: / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 0:x / /sys rw - sysfs sysfs rw\n".to_owned(),
         "+21 20 0:25 / /sys rw - sysfs sysfs rw\n".to_owned(),
         "21 +20 0:25 / /sys rw - sysfs sysfs rw\n".to_owned(),
         "21 20 0:25  /sys rw - sysfs sysfs rw\n".to_owned(),
@@ -7966,6 +8216,1716 @@ fn a_subtree_of_the_base_s_own_file_system_at_the_base_covers_it_for_every_reade
             let read = host.kernel_text(entry);
             assert_eq!(read.is_some(), shown, "{mount} with root {root}: {read:?}");
         }
+    }
+}
+
+/// The root file system and a whole `sysfs`, the records ahead of the `proc` records in the tables on the bind of
+/// `/proc/sys` on itself.
+const OWN_SYS_ROOT: &str =
+    "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n";
+/// A whole `proc` at `/proc`, on device `0:24`.
+const OWN_SYS_PROC: &str = "22 20 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
+/// The bind of that `proc` instance's `sys` directory on itself, remounted read-only.
+const OWN_SYS_BIND: &str =
+    "23 22 0:24 /sys /proc/sys ro,nosuid,nodev,noexec,relatime - proc proc rw\n";
+
+/// A container runtime keeps `/proc/sys` read-only by binding the directory on itself and remounting the bind
+/// read-only. The bind's record names the `proc` instance's own `sys` directory: type `proc`, root `/sys`, the
+/// whole `proc` mount on top at `/proc` as its parent and that mount's device. Path lookup reaches the same
+/// directory with the bind as without it, so each entry below it is the kernel's own: the binder's read of the
+/// instance and boot IDs gives the pair, and the kernel release and the default IPv6 switch read as their texts.
+/// Where two `proc` mounts stand at `/proc`, the bind shows the directory of the one on top by its parent link,
+/// wherever the table lists that mount, and names its device; a bind on the lower mount is hidden under the upper
+/// one and changes no read. The upper mount is the one on top by that link whichever of the two has the larger
+/// mount ID. Two mounts of one instance at `/proc` name one device, so the parent link alone tells the one on top
+/// from the one under it, and the bind on the upper one reads. A mount of another type under the `proc` mount at
+/// `/proc` changes no read either: the mount on top
+/// there decides, and the layout asks of a mount under it only that the parent links place it there. The layout
+/// holds the record's place, type, root, parent and device and neither its source nor its access
+/// mode: a `proc` instance mounted under another source name and the bind ahead of its read-only remount read the
+/// same. The runtime's other default mounts below `/proc`, read-only binds of other entries on
+/// themselves and masks over a directory and over a file, and a mount below `/proc/sys` with the copy the recursive
+/// bind makes of it, stand off the lookup of these entries and change no read.
+#[test]
+fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_it() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let one = format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{OWN_SYS_BIND}");
+    let bind = (super::identity::records(&one).flatten())
+        .find(|mount| mount.at == "/proc/sys")
+        .unwrap();
+    assert_eq!(
+        (bind.root, bind.device),
+        ("/sys", "0:24"),
+        "the bind's record keeps the device it names"
+    );
+    let upper = "24 22 0:62 / /proc rw,relatime - proc proc rw\n";
+    let on_upper = "25 24 0:62 /sys /proc/sys ro,relatime - proc proc rw\n";
+    let stacked = format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{upper}{on_upper}");
+    let moved = format!("{OWN_SYS_ROOT}{upper}{OWN_SYS_PROC}{on_upper}");
+    let hidden = format!("{one}{upper}{on_upper}");
+    let third = format!(
+        "{OWN_SYS_ROOT}{OWN_SYS_PROC}{upper}26 24 0:63 / /proc rw - proc proc rw\n\
+         27 26 0:63 /sys /proc/sys ro - proc proc rw\n"
+    );
+    let renumbered = format!(
+        "{OWN_SYS_ROOT}24 26 0:62 / /proc rw - proc proc rw\n\
+         26 20 0:24 / /proc rw - proc proc rw\n\
+         27 24 0:62 /sys /proc/sys ro - proc proc rw\n"
+    );
+    let sourced = one.replace(" - proc proc ", " - proc none ");
+    let one_instance = format!(
+        "{OWN_SYS_ROOT}{OWN_SYS_PROC}24 22 0:24 / /proc rw - proc proc rw\n\
+         25 24 0:24 /sys /proc/sys ro - proc proc rw\n"
+    );
+    let over_foreign = format!(
+        "{OWN_SYS_ROOT}22 20 0:40 / /proc rw - tmpfs tmpfs rw\n\
+         24 22 0:24 / /proc rw - proc proc rw\n\
+         25 24 0:24 /sys /proc/sys ro - proc proc rw\n"
+    );
+    let writable = format!(
+        "{OWN_SYS_ROOT}{OWN_SYS_PROC}23 22 0:24 /sys /proc/sys rw,nosuid,nodev,noexec,relatime - proc proc rw\n"
+    );
+    let defaults = format!(
+        "{one}24 22 0:24 /bus /proc/bus ro,nosuid,nodev,noexec,relatime - proc proc rw\n\
+         25 22 0:24 /sysrq-trigger /proc/sysrq-trigger ro,nosuid,nodev,noexec,relatime - proc proc rw\n\
+         26 22 0:40 / /proc/acpi ro,relatime - tmpfs tmpfs ro\n\
+         27 22 0:5 /null /proc/kcore rw,nosuid - devtmpfs devtmpfs rw\n\
+         28 22 0:41 / /proc/sys/fs/binfmt_misc rw,relatime - binfmt_misc binfmt_misc rw\n\
+         29 23 0:41 / /proc/sys/fs/binfmt_misc rw,relatime - binfmt_misc binfmt_misc rw\n"
+    );
+    for (table, layout) in [
+        (&one, "one proc mount at the base"),
+        (
+            &stacked,
+            "two proc mounts at the base, the bind on the one on top",
+        ),
+        (
+            &moved,
+            "two proc mounts at the base, the one on top listed first",
+        ),
+        (&hidden, "two proc mounts at the base, a bind on each"),
+        (
+            &third,
+            "three proc mounts at the base, the bind on the one on top",
+        ),
+        (
+            &renumbered,
+            "two proc mounts at the base, the one on top with the smaller mount ID",
+        ),
+        (
+            &sourced,
+            "a proc instance mounted under another source name",
+        ),
+        (
+            &one_instance,
+            "two mounts of one proc instance at the base, the bind on the one on top",
+        ),
+        (
+            &over_foreign,
+            "a proc mount over a foreign mount at the base, the bind on the proc mount",
+        ),
+        (&writable, "the bind ahead of its read-only remount"),
+        (
+            &defaults,
+            "the runtime's other default mounts below the base",
+        ),
+    ] {
+        fixture.table(table);
+        assert_eq!(
+            host.shown_instance_and_boot(),
+            Some((INSTANCE.to_owned(), BOOT.to_owned())),
+            "{layout}"
+        );
+        for (entry, text) in [
+            ("sys/kernel/osrelease", RELEASE),
+            ("sys/net/ipv6/conf/default/disable_ipv6", "0"),
+        ] {
+            let read = host.kernel_text(&host.proc.join(entry));
+            assert_eq!(read.as_deref(), Some(text), "{entry} under {layout}");
+        }
+    }
+}
+
+/// The bind of the `proc` instance's `sys` directory on itself is the one mount below a base that covers nothing.
+/// Each table of the loop passes the table's check and holds a mount the admitted layout excludes, and under each
+/// the binder's read of the instance and boot IDs gives no pair and the entry the mount stands over reads as
+/// covered. The record's device and root are compared whole: the bind is refused on a device that shares only the
+/// base mount's minor number, or whose text begins or extends the base mount's, and on a root that is another
+/// directory whose path ends in `sys`, or whose escape does not decode. The mount the bind is attached to must be a
+/// `proc` mount: the bind on a mount of another type at the base, with the root and the device of the whole
+/// `proc`, is refused. A subtree of the instance stacked at
+/// the base over the whole `proc` hides the bind, and the rule for a mount at the base judges the entry. The
+/// whole `proc` mount the bind is attached to is on top at the base by parent links alone: where the
+/// links leave another mount at the base unordered against it and the table lists the bind behind that mount, the
+/// bind is refused whichever of the two base mounts the table lists first. Where `Mounts::on_top`, which takes the
+/// last candidate in list order that is no parent-link ancestor of another, selects a mount
+/// at the base and not the bind, the rule for a mount at the base judges the entry: under one table, a whole `proc`
+/// at the base whose record names itself as its parent, listed behind the bind, the boot ID reads. The tables
+/// behind the loop are read through the entries named with them. A mount on the IPv6 switch's lookup
+/// that the bind hides changes no read; its copy attached to the bind covers the switch, and the pair, whose
+/// lookup the copy stands off, still reads. Another directory of the instance bound on itself directly below the
+/// base covers its entries, and so does the admitted record at `proc/sys` below the base, a place whose last names
+/// are the admitted place's: the place is compared whole. The boot ID spelled through a `..`, below the base or in
+/// the base's own spelling,
+/// reads under the whole `proc` alone and counts as covered under the admitted bind, which answers for a descent
+/// alone. The place is `sys` below the base wherever the base stands: under a host whose `proc` base is another
+/// directory, the bind at `sys` below that base reads and the same record on another device covers. A `sysfs`
+/// and a `debugfs`
+/// record of the admitted shape below their own bases cover their entries, since the layout is the `proc` base's
+/// alone. A mount over a directory whose link leads to the boot ID, listed ahead of the admitted bind, covers the
+/// link: a link is the entry of the mount that holds it, so the bind on top of the listing does not speak for it.
+/// The admitted record at that directory covers the link too, since its place is not `sys`.
+#[test]
+fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let table = |rows: &str| {
+        fixture.table(&format!("{OWN_SYS_ROOT}{rows}"));
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    let admitted = format!("{OWN_SYS_PROC}{OWN_SYS_BIND}");
+    table(&admitted);
+    assert!(
+        host.shown_instance_and_boot().is_some(),
+        "premise: the admitted bind"
+    );
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    let tag = host.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let upper = "24 22 0:62 / /proc rw - proc proc rw\n";
+    for (rows, entry, cover) in [
+        (
+            format!("{OWN_SYS_PROC}23 22 0:62 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the sys directory of another proc instance: the same record on another device",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 1:24 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the same record on another device with the same minor number",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:2 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the same record on a device whose text begins the base mount's",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:240 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the same record on a device whose text the base mount's begins",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 /sys/kernel /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "another directory of the instance: another root on the same device",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 / /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the whole instance at the same place",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 /kernel/sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "another directory of the instance whose path ends in sys",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 /sys\\ /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the same record with a root whose escape does not decode",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:40 / /proc/sys ro - tmpfs tmpfs rw\n"),
+            &boot,
+            "a foreign mount at the same place",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 /sys /proc/sys ro - tmpfs proc rw\n"),
+            &boot,
+            "the same record under another type",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 /sys /proc/sys/kernel ro - proc proc rw\n"),
+            &boot,
+            "the same record at a deeper place",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 /sys/kernel /proc/sys/kernel ro - proc proc rw\n"),
+            &boot,
+            "a bind of a directory on itself farther down the lookup",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 23 0:24 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the same record attached to no mount",
+        ),
+        (
+            format!(
+                "{OWN_SYS_PROC}24 24 0:24 / /proc rw - proc proc rw\n\
+                 25 22 0:24 /sys /proc/sys ro - proc proc rw\n"
+            ),
+            &boot,
+            "the same record attached to a mount at the base that is not the one on top",
+        ),
+        (
+            format!(
+                "24 24 0:24 / /proc rw - proc proc rw\n\
+                 {OWN_SYS_PROC}25 22 0:24 /sys /proc/sys ro - proc proc rw\n"
+            ),
+            &boot,
+            "the same record on a mount the links leave unordered at the base, that mount listed last of the two",
+        ),
+        (
+            format!(
+                "24 24 0:24 / /proc rw - proc proc rw\n\
+                 25 22 0:24 /sys /proc/sys ro - proc proc rw\n{OWN_SYS_PROC}"
+            ),
+            &boot,
+            "the same record on a mount the links leave unordered at the base, the bind listed ahead of it",
+        ),
+        (
+            format!("{admitted}24 23 0:40 / /proc/sys rw - tmpfs tmpfs rw\n"),
+            &boot,
+            "a mount stacked over the admitted bind at the same place",
+        ),
+        (
+            format!("{admitted}24 22 0:24 /self /proc rw - proc proc rw\n"),
+            &boot,
+            "a subtree of the instance stacked at the base over the whole proc, which hides the admitted bind",
+        ),
+        (
+            format!("{admitted}24 23 0:24 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "a second bind of the directory stacked over the admitted one",
+        ),
+        (
+            format!("{admitted}24 23 0:24 /sys/kernel /proc/sys/kernel ro - proc proc rw\n"),
+            &boot,
+            "a mount stacked over the admitted bind between it and the entry",
+        ),
+        (
+            format!(
+                "{admitted}24 23 0:40 /boot_id /proc/sys/kernel/random/boot_id ro - tmpfs tmpfs rw\n"
+            ),
+            &boot,
+            "a mount over the entry itself, on the admitted bind",
+        ),
+        (
+            format!(
+                "{admitted}24 21 0:40 /tag /sys/devices/virtual/dmi/id/board_asset_tag ro - tmpfs tmpfs rw\n"
+            ),
+            &tag,
+            "a mount over the other identifier's entry, beside the admitted bind",
+        ),
+        (
+            format!(
+                "{OWN_SYS_PROC}23 22 0:40 / /proc/sys rw - tmpfs tmpfs rw\n\
+                 24 23 0:24 /sys /proc/sys ro - proc proc rw\n"
+            ),
+            &boot,
+            "the same record over a foreign mount at the same place",
+        ),
+        (
+            format!("{OWN_SYS_PROC}{upper}25 24 0:24 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "two proc mounts at the base, the bind on the device of the lower one",
+        ),
+        (
+            "23 20 0:24 /sys /proc/sys ro - proc proc rw\n".to_owned(),
+            &boot,
+            "the same record where no proc mount stands at the base",
+        ),
+        (
+            format!("22 20 0:24 /self /proc rw - proc proc rw\n{OWN_SYS_BIND}"),
+            &boot,
+            "the same record over a subtree of the instance at the base",
+        ),
+        (
+            format!("22 20 0:24 / /proc rw - tmpfs tmpfs rw\n{OWN_SYS_BIND}"),
+            &boot,
+            "the same record on a mount of another type at the base, with the whole proc's root and device",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 21 0:25 /devices /sys/devices ro - sysfs sysfs rw\n"),
+            &tag,
+            "the same form below the sysfs base: the sysfs instance's devices directory on itself",
+        ),
+    ] {
+        table(&rows);
+        assert_eq!(host.shown_instance_and_boot(), None, "{cover}");
+        assert_eq!(host.kernel_text(entry), None, "the entry under {cover}");
+    }
+    let switch = host.proc.join("sys/net/ipv6/conf/default/disable_ipv6");
+    let deeper = "/sys/net/ipv6/conf/default /proc/sys/net/ipv6/conf/default ro - proc proc rw\n";
+    let under = format!("{admitted}24 22 0:24 {deeper}");
+    table(&under);
+    assert_eq!(
+        host.kernel_text(&switch).as_deref(),
+        Some("0"),
+        "premise: a mount on the switch's lookup that the admitted bind hides"
+    );
+    table(&format!("{under}25 23 0:24 {deeper}"));
+    assert_eq!(
+        host.kernel_text(&switch),
+        None,
+        "the copy of that mount on the admitted bind"
+    );
+    assert_eq!(
+        host.shown_instance_and_boot(),
+        Some((INSTANCE.to_owned(), BOOT.to_owned())),
+        "the pair, whose lookup the copy stands off"
+    );
+    fixture.file("proc/bus/state", "1\n");
+    let bus = host.proc.join("bus/state");
+    table(&admitted);
+    assert_eq!(
+        host.kernel_text(&bus).as_deref(),
+        Some("1"),
+        "premise: an entry of the whole proc beside the admitted bind"
+    );
+    table(&format!(
+        "{admitted}24 22 0:24 /bus /proc/bus ro - proc proc rw\n"
+    ));
+    assert_eq!(
+        host.kernel_text(&bus),
+        None,
+        "another directory of the instance bound on itself directly below the base"
+    );
+    fixture.file("proc/proc/sys/state", "1\n");
+    let nested = host.proc.join("proc/sys/state");
+    table(&admitted);
+    assert_eq!(
+        host.kernel_text(&nested).as_deref(),
+        Some("1"),
+        "premise: an entry of the whole proc below a directory named as the base is, beside the admitted bind"
+    );
+    table(&format!(
+        "{OWN_SYS_PROC}24 22 0:24 /sys /proc/proc/sys ro - proc proc rw\n"
+    ));
+    assert_eq!(
+        host.kernel_text(&nested),
+        None,
+        "the same record at a place whose last names are the admitted place's, below a directory of the base"
+    );
+    let stepped = host.proc.join("sys/kernel/../kernel/random/boot_id");
+    let above = host.proc.join("sys/../sys/kernel/random/boot_id");
+    table(OWN_SYS_PROC);
+    assert_eq!(
+        host.kernel_text(&stepped).as_deref(),
+        Some(BOOT),
+        "premise: the boot ID spelled through a parent step, under the whole proc alone"
+    );
+    assert_eq!(
+        host.kernel_text(&above).as_deref(),
+        Some(BOOT),
+        "premise: the boot ID spelled through a parent step out of the sys directory and back, under the whole \
+         proc alone"
+    );
+    table(&admitted);
+    assert_eq!(
+        host.kernel_text(&stepped),
+        None,
+        "the boot ID spelled through a parent step, under the admitted bind"
+    );
+    assert_eq!(
+        host.kernel_text(&above),
+        None,
+        "the boot ID spelled through a parent step out of the bind and back, under the admitted bind"
+    );
+    table(&format!(
+        "{OWN_SYS_PROC}25 22 0:24 /sys /proc/sys ro - proc proc rw\n24 24 0:24 / /proc rw - proc proc rw\n"
+    ));
+    assert_eq!(
+        host.kernel_text(&boot).as_deref(),
+        Some(BOOT),
+        "a whole proc at the base whose record names itself as its parent, listed behind the bind: the last \
+         candidate in list order that no parent link marks, which on_top selects"
+    );
+    let aliased = Host {
+        proc: host.proc.join("../proc"),
+        ..host.clone()
+    };
+    let through = aliased.proc.join("sys/kernel/random/boot_id");
+    table(OWN_SYS_PROC);
+    assert_eq!(
+        aliased.kernel_text(&through).as_deref(),
+        Some(BOOT),
+        "premise: the boot ID below a base spelled through a parent step, under the whole proc alone"
+    );
+    table(&admitted);
+    assert_eq!(
+        aliased.kernel_text(&through),
+        None,
+        "the boot ID below a base spelled through a parent step, under the admitted bind"
+    );
+    let elsewhere = Host {
+        proc: fixture.root.join("host/proc"),
+        ..host.clone()
+    };
+    let moved = elsewhere.proc.join("sys/kernel/random/boot_id");
+    fixture.file("host/proc/sys/kernel/random/boot_id", &format!("{BOOT}\n"));
+    let planted = super::identity::PLANTED_ROOT;
+    let root_id = fs::read_to_string(host.proc.join(planted)).unwrap();
+    fixture.file(&format!("host/proc/{planted}"), &root_id);
+    let relocated = |device: &str| {
+        let rows = format!(
+            "{OWN_SYS_ROOT}22 20 0:24 / /host/proc rw - proc proc rw\n\
+             23 22 {device} /sys /host/proc/sys ro - proc proc rw\n"
+        );
+        fixture.file("host/proc/thread-self/mountinfo", &rows);
+        let text = elsewhere.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, &elsewhere).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    relocated("0:24");
+    assert_eq!(
+        elsewhere.kernel_text(&moved).as_deref(),
+        Some(BOOT),
+        "the admitted bind at sys below a proc base that stands at another place"
+    );
+    relocated("0:62");
+    assert_eq!(
+        elsewhere.kernel_text(&moved),
+        None,
+        "the same record on another device, below a proc base that stands at another place"
+    );
+    fixture.file("sys/sys/state", "1\n");
+    let state = host.sys.join("sys/state");
+    table(&admitted);
+    assert_eq!(
+        host.kernel_text(&state).as_deref(),
+        Some("1"),
+        "premise: an entry of the whole sysfs"
+    );
+    table(&format!(
+        "{OWN_SYS_PROC}24 21 0:25 /sys /sys/sys ro - sysfs sysfs rw\n"
+    ));
+    assert_eq!(
+        host.kernel_text(&state),
+        None,
+        "a sysfs record of the admitted shape below the sysfs base"
+    );
+    fixture.file("sys/kernel/debug/sys/state", "1\n");
+    let traced = host.sys.join("kernel/debug/sys/state");
+    let debugfs = format!("{OWN_SYS_PROC}24 21 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n");
+    table(&debugfs);
+    assert_eq!(
+        host.kernel_text(&traced).as_deref(),
+        Some("1"),
+        "premise: an entry of the whole debugfs"
+    );
+    table(&format!(
+        "{debugfs}25 24 0:7 /sys /sys/kernel/debug/sys ro - debugfs debugfs rw\n"
+    ));
+    assert_eq!(
+        host.kernel_text(&traced),
+        None,
+        "a debugfs record of the admitted shape below the debugfs base"
+    );
+    let held = host.proc.join("held");
+    fs::create_dir(&held).unwrap();
+    symlink("../sys/kernel/random/boot_id", held.join("boot")).unwrap();
+    table(&admitted);
+    assert_eq!(
+        host.kernel_text(&held.join("boot")).as_deref(),
+        Some(BOOT),
+        "premise: a link of the proc instance to the boot ID, under the admitted bind"
+    );
+    table(&format!(
+        "{OWN_SYS_PROC}24 22 0:40 / /proc/held rw - tmpfs tmpfs rw\n{OWN_SYS_BIND}"
+    ));
+    assert_eq!(
+        host.kernel_text(&held.join("boot")),
+        None,
+        "a mount over the link's directory, listed ahead of the admitted bind"
+    );
+    table(&format!(
+        "{OWN_SYS_PROC}24 22 0:24 /sys /proc/held ro - proc proc rw\n"
+    ));
+    assert_eq!(
+        host.kernel_text(&held.join("boot")),
+        None,
+        "the same record at another place directly below the base"
+    );
+}
+
+/// An entry under both bases is refused. `Host::shown` takes the rule for an entry from the base its path lies
+/// under, and where one base stands at or below the other an entry under both names no one rule. Read by the
+/// `proc` rule, which passes the admitted bind and the whole `proc`, the IOMMU class under a `sys` base that is
+/// the `proc` base's `sys` directory is an entry of the `proc` instance: absent there, it reads as a host with no
+/// guest IOMMU unit. Under such a host the class gives no answer, with the admitted bind and with the whole
+/// `proc` alone, and an entry a `proc` reader names under both bases does not read. The same holds where the two
+/// bases are one directory, for a class that lists a unit, and where the `proc` base stands below `sys`. An entry
+/// under one base alone reads under each host as it does under a host whose bases stand apart.
+#[test]
+fn an_entry_under_both_bases_is_refused_with_the_admitted_bind_and_without_it() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let checked = |host: &Host, layout: &str| {
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes, {layout}");
+    };
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    fixture.file("proc/bus/state", "1\n");
+    let bus = host.proc.join("bus/state");
+    let nested = Host {
+        sys: host.proc.join("sys"),
+        ..host.clone()
+    };
+    let merged = Host {
+        sys: host.proc.clone(),
+        ..host.clone()
+    };
+    fs::create_dir_all(merged.sys.join("class/iommu/dmar0")).unwrap();
+    for (rows, table) in [
+        (format!("{OWN_SYS_PROC}{OWN_SYS_BIND}"), "the admitted bind"),
+        (OWN_SYS_PROC.to_owned(), "the whole proc alone"),
+    ] {
+        fixture.table(&format!("{OWN_SYS_ROOT}{rows}"));
+        checked(&nested, &format!("sys at proc/sys, with {table}"));
+        checked(&merged, &format!("sys at proc, with {table}"));
+        assert_eq!(
+            (host.kernel_text(&boot).as_deref(), host.guest_iommu()),
+            (Some(BOOT), Some(false)),
+            "premise: the boot ID and the IOMMU class under bases that stand apart, with {table}"
+        );
+        assert_eq!(
+            nested.kernel_text(&bus).as_deref(),
+            Some("1"),
+            "premise: an entry under proc alone, sys at proc/sys, with {table}"
+        );
+        assert_eq!(
+            nested.guest_iommu(),
+            None,
+            "the IOMMU class, absent, sys at proc/sys, with {table}"
+        );
+        assert_eq!(
+            nested.kernel_text(&boot),
+            None,
+            "the boot ID, sys at proc/sys, with {table}"
+        );
+        assert_eq!(
+            merged.guest_iommu(),
+            None,
+            "the IOMMU class, listing a unit, sys at proc, with {table}"
+        );
+    }
+    let inner = Host {
+        proc: host.sys.join("proc"),
+        ..host.clone()
+    };
+    let within = inner.proc.join("sys/kernel/random/boot_id");
+    fixture.file("sys/proc/sys/kernel/random/boot_id", &format!("{BOOT}\n"));
+    let planted = super::identity::PLANTED_ROOT;
+    let root_id = fs::read_to_string(host.proc.join(planted)).unwrap();
+    fixture.file(&format!("sys/proc/{planted}"), &root_id);
+    for (bind, table) in [
+        (
+            "23 22 0:24 /sys /sys/proc/sys ro - proc proc rw\n",
+            "the admitted bind",
+        ),
+        ("", "the whole proc alone"),
+    ] {
+        let rows = format!("{OWN_SYS_ROOT}22 21 0:24 / /sys/proc rw - proc proc rw\n{bind}");
+        fixture.file("sys/proc/thread-self/mountinfo", &rows);
+        checked(&inner, &format!("proc at sys/proc, with {table}"));
+        assert_eq!(
+            inner.guest_iommu(),
+            Some(false),
+            "premise: the IOMMU class under sys alone, proc at sys/proc, with {table}"
+        );
+        assert_eq!(
+            inner.kernel_text(&within),
+            None,
+            "the boot ID, proc at sys/proc, with {table}"
+        );
+    }
+}
+
+/// A table that lists a mount on the thread's root directory answers for a descent alone. Path lookup starts below
+/// such a mount, so the rule keeps the mount and every mount attached to it out of its candidates, and the
+/// kernel's step up to the root directory enters it. The rule does not trace where a `..` leads, so under such a
+/// table an entry that names one counts as covered, in the base's own spelling and below the base: under a whole
+/// `proc` on the root below the stack, where the stack holds no further mount or a mount of its tree covers the
+/// boot ID, and under a `sys`
+/// that no record stands at or below. The stack is a mount at `/` whose parent the table lists, or one whose
+/// parent the table omits while another record names that parent away from `/`. The same entries read with no
+/// mount on the root directory, and an entry spelled as a descent reads under each table: the whole `proc` alone
+/// admits a `..`, and the admitted bind refuses one with no stack. The asset tag reads here under tables with no
+/// record at or below `sys` because the fixture plants no mount ID at that base: a fixture's base is a plain
+/// directory and its table names no mount by an ID of the kernel's, so such a case states nothing of the mount the
+/// base stands on, and a test host over a fixture shows the entry to it. With the root file system's ID planted
+/// at the base, the rule refuses the tag under the same table: a plant states that the base is the root of the
+/// mount it names, here a mount of another kind, and that mount's record is no whole `sysfs`. A base that is a
+/// plain directory inside a mount is held on the real `statx` by
+/// [`a_base_outside_a_fixture_with_no_record_at_its_name_shows_an_entry_only_as_a_mount_s_root`].
+#[test]
+fn an_entry_that_names_a_parent_step_is_covered_where_a_mount_stands_on_the_thread_s_root() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let table = |rows: &str| {
+        fixture.table(rows);
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    let aliased = Host {
+        proc: host.proc.join("../proc"),
+        sys: host.sys.join("../sys"),
+        ..host.clone()
+    };
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    let through = aliased.proc.join("sys/kernel/random/boot_id");
+    let stepped = host.proc.join("sys/kernel/../kernel/random/boot_id");
+    let tag = host.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let tag_through = aliased.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let stack = "30 20 0:50 / / rw - tmpfs tmpfs rw\n\
+                 31 30 0:62 / /proc rw - proc proc rw\n\
+                 32 31 0:40 / /proc/sys rw - tmpfs tmpfs rw\n";
+    table(&format!("{root}{OWN_SYS_PROC}"));
+    for (reader, entry, spelling) in [
+        (host, &boot, "a descent"),
+        (&aliased, &through, "a parent step in the base"),
+        (host, &stepped, "a parent step below the base"),
+    ] {
+        assert_eq!(
+            reader.kernel_text(entry).as_deref(),
+            Some(BOOT),
+            "premise: the boot ID spelled through {spelling}, under the whole proc alone"
+        );
+    }
+    for (reader, entry, spelling) in [
+        (host, &tag, "a descent"),
+        (&aliased, &tag_through, "a parent step in the base"),
+    ] {
+        assert_eq!(
+            reader.kernel_text(entry).as_deref(),
+            Some(INSTANCE),
+            "premise: the asset tag spelled through {spelling}, with no record at or below sys and no mount ID \
+             planted at the base, where the fixture states nothing of the mount the base stands on"
+        );
+        fs::write(host.sys.join(super::identity::PLANTED_BASE), "20\n").unwrap();
+        assert_eq!(
+            reader.kernel_text(entry),
+            None,
+            "the asset tag spelled through {spelling}, with no record at or below sys and the base on the root \
+             file system"
+        );
+        fs::remove_file(host.sys.join(super::identity::PLANTED_BASE)).unwrap();
+    }
+    table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{OWN_SYS_BIND}"));
+    assert_eq!(
+        (
+            host.kernel_text(&boot).as_deref(),
+            aliased.kernel_text(&through)
+        ),
+        (Some(BOOT), None),
+        "premise: the admitted bind reads a descent and refuses a parent step, with no mount on the root"
+    );
+    let omitted = "22 1 0:24 / /proc rw - proc proc rw\n\
+                   30 1 0:50 / / rw - tmpfs tmpfs rw\n\
+                   31 30 0:62 / /proc rw - proc proc rw\n\
+                   32 31 0:40 / /proc/sys rw - tmpfs tmpfs rw\n";
+    for (rows, layout) in [
+        (
+            format!("{root}{OWN_SYS_PROC}30 20 0:50 / / rw - tmpfs tmpfs rw\n"),
+            "a mount on the root directory with no mount attached to it",
+        ),
+        (
+            format!("{root}{OWN_SYS_PROC}{stack}"),
+            "a mount on the root directory whose parent the table lists",
+        ),
+        (
+            omitted.to_owned(),
+            "a mount on the root directory whose parent the table omits",
+        ),
+    ] {
+        table(&rows);
+        assert_eq!(
+            (
+                host.kernel_text(&boot).as_deref(),
+                host.kernel_text(&tag).as_deref()
+            ),
+            (Some(BOOT), Some(INSTANCE)),
+            "premise: the entries spelled as a descent, under {layout}"
+        );
+        for (reader, entry, spelling) in [
+            (&aliased, &through, "the boot ID, a parent step in the base"),
+            (host, &stepped, "the boot ID, a parent step below the base"),
+            (
+                &aliased,
+                &tag_through,
+                "the asset tag, a parent step in the base",
+            ),
+        ] {
+            assert_eq!(
+                reader.kernel_text(entry),
+                None,
+                "{spelling}, under {layout}"
+            );
+        }
+    }
+}
+
+/// An entry that is not absolute is counted as one that names a `..`. The kernel looks it up from the working
+/// directory, where the rule walks it from the canonical name of its base, so the lookup can start on a tree the
+/// rule keeps out of its candidates. A host whose `proc` base is the relative name of the fixture's directory
+/// reads through the working directory of the case's own thread. Under a table that lists a mount on the thread's
+/// root directory, whose tree holds a cover over the boot ID, the boot ID below that base counts as covered, with
+/// the admitted bind and with the whole `proc` alone, while the same entry spelled from the root reads. With no
+/// mount on the root directory the entry below the relative base reads under the whole `proc` alone and is
+/// refused under the admitted bind, as an entry that names a `..` is.
+#[test]
+fn an_entry_that_is_not_absolute_is_counted_as_one_that_names_a_parent_step() {
+    super::fixture::in_own_working_directory(|| {
+        let fixture = Fixture::new(4096);
+        let host = &fixture.host;
+        std::env::set_current_dir(&fixture.root).unwrap();
+        let relative = Host {
+            proc: PathBuf::from("proc"),
+            ..host.clone()
+        };
+        let boot = host.proc.join("sys/kernel/random/boot_id");
+        let below = relative.proc.join("sys/kernel/random/boot_id");
+        let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+        let stack = "30 20 0:50 / / rw - tmpfs tmpfs rw\n\
+                     31 30 0:24 / /proc rw - proc proc rw\n\
+                     32 31 0:51 /boot_id /proc/sys/kernel/random/boot_id ro - tmpfs tmpfs rw\n";
+        for (rows, read, layout) in [
+            (
+                format!("{root}{OWN_SYS_PROC}{OWN_SYS_BIND}{stack}"),
+                None,
+                "the admitted bind, a mount on the root directory",
+            ),
+            (
+                format!("{root}{OWN_SYS_PROC}{stack}"),
+                None,
+                "the whole proc alone, a mount on the root directory",
+            ),
+            (
+                format!("{root}{OWN_SYS_PROC}"),
+                Some(BOOT),
+                "the whole proc alone, no mount on the root directory",
+            ),
+            (
+                format!("{root}{OWN_SYS_PROC}{OWN_SYS_BIND}"),
+                None,
+                "the admitted bind, no mount on the root directory",
+            ),
+        ] {
+            fixture.table(&rows);
+            let text = host.mount_table().unwrap();
+            let checked = super::identity::Mounts::of(&text, host).is_ok();
+            assert!(checked, "premise: the table's check passes {rows:?}");
+            assert_eq!(
+                host.kernel_text(&boot).as_deref(),
+                Some(BOOT),
+                "premise: the boot ID spelled from the root, {layout}"
+            );
+            assert_eq!(
+                relative.kernel_text(&below).as_deref(),
+                read,
+                "the boot ID below a base that is not absolute, {layout}"
+            );
+        }
+    });
+}
+
+/// A mount answers for an entry only where the base as spelled stands on it. The table names the mount on top at
+/// the base's canonical name, and a base spelled through the working directory or a link can stand on another
+/// mount under that name: the lower of two `proc` mounts stacked at the base, whose cover over the boot ID the
+/// upper mount hides from the table's lookup. The fixture makes no mount, so the case plants at a base the ID of
+/// the mount the base stands on; a base with no ID planted stands on the mount the table selects. Under two whole
+/// `proc` mounts stacked at the base, the boot ID reads where the base stands on the upper mount, the one on top,
+/// and counts as covered where it stands on the lower mount or on the root file system. Under the admitted bind
+/// on the upper mount the base must stand on the mount the bind is attached to: the bind's own ID and the lower
+/// mount's refuse, and the binder's read of the instance and boot IDs gives no pair. An ID that is no one number
+/// refuses. The `sys` base is held to the whole `sysfs` on top in the same way, under one such mount and under two
+/// stacked, and the `debugfs` base to the whole `debugfs`.
+#[test]
+fn a_mount_answers_for_an_entry_only_where_the_base_as_spelled_stands_on_it() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let table = |rows: &str| {
+        fixture.table(&format!("{OWN_SYS_ROOT}{rows}"));
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    let planted = super::identity::PLANTED_BASE;
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    let tag = host.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let debug = host.sys.join("kernel/debug");
+    fixture.file("sys/kernel/debug/state", "1\n");
+    let state = debug.join("state");
+    let cover = "26 22 0:40 /boot_id /proc/sys/kernel/random/boot_id ro - tmpfs tmpfs rw\n";
+    let upper = "24 22 0:62 / /proc rw - proc proc rw\n";
+    let stacked = format!("{OWN_SYS_PROC}{cover}{upper}");
+    let bound = format!("{stacked}25 24 0:62 /sys /proc/sys ro - proc proc rw\n");
+    let two_sysfs = format!("{OWN_SYS_PROC}27 21 0:25 / /sys rw - sysfs sysfs rw\n");
+    let traced = format!("{OWN_SYS_PROC}28 21 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n");
+    let (stacked, bound) = (stacked.as_str(), bound.as_str());
+    let (two_sysfs, traced) = (two_sysfs.as_str(), traced.as_str());
+    table(stacked);
+    assert_eq!(
+        host.kernel_text(&boot).as_deref(),
+        Some(BOOT),
+        "premise: two proc mounts stacked at the base, a cover on the lower one, no ID planted"
+    );
+    for (rows, base, id, entry, read, layout) in [
+        (
+            stacked,
+            &host.proc,
+            "24",
+            &boot,
+            Some(BOOT),
+            "two proc mounts stacked at the base, the base on the upper one",
+        ),
+        (
+            stacked,
+            &host.proc,
+            "22",
+            &boot,
+            None,
+            "two proc mounts stacked at the base, the base on the lower one",
+        ),
+        (
+            stacked,
+            &host.proc,
+            "20",
+            &boot,
+            None,
+            "two proc mounts stacked at the base, the base on the root file system",
+        ),
+        (
+            bound,
+            &host.proc,
+            "24",
+            &boot,
+            Some(BOOT),
+            "the admitted bind on the upper mount, the base on that mount",
+        ),
+        (
+            bound,
+            &host.proc,
+            "25",
+            &boot,
+            None,
+            "the admitted bind on the upper mount, the base on the bind",
+        ),
+        (
+            bound,
+            &host.proc,
+            "22",
+            &boot,
+            None,
+            "the admitted bind on the upper mount, the base on the lower mount",
+        ),
+        (
+            bound,
+            &host.proc,
+            "",
+            &boot,
+            None,
+            "the admitted bind, an empty ID",
+        ),
+        (
+            bound,
+            &host.proc,
+            "24 24",
+            &boot,
+            None,
+            "the admitted bind, an ID of two numbers",
+        ),
+        (
+            bound,
+            &host.proc,
+            "upper",
+            &boot,
+            None,
+            "the admitted bind, an ID that is no number",
+        ),
+        (
+            OWN_SYS_PROC,
+            &host.sys,
+            "21",
+            &tag,
+            Some(INSTANCE),
+            "one whole sysfs, the base on it",
+        ),
+        (
+            OWN_SYS_PROC,
+            &host.sys,
+            "20",
+            &tag,
+            None,
+            "one whole sysfs, the base on the root file system",
+        ),
+        (
+            two_sysfs,
+            &host.sys,
+            "27",
+            &tag,
+            Some(INSTANCE),
+            "two sysfs mounts stacked at the base, the base on the upper one",
+        ),
+        (
+            two_sysfs,
+            &host.sys,
+            "21",
+            &tag,
+            None,
+            "two sysfs mounts stacked at the base, the base on the lower one",
+        ),
+        (
+            traced,
+            &debug,
+            "28",
+            &state,
+            Some("1"),
+            "a whole debugfs, the base on it",
+        ),
+        (
+            traced,
+            &debug,
+            "21",
+            &state,
+            None,
+            "a whole debugfs, the base on the sysfs below it",
+        ),
+    ] {
+        table(rows);
+        fs::write(base.join(planted), format!("{id}\n")).unwrap();
+        assert_eq!(host.kernel_text(entry).as_deref(), read, "{layout}");
+        fs::remove_file(base.join(planted)).unwrap();
+    }
+    table(bound);
+    for (id, pair, layout) in [
+        ("22", None, "the base on the lower mount"),
+        (
+            "24",
+            Some((INSTANCE.to_owned(), BOOT.to_owned())),
+            "the base on the upper mount",
+        ),
+    ] {
+        fs::write(host.proc.join(planted), format!("{id}\n")).unwrap();
+        assert_eq!(
+            host.shown_instance_and_boot(),
+            pair,
+            "the pair under the admitted bind on the upper mount, {layout}"
+        );
+    }
+}
+
+/// Outside a fixture the mount a base stands on is the one `statx` reports for the base as spelled. A host with
+/// the running host's root and a plain directory as its `proc` base stands on the mount of the file system that
+/// holds the directory. A table that lists a whole `proc` mount at the directory's name shows the boot ID below
+/// it under the ID of that mount and covers it under any other ID: the table's mount and the base's are two
+/// mounts under one canonical name.
+#[test]
+fn a_base_outside_a_fixture_is_held_to_the_mount_id_statx_reports_for_it() {
+    let fixture = Fixture::new(4096);
+    let live = Host {
+        root: PathBuf::from("/"),
+        file_nodes: false,
+        ..fixture.host.clone()
+    };
+    let at = fs::canonicalize(&live.proc).unwrap();
+    let at = at.to_str().expect("premise: a scratch path of plain text");
+    assert!(
+        !at.contains([' ', '\\', '\t', '\n']),
+        "premise: the table names {at} with no escape"
+    );
+    let held = File::open(&live.proc).unwrap();
+    let info = format!("/proc/thread-self/fdinfo/{}", held.as_raw_fd());
+    let info = fs::read_to_string(info).unwrap();
+    let on: u64 = (info.lines())
+        .find_map(|line| line.strip_prefix("mnt_id:\t"))
+        .expect("premise: procfs reports the descriptor's mount ID")
+        .parse()
+        .unwrap();
+    let boot = live.proc.join("sys/kernel/random/boot_id");
+    for (id, read, layout) in [
+        (on, Some(BOOT), "the ID of the mount the base stands on"),
+        (on + 1, None, "another mount ID"),
+    ] {
+        let rows = format!("{id} {} 0:24 / {at} rw - proc proc rw\n", on + 2);
+        fixture.file("proc/thread-self/mountinfo", &rows);
+        let text = live.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, &live).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+        assert_eq!(
+            live.kernel_text(&boot).as_deref(),
+            read,
+            "a whole proc at the base's name under {layout}"
+        );
+    }
+}
+
+/// A base that is a link is judged by the directory it resolves to. The rule takes the base's canonical name and
+/// walks the entry's lookups below it, so a mount that holds a link the kernel follows while it resolves the base
+/// is no candidate: here a `tmpfs` over a directory of the whole `proc` mount, holding a link that leads back to
+/// that mount's root, with the base a link to that link. The base as spelled stands on the whole `proc` mount, so
+/// the mount's answer holds, and the boot ID reads under the admitted bind and under the whole `proc` alone.
+#[test]
+fn a_base_whose_links_pass_a_mount_below_it_is_judged_by_the_mount_it_stands_on() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let held = fixture.root.join("p");
+    fs::rename(&host.proc, &held).unwrap();
+    fs::create_dir(held.join("fs")).unwrap();
+    symlink(&held, held.join("fs/base")).unwrap();
+    symlink(held.join("fs/base"), &host.proc).unwrap();
+    fs::write(host.proc.join(super::identity::PLANTED_BASE), "22\n").unwrap();
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    let whole = "22 20 0:24 / /p rw - proc proc rw\n";
+    let on_the_way = "24 22 0:40 / /p/fs rw - tmpfs tmpfs rw\n";
+    for (rows, layout) in [
+        (
+            format!("{whole}23 22 0:24 /sys /p/sys ro - proc proc rw\n{on_the_way}"),
+            "the admitted bind",
+        ),
+        (format!("{whole}{on_the_way}"), "the whole proc alone"),
+    ] {
+        fixture.table(&format!("{OWN_SYS_ROOT}{rows}"));
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+        assert_eq!(
+            host.kernel_text(&boot).as_deref(),
+            Some(BOOT),
+            "a base whose links pass a mount below the whole proc they lead to, with {layout}"
+        );
+    }
+}
+
+/// The root file system, the first record of the tables of [`respelled`].
+pub(super) const RESPELLED_ROOT: &str = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+/// A whole `sysfs` at `/views/SysFS`.
+pub(super) const RESPELLED_SYS: &str = "21 20 0:25 / /views/SysFS rw - sysfs sysfs rw\n";
+/// A whole `proc` at `/host/proc`.
+pub(super) const RESPELLED_PROC: &str = "22 20 0:24 / /host/proc rw - proc proc rw\n";
+
+/// The fixture of the cases on a base whose mount the table names under another spelling than the base's canonical
+/// name. The layout they stand for is one where the canonical name keeps the spelling a lookup took and the table
+/// prints another, as under a directory that folds case. That reading of the layout is derived, and no fixture
+/// here holds such a directory, so the cases model it: each base is a link to a directory, `views/sysfs` and
+/// `host/PROC`, and their tables name the mounts at `/views/SysFS` and `/host/proc`, where no record stands at or
+/// below either base's canonical name. A fixture makes no mount, so a case plants at a base the ID of the mount
+/// whose root the base is.
+pub(super) fn respelled() -> Fixture {
+    let fixture = Fixture::new(4096);
+    fixture.file("sys/kernel/debug/state", "1\n");
+    for (base, directory) in [
+        (&fixture.host.sys, "views/sysfs"),
+        (&fixture.host.proc, "host/PROC"),
+    ] {
+        let directory = fixture.root.join(directory);
+        fs::create_dir(directory.parent().unwrap()).unwrap();
+        fs::rename(base, &directory).unwrap();
+        symlink(&directory, base).unwrap();
+    }
+    fixture
+}
+
+/// A base whose mount the table names under another spelling is judged from that mount's place. With no record at
+/// or below the base's canonical name, the rule takes the record that carries the ID of the mount whose root the
+/// base as spelled is, here the ID the case plants at the base, and holds the table's places against that record's
+/// place. A `tmpfs` over the board's asset tag below the whole `sysfs` then covers the tag, which reads under the
+/// same table without that mount. The `proc` base is judged the same way: a `tmpfs` over the `sys` directory of
+/// the whole `proc` covers the boot ID, which reads without it and under the admitted bind at that place. The
+/// binder's read of the instance and boot IDs gives the pair only where neither entry is covered.
+#[test]
+fn a_base_whose_mount_the_table_names_under_another_spelling_is_judged_from_that_mount_s_place() {
+    let fixture = respelled();
+    let host = &fixture.host;
+    let table = |rows: &str| {
+        fixture.table(&format!(
+            "{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{rows}"
+        ));
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    let planted = super::identity::PLANTED_BASE;
+    fs::write(host.sys.join(planted), "21\n").unwrap();
+    fs::write(host.proc.join(planted), "22\n").unwrap();
+    let tag = host.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    let over_tag =
+        "24 21 0:40 /tag /views/SysFS/devices/virtual/dmi/id/board_asset_tag ro - tmpfs tmpfs rw\n";
+    let over_sys = "26 22 0:41 / /host/proc/sys rw - tmpfs tmpfs rw\n";
+    let bind = "23 22 0:24 /sys /host/proc/sys ro - proc proc rw\n";
+    for (rows, entry, read, layout) in [
+        (
+            over_tag,
+            &tag,
+            None,
+            "the asset tag, a mount over it below the whole sysfs",
+        ),
+        (
+            "",
+            &tag,
+            Some(INSTANCE),
+            "the asset tag, no mount below the whole sysfs",
+        ),
+        (
+            over_sys,
+            &boot,
+            None,
+            "the boot ID, a mount over the sys directory of the whole proc",
+        ),
+        (
+            "",
+            &boot,
+            Some(BOOT),
+            "the boot ID, no mount below the whole proc",
+        ),
+        (
+            bind,
+            &boot,
+            Some(BOOT),
+            "the boot ID, the admitted bind below the whole proc",
+        ),
+    ] {
+        table(rows);
+        assert_eq!(
+            host.kernel_text(entry).as_deref(),
+            read,
+            "{layout}, each base's mount named in another case than the base's canonical name"
+        );
+    }
+    for (rows, pair, layout) in [
+        (over_tag, None, "a mount over the asset tag"),
+        (over_sys, None, "a mount over the sys directory of proc"),
+        (
+            bind,
+            Some((INSTANCE.to_owned(), BOOT.to_owned())),
+            "the admitted bind",
+        ),
+    ] {
+        table(rows);
+        assert_eq!(
+            host.shown_instance_and_boot(),
+            pair,
+            "the pair with {layout}, each base's mount named in another case than the base's canonical name"
+        );
+    }
+}
+
+/// With no record at or below a base's canonical name, an entry below the base shows only through the one record
+/// that carries the ID of the mount whose root the base is, only where that record is the whole mount of the
+/// base's kind, and only where the rule passes the entry from that record's place. Each refusal stands beside a
+/// row that reads: an ID that is no one number, an ID no record carries, the root file system's ID with the whole
+/// `sysfs` in the table and with none, a bind of a subtree and a mount of another kind under the base's ID, the
+/// identified mount hidden under a mount over the directory above it, a mount of another kind on top at the
+/// identified place, and the lower of two whole `sysfs` mounts stacked there. The `debugfs` base is held to the
+/// whole `debugfs` in the same way, so a base that the table names as the whole `sysfs` shows no entry as the
+/// debug file system's.
+#[test]
+fn a_base_with_no_record_at_its_name_shows_entries_only_as_the_root_of_a_whole_mount_of_its_kind() {
+    let fixture = respelled();
+    let host = &fixture.host;
+    let table = |rows: &str| {
+        fixture.table(&format!("{RESPELLED_ROOT}{rows}"));
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    let planted = super::identity::PLANTED_BASE;
+    let sys = &host.sys;
+    let debug = &host.sys.join("kernel/debug");
+    let tag = &host.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let state = &debug.join("state");
+    let whole = RESPELLED_SYS;
+    let subtree = "21 20 0:25 /devices /views/SysFS rw - sysfs sysfs rw\n";
+    let foreign = "21 20 0:40 / /views/SysFS rw - tmpfs tmpfs rw\n";
+    let hidden = &format!("{whole}25 20 0:41 / /views rw - tmpfs tmpfs rw\n");
+    let topped = &format!("{whole}27 21 0:40 / /views/SysFS rw - tmpfs tmpfs rw\n");
+    let stacked = &format!("{whole}27 21 0:25 / /views/SysFS rw - sysfs sysfs rw\n");
+    let traced = &format!("{whole}28 21 0:7 / /views/SysFS/kernel/debug rw - debugfs debugfs rw\n");
+    for (rows, plants, entry, read, layout) in [
+        (
+            whole,
+            &[(sys, "21")][..],
+            tag,
+            Some(INSTANCE),
+            "the base on the whole sysfs",
+        ),
+        (whole, &[(sys, "")], tag, None, "an empty ID"),
+        (whole, &[(sys, "21 21")], tag, None, "an ID of two numbers"),
+        (
+            whole,
+            &[(sys, "sysfs")],
+            tag,
+            None,
+            "an ID that is no number",
+        ),
+        (whole, &[(sys, "99")], tag, None, "an ID no record carries"),
+        (
+            whole,
+            &[(sys, "20")],
+            tag,
+            None,
+            "the root file system's ID beside the whole sysfs",
+        ),
+        (
+            "",
+            &[(sys, "20")],
+            tag,
+            None,
+            "the root file system's ID with no sysfs in the table",
+        ),
+        (
+            subtree,
+            &[(sys, "21")],
+            tag,
+            None,
+            "a bind of a subtree of sysfs under the base's ID",
+        ),
+        (
+            foreign,
+            &[(sys, "21")],
+            tag,
+            None,
+            "a mount of another kind under the base's ID",
+        ),
+        (
+            hidden,
+            &[(sys, "21")],
+            tag,
+            None,
+            "the whole sysfs hidden under a mount over the directory above it",
+        ),
+        (
+            topped,
+            &[(sys, "21")],
+            tag,
+            None,
+            "a mount of another kind on top of the whole sysfs at its place",
+        ),
+        (
+            stacked,
+            &[(sys, "27")],
+            tag,
+            Some(INSTANCE),
+            "two whole sysfs mounts stacked at one place, the base on the upper one",
+        ),
+        (
+            stacked,
+            &[(sys, "21")],
+            tag,
+            None,
+            "two whole sysfs mounts stacked at one place, the base on the lower one",
+        ),
+        (
+            traced,
+            &[(sys, "21"), (debug, "28")],
+            state,
+            Some("1"),
+            "a whole debugfs below the whole sysfs, the debugfs base on it",
+        ),
+        (
+            traced,
+            &[(sys, "21"), (debug, "21")],
+            state,
+            None,
+            "a whole debugfs below the whole sysfs, the debugfs base's ID naming the sysfs",
+        ),
+        (
+            whole,
+            &[(sys, "21"), (debug, "21")],
+            state,
+            None,
+            "no debugfs in the table, the debugfs base's ID naming the whole sysfs",
+        ),
+    ] {
+        table(rows);
+        for (base, id) in plants {
+            fs::write(base.join(planted), format!("{id}\n")).unwrap();
+        }
+        assert_eq!(
+            host.kernel_text(entry).as_deref(),
+            read,
+            "{layout}, no record at or below the base's canonical name"
+        );
+        for (base, _) in plants {
+            fs::remove_file(base.join(planted)).unwrap();
+        }
+    }
+}
+
+/// A mount in a process's directory covers the process under either text for the place of `proc`. The table names
+/// a mount below `proc` from the place it prints for the `proc` mount, so where that place is spelled otherwise
+/// than the base's canonical name, the record of a mount at `proc/<pid>` or inside it lies below the mount's place
+/// and not below the name. `process_covered` holds each record against both. The check refuses on it ahead of the
+/// process walk, so these rows judge on a host where the walk cannot run as well. Beside the rows that cover stand
+/// the same table with no mount below `proc`, a mount outside every process's directory, and a mount in a
+/// process's directory that path lookup does not reach, on the lower of two whole `proc` mounts stacked at the
+/// place.
+#[test]
+fn a_mount_in_a_process_directory_covers_from_the_place_the_table_names_the_proc_mount_at() {
+    let fixture = respelled();
+    let host = &fixture.host;
+    let covered = |id: &str, rows: &str| {
+        fs::write(
+            host.proc.join(super::identity::PLANTED_BASE),
+            format!("{id}\n"),
+        )
+        .unwrap();
+        fixture.table(&format!(
+            "{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{rows}"
+        ));
+        let text = host.mount_table().unwrap();
+        let mounts = super::identity::Mounts::of(&text, host);
+        host.process_covered(&mounts.expect("premise: the table's check passes"))
+    };
+    let upper = "23 22 0:24 / /host/proc rw - proc proc rw\n";
+    let table = |on: u64| format!("24 {on} 0:40 / /host/proc/4242/fd rw - tmpfs tmpfs rw\n");
+    for (id, rows, expected, layout) in [
+        ("22", String::new(), false, "no mount below proc"),
+        ("22", table(22), true, "a mount at a descriptor table"),
+        (
+            "22",
+            "24 22 0:40 / /host/proc/4242 rw - tmpfs tmpfs rw\n".to_owned(),
+            true,
+            "a mount at a process's directory",
+        ),
+        (
+            "22",
+            "24 22 0:41 / /host/proc/sys/fs/binfmt_misc rw - binfmt_misc binfmt_misc rw\n"
+                .to_owned(),
+            false,
+            "a mount outside every process's directory",
+        ),
+        (
+            "23",
+            format!("{upper}{}", table(23)),
+            true,
+            "a mount at a descriptor table on the upper of two whole proc mounts",
+        ),
+        (
+            "23",
+            format!("{upper}{}", table(22)),
+            false,
+            "a mount at a descriptor table on the lower of two whole proc mounts",
+        ),
+    ] {
+        assert_eq!(
+            covered(id, &rows),
+            expected,
+            "{layout}, the proc mount named in another case than the base's canonical name"
+        );
+    }
+}
+
+/// A `statx` record that reports the mount ID and the root attribute and no inode still names the mount whose root
+/// a base is, and gives no place for the base's directory. The scan of the process directories takes its second
+/// place from that mount alone, so under such a record it still sees a mount in a process's directory that the
+/// table names from the mount's place. The cover rule holds the directory it walks from to the base as spelled by
+/// mount ID and inode, so under the same record it counts an entry as covered. The case withholds the inode on its
+/// own thread; with every field reported the entry reads and the scan answers the same.
+#[test]
+fn a_record_with_no_inode_keeps_the_mount_s_place_for_the_process_scan_and_covers_an_entry() {
+    let fixture = respelled();
+    let host = &fixture.host;
+    let planted = super::identity::PLANTED_BASE;
+    fs::write(host.sys.join(planted), "21\n").unwrap();
+    fs::write(host.proc.join(planted), "22\n").unwrap();
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    let read = |rows: &str| {
+        fixture.table(&format!(
+            "{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{rows}"
+        ));
+        let text = host.mount_table().unwrap();
+        let mounts = super::identity::Mounts::of(&text, host);
+        let mounts = mounts.expect("premise: the table's check passes");
+        let shown = host.shown(&mounts, &boot).map(drop);
+        (
+            host.process_covered(&mounts),
+            shown.map_err(|error| error.kind()),
+        )
+    };
+    let inside = "24 22 0:40 / /host/proc/4242/fd rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        (read(""), read(inside)),
+        ((false, Ok(())), (true, Ok(()))),
+        "control: every field reported, no mount below proc and a mount at a descriptor table"
+    );
+    super::held_directory::UNREPORTED.set(libc::STATX_INO);
+    let unreported = (read(""), read(inside));
+    super::held_directory::UNREPORTED.set(0);
+    let covered = Err(io::ErrorKind::Other);
+    assert_eq!(
+        unreported,
+        ((false, covered), (true, covered)),
+        "the inode not reported, no mount below proc and a mount at a descriptor table"
+    );
+}
+
+/// The in-use check refuses a controller where a mount covers a process's directory below a `proc` mount the table
+/// names under another spelling than the base's canonical name: the cover test refuses it under its own label,
+/// ahead of the process readings. The control row is the same table without that mount, which the check passes.
+/// The control reads the result of the process walk, which runs only in the initial user namespace and with the
+/// capability to trace every process. On a host without them the check refuses the control under the capability's
+/// label, so the case judges only on a host where the walk runs.
+#[test]
+fn the_in_use_check_refuses_a_mount_in_a_process_directory_below_a_respelled_proc_mount() {
+    let fixture = respelled();
+    let host = &fixture.host;
+    let planted = super::identity::PLANTED_BASE;
+    fs::write(host.sys.join(planted), "21\n").unwrap();
+    fs::write(host.proc.join(planted), "22\n").unwrap();
+    let check = |rows: &str| {
+        fixture.table(&format!(
+            "{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{rows}"
+        ));
+        host.check_unused("nvme1n1").map(drop)
+    };
+    assert_eq!(
+        check(""),
+        Ok(()),
+        "control: no mount below proc, each base's mount named in another case than its canonical name"
+    );
+    assert_eq!(
+        check("24 22 0:40 / /host/proc/4242/fd rw - tmpfs tmpfs rw\n"),
+        Err(IdentityError::Unverifiable("processes-covered")),
+        "a mount at a descriptor table, named from the place of the proc mount"
+    );
+}
+
+/// The ID of the mount `directory` stands on, as procfs reports it for a descriptor opened on the directory.
+fn mount_of(directory: &Path) -> u64 {
+    let held = File::open(directory).unwrap();
+    let info = format!("/proc/thread-self/fdinfo/{}", held.as_raw_fd());
+    let info = fs::read_to_string(info).unwrap();
+    (info.lines())
+        .find_map(|line| line.strip_prefix("mnt_id:\t"))
+        .expect("premise: procfs reports the descriptor's mount ID")
+        .parse()
+        .unwrap()
+}
+
+/// Outside a fixture the record that answers for a base with none at its name is the one that carries the ID of the
+/// mount whose root `statx` reports the base as spelled to be. The running host's `/sys` is the root of its `sysfs`
+/// mount, so a host with that base and a stand-in table shows an entry below it where the table names that mount
+/// by its ID as a whole `sysfs` at a place spelled otherwise, here `/SYS`. The entry counts as covered with a
+/// mount over it below that place, with a mount of another kind under that ID, and with no record of that ID. A
+/// plain directory is no mount's root. A `proc` base that is one reads the boot ID where the table names the mount
+/// that holds the directory as a whole `proc` at the directory's own name, the standing rule for a mount at the
+/// base, and counts it as covered where the table names that mount at a place spelled otherwise: the record's
+/// place is then no origin for the entry. The assertions on `/sys` read the rule's verdict and no file's text.
+#[test]
+fn a_base_outside_a_fixture_with_no_record_at_its_name_shows_an_entry_only_as_a_mount_s_root() {
+    let fixture = Fixture::new(4096);
+    let checked = |host: &Host, rows: &str| {
+        fixture.file("proc/thread-self/mountinfo", rows);
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    let live = Host {
+        root: PathBuf::from("/"),
+        sys: PathBuf::from("/sys"),
+        file_nodes: false,
+        ..fixture.host.clone()
+    };
+    let on = mount_of(&live.sys);
+    let running = fs::read_to_string("/proc/thread-self/mountinfo").unwrap();
+    let rooted = super::identity::records(&running).flatten().any(|mount| {
+        mount.id == on && mount.at == "/sys" && mount.kind == "sysfs" && mount.root == "/"
+    });
+    assert!(
+        rooted,
+        "premise: the running host's table names the mount of /sys, {on}, as a whole sysfs at /sys"
+    );
+    let (other, omitted) = (on + 1, on + 2);
+    let entry = live.sys.join("devices");
+    let whole = format!("{on} {omitted} 0:25 / /SYS rw - sysfs sysfs rw\n");
+    for (rows, shown, layout) in [
+        (
+            whole.clone(),
+            true,
+            "a whole sysfs under the base's mount ID",
+        ),
+        (
+            format!("{whole}{other} {on} 0:40 / /SYS/devices rw - tmpfs tmpfs rw\n"),
+            false,
+            "a whole sysfs under the base's mount ID, a mount over the entry",
+        ),
+        (
+            format!("{on} {omitted} 0:40 / /SYS rw - tmpfs tmpfs rw\n"),
+            false,
+            "a mount of another kind under the base's mount ID",
+        ),
+        (
+            format!("{other} {omitted} 0:25 / /SYS rw - sysfs sysfs rw\n"),
+            false,
+            "a whole sysfs under another mount ID, no record of the base's",
+        ),
+    ] {
+        checked(&live, &rows);
+        assert_eq!(
+            live.kernel(&entry).is_ok(),
+            shown,
+            "{layout}, at a place spelled otherwise than the base's name"
+        );
+    }
+    let plain = Host {
+        root: PathBuf::from("/"),
+        file_nodes: false,
+        ..fixture.host.clone()
+    };
+    let named = fs::canonicalize(&plain.proc).unwrap();
+    let named = named
+        .to_str()
+        .expect("premise: a scratch path of plain text");
+    assert!(
+        !named.contains([' ', '\\', '\t', '\n']),
+        "premise: the table names {named} with no escape"
+    );
+    let otherwise = format!("{}/PROC", named.strip_suffix("/proc").expect("premise"));
+    let held = mount_of(&plain.proc);
+    let boot = plain.proc.join("sys/kernel/random/boot_id");
+    for (at, read, layout) in [
+        (named, Some(BOOT), "at the directory's own name"),
+        (otherwise.as_str(), None, "at a place spelled otherwise"),
+    ] {
+        checked(
+            &plain,
+            &format!("{held} {} 0:24 / {at} rw - proc proc rw\n", held + 2),
+        );
+        assert_eq!(
+            plain.kernel_text(&boot).as_deref(),
+            read,
+            "a plain directory, the mount that holds it named as a whole proc {layout}"
+        );
+    }
+}
+
+/// The rule walks an entry from the directory its table first resolved the base to and keeps that name for the
+/// table's life, and the read starts at the base as spelled. A verdict answers for the read only where the two are
+/// one directory, by mount ID and inode. A base link that names the whole `sysfs` for one call and a directory
+/// inside that mount for the next stands on the same mount under both, so the mount's ID ties nothing: the second
+/// call on the same table counts its entry as covered, as the same call does on a table read afresh, where the
+/// base is no mount's root. The entry exists at both, so the refusal is the rule's and no absent file's. The
+/// control makes both calls with the link unchanged. The host has the running host's root and no fixture seam, so
+/// each mount ID and each inode is the kernel's.
+#[test]
+fn a_base_link_that_leaves_the_directory_its_table_walks_from_is_covered() {
+    let fixture = Fixture::new(4096);
+    let link = fixture.root.join("base");
+    let live = Host {
+        root: PathBuf::from("/"),
+        sys: link.clone(),
+        file_nodes: false,
+        ..fixture.host.clone()
+    };
+    let on = mount_of(Path::new("/sys"));
+    let running = fs::read_to_string("/proc/thread-self/mountinfo").unwrap();
+    let rooted = super::identity::records(&running).flatten().any(|mount| {
+        mount.id == on && mount.at == "/sys" && mount.kind == "sysfs" && mount.root == "/"
+    });
+    assert!(
+        rooted,
+        "premise: the running host's table names the mount of /sys, {on}, as a whole sysfs at /sys"
+    );
+    let rows = format!("{on} {} 0:25 / /sys rw - sysfs sysfs rw\n", on + 2);
+    let table =
+        || super::identity::Mounts::of(&rows, &live).expect("premise: the table's check passes");
+    let names = |target: &str| {
+        if fs::symlink_metadata(&link).is_ok() {
+            fs::remove_file(&link).unwrap();
+        }
+        symlink(target, &link).unwrap();
+    };
+    let refused = |shown: io::Result<&Path>| {
+        shown.is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
+    };
+    let (first, kept, moved) = (
+        link.join("devices"),
+        link.join("kernel/mm"),
+        link.join("mm"),
+    );
+    names("/sys");
+    let mounts = table();
+    assert!(
+        live.shown(&mounts, &first).is_ok(),
+        "premise: the first call, the link on the whole sysfs"
+    );
+    assert!(
+        live.shown(&mounts, &kept).is_ok(),
+        "control: the second call on the same table, the link unchanged"
+    );
+    let mounts = table();
+    assert!(
+        live.shown(&mounts, &first).is_ok(),
+        "premise: the first call, the link on the whole sysfs"
+    );
+    names("/sys/kernel");
+    assert!(
+        fs::symlink_metadata(&moved).is_ok(),
+        "premise: the entry exists below the directory the link now names"
+    );
+    assert!(
+        refused(live.shown(&mounts, &moved)),
+        "the second call on the same table, the link on a directory inside the mount"
+    );
+    assert!(
+        refused(live.shown(&table(), &moved)),
+        "the same call on a table read afresh"
+    );
+}
+
+/// The mount-root attribute counts only where the kernel reports it. A `statx` record whose attribute mask lacks
+/// the bit gives no mount, whether the bit itself reads set or clear: an unreported attribute is read neither as a
+/// root nor as no root, and the rule that asks refuses. A reported bit that is clear gives no mount either, and a
+/// reported bit that is set gives the record's mount ID. The mount ID counts only where the kernel reports it as
+/// well: a record whose mask lacks the mount ID gives no mount under a reported and set attribute, since the field
+/// then holds no ID of the kernel's.
+#[test]
+fn a_mount_root_attribute_the_kernel_does_not_report_names_no_mount() {
+    let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).unwrap();
+    let mount_root = |identified: bool, mask: u64, attributes: u64| {
+        // SAFETY: `statx` holds integers alone, so the zeroed record is initialized.
+        let mut found = unsafe { std::mem::MaybeUninit::<libc::statx>::zeroed().assume_init() };
+        if identified {
+            found.stx_mask = libc::STATX_MNT_ID;
+        }
+        found.stx_mnt_id = 41;
+        found.stx_attributes_mask = mask;
+        found.stx_attributes = attributes;
+        super::identity::mount_root(&found)
+    };
+    for (identified, mask, attributes, mount, layout) in [
+        (true, root, root, Some(41), "reported and set"),
+        (true, root, 0, None, "reported and clear"),
+        (true, 0, root, None, "not reported, the bit set"),
+        (true, 0, 0, None, "not reported, the bit clear"),
+        (
+            true,
+            !root,
+            u64::MAX,
+            None,
+            "every other attribute reported, every bit set",
+        ),
+        (
+            false,
+            root,
+            root,
+            None,
+            "reported and set, the mount ID not reported",
+        ),
+    ] {
+        assert_eq!(
+            mount_root(identified, mask, attributes),
+            mount,
+            "the mount-root attribute {layout}"
+        );
     }
 }
 
@@ -8265,7 +10225,7 @@ fn a_mount_in_a_process_directory_covers_where_path_lookup_reaches_it() {
         Ok(()),
         "premise: two whole procfs mounts at /proc"
     );
-    let covered = Err(IdentityError::Unverifiable("processes"));
+    let covered = Err(IdentityError::Unverifiable("processes-covered"));
     for (parent, expected) in [(23, covered.clone()), (22, Ok(()))] {
         let tmpfs = format!("24 {parent} 0:40 / /proc/4242/fd rw - tmpfs tmpfs rw\n");
         assert_eq!(check(&tmpfs), expected, "a tmpfs on procfs {parent}");
@@ -8652,7 +10612,7 @@ fn a_cover_recorded_at_the_resolved_path_of_a_linked_proc_base_is_seen() {
         );
         assert_eq!(
             check(linked, "tmpfs /proc/4242/fd tmpfs rw 0 0\n"),
-            Err(IdentityError::Unverifiable("processes")),
+            Err(IdentityError::Unverifiable("processes-covered")),
             "a mount inside a process's directory, proc linked: {linked}"
         );
     }
@@ -8746,4 +10706,60 @@ fn a_held_configfs_directory_counts_only_as_the_root_of_its_listed_mount() {
         Err(IdentityError::Unverifiable("configfs")),
         "a held directory of another mount ID"
     );
+}
+
+#[test]
+fn a_table_case_s_body_outside_a_one_case_child_panics_ahead_of_its_threads() {
+    const ID: &str = "bind::identity_tests::a_table_case_s_body_outside_a_one_case_child_panics_ahead_of_its_threads";
+    const UNMARKED: &str = "KESTRIKE_IDENTITY_TESTS_UNMARKED";
+    const BOUND: Duration = Duration::from_secs(20);
+    static OUTLASTED: kept_threads::Kept<()> = kept_threads::Kept::new();
+    if std::env::var_os(UNMARKED).is_none() {
+        let env = [(UNMARKED, OsStr::new("1"))];
+        let child = exact_child::ExactChild::spawn_under("env", &["-u", "EXACT_CHILD"], ID, &env);
+        let child = child.expect("the unmarked process starts");
+        let outcome = child.finish(std::time::Instant::now() + CHILD_DEADLINE);
+        assert!(exact_child::credited(ID, &outcome), "{outcome:?}");
+        return;
+    }
+    exact_child::report(&exact_child::entered(ID));
+    let bodies: [(&str, fn()); 2] = [
+        (
+            "the shared table",
+            a_thread_sharing_the_leader_s_table_is_read_through_the_leader,
+        ),
+        (
+            "the kept share",
+            a_share_is_kept_only_while_the_thread_uses_the_leader_s_table,
+        ),
+    ];
+    for (named, body) in bodies {
+        let (told, ended) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            refuse_new_threads();
+            let refused = std::panic::catch_unwind(body).err();
+            let text = refused.and_then(|refused| {
+                let text = refused
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned());
+                text.or_else(|| refused.downcast_ref::<String>().cloned())
+            });
+            let _ = told.send(text);
+        });
+        let text = match ended.recv_timeout(BOUND) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                OUTLASTED.keep([worker]);
+                panic!("{named}: the body stayed past {BOUND:?}");
+            }
+            // A message means the worker reached its final send; a disconnect means the worker dropped the
+            // sole sender.
+            told => {
+                let ended = worker.join();
+                ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                told.unwrap_or_else(|_| panic!("{named}: the worker ended with no report"))
+            }
+        };
+        let refused = text.is_some_and(|text| text.contains("belongs in a one-case child"));
+        assert!(refused, "{named}");
+    }
 }

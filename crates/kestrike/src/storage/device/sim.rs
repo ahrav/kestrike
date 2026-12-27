@@ -197,13 +197,43 @@ pub(crate) struct Damage {
     pub digest: [u8; 32],
 }
 
-/// A driver call that unwinds instead of returning, before it queues or takes anything.
+/// The kind of driver call that [`SimControl::unwind_next`] makes unwind at its next call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unwind {
     Submit,
     Pick,
+    Pushed,
     /// [`Disk::lost`]. The device counts the query, then unwinds.
     LossQuery,
+    Quiesce,
+    Service,
+    Drained,
+}
+
+/// A pick that delivers a device completion arms the act scripted by [`SimControl::at_sample`] for the next call to [`SimControl::sampled_now`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AtSample {
+    /// The device latches its loss.
+    Gone,
+    /// The device's next [`Disk::lost`] query unwinds.
+    UnwindLossQuery,
+}
+
+/// When a pick delivers a device completion, the volume's next deadline sample triggers the act scripted by [`SimControl::at_sample`].
+pub(crate) struct Sampled {
+    control: SimControl,
+    clock: Box<dyn crate::storage::ServingClock>,
+}
+
+impl crate::storage::ServingClock for Sampled {
+    fn now_us(&self) -> Option<u64> {
+        self.control.sampled_now();
+        self.clock.now_us()
+    }
+
+    fn clear_suspend(&mut self) {
+        self.clock.clear_suspend();
+    }
 }
 
 /// How the device answers a quiesce request.
@@ -503,6 +533,8 @@ struct Command {
     progress: Progress,
     /// Kept out of every tick and ready set until released.
     held: bool,
+    /// An unrung command waits for the device's doorbell before it becomes ready for `Execute` or `Post`.
+    unrung: bool,
     /// Applied when the command executes.
     fault: Option<Fault>,
     /// The device's count of commands it accepted before this one.
@@ -541,7 +573,7 @@ impl Command {
 
     /// Whether the command belongs to the `Execute` or `Post` ready set on a running device at device time `now`: the one readiness rule the seeded tick and the selection seam share. Admission readiness belongs to posted records.
     fn ready_for(&self, stage: Stage, now: u64) -> bool {
-        let open = !self.held && self.due(now);
+        let open = !self.held && !self.unrung && self.due(now);
         match stage {
             Stage::Execute => open && self.progress == Progress::Waiting,
             Stage::Post => open && !matches!(self.progress, Progress::Omitted(_)),
@@ -608,13 +640,19 @@ struct Core {
     footprint: Footprint,
     /// The next driver call of this kind unwinds.
     unwind: Option<Unwind>,
+    /// The calls of the scripted kind that pass before the one that unwinds.
+    unwind_skips: usize,
     halted: bool,
     gone: bool,
     /// [`Core::turn_gone`] publishes the device's `gone` transition through the word returned by [`Disk::loss_word`].
     loss: super::disk::LossLatch,
     latch: bool,
     latch_pick: bool,
+    /// The next refused submit marks the device gone before returning the original refusal.
+    latch_refusal: bool,
     latch_read: Option<usize>,
+    /// The act `at_sample` scripted, and whether a pick delivered a device completion after the script.
+    at_sample: Option<(AtSample, bool)>,
     /// The last pick delivered every open posted completion.
     drained: bool,
     quiesce: QuiesceMode,
@@ -623,6 +661,9 @@ struct Core {
     events: VecDeque<Event>,
     capture: Capture,
     capture_bound: usize,
+    /// The count of captured events at the device's first loss latch since the capture was last emptied.
+    lost_at: Option<usize>,
+    stopped: bool,
     /// Events the ring dropped to make room, over the device's life.
     evicted: u64,
     /// Calls the disk half received: submits, picks, services and quiesces.
@@ -803,9 +844,69 @@ fn garble(sector: &mut [u8], choice: &mut SplitMix64) {
     }
 }
 
-/// Fresh zeroed media of `capacity` bytes.
+/// `Fill` specifies the initial contents of simulated media.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fill {
+    Zero,
+    /// The fill starts with `zeroed` zero bytes, then continues with bytes generated from `seed`.
+    Seeded {
+        seed: u64,
+        zeroed: usize,
+    },
+}
+
+impl Fill {
+    const NEW_VOLUME: u64 = 0x0E57_F111_5EED_0600;
+    pub(crate) const RANDOM: Self = Self::seeded(0);
+    pub(crate) const ONE_ZERO_BLOCK: Self = Self::seeded(4096);
+    pub(crate) const FOUR_ZERO_BLOCKS: Self = Self::seeded(16_384);
+    /// The zero prefixes span one, two, and four 512-byte sectors, respectively.
+    pub(crate) const ZERO_SECTORS: [Self; 3] =
+        [Self::seeded(512), Self::seeded(1024), Self::seeded(2048)];
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Zero,
+        Self::RANDOM,
+        Self::ONE_ZERO_BLOCK,
+        Self::FOUR_ZERO_BLOCKS,
+        Self::ZERO_SECTORS[0],
+        Self::ZERO_SECTORS[1],
+        Self::ZERO_SECTORS[2],
+    ];
+
+    const fn seeded(zeroed: usize) -> Self {
+        Self::Seeded {
+            seed: Self::NEW_VOLUME,
+            zeroed,
+        }
+    }
+
+    /// `hold` sets the calling thread's fill for [`media`]. Dropping the guard restores the fill it replaced.
+    pub(crate) fn hold(self) -> Filled {
+        Filled(FILL.replace(self))
+    }
+}
+
+thread_local! {
+    static FILL: std::cell::Cell<Fill> = const { std::cell::Cell::new(Fill::Zero) };
+}
+
+#[must_use = "the guard's drop restores the fill it replaced"]
+pub(crate) struct Filled(Fill);
+
+impl Drop for Filled {
+    fn drop(&mut self) {
+        FILL.set(self.0);
+    }
+}
+
+/// [`media`] initializes `capacity` bytes using the calling thread's [`Fill`], initially [`Fill::Zero`].
 pub(crate) fn media(capacity: u64) -> Media {
-    Rc::new(RefCell::new(vec![0; usize::try_from(capacity).unwrap()]))
+    let mut bytes = vec![0; usize::try_from(capacity).unwrap()];
+    if let Fill::Seeded { seed, zeroed } = FILL.get() {
+        let from = zeroed.min(bytes.len());
+        garble(&mut bytes[from..], &mut SplitMix64::new(seed));
+    }
+    Rc::new(RefCell::new(bytes))
 }
 
 /// Substitutes the medium under `media`'s name with a copy of `with`'s bytes: every device over `media` reads the
@@ -817,6 +918,7 @@ pub(crate) fn media(capacity: u64) -> Media {
 /// When `media` and `with` share an allocation, `substitute` returns before checking `devices`. Otherwise,
 /// `substitute` panics if the lengths differ, if any named device uses a different medium, or if
 /// `Rc::strong_count(media) != 1 + devices.len()`.
+/// When `media` and `with` refer to distinct allocations, `substitute` panics if `devices` repeats a device or a named device has a command in `pending` or `posted`.
 pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
     if Rc::ptr_eq(media, with) {
         return;
@@ -844,14 +946,14 @@ pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
     assert_eq!(
         Rc::strong_count(media),
         1 + devices.len(),
-        "every device over the substituted medium is named"
+        "the substituted medium has one strong reference for the caller and one for each named device"
     );
     assert!(
         devices.iter().all(|device| {
             let core = device.0.borrow();
             core.pending.is_empty() && core.posted.is_empty()
         }),
-        "every named device has delivered each command it accepted"
+        "every named device has empty pending and posted queues"
     );
     media.borrow_mut().copy_from_slice(&with.borrow());
     for device in devices {
@@ -904,12 +1006,15 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         injected: 0,
         footprint,
         unwind: None,
+        unwind_skips: 0,
         halted: false,
         gone: false,
         loss: super::disk::LossLatch::default(),
         latch: false,
         latch_pick: false,
+        latch_refusal: false,
         latch_read: None,
+        at_sample: None,
         drained: false,
         // EBS's block size, so reads end at a record's last sector rather than its last unit.
         block_size: SECTOR as u32,
@@ -920,6 +1025,8 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
             overflow: false,
             accepted: 0,
         },
+        lost_at: None,
+        stopped: false,
         capture_bound: CAPTURE_BOUND,
         evicted: 0,
         calls: 0,
@@ -1022,6 +1129,9 @@ impl Drop for Restore {
 
 impl Core {
     fn turn_gone(&mut self) {
+        if !self.gone && self.lost_at.is_none() {
+            self.lost_at = Some(self.capture.events.len());
+        }
         self.gone = true;
         self.loss.latch();
     }
@@ -1301,6 +1411,9 @@ impl Core {
                 reason: refused.reason,
                 origin,
             });
+            if std::mem::take(&mut self.latch_refusal) {
+                self.turn_gone();
+            }
             return Err(refused);
         }
         self.pending.push(Command {
@@ -1310,6 +1423,7 @@ impl Core {
             memory,
             progress: Progress::Waiting,
             held: false,
+            unrung: false,
             fault: None,
             ordinal: self.ordinals,
             delay: None,
@@ -1332,8 +1446,13 @@ impl Core {
         Ok(())
     }
 
-    /// Unwinds when the next call of kind `at` was scripted to; `resume_unwind` skips the panic hook, so the test output stays clean.
+    /// Unwinds when the next call of kind `at` was scripted to, behind the calls of that kind it was scripted to let
+    /// pass; `resume_unwind` skips the panic hook, so the test output stays clean.
     fn unwind_at(&mut self, at: Unwind) {
+        if self.unwind == Some(at) && self.unwind_skips > 0 {
+            self.unwind_skips -= 1;
+            return;
+        }
         if self.unwind.take_if(|scripted| *scripted == at).is_some() {
             std::panic::resume_unwind(Box::new("the driver unwound"));
         }
@@ -1557,6 +1676,7 @@ impl Core {
             self.log(Event::WrittenBack(token));
         }
         self.log(Event::Stopped);
+        self.stopped = true;
     }
 
     fn covers(&self, posted: &Posted) -> bool {
@@ -1894,7 +2014,7 @@ impl Core {
     }
 }
 
-// SAFETY: I1 refused submits log no transfer and are never queued. I2 each accepted command is posted at most once and never after a reset; a held, delayed or halted command waits, a completion behind a closed gate waits for its admission, `DropCommand` and `DropCompletion` lose it on purpose, and an omission or an unqualified landing withholds its completion while the command stays pending, so a caller facing a missing completion keeps the memory owned until a proven stop. I3 every transfer and landing stays inside the command's range; a misdirection moves media against another device range and never another memory range. I4 in `Direct` mode the copy happens before the post, on the same thread. I5 delivery stops at the first refused push and keeps the completion in its place. I6 `Stopped` is returned only after the reset emptied both queues and marked the device gone, except under the hostile `FalseStopped` control, which `set_quiesce` admits only on a `Modeled` device, whose executions touch the host shadow and no memory; there late completions are still picked and later submits accepted, and a table sees them as stale or as new commands. I7 status and geometry pass through unchanged. I8 no bytes move outside an accepted command's range, except under a scripted misdirection, which moves media against one other device range that admission bounded inside the device and apart from the intended range, touches no memory beyond the command's own (I3), and restores the intended range through its guard before the post or an unwind. I9 only this disk half implements `Disk` and picks completions. I10 a scripted unwind happens before a submit queues its command or a pick takes a completion, so an unwound submit never touches its memory; the misdirection unwind fires inside a control-half execution (`execute`, `post`, `tick`, `execute_tick` or `select`), never inside a `Disk` method. I11 `single_reach` returns a statement only while a scripted one stands: after the control half's `state_single_reach`, before the next `quiesce`, on a device that is not gone; the statement names the scripted pair, the pair whose gate value `admit_medium` opens the medium for, and the test that scripts it answers for the one host's reach. The submit assert enforces the caller's token uniqueness against every pending command and posted completion. The control half's `inject` posts a completion the device did not produce, bypassing I2; it refuses a token the device still holds pending and a gone device, and a submit of an injected token panics while the injection is posted, so no execution touches memory a table returned on an injected completion.
+// SAFETY: I1 refused submits log no transfer and are never queued. I2 each accepted command is posted at most once and never after a reset; a held, delayed or halted command waits, a completion behind a closed gate waits for its admission, `DropCommand` and `DropCompletion` lose it on purpose, and an omission or an unqualified landing withholds its completion while the command stays pending, so a caller facing a missing completion keeps the memory owned until a proven stop. I3 every transfer and landing stays inside the command's range; a misdirection moves media against another device range and never another memory range. I4 in `Direct` mode the copy happens before the post, on the same thread. I5 delivery stops at the first refused push and keeps the completion in its place. I6 `Stopped` is returned only after the reset emptied both queues and marked the device gone, except under the hostile `FalseStopped` control, which `set_quiesce` admits only on a `Modeled` device, whose executions touch the host shadow and no memory; there late completions are still picked and later submits accepted, and a table sees them as stale or as new commands. I7 status and geometry pass through unchanged. I8 no bytes move outside an accepted command's range, except under a scripted misdirection, which moves media against one other device range that admission bounded inside the device and apart from the intended range, touches no memory beyond the command's own (I3), and restores the intended range through its guard before the post or an unwind. I9 only this disk half implements `Disk` and picks completions. I10 a scripted submit unwind happens before the submit queues its command, so an unwound submit never touches its memory; the misdirection unwind fires inside a control-half execution (`execute`, `post`, `tick`, `execute_tick` or `select`), never inside a `Disk` method. I11 `single_reach` returns a statement only while a scripted one stands: after the control half's `state_single_reach`, before the next `quiesce` that gets past its scripted unwind, on a device that is not gone; the statement names the scripted pair, the pair whose gate value `admit_medium` opens the medium for, and the test that scripts it answers for the one host's reach. I12 a scripted pick unwind happens before the pick takes a completion or after its delivery loop, and the loop removes each completion from the posted queue right behind its push, so a pushed completion is its token's one report and every other one stays posted for a later pick. A scripted quiesce or service unwind fires behind the call's count and before the call changes the device, and a scripted `drained` unwind changes nothing but its own script. The submit assert enforces the caller's token uniqueness against every pending command and posted completion. The control half's `inject` posts a completion the device did not produce, bypassing I2; it refuses a token the device still holds pending and a gone device, and a submit of an injected token panics while the injection is posted, so no execution touches memory a table returned on an injected completion.
 unsafe impl Disk for SimDisk {
     fn geometry(&self) -> DeviceGeometry {
         let core = self.0.borrow();
@@ -1954,6 +2074,9 @@ unsafe impl Disk for SimDisk {
                     if core.latch_read.take_if(latched).is_some() {
                         core.turn_gone();
                     }
+                    if let Some((_, picked)) = core.at_sample.as_mut() {
+                        *picked = true;
+                    }
                     core.capture(Captured::Delivered {
                         token: posted.completion.token,
                         status: posted.completion.status,
@@ -1969,16 +2092,21 @@ unsafe impl Disk for SimDisk {
                 core.turn_gone();
             }
         }
+        core.unwind_at(Unwind::Pushed);
         core.drained = !left;
     }
 
     /// Returns `true` if the last pick delivered every open posted completion, even where closed completions remain posted.
     fn drained(&self) -> bool {
-        self.0.borrow().drained
+        let mut core = self.0.borrow_mut();
+        core.unwind_at(Unwind::Drained);
+        core.drained
     }
 
     fn service(&mut self) {
-        self.0.borrow_mut().calls += 1;
+        let mut core = self.0.borrow_mut();
+        core.calls += 1;
+        core.unwind_at(Unwind::Service);
     }
 
     fn lost(&self) -> bool {
@@ -2021,6 +2149,7 @@ unsafe impl Disk for SimDisk {
     fn quiesce(&mut self) -> QuiesceStatus {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
+        core.unwind_at(Unwind::Quiesce);
         core.reach = match core.reach {
             Reach::Withheld(..) | Reach::Lapsed => Reach::Lapsed,
             Reach::Unstated | Reach::Admitted(..) => Reach::Unstated,
@@ -2044,6 +2173,22 @@ unsafe impl Disk for SimDisk {
     }
 }
 
+impl SimDisk {
+    pub(crate) fn leave_unrung(&mut self, token: CommandToken) {
+        let mut core = self.0.borrow_mut();
+        let at = core
+            .position(token)
+            .expect("the driver marks a command its device holds pending");
+        core.pending[at].unrung = true;
+    }
+
+    pub(crate) fn ring(&mut self) {
+        for command in &mut self.0.borrow_mut().pending {
+            command.unrung = false;
+        }
+    }
+}
+
 impl SimControl {
     /// The seed and the event ring, for assertion messages.
     pub(crate) fn describe(&self) -> String {
@@ -2062,6 +2207,59 @@ impl SimControl {
         }
     }
 
+    /// `delivered_status` returns the status of the latest captured completion for `token`.
+    ///
+    /// # Panics
+    ///
+    /// `delivered_status` panics when the capture overflowed.
+    pub(crate) fn delivered_status(&self, token: CommandToken) -> Option<DeviceStatus> {
+        let core = self.0.borrow();
+        assert!(
+            !core.capture.overflow,
+            "the capture holds every device event"
+        );
+        core.capture
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match *event {
+                Captured::Delivered { token: of, status } if of == token => Some(status),
+                _ => None,
+            })
+    }
+
+    /// `submitted_write_len` returns the byte length of the captured write submit for `token`.
+    ///
+    /// # Panics
+    ///
+    /// `submitted_write_len` panics when the capture overflowed.
+    pub(crate) fn submitted_write_len(&self, token: CommandToken) -> Option<u32> {
+        let core = self.0.borrow();
+        assert!(
+            !core.capture.overflow,
+            "the capture holds every device event"
+        );
+        core.capture.events.iter().find_map(|event| match *event {
+            Captured::Submitted {
+                token: of,
+                operation: Operation::Write,
+                device,
+                ..
+            } if of == token => Some(device.byte_len()),
+            _ => None,
+        })
+    }
+
+    /// `lost_at` returns the captured event count at the device's first loss latch since the capture was last emptied.
+    pub(crate) fn lost_at(&self) -> Option<usize> {
+        self.0.borrow().lost_at
+    }
+
+    /// `stopped` returns whether a reset of the device completed since its last rebase.
+    pub(crate) fn stopped(&self) -> bool {
+        self.0.borrow().stopped
+    }
+
     /// Lowers the capture's bound, the most events it holds before flagging overflow, to at most its reserved room.
     pub(crate) fn set_capture_bound(&self, bound: usize) {
         self.0.borrow_mut().capture_bound = bound.min(CAPTURE_BOUND);
@@ -2072,6 +2270,7 @@ impl SimControl {
         let mut core = self.0.borrow_mut();
         core.capture.events.clear();
         core.capture.overflow = false;
+        core.lost_at = None;
     }
 
     /// Restarts the device's event log, capture, command counts and acceptance ordinals as for a device whose life begins now, for a test that observes only the commands after a volume's bootstrap; the clock continues.
@@ -2093,6 +2292,8 @@ impl SimControl {
         core.events.clear();
         core.capture.events.clear();
         core.capture.overflow = false;
+        core.lost_at = None;
+        core.stopped = false;
         core.evicted = 0;
         core.calls = 0;
         core.loss_queries = 0;
@@ -2269,6 +2470,14 @@ impl SimControl {
         if let Some(at) = core.position(token) {
             core.pending[at].held = false;
         }
+    }
+
+    pub(crate) fn unrung(&self) -> Vec<CommandToken> {
+        let core = self.0.borrow();
+        (core.pending.iter())
+            .filter(|command| command.unrung)
+            .map(|command| command.token)
+            .collect()
     }
 
     fn panic(&self, refusal: ScriptRefusal) -> ! {
@@ -2595,7 +2804,19 @@ impl SimControl {
 
     /// Makes the next driver call of kind `at` unwind; `None` disarms a scripted unwind.
     pub(crate) fn unwind_next(&self, at: Option<Unwind>) {
-        self.0.borrow_mut().unwind = at;
+        self.unwind_after(0, at);
+    }
+
+    /// Makes a driver call of kind `at` unwind once `skips` calls of that kind passed; `None` disarms a scripted
+    /// unwind.
+    pub(crate) fn unwind_after(&self, skips: usize, at: Option<Unwind>) {
+        let mut core = self.0.borrow_mut();
+        (core.unwind, core.unwind_skips) = (at, skips);
+    }
+
+    pub(crate) fn scripted_unwind(&self) -> (Option<Unwind>, usize) {
+        let core = self.0.borrow();
+        (core.unwind, core.unwind_skips)
     }
 
     /// Sets the block size the geometry reports, for a table built afterwards.
@@ -2647,6 +2868,35 @@ impl SimControl {
 
     pub(crate) fn latch_gone_at_pick(&self) {
         self.0.borrow_mut().latch_pick = true;
+    }
+
+    /// The next refused submit marks the device gone before returning the original refusal.
+    pub(crate) fn latch_gone_at_refusal(&self) {
+        self.0.borrow_mut().latch_refusal = true;
+    }
+
+    /// Scripts `act` for the first call to [`sampled_now`](Self::sampled_now) after a pick delivers a device completion; a call before that pick leaves it scripted.
+    pub(crate) fn at_sample(&self, act: AtSample) {
+        self.0.borrow_mut().at_sample = Some((act, false));
+    }
+
+    pub(crate) fn sampled(&self, clock: Box<dyn crate::storage::ServingClock>) -> Sampled {
+        Sampled {
+            control: self.clone(),
+            clock,
+        }
+    }
+
+    /// `sampled_now` consumes and applies the scripted act if a pick has delivered a device completion since [`at_sample`](Self::at_sample) scripted it.
+    pub(crate) fn sampled_now(&self) {
+        let mut core = self.0.borrow_mut();
+        match core.at_sample.take_if(|(_, picked)| *picked) {
+            Some((AtSample::Gone, _)) => core.turn_gone(),
+            Some((AtSample::UnwindLossQuery, _)) => {
+                (core.unwind, core.unwind_skips) = (Some(Unwind::LossQuery), 0);
+            }
+            None => {}
+        }
     }
 
     /// The device latches loss while delivering the `nth` read completion.

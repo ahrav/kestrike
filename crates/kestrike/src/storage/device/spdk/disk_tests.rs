@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use spdk_sys as sys;
@@ -14,7 +15,7 @@ use spdk_sys as sys;
 use super::super::disk::{CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus};
 use super::super::geometry::DeviceRange;
 use super::super::status::DeviceStatus;
-use super::disk::{CanaryError, SpdkDisk, attached};
+use super::disk::{CanaryError, SCRIPTED_DEVICE, SpdkDisk, attached};
 use super::limits::{Limits, NamespaceFacts, completion_cap};
 use super::native::Native;
 use super::statistics::StatisticsFailure;
@@ -51,7 +52,22 @@ pub(crate) enum Call {
     Free,
     Detach,
     LogPage,
+    /// The driver's own Get Log Page of the Changed Namespace List.
+    ChangedList,
     GetFeature,
+    SetFeature,
+    Requested,
+}
+
+impl Call {
+    /// Whether `self` is a call a pick may make: an I/O-queue submit or completion poll, the controller's
+    /// failure-flag read, or the PCI device's removal-flag read.
+    pub(super) fn of_an_io_pick(self) -> bool {
+        matches!(
+            self,
+            Self::Submit | Self::Poll | Self::Failed | Self::Requested
+        )
+    }
 }
 
 /// One I/O-queue submit as the driver called it: the operation, the namespace, qpair and host pointer it passed, the sector address and count, the callback and its argument, and the result the script answered. A reservation command logs as a non-write with a zero sector range.
@@ -121,19 +137,23 @@ pub(super) struct Script {
     pub(super) detaching: Option<Box<dyn FnOnce()>>,
     /// The next connect runs the callback once it has recorded its options, before it answers.
     connecting: Option<Box<dyn FnOnce()>>,
+    /// The next disconnect, the call that starts a controller's disable, runs the callback before it answers.
+    disconnecting: Option<Box<dyn FnOnce()>>,
+    /// The next call matching the stored `Call` waits on [`Paused`] after `record` logs it.
+    entering: Option<(Call, Paused)>,
     /// Raw NVMe status words for the next completions; an empty queue answers success.
     pub(super) status: VecDeque<u16>,
     /// Accepted log-page commands awaiting an admin poll: callback, argument and payload.
     admin: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
     /// When `log_page_held` is true, admin polls leave accepted log-page commands queued. A successful detach runs
     /// their callbacks.
-    log_page_held: bool,
+    pub(super) log_page_held: bool,
     /// The page an admin poll copies into each completed log-page command's payload.
-    page: Option<Box<[u8; 4096]>>,
+    pub(super) page: Option<Box<[u8; 4096]>>,
     /// Results for the next log-page submits; an empty queue answers 0.
-    log_page_rc: VecDeque<i32>,
+    pub(super) log_page_rc: VecDeque<i32>,
     /// Raw NVMe status words for the next log-page completions; an empty queue answers success.
-    admin_status: VecDeque<u16>,
+    pub(super) admin_status: VecDeque<u16>,
     /// Results for the next admin polls in place of the completed count.
     pub(super) admin_rc: VecDeque<i32>,
     /// Queued I/O callbacks, oldest first, each admin poll runs with success status; the count persists across polls until a test resets it.
@@ -143,7 +163,8 @@ pub(super) struct Script {
     /// Results for the next completion polls in place of the completed count, each with whether the poll runs its callbacks first; an empty queue runs them and answers the count.
     pub(super) poll: VecDeque<(i32, bool)>,
     pub(super) poll_limits: Vec<u32>,
-    pub(super) spend: VecDeque<u32>,
+    /// `children` is a scripted count of completion entries that a poll reaps ahead of the queued callbacks. A callback-running poll reaps up to `limit.min(qpair_cap())` of them. Each contributes one to the default return count; a scripted `rc` overrides that count.
+    pub(super) children: u32,
     pub(super) poll_returns: Vec<i32>,
     /// The I/O qpair's entry count.
     pub(super) entries: Option<u32>,
@@ -153,12 +174,21 @@ pub(super) struct Script {
     pub(super) finished: VecDeque<usize>,
     /// Answers for the next failure-flag reads; an empty queue answers false.
     pub(super) failed: VecDeque<bool>,
+    /// Each removal-flag read on this thread returns `requested`, which defaults to `false`.
+    pub(super) requested: bool,
+    /// `one_controller()` returns this thread's scripted value.
+    pub(super) one_controller: bool,
+    /// When set, the next completion poll clears the flag and unwinds after the call log records it.
+    pub(super) poll_unwinds: bool,
     /// Results for the next disconnects; an empty queue answers 0.
     pub(super) disconnect: VecDeque<i32>,
     /// CC and CSTS words for the next register reads; an empty queue reads a disabled controller.
     pub(super) registers: VecDeque<(u32, u32)>,
     /// The controller Identify data attach reads; `None` answers a null pointer.
     pub(super) controller: Option<Box<sys::spdk_nvme_ctrlr_data>>,
+    /// Whether a connect that answers null adds one to `kept`.
+    pub(super) keeps: bool,
+    pub(super) kept: u64,
     /// The namespace Identify data attach reads; `None` answers a null pointer.
     pub(super) namespace_data: Option<Box<sys::spdk_nvme_ns_data>>,
     /// The PCI vendor and device IDs attach reads.
@@ -191,6 +221,20 @@ pub(super) struct Script {
     pub(super) feature_held: bool,
     /// Accepted Get Features commands awaiting an admin poll: callback, argument and payload.
     pub(super) features: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
+    /// The 16 payload bytes of each Set Features Host Identifier submit, accepted or refused, in call order.
+    pub(super) set_host_ids: Vec<[u8; 16]>,
+    /// The Set Features submit result.
+    pub(super) set_feature_rc: i32,
+    /// The raw status word of each Set Features completion.
+    pub(super) set_feature_status: u16,
+    /// Whether a Set Features completion with a success status leaves the identifier Get Features reads as it
+    /// was: a controller that takes the command and keeps another identifier.
+    pub(super) set_feature_ignored: bool,
+    /// Whether admin polls hold accepted Set Features commands; a successful detach completes them with an abort
+    /// status.
+    pub(super) set_feature_held: bool,
+    /// Accepted Set Features commands awaiting an admin poll: callback, argument and the identifier sent.
+    set_features: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, [u8; 16])>,
     /// When set, the script models a medium whose sectors are the size of the namespace facts the attach read, the
     /// size the attached driver counts its transfers in: a write the script will accept copies its `count` sectors of
     /// payload into `media`, and a read it will accept fills each sector of its range from `media`, or with zeros for
@@ -210,6 +254,20 @@ pub(super) struct Script {
     /// list and the read's late completion writes into the freed list.
     pub(super) list_held: bool,
     pub(super) notices: Notices,
+    /// The namespace IDs the controller's Changed Namespace List holds: each change the script makes at an admin
+    /// poll adds the namespaces it names, served or not, and a read of the list empties it.
+    pub(super) changed: Vec<u32>,
+    /// Whether a namespace notice stands uncleared on the connection: an admin poll served it and the list has
+    /// not been read since. While it stands the controller reports no further notice, so a change the script
+    /// makes then reaches the list alone and SPDK's cache keeps what it held.
+    uncleared: bool,
+    /// Accepted reads of the Changed Namespace List by the driver, awaiting an admin poll: callback, argument and
+    /// payload. A successful detach runs their callbacks with an abort status.
+    lists: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
+    /// Results for the driver's next submits of a Changed Namespace List read; an empty queue answers 0.
+    pub(super) list_rc: VecDeque<i32>,
+    /// Raw NVMe status words for the next completions of those reads; an empty queue answers success.
+    pub(super) list_status: VecDeque<u16>,
     /// The `io_queue_requests` default that each facts read writes into the qpair options.
     pub(super) default_requests: u32,
     /// The `io_queue_size`, `io_queue_requests` and `delay_cmd_submit` options of the last qpair allocation.
@@ -232,11 +290,19 @@ pub(super) struct Notices {
     pub(super) freed_writes: u32,
 }
 
-/// Models one namespace change notice: counts it, counts a Changed Namespace List read when the last connect
-/// carried `disable_read_changed_ns_list_log_page` as 0, counts a write into the freed list when
-/// [`Script::list_held`] holds that read, and then applies `change` to the script.
-fn serve_notice(change: impl FnOnce(&mut Script)) {
+/// Models one change of the namespaces `named` at an admin poll: the controller adds them to its Changed
+/// Namespace List, and raises a Namespace Attribute Changed notice unless one stands uncleared on the connection,
+/// since it reports an uncleared notice at most once. A raised notice is served: it counts, counts a Changed
+/// Namespace List read by SPDK's handler, which clears the notice, when the last connect carried
+/// `disable_read_changed_ns_list_log_page` as 0, counts a write into the freed list when [`Script::list_held`]
+/// holds that read, and then applies `change` to the script, which is SPDK's refresh of its cache. A change the
+/// controller raises no notice for is hidden from the cache: `change` is dropped.
+fn serve_notice(named: &[u32], change: impl FnOnce(&mut Script)) {
     SCRIPT.with_borrow_mut(|script| {
+        script.changed.extend_from_slice(named);
+        if script.uncleared {
+            return;
+        }
         script.notices.served += 1;
         script.noticed += 1;
         script.noticed_in.push(script.admin_polls);
@@ -245,17 +311,35 @@ fn serve_notice(change: impl FnOnce(&mut Script)) {
             .expect("a notice is served on a recorded connect");
         if option == 0 {
             script.notices.list_reads += 1;
+            script.changed.clear();
             if script.list_held {
                 script.notices.freed_writes += 1;
             }
+        } else {
+            script.uncleared = true;
         }
         change(script);
     });
 }
 
+/// A change of the namespace the driver last looked up, at the next admin poll ([`serve_notice`]).
 pub(super) fn notice_at_next_admin_poll(change: impl FnOnce(&mut Script) + 'static) {
     SCRIPT.with_borrow_mut(|script| {
-        script.polling = Some(Box::new(move || serve_notice(change)));
+        script.polling = Some(Box::new(move || {
+            let own = SCRIPT.with_borrow(|script| script.lookups.last().copied().unwrap_or(1));
+            serve_notice(&[own], change);
+        }));
+    });
+}
+
+/// A change of the namespaces `named` at the next admin poll ([`serve_notice`]): `change` is what SPDK's refresh
+/// behind the notice brings into its cache.
+pub(super) fn notice_of_at_next_admin_poll(
+    named: &'static [u32],
+    change: impl FnOnce(&mut Script) + 'static,
+) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.polling = Some(Box::new(move || serve_notice(named, change)));
     });
 }
 
@@ -292,12 +376,75 @@ pub(super) fn namespace_handle(nsid: u32) -> usize {
     usize::try_from(nsid).unwrap() << 32
 }
 
-/// Logs `call` with the address of the controller, namespace or qpair handle it named.
+/// The scripted PCI read returns `SCRIPTED_DEVICE + ctrlr`, so an attached driver's device handle differs from the
+/// `SCRIPTED_DEVICE` the scripted constructors install. The fixture treats the handle as an address token.
+pub(super) fn device_handle(ctrlr: usize) -> usize {
+    SCRIPTED_DEVICE + ctrlr
+}
+
+/// Each log entry pairs `call` with the handle address it named: controller, namespace, qpair or PCI device.
 fn record(call: Call, handle: usize) {
-    SCRIPT.with_borrow_mut(|script| {
+    let paused = SCRIPT.with_borrow_mut(|script| {
         script.calls.push(call);
         script.handles.push(handle);
+        script.entering.take_if(|(at, _)| *at == call)
     });
+    if let Some((_, paused)) = paused {
+        paused.wait();
+    }
+}
+
+const PAUSE: Duration = Duration::from_secs(60);
+
+/// The test's half of a one-shot pause of one scripted native call.
+pub(crate) struct Pause {
+    entered: Receiver<()>,
+    resume: Sender<()>,
+}
+
+/// The script's half of a [`Pause`], which [`Scripted::entering`] installs.
+pub(crate) struct Paused {
+    entered: Sender<()>,
+    resume: Receiver<()>,
+}
+
+pub(crate) fn pause() -> (Pause, Paused) {
+    let (entering, entered) = channel();
+    let (resuming, resume) = channel();
+    let pause = Pause {
+        entered,
+        resume: resuming,
+    };
+    let paused = Paused {
+        entered: entering,
+        resume,
+    };
+    (pause, paused)
+}
+
+impl Pause {
+    pub(crate) fn entered(&self) {
+        self.entered
+            .recv_timeout(PAUSE)
+            .expect("the selected scripted call entered its pause");
+    }
+
+    pub(crate) fn resume(self) {
+        self.resume
+            .send(())
+            .expect("the paused call waits for its resume");
+    }
+}
+
+impl Paused {
+    fn wait(self) {
+        self.entered
+            .send(())
+            .expect("the test holds the pause of this call");
+        self.resume
+            .recv_timeout(PAUSE)
+            .expect("the test resumed the paused call");
+    }
 }
 
 /// Logs `answer` for the call recorded last and returns it.
@@ -342,6 +489,18 @@ fn run_io(submission: usize, status: Option<u16>) {
         // SAFETY: `arg` is the driver's context for a command it submitted, and its slots stay alive while the driver lives.
         unsafe { callback(arg, cpl) };
     }
+}
+
+/// Completes one accepted Set Features Host Identifier with the scripted status: a success status makes `host_id`
+/// the identifier Get Features reads, unless the script ignores the set.
+fn complete_set_feature(callback: sys::spdk_nvme_cmd_cb, arg: *mut c_void, host_id: [u8; 16]) {
+    let raw = SCRIPT.with_borrow_mut(|script| {
+        if script.set_feature_status == 0 && !script.set_feature_ignored {
+            script.feature_host_id = host_id;
+        }
+        script.set_feature_status
+    });
+    run_admin(callback, arg, raw);
 }
 
 /// Runs an admin command's callback inside the native call recorded last, logging its origin first.
@@ -448,10 +607,30 @@ impl Scripted {
         SCRIPT.with_borrow_mut(|script| script.connecting = Some(hook));
     }
 
+    /// Subsequent scripted connects on this thread return null.
+    pub(crate) fn unconnected(keeps: bool) {
+        SCRIPT.with_borrow_mut(|script| {
+            script.controller = None;
+            script.keeps = keeps;
+        });
+    }
+
+    /// `hook` runs inside this thread's next scripted disconnect, the call that starts a controller's disable,
+    /// before the disconnect answers.
+    pub(crate) fn on_disconnect(hook: Box<dyn FnOnce()>) {
+        SCRIPT.with_borrow_mut(|script| script.disconnecting = Some(hook));
+    }
+
     /// `hook` runs inside this thread's next scripted admin poll, after the poll's own completions and before the
     /// poll answers. A hook that never returns models a poll that stays inside the native layer.
     pub(crate) fn on_admin_poll(hook: Box<dyn FnOnce()>) {
         SCRIPT.with_borrow_mut(|script| script.polling = Some(hook));
+    }
+
+    /// After logging, this thread's next call matching `call` signals entry and waits on `paused` for the test
+    /// to resume it.
+    pub(crate) fn entering(call: Call, paused: Paused) {
+        SCRIPT.with_borrow_mut(|script| script.entering = Some((call, paused)));
     }
 }
 
@@ -471,7 +650,7 @@ impl Scripted {
 // the sector size of the namespace facts the attach read, the size the driver
 // counts transfers in. A
 // reservation Register or Acquire payload is read for 16 bytes inside its
-// submit, and a Report payload is written once, inside the command's first
+// submit, as a Set Features payload is, and a Report payload is written once, inside the command's first
 // callback. Admin log-page payloads remain allocated for a 4,096-byte page,
 // and Get Features payloads for 16 bytes, until their callback or proven
 // stop, and the fixture writes only those bytes. Register reads
@@ -480,7 +659,10 @@ impl Scripted {
 // place until a test replaces it outside a native call or inside the
 // `Script::polling` callback of an admin poll, which runs after the driver's
 // last use of each pointer an earlier Identify read returned. Methods treat
-// controller, namespace and qpair pointers as opaque handles.
+// controller, namespace, qpair and PCI device pointers as opaque handles.
+// On the next call matching the pause set by `Scripted::entering`, `record`
+// blocks the calling thread on `paused` until the test resumes the call.
+// `process_completions` panics under `poll_unwinds` ahead of its first `run_io`.
 unsafe impl Native for Scripted {
     unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>) {
         record(Call::ConnectOptions, 0);
@@ -507,6 +689,7 @@ unsafe impl Native for Scripted {
             script.connected = Some((opts.extended_host_id, address));
             script.connected_list_option = Some(opts.disable_read_changed_ns_list_log_page);
             script.connected_host_id = Some(opts.host_id);
+            script.uncleared = false;
         });
         if let Some(connecting) = SCRIPT.with_borrow_mut(|script| script.connecting.take()) {
             connecting();
@@ -521,8 +704,17 @@ unsafe impl Native for Scripted {
             SCRIPT.with_borrow_mut(|script| script.connected_ctrlr = Some(address));
             std::ptr::without_provenance_mut(address)
         } else {
+            SCRIPT.with_borrow_mut(|script| script.kept += u64::from(script.keeps));
             std::ptr::null_mut()
         }
+    }
+
+    fn kept_controllers() -> u64 {
+        SCRIPT.with_borrow(|script| script.kept)
+    }
+
+    fn one_controller() -> bool {
+        SCRIPT.with_borrow(|script| script.one_controller)
     }
 
     unsafe fn reservation_register(
@@ -612,9 +804,20 @@ unsafe impl Native for Scripted {
         })
     }
 
-    unsafe fn pci_ids(ctrlr: *mut sys::spdk_nvme_ctrlr) -> Option<(u16, u16)> {
+    unsafe fn pci_device(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+    ) -> Option<(NonNull<sys::spdk_pci_device>, (u16, u16))> {
         record(Call::Pci, ctrlr.addr());
-        SCRIPT.with_borrow(|script| script.pci)
+        let device = NonNull::new(std::ptr::without_provenance_mut(device_handle(
+            ctrlr.addr(),
+        )))
+        .expect("a device handle address is nonzero");
+        SCRIPT.with_borrow(|script| script.pci.map(|ids| (device, ids)))
+    }
+
+    unsafe fn release_requested(device: *mut sys::spdk_pci_device) -> bool {
+        record(Call::Requested, device.addr());
+        SCRIPT.with_borrow(|script| script.requested)
     }
 
     unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32 {
@@ -790,36 +993,41 @@ unsafe impl Native for Scripted {
 
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
         record(Call::Poll, qpair.addr());
+        if SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.poll_unwinds)) {
+            panic!("the scripted completion poll unwinds");
+        }
         SCRIPT.with_borrow_mut(|script| script.poll_limits.push(limit));
         let replay: Vec<_> = SCRIPT.with_borrow_mut(|script| script.replay.drain(..).collect());
         for (submission, status) in replay {
             run_io(submission, status);
         }
-        if let Some(cap) = SCRIPT.with_borrow_mut(|script| script.spend.pop_front()) {
-            let rc = i32::try_from(limit.min(cap)).unwrap();
-            within_the_cap(limit, rc);
-            SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
-            return answered(rc, Answer::Rc(rc));
-        }
-        let (scripted, ready): (Option<i32>, Vec<usize>) = SCRIPT.with_borrow_mut(|script| {
-            let (rc, runs) = script
-                .poll
-                .pop_front()
-                .map_or((None, true), |(rc, runs)| (Some(rc), runs));
-            let count = if runs {
-                let finished = script.finished.pop_front().unwrap_or(usize::MAX);
-                let reaped = if script.fanout {
-                    usize::MAX
-                } else {
-                    limit as usize
+        let budget = limit.min(qpair_cap());
+        let (scripted, ready, children, room): (Option<i32>, Vec<usize>, u32, u32) = SCRIPT
+            .with_borrow_mut(|script| {
+                let (rc, runs) = script
+                    .poll
+                    .pop_front()
+                    .map_or((None, true), |(rc, runs)| (Some(rc), runs));
+                let children = if runs { script.children.min(budget) } else { 0 };
+                script.children -= children;
+                let room = match children {
+                    0 => limit,
+                    _ => budget - children,
                 };
-                script.queued.len().min(reaped).min(finished)
-            } else {
-                0
-            };
-            (rc, script.queued.drain(..count).collect())
-        });
-        let reaped = ready.len().min(limit as usize);
+                let count = if runs {
+                    let finished = script.finished.pop_front().unwrap_or(usize::MAX);
+                    let reaped = if script.fanout {
+                        usize::MAX
+                    } else {
+                        room as usize
+                    };
+                    script.queued.len().min(reaped).min(finished)
+                } else {
+                    0
+                };
+                (rc, script.queued.drain(..count).collect(), children, room)
+            });
+        let reaped = ready.len().min(room as usize);
         for (position, &submission) in ready.iter().enumerate() {
             let raw = if position < reaped {
                 SCRIPT.with_borrow_mut(|script| script.status.pop_front().unwrap_or(0))
@@ -828,7 +1036,7 @@ unsafe impl Native for Scripted {
             };
             run_io(submission, Some(raw));
         }
-        let rc = scripted.unwrap_or(reaped as i32);
+        let rc = scripted.unwrap_or(i32::try_from(children).unwrap() + reaped as i32);
         within_the_cap(limit, rc);
         SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
         answered(rc, Answer::Rc(rc))
@@ -842,6 +1050,9 @@ unsafe impl Native for Scripted {
 
     unsafe fn disconnect(ctrlr: *mut sys::spdk_nvme_ctrlr) -> i32 {
         record(Call::Disconnect, ctrlr.addr());
+        if let Some(disconnecting) = SCRIPT.with_borrow_mut(|script| script.disconnecting.take()) {
+            disconnecting();
+        }
         let rc = SCRIPT.with_borrow_mut(|script| script.disconnect.pop_front().unwrap_or(0));
         answered(rc, Answer::Rc(rc))
     }
@@ -860,6 +1071,17 @@ unsafe impl Native for Scripted {
         for submission in io {
             run_io(submission, Some(0));
         }
+        let sets: Vec<_> = SCRIPT.with_borrow_mut(|script| {
+            if script.set_feature_held {
+                Vec::new()
+            } else {
+                script.set_features.drain(..).collect()
+            }
+        });
+        let set = sets.len();
+        for (callback, arg, host_id) in sets {
+            complete_set_feature(callback, arg, host_id);
+        }
         let features: Vec<_> = SCRIPT.with_borrow_mut(|script| {
             if script.feature_held {
                 Vec::new()
@@ -867,7 +1089,7 @@ unsafe impl Native for Scripted {
                 script.features.drain(..).collect()
             }
         });
-        let reaped = features.len();
+        let reaped = set + features.len();
         for (callback, arg, payload) in features {
             let (host_id, raw) =
                 SCRIPT.with_borrow(|script| (script.feature_host_id, script.feature_status));
@@ -896,12 +1118,36 @@ unsafe impl Native for Scripted {
             }
             run_admin(callback, arg, raw);
         }
+        let lists: Vec<_> = SCRIPT.with_borrow_mut(|script| script.lists.drain(..).collect());
+        for &(callback, arg, payload) in &lists {
+            let (list, raw) = SCRIPT.with_borrow_mut(|script| {
+                let raw = script.list_status.pop_front().unwrap_or(0);
+                let mut list = [0u8; 4096];
+                if raw == 0 {
+                    // A read that succeeds clears the list and the notice.
+                    let mut named = std::mem::take(&mut script.changed);
+                    script.uncleared = false;
+                    named.sort_unstable();
+                    named.dedup();
+                    if named.len() > 1024 {
+                        named = vec![u32::MAX];
+                    }
+                    for (entry, id) in list.as_chunks_mut::<4>().0.iter_mut().zip(named) {
+                        *entry = id.to_le_bytes();
+                    }
+                }
+                (list, raw)
+            });
+            // SAFETY: the driver submitted `payload` with room for one 4,096-byte list.
+            unsafe { payload.cast::<[u8; 4096]>().write(list) };
+            run_admin(callback, arg, raw);
+        }
         if let Some(polling) = SCRIPT.with_borrow_mut(|script| script.polling.take()) {
             polling();
         }
         let rc = rc.unwrap_or_else(|| {
             let noticed = SCRIPT.with_borrow(|script| script.noticed);
-            (reaped + ready.len()) as i32 + noticed as i32
+            (reaped + ready.len() + lists.len()) as i32 + noticed as i32
         });
         answered(rc, Answer::Rc(rc))
     }
@@ -933,12 +1179,15 @@ unsafe impl Native for Scripted {
         let rc = SCRIPT.with_borrow_mut(|script| script.detach.pop_front().unwrap_or(0));
         if rc == 0 {
             let (io, admin): (Vec<usize>, Vec<_>) = SCRIPT.with_borrow_mut(|script| {
+                let sets: Vec<_> = (script.set_features.drain(..))
+                    .map(|(callback, arg, _)| (callback, arg, std::ptr::null_mut()))
+                    .collect();
                 (
                     script.queued.drain(..).collect(),
-                    script
-                        .features
-                        .drain(..)
+                    (sets.into_iter())
+                        .chain(script.features.drain(..))
                         .chain(script.admin.drain(..))
+                        .chain(script.lists.drain(..))
                         .collect(),
                 )
             });
@@ -987,15 +1236,75 @@ unsafe impl Native for Scripted {
         answered(rc, Answer::Rc(rc))
     }
 
-    unsafe fn get_log_page(
+    /// Reads the 16 payload bytes inside the submit, as SPDK copies a Set Features payload there, and records them.
+    unsafe fn set_feature(
         ctrlr: *mut sys::spdk_nvme_ctrlr,
-        _: u8,
-        _: u32,
+        feature: u8,
+        cdw11: u32,
         payload: *mut c_void,
-        _: u32,
+        len: u32,
         callback: sys::spdk_nvme_cmd_cb,
         arg: *mut c_void,
     ) -> i32 {
+        assert_eq!(
+            (feature, cdw11, len),
+            (0x81, 1, 16),
+            "Set Features Host Identifier, EXHID"
+        );
+        record(Call::SetFeature, ctrlr.addr());
+        // SAFETY: the driver supplied 16 readable payload bytes for this call.
+        let host_id = unsafe { payload.cast::<[u8; 16]>().read() };
+        let (rc, inline) = SCRIPT.with_borrow_mut(|script| {
+            script.set_host_ids.push(host_id);
+            let rc = script.set_feature_rc;
+            if rc == 0 && !script.submit_inline {
+                script.set_features.push_back((callback, arg, host_id));
+            }
+            (rc, script.submit_inline)
+        });
+        if rc == 0 && inline {
+            complete_set_feature(callback, arg, host_id);
+        }
+        answered(rc, Answer::Rc(rc))
+    }
+
+    /// The script completes a log page command by writing a whole page of 4,096 bytes into its payload, and it
+    /// scripts two log pages: the Changed Namespace List, 04h, and the statistics page, D0h.
+    ///
+    /// # Panics
+    ///
+    /// Ahead of every record of the call: when `len` is not a whole page's, and when `log_page` is a third
+    /// identifier.
+    unsafe fn get_log_page(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        log_page: u8,
+        nsid: u32,
+        payload: *mut c_void,
+        len: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+    ) -> i32 {
+        assert_eq!(len, 4096, "a log page is asked whole, as 4,096 bytes");
+        assert!(
+            matches!(log_page, 0x04 | 0xD0),
+            "the double scripts the log pages 04h and D0h, and is asked {log_page:#04x}"
+        );
+        if log_page == 0x04 {
+            assert_eq!(
+                nsid,
+                u32::MAX,
+                "the Changed Namespace List is the controller's"
+            );
+            record(Call::ChangedList, ctrlr.addr());
+            let rc = SCRIPT.with_borrow_mut(|script| {
+                let rc = script.list_rc.pop_front().unwrap_or(0);
+                if rc == 0 {
+                    script.lists.push_back((callback, arg, payload));
+                }
+                rc
+            });
+            return answered(rc, Answer::Rc(rc));
+        }
         record(Call::LogPage, ctrlr.addr());
         let io: Vec<usize> = SCRIPT.with_borrow_mut(|script| {
             let count = std::mem::take(&mut script.log_page_runs_io).min(script.queued.len());
@@ -1019,18 +1328,94 @@ pub(super) fn limits(depth: u32) -> Limits {
     facts().limits(depth).unwrap()
 }
 
-fn within_the_cap(limit: u32, rc: i32) {
+fn qpair_cap() -> u32 {
     let entries = SCRIPT.with_borrow(|script| {
         (script.entries)
             .or(script.allocated.map(|allocated| allocated.0))
             .unwrap_or(facts().max_queue_size)
     });
-    let cap = completion_cap(entries);
+    completion_cap(entries)
+}
+
+fn within_the_cap(limit: u32, rc: i32) {
+    let cap = qpair_cap();
     let most = if limit == 0 { cap } else { limit.min(cap) };
     assert!(
         i64::from(rc) <= i64::from(most),
-        "a completion poll of limit {limit} on a qpair of {entries} entries returns at most {most}, and the script returns {rc}"
+        "a completion poll of limit {limit} on a qpair whose completion cap is {cap} returns at most {most}, and the script returns {rc}"
     );
+}
+
+/// Scripts the namespace a driver from `SpdkDisk::scripted` accepted, so the read of SPDK's cache behind a
+/// statistics admin poll finds it as the attach left it: zeroed Identify pages, namespace 1 alone on the active
+/// list, and the geometry and the transfer of [`facts`].
+pub(super) fn script_accepted() {
+    SCRIPT.with_borrow_mut(|script| {
+        script.controller = Some(Box::default());
+        script.namespace_data = Some(Box::default());
+        (script.active, script.namespace_count) = (vec![1], 1);
+        script.facts = Some(facts());
+    });
+}
+
+/// The two Identify pages of `raw` as the bindings the script's cache holds them in: the controller's and
+/// the namespace's, each read from the page's bytes.
+pub(super) fn identify_pages(
+    raw: &crate::storage::IdentifyRaw,
+) -> (Box<sys::spdk_nvme_ctrlr_data>, Box<sys::spdk_nvme_ns_data>) {
+    let (controller, namespace) = (raw.controller().as_ptr(), raw.namespace().as_ptr());
+    // SAFETY: both bindings are plain integer, array, bitfield and union fields of exactly a page's bytes, so
+    // every byte pattern is a valid value, and the reads are unaligned.
+    unsafe {
+        (
+            Box::new(
+                controller
+                    .cast::<sys::spdk_nvme_ctrlr_data>()
+                    .read_unaligned(),
+            ),
+            Box::new(namespace.cast::<sys::spdk_nvme_ns_data>().read_unaligned()),
+        )
+    }
+}
+
+/// The namespace check behind a statistics admin poll holds the accepted facts of SPDK's cached Identify pages to
+/// the attach's capture in place: a service call that polls an outstanding statistics command allocates nothing. The
+/// fixture's call log can grow under a measured call, so the case holds the least of eight calls to zero.
+#[test]
+fn a_service_call_that_polls_an_outstanding_statistics_command_allocates_nothing() {
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:statistics-heap", limits(2));
+    script_accepted();
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let handle = disk.statistics();
+    handle.request();
+    disk.service();
+    for _ in 0..40 {
+        disk.service();
+    }
+    let mut least = (usize::MAX, usize::MAX);
+    for _ in 0..8 {
+        let logged = calls().len();
+        let before = (
+            crate::instrument::allocations(),
+            crate::instrument::allocated_bytes(),
+        );
+        disk.service();
+        let made = (
+            crate::instrument::allocations() - before.0,
+            crate::instrument::allocated_bytes().wrapping_sub(before.1),
+        );
+        assert!(
+            calls()[logged..].contains(&Call::NamespaceFacts),
+            "premise: the call polled the outstanding command and read the cached namespace"
+        );
+        least = least.min(made);
+    }
+    assert!(
+        !disk.lost() && handle.latest().is_none(),
+        "premise: the command stayed outstanding on a running driver"
+    );
+    assert_eq!(least, (0, 0), "allocations and bytes of one polling call");
 }
 
 /// A 1 GiB namespace of 512-byte sectors with a 128 KiB transfer limit.
@@ -1073,17 +1458,18 @@ fn picks_poll_only_the_io_qpair() {
         }
     }
     let calls = calls();
-    assert!(
-        calls
-            .iter()
-            .all(|call| matches!(call, Call::Submit | Call::Poll | Call::Failed)),
-        "{calls:?}"
+    assert!(calls.iter().copied().all(Call::of_an_io_pick), "{calls:?}");
+    assert_eq!(
+        count(Call::Requested),
+        4 * 64 / super::disk::PICKS_PER_REMOVAL_READ as usize,
+        "the removal-flag reads of 256 picks"
     );
 }
 
 #[test]
 fn a_statistics_request_submits_one_log_page_command_and_publishes_its_reading() {
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:statistics", limits(2));
+    script_accepted();
     let expected = statistics_tests::page(3, &[(0, 512, 9)]);
     SCRIPT.with_borrow_mut(|script| script.page = Some(Box::new(expected)));
     let handle = disk.statistics();
@@ -1103,23 +1489,30 @@ fn a_statistics_request_submits_one_log_page_command_and_publishes_its_reading()
         Ok(super::statistics::parse(&expected).unwrap())
     );
     disk.service();
+    disk.service();
     let calls = calls();
-    assert_eq!(calls.iter().filter(|&&call| call == Call::Admin).count(), 1);
     assert_eq!(
-        calls.iter().filter(|&&call| call == Call::LogPage).count(),
-        1
+        calls.iter().filter(|&&call| call == Call::Admin).count(),
+        2,
+        "one poll for the page and one for the driver's read of the Changed Namespace List; an idle call polls nothing"
     );
+    let count = |kind: Call| calls.iter().filter(|&&call| call == kind).count();
+    assert_eq!((count(Call::LogPage), count(Call::ChangedList)), (1, 1));
 }
 
 #[test]
 fn a_request_during_an_outstanding_command_gets_the_next_command() {
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:statistics-again", limits(2));
+    script_accepted();
     let handle = disk.statistics();
     handle.request();
     disk.service();
     handle.request();
     disk.service();
     assert_eq!(handle.latest().map(|reading| reading.sequence), Some(1));
+    // The read of the Changed Namespace List behind the first page completes, then the second command is
+    // submitted and polled.
+    disk.service();
     disk.service();
     disk.service();
     assert_eq!(handle.latest().map(|reading| reading.sequence), Some(2));
@@ -1134,6 +1527,7 @@ fn a_request_during_an_outstanding_command_gets_the_next_command() {
 #[test]
 fn a_request_from_another_thread_is_served_by_the_owner_thread() {
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:statistics-thread", limits(2));
+    script_accepted();
     let handle = disk.statistics();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     std::thread::scope(|scope| {
@@ -1145,6 +1539,11 @@ fn a_request_from_another_thread_is_served_by_the_owner_thread() {
     });
     let reading = handle.latest().unwrap();
     assert_eq!(reading.sequence, 1);
+    assert!(
+        !disk.lost() && !matches!(reading.outcome, Err(StatisticsFailure::DeviceGone(_))),
+        "the request was served by a running driver, not answered for a lost one: {:?}",
+        reading.outcome
+    );
 }
 
 /// A log-page submit SPDK refuses, and a command that completes with an
@@ -1152,6 +1551,7 @@ fn a_request_from_another_thread_is_served_by_the_owner_thread() {
 #[test]
 fn a_refused_or_failed_log_page_command_publishes_its_failure() {
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:statistics-fail", limits(2));
+    script_accepted();
     let handle = disk.statistics();
     SCRIPT.with_borrow_mut(|script| script.log_page_rc.push_back(-libc::ENOMEM));
     handle.request();
@@ -1181,6 +1581,7 @@ fn a_refused_or_failed_log_page_command_publishes_its_failure() {
 #[test]
 fn a_terminal_staged_during_the_statistics_admin_poll_turns_the_driver_gone() {
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:statistics-stray", limits(2));
+    script_accepted();
     let mut page = [0u8; 4096];
     let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
     disk.mark_verified(memory);
@@ -1476,6 +1877,219 @@ fn a_stopped_table_leaves_no_statistics_request_unanswered() {
     );
     drop((none, out, table));
     assert!(arena.release().is_ok());
+}
+
+/// The admin callbacks the scripted driver has run: a page command's or a list read's, one for each.
+pub(super) fn admin_callbacks() -> usize {
+    SCRIPT.with_borrow(|script| {
+        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
+        admin.count()
+    })
+}
+
+/// A request's receipt ends at its page command's completion and no earlier, and requests coalesce. Two requests
+/// made ahead of one service call hold different receipts and are answered by one page command: both read open
+/// while it is outstanding and ended once its callback has run. A request made with that command outstanding
+/// stays open across that completion and across the completion of the driver's list read, and ends at its own
+/// command's. The script's record stands beside each reading of the receipts: the page commands the driver
+/// submitted and the admin callbacks it ran.
+#[test]
+fn a_receipt_ends_at_its_page_command_s_completion_and_coalesced_requests_end_together() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-completion", limits(2));
+    script_accepted();
+    let handle = disk.statistics();
+    let coalesced = [handle.request(), handle.request()];
+    assert_ne!(
+        coalesced[0], coalesced[1],
+        "each request holds a receipt of its own"
+    );
+    let ended = || coalesced.map(|receipt| handle.ended(receipt));
+    assert_eq!(ended(), [false, false], "no service call has run");
+    disk.service();
+    let later = handle.request();
+    assert_eq!((count(Call::LogPage), admin_callbacks()), (1, 0));
+    assert_eq!((ended(), handle.ended(later)), ([false, false], false));
+    disk.service();
+    assert_eq!((count(Call::LogPage), admin_callbacks()), (1, 1));
+    assert_eq!(
+        (ended(), handle.ended(later)),
+        ([true, true], false),
+        "the one command's completion ends the two requests made ahead of its submit, and no later one"
+    );
+    disk.service();
+    assert_eq!(
+        (count(Call::LogPage), admin_callbacks(), handle.ended(later)),
+        (1, 2, false),
+        "the list read's callback ran"
+    );
+    disk.service();
+    assert_eq!(
+        (count(Call::LogPage), admin_callbacks(), handle.ended(later)),
+        (2, 2, false),
+        "the later request's command is outstanding"
+    );
+    disk.service();
+    assert_eq!((admin_callbacks(), handle.ended(later)), (3, true));
+    assert_eq!(ended(), [true, true], "an ended receipt stays ended");
+    assert_eq!(handle.latest().map(|reading| reading.sequence), Some(2));
+    assert!(!disk.lost());
+}
+
+/// A submit SPDK refuses ends the receipt: the driver publishes the refusal with the receipt its consumption
+/// returned and holds no command. The script's record shows the one refused submit and no admin callback, on a
+/// driver that still runs, and the next request's command is submitted at the next service call.
+#[test]
+fn a_refused_submit_ends_the_receipt_with_no_command_outstanding() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-refused", limits(2));
+    script_accepted();
+    SCRIPT.with_borrow_mut(|script| script.log_page_rc.push_back(-libc::ENOMEM));
+    let handle = disk.statistics();
+    let refused = handle.request();
+    assert!(!handle.ended(refused));
+    disk.service();
+    assert_eq!(
+        handle.latest().map(|reading| reading.outcome),
+        Some(Err(StatisticsFailure::Refused(-libc::ENOMEM)))
+    );
+    assert!(handle.ended(refused), "the refusal ends the request");
+    assert_eq!(
+        (count(Call::LogPage), admin_callbacks(), disk.lost()),
+        (1, 0, false)
+    );
+    let next = handle.request();
+    disk.service();
+    assert_eq!((count(Call::LogPage), handle.ended(next)), (2, false));
+    disk.service();
+    assert!(handle.ended(next));
+}
+
+/// An abandonment ends the receipt of the outstanding command and of the request coalesced behind it with one
+/// `DeviceGone`. The script holds the page command, so its callback never runs; an admin poll that fails with
+/// the code 6 turns the driver gone, which abandons the command. The script's record shows the command's
+/// callback still queued and not run, and `FREED`, which counts the cleanups a driver's drop runs, stands as
+/// it was: no drop's cleanup ran. A request of the gone driver ends at the next service call, by a
+/// `DeviceGone` of its own.
+#[test]
+fn an_abandonment_ends_the_command_s_receipt_and_the_one_coalesced_behind_it() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-abandoned", limits(2));
+    script_accepted();
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let handle = disk.statistics();
+    let outstanding = handle.request();
+    disk.service();
+    let behind = handle.request();
+    disk.service();
+    let ended = || [outstanding, behind].map(|receipt| handle.ended(receipt));
+    assert_eq!((handle.latest(), ended()), (None, [false, false]));
+    let freed = super::disk::FREED.get();
+    SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+    disk.service();
+    let gone = Err(StatisticsFailure::DeviceGone(Some(libc::ENXIO)));
+    assert_eq!(
+        handle
+            .latest()
+            .map(|reading| (reading.sequence, reading.outcome)),
+        Some((1, gone)),
+        "one publication answers the command and the request behind it"
+    );
+    assert_eq!(ended(), [true, true]);
+    let queued = SCRIPT.with_borrow(|script| script.admin.len());
+    assert_eq!(
+        (admin_callbacks(), queued, super::disk::FREED.get()),
+        (0, 1, freed),
+        "the abandoned command's callback is queued and has not run, and no cleanup of a driver's drop ran"
+    );
+    let late = handle.request();
+    assert!(!handle.ended(late));
+    disk.service();
+    assert!(handle.ended(late));
+    assert_eq!(
+        handle
+            .latest()
+            .map(|reading| (reading.sequence, reading.outcome)),
+        Some((2, gone))
+    );
+}
+
+/// The stop ends every request. A request made while the driver stops, which no service call consumes, reads
+/// open until the quiesce that proves the stop and ended behind it. A request made behind the stop publishes its
+/// own `DeviceGone` and holds a receipt that reads ended when `request` returns, with no native call made.
+#[test]
+fn the_stop_ends_a_pending_request_and_a_request_behind_it_ends_on_its_return() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-stop", limits(2));
+    let handle = disk.statistics();
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    let pending = handle.request();
+    assert!(!handle.ended(pending));
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert!(
+        handle.ended(pending),
+        "the stop answers the pending request"
+    );
+    let gone = Err(StatisticsFailure::DeviceGone(None));
+    let published = || {
+        let latest = handle.latest();
+        latest.map(|reading| (reading.sequence, reading.outcome))
+    };
+    assert_eq!(published(), Some((1, gone)));
+    let stopped = calls().len();
+    let behind = handle.request();
+    assert!(
+        handle.ended(behind),
+        "a request behind the stop is answered inside the request"
+    );
+    assert_eq!(published(), Some((2, gone)));
+    assert_eq!(
+        calls().len(),
+        stopped,
+        "the native call log ends at the stop"
+    );
+    assert!(disk.detach(&Unregistered::scripted()).is_ok());
+}
+
+/// The completion of the driver's read of the Changed Namespace List ends no receipt. A request made while that
+/// read is outstanding waits behind it: the read's callback runs, the request reads open and the driver has
+/// submitted no page command for it. Its own page command, submitted at the next service call, ends it.
+#[test]
+fn a_request_behind_the_list_read_stays_open_across_that_read_s_completion() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-listing", limits(2));
+    script_accepted();
+    let handle = disk.statistics();
+    let first = handle.request();
+    disk.service();
+    disk.service();
+    assert!(handle.ended(first));
+    assert_eq!(
+        (
+            count(Call::LogPage),
+            count(Call::ChangedList),
+            admin_callbacks()
+        ),
+        (1, 1, 1),
+        "the list read stands outstanding behind the page"
+    );
+    let waiting = handle.request();
+    disk.service();
+    assert_eq!(
+        (count(Call::LogPage), admin_callbacks()),
+        (1, 2),
+        "the list read's callback ran, and no page command followed it in that call"
+    );
+    assert!(
+        !handle.ended(waiting),
+        "the list read's completion ends no request"
+    );
+    disk.service();
+    assert_eq!(
+        (
+            count(Call::LogPage),
+            admin_callbacks(),
+            handle.ended(waiting)
+        ),
+        (2, 2, false)
+    );
+    disk.service();
+    assert_eq!((admin_callbacks(), handle.ended(waiting)), (3, true));
 }
 
 /// `spdk_nvme_detach` returns `-ENOMEM` and leaves the controller attached
@@ -1871,6 +2485,26 @@ fn read_then_submit(disk: &mut SpdkDisk<'_, Scripted>) -> Option<RefusalReason> 
     submit_one(disk, 1).err().map(|refusal| refusal.reason)
 }
 
+#[test]
+fn the_scripted_driver_s_word_reads_the_loss_a_refused_submit_latches_behind_its_stop() {
+    let mut made = 0;
+    super::super::loss_pairing::reports::<SpdkDisk<'_, Scripted>>(|| {
+        SCRIPT.take();
+        made += 1;
+        let address = format!("scripted:loss-pairing-{made}");
+        let disk = SpdkDisk::<Scripted>::scripted(&address, limits(4));
+        super::super::loss_pairing::Subject::new(disk, refuse_submit_as_gone, |disk| disk.quiesce())
+    });
+}
+
+pub(super) fn refuse_submit_as_gone(disk: &mut SpdkDisk<'_, Scripted>) {
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+    assert!(
+        submit_one(disk, 0).is_err(),
+        "the script refuses the submit"
+    );
+}
+
 fn submit_one(
     disk: &mut SpdkDisk<'_, Scripted>,
     token: u64,
@@ -1964,7 +2598,7 @@ fn ready_requires_an_enabled_ready_controller() {
 fn every_controller_event_site_records_the_first_event_and_ends_submission() {
     use crate::storage::ControllerEvent;
     type Drive = fn(&mut SpdkDisk<'_, Scripted>);
-    let rows: [(&str, Drive, ControllerEvent, Option<i32>); 11] = [
+    let rows: [(&str, Drive, ControllerEvent, Option<i32>); 12] = [
         (
             "log-page submit refused as gone",
             |disk| {
@@ -2092,10 +2726,23 @@ fn every_controller_event_site_records_the_first_event_and_ends_submission() {
             ControllerEvent::Abort,
             None,
         ),
+        (
+            "removal flag read by a pick",
+            |disk| {
+                SCRIPT.with_borrow_mut(|script| script.requested = true);
+                let mut out = Vec::with_capacity(1);
+                for _ in 0..super::disk::PICKS_PER_REMOVAL_READ {
+                    disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
+                }
+            },
+            ControllerEvent::DeviceRequest,
+            None,
+        ),
     ];
     let ready = ready_masks();
     for (name, drive, event, code) in rows {
         SCRIPT.take();
+        script_accepted();
         let mut disk = SpdkDisk::<Scripted>::scripted(&format!("scripted:site-{name}"), limits(4));
         assert!(!disk.lost(), "{name}: a running driver reads no loss");
         let word = (disk.loss_word()).expect("a driver hands out its loss handle");
@@ -2319,6 +2966,67 @@ fn the_double_refuses_a_facts_read_on_another_controller_than_the_lookup_named()
         let ns = Scripted::namespace(ctrlr, 1);
         Scripted::namespace_facts(other, ns, &mut defaults);
     }
+}
+
+/// Asks the double for the log page `log_page` in `len` bytes, through a payload of a whole page. The double
+/// refuses the request by its panic; where it takes the request, the helper takes the request's entry out of
+/// the script again and ends the case with the double's answer.
+fn refused_log_page(log_page: u8, len: u32) -> ! {
+    let ctrlr = NonNull::<sys::spdk_nvme_ctrlr>::dangling().as_ptr();
+    let mut page = [0u8; 4096];
+    let payload: *mut c_void = page.as_mut_ptr().cast();
+    // SAFETY: `Scripted` treats the controller handle as opaque and writes nothing through the payload inside
+    // the call. A request it takes keeps the payload's address in the queue of its log page, and the lines
+    // behind the call take that entry out while `page` lives: no address of the page stays in the script
+    // behind the helper, so a caller that catches the helper's panic polls this thread's script safely.
+    let taken = unsafe {
+        Scripted::get_log_page(
+            ctrlr,
+            log_page,
+            u32::MAX,
+            payload,
+            len,
+            None,
+            std::ptr::null_mut(),
+        )
+    };
+    SCRIPT.with_borrow_mut(|script| {
+        script.admin.retain(|request| request.2 != payload);
+        script.lists.retain(|request| request.2 != payload);
+    });
+    panic!("the double took the request and answered {taken}");
+}
+
+/// A request the double takes leaves no address of the helper's page in the script. A whole page under each
+/// identifier the double scripts is taken, the statistics page's into one queue and the list's into the other,
+/// and behind the helper's caught panic neither queue holds an entry: a helper that panicked with the entry
+/// queued would leave the address of its ended frame to this thread's next admin poll.
+#[test]
+fn a_log_page_request_the_double_takes_leaves_no_entry_behind_the_helper() {
+    for log_page in [0xD0, 0x04] {
+        let ended = std::panic::catch_unwind(|| -> () { refused_log_page(log_page, 4096) });
+        let sentence = ended.unwrap_err().downcast::<String>().unwrap();
+        assert_eq!(*sentence, "the double took the request and answered 0");
+        let queued = SCRIPT.with_borrow(|script| (script.admin.len(), script.lists.len()));
+        assert_eq!(queued, (0, 0), "behind a taken request of {log_page:#04x}");
+    }
+}
+
+/// The double writes a whole page into the payload of each log page command it completes, so it takes a
+/// request of a whole page alone: one of a byte less ends the case.
+#[test]
+#[should_panic(expected = "a log page is asked whole, as 4,096 bytes")]
+fn the_double_refuses_a_log_page_request_shorter_than_a_whole_page() {
+    refused_log_page(0xD0, 4095);
+}
+
+/// The double answers the Changed Namespace List and the statistics page, each from a queue of its own, and
+/// holds no answer for another log page. A request of a third, here the SMART page 02h in a whole page's
+/// bytes, ends the case.
+#[test]
+#[should_panic(expected = "the double scripts the log pages 04h and D0h, and is asked 0x02")]
+fn the_double_refuses_a_third_log_page() {
+    refused_log_page(0x02, 4096);
 }
 
 #[test]

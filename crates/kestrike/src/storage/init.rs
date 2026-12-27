@@ -71,7 +71,7 @@ use super::image::{
     EraControls, FillControl, FillCustody, GraceCursor, LeaseControls, NO_RECORD, NextFillSerial,
     ParkedWord, PoolImage, RegistrationRecord, ReturnLine, RootImage,
 };
-use super::ledger::EngineBudgetExceeded;
+use super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::mapping::{Mapping, Region, RetainedMapping};
 use super::os::{OsCode, Platform};
 use super::owner::{IndexOwner, Pool, Storage, mappings};
@@ -407,6 +407,7 @@ impl<P: Platform> Transaction<P> {
                 table.keys.init(&self.root, |_| [0; 32]);
                 table.fingerprints.init(&self.root, |_| 0);
                 table.places.init(&self.root, |_| 0);
+                table.versions.init(&self.root, |_| 0);
                 table.rows.init(&self.root, |_| FillRow::new());
             }
         }
@@ -510,23 +511,46 @@ impl StorageCharges {
     pub fn of(config: &ValidatedConfig, index: Option<&ValidatedIndex>) -> Result<Self, InitError> {
         layouts(config, index).map(|layouts| layouts.charges)
     }
+
+    /// `charge` takes the root, control and index charges from `engine` and returns a copy of `engine` that also
+    /// holds the startup charge.
+    ///
+    /// # Errors
+    ///
+    /// `charge` returns `InitError::Envelope` on the first failed charge. `engine` retains its earlier successful
+    /// charges.
+    pub(crate) fn charge(&self, engine: &mut EngineBudget) -> Result<EngineBudget, InitError> {
+        for bytes in [self.root, self.control, self.index] {
+            engine.charge(bytes).map_err(InitError::Envelope)?;
+        }
+        let mut peak = *engine;
+        peak.charge(self.startup).map_err(InitError::Envelope)?;
+        Ok(peak)
+    }
 }
 
 struct Layouts {
     root_image: RootImage,
     image: PoolImage,
+    index_image: Option<IndexImage>,
     fill_records: usize,
     charges: StorageCharges,
+}
+
+/// `fill_records` returns the total fill count as `Some(total)`. An `index` of `None` contributes zero; a total
+/// above `usize::MAX` yields `None`.
+pub(crate) fn fill_records(index: Option<&ValidatedIndex>) -> Option<usize> {
+    index
+        .map_or(&[][..], ValidatedIndex::fills)
+        .iter()
+        .try_fold(0usize, |sum, &records| sum.checked_add(records))
 }
 
 fn layouts(config: &ValidatedConfig, index: Option<&ValidatedIndex>) -> Result<Layouts, InitError> {
     let page_size = config.page_size();
     let overflow = |region| InitError::ControlLayoutOverflow { region };
     let fills = index.map_or(&[][..], ValidatedIndex::fills);
-    let fill_records = fills
-        .iter()
-        .try_fold(0usize, |sum, &records| sum.checked_add(records))
-        .ok_or_else(|| overflow(Region::Root))?;
+    let fill_records = fill_records(index).ok_or_else(|| overflow(Region::Root))?;
     let root_image = RootImage::layout(page_size, config.reader_limit(), fills)
         .map_err(|_| overflow(Region::Root))?;
     let image = PoolImage::layout(config, page_size).map_err(|_| overflow(Region::Control))?;
@@ -534,6 +558,10 @@ fn layouts(config: &ValidatedConfig, index: Option<&ValidatedIndex>) -> Result<L
         .extent
         .checked_add(std::mem::size_of::<Pool>())
         .ok_or_else(|| overflow(Region::Control))?;
+    let index_image = index
+        .map(|geometry| IndexImage::layout(geometry, config.reader_limit(), page_size))
+        .transpose()
+        .map_err(|_| overflow(Region::Index))?;
     let charges = StorageCharges {
         root: root_image.extent,
         control,
@@ -543,8 +571,55 @@ fn layouts(config: &ValidatedConfig, index: Option<&ValidatedIndex>) -> Result<L
     Ok(Layouts {
         root_image,
         image,
+        index_image,
         fill_records,
         charges,
+    })
+}
+
+pub(crate) struct Admitted {
+    page_size: usize,
+    clock_resolution: u64,
+    placement: ValidatedPlacement,
+    layouts: Layouts,
+    engine: EngineBudget,
+    peak: EngineBudget,
+}
+
+pub(crate) fn admitted<P: Platform>(
+    config: &ValidatedConfig,
+    index: Option<&ValidatedIndex>,
+    placement: &PlacementConfig,
+    platform: &P,
+) -> Result<Admitted, InitError> {
+    let page_size = platform
+        .page_size()
+        .map_err(InitError::PageSizeUnavailable)?;
+    if page_size != config.page_size() {
+        return Err(InitError::PageSizeMismatch {
+            configured: config.page_size(),
+            actual: page_size,
+        });
+    }
+    let clock_resolution = platform
+        .clock_resolution()
+        .map_err(InitError::ClockUnavailable)?;
+    let topology = platform
+        .topology()
+        .map_err(InitError::TopologyUnavailable)?;
+    let placement = placement
+        .validate(&config.volume().nodes, &topology)
+        .map_err(InitError::Placement)?;
+    let layouts = layouts(config, index)?;
+    let mut engine = config.engine_budget();
+    let peak = layouts.charges.charge(&mut engine)?;
+    Ok(Admitted {
+        page_size,
+        clock_resolution,
+        placement,
+        layouts,
+        engine,
+        peak,
     })
 }
 
@@ -564,51 +639,28 @@ pub(crate) fn initialize<P: Platform>(
     placement: &PlacementConfig,
     platform: P,
 ) -> Result<Storage<P>, InitFailure> {
-    let page_size = platform
-        .page_size()
-        .map_err(InitError::PageSizeUnavailable)?;
-    if page_size != config.page_size() {
-        return Err(InitError::PageSizeMismatch {
-            configured: config.page_size(),
-            actual: page_size,
-        }
-        .into());
-    }
-    let clock_resolution = platform
-        .clock_resolution()
-        .map_err(InitError::ClockUnavailable)?;
-    let topology = platform
-        .topology()
-        .map_err(InitError::TopologyUnavailable)?;
-    let placement = placement
-        .validate(&config.volume().nodes, &topology)
-        .map_err(InitError::Placement)?;
+    let Admitted {
+        page_size,
+        clock_resolution,
+        placement,
+        layouts,
+        engine,
+        peak,
+    } = admitted(config, index.as_ref(), placement, &platform)?;
     let Layouts {
         root_image,
         image,
+        index_image,
         fill_records,
-        charges,
-    } = layouts(config, index.as_ref())?;
-    let overflow = InitError::ControlLayoutOverflow {
-        region: Region::Index,
-    };
-    let index_image = match &index {
-        Some(geometry) => {
-            let image = IndexImage::layout(geometry, config.reader_limit(), page_size)
-                .map_err(|_| overflow)?;
-            let inventory = geometry.inventory();
-            debug_assert_eq!(image.extent, inventory.mapping_bytes);
-            debug_assert_eq!(
-                image.retained_bytes() + root_image.retained_bytes(),
-                inventory.run_bytes + inventory.image_bytes
-            );
-            Some(image)
-        }
-        None => None,
-    };
-    let mut engine = config.engine_budget();
-    for bytes in [charges.root, charges.control, charges.index] {
-        engine.charge(bytes).map_err(InitError::Envelope)?;
+        charges: _,
+    } = layouts;
+    if let (Some(geometry), Some(image)) = (&index, &index_image) {
+        let inventory = geometry.inventory();
+        debug_assert_eq!(image.extent, inventory.mapping_bytes);
+        debug_assert_eq!(
+            image.retained_bytes() + root_image.retained_bytes(),
+            inventory.run_bytes + inventory.image_bytes
+        );
     }
     let pool = Pool {
         capture: std::sync::Mutex::new(super::recovery::Capture::default()),
@@ -617,20 +669,22 @@ pub(crate) fn initialize<P: Platform>(
         insert_step: std::sync::atomic::AtomicU64::new(0),
         suffix_tail: std::sync::atomic::AtomicU64::new(0),
         suffix_due: std::sync::atomic::AtomicU64::new(u64::MAX),
+        suffix_stamp: std::sync::atomic::AtomicU64::new(0),
         capture_epoch: std::sync::atomic::AtomicU64::new(0),
+        capture_lost: AtomicUsize::new(0),
         control: Mapping::empty(Region::Control),
         image,
         deadline_bound: std::sync::atomic::AtomicU32::new(u32::MAX),
         warm_hold: std::sync::atomic::AtomicBool::new(false),
+        failed_writes: super::failed_writes::FailedWrites::new(),
     };
     let index = index.zip(index_image).map(|(geometry, image)| IndexOwner {
         mapping: Mapping::empty(Region::Index),
         image,
         geometry,
         hasher: KeyHasher::seeded(),
+        stated: std::sync::OnceLock::new(),
     });
-    let mut peak = engine;
-    peak.charge(charges.startup).map_err(InitError::Envelope)?;
 
     let mut tx = Transaction {
         platform,
@@ -658,6 +712,7 @@ pub(crate) fn initialize<P: Platform>(
         read_commands: config.volume().read_commands,
         read_ahead: config.volume().read_ahead,
         metadata_commands: config.volume().metadata_commands,
+        write_join: config.volume().write_join,
         metadata_retries: config.volume().metadata_retries,
         recovery: config.volume().recovery,
         clock: config.volume().clock,

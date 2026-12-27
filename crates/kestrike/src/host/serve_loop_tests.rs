@@ -12,22 +12,25 @@ use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{own, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Deposing, Event, State};
-use crate::failover::takeover::tests::{c_host, c_pair, rewrite, stored_c, takeover_of};
+use crate::failover::takeover::tests::{
+    Unfenced, c_host, c_pair, fence_owner, rewrite, stored_c, takeover_of,
+};
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Recovery, Role};
 use crate::host::recover_tests::{own_holds, recovered, recovered_on, tenure};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::link::{Faults, Landed, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, collect, sourced_client};
 use crate::net::ownership::{ActivatedEpoch, session_of};
 use crate::net::{Client, Outcome as Fetched, Owner, Releases, RequestId, SessionState};
-use crate::storage::device::sim::{Fault, Media, SimControl, Unwind};
+use crate::storage::device::sim::{Fault, Media, SimControl, SimDisk, Unwind};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, OwnerClock, Reserving, Strategy, arena_with};
 use crate::storage::portable::scripted::{ClockScript, ScriptedClock, TEST_EARLIEST};
 use crate::storage::portable::{Reading, Trust};
 use crate::storage::store::Key;
-use crate::storage::store::sim::Shared;
+use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage};
@@ -38,16 +41,19 @@ use crate::storage::{
 
 /// The microseconds one round lasts.
 pub(crate) const ROUND_US: u64 = 100;
+thread_local! {
+    pub(crate) static ROUND_CAP: Cell<u64> = const { Cell::new(20_000) };
+}
 /// The network end of the stage's client, and the end of its owner.
 pub(crate) const CLIENT_END: usize = 0;
 pub(crate) const OWNER_END: usize = 1;
 
-pub(crate) type TestOwner<'w> = Owner<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>;
+pub(crate) type TestOwner<'w, D = Reserving> = Owner<'w, 'w, 'w, TestPlatform, D, Mux<'w>>;
 
 /// One `Live` tenure of this host over the warm volume, restarted at `E = 5`, with a client on one link to its
 /// owner. The tenure's serving clock reads `now`, which each round advances by [`ROUND_US`].
-pub(crate) struct Stage<'w> {
-    pub(crate) owner: Option<TestOwner<'w>>,
+pub(crate) struct Stage<'w, D: crate::storage::Disk = Reserving> {
+    pub(crate) owner: Option<TestOwner<'w, D>>,
     pub(crate) rounds: Rounds<'w>,
     pub(crate) store: Shared,
     pub(crate) storage: &'w Storage<TestPlatform>,
@@ -57,7 +63,7 @@ pub(crate) struct Stage<'w> {
     /// another reading.
     pub(crate) clock: ClockScript,
     /// The drain bound each `serve` and `teardown` of the stage takes.
-    patience: u64,
+    pub(crate) patience: u64,
 }
 
 /// The world outside the owner: each round advances the link and the clock cell, polls the client and ticks the
@@ -82,11 +88,35 @@ pub(crate) struct Rounds<'w> {
     pub(crate) skip: Cell<u64>,
 }
 
+/// The `u64` argument is the round number.
+pub(crate) type RoundObserver = Box<dyn FnMut(u64, &SimControl)>;
+
+thread_local! {
+    pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
+    pub(crate) static CAPTURES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What a test plants to see a bring-up that ended short of `Live`, with the checkpoint the tenure's warm source named.
+pub(crate) type RefusedObserver = Box<
+    dyn for<'s, 'a, 'm> FnMut(
+        &mut Unbrought<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>,
+        Option<crate::failover::records::NamedCheckpoint>,
+    ),
+>;
+
+thread_local! {
+    pub(crate) static REFUSED: RefCell<Option<RefusedObserver>> = const { RefCell::new(None) };
+}
+
 /// How the record sink answers a write.
 #[derive(Clone, Copy)]
 enum Answer {
     Accept,
     Refuse,
+    /// Answers `Interrupted`, which `write_all` retries with no bound.
+    Interrupt,
+    /// Takes the first byte alone, which `write_all` follows with the rest.
+    Short,
     Unwind,
     /// Unwinds with a [`Bomb`] payload.
     Bomb,
@@ -98,9 +128,20 @@ struct Sink<'r, 'w>(&'r Rounds<'w>);
 impl std::io::Write for Sink<'_, '_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0.writes.set(self.0.writes.get() + 1);
+        // A write that is offered again with no bound ends here, as an unwind of the turn.
+        assert!(
+            self.0.writes.get() <= 100,
+            "the sink was offered its line past a hundred times"
+        );
         match self.0.sink.get() {
             Answer::Accept => self.0.record.borrow_mut().extend_from_slice(bytes),
             Answer::Refuse => return Err(std::io::ErrorKind::BrokenPipe.into()),
+            Answer::Interrupt => return Err(std::io::ErrorKind::Interrupted.into()),
+            Answer::Short => {
+                let taken = bytes.len().min(1);
+                (self.0.record.borrow_mut()).extend_from_slice(&bytes[..taken]);
+                return Ok(taken);
+            }
             Answer::Unwind => panic!("a sink that unwinds"),
             Answer::Bomb => std::panic::panic_any(Bomb(self.0.dropped.clone())),
         }
@@ -116,7 +157,12 @@ impl Rounds<'_> {
     /// Runs one round and returns its time, the owner's next poll time.
     pub(crate) fn round(&self) -> u64 {
         let turn = self.turn.get();
-        assert!(turn < 20_000, "the tenure never ended");
+        assert!(turn < ROUND_CAP.with(Cell::get), "the tenure never ended");
+        ROUND_START.with(|observer| {
+            if let Some(observer) = observer.borrow_mut().as_mut() {
+                observer(turn, &self.control);
+            }
+        });
         let now = turn * ROUND_US + self.skip.get();
         self.now.set(now);
         self.net.borrow_mut().advance(turn);
@@ -131,6 +177,11 @@ impl Rounds<'_> {
     /// Replaces the faults of the link's direction toward the client.
     pub(crate) fn fault_toward_client(&self, faults: Faults) {
         self.net.borrow_mut().set_faults(CLIENT_END, faults);
+    }
+
+    /// Replacing the faults toward the owner ends any drawn burst in that direction and keeps its resend window.
+    pub(crate) fn fault_toward_owner(&self, faults: Faults) {
+        self.net.borrow_mut().set_faults(OWNER_END, faults);
     }
 
     /// The carried ordinal the network gives its next datagram: a datagram sent after this call carries it or a
@@ -178,7 +229,7 @@ impl Rounds<'_> {
     }
 
     /// The lines `serve` wrote to its record sink so far.
-    fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> Vec<String> {
         let record = String::from_utf8(self.record.borrow().clone()).unwrap();
         record.lines().map(str::to_owned).collect()
     }
@@ -243,13 +294,16 @@ pub(crate) fn staged_over_on<R>(
     make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
-    staged_as(
-        Role::Restart,
-        registry,
-        volume,
-        (make, 0, TRUSTED),
-        |staged| live(staged, body),
-    )
+    staged_short_on(volume, registry, make, |staged| live(staged, body))
+}
+
+pub(crate) fn staged_short_on<R>(
+    volume: (Shared, Media),
+    registry: Control,
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    staged_as(Role::Restart, registry, volume, (make, 0, TRUSTED), body)
 }
 
 /// [`staged`] over a fresh first acquisition of `store`'s shard on blank media, which formats the media and serves
@@ -264,12 +318,21 @@ pub(crate) fn staged_fresh_on<R>(
     make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
+    staged_fresh_reading(store, (make, TRUSTED), body)
+}
+
+/// [`staged_fresh_on`] whose volume clock supplies `reading` from bring-up on.
+pub(crate) fn staged_fresh_reading<R>(
+    store: Shared,
+    (make, reading): (fn() -> Storage<TestPlatform>, Reading),
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
     let media = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
     staged_as(
         Role::Fresh,
         shared_table(Vec::new()),
         (store, media),
-        (make, 0, TRUSTED),
+        (make, 0, reading),
         |staged| live(staged, body),
     )
 }
@@ -311,11 +374,21 @@ pub(crate) fn staged_restart_as<R>(
     (volume, registry): ((Shared, Media), Control),
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
+    staged_restart_as_on(identity, (volume, registry), || storage(1), body)
+}
+
+/// [`staged_restart_as`] over the storage `make` builds.
+pub(crate) fn staged_restart_as_on<R>(
+    identity: crate::host::recover_tests::Identity,
+    (volume, registry): ((Shared, Media), Control),
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
     let recovered = volume.0.clone();
     staged_by(
         (registry, identity.pair, false),
         volume,
-        (|| storage(1), 0),
+        (make, 0),
         move |disk, arena, fencing_clock, serving| {
             tenure(crate::host::recover_tests::restarted_as(
                 identity,
@@ -394,7 +467,118 @@ pub(crate) fn staged_by<R>(
 
 /// [`staged_by`] whose volume clock repeats `reading` from bring-up until a test queues another reading. `body`
 /// receives the `Live` stage if bring-up reaches `Live`; otherwise it receives the [`Short`] pair.
-fn staged_reading_by<R>(
+pub(crate) fn staged_reading_by<R>(
+    ids: (Control, crate::failover::evidence::Pair, bool),
+    volume: (Shared, Media),
+    make: (fn() -> Storage<TestPlatform>, u64, Reading),
+    recover: impl for<'a> FnOnce(
+        Reserving,
+        &'a BufferArena<TestPlatform>,
+        &'a dyn crate::storage::ServingClock,
+        ServingClock,
+    ) -> crate::host::Tenure<'a, TestPlatform, Reserving>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    let link = crate::host::link::Link::default();
+    let handover = super::tests::unread(&link);
+    staged_unsettled_by(
+        ids,
+        volume,
+        make,
+        recover,
+        handover,
+        |staged| match staged {
+            Ok(stage) => body(Ok(stage)),
+            Err(mut shorted) => {
+                REFUSED.with(|observer| {
+                    if let Some(observer) = observer.borrow_mut().as_mut() {
+                        observer(&mut shorted.unbrought, shorted.given);
+                    }
+                });
+                body(Err(settled(shorted)))
+            }
+        },
+    )
+}
+
+/// `settled` reads the custody's metadata outcome, releases the custody and returns `(exit, outcome)`.
+fn settled<D: crate::storage::Disk>(shorted: Shorted<'_, D>) -> Short {
+    let Unbrought { exit, custody, .. } = *shorted.unbrought;
+    let (_, outcome) = custody_reading(&custody);
+    eprintln!("the bring-up ended {exit:?} with {outcome:?}");
+    drop(release_from(custody, || shorted.rounds.round()));
+    (exit, outcome)
+}
+
+pub(crate) fn staged_single_reach<R>(
+    (store, media): (Shared, Media),
+    make: fn() -> Storage<TestPlatform>,
+    recover: impl for<'a> FnOnce(
+        &Shared,
+        &Media,
+        &'a BufferArena<TestPlatform>,
+        ServingClock,
+    ) -> (crate::host::Tenure<'a, TestPlatform, SimDisk>, SimControl),
+    body: impl for<'w> FnOnce(Result<Stage<'w, SimDisk>, Short>) -> R,
+) -> R {
+    let link = crate::host::link::Link::default();
+    let records = store_client(&store);
+    let volume = (store.clone(), media.clone());
+    staged_on(
+        (store, media, shared_table(Vec::new())),
+        (make, 0, TRUSTED),
+        (volume, |arena, (store, media), serving| {
+            recover(store, media, arena, serving)
+        }),
+        (Some(records), super::tests::unread(&link)),
+        |staged| body(staged.map_err(settled)),
+    )
+}
+
+/// The return of a [`bring_up`] that ended short of `Live`, with the rounds that drove it.
+pub(crate) struct Shorted<'w, D: crate::storage::Disk = Reserving> {
+    pub(crate) unbrought: Box<Unbrought<'w, 'w, 'w, TestPlatform, D, Mux<'w>>>,
+    pub(crate) rounds: Rounds<'w>,
+    /// `given` identifies the checkpoint supplied to the bring-up's load, or is `None` if the load received none.
+    pub(crate) given: Option<crate::failover::records::NamedCheckpoint>,
+    pub(crate) arena: &'w BufferArena<TestPlatform>,
+}
+
+/// A same-host restart of `identity` over the store and media of `volume` and the reservation table `registry`.
+/// Bring-up uses `link` for handover and `holder_of(identity.host)` as the holder. `body` takes the `Live` stage or
+/// the [`Shorted`] bring-up.
+pub(crate) fn staged_unsettled_as<R>(
+    identity: crate::host::recover_tests::Identity,
+    (volume, registry): ((Shared, Media), Control),
+    link: &crate::host::link::Link,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Shorted<'w>>) -> R,
+) -> R {
+    let recovered = volume.0.clone();
+    let handover = crate::host::serve::Handover {
+        holder: crate::failover::takeover::tests::holder_of(identity.host),
+        ..super::tests::unread(link)
+    };
+    staged_unsettled_by(
+        (registry, identity.pair, false),
+        volume,
+        (stage_storage, 0, TRUSTED),
+        move |disk, arena, fencing_clock, serving| {
+            tenure(crate::host::recover_tests::restarted_as(
+                identity,
+                &recovered,
+                (disk, arena, fencing_clock),
+                serving,
+            ))
+        },
+        handover,
+        body,
+    )
+}
+
+/// [`staged_by`] whose volume clock repeats `reading` from bring-up until a test queues another reading and whose
+/// bring-up takes `handover`. `body` receives the `Live` stage if bring-up reaches `Live`; otherwise it receives
+/// the [`Shorted`] bring-up.
+fn staged_unsettled_by<R>(
     (registry, own, driving): (Control, crate::failover::evidence::Pair, bool),
     (store, media): (Shared, Media),
     (make, ahead_us, reading): (fn() -> Storage<TestPlatform>, u64, Reading),
@@ -404,16 +588,45 @@ fn staged_reading_by<R>(
         &'a dyn crate::storage::ServingClock,
         ServingClock,
     ) -> crate::host::Tenure<'a, TestPlatform, Reserving>,
-    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+    handover: crate::host::serve::Handover<'_>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Shorted<'w>>) -> R,
 ) -> R {
     let (disk, control) = host_over(&registry, &media, own);
-    let arena = arena_with(16, 9);
     // A fresh acquisition's Register and Acquire complete only while the fencer's clock ticks the device.
     let fencing_clock: Box<dyn crate::storage::ServingClock> = if driving {
         Box::new(Driving::new(&control, []))
     } else {
         Box::new(Ticking::default())
     };
+    staged_on(
+        (store, media, registry),
+        (make, ahead_us, reading),
+        (fencing_clock, move |arena, clock, serving| {
+            (recover(disk, arena, &**clock, serving), control)
+        }),
+        (None, handover),
+        body,
+    )
+}
+
+fn staged_on<D: crate::storage::Disk, C, R>(
+    (store, media, registry): (Shared, Media, Control),
+    (make, ahead_us, reading): (fn() -> Storage<TestPlatform>, u64, Reading),
+    (lent, recover): (
+        C,
+        impl for<'a> FnOnce(
+            &'a BufferArena<TestPlatform>,
+            &'a C,
+            ServingClock,
+        ) -> (crate::host::Tenure<'a, TestPlatform, D>, SimControl),
+    ),
+    (mut records, handover): (
+        Option<crate::storage::store::Client<Shared, MemLog>>,
+        crate::host::serve::Handover<'_>,
+    ),
+    body: impl for<'w> FnOnce(Result<Stage<'w, D>, Shorted<'w, D>>) -> R,
+) -> R {
+    let arena = arena_with(16, 9);
     let now = Rc::new(Cell::new(0));
     let serving = OwnerClock {
         strategy: Strategy::Honest {
@@ -424,7 +637,10 @@ fn staged_reading_by<R>(
     };
     let clock_reads = Rc::new(Cell::new(0));
     let serving = Counted(serving, Rc::clone(&clock_reads));
-    let tenure = recover(disk, &arena, &*fencing_clock, Box::new(serving));
+    let (mut tenure, control) = recover(&arena, &lent, Box::new(serving));
+    tenure.capturing(CAPTURES.get());
+    let mut renewal = records.as_mut().map(crate::host::renewal::Renewal::new);
+    let given = tenure.warm().map(crate::storage::WarmSource::named);
     let storage = make();
     let (clock, script) = ScriptedClock::with_script();
     script.queue(&[reading]);
@@ -463,7 +679,7 @@ fn staged_reading_by<R>(
     let mut budget = EngineBudget::new(1 << 26);
     let owner = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             Attachment {
                 clock,
@@ -471,19 +687,20 @@ fn staged_reading_by<R>(
             },
             endpoint,
             &mut budget,
-            None,
+            renewal.as_mut(),
             || rounds.round(),
-            super::tests::unread(&crate::host::link::Link::default()),
+            handover,
         )
     });
     let owner = match owner {
         Ok(owner) => owner,
         Err(unbrought) => {
-            let Unbrought { exit, custody, .. } = *unbrought;
-            let (_, outcome) = custody_reading(&custody);
-            eprintln!("the bring-up ended {exit:?} with {outcome:?}");
-            drop(release_from(custody, || rounds.round()));
-            return body(Err((exit, outcome)));
+            return body(Err(Shorted {
+                unbrought,
+                rounds,
+                given,
+                arena: &arena,
+            }));
         }
     };
     rounds
@@ -502,22 +719,22 @@ fn staged_reading_by<R>(
     }))
 }
 
-type TestTeardown<'w> = Teardown<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>;
+type TestTeardown<'w, D = Reserving> = Teardown<'w, 'w, 'w, TestPlatform, D, Mux<'w>>;
 
 /// What `serve` returned: the exit, with the shut-down owner's parts for [`Served::Ended`] or the kept owner and
 /// its blockers for [`Served::Kept`].
-pub(crate) struct TestServed<'w> {
+pub(crate) struct TestServed<'w, D: crate::storage::Disk = Reserving> {
     pub(crate) exit: Exit,
-    pub(crate) teardown: TestTeardown<'w>,
+    pub(crate) teardown: TestTeardown<'w, D>,
 }
 
-impl<'w> Stage<'w> {
+impl<'w, D: crate::storage::Disk> Stage<'w, D> {
     /// `serve` over the stage's owner: `script` runs before each round with the round number and may set `stop`.
     pub(crate) fn serve(
         &mut self,
         script: impl FnMut(&Rounds<'w>, u64, &AtomicBool),
-        mut duties: impl FnMut(&mut TestOwner<'w>, u64),
-    ) -> TestServed<'w> {
+        mut duties: impl FnMut(&mut TestOwner<'w, D>, u64),
+    ) -> TestServed<'w, D> {
         self.serve_until(script, |owner, now| {
             duties(owner, now);
             None
@@ -529,8 +746,8 @@ impl<'w> Stage<'w> {
     pub(crate) fn serve_until(
         &mut self,
         mut script: impl FnMut(&Rounds<'w>, u64, &AtomicBool),
-        duties: impl FnMut(&mut TestOwner<'w>, u64) -> Option<Exit>,
-    ) -> (TestServed<'w>, String) {
+        duties: impl FnMut(&mut TestOwner<'w, D>, u64) -> Option<Exit>,
+    ) -> (TestServed<'w, D>, String) {
         let stop = AtomicBool::new(false);
         let rounds = &self.rounds;
         let served = serve(
@@ -559,7 +776,7 @@ impl<'w> Stage<'w> {
     }
 
     /// `teardown` of `owner` over the stage's rounds.
-    fn teardown(&self, owner: TestOwner<'w>) -> TestTeardown<'w> {
+    fn teardown(&self, owner: TestOwner<'w, D>) -> TestTeardown<'w, D> {
         teardown(
             &HostGate::qualified(),
             owner,
@@ -571,7 +788,17 @@ impl<'w> Stage<'w> {
 
 /// C's takeover of the volume on `media` through a fencer on the shared reservation table `registry`: it commits
 /// in `store` and preempts.
-fn take_over(registry: &Control, media: &Media, store: &Shared) {
+pub(crate) fn take_over(registry: &Control, media: &Media, store: &Shared) {
+    fence_owner(store);
+    take_over_as_marked(registry, media, store);
+}
+
+pub(crate) fn take_over_unfenced(registry: &Control, media: &Media, store: &Shared) {
+    let _unfenced = Unfenced::set();
+    take_over_as_marked(registry, media, store);
+}
+
+fn take_over_as_marked(registry: &Control, media: &Media, store: &Shared) {
     let (disk, _control) = host_over(registry, media, c_pair());
     let arena = arena_with(16, 9);
     let clock = Ticking::default();
@@ -650,6 +877,13 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
         assert_eq!(gets[1].1, content(2, 0xee), "the suffix's replacement");
         let lines = stage.rounds.lines();
         assert_eq!(lines.len(), 1, "{lines:?}");
+        // The accepting sink was offered the line in one write: the whole line with its newline.
+        assert_eq!(stage.rounds.writes.get(), 1, "one write for the tenure");
+        assert_eq!(
+            *stage.rounds.record.borrow(),
+            format!("{}\n", lines[0]).into_bytes(),
+            "the one write held the whole line and its newline"
+        );
         // The head, then six fields a phase, then a label and a value for each warm count.
         const HEAD: usize = 5;
         const PHASE: usize = 6;
@@ -700,9 +934,10 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             "no fill was submitted by the first hit"
         );
         let warm = report.warm;
-        let counts: [(&str, u64); 10] = [
+        let counts: [(&str, u64); 11] = [
             ("installed", warm.installed),
             ("omitted", warm.omitted),
+            ("expired", warm.expired),
             ("failed-units", warm.failed_units.into()),
             ("unread-units", warm.unread_units.into()),
             ("suffix-damage", warm.suffix_damage.into()),
@@ -722,24 +957,32 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
 }
 
 /// A duty that unwinds on the turn whose poll closed the first-safe-hit span ends the tenure `Rerun(Unwound)`, and
-/// that turn still writes the line.
+/// that turn still writes the line: an accepting sink holds it, whole, after one write. A sink that answers
+/// `Interrupted` is offered the line in that one write too and holds nothing; the exit and the teardown are the
+/// same.
 #[test]
 fn a_turn_that_unwinds_after_closing_the_first_safe_hit_still_writes_the_line() {
-    staged(|mut stage| {
-        let mut sent = false;
-        let served = stage.serve(
-            |rounds, _, _| {
-                if !sent && rounds.client.borrow().state() == SessionState::Active {
-                    rounds.get(1);
-                    sent = true;
-                }
-            },
-            |owner, _| assert!(first_hit(owner).is_none(), "a duty that unwinds"),
-        );
-        assert_eq!(served.exit, Exit::Rerun(Rerun::Unwound));
-        assert!(served.teardown.is_ok());
-        assert_eq!(stage.rounds.lines().len(), 1);
-    });
+    for (answer, held) in [(Answer::Accept, 1), (Answer::Interrupt, 0)] {
+        staged(|mut stage| {
+            stage.rounds.sink.set(answer);
+            let mut sent = false;
+            let served = stage.serve(
+                |rounds, _, _| {
+                    if !sent && rounds.client.borrow().state() == SessionState::Active {
+                        rounds.get(1);
+                        sent = true;
+                    }
+                },
+                |owner, _| assert!(first_hit(owner).is_none(), "a duty that unwinds"),
+            );
+            assert_eq!(served.exit, Exit::Rerun(Rerun::Unwound));
+            assert!(served.teardown.is_ok());
+            assert_eq!(stage.rounds.writes.get(), 1, "one write, with no retry");
+            assert_eq!(stage.rounds.lines().len(), held);
+            let record = stage.rounds.record.borrow();
+            assert_eq!(record.ends_with(b"\n"), held == 1, "a whole line or none");
+        });
+    }
 }
 
 /// NoPredecessorEffectAfterFB: a stop request while a GET's read is outstanding at the device ends the serving
@@ -1613,12 +1856,82 @@ fn an_owner_poisoned_before_its_serving_turn_reruns() {
     });
 }
 
+/// A turn whose poll unwinds ahead of the volume's tick, over a device that was lost since the turn before,
+/// leaves the owner poisoned with the loss unread: the storage's readiness still reads `Live`. The readings
+/// behind the unwound turn read the loss all the same and withdraw that readiness ahead of the teardown, where
+/// the exit reading of a completed turn returns for the poisoned owner ahead of the loss. The rows with a sink
+/// serve one GET first, so the line stands unwritten at the unwound turn: the line is attempted, and a sink
+/// that unwinds under it keeps the loss's reading, which has an unwind boundary of its own.
+#[test]
+fn a_poll_that_unwinds_ahead_of_the_volume_s_tick_still_reads_a_lost_device() {
+    use crate::net::owner_tests::RECLAIM_UNWINDS;
+    use crate::storage::Readiness;
+    for (sink, written) in [
+        (None, 0),
+        (Some(Answer::Accept), 1),
+        (Some(Answer::Unwind), 0),
+    ] {
+        staged(|mut stage| {
+            let mut owner = stage.owner.take().unwrap();
+            let now = stage.rounds.round();
+            owner.poll(now);
+            if let Some(answer) = sink {
+                stage.rounds.sink.set(answer);
+                let mut get = None;
+                while get.is_none_or(|id| stage.rounds.fetched(id, &mut Vec::new()).is_none()) {
+                    let now = stage.rounds.round();
+                    owner.poll(now);
+                    let active = stage.rounds.client.borrow().state() == SessionState::Active;
+                    if active && get.is_none() {
+                        get = Some(stage.rounds.get(1));
+                    }
+                }
+            }
+            assert_eq!(super::recovery_line(&owner).is_some(), sink.is_some());
+            assert_eq!(owner.readiness(), Readiness::Live);
+            stage.rounds.control.set_gone();
+            RECLAIM_UNWINDS.set(true);
+            let now = stage.rounds.round();
+            let unwound =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.poll(now)));
+            assert!(unwound.is_err());
+            assert_eq!(super::ended(&owner), Some(Exit::Rerun(Rerun::Poisoned)));
+            assert_eq!(
+                owner.readiness(),
+                Readiness::Live,
+                "the poll unwound ahead of the volume's tick, so nothing read the loss"
+            );
+            let mut recorded = false;
+            let exit = super::unwound(&owner, (&mut recorded, &mut Sink(&stage.rounds)));
+            assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
+            assert_eq!(recorded, sink.is_some(), "the line's one attempt");
+            assert_eq!(stage.rounds.writes.get(), u32::from(sink.is_some()));
+            assert_eq!(stage.rounds.lines().len(), written);
+            assert_ne!(
+                owner.readiness(),
+                Readiness::Live,
+                "the loss reading withdrew the storage's readiness"
+            );
+        });
+    }
+}
+
 /// A record sink that refuses the line takes one write attempt for the tenure: a second completed GET adds none,
-/// and the refusal changes neither the exit nor the teardown.
+/// and the refusal changes neither the exit nor the teardown. A sink that answers `Interrupted`, and one that
+/// takes a part of the line, are offered the line once too: the write is one `write` call, where `write_all`
+/// would offer the line again for as long as the sink answers so. The write's outcome changes no serving
+/// decision: the tenure serves the second GET whole and ends on its stop request. The sink of this stage fails
+/// the tenure's rounds where a write goes on past a hundred calls.
 #[test]
 fn a_refused_recovery_line_is_attempted_once() {
+    for answer in [Answer::Refuse, Answer::Interrupt, Answer::Short] {
+        attempted_once(answer);
+    }
+}
+
+fn attempted_once(answer: Answer) {
     staged(|mut stage| {
-        stage.rounds.sink.set(Answer::Refuse);
+        stage.rounds.sink.set(answer);
         let mut gets: Vec<RequestId> = Vec::new();
         let mut done = 0;
         let served = stage.serve(
@@ -1628,8 +1941,13 @@ fn a_refused_recovery_line_is_attempted_once() {
                     gets.push(rounds.get(1 + done as u8));
                 }
                 if let Some(id) = gets.get(done)
-                    && rounds.fetched(*id, &mut Vec::new()).is_some()
+                    && let Some(outcome) = rounds.fetched(*id, &mut Vec::new())
                 {
+                    assert_eq!(
+                        outcome,
+                        Fetched::Complete,
+                        "the tenure served on behind the write"
+                    );
                     done += 1;
                 }
                 if done == 2 {
@@ -1639,9 +1957,14 @@ fn a_refused_recovery_line_is_attempted_once() {
             idle,
         );
         assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            done, 2,
+            "the stop request ended the tenure, behind both GETs"
+        );
         assert!(served.teardown.is_ok());
         assert_eq!(stage.rounds.writes.get(), 1, "one attempt, with no retry");
-        assert!(stage.rounds.lines().is_empty());
+        let whole = stage.rounds.lines().iter().any(|line| line.len() > 1);
+        assert!(!whole, "the sink took no whole line");
     });
 }
 
@@ -1783,4 +2106,12 @@ fn the_exit_reading_of_a_withdrawn_tenure_takes_no_clock_reading() {
             assert!(stage.teardown(owner).is_ok());
         });
     }
+}
+
+fn stage_storage() -> Storage<TestPlatform> {
+    let room = crate::storage::volume_fixture::RECOVERY_ROOM.with(Cell::get);
+    crate::storage::warm_sim::storage_changed(move |config| {
+        config.volume.recovery.input_bytes *= room;
+        config.volume.recovery.output_bytes *= room;
+    })
 }

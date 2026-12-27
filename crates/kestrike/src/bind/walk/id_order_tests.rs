@@ -216,7 +216,7 @@ fn walk(relays: &[Relay]) -> Walked {
         begun: Some(BEGUN),
         walkers: 1,
     };
-    let found = Mutex::new(Some(Vec::new()));
+    let found = Mutex::new(Ok(Vec::new()));
     let matches = |_| true;
     let round = |seen: &mut BTreeSet<Listed>| {
         let queue = Queue::<Option<u32>>::default();
@@ -227,7 +227,7 @@ fn walk(relays: &[Relay]) -> Walked {
     let walked = settled(round, || table.last_task());
     let state = table.0.into_inner().unwrap();
     Walked {
-        answer: answer(found, walked),
+        answer: answer(found, walked).ok(),
         applied: state.applied,
         end: state.processes,
     }

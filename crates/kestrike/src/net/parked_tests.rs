@@ -19,8 +19,16 @@ use super::put_tests::{Scene, request, scene, scene_with};
 use super::requests::RequestId;
 use super::upload::UploadOutcome;
 
+mod answers;
+mod ladder;
+mod reads;
+
 /// The key every test uploads.
 pub(super) const NAME: u8 = 6;
+
+/// Fill records of the one shard under the scenes that hold a lookup work
+/// against the join's scan of the whole fill table.
+const TABLE: usize = 256;
 
 fn fragment(object: &[u8], index: u32) -> &[u8] {
     let start = index as usize * FRAGMENT;
@@ -42,14 +50,20 @@ pub(super) fn drive(scene: &mut Scene<'_, '_>, turns: u64) {
 }
 
 /// Client 0's upload of a two-fragment object under key [`NAME`], prepared
-/// with its first fragment supplied, so the fill stays open until the
-/// second fragment arrives.
+/// with its first fragment supplied once the upload takes it, which a paced
+/// owner's READY holds back, so the fill stays open until the second
+/// fragment arrives.
 pub(super) fn open_upload(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<u8>) {
     let object = payload(2 * FRAGMENT, 61);
     let id = upload(scene, NAME, &object, 30_000_000);
-    scene.clients[0]
-        .supply(id, 0, fragment(&object, 0))
-        .unwrap();
+    let supplied = (0..400).any(|_| {
+        let taken = scene.clients[0].supply(id, 0, fragment(&object, 0)).is_ok();
+        if !taken {
+            drive(scene, 1);
+        }
+        taken
+    });
+    assert!(supplied, "the upload took its first fragment");
     drive(scene, 10);
     assert_eq!(scene.clients[0].put_outcome(id), None, "the upload is open");
     (id, object)
@@ -112,10 +126,17 @@ fn parked(scene: &Scene<'_, '_>) -> u32 {
 }
 
 /// A GET of a key under upload joins the upload's fill and parks, then reads
-/// the version the upload published, exactly; the parked state drains.
+/// the version the upload published, exactly; the parked state drains. The
+/// shard's fill table holds 256 records, which the join scans whole under a
+/// lookup work of 1,024.
 #[test]
 fn a_missing_get_parks_behind_an_upload_and_reads_its_version() {
-    scene(&PRINCIPALS, |mut scene| {
+    let config = OwnerConfig {
+        lookup_work: 1_024,
+        ..OWNER
+    };
+    let storage = crate::storage::owner_fixture::storage_filling(4, TABLE);
+    super::put_tests::scene_over(storage, config, &PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
         let id = get(&mut scene, 1, 30_000_000);
         drive(&mut scene, 10);
@@ -397,6 +418,10 @@ fn each_follower_cap_refuses_request_pressure_at_saturation() {
             let mut expected = [0; 3];
             expected[at] = if at == 2 { 2 } else { 1 };
             assert_eq!(counted, expected, "cap {at}");
+            assert_eq!(
+                report.work_exhausted, 0,
+                "cap {at}: a cap refused, no budget"
+            );
             finish_upload(&mut scene, put, &object);
             let (outcome, bytes) = collect(&mut scene, 1, first);
             assert_eq!(outcome, Some(Outcome::Complete), "cap {at}");
@@ -592,10 +617,17 @@ fn joins_off_answer_a_missing_get_at_once() {
     });
 }
 
+/// A join that runs out of the lookup work leaves the GET at the lookup's
+/// `Missing`, reaches no follower cap and is counted. The shard's fill table
+/// holds 256 records and the key's upload is in flight. The owner starts
+/// under the standard lookup work, and the test then lowers it to 260, which
+/// start refuses: behind the miss, whose cost a lookup of the absent key
+/// measures, 260 funds fewer steps than the table has records.
 #[test]
 fn a_join_short_of_lookup_work_leaves_the_proved_miss() {
     use crate::storage::{LookupError, WorkBudget};
-    let storage = crate::storage::owner_fixture::storage(8);
+    const WORK: usize = 260;
+    let storage = crate::storage::owner_fixture::storage_filling(4, TABLE);
     let miss = {
         let mut reader = storage.register().unwrap();
         let mut budget = WorkBudget::new(1 << 12);
@@ -605,15 +637,133 @@ fn a_join_short_of_lookup_work_leaves_the_proved_miss() {
         assert!(matches!(refused, Err(LookupError::Missing)), "{refused:?}");
         (1 << 12) - budget.remaining()
     };
-    let config = OwnerConfig {
-        lookup_work: miss + 1,
-        ..OWNER
-    };
-    super::put_tests::scene_over(storage, config, &PRINCIPALS, |mut scene| {
+    assert!(
+        miss < WORK && WORK - miss < TABLE,
+        "a miss of {miss} steps leaves the scan short"
+    );
+    super::put_tests::scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let (_put, _object) = open_upload(&mut scene);
+        scene.owner.set_lookup_work(WORK);
+        let before = scene.owner.report().parked;
         let id = get(&mut scene, 1, 30_000_000);
         let (outcome, _) = collect(&mut scene, 1, id);
         assert_eq!(outcome, Some(Outcome::Missing));
-        assert_eq!(scene.owner.report().parked.joined, 0);
+        let report = scene.owner.report().parked;
+        assert_eq!(report.joined, 0);
+        assert_eq!(
+            [
+                report.total_saturated - before.total_saturated,
+                report.peer_saturated - before.peer_saturated,
+                report.fill_saturated - before.fill_saturated,
+            ],
+            [0; 3],
+            "the join met no follower cap"
+        );
+        assert_eq!(report.work_exhausted, 1, "the join that ran out is counted");
+    });
+}
+
+/// The least lookup work start admits over a fill table funds exactly the
+/// least join over it. Under 256 records at an index depth of one that work
+/// is 256 + 14 + 15 * 2 = 300: with the key's upload in flight, a GET under
+/// one step less ends `Missing` and is counted, and a GET under 300 parks
+/// and reads the published version. The storage's hash keys are fixed, so
+/// the object the scene's owner starts over is never a candidate of the
+/// looked-up key's search, and each lookup pays the least miss.
+#[test]
+fn the_least_lookup_work_start_admits_funds_one_join_exactly() {
+    const LEAST: usize = TABLE + 14 + 15 * 2;
+    let mut storage = crate::storage::owner_fixture::storage_filling(4, TABLE);
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(0x4B45, 0x5354));
+    let config = OwnerConfig {
+        lookup_work: LEAST,
+        ..OWNER
+    };
+    super::put_tests::scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let (put, object) = open_upload(&mut scene);
+        scene.owner.set_lookup_work(LEAST - 1);
+        let short = get(&mut scene, 1, 30_000_000);
+        let (outcome, _) = collect(&mut scene, 1, short);
+        assert_eq!(outcome, Some(Outcome::Missing), "one step below the least");
+        assert_eq!(scene.owner.report().parked.work_exhausted, 1);
+        scene.owner.set_lookup_work(LEAST);
+        let id = get(&mut scene, 1, 30_000_000);
+        drive(&mut scene, 10);
+        assert_eq!(parked(&scene), 1, "the least admitted work funds the join");
+        finish_upload(&mut scene, put, &object);
+        let (outcome, bytes) = collect(&mut scene, 1, id);
+        assert_eq!(outcome, Some(Outcome::Complete));
+        assert_eq!(bytes, object);
+        let report = scene.owner.report().parked;
+        assert_eq!((report.joined, report.work_exhausted), (1, 1));
+    });
+}
+
+/// One base bucket and one tag for every key, each key under a fingerprint
+/// of its own, its first byte above the bits a route cuts its bucket and
+/// its tag from.
+fn one_tag(key: &crate::index::Key) -> u64 {
+    u64::from(key[0]) << 32
+}
+
+/// A join that ends on a lookup work start admits is counted, once for each
+/// GET. The shard's fill table holds 256 records at an index depth of one,
+/// and the owner starts at the least work start admits over it, 300, which
+/// the test never lowers. Every key shares one bucket and one tag, so the
+/// object the scene's owner starts over is a candidate of the looked-up
+/// key's search under another fingerprint, and the proved miss costs 43
+/// steps, two comparisons above the least. The 257 steps left fall short of
+/// the join's 259 over the table, so each of two GETs of the key under
+/// upload ends `Missing`, no follower cap counts either, and the count goes
+/// from 0 to 1 to 2.
+#[test]
+fn each_join_that_ends_on_an_admitted_lookup_work_is_counted() {
+    use crate::storage::{LookupError, WorkBudget};
+    const LEAST: usize = TABLE + 14 + 15 * 2;
+    let mut storage = crate::storage::owner_fixture::storage_filling(4, TABLE);
+    storage.install_hasher(crate::index::KeyHasher::with_seam(one_tag));
+    let config = OwnerConfig {
+        lookup_work: LEAST,
+        ..OWNER
+    };
+    super::put_tests::scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let [held, sought] = [1, NAME].map(|name| scene.storage.route(&key(name)).unwrap());
+        assert_eq!(
+            (held.bucket(), held.tag()),
+            (sought.bucket(), sought.tag()),
+            "premise: the held object is a candidate of the looked-up key"
+        );
+        assert_ne!(held.fingerprint(), sought.fingerprint());
+        let miss = {
+            let mut reader = scene.storage.register().unwrap();
+            let mut budget = WorkBudget::new(LEAST);
+            let refused = reader
+                .lookup(&key(NAME), OWNER.lookup_retries, &mut budget)
+                .map(|lease| lease.id());
+            assert!(matches!(refused, Err(LookupError::Missing)), "{refused:?}");
+            LEAST - budget.remaining()
+        };
+        assert_eq!(miss, 43, "premise: the miss pays one candidate");
+        let (_put, _object) = open_upload(&mut scene);
+        let before = scene.owner.report().parked;
+        assert_eq!(before.work_exhausted, 0);
+        for counted in 1..=2 {
+            let id = get(&mut scene, 1, 30_000_000);
+            let (outcome, _) = collect(&mut scene, 1, id);
+            assert_eq!(outcome, Some(Outcome::Missing), "GET {counted}");
+            let report = scene.owner.report().parked;
+            assert_eq!(report.joined, 0);
+            assert_eq!(
+                [
+                    report.total_saturated - before.total_saturated,
+                    report.peer_saturated - before.peer_saturated,
+                    report.fill_saturated - before.fill_saturated,
+                ],
+                [0; 3],
+                "the join of GET {counted} met no follower cap"
+            );
+            assert_eq!(report.work_exhausted, counted, "each join that ran out");
+        }
     });
 }
 
@@ -624,7 +774,12 @@ fn a_poisoned_shard_leaves_a_missing_get_at_the_lookups_miss() {
         let id = get(&mut scene, 1, 30_000_000);
         let (outcome, _) = collect(&mut scene, 1, id);
         assert_eq!(outcome, Some(Outcome::Missing));
-        assert_eq!(scene.owner.report().parked.joined, 0);
+        let report = scene.owner.report().parked;
+        assert_eq!(report.joined, 0);
+        assert_eq!(
+            report.work_exhausted, 0,
+            "the poisoned gate ends the join within its work"
+        );
         assert_eq!(scene.owner.report().defects, 0);
     });
 }
@@ -730,6 +885,60 @@ fn a_parked_get_wakes_and_reads_with_every_lease_credit_held() {
     });
 }
 
+/// `count` turns of the scene, each with a bracket around the owner's poll
+/// alone, and the allocations counted inside those brackets. With `held`,
+/// the device and both links stand still: no command completes and no
+/// datagram moves while the owner turns. With `plant`, each turn makes one
+/// allocation of the test's own inside its bracket.
+fn counted_turns(scene: &mut Scene<'_, '_>, count: u64, held: bool, plant: bool) -> usize {
+    use crate::sim::round::{Act, push_each, round};
+    let mut allocations = 0;
+    for _ in 0..count {
+        let turn = scene.turn;
+        let now = turn * 100;
+        {
+            let Scene {
+                owner,
+                nets,
+                clients,
+                control,
+                ..
+            } = &mut *scene;
+            let [first, second] = clients;
+            let mut links: Vec<_> = nets
+                .iter()
+                .map(|net| move || net.borrow_mut().advance(turn))
+                .collect();
+            let mut client0 = || {
+                let _ = first.poll(now);
+            };
+            let mut client1 = || {
+                let _ = second.poll(now);
+            };
+            let mut tick = || control.tick(64);
+            let mut poll = || {
+                let before = crate::instrument::allocations();
+                owner.poll(now);
+                if plant {
+                    drop(std::hint::black_box(Box::new(0u64)));
+                }
+                allocations += crate::instrument::allocations() - before;
+            };
+            let mut acts = Vec::new();
+            if !held {
+                push_each(&mut acts, Actor::Link, &mut links);
+                acts.push(Act::new(Actor::Client(0), &mut client0));
+                acts.push(Act::new(Actor::Client(1), &mut client1));
+                acts.push(Act::new(Actor::Disk(0), &mut tick));
+            }
+            acts.push(Act::new(Actor::Owner(0), &mut poll));
+            round(&mut acts);
+        }
+        scene.turn += 1;
+    }
+    allocations
+}
+
 /// The owner's allocation calls in each phase of one history at its caps.
 /// Every `Owner::poll` is bracketed by two readings of
 /// `crate::instrument::allocations()`, which counts the calling thread's
@@ -753,7 +962,6 @@ fn a_parked_get_wakes_and_reads_with_every_lease_credit_held() {
 /// With `plant`, the first publication turn makes one allocation of the
 /// test's own inside its bracket.
 fn caps_history(parked_readers: bool, plant: bool) -> [usize; 4] {
-    use crate::sim::round::{Act, round};
     let config = OwnerConfig {
         follow: FollowConfig {
             fill_followers: 3,
@@ -774,55 +982,9 @@ fn caps_history(parked_readers: bool, plant: bool) -> [usize; 4] {
         let parked_gets = parked_readers.then(|| open(&mut scene));
         let woken = if parked_readers { 3 } else { 0 };
         let mut allocations = [0; 4];
-        // With `held`, the device and both links stand still: no command
-        // completes and no datagram moves while the owner turns.
         let mut turns =
             |scene: &mut Scene<'_, '_>, phase: usize, count: u64, held: bool, plant: bool| {
-                for _ in 0..count {
-                    let turn = scene.turn;
-                    let now = turn * 100;
-                    {
-                        let Scene {
-                            owner,
-                            nets,
-                            clients,
-                            control,
-                            ..
-                        } = &mut *scene;
-                        let [first, second] = clients;
-                        let mut links: Vec<_> = nets
-                            .iter()
-                            .map(|net| move || net.borrow_mut().advance(turn))
-                            .collect();
-                        let mut client0 = || {
-                            let _ = first.poll(now);
-                        };
-                        let mut client1 = || {
-                            let _ = second.poll(now);
-                        };
-                        let mut tick = || control.tick(64);
-                        let mut poll = || {
-                            let before = crate::instrument::allocations();
-                            owner.poll(now);
-                            if plant {
-                                drop(std::hint::black_box(Box::new(0u64)));
-                            }
-                            allocations[phase] += crate::instrument::allocations() - before;
-                        };
-                        let mut acts = Vec::new();
-                        if !held {
-                            for link in &mut links {
-                                acts.push(Act::new(Actor::Link(0), link));
-                            }
-                            acts.push(Act::new(Actor::Client(0), &mut client0));
-                            acts.push(Act::new(Actor::Client(1), &mut client1));
-                            acts.push(Act::new(Actor::Disk(0), &mut tick));
-                        }
-                        acts.push(Act::new(Actor::Owner(0), &mut poll));
-                        round(&mut acts);
-                    }
-                    scene.turn += 1;
-                }
+                allocations[phase] += counted_turns(scene, count, held, plant);
             };
         turns(&mut scene, 0, 20, false, false);
         assert_eq!(parked(&scene), woken, "the GETs behind the upload parked");

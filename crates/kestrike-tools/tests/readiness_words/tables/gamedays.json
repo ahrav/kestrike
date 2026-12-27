@@ -209,5 +209,22 @@
    "document": "crates/kestrike/src/net/takeover_history_tests/fleet/restarting_tests.rs",
    "region": [],
    "in": ["let report = planted(lost, Plant::DroppedNomination, 0);",
-          "assert_eq!(at, \"no takeover after the standby wait\");"]}
+          "assert_eq!(at, \"no takeover after the standby wait\");"]},
+  {"case": "a_committed_incompatible_rollback_package_holds_the_readback_of_a_fresh_report_as_its_eighth_of_twelve_prerequisites",
+   "document": "verification/readiness/gamedays.json",
+   "region": [{"member": ["entries", {"id": "GD-13"}, "prerequisites", 7]}],
+   "equals": "the readback that shows a host's report fresh in the gate's view of the zone at a tick, with the digest it names, which the reach's showing ahead of the first submission reads at every tick that can take the command: TBD - BLOCKS EXECUTION"},
+  {"case": "a_committed_incompatible_rollback_package_holds_the_readback_of_a_fresh_report_as_its_eighth_of_twelve_prerequisites",
+   "document": "verification/readiness/gamedays.json",
+   "region": [{"member": ["entries", {"id": "GD-13"}, "prerequisites", 11]}],
+   "equals": "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"},
+  {"case": "a_committed_incompatible_rollback_package_holds_the_readback_of_a_fresh_report_as_its_eighth_of_twelve_prerequisites",
+   "document": "crates/kestrike-tools/src/readiness/record.rs",
+   "region": [{"after": "pub const GAMEDAY_PREREQUISITES: [(&str, u64); 14] = ["}, {"before": "];"}],
+   "in": ["(\"GD-13\", 12),"]},
+  {"case": "a_committed_incompatible_rollback_package_holds_the_readback_of_a_fresh_report_as_its_eighth_of_twelve_prerequisites",
+   "document": "docs/runbooks/failover/RB-rollback.md",
+   "region": [{"section": "## Rehearsal (game day GD-13)"}],
+   "in": ["So the first artifact is submitted only behind three showings, each a readback this guide marks `TBD - BLOCKS EXECUTION`",
+          "The first: at every tick from the submission through the last tick that can take the command, the fact of that host, the drill's witness, stands in the gate's view of the zone, is fresh and its report names the incompatible digest"]}
 ]}

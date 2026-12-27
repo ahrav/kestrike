@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-pending-origin",
+  "kind": "contract-change",
+  "changed": "A loss fence made, or made again for a later attempt, starts with its settle origin pending, and the next survey sets it a tick behind that survey's time; the fence keeps no first listing before. It had taken a tick behind the survey of the step that made it, so a step that outlasted its tick between its survey and its witness let two clean listings stand less than a tick and two settle periods behind a second loop's detach, and the flip committed there. A loop that holds no detach request, a restarted one among them, takes the same origin. Each flip behind a fresh fence lands one tick later.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in \"starts with its origin pending\", in \"the first survey that follows the step that made the fence\" and in the restarted loop's clause. failover::zone_loop::tests::replace::barrier::a_fence_made_in_a_step_that_outlasts_its_tick_behind_a_peer_s_detach_holds_the_flip_a_tick_and_two_settle_periods_behind_it runs that order with two loops and finds the flip 580 s behind the second loop's detach without the change, where the rule is 610 s."
+  }
+}

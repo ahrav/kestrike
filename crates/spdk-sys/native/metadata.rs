@@ -1,6 +1,11 @@
-//! The install's static pkg-config link metadata and release header, read
-//! into the final link's plan or refused, and the answers of the build's
-//! `pkg-config` queries, read into the values the build uses.
+//! The build derives the link plan from the install's static pkg-config
+//! metadata, checks the SPDK release against the installed header, checks
+//! the environment archive's symbols for evidence that initialization bypasses
+//! SPDK's log and for `sigbus_range_add`, which the `SIGBUS` chaining patch
+//! defines, and checks the disassembly of the ENA driver's two queue release
+//! functions for a branch on a 64-bit zero test. The build rejects the install
+//! if the NVMe archive contains an undefined reference to
+//! `nvme_ctrlr_cmd_doorbell_buffer_config`.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -55,7 +60,7 @@ pub struct Answers {
     /// its prefix.
     pub includedir: String,
     /// The bytes the `prefix` query printed, which `select::digest_words`
-    /// reads.
+    /// and `select::record_directory` read.
     pub prefix: Vec<u8>,
     /// The install's compile flags, word by word.
     pub cflags: Vec<String>,
@@ -82,8 +87,10 @@ pub struct Answers {
 /// on one line. libdpdk's libraries are kept as printed too, without their
 /// final line feeds, since `select::sanitizer` reads them as the shell's
 /// pattern does; SPDK's libraries and the modules' search paths are kept
-/// without the white space around them. Every answer but the
-/// prefix names paths the build goes on to read, so it is taken as the text
+/// without the white space around them. The prefix names one path the build
+/// reads, the install's build record, and stays bytes: each of its two
+/// readers takes text that is no UTF-8 as no prefix. Every other answer
+/// names paths the build goes on to read, so it is taken as the text
 /// it is and refused where it is no UTF-8: a decoding that replaced a byte
 /// would name another path than the install's metadata does.
 ///
@@ -297,8 +304,8 @@ enum Token<'a> {
 
 /// Classifies a token, refusing any the plan does not recognize.
 ///
-/// Library search paths come from libdpdk's libdir, so the plan ignores
-/// SPDK's `-L` entries, which also name its build tree. The Rust link supplies
+/// The plan resolves archive names against libdpdk's `libdir`. A `-L` entry
+/// classifies as [`Token::Ignored`]: SPDK's entries also name its build tree. The Rust link supplies
 /// `-lpthread` and `--as-needed`, and the binary resolves every DPDK symbol
 /// statically, so the plan ignores `-pthread`, `--as-needed` and
 /// `--export-dynamic`. Every other token names one library, as `-l<name>` or
@@ -310,7 +317,9 @@ enum Token<'a> {
 /// when named by `-l`. The plan checks a file in `libdir` for each archive
 /// and for each bundled archive; a system library is a name alone, so an
 /// archive of the install that the metadata names by `-l` gets no file
-/// check here, and the build tracks and hashes no file for it.
+/// check here; the build script stages a copy of one that stands in the
+/// library directory where it hands on the install's digest, and with no
+/// measure of the lane it names the install's prefix as a rerun input.
 fn classify(token: &str) -> Result<Token<'_>, String> {
     let (lib, by_path) = match token {
         "-pthread" | "-Wl,--as-needed" | "-Wl,--export-dynamic" => return Ok(Token::Ignored),
@@ -377,4 +386,266 @@ pub fn check_spdk_version(header: &Path, text: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// A thin archive stores member paths, so relocating the archive can break relative paths.
+///
+/// # Errors
+///
+/// If `opening` differs from `b"!<arch>\n"`, the error reports `archive` and renders `opening` as lossy UTF-8.
+pub fn check_archive_members(archive: &Path, opening: &[u8]) -> Result<(), String> {
+    if opening == b"!<arch>\n" {
+        return Ok(());
+    }
+    Err(std::format!(
+        "{} opens with {:?}, not the `!<arch>` magic of an archive that holds its members; the \
+         build links a copy of each archive, so it refuses a thin archive",
+        archive.display(),
+        String::from_utf8_lossy(opening)
+    ))
+}
+
+/// The link name of the build script's checked copy of the install's archive
+/// `lib<archive>.a`.
+pub fn checked_name(archive: &str) -> String {
+    std::format!("spdk_sys_checked_{archive}")
+}
+
+/// Checks `symbols`, the `nm --format=posix` listing of the install's
+/// `libspdk_env_dpdk.a` at `archive`, member by member. The check requires
+/// at least one member with a `T` record for `spdk_env_init`, and it rejects
+/// the archive if any such member has an `ERR_print_errors_fp` record with a
+/// type field: in SPDK's environment init that call writes OpenSSL's error
+/// queue outside SPDK's log.
+///
+/// # Errors
+///
+/// Each error names `archive` and the rejected or missing symbol.
+pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
+    let mut init: Option<(&str, bool)> = None;
+    let (mut member, mut defines, mut names) = ("", false, false);
+    for record in symbols.lines().chain(core::iter::once("]:")) {
+        if let Some(header) = record.strip_suffix("]:") {
+            if defines {
+                init = match init {
+                    Some((_, true)) => init,
+                    _ => Some((member, names)),
+                };
+            }
+            let name = header.rsplit_once('[').map_or(header, |(_, name)| name);
+            (member, defines, names) = (name, false, false);
+            continue;
+        }
+        let mut fields = record.split_whitespace();
+        match (fields.next(), fields.next()) {
+            (Some("spdk_env_init"), Some("T")) => defines = true,
+            (Some("ERR_print_errors_fp"), Some(_)) => names = true,
+            _ => {}
+        }
+    }
+    match init {
+        None => Err(std::format!(
+            "{} defines no spdk_env_init",
+            archive.display()
+        )),
+        Some((member, true)) => Err(std::format!(
+            "{}'s member {member} defines spdk_env_init and names ERR_print_errors_fp, so the init \
+             writes OpenSSL's errors past SPDK's log; rebuild with crates/spdk-sys/native/install.sh",
+            archive.display()
+        )),
+        Some((_, false)) => Ok(()),
+    }
+}
+
+/// The patch file that defines `sigbus_range_add` in SPDK's environment layer.
+pub const SIGBUS_CHAIN_PATCH: &str = "0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch";
+
+pub fn check_sigbus_chain(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
+    let lacking = (
+        "sigbus_range_add",
+        SIGBUS_CHAIN_PATCH,
+        "its SIGBUS handler returns to a fault outside every mapped BAR",
+    );
+    defined(archive, prefix, symbols, lacking)
+}
+
+/// The patch file that defines `spdk_nvme_kept_ctrlr_count` in SPDK's NVMe library.
+pub const KEPT_CONTROLLER_PATCH: &str = "0007-nvme-keep-what-a-controller-holds.patch";
+
+/// `symbols` is the `nm --format=posix` listing for `libspdk_nvme.a` at `archive`.
+pub fn check_kept_controllers(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
+    let lacking = (
+        "spdk_nvme_kept_ctrlr_count",
+        KEPT_CONTROLLER_PATCH,
+        "a connect that fails frees its admin queue rings while the controller is enabled",
+    );
+    defined(archive, prefix, symbols, lacking)
+}
+
+fn defined(
+    archive: &Path,
+    prefix: &[u8],
+    symbols: &str,
+    (symbol, patch, consequence): (&str, &str, &str),
+) -> Result<(), String> {
+    let defined = symbols.lines().any(|record| {
+        let mut fields = record.split_whitespace();
+        (fields.next(), fields.next()) == (Some(symbol), Some("T"))
+    });
+    if defined {
+        return Ok(());
+    }
+    let prefix = shown(prefix);
+    Err(std::format!(
+        "{} defines no {symbol}, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/{patch} and {consequence}; rebuild it with \
+         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix",
+        archive.display()
+    ))
+}
+
+/// The patch file that removes the NVMe library's call of `nvme_ctrlr_cmd_doorbell_buffer_config`.
+pub const DOORBELL_PATCH: &str = "0006-nvme-ask-for-no-doorbell-buffers.patch";
+
+const DOORBELL_SENDER: &str = "nvme_ctrlr_cmd_doorbell_buffer_config";
+/// The completion callback of the pinned library's Doorbell Buffer Config request, a local symbol
+/// of the member that calls the sender.
+const DOORBELL_CALLBACK: &str = "nvme_ctrlr_set_doorbell_buffer_config_done";
+
+/// The check rejects the install if `symbols`, the `nm --format=posix` listing for
+/// `libspdk_nvme.a` at `archive`, contains an undefined reference to
+/// `nvme_ctrlr_cmd_doorbell_buffer_config` or a record for the request's completion callback. A
+/// member that holds both the sender and its caller defines the sender (`T`); the callback's
+/// local symbol (`t`) identifies the caller.
+pub fn check_doorbell_request(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
+    let (mut defined, mut called, mut answered) = (false, false, false);
+    for record in symbols.lines() {
+        let mut fields = record.split_whitespace();
+        match (fields.next(), fields.next()) {
+            (Some(DOORBELL_SENDER), Some("T")) => defined = true,
+            (Some(DOORBELL_SENDER), Some("U")) => called = true,
+            (Some(DOORBELL_CALLBACK), Some(_)) => answered = true,
+            _ => {}
+        }
+    }
+    let request = if called {
+        std::format!("calls {DOORBELL_SENDER}")
+    } else if answered {
+        std::format!("defines {DOORBELL_CALLBACK}")
+    } else if defined {
+        return Ok(());
+    } else {
+        return Err(std::format!(
+            "{} defines no {DOORBELL_SENDER}",
+            archive.display()
+        ));
+    };
+    let prefix = shown(prefix);
+    Err(std::format!(
+        "{} {request}, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/{DOORBELL_PATCH} and its attach gives a controller that \
+         offers Doorbell Buffer Config two pages that a disconnect or a detach frees while the \
+         controller is enabled; rebuild it with crates/spdk-sys/native/install.sh build {prefix}, \
+         which takes an absent or empty prefix",
+        archive.display()
+    ))
+}
+
+fn shown(prefix: &[u8]) -> String {
+    let prefix = String::from_utf8_lossy(prefix);
+    prefix.trim_end_matches('\n').to_string()
+}
+
+/// Checks `listing`, the `objdump --disassemble --no-show-raw-insn` listing
+/// of the install's `librte_net_ena.a` at `archive`. The listing must hold at
+/// least one body of `ena_rx_queue_release` and of `ena_tx_queue_release`,
+/// and each body must contain a sequence that [`branches_on_zero`] matches. A
+/// match is evidence of the `if (!ring) return;` guard of
+/// `native/patches/0002-ena-skip-null-queue-release.patch`.
+///
+/// # Errors
+///
+/// Each error names `archive` and the affected function.
+pub fn check_ena_queue_release(archive: &Path, listing: &str) -> Result<(), String> {
+    for function in ["ena_rx_queue_release", "ena_tx_queue_release"] {
+        let opening = std::format!(" <{function}>:");
+        let mut bodies = 0_usize;
+        let mut lines = listing.lines();
+        while let Some(line) = lines.next() {
+            if !line.ends_with(&opening) {
+                continue;
+            }
+            bodies += 1;
+            let body: Vec<&str> = lines.by_ref().take_while(|line| !line.is_empty()).collect();
+            let behind = body.iter().skip(1).chain(core::iter::once(&""));
+            let mut pairs = body.iter().zip(behind);
+            if !pairs.any(|(instruction, next)| branches_on_zero(instruction, next)) {
+                return Err(std::format!(
+                    "{}'s {function} holds no branch on a 64-bit zero test, the null test of a \
+                     queue slot that 0002-ena-skip-null-queue-release.patch adds, so the close \
+                     of a port that holds a null slot reads through a null pointer; rebuild \
+                     with crates/spdk-sys/native/install.sh",
+                    archive.display()
+                ));
+            }
+        }
+        if bodies == 0 {
+            return Err(std::format!("{} defines no {function}", archive.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `instruction` and `next`, two adjacent lines of an `objdump
+/// --disassemble --no-show-raw-insn` listing, match one of these forms:
+///
+/// - AArch64: `cbz` or `cbnz` of an `x` register, or `cmp` of an `x`
+///   register with `#0x0` when `next` is `b.eq` or `b.ne`.
+/// - x86-64 in AT&T syntax, when `next` is `je` or `jne`: `test` of a 64-bit
+///   register with itself, `cmp` of `$0x0` with a 64-bit register, or `cmpq`
+///   of `$0x0` with a memory operand.
+fn branches_on_zero(instruction: &str, next: &str) -> bool {
+    let (mnemonic, operands) = decoded(instruction);
+    let (branch, _) = decoded(next);
+    let wide = |register: &str| {
+        let name = register.strip_prefix("%r").unwrap_or_default();
+        [
+            "ax", "bx", "cx", "dx", "si", "di", "bp", "sp", "8", "9", "10", "11", "12", "13", "14",
+            "15",
+        ]
+        .contains(&name)
+    };
+    let numbered = |register: &str| {
+        let number = register.strip_prefix('x').unwrap_or_default();
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let (first, second) = match operands.split_once(',') {
+        Some((first, second)) => (first.trim(), second.trim()),
+        None => (operands, ""),
+    };
+    match mnemonic {
+        "cbz" | "cbnz" => numbered(first),
+        "cmp" if matches!(branch, "b.eq" | "b.ne") => numbered(first) && second == "#0x0",
+        "test" if matches!(branch, "je" | "jne") => first == second && wide(first),
+        "cmp" if matches!(branch, "je" | "jne") => first == "$0x0" && wide(second),
+        "cmpq" if matches!(branch, "je" | "jne") => first == "$0x0" && !second.is_empty(),
+        _ => false,
+    }
+}
+
+/// The mnemonic and operands of `line`, an instruction line of an `objdump`
+/// listing.
+fn decoded(line: &str) -> (&str, &str) {
+    let Some((address, instruction)) = line.split_once(':') else {
+        return ("", "");
+    };
+    let address = address.trim();
+    if address.is_empty() || !address.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return ("", "");
+    }
+    let instruction = instruction.trim();
+    match instruction.split_once(char::is_whitespace) {
+        Some((mnemonic, operands)) => (mnemonic, operands.trim()),
+        None => (instruction, ""),
+    }
 }

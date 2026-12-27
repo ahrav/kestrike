@@ -4,6 +4,10 @@
 //!
 //! The frame's rules are the cell's, since the frame is the cell's: an early tenure runs under the custody mark, a check that unwinds while a driver may reach the arena aborts the process, a driver whose stop is unproven keeps the environment, the arena and the owner lock, and the soak store is advanced past the last session an open took. The frame holds its tenure's lock to the directory the command's admission lock held and keeps the custody mark in the directory that lock holds, by the path of the lock's descriptor. Behind the close the command releases the volume and publishes the run's record, once and only for a run that ran whole.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -44,13 +48,14 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         stretch: Stretch,
     ) -> Result<(), Cut> {
         self.stopped()?;
+        let (lock, authorities) = self.sessions.lent();
         let mut rig = Spdk {
-            lock: &*self.sessions.lock,
+            lock,
             host: Host::system(),
             env: self.env,
             arena: self.arena,
             registration: None,
-            authorities: std::mem::take(&mut self.sessions.drawn),
+            authorities,
             pair: crate::storage::gate_fixture::own(),
             records: None,
             failed: None,
@@ -60,21 +65,20 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            budget: self.budget,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
             limits: None,
         };
         let ended = run.stretch(&mut rig, stretch);
+        self.unstopped = !rig.idle();
         let Spdk {
-            registration,
             authorities,
-            unstopped,
             io,
             started,
             ..
         } = rig;
-        self.unstopped = unstopped || registration.is_some();
         self.io = io.or(self.io.take());
         (self.sessions.drawn, self.started) = (authorities, started);
         ended
@@ -259,7 +263,11 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
                 phases::Ran {
                     samples: Samples::bounded(0),
                     opens: ran.opens,
+                    peaks: Vec::new(),
                     drained: Vec::new(),
+                    written: Vec::new(),
+                    restart_wait_us: None,
+                    busy: Vec::new(),
                     cut: ran.cut,
                 }
             };

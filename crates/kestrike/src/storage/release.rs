@@ -139,7 +139,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::allocation::AllocationId;
-use super::allocation::{Owned, retire_held};
+use super::allocation::{Departure, Owned, retire_held};
 use super::blocks::BlockArena;
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::extent::HeldPhase;
@@ -156,10 +156,10 @@ use super::pending::{
 use super::prefetch::hint;
 use super::probe::{self, Event, Primitive};
 use super::recovery::{NO_RECORD, epoch_of, reusable};
-use super::reserve::{return_extent, return_last};
+use super::reserve::{Returned, return_extent, return_last};
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
-use super::word::{self, ABANDONED, ANCHORED, EVICTED, LINKED, RESERVED, RETIRED, STATE};
+use super::word::{self, ABANDONED, ANCHORED, DETACHED, EVICTED, LINKED, RETIRED, STATE};
 
 /// Eligibility to return one allocation, valid for exactly its incarnation
 /// and only against the storage that issued it. Obtained only by consuming an
@@ -270,7 +270,8 @@ pub struct ServiceReport {
     /// that returned one has more work.
     pub partial: usize,
     /// Bytes of the full charged extents (header, payload and padding)
-    /// the returns gave back to the allocator.
+    /// the returns gave back to the allocator's free set. An extent the
+    /// hold set takes after a failed write is returned and adds no byte.
     pub reclaimed_bytes: usize,
     /// Flagged slots left in place because a read right, a fill's write
     /// right or the anchor is still outstanding; they stay flagged for a
@@ -530,7 +531,15 @@ impl<P: Platform> Storage<P> {
         };
         let mut tables = access.tables();
         if from == HeldPhase::Resident && (self.volume_attached() || tables.step(slot) != 0) {
-            let retired = retire_held(pool, &mut tables, id, Owned::Resident, 0, false, None);
+            let retired = retire_held(
+                pool,
+                &mut tables,
+                id,
+                Owned::Resident,
+                0,
+                Departure::Unmapped,
+                None,
+            );
             if !retired {
                 park(pool, slot, id.incarnation());
                 access.release();
@@ -539,7 +548,7 @@ impl<P: Platform> Storage<P> {
             access.release();
             return Ok(ReturnOutcome::Retired);
         }
-        let (_, visits) = return_extent(&mut tables, pool, slot, from);
+        let visits = return_extent(&mut tables, pool, slot, from).visits;
         access.release();
         debug_assert!(visits <= work, "a return past its return work");
         // The preflight covered `work`, so the capped debit always succeeds.
@@ -1072,6 +1081,14 @@ impl Walk<'_, '_> {
         }
     }
 
+    #[inline(always)]
+    fn may_move_apart(&self, pass: Pass, sighted: u64, slot: usize) -> bool {
+        pass == Pass::Retired
+            && sighted & DETACHED != 0
+            && self.pool.image.read_limit != 0
+            && !self.tables.is_apart(slot)
+    }
+
     /// The return work a visit of `slot` in `pass` covers before it touches
     /// the slot: the walk's `bound`, which covers any one extent's return,
     /// plus [`SEQUENCE_VISIT`] for a sequence the pass returns, whose final
@@ -1242,8 +1259,15 @@ impl Walk<'_, '_> {
                 } else {
                     None
                 };
-                let retired =
-                    retire_held(pool, self.tables, id, Owned::Resident, 0, false, counted);
+                let retired = retire_held(
+                    pool,
+                    self.tables,
+                    id,
+                    Owned::Resident,
+                    0,
+                    Departure::Unmapped,
+                    counted,
+                );
                 if retired && self.attached {
                     self.awaiting += 1;
                 }
@@ -1318,7 +1342,7 @@ impl Walk<'_, '_> {
                 {
                     probe::event(Event::Detached { slot });
                 }
-                tally.reclaimed_bytes += extent.units as usize * IO_UNIT;
+                tally.reclaimed_bytes += extent.freed as usize * IO_UNIT;
                 tally.fund_return(extent.visits, work);
                 tally.partial += 1;
                 probe::event(Event::ExtentReturn {
@@ -1330,10 +1354,10 @@ impl Walk<'_, '_> {
                 return;
             }
             self.tables.journal().release(slot);
-            let (entries, units, visits) = service_slot(self.tables, pool, slot, sighted, from);
+            let (entries, returned) = service_slot(self.tables, pool, slot, sighted, from);
             self.released += entries;
-            tally.reclaimed_bytes += units as usize * IO_UNIT;
-            tally.fund_return(visits, work);
+            tally.reclaimed_bytes += returned.freed as usize * IO_UNIT;
+            tally.fund_return(returned.visits, work);
             tally.serviced += 1;
             return;
         }
@@ -1356,10 +1380,12 @@ impl Walk<'_, '_> {
         // soon as its journal block does not: only then is the evicted bit
         // cleared. Until then the eviction stays in flight, so the slot is
         // still counted when its last right goes and it waits for its block.
-        let anchor_gone = released || sighted & (ANCHORED | EVICTED) == EVICTED;
+        let anchor_gone = released
+            || sighted & (ANCHORED | EVICTED) == EVICTED
+            || sighted & (ANCHORED | RETIRED | DETACHED) == RETIRED | DETACHED;
         if sighted & RETIRED == 0 || anchor_gone {
             let rights_alone = anchor_gone && reusable(0, position, self.prefix, self.closed);
-            observe_held(self.tables, sighted, slot, rights_alone);
+            observe_held(self.tables, pool, sighted, slot, rights_alone);
         }
     }
 }
@@ -1456,7 +1482,8 @@ impl Cohort for PassCohort<'_, '_, '_, '_> {
         // One acquire load of the word for the whole decision; `visit`
         // states what it orders.
         let sighted = self.records[slot].ident.load(Ordering::Acquire);
-        if held_in_place(self.pass, sighted, slot)
+        if !self.walk.may_move_apart(self.pass, sighted, slot)
+            && held_in_place(self.pass, sighted, slot)
             && !self.walk.records_retirement(self.pass, sighted, slot)
         {
             return true;
@@ -1482,8 +1509,8 @@ impl Cohort for PassCohort<'_, '_, '_, '_> {
 /// one included, takes that full decision.
 #[inline(always)]
 fn held_in_place(pass: Pass, sighted: u64, slot: usize) -> bool {
-    const CHECKED: u64 = RESERVED | ANCHORED | RETIRED | ABANDONED | STATE;
-    if word::refs(sighted) == 0 {
+    const CHECKED: u64 = ANCHORED | RETIRED | ABANDONED | STATE;
+    if word::refs(sighted) == 0 || !word::well_formed(sighted) {
         return false;
     }
     let held = match pass {
@@ -1631,7 +1658,13 @@ fn release_anchor(pool: &Pool, slot: usize, sighted: u64, certified: u64) -> Opt
 /// longer in flight, and its `EVICTED` bit and units are cleared here,
 /// once.
 #[inline(always)]
-fn observe_held(tables: &mut Tables<'_>, sighted: u64, slot: usize, rights_alone: bool) {
+fn observe_held(
+    tables: &mut Tables<'_>,
+    pool: &Pool,
+    sighted: u64,
+    slot: usize,
+    rights_alone: bool,
+) {
     let resident = match word::state(sighted) {
         SlotState::Resident => true,
         SlotState::Retired if rights_alone => false,
@@ -1646,7 +1679,26 @@ fn observe_held(tables: &mut Tables<'_>, sighted: u64, slot: usize, rights_alone
     if rights_alone {
         let units = tables.held_units(slot);
         tables.queue().release_evicted(slot, units);
+        let held = u64::from(units);
+        let beside_a_victim = held.checked_add(pool.image.largest_units);
+        if !resident
+            && !tables.is_apart(slot)
+            && held <= pool.image.read_limit
+            && beside_a_victim.is_some_and(|sum| tables.apart_fits(sum, pool.image.apart_limit))
+        {
+            tables.uncharge(slot, units, false);
+            tables.charge_apart(slot, units);
+            #[cfg(test)]
+            if PLANT_RETURN_HELD.with(std::cell::Cell::get) {
+                super::reserve::return_planted(tables, pool, slot);
+            }
+        }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLANT_RETURN_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Which owned state a record is in, or `None` for a free or quarantined slot
@@ -1739,7 +1791,7 @@ pub(crate) fn park_marked(pool: &Pool, slot: usize, incarnation: u32, marks: u64
 
 /// Discharges one flagged slot, owned in phase `from`, as a deferred
 /// return, and returns how many pending-mark entries to release and the
-/// units returned and the visits the return counted. The caller found the
+/// units that rejoined the free set and the visits the return counted. The caller found the
 /// word's count zero. A retired record is its own proof: only its owner's
 /// drop under the gate retires it and sets the retired bit; its obligation
 /// moved into the ledger when it retired, so no counter entry goes with it.
@@ -1755,14 +1807,14 @@ fn service_slot(
     slot: usize,
     sighted: u64,
     from: HeldPhase,
-) -> (usize, u32, usize) {
+) -> (usize, Returned) {
     let parked = sighted & RETIRED == 0;
     debug_assert!(parked || from == HeldPhase::Retired);
     // The return's one read-modify-write of the word.
     probe::note(Primitive::Rmw);
-    let (units, visits) = return_extent(tables, pool, slot, from);
+    let returned = return_extent(tables, pool, slot, from);
     probe::event(Event::Return { slot });
-    (usize::from(parked), units, visits)
+    (usize::from(parked), returned)
 }
 
 #[cfg(test)]
@@ -2864,12 +2916,18 @@ mod tests {
     /// and a right.
     #[test]
     fn the_held_fast_pass_accepts_exactly_the_quiet_held_words() {
-        use super::super::word::{LINKED, REF, STATE_SHIFT};
+        use super::super::word::{
+            LINKED, RANGE_DROPPED, REF, STATE_SHIFT, WRITE_FAILED, WRITE_MARKS,
+        };
         const FILLING: u64 = 1;
         const RESIDENT: u64 = 2;
         const RETIRED_STATE: u64 = 3;
         let reserved_bit = 1 << 43;
-        for state in 0..8u64 {
+        for (state, marks) in (0..8u64).flat_map(|state| {
+            [0, WRITE_FAILED, RANGE_DROPPED, WRITE_MARKS].map(|marks| (state, marks))
+        }) {
+            let marked = marks == 0
+                || marks & WRITE_FAILED != 0 && (state == FILLING || state == RETIRED_STATE);
             for flags in 0..8u64 {
                 let flag_bits = [ABANDONED, super::RETIRED, ANCHORED]
                     .iter()
@@ -2879,10 +2937,11 @@ mod tests {
                 for (refs, linked, reserved) in (0..8u64).map(|i| (i & 1, i >> 1 & 1, i >> 2)) {
                     let word = (state << STATE_SHIFT)
                         | flag_bits
+                        | marks
                         | (refs * REF)
                         | (linked * LINKED)
                         | (reserved * reserved_bit);
-                    let quiet = refs == 1 && reserved == 0 && flag_bits & ANCHORED == 0;
+                    let quiet = refs == 1 && reserved == 0 && marked && flag_bits & ANCHORED == 0;
                     let retired =
                         quiet && state == RETIRED_STATE && flag_bits == ABANDONED | super::RETIRED;
                     let parked = quiet

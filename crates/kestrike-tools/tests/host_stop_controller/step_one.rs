@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 use super::started::LIMIT;
 use super::{COPY, Case, expect_child, listing, listing_top, started_again, unclaimed};
 use crate::host_stop_support::step_one::{Change, Evidence, ROWS, Reader};
-use crate::host_stop_support::{Scratch, gd2_mut, json, met, package, past_limit};
+use crate::host_stop_support::{gd2_mut, json, met, package, past_limit, scratch};
 use crate::restart::bounded;
 
 const CASE: &str =
@@ -77,7 +77,7 @@ fn each_refusal_of_step_1_sends_no_call_and_writes_nothing() {
         from_inside(&place);
         return;
     }
-    assert_eq!(ROWS.len(), 48, "the self-test's rows");
+    assert_eq!(ROWS.len(), 49, "the self-test's rows");
     let mut ran = 0;
     for row in ROWS {
         let mut case = Case::new("step-one");
@@ -165,7 +165,7 @@ fn started_from(place: &Path) -> (Output, String) {
 /// prints no count and leaves the `passed` marker.
 #[test]
 fn the_variable_without_the_parents_token_runs_every_row() {
-    let scratch = Scratch::new("step-one-variable");
+    let scratch = scratch("step-one-variable");
     let (output, shown) = started_from(&scratch.0);
     assert!(output.status.success(), "{shown}");
     let stdout = String::from_utf8_lossy(&output.stdout);

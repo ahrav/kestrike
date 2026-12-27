@@ -2,13 +2,15 @@
 //! and reaps every child it starts while its waits succeed, whichever way
 //! the child ends.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::bind::DeviceLock;
+use crate::bind::fixture::with_non_utf8_base;
 use crate::bind::tool_tests::errno_action;
 use crate::exact_child::{self, ExactChild, Outcome, credited, entered};
 
@@ -54,14 +56,14 @@ fn a_control_child() {
             std::process::exit(4);
         }
         Ok("locks") => {
-            let dir = std::env::var(LOCKS).unwrap();
-            let lock = fs::canonicalize(format!("{dir}/0000:00:1f.0.lock")).unwrap();
+            let dir = PathBuf::from(std::env::var_os(LOCKS).unwrap());
+            let lock = fs::canonicalize(dir.join("0000:00:1f.0.lock")).unwrap();
             let held = fs::read_dir("/proc/self/fd")
                 .unwrap()
                 .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
                 .filter(|target| *target == lock)
                 .count();
-            let refused = DeviceLock::acquire(dir.as_ref(), "0000:00:1f.0")
+            let refused = DeviceLock::acquire(&dir, "0000:00:1f.0")
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
             exact_child::report(&format!("lock descriptors {held} refused {refused}"));
         }
@@ -124,7 +126,7 @@ fn join(group: libc::pid_t) -> bool {
 }
 
 fn control(scenario: &str) -> ExactChild {
-    ExactChild::spawn(CONTROL, &[(SCENARIO, scenario)]).unwrap()
+    ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new(scenario))]).unwrap()
 }
 
 /// A process keeps its `/proc` entry, as a zombie, until its parent collects
@@ -412,7 +414,8 @@ fn answered(calls: &[libc::c_long], verdict: u32) {
 }
 
 fn failed_spawn() -> (std::io::ErrorKind, String, u64) {
-    let (spawned, signals) = attempts(|| ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]));
+    let (spawned, signals) =
+        attempts(|| ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new("pass"))]));
     let Some(error) = spawned.expect("a spawn returns").err() else {
         panic!("a spawn whose creation or wait fails returns a supervisor");
     };
@@ -643,6 +646,132 @@ fn a_test_that_declares_another_id_panics_before_it_spawns() {
     assert!(message.contains("declares another ID"), "{message}");
 }
 
+const PROBE: &str = "KESTRIKE_EXACT_CHILD_PROBE";
+
+/// Starts test `id` of this executable with [`PROBE`] set to `standing`. `unmarked` runs the spawner's one-case
+/// command line under `env -u EXACT_CHILD`. In `marked`, the marker names `id` and the arguments select `id`
+/// alone. In `beside`, a shell appends [`CONTROL`] to that command line, so the arguments select two cases;
+/// [`CONTROL`] returns at once there because the marker names `id`.
+fn probe(id: &str, standing: &str) -> ExactChild {
+    let env = [(PROBE, OsStr::new(standing))];
+    let started = match standing {
+        "unmarked" => ExactChild::spawn_under("env", &["-u", "EXACT_CHILD"], id, &env),
+        "marked" => ExactChild::spawn(id, &env),
+        "beside" => ExactChild::spawn_under("sh", &["-c", r#"exec "$@" "$0""#, CONTROL], id, &env),
+        other => panic!("no probe stands as {other}"),
+    };
+    started.unwrap_or_else(|error| panic!("start the {standing} probe: {error}"))
+}
+
+/// `probed` assigns `(1, 0)` to `Completed` and parses the passed and failed counts from the summary line of
+/// `Failed` stdout. It preserves report order. Every other outcome, and a `Failed` with no summary line, is
+/// `None`.
+fn probed(outcome: &Outcome) -> Option<((u32, u32), Vec<String>)> {
+    let (status, stdout) = match outcome {
+        Outcome::Completed { reports } => return Some(((1, 0), reports.clone())),
+        Outcome::Failed { status, stdout, .. } => (status, stdout),
+        _ => return None,
+    };
+    let counts: (u32, u32) = stdout.iter().find_map(|line| {
+        let (_, counts) = line.strip_prefix("test result: ")?.split_once(". ")?;
+        let (passed, rest) = counts.split_once(" passed; ")?;
+        let (failed, _) = rest.split_once(" failed; ")?;
+        Some((passed.parse().ok()?, failed.parse().ok()?))
+    })?;
+    if counts == (1, 0) || status.success() != (counts.1 == 0) {
+        return None;
+    }
+    let reports = stdout
+        .iter()
+        .filter_map(|line| line.split_once("exact child: "))
+        .map(|(_, report)| report.to_owned());
+    Some((counts, reports.collect()))
+}
+
+#[test]
+fn probed_takes_a_one_case_pass_from_a_completed_outcome_alone() {
+    use std::os::unix::process::ExitStatusExt;
+    let failed = |code: i32, summary: &str| Outcome::Failed {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: vec![format!("test result: {summary}")],
+        stderr: Vec::new(),
+    };
+    let rest = "0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+    let one = format!("ok. 1 passed; 0 failed; {rest}");
+    let two = format!("ok. 2 passed; 0 failed; {rest}");
+    let mixed = format!("FAILED. 1 passed; 1 failed; {rest}");
+    let read = [
+        (1, &one, None),
+        (0, &one, None),
+        (101, &two, None),
+        (0, &mixed, None),
+        (0, &two, Some(((2, 0), Vec::new()))),
+        (101, &mixed, Some(((1, 1), Vec::new()))),
+    ];
+    for (code, summary, expected) in read {
+        assert_eq!(
+            probed(&failed(code, summary)),
+            expected,
+            "{code}: {summary}"
+        );
+    }
+}
+
+#[test]
+fn child_only_returns_in_a_marked_process_of_one_case_and_panics_in_every_other() {
+    const ID: &str = "exact_child_tests::child_only_returns_in_a_marked_process_of_one_case_and_panics_in_every_other";
+    if std::env::var_os(PROBE).is_some() {
+        let refused = panic::catch_unwind(exact_child::child_only).err();
+        let answer = match refused.as_ref().map(|refused| panic_text(&**refused)) {
+            None => "returned",
+            Some(text) if text.contains("belongs in a one-case child") => "refused",
+            Some(_) => "panicked with another text",
+        };
+        let marker = exact_child::is_child(ID);
+        exact_child::report(&format!("marker {marker} child_only {answer}"));
+        return;
+    }
+    let stated = [
+        ("unmarked", false, 1, "refused"),
+        ("marked", true, 1, "returned"),
+        ("beside", true, 2, "refused"),
+    ];
+    for (standing, marker, cases, answer) in stated {
+        let outcome = probe(ID, standing).finish(Instant::now() + DEADLINE);
+        let report = format!("marker {marker} child_only {answer}");
+        assert_eq!(
+            probed(&outcome),
+            Some(((cases, 0), vec![report])),
+            "{standing}: {outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn run_enters_its_body_in_a_marked_process_of_one_case_and_in_none_of_two() {
+    const ID: &str =
+        "exact_child_tests::run_enters_its_body_in_a_marked_process_of_one_case_and_in_none_of_two";
+    const BODY: &str = "the body ran";
+    if std::env::var_os(PROBE).is_some() {
+        exact_child::run(ID, DEADLINE, || exact_child::report(BODY));
+        return;
+    }
+    let alone = probe(ID, "marked").finish(Instant::now() + DEADLINE);
+    assert_eq!(
+        probed(&alone),
+        Some(((1, 0), vec![entered(ID), BODY.to_owned()])),
+        "{alone:?}"
+    );
+    let (beside, stderr) = probe(ID, "beside").finish_observed(Instant::now() + DEADLINE);
+    assert_eq!(
+        probed(&beside),
+        Some(((1, 1), vec![entered(ID)])),
+        "{beside:?}"
+    );
+    let refusal = |line: &String| line.contains("belongs in a one-case child");
+    assert!(stderr.iter().any(refusal), "{beside:?}");
+}
+
 #[test]
 fn a_child_that_exits_nonzero_or_fails_its_test_fails() {
     for (scenario, code) in [("exit", 3), ("panic", 101)] {
@@ -821,24 +950,24 @@ fn released_reads_each_lookup_outcome_and_parent() {
 
 #[test]
 fn a_child_holds_no_descriptor_of_a_lock_its_parent_holds() {
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "exact-child-locks", 0o700);
-    let lock = DeviceLock::acquire(&dir, "0000:00:1f.0").unwrap();
-    let outcome = ExactChild::spawn(
-        CONTROL,
-        &[(SCENARIO, "locks"), (LOCKS, dir.to_str().unwrap())],
-    )
-    .unwrap()
-    .finish(Instant::now() + DEADLINE);
-    drop(lock);
-    fs::remove_dir_all(&dir).unwrap();
-    let Outcome::Completed { reports } = &outcome else {
-        panic!("{outcome:?}");
-    };
-    assert_eq!(
-        reports.last().map(String::as_str),
-        Some("lock descriptors 0 refused true"),
-        "the parent's lock stays held by the parent alone"
-    );
+    with_non_utf8_base(|dir| {
+        let lock = DeviceLock::acquire(dir, "0000:00:1f.0").unwrap();
+        let outcome = ExactChild::spawn(
+            CONTROL,
+            &[(SCENARIO, OsStr::new("locks")), (LOCKS, dir.as_os_str())],
+        )
+        .unwrap()
+        .finish(Instant::now() + DEADLINE);
+        drop(lock);
+        let Outcome::Completed { reports } = &outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(
+            reports.last().map(String::as_str),
+            Some("lock descriptors 0 refused true"),
+            "the parent's lock stays held by the parent alone"
+        );
+    });
 }
 
 #[test]

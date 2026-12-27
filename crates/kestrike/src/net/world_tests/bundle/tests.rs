@@ -406,7 +406,7 @@ fn the_uncounted_control_fails_the_datagram_accounts_on_three_roots() {
 fn a_claim_on_the_goals_turn_is_judged_when_the_run_ends() {
     let mut lines =
         crate::sim::manifest_tests::sample_lines("acked", &"a".repeat(64), "x86_64-linux");
-    lines[2].1 = "23187".to_owned();
+    lines[2].1 = "1890".to_owned();
     let manifest = Manifest::parse(&crate::sim::manifest_tests::text(&lines)).unwrap();
     let (terminal, _, loaded) = ran(&manifest);
     let limited = rerun(&manifest.clone().with("turns", loaded.work.turns));
@@ -602,7 +602,7 @@ fn an_unknown_publication_stopped_before_its_check_has_not_acted() {
     }
 }
 
-/// `acked` at root 18149 reaches its goal with no clock move after its
+/// `acked` at root 54 reaches its goal with no clock move after its
 /// report, so no stopped boundary follows the report: a turn limit of the
 /// run's own turn count still ends it finished. The end of the run
 /// compares the publication with the client's result and fails it, and
@@ -611,7 +611,7 @@ fn an_unknown_publication_stopped_before_its_check_has_not_acted() {
 #[test]
 fn an_acknowledged_publication_in_a_finished_run_is_judged_at_its_end() {
     let text = crate::sim::manifest_tests::sample("acked", &"a".repeat(64), "x86_64-linux");
-    let whole = Manifest::parse(&text.replace("root = 3", "root = 18149")).unwrap();
+    let whole = Manifest::parse(&text.replace("root = 3", "root = 54")).unwrap();
     let finished = rerun(&whole);
     assert_eq!(finished.report.end, End::Done);
     assert!(matches!(

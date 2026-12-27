@@ -5,7 +5,7 @@ use crate::pre_push_checks::push::top;
 use crate::rust_lane::peak_attempt::PeakAttempt as P;
 use crate::rust_lane::suite::{
     Act, Arranged, EARLIER, LISTINGS, Suite, assert_the_case_that_mounts_ran_ahead_of_the_suite,
-    assert_the_lane_judged_the_runner_s_rows, behind_the_suite, first, held_domain,
+    assert_the_lane_judged_the_runner_s_rows, behind_the_suite, first, held_domain, verdict_of,
 };
 
 fn held_suite() -> Option<Suite> {
@@ -168,6 +168,6 @@ fn the_workspace_suite_runs_unheld_where_the_process_that_tries_the_hold_does_no
     assert_the_case_that_mounts_ran_ahead_of_the_suite(
         &suite,
         "the inherited evidence directory: wrote\n",
-        "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of 32 MiB\n",
+        &format!("- {}", verdict_of(1, "within", 32, 1)),
     );
 }

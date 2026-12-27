@@ -3,7 +3,8 @@
 //!
 //! The census starts the tool through [`Starts::run`] under [`CENSUS`], inside a
 //! [`Terminations`] guard that the census acquires before creating its private input directory
-//! and releases after attempting to remove the directory.
+//! and releases after attempting to remove the directory. It makes that directory under the
+//! root its caller gives it, and reads no temporary directory of its own.
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -99,16 +100,21 @@ fn staged(
     Ok(starts.run(TOOL, &words, CENSUS, &[])?)
 }
 
-/// `document` installs a [`Terminations`] guard, makes a private directory under
-/// `std::env::temp_dir()`, runs [`staged`] on it, attempts to remove the directory and its
+/// `document` installs a [`Terminations`] guard, makes a private directory under `root`,
+/// runs [`staged`] on it, attempts to remove the directory and its
 /// files, ignoring the removal's error, and ends the guard. A signal the guard recorded ends
 /// the start, and the guard hands the signal on after the removal attempt.
 /// `document` accepts a JSON object with `refusals` and `reported` arrays when exit 0
 /// accompanies an empty `refusals` array or exit 1 accompanies a nonempty one.
-fn document(starts: &Starts, catalog: &Value, inventory: &Value) -> Result<Object, Fault> {
+fn document(
+    starts: &Starts,
+    root: &Path,
+    catalog: &Value,
+    inventory: &Value,
+) -> Result<Object, Fault> {
     let terminations =
         Terminations::install().map_err(|error| crash(format!("{SHOWN} cannot start: {error}")))?;
-    let ran = make_temp_dir(&format!("{TOOL}-"), &std::env::temp_dir())
+    let ran = make_temp_dir(&format!("{TOOL}-"), root)
         .map_err(|error| crash(format!("{SHOWN} cannot start: {error}")))
         .and_then(|directory| {
             let ran = staged(starts, &directory, catalog, inventory);
@@ -137,16 +143,18 @@ fn document(starts: &Starts, catalog: &Value, inventory: &Value) -> Result<Objec
 /// `census_judgment` is [`judged`] with the tool started from the image this process runs.
 pub(super) fn census_judgment(
     top: &Path,
+    root: &Path,
     catalog: &Value,
     inventory: &Value,
     fuzz: &[Text],
 ) -> Result<(Vec<Refusal>, Value), Fault> {
-    judged(&Starts::own(top), catalog, inventory, fuzz)
+    judged(&Starts::own(top), root, catalog, inventory, fuzz)
 }
 
 /// `judged` returns each census refusal under the code `census`, recorded by its
 /// surface with the reason `<code>: <reason>`, and the needs-kernel obligations the census
-/// reports.
+/// reports. It stages the census's two input files in a new directory under `root` and makes
+/// no file elsewhere.
 ///
 /// # Errors
 ///
@@ -157,11 +165,12 @@ pub(super) fn census_judgment(
 /// `KeyError` fault for a refusal that lacks `surface`, `code` or `reason`.
 pub(super) fn judged(
     starts: &Starts,
+    root: &Path,
     catalog: &Value,
     inventory: &Value,
     fuzz: &[Text],
 ) -> Result<(Vec<Refusal>, Value), Fault> {
-    let document = document(starts, &admitted(catalog, fuzz)?, inventory)?;
+    let document = document(starts, root, &admitted(catalog, fuzz)?, inventory)?;
     let mut refusals = Vec::new();
     if let Some(Value::Array(found)) = document.get("refusals") {
         for refusal in found {

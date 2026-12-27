@@ -20,12 +20,15 @@ use super::fault::Fault;
 use super::shared::{READ_LIMIT, dict_of, spelled};
 use super::values::{key, member, members, said};
 use crate::guest_binder::{
-    self, CONSOLE_BYTES, REPORT_BOUND, console_entries, console_exit, console_lines, console_ready,
-    console_reports, console_summary, namespace_gaps, ordered, overflowed, passing_summary,
+    self, CONSOLE_BYTES, CONSOLE_LINES, REPORT_BOUND, console_entries, console_exit, console_lines,
+    console_ready, console_reports, console_summary, namespace_gaps, ordered, over_lines,
+    overflowed, passing_summary,
 };
 use crate::json::{Integer, Object, Text, Value};
+use crate::measure::sha256::is_hex;
 use crate::qualified_envelope::{
-    self, Basis, Domain, deadline_gaps, guest_resource_gaps, host_gaps,
+    self, Basis, Domain, MEASURED_LINE, REFERENCE_LINE, UNPROTECTED_REFERENCE, deadline_gaps,
+    guest_resource_gaps, host_gaps, measured_line, protected_reference,
 };
 use crate::text::{newlines, text};
 use crate::{paths, python};
@@ -129,14 +132,15 @@ const ENTRY_BYTES: usize = libc::NAME_MAX as usize;
 
 /// A line of an install record that starts with one of these states the lineage of the controlled
 /// native build.
-const LINEAGE_LINES: [&str; 6] = [
-    "Source: ",
-    "Patches: ",
-    "Build inputs: ",
-    "Compilers: ",
-    "Configure: ",
-    "Archive: ",
-];
+const LINEAGE_LINES: [&str; 2] = ["Source: ", "Patches: "];
+
+/// Each matching line measures a single build.
+const MEASUREMENT_LINES: [&str; 4] = ["Build inputs: ", "Compilers: ", "Configure: ", "Archive: "];
+
+/// A lane's receipt binds the SHA-256 of its archive rows file under this key in `inputs`.
+pub(super) const ARCHIVE_ROWS: &str = "native-archive-rows.txt";
+
+const UNPROTECTED: &str = "the envelope holds no native.archives_sha256: unprotected, an archive of its install outside native-archives.txt can change under it";
 
 pub(super) fn get<'a>(members: &'a Object, name: &str) -> &'a Value {
     members.get(name).unwrap_or(&Value::Null)
@@ -490,9 +494,38 @@ pub(super) fn lineage_gaps_with(
     let read = str::from_utf8(&bytes).map_err(|error| {
         Fault::new("UnicodeDecodeError", text!(record, ": ", error.to_string()))
     })?;
-    let recorded = read
-        .split(['\n', '\r'])
-        .any(|line| LINEAGE_LINES.iter().any(|start| line.starts_with(start)));
+    let lines = || read.split(['\n', '\r']);
+    let starts = |prefix: &str| lines().any(|line| line.starts_with(prefix));
+    if let Some(prefix) = MEASUREMENT_LINES.iter().find(|prefix| starts(prefix)) {
+        return Ok(vec![text!(
+            "the committed ",
+            said(install),
+            " holds a line that starts with ",
+            prefix.trim_end_matches(": "),
+            ", which measures one build; a record's lineage holds Source and Patches alone"
+        )]);
+    }
+    let recorded = LINEAGE_LINES.iter().any(|prefix| starts(prefix));
+    for prefix in LINEAGE_LINES.iter().filter(|_| recorded) {
+        let mut values = lines().filter_map(|line| line.strip_prefix(prefix));
+        let first = values.next();
+        let count = usize::from(first.is_some()).saturating_add(values.count());
+        let named = prefix.trim_end_matches(": ");
+        let held = match (count, first) {
+            (1, Some("" | "unrecorded" | "stale")) => {
+                text!("a ", named, " line that names no value")
+            }
+            (1, _) => continue,
+            _ => text!(count.to_string(), " lines that start with ", named),
+        };
+        return Ok(vec![text!(
+            "the committed ",
+            said(install),
+            " holds ",
+            held,
+            "; a record's lineage holds Source and Patches once each"
+        )]);
+    }
     let expected = if recorded {
         python::hexdigest(&bytes)
     } else {
@@ -510,6 +543,121 @@ pub(super) fn lineage_gaps_with(
         said(install),
         "; the record is stale"
     )])
+}
+
+fn rows_lines<'a>(receipt: &'a Object, prefix: &str) -> Vec<&'a Text> {
+    let Some(Value::Object(tool)) = receipt.get("tool") else {
+        return Vec::new();
+    };
+    let Some(Value::Array(pins)) = tool.get("provenance") else {
+        return Vec::new();
+    };
+    let prefix = Text::from(prefix);
+    pins.iter()
+        .filter_map(|pin| match pin {
+            Value::String(pin) if pin.starts_with(&prefix) => Some(pin),
+            _ => None,
+        })
+        .collect()
+}
+
+fn rows_gaps(domain: Domain, receipt: &Object, envelope: &Object) -> Vec<Text> {
+    let native = dict_of(get(envelope, "native"));
+    let inputs = dict_of(get(receipt, "inputs"));
+    let bound = inputs.get(ARCHIVE_ROWS);
+    let (prefix, whose) = match domain {
+        Domain::Qemu => (REFERENCE_LINE, "the artifact reference's"),
+        Domain::Asan => (MEASURED_LINE, "the lane's measured"),
+    };
+    let lines = rows_lines(receipt, prefix);
+    if lines.len() > 1 {
+        return vec![text!(
+            "the receipt's tool.provenance holds ",
+            lines.len(),
+            " lines for ",
+            whose,
+            " archives_sha256"
+        )];
+    }
+    let stated = lines.first().copied();
+    let Some(named) = native.get("archives_sha256") else {
+        return match (stated, bound) {
+            (None, None) => Vec::new(),
+            (Some(line), Some(_)) if *line == UNPROTECTED_REFERENCE => Vec::new(),
+            (_, Some(_)) => vec![text!(
+                "the receipt binds ",
+                *ARCHIVE_ROWS,
+                " and the envelope holds no native.archives_sha256"
+            )],
+            (Some(_), None) => vec![text!(
+                "the receipt's tool.provenance holds a line for ",
+                whose,
+                " archives_sha256, and the receipt binds no digest of ",
+                *ARCHIVE_ROWS
+            )],
+        };
+    };
+    let digest = match named {
+        Value::String(digest) if digest.to_str().is_some_and(is_hex) => digest,
+        _ => {
+            return vec![text!(
+                "the envelope's archives_sha256 ",
+                shown(named),
+                " is no SHA-256 digest"
+            )];
+        }
+    };
+    let mut gaps = match bound {
+        None => vec![text!(
+            "the envelope names archives_sha256 ",
+            digest,
+            ", and the receipt binds no digest of ",
+            *ARCHIVE_ROWS
+        )],
+        Some(bound) if python::equal(named, bound) => Vec::new(),
+        Some(bound) => vec![text!(
+            "the envelope's archives_sha256 ",
+            digest,
+            " is not ",
+            said(bound),
+            ", the SHA-256 of the ",
+            *ARCHIVE_ROWS,
+            " the receipt binds"
+        )],
+    };
+    match domain {
+        Domain::Qemu if stated != Some(&protected_reference(digest)) => gaps.push(text!(
+            "the envelope names archives_sha256 ",
+            digest,
+            ", and no line of the receipt's tool.provenance states it as the artifact reference's"
+        )),
+        Domain::Asan if stated.is_some_and(|line| *line != measured_line(digest)) => {
+            gaps.push(text!(
+                "the envelope names archives_sha256 ",
+                digest,
+                ", and the receipt's tool.provenance states another line for the lane's measured \
+                 archives_sha256"
+            ));
+        }
+        _ => {}
+    }
+    gaps
+}
+
+/// `unprotected` returns [`UNPROTECTED`] for a receipt whose `qualified` envelope is an object
+/// with no `native.archives_sha256`, and `None` for every other receipt.
+pub fn unprotected(receipt: &Value) -> Option<&'static str> {
+    let Value::Object(receipt) = receipt else {
+        return None;
+    };
+    let Some(Value::Object(envelope)) = receipt.get("qualified") else {
+        return None;
+    };
+    let native = dict_of(get(envelope, "native"));
+    native
+        .get("archives_sha256")
+        .is_none()
+        .then_some(UNPROTECTED)
 }
 
 /// `run_gap` returns why the envelope's `field` does not name the run or the attempt that `ran`
@@ -544,8 +692,8 @@ fn run_gap(
 /// `attempt`, or one other than the receipt's `ci.GITHUB_RUN_ATTEMPT`; no `run`, or one other
 /// than the receipt's `ci.GITHUB_RUN_ID`; the Python-falsy fields of [`ENVELOPE`] and of the
 /// domain, in one sentence; each filled field that is off its one admissible value or whose
-/// record leaves a member unfilled; the gaps of [`basis_gaps`] and of
-/// [`lineage_gaps`]; and each target under the inventory's `required` of the domain for which
+/// record leaves a member unfilled; the gaps of [`basis_gaps`], [`lineage_gaps`] and
+/// [`rows_gaps`]; and each target under the inventory's `required` of the domain for which
 /// the receipt's `bounds.targets` attribute no executed test to a required module.
 ///
 /// # Errors
@@ -635,6 +783,7 @@ pub fn envelope_gaps(
     }
     gaps.extend(basis_gaps(domain, envelope, &missing, inventory)?);
     gaps.extend(lineage_gaps(envelope, top)?);
+    gaps.extend(rows_gaps(domain, receipt, envelope));
     gaps.extend(unattributed(receipt, member(inventory, job)?)?);
     Ok(gaps)
 }
@@ -728,9 +877,11 @@ pub(super) fn evidence_text(evidence: &Path, name: &str, bytes: Vec<u8>) -> Resu
 
 /// `console_gaps` returns why the guest lane's logged console does not support the `guest`
 /// record of `receipt`. [`console_lines`] splits the text after the first newline in `console`.
-/// The gaps, in order: the
+/// At [`CONSOLE_BYTES`] characters or more, `console_gaps` returns only the character-limit gap.
+/// Below that, at more than [`CONSOLE_LINES`] lines, it returns only the line-limit gap.
+/// Otherwise, `console_gaps` returns these gaps in order: the
 /// gaps of [`namespace_gaps`] over every report against `ids`; more counted reports than
-/// [`REPORT_BOUND`]; a console of [`CONSOLE_BYTES`] characters or more; the first
+/// [`REPORT_BOUND`]; the first
 /// [`REPORT_BOUND`] counted reports other than the record's `reports`; no handshake, or one
 /// whose facts are not the record's `ready`; an exit other than one `exit 0` report, or else a
 /// record whose `guest_exit` is not the integer 0; and a summary other than one passing test. A
@@ -756,6 +907,13 @@ pub(super) fn console_gaps_with<'a>(
             "the log reached its bound of ",
             CONSOLE_BYTES,
             " characters"
+        )]);
+    }
+    if over_lines(log) {
+        return Ok(vec![text!(
+            "the log holds more than ",
+            CONSOLE_LINES,
+            " lines"
         )]);
     }
     let lines = table(log);

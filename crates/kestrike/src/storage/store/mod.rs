@@ -8,7 +8,7 @@
 mod client;
 pub mod contract;
 pub mod dynamo;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) mod sim;
 #[cfg(test)]
 mod sim_tests;
@@ -27,9 +27,19 @@ pub use client::{
     Alarm, Bumped, Client, Enrolled, Flipped, Outgoing, Read, RecordClass, StoreError, Tallied,
     Tally, Tracked, Transferred,
 };
-pub use contract::{ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, Unavailable, Version, Write};
+pub use contract::{
+    AT_ONCE, ITEM_LIMIT, Instance, Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable,
+    Version, Write,
+};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use watermark::Admitted;
 pub(crate) use watermark::FORMAT as WATERMARK_FORMAT;
 #[cfg(test)]
 pub(crate) use watermark::LOAD_LIMIT;
-pub(crate) use watermark::Linked;
-pub use watermark::{FileLog, Regression, Watermark, WatermarkLog};
+pub(crate) use watermark::READS as WATERMARK_READS;
+#[cfg(test)]
+pub(crate) use watermark::{DECODED, OWNER_ERRNO, READ_ERRNO, SIZED};
+pub use watermark::{
+    FileLog, LogReading, Regression, Unloaded, UnreadFormat, Watermark, WatermarkLog,
+};
+pub(crate) use watermark::{Linked, unshared};

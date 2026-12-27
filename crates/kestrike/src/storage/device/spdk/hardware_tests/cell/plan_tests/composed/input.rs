@@ -1,0 +1,354 @@
+use super::cell::inputs::Workload;
+use super::cell::json::{self, Field, Value};
+use super::cell::ops::Op;
+use super::cell::phases::Plan;
+use super::cell::shape::{self, Arena};
+use super::cell::timed::Row;
+use super::cell::tools::sha256_of;
+use super::file::{COMPOSED, FILE_LIMIT, ROW_BYTES, rows_within};
+use super::plan::watermarked;
+use super::tape::Taped;
+use crate::storage::layout::ObjectGeometry;
+use crate::storage::page_coverage::ENTRY_LEN;
+
+pub(super) const MEMBER: &str = "composition";
+const RETIRED_UNITS_MAX: u64 = u32::MAX as u64;
+const ATTACH_BUDGET_MIN: u64 = 1 << 28;
+const ATTACH_BUDGET_MAX: u64 = 1 << 32;
+const SHARE_DIGITS_MAX: usize = 9;
+
+/// A share is a numerator over a power of ten.
+pub(super) type Share = (u64, u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Member {
+    pub(super) retired_units: u64,
+    pub(super) invalidate_share: Share,
+    pub(super) replace_share: Share,
+    pub(super) attach_budget: usize,
+}
+
+/// The bytes a warm attach charges for a coverage table of `keys` entries, one entry a key: slots of
+/// `ENTRY_LEN` bytes in groups of eight with one control word a group, a power of two of groups with at most
+/// seven eighths of their slots full, and a count and a flag for each of the 65,535 pages a shard can hold.
+pub(super) fn history(keys: u64) -> Option<usize> {
+    let wanted = usize::try_from(keys).ok()?.checked_mul(8)? / 7 + 1;
+    let groups = wanted.div_ceil(8).checked_next_power_of_two()?.max(2);
+    let paged = usize::from(u16::MAX) * (size_of::<usize>() + size_of::<bool>());
+    let grouped = size_of::<u64>() + 8 * ENTRY_LEN;
+    groups.checked_mul(grouped)?.checked_add(paged)
+}
+
+impl Member {
+    /// `room` returns `attach_budget` less the [`history`] of `population` keys, or `None` where the history
+    /// exceeds it.
+    pub(super) fn room(&self, population: u64) -> Option<usize> {
+        self.attach_budget.checked_sub(history(population)?)
+    }
+
+    fn whole(&self) -> bool {
+        let (invalidate, replace) = (self.invalidate_share, self.replace_share);
+        let scaled = |share: Share, other: Share| u128::from(share.0) * u128::from(other.1);
+        scaled(invalidate, replace) + scaled(replace, invalidate)
+            == u128::from(invalidate.1) * u128::from(replace.1)
+    }
+
+    pub(super) fn admits(&self, op: Op, loaded: bool) -> bool {
+        match op {
+            Op::Get => !(loaded && self.whole()),
+            Op::Invalidate => self.invalidate_share.0 > 0,
+            Op::Fill => self.replace_share.0 > 0,
+        }
+    }
+}
+
+fn portion(field: &Field<'_>) -> Result<Share, String> {
+    let digits = match field.value() {
+        Value::Integer(0) => Some(""),
+        Value::Decimal(token) => token.strip_prefix("0."),
+        _ => None,
+    };
+    let plain = |digits: &&str| {
+        digits.len() <= SHARE_DIGITS_MAX && digits.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    match digits.filter(plain) {
+        Some(digits) => {
+            let numerator = digits
+                .bytes()
+                .fold(0, |sum, digit| sum * 10 + u64::from(digit - b'0'));
+            Ok((numerator, 10u64.pow(digits.len() as u32)))
+        }
+        None => Err(field.refuse("is not a decimal from 0 to below 1 in 0 to 9 digits")),
+    }
+}
+
+fn member(field: &Field<'_>) -> Result<Member, String> {
+    let [retired, invalidate, replace, budget] = field.members([
+        "retired_units",
+        "invalidate_share",
+        "replace_share",
+        "attach_budget_bytes",
+    ])?;
+    let retired_units = retired.integer(1, RETIRED_UNITS_MAX)?;
+    let (invalidate_share, replace_share) = (portion(&invalidate)?, portion(&replace)?);
+    let scaled = |share: Share, other: Share| u128::from(share.0) * u128::from(other.1);
+    let whole = u128::from(invalidate_share.1) * u128::from(replace_share.1);
+    if scaled(invalidate_share, replace_share) + scaled(replace_share, invalidate_share) > whole {
+        return Err(replace.refuse("sums with invalidate_share to more than 1"));
+    }
+    let admitted = |bytes: &u64| {
+        (ATTACH_BUDGET_MIN..=ATTACH_BUDGET_MAX).contains(bytes) && bytes.is_power_of_two()
+    };
+    let attach_budget = match budget.value() {
+        Value::Integer(bytes) if admitted(bytes) => usize::try_from(*bytes).ok(),
+        _ => None,
+    };
+    let attach_budget = attach_budget.ok_or_else(|| {
+        budget.refuse(&format!(
+            "is not a power of two from {ATTACH_BUDGET_MIN} to {ATTACH_BUDGET_MAX}"
+        ))
+    })?;
+    Ok(Member {
+        retired_units,
+        invalidate_share,
+        replace_share,
+        attach_budget,
+    })
+}
+
+struct Back<'t> {
+    bytes: &'t [u8],
+    at: usize,
+}
+
+impl Back<'_> {
+    fn text(&mut self, word: &[u8]) -> Option<()> {
+        while self.at > 0 && matches!(self.bytes[self.at - 1], b' ' | b'\t' | b'\n' | b'\r') {
+            self.at -= 1;
+        }
+        self.bytes[..self.at].ends_with(word).then(|| {
+            self.at -= word.len();
+        })
+    }
+}
+
+/// `cut` returns the byte range from the comma preceding the final `composition` member through its closing brace, inclusive. The backward scan relies on the rightmost `{` opening the `composition` value.
+fn cut(text: &str) -> Option<std::ops::Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut back = Back {
+        bytes,
+        at: bytes.len(),
+    };
+    back.text(b"}")?;
+    back.text(b"}")?;
+    let end = back.at + 1;
+    back.at = bytes[..back.at].iter().rposition(|&byte| byte == b'{')?;
+    back.text(b":")?;
+    back.text(format!("\"{MEMBER}\"").as_bytes())?;
+    back.text(b",")?;
+    Some(back.at..end)
+}
+
+pub(super) struct Split {
+    pub(super) plain: String,
+    pub(super) member: Member,
+    rest: Value,
+}
+
+/// `split` removes the final `composition` member and returns the remaining JSON text, the decoded `Member`, and the parsed value of the remaining text.
+pub(super) fn split(bytes: &[u8]) -> Result<Split, String> {
+    let root = json::parse(bytes)?;
+    let Value::Object(mut members) = root else {
+        return Err("is not an object".to_owned());
+    };
+    let Some(at) = members.iter().position(|(key, _)| key == MEMBER) else {
+        return Err(format!("{MEMBER}: the key is missing"));
+    };
+    if at + 1 != members.len() {
+        return Err(format!("{MEMBER}: the member is not the file's last"));
+    }
+    let last = Value::Object(members.split_off(at));
+    let [field] = Field::root(&last).members([MEMBER])?;
+    let member = member(&field)?;
+    let rest = Value::Object(members);
+    let unplain = || format!("{MEMBER}: its text is not a plain last member");
+    let text = std::str::from_utf8(bytes).map_err(|_| unplain())?;
+    let range = cut(text).ok_or_else(unplain)?;
+    let plain = format!("{}{}", &text[..range.start], &text[range.end..]);
+    match json::parse(plain.as_bytes()) {
+        Ok(left) if left == rest => Ok(Split {
+            plain,
+            member,
+            rest,
+        }),
+        _ => Err(unplain()),
+    }
+}
+
+fn misses(rest: &Value) -> bool {
+    let member = |value: &Value, name: &str| match value {
+        Value::Object(members) => (members.iter())
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone()),
+        _ => None,
+    };
+    let share = member(rest, "rates").and_then(|rates| member(&rates, "miss_share"));
+    match share {
+        Some(Value::Decimal(token)) => token.bytes().any(|digit| (b'1'..=b'9').contains(&digit)),
+        _ => false,
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Composed {
+    pub(super) workload: Workload,
+    pub(super) member: Member,
+    pub(super) sha256: String,
+    misses: bool,
+}
+
+impl Composed {
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let split = split(bytes)?;
+        Ok(Self {
+            workload: Workload::parse(split.plain.as_bytes())?,
+            member: split.member,
+            sha256: sha256_of(bytes),
+            misses: misses(&split.rest),
+        })
+    }
+
+    pub(super) fn held(&self, plan: &Plan) -> Result<(), String> {
+        let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
+        let planned = watermarked(&plan.shape, false, self.member.retired_units).map_err(named)?;
+        let payload = planned.config.geometry().payload_units();
+        let offered = payload.saturating_sub(planned.config.volume().reserve_units);
+        let record = planned.config.record();
+        let (mut charged, mut weights) = (0u128, 0u128);
+        for (class, &weight) in plan.shape.classes.iter().zip(self.workload.weights()) {
+            let geometry = ObjectGeometry::new(class.staged() as u64, &record);
+            let units = geometry
+                .map(|geometry| geometry.total_units())
+                .ok_or_else(|| named("classes: a record past the object limit".to_owned()))?;
+            charged += u128::from(units) * u128::from(weight);
+            weights += u128::from(weight);
+        }
+        let need = u128::from(plan.population) * charged;
+        if need > u128::from(offered) * weights {
+            return Err(named(format!(
+                "sizes.population_objects: its {} objects charge {} units at the weighted mean of their classes, and a tenure's payload offers {offered}",
+                plan.population,
+                need.div_ceil(weights.max(1))
+            )));
+        }
+        self.roomed(plan)
+    }
+
+    pub(super) fn attached(&self, plan: &Plan) -> Result<(), String> {
+        let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
+        watermarked(&plan.shape, false, self.member.retired_units).map_err(named)?;
+        self.roomed(plan)
+    }
+
+    fn roomed(&self, plan: &Plan) -> Result<(), String> {
+        let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
+        let room = self.member.room(plan.population).ok_or_else(|| {
+            named(format!(
+                "composition.attach_budget_bytes: the invalidation history of {} keys, a coverage table of {} bytes, exceeds the budget of {} bytes",
+                plan.population,
+                history(plan.population).map_or_else(|| "uncounted".to_owned(), |bytes| bytes.to_string()),
+                self.member.attach_budget
+            ))
+        })?;
+        shape::held(&plan.shape, room, Arena::Cell)
+    }
+
+    pub(super) fn sized(&self, plan: &Plan, tape: &Taped) -> Result<Plan, String> {
+        self.sized_within(plan, tape, FILE_LIMIT)
+    }
+
+    pub(super) fn sized_within(
+        &self,
+        plan: &Plan,
+        tape: &Taped,
+        limit: usize,
+    ) -> Result<Plan, String> {
+        let [population, rows, _] = self.workload.tape_rows();
+        let classes = plan.shape.classes.len();
+        let counts = [tape.load(), tape.open()].map(|rows| rows.len() as u64);
+        if counts != [population, rows] || tape.rate() != plan.rate {
+            return Err(format!(
+                "the tape: sections of {counts:?} load and open rows at rate {}, and the workload gives {:?} at rate {}",
+                tape.rate(),
+                [population, rows],
+                plan.rate
+            ));
+        }
+        let weights = self.workload.weights();
+        let weighted =
+            |class: usize| class < classes && weights.get(class).is_some_and(|&weight| weight > 0);
+        if let Some(at) = (tape.load().iter()).position(|row| !weighted(row.request.class)) {
+            return Err(format!(
+                "the tape: load row {at} is not the fill of key {at} in a class with a weight"
+            ));
+        }
+        let filled = |row: &Row| {
+            let load = usize::try_from(row.request.key)
+                .ok()
+                .and_then(|at| tape.load().get(at));
+            load.is_some_and(|load| load.request.class == row.request.class)
+        };
+        let mut keys = population;
+        let steady = plan.rate.saturating_mul(plan.steady_s);
+        let restart = plan.rate.saturating_mul(plan.restart_span_s);
+        let mut written = 0u64;
+        for (at, row) in tape.open().iter().enumerate() {
+            if !self
+                .member
+                .admits(row.request.op, row.request.key < population)
+            {
+                return Err(match row.request.op {
+                    Op::Get => format!(
+                        "the tape: open row {at} gets a loaded key, and the member's two shares sum to 1, at which the tape's writer words each such row as an invalidate or a replace"
+                    ),
+                    _ => format!(
+                        "the tape: open row {at} holds an invalidate or a replace, and the member's share of that word is 0"
+                    ),
+                });
+            }
+            if row.request.op != Op::Get {
+                let at = at as u64;
+                written += u64::from(at < steady) + u64::from(at < restart);
+            }
+            let writers = at as u64 + 2;
+            if row.request.op == Op::Fill && row.request.version != writers {
+                return Err(format!(
+                    "the tape: open row {at} holds a replace at version {}, and the tape's writer gives that row's replace version {writers}",
+                    row.request.version
+                ));
+            }
+            let new = tape.got(at) && row.request.key == keys;
+            if new && self.misses && weighted(row.request.class) {
+                keys = keys.saturating_add(1);
+            } else if !filled(row) {
+                return Err(format!(
+                    "the tape: open row {at} reads key {} in class {}, which is neither a filled key in its class nor a get of the next new key under a miss share in a class with a weight",
+                    row.request.key, row.request.class
+                ));
+            }
+        }
+        if let Some(at) = tape.saturation().iter().position(|row| !filled(row)) {
+            return Err(format!(
+                "the tape: saturation row {at} reads no filled key in its class"
+            ));
+        }
+        if written > rows_within(limit) {
+            return Err(format!(
+                "the tape: steady and the restart's span hold {written} invalidate and replace rows, which at {ROW_BYTES} bytes a row pass the {limit} bytes of {COMPOSED}"
+            ));
+        }
+        let mut sized = plan.clone();
+        sized.shape.keys = keys;
+        Ok(sized)
+    }
+}

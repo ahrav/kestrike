@@ -1,26 +1,31 @@
 //! The judgment of one evidence directory for one profile, and the report and the receipt it derives.
 //!
 //! [`judge`] runs its checks in a fixed order and returns the first refusal: the identity, the bound
-//! files, the pins, the manifests, the source surface, the cargo configuration, the listing, the run
+//! files, the pins, the manifests, the source surface, the tracked names, the cargo configuration,
+//! the listing, the run
 //! record and its provenance, the batch files, each recorded batch, the stop, the completion, then
 //! each batch's judgment. A refusal raised inside a batch names that batch where the profile has
 //! several. [`derive`] turns the outcome into the report and the receipt; a credited receipt binds
 //! the digest of every input the judgment read, and a refused one each committed input it can read.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::declaration::{Declaration, batch_files, batches, declaration, gap_assumptions};
+use super::built::{Built, LISTED, batch_record, is_batch_record};
+use super::declaration::{
+    BatchFiles, Declaration, batch_files, batches, declaration, gap_assumptions,
+};
 use super::evidence::{Entry, Evidence};
 use super::identity::{Host, check_identity, pin_lines, sha256};
 use super::output::{HarnessResult, judge_batch};
 use super::run::{check_batch_files, check_provenance, check_run, check_stop, read_batch};
 use super::surface::{
-    check_config, check_inventory, check_kani_config, check_manifests, check_surface,
-    compiled_sources,
+    build_sources, check_config, check_inventory, check_kani_config, check_listed, check_manifests,
+    check_names, check_surface, manifests,
 };
-use super::{EXPECTED, INVENTORY, MANIFESTS, RUN_RECORD, VERUS, located_batch};
+use super::{EXPECTED, INVENTORY, RUN_RECORD, VERUS, located_batch};
 use crate::genmc::refusal::{Code, Error, Refusal, member, tool_failure};
 use crate::json::{Integer, Object, Value};
 use crate::judges;
@@ -38,12 +43,13 @@ const CATALOGS: [&str; 3] = [
 ];
 
 /// The evidence files a receipt binds where they stand, ahead of the batch files.
-const BOUND: [&str; 7] = [
+const BOUND: [&str; 8] = [
     "identity.json",
     "pins.txt",
     "report.json",
     "cargo-config.json",
     "kani-list.json",
+    LISTED,
     RUN_RECORD,
     "Cargo.lock",
 ];
@@ -81,6 +87,15 @@ pub fn check_bound(evidence: &Evidence) -> Result<String, Error> {
     }
 }
 
+/// `binds` identifies candidate evidence-digest keys for [`inputs`].
+pub(super) fn binds(name: &str) -> bool {
+    BOUND.contains(&name) || super::is_batch_file(name) || is_batch_record(name)
+}
+
+fn over_pins(bound: String) -> Error {
+    tool_failure(format!("pins.txt holds {bound}"))
+}
+
 pub(crate) fn decode_error(bytes: &[u8], error: &std::str::Utf8Error) -> String {
     let at = error.valid_up_to();
     let byte = bytes[at];
@@ -109,8 +124,7 @@ pub fn judge(
 ) -> Result<Vec<(String, HarnessResult)>, Error> {
     check_identity(expected, record, host)?;
     let pins = newlines(check_bound(evidence)?);
-    let lines: Vec<String> = Text::from(pins.as_str())
-        .splitlines()
+    let lines: Vec<String> = crate::verify_receipts::pin_lines(&pins, false, over_pins)?
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -120,10 +134,18 @@ pub fn judge(
         ));
     }
     check_manifests(top)?;
-    check_surface(top, expected)?;
+    let Some(listed) = Built::read(evidence, LISTED)? else {
+        return Err(tool_failure(format!(
+            "the evidence holds no {LISTED}, Cargo's record of the inputs to the listing's build"
+        )));
+    };
+    let proved = check_surface(top, expected, &listed.below(top)?)?;
+    check_names(top, &env::vars_os().collect())?;
     check_config(evidence)?;
     check_kani_config(evidence)?;
-    check_inventory(expected, &evidence.json("kani-list.json")?)?;
+    let listing = evidence.json("kani-list.json")?;
+    check_inventory(expected, &listing)?;
+    check_listed(&proved, &listing)?;
     let planned = batches(expected, profile)?;
     let profile = profile.expect("batches accepted a named profile");
     let files = batch_files(planned.len());
@@ -164,8 +186,30 @@ pub fn judge(
         let judged = judge_batch(expected, &version, names, *code, text);
         results.extend(located(judged, at + 1, files.len())?);
     }
+    for (at, batch) in files.iter().enumerate() {
+        located(check_build(evidence, &listed, batch), at + 1, files.len())?;
+    }
     results.sort_by(|(left, _), (right, _)| left.cmp(right));
     Ok(results)
+}
+
+fn check_build(evidence: &Evidence, listed: &Built, files: &BatchFiles) -> Result<(), Error> {
+    let name = batch_record(files.stem());
+    let Some(built) = Built::read(evidence, &name)? else {
+        return Err(tool_failure(format!(
+            "the evidence holds no {name}, Cargo's record of the inputs to the batch's build"
+        )));
+    };
+    let of = |record: &Built| -> BTreeSet<String> { record.paths().iter().cloned().collect() };
+    let (batch, listing) = (of(&built), of(listed));
+    match batch.symmetric_difference(&listing).next() {
+        None => Ok(()),
+        Some(lone) => Err(tool_failure(format!(
+            "{name} and {LISTED} name different inputs: {} stands in one of them alone, so \
+             the batch's build read other files than the listing's build",
+            Text::from(lone.as_str()).repr()
+        ))),
+    }
 }
 
 /// `located` strips every trailing `.` from a refusal's reason and appends the batch's place,
@@ -185,18 +229,22 @@ fn located<T>(outcome: Result<T, Error>, number: usize, count: usize) -> Result<
 }
 
 /// `committed` gives the committed files a judgment depends on, under `top`: the declaration, the
-/// Verus declaration and inventory its gap closures are checked against, the manifests and every
-/// tracked file of the two compiled packages, then each hashed source of the judge itself in the
+/// Verus declaration and inventory for checking gap closures, the files from
+/// [`build_sources`] in the order it returns them, then each hashed judge source in the
 /// order of [`judges::files`]. A receipt binds each, so a changed judge source refuses it at credit.
 ///
 /// # Errors
 ///
-/// `committed` returns the refusal of [`compiled_sources`].
-pub fn committed(top: &Path) -> Result<Vec<PathBuf>, Error> {
+/// `committed` returns the refusal of [`build_sources`].
+pub fn committed(top: &Path, evidence: &Evidence) -> Result<Vec<PathBuf>, Error> {
+    let read = match Built::read(evidence, LISTED)? {
+        Some(listed) => listed.below(top)?,
+        None => Vec::new(),
+    };
     let mut files = vec![top.join(EXPECTED), top.join(VERUS), top.join(INVENTORY)];
     let environ = std::env::vars_os().collect();
     files.extend(
-        compiled_sources(top, &environ, &[])?
+        build_sources(top, &environ, &read)?
             .into_iter()
             .map(|path| top.join(path)),
     );
@@ -216,19 +264,22 @@ pub fn judge_sources() -> Vec<String> {
 /// `inputs` gives the digests a receipt binds, keyed by evidence name or checkout path. With
 /// `credited` true, `inputs` hashes every committed input. With `credited` false, it skips an
 /// evidence name [`Evidence::entry`] refuses and a checkout file it cannot hash, and where
-/// [`committed`] refuses it hashes the catalogs, the declarations, the inventory and the manifests.
+/// [`committed`] returns an error it hashes the catalogs, the declarations, the inventory and the
+/// manifests.
 ///
 /// # Errors
 ///
-/// `inputs` returns an error of an evidence read other than a refusal and an error of
-/// [`committed`] other than a refusal; with `credited` true, also those refusals and a failed
-/// checkout read.
+/// `inputs` propagates non-refusal errors from evidence reads. With `credited` true it also
+/// propagates those refusals, every error of [`committed`] and a failed checkout read.
 pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object, Error> {
     let mut names: Vec<OsString> = BOUND.iter().map(OsString::from).collect();
     let mut present: Vec<OsString> = evidence
         .names()?
         .into_iter()
-        .filter(|name| super::run::names_batch_file(&Text::from_os(name)))
+        .filter(|name| {
+            let name = Text::from_os(name);
+            super::run::names_batch_file(&name) || name.to_str().is_some_and(is_batch_record)
+        })
         .collect();
     present.sort();
     names.extend(present);
@@ -244,15 +295,15 @@ pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object,
             Err(error) => return Err(error),
         }
     }
-    let files = match committed(top) {
+    let files = match committed(top, evidence) {
         Ok(files) => files,
-        Err(error @ Error::Refusal(_)) if credited => return Err(error),
-        Err(Error::Refusal(_)) => [EXPECTED, VERUS, INVENTORY]
-            .iter()
-            .chain(MANIFESTS.iter())
+        Err(error) if credited => return Err(error),
+        Err(_) => [EXPECTED, VERUS, INVENTORY]
+            .map(String::from)
+            .into_iter()
+            .chain(manifests())
             .map(|path| top.join(path))
             .collect(),
-        Err(error) => return Err(error),
     };
     for path in CATALOGS.iter().map(|path| top.join(path)).chain(files) {
         let key = relative(top, &path)?;
@@ -401,12 +452,12 @@ pub fn receipt(
         pins => pins?,
     };
     let provenance: Vec<Value> = if let Some(Entry::File { bytes, .. }) = pins.as_deref() {
-        let text = Text::from(String::from_utf8_lossy(bytes).into_owned());
-        text.strip()
-            .splitlines()
-            .into_iter()
-            .map(Value::String)
-            .collect()
+        let text = String::from_utf8_lossy(bytes);
+        match crate::verify_receipts::pin_lines(&text, true, over_pins) {
+            Ok(lines) => lines.into_iter().map(Value::String).collect(),
+            Err(_) if !credited => Vec::new(),
+            Err(error) => return Err(error),
+        }
     } else {
         Vec::new()
     };

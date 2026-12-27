@@ -31,9 +31,11 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::register::try_strict_json;
 use super::shared::Crash;
 use super::terminations::Terminations;
 use crate::bounded_start::{PREFIX, REAP, REFUSED};
+use crate::json::Value;
 use crate::process::{self, FIRST_PAUSE, GRACE, POLL};
 use crate::text::{Text, text};
 
@@ -97,6 +99,47 @@ impl Ended {
 
     pub fn stderr(&self) -> &[u8] {
         &self.stderr
+    }
+
+    /// `output` returns the standard output of this end where the tool exited 0 with an empty
+    /// standard error. `tool` and `words` name the start in the crash.
+    ///
+    /// # Errors
+    ///
+    /// For a tool that exited with another code or wrote to standard error, the crash holds
+    /// the exit code and the standard error.
+    pub fn output(self, tool: &str, words: &[OsString]) -> Result<Vec<u8>, Crash> {
+        if self.code != 0 || !self.stderr.is_empty() {
+            let said = Text::from(String::from_utf8_lossy(&self.stderr).into_owned());
+            let reason = format!(
+                "ended with exit {} and standard error {}",
+                self.code,
+                said.repr()
+            );
+            return Err(crash(tool, words, &reason));
+        }
+        Ok(self.stdout)
+    }
+
+    /// `json` reads [`Ended::output`] as UTF-8 and as strict JSON through
+    /// [`try_strict_json`], in one parse. The inner error is the reason the output is no such
+    /// document.
+    ///
+    /// # Errors
+    ///
+    /// `json` returns the crash of [`Ended::output`], and the crash `<tool> <words> printed an
+    /// output whose read found no room: <n> more bytes do not fit in memory` where the
+    /// parser's allocator refuses a reservation.
+    pub fn json(self, tool: &str, words: &[OsString]) -> Result<Result<Value, String>, Crash> {
+        let printed = self.output(tool, words)?;
+        let no_room = |unfit| {
+            let reason = format!("printed an output whose read found no room: {unfit}");
+            crash(tool, words, &reason)
+        };
+        match str::from_utf8(&printed) {
+            Ok(text) => try_strict_json(text).map_err(no_room),
+            Err(error) => Ok(Err(error.to_string())),
+        }
     }
 }
 
@@ -258,17 +301,28 @@ impl Starts {
         limit: Limit,
         environment: &[Variable<'_>],
     ) -> Result<Vec<u8>, Crash> {
-        let ended = self.run(tool, words, limit, environment)?;
-        if ended.code != 0 || !ended.stderr.is_empty() {
-            let said = Text::from(String::from_utf8_lossy(&ended.stderr).into_owned());
-            let reason = format!(
-                "ended with exit {} and standard error {}",
-                ended.code,
-                said.repr()
-            );
-            return Err(crash(tool, words, &reason));
-        }
-        Ok(ended.stdout)
+        self.run(tool, words, limit, environment)?
+            .output(tool, words)
+    }
+
+    /// `json` reads the standard output of [`Starts::output`] as UTF-8 and as strict JSON
+    /// through [`try_strict_json`], in one parse. The inner error is the reason the output is
+    /// no such document, which the caller reports as what the tool printed.
+    ///
+    /// # Errors
+    ///
+    /// `json` returns the crashes of [`Starts::output`]. Where the parser's allocator refuses
+    /// a reservation it returns the crash `<tool> <words> printed an output whose read found
+    /// no room: <n> more bytes do not fit in memory`: such a read says nothing of what the
+    /// tool printed, so no caller reports it as an output of another form.
+    pub fn json(
+        &self,
+        tool: &str,
+        words: &[OsString],
+        limit: Limit,
+        environment: &[Variable<'_>],
+    ) -> Result<Result<Value, String>, Crash> {
+        self.run(tool, words, limit, environment)?.json(tool, words)
     }
 }
 

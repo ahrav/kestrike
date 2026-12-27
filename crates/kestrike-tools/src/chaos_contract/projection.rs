@@ -134,6 +134,9 @@ struct Entry<'a> {
 /// unreached, it refuses a dependency string that names no entry, one that names several, and one
 /// of more than three words or with a third word outside parentheses. Of a reached entry it
 /// refuses a missing checksum, except at the start entry.
+/// When a dependency string with no source matches several entries of one version, [`named`]
+/// selects the one entry with no source. A string's source matches a `git+` entry by the
+/// entry's source up to its last `#`.
 fn closure(bytes: &[u8], sink: &mut dyn FnMut(&[u8])) -> Result<(), Refused> {
     let (header, entries) = entries(bytes)?;
     for entry in &entries {
@@ -417,8 +420,7 @@ fn named(line: &[u8], entries: &[Entry<'_>]) -> Result<usize, &'static str> {
 /// # Errors
 ///
 /// `pin` refuses a text with no pin or several, and a pin with a byte outside 0x21 to 0x7E, the
-/// ASCII graphic bytes. The launcher's `[[:space:]]` test passes a pin of those bytes under every
-/// locale, so the launcher builds with each pin whose line `pin` gives.
+/// ASCII graphic bytes.
 fn pin(bytes: &[u8], sink: &mut dyn FnMut(&[u8])) -> Result<(), Refused> {
     let quote = |from: usize| Some(from + bytes[from..].iter().position(|byte| *byte == b'"')?);
     let ends = |byte: &u8| matches!(byte, b'\n' | b'\r');

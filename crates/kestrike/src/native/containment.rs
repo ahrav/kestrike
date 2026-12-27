@@ -1,6 +1,7 @@
 //! The first `contain` call sends the request; every call returns only after
 //! the controller acknowledges it. A lost channel parks each calling thread
-//! for the life of the process.
+//! for the life of the process, with SIGINT, SIGHUP and SIGQUIT set
+//! ignored and no notice printed.
 //!
 //! The channel carries frames of at most [`FRAME`] bytes, each ended by one
 //! `\n`; an acknowledgement matches when the bytes before it are exactly
@@ -26,6 +27,17 @@ pub const FRAME: usize = 4096;
 
 const REQUEST: &str = "contain ";
 const ACKNOWLEDGEMENT: &str = "contained ";
+
+/// Reads the next frame of `from` into `frame`, which it clears first: the bytes up to and with the next `\n`, at
+/// most [`FRAME`] of them. Returns whether the frame is whole. It is not at the end of the stream, behind a read
+/// the stream refused, and where the bytes reach the limit or the stream's end without their line break; `frame`
+/// then holds what was read of it. The one reader of the channel's framing: the supervisor's exchange and both
+/// sides of the client program's request channel call it.
+pub(crate) fn read_frame(from: &mut impl BufRead, frame: &mut Vec<u8>) -> bool {
+    frame.clear();
+    let read = from.by_ref().take(FRAME as u64).read_until(b'\n', frame);
+    matches!(read, Ok(count) if count > 0) && frame.last() == Some(&b'\n')
+}
 
 /// Why an endpoint id was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,16 +134,11 @@ impl<W: Write + Send, R: BufRead + Send> ControllerSupervisor<W, R> {
         let expected = format!("{ACKNOWLEDGEMENT}{}\n", self.id).into_bytes();
         let mut frame = Vec::new();
         loop {
-            frame.clear();
-            match acknowledgements
-                .by_ref()
-                .take(FRAME as u64)
-                .read_until(b'\n', &mut frame)
-            {
-                Ok(0) | Err(_) => return false,
-                Ok(_) if frame.last() != Some(&b'\n') => return false,
-                Ok(_) if frame == expected => return true,
-                Ok(_) => {}
+            if !read_frame(acknowledgements, &mut frame) {
+                return false;
+            }
+            if frame == expected {
+                return true;
             }
         }
     }
@@ -152,6 +159,9 @@ impl<W: Write + Send, R: BufRead + Send> Supervisor for ControllerSupervisor<W, 
             self.acknowledged.store(true, Ordering::Release);
         }
         drop(channel);
+        if !self.acknowledged() {
+            crate::net::serving::ignore_terminal_signals();
+        }
         while !self.acknowledged() {
             thread::park();
         }

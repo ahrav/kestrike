@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use kestrike_tools::{python::hexdigest, qualified_envelope};
 
-use super::fixture::{Fixture, refusal_codes, success};
+use super::fixture::{Fixture, refusal_codes, replaced, success};
 use super::*;
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
@@ -15,6 +15,7 @@ const CACHE: &str = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown
 const NET: &str = "     Running src/net_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)";
 const FAILOVER: &str = "     Running src/failover_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/failover_unit-3c5d7e9f1a2b4c6d)";
 const STORAGE: &str = "     Running src/storage_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/storage_unit-5e7f9a1b3c5d7e9f)";
+const CELL: &str = "     Running src/cell_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/cell_unit-7a9b1c3d5e7f9a1b)";
 const CONTROL: &str = "shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame";
 const GOLDEN: &str = "shim_tests::the_golden_header_checksums_to_its_published_value";
 const RUNTIME: &str = "sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a";
@@ -30,8 +31,10 @@ enum Case {
     UnusableSymbolizer,
     Uninstrumented,
     RefusedEnvelope,
+    ReplacedRows,
     UnmeasuredThirdBuild,
     UnmeasuredFourthBuild,
+    UnmeasuredFifthBuild,
     MissingControl,
     CutRun,
     FailedControl,
@@ -71,6 +74,7 @@ fn suite(fx: &Fixture, case: Case) {
     let net = witness(required, "net_unit");
     let failover = witness(required, "failover_unit");
     let storage = witness(required, "storage_unit");
+    let cell = witness(required, "cell_unit");
     let configs = ["ordinary", "asan"];
     let sections = [
         (SPDK, spdk, vec![]),
@@ -89,6 +93,11 @@ fn suite(fx: &Fixture, case: Case) {
             STORAGE,
             storage.iter().map(String::as_str).collect(),
             ignored(&registry, "storage_unit", &configs),
+        ),
+        (
+            CELL,
+            cell.iter().map(String::as_str).collect(),
+            ignored(&registry, "cell_unit", &configs),
         ),
     ];
     let all: Vec<_> = sections
@@ -139,6 +148,11 @@ fn suite(fx: &Fixture, case: Case) {
 }
 
 fn run(fx: &Fixture, case: Case) -> (Run, Value) {
+    let env = setup(fx, case);
+    attempt(fx, &env, case == Case::Pass)
+}
+
+fn setup(fx: &Fixture, case: Case) -> [(&'static str, OsString); 9] {
     let sanitized = case != Case::Unsanitized;
     fx.native(sanitized, sanitized && case != Case::Uninstrumented);
     if case != Case::MissingRuntime {
@@ -154,6 +168,7 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
     let unmeasured = match case {
         Case::UnmeasuredThirdBuild => Some("build_failover_seconds"),
         Case::UnmeasuredFourthBuild => Some("build_storage_seconds"),
+        Case::UnmeasuredFifthBuild => Some("build_cell_seconds"),
         _ => None,
     };
     if let Some(figure) = unmeasured {
@@ -173,12 +188,16 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
     }
     suite(fx, case);
     symbolizer(fx, case != Case::UnusableSymbolizer);
+    if case == Case::ReplacedRows {
+        let other = format!("{}Archive: {}  libother.a\n", fx.rows(), "0".repeat(64));
+        fx.replace_rows_before("qualified-envelope asan", &other);
+    }
     let code = match case {
         Case::CutRun => "143",
         Case::FailedControl => "101",
         _ => "0",
     };
-    let env: [(&str, OsString); 9] = [
+    [
         ("STUB_LIST", fx.lane.path("stub-list.txt").into()),
         ("STUB_IGNORED", fx.lane.path("stub-ignored.txt").into()),
         ("STUB_RUN", fx.lane.path("stub-run.txt").into()),
@@ -188,7 +207,10 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
         ("STUB_SYSROOT", fx.lane.path("sysroot").into()),
         ("GITHUB_RUN_ATTEMPT", "3".into()),
         ("GITHUB_RUN_ID", "70".into()),
-    ];
+    ]
+}
+
+fn attempt(fx: &Fixture, env: &[(&'static str, OsString)], credited: bool) -> (Run, Value) {
     let mut command = fx.command(&["asan"]);
     // The workspace lane exports both profile values to this test's process. The command removes
     // the inherited pair, so the values the stand-in Cargo dumps are the lane's own export.
@@ -197,7 +219,7 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
         .env_remove("CARGO_PROFILE_DEV_DEBUG")
         .envs(env.iter().cloned());
     let lane = fx.lane.run_within(command, TWO_MINUTES);
-    let credit = fx.credit("asan", i32::from(case != Case::Pass), &env);
+    let credit = fx.credit("asan", i32::from(!credited), env);
     (lane, credit)
 }
 
@@ -207,11 +229,15 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
     let (lane, credit) = run(&fx, Case::Pass);
     success(&lane);
     refusal_codes(&credit, &[], "ASan pass");
+    // The credit lists the lane's records in the catalog's order; the lane's two ids are compared
+    // in the order of their bytes.
+    let mut credited = strings(member(&credit, "obligations"));
+    credited.sort_unstable();
     assert_eq!(
-        strings(member(&credit, "obligations")),
+        credited,
         [
-            "mc-log-capture-lifetime",
-            "dpdk-chain-judges-refuse-changed-custody"
+            "dpdk-chain-judges-refuse-changed-custody",
+            "mc-log-capture-lifetime"
         ]
     );
     let receipt = parsed(&fx.lane.read("evidence/receipt.json"));
@@ -256,6 +282,21 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
             .unwrap()
             .is_match(string(member(envelope, "native"), "compilers"))
     );
+    assert_eq!(
+        [
+            string(member(envelope, "native"), "archives_sha256"),
+            string(member(&receipt, "inputs"), "native-archive-rows.txt"),
+        ],
+        [fx.rows_digest(), fx.rows_digest()]
+    );
+    assert_eq!(
+        string(member(envelope, "native"), "archives"),
+        fx.archives_digest()
+    );
+    assert!(
+        matches!(&credit, Value::Object(credit) if credit.get("unprotected").is_none()),
+        "{credit:?}"
+    );
     let runtime = member(envelope, "runtime");
     assert_eq!(string(runtime, "sha256"), hexdigest(ARCHIVE));
     assert_eq!(
@@ -268,7 +309,7 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
             number(deadlines, "build_minutes"),
             number(deadlines, "run_minutes")
         ],
-        [63, 119]
+        [83, 531]
     );
     let inventory = parsed(&file(top().join(INVENTORY)));
     let required = member(member(&inventory, "asan"), "required");
@@ -281,8 +322,15 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
             format!("{{\"bind\":1,\"index\":1,\"native\":{native}}}"),
         ),
         ("net_unit", "{\"net\":1}".into()),
-        ("failover_unit", "{\"failover\":1}".into()),
+        ("failover_unit", "{\"failover\":1,\"host\":1}".into()),
         ("storage_unit", "{\"storage\":1}".into()),
+        (
+            "cell_unit",
+            "{\"storage::device::spdk::hardware_tests::batch\":1,\
+             \"storage::device::spdk::hardware_tests::cell\":1,\
+             \"storage::device::spdk::hardware_tests::gated\":1}"
+                .into(),
+        ),
     ] {
         assert_eq!(
             member(
@@ -296,7 +344,7 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
     assert_eq!(string(member(&receipt, "selection"), "cfg"), "asan");
     assert_eq!(
         number(&receipt, "executions"),
-        count.checked_add(9).unwrap()
+        count.checked_add(13).unwrap()
     );
     member(member(&receipt, "inputs"), "qualified.json");
     assert_commands_and_summary(&fx, &lane, targets, count);
@@ -305,7 +353,7 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
 fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count: usize) {
     let calls = fx.lane.read("cargo-calls.txt");
     let sanitized = "+nightly-2026-07-27 test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p spdk-sys -p kestrike";
-    let units = "--lib --test net_unit --test failover_unit --test storage_unit";
+    let units = "--lib --test net_unit --test failover_unit --test storage_unit --test cell_unit";
     let test_calls: Vec<_> = calls
         .lines()
         .filter(|call| call.contains(" test --locked -Zbuild-std "))
@@ -318,6 +366,7 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
             format!("{sanitized} --jobs 2 --test net_unit --no-run"),
             format!("{sanitized} --jobs 2 --test failover_unit --no-run"),
             format!("{sanitized} --jobs 2 --test storage_unit --no-run"),
+            format!("{sanitized} --jobs 2 --test cell_unit --no-run"),
             format!("{sanitized} {units} -- --list"),
             format!("{sanitized} {units} -- --list --ignored"),
             format!("{sanitized} {units} --no-fail-fast"),
@@ -335,10 +384,11 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
             .map(|found| found.extract::<2>().1)
             .collect::<Vec<_>>(),
         [
-            ["build", "63m"],
-            ["build-net", "63m"],
-            ["build-failover", "21m"],
-            ["build-storage", "31m"]
+            ["build", "83m"],
+            ["build-net", "83m"],
+            ["build-failover", "65m"],
+            ["build-storage", "50m"],
+            ["build-cell", "54m"]
         ],
         "{}",
         lane.stdout
@@ -395,15 +445,23 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
         ),
         "attributed per module: net 1".to_owned(),
         format!(
-            "- failover_unit: 1 executed, {} ignored",
+            "- failover_unit: 2 executed, {} ignored",
             number(member(targets, "failover_unit"), "observed_ignored")
         ),
-        "attributed per module: failover 1".to_owned(),
+        "attributed per module: failover 1, host 1".to_owned(),
         format!(
             "- storage_unit: 1 executed, {} ignored",
             number(member(targets, "storage_unit"), "observed_ignored")
         ),
         "attributed per module: storage 1".to_owned(),
+        format!(
+            "- cell_unit: 3 executed, {} ignored",
+            number(member(targets, "cell_unit"), "observed_ignored")
+        ),
+        "attributed per module: storage::device::spdk::hardware_tests::batch 1, \
+         storage::device::spdk::hardware_tests::cell 1, \
+         storage::device::spdk::hardware_tests::gated 1"
+            .to_owned(),
         format!("- spdk_sys: 3 executed, 0 ignored; controls \u{60}{CONTROL}\u{60}"),
         format!("- attempt 3; target {TARGET}; sanitizer address"),
         "- leak detection off".to_owned(),
@@ -449,6 +507,18 @@ fn refuses(case: Case, failure: &str, codes: &[&str]) {
     let (lane, credit) = run(&fx, case);
     assert_ne!(lane.code, Some(0), "{failure}: {lane:?}");
     refusal_codes(&credit, codes, failure);
+    if case == ReplacedRows {
+        let other = fx.lane.read("other-rows.txt");
+        contains(
+            &lane.stderr,
+            &format!(
+                "qualified-envelope: the archive rows in {} have the SHA-256 {}, and the run measured {}\n",
+                fx.lane.path("evidence/native-archive-rows.txt").display(),
+                hexdigest(other.as_bytes()),
+                fx.rows_digest()
+            ),
+        );
+    }
     if fx.lane.path("evidence/failure.txt").try_exists().unwrap() {
         contains(&fx.lane.read("evidence/failure.txt"), failure);
     }
@@ -470,7 +540,11 @@ fn refuses(case: Case, failure: &str, codes: &[&str]) {
     }
     if matches!(
         case,
-        RefusedEnvelope | UnmeasuredThirdBuild | UnmeasuredFourthBuild
+        RefusedEnvelope
+            | ReplacedRows
+            | UnmeasuredThirdBuild
+            | UnmeasuredFourthBuild
+            | UnmeasuredFifthBuild
     ) {
         contains(&fx.lane.read("evidence/failure.txt"), failure);
         assert!(
@@ -510,6 +584,11 @@ fn the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_enve
             "the sanitized build of storage_unit has no measured deadline",
             &MID,
         ),
+        (
+            UnmeasuredFifthBuild,
+            "the sanitized build of cell_unit has no measured deadline",
+            &MID,
+        ),
         (MissingControl, "select-tests listing", &MID),
         (CutRun, "run", &["timeout"]),
         (
@@ -525,6 +604,165 @@ fn the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_enve
     ] {
         refuses(case, failure, codes);
     }
+}
+
+#[test]
+fn the_asan_envelope_is_refused_over_rows_replaced_behind_the_lane_s_measurement() {
+    refuses(Case::ReplacedRows, REFUSED_ENVELOPE, &MID);
+}
+
+/// The case replaces a row of `native-archive-rows.txt` and the envelope's `archives_sha256`
+/// together after the lane ends. The verifier checks the envelope's `archives_sha256` against
+/// the lane's `- measured archives_sha256` line in `pins.txt` and refuses the replaced pair.
+#[test]
+fn the_verifier_refuses_asan_rows_and_an_envelope_replaced_together_behind_the_lane_s_line() {
+    let fx = Fixture::new();
+    let env = setup(&fx, Case::Pass);
+    let (lane, credit) = attempt(&fx, &env, true);
+    success(&lane);
+    refusal_codes(&credit, &[], "ASan pass");
+    let named = fx.rows_digest();
+    let line =
+        format!("- measured archives_sha256 {named}: the SHA-256 of the install's archive rows\n");
+    let pins = fx.lane.read("evidence/pins.txt");
+    assert!(pins.ends_with(&line), "{pins}");
+    assert_eq!(
+        pins.matches("- measured archives_sha256 ").count(),
+        1,
+        "{pins}"
+    );
+    let rows = fx.lane.path("evidence/native-archive-rows.txt");
+    let measured = fx.lane.read("evidence/native-archive-rows.txt");
+    assert_eq!(hexdigest(measured.as_bytes()), named);
+    let row = measured
+        .lines()
+        .find(|row| row.ends_with("  librte_eal.a"))
+        .expect("the rows hold the row of librte_eal.a");
+    let other = measured.replacen(
+        row,
+        &format!("Archive: {}  librte_eal.a", "0".repeat(64)),
+        1,
+    );
+    let moved = hexdigest(other.as_bytes());
+    assert_ne!(moved, named);
+    replaced(&rows, other.as_bytes());
+    let envelope = fx.lane.path("evidence/qualified.json");
+    let written = fx.lane.read("evidence/qualified.json");
+    contains(
+        &written,
+        &format!("    \"archives_sha256\": \"{named}\",\n"),
+    );
+    replaced(&envelope, written.replacen(&named, &moved, 1).as_bytes());
+    let reasons = |credit: &Value| -> Vec<String> {
+        array(member(credit, "refusals"))
+            .iter()
+            .map(|row| string(row, "reason").to_owned())
+            .collect()
+    };
+    let credit = fx.credit("asan", 1, &env);
+    assert_eq!(
+        reasons(&credit),
+        [format!(
+            "the envelope names archives_sha256 {moved}, and the receipt's tool.provenance states another line for the lane's measured archives_sha256"
+        )]
+    );
+    replaced(
+        &fx.lane.path("evidence/pins.txt"),
+        pins.replacen(&line, "", 1).as_bytes(),
+    );
+    let credit = fx.credit("asan", 0, &env);
+    refusal_codes(&credit, &[], "evidence written before the line");
+}
+
+/// The lane must stop if `lane-read measured-rows` refuses the rows file or fails to start. The
+/// lane stops before it appends a `- measured archives_sha256` line to `pins.txt` and before it
+/// writes its envelope.
+#[test]
+fn the_asan_lane_ends_where_measured_rows_refuses_the_rows_or_its_start_fails() {
+    let fx = Fixture::new();
+    let env = setup(&fx, Case::Pass);
+    let other = format!("{}Archive: {}  libother.a\n", fx.rows(), "0".repeat(64));
+    fx.replace_rows_before("lane-read measured-rows", &other);
+    let (lane, _) = attempt(&fx, &env, false);
+    assert_eq!(lane.code, Some(1), "{lane:?}");
+    assert_eq!(
+        fx.lane.read("evidence/failure.txt"),
+        format!(
+            "the install's archive rows were refused: the archive rows in {} have the SHA-256 {}, and the run measured {}\n",
+            fx.lane.path("evidence/native-archive-rows.txt").display(),
+            hexdigest(other.as_bytes()),
+            fx.rows_digest()
+        )
+    );
+    let unwritten = |fx: &Fixture, case: &str| {
+        let pins = fx.lane.read("evidence/pins.txt");
+        assert!(
+            !pins.contains("- measured archives_sha256 "),
+            "{case}: {pins}"
+        );
+        assert!(
+            !fx.lane
+                .path("evidence/qualified.json")
+                .try_exists()
+                .unwrap(),
+            "{case}: the lane wrote an envelope"
+        );
+    };
+    unwritten(&fx, "refused rows");
+    for code in [126, 127] {
+        let fx = Fixture::new();
+        let env = setup(&fx, Case::Pass);
+        let launcher = fx.root.join("scripts/tool.sh");
+        let refusal = format!(
+            "[ \"$1 ${{2-}}\" != 'lane-read measured-rows' ] || {{ echo 'tool.sh: refused' >&2; exit {code}; }}\nexec "
+        );
+        replaced(
+            &launcher,
+            file(&launcher).replacen("exec ", &refusal, 1).as_bytes(),
+        );
+        let (lane, _) = attempt(&fx, &env, false);
+        assert_eq!(lane.code, Some(1), "{code}: {lane:?}");
+        assert_eq!(
+            fx.lane.read("evidence/failure.txt"),
+            format!(
+                "lane-read measured-rows ended with status {code} and judged no archive rows of the install\n"
+            ),
+            "{code}"
+        );
+        unwritten(&fx, "a failed start");
+    }
+}
+
+#[test]
+fn an_asan_attempt_carries_no_file_of_the_attempt_before_it() {
+    let fx = Fixture::new();
+    let env = setup(&fx, Case::Pass);
+    let (lane, credit) = attempt(&fx, &env, true);
+    success(&lane);
+    refusal_codes(&credit, &[], "the first attempt");
+    std::fs::remove_file(fx.lane.path(RUNTIME)).expect("the runtime is removed");
+    let (lane, credit) = attempt(&fx, &env, false);
+    assert_eq!(lane.code, Some(1), "{lane:?}");
+    refusal_codes(&credit, &EARLY, "a refused attempt behind a credited one");
+    contains(
+        &fx.lane.read("evidence/failure.txt"),
+        "no address sanitizer runtime",
+    );
+    assert!(
+        !fx.lane
+            .path("evidence/qualified.json")
+            .try_exists()
+            .unwrap(),
+        "the refused attempt wrote no envelope"
+    );
+    assert_eq!(
+        member(&parsed(&fx.lane.read("evidence/receipt.json")), "qualified"),
+        &Value::Null
+    );
+    fx.write(RUNTIME, ARCHIVE);
+    let (lane, credit) = attempt(&fx, &env, true);
+    success(&lane);
+    refusal_codes(&credit, &[], "a good attempt behind a refused one");
 }
 
 #[test]
@@ -553,13 +791,18 @@ fn the_asan_step_budget_holds_the_builds_the_listings_and_the_run() {
             ["build-net", "ASAN_BUILD_MINUTES"],
             ["build-failover", "failover"],
             ["build-storage", "storage"],
+            ["build-cell", "cell"],
         ]
     );
     let envelope = lane
         .find("\n  envelope=$(bash scripts/tool.sh qualified-envelope asan ")
         .unwrap();
     let mut measured = Vec::new();
-    for (name, step) in [("failover", "build-failover"), ("storage", "build-storage")] {
+    for (name, step) in [
+        ("failover", "build-failover"),
+        ("storage", "build-storage"),
+        ("cell", "build-cell"),
+    ] {
         let read = format!(
             "\n  {name}=$(bash scripts/tool.sh qualified-envelope minutes asan {step}) \\\n    || fail \""
         );
@@ -600,8 +843,8 @@ fn the_asan_step_budget_holds_the_builds_the_listings_and_the_run() {
                 .unwrap(),
         );
     }
-    let [failover, storage] = measured[..] else {
-        panic!("two measured deadlines");
+    let [failover, storage, cell] = measured[..] else {
+        panic!("three measured deadlines");
     };
     contains(lane, "\n  LIST=(deadline \"${ASAN_LIST_MINUTES}m\" ");
     assert!(
@@ -610,9 +853,9 @@ fn the_asan_step_budget_holds_the_builds_the_listings_and_the_run() {
     );
     assert_eq!(
         Regex::new(r"\bdeadline ").unwrap().find_iter(lane).count(),
-        5
+        6
     );
-    let nested = [build, build, failover, storage, list, list, run];
+    let nested = [build, build, failover, storage, cell, list, list, run];
     let total = nested.into_iter().try_fold(5u64, u64::checked_add).unwrap();
     let jobs = workflow_jobs(&read(WORKFLOW));
     let budgets: Vec<u64> = Regex::new(r"--kill-after=\d+s (\d+)m")

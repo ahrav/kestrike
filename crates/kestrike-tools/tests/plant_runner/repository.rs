@@ -18,7 +18,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kestrike_tools::environ::{Environ, set};
-use kestrike_tools::ownership::shared_directories;
 use kestrike_tools::plants::{Outcome, prepare};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -142,14 +141,15 @@ pub fn chmod(path: &Path, mode: u32) {
 /// `git_in` runs the host's Git with `args` in `dir`, with exactly the environment `env`, and returns
 /// its standard output; a Git that fails or prints no UTF-8 fails the case.
 pub fn git_in(dir: &Path, env: &[(OsString, OsString)], args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env_clear()
-        .envs(env.iter().cloned())
-        .output()
-        .expect("git starts");
+    let output =
+        crate::git_support::unmaintained(&mut Command::new(crate::git_support::git_under(env)))
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env_clear()
+            .envs(env.iter().cloned())
+            .output()
+            .expect("git starts");
     assert!(
         output.status.success(),
         "git {args:?}: {}",
@@ -210,14 +210,7 @@ fn tree(root: &Path, skip: &Path, found: &mut Vec<PathBuf>) {
 impl Repository {
     /// `new` builds the fixture with both plants committed.
     pub fn new() -> Self {
-        let base = crate::scratch_support::scratch_root();
-        let base = base.canonicalize().expect("the scratch base resolves");
-        let shared = shared_directories(&base).expect("the scratch base's ancestors stat");
-        assert!(
-            shared.is_empty(),
-            "the checks refuse a work directory under {shared:?}, which another user can write; \
-             make those directories private or move CARGO_TARGET_TMPDIR under a private directory"
-        );
+        let base = crate::scratch_support::judged(crate::scratch_support::scratch_root());
         let scratch = claimed(&base, "plants");
         let (top, tmp, bin, home) = (
             scratch.join("checkout"),
@@ -359,7 +352,12 @@ impl Repository {
 
     /// `prepare` runs the checks for `call`.
     pub fn prepare(&self, call: &Call) -> Outcome {
-        prepare(&call.args, call.env.clone(), Ok(call.here.clone()))
+        prepare(
+            &self.top,
+            &call.args,
+            call.env.clone(),
+            Ok(call.here.clone()),
+        )
     }
 
     /// `refused` runs the checks for `call`, which must stop, and returns the stop as `rejected: REASON`,

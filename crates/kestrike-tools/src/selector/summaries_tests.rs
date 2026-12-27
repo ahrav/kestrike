@@ -487,6 +487,101 @@ fn a_sum_past_4300_digits_is_a_fault_where_the_script_holds_it() {
     );
 }
 
+const CUT: &str = " (cut behind 8192 characters, ";
+
+fn sentence_of(parsed: &Parsed) -> String {
+    match parsed {
+        Err(Error::Refused(refusal)) => refusal.reason().to_string(),
+        Err(Error::Fault(sentence)) => sentence.to_string(),
+        Ok(_) => panic!("the run is refused"),
+    }
+}
+
+#[test]
+fn a_sentence_quotes_8192_characters_of_a_line_and_counts_the_rest() {
+    let marker = |filler: usize| format!("##[error]{} was canceled", "\u{e9}".repeat(filler));
+    assert_eq!(
+        sentence_of(&parse_str(&marker(8170))),
+        format!("{MARKER}'{}'", marker(8170))
+    );
+    assert_eq!(
+        sentence_of(&parse_str(&marker(9000))),
+        format!("{MARKER}'##[error]{}'{CUT}830 more)", "\u{e9}".repeat(8183))
+    );
+
+    let torn = format!("test result: {}", "x".repeat(12000));
+    assert_eq!(
+        sentence_of(&parse_str(&format!("{HEADER}\n{torn}\n"))),
+        format!(
+            "{MALFORMED}'test result: {}'{CUT}3821 more)",
+            "x".repeat(8179)
+        )
+    );
+
+    let finished = format!(
+        "test result: FAILED. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
+         finished in {}s",
+        "0".repeat(9000)
+    );
+    let shown: String = finished.chars().take(8192).collect();
+    assert_eq!(
+        sentence_of(&parse_str(&format!("{HEADER}\n{finished}\n"))),
+        format!("{DISAGREES}'{shown}'{CUT}{} more)", finished.len() - 8192)
+    );
+
+    let mut lone = Text::from("test ");
+    lone.push_code_point(0xd800)
+        .expect("U+D800 is a code point");
+    lone.push_str(&"x".repeat(9000));
+    assert_eq!(
+        sentence_of(&parse_summaries(&lone)),
+        format!(
+            "{SURROGATE}<listing>: 'test \\ud800{}'{CUT}814 more)",
+            "x".repeat(8186)
+        )
+    );
+}
+
+#[test]
+fn a_sentence_names_8192_characters_of_a_target_and_counts_the_rest() {
+    let header =
+        |target: &str| format!("     Running unittests src/lib.rs (target/debug/deps/{target}-01)");
+    let long = "k".repeat(9000);
+    let named = format!("{}{CUT}808 more)", "k".repeat(8192));
+    let summary = |passed: &str| {
+        format!(
+            "test result: ok. {passed} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
+             finished in 0.1s"
+        )
+    };
+    let torn = "test result: torn";
+    assert_eq!(
+        sentence_of(&parse_str(&format!("{}\n{torn}\n", header(&long)))),
+        format!("malformed summary in {named}: '{torn}'")
+    );
+    let at_bound = "k".repeat(8192);
+    assert_eq!(
+        sentence_of(&parse_str(&format!("{}\n{torn}\n", header(&at_bound)))),
+        format!("malformed summary in {at_bound}: '{torn}'")
+    );
+    let digits = summary(&"9".repeat(4301));
+    assert_eq!(
+        sentence_of(&parse_str(&format!("{}\n{digits}\n", header(&long)))),
+        format!(
+            "the passed count in {named} reads as no integer: a string of 4301 digits passes \
+             the limit of 4300 for integer conversion"
+        )
+    );
+    let nines = summary(&"9".repeat(4300));
+    assert_eq!(
+        sentence_of(&parse_str(&format!(
+            "{}\n{nines}\n{nines}\n",
+            header(&long)
+        ))),
+        format!("the passed count in {named} sums past 4300 digits")
+    );
+}
+
 #[test]
 fn a_header_names_the_binary_without_a_lower_case_hexadecimal_suffix_or_exe() {
     for (line, target) in [
@@ -747,5 +842,63 @@ fn the_head_pins_the_commit_the_interpreter_and_the_machine() {
     assert_eq!(
         *text_of(at(&RECORDED, "recorded")),
         "scripts/select-tests.py at commit 22aaade067bbcf7b955e3dad1133f0b2f34500f3, Python 3.9.25 on aarch64"
+    );
+}
+
+#[cfg(target_os = "linux")]
+const STARTED: &str = "KESTRIKE_SUMMARIES_STARTED";
+#[cfg(target_os = "linux")]
+const ROLE: &str = "KESTRIKE_SUMMARIES_ROLE";
+
+/// The role parses a summary between two million empty lines while the allocator refuses each
+/// request of more than 1 MiB, and writes what it parsed into the directory `ROLE` names. A
+/// table of the run's lines grows past 1 MiB at its 43,691st line.
+#[cfg(target_os = "linux")]
+#[test]
+fn role_of_a_parse_under_a_limit_on_each_request() {
+    if crate::restart::started_again(STARTED).is_none() {
+        return;
+    }
+    let directory = std::env::var_os(ROLE).expect("the role is given a directory");
+    let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
+                   finished in 0.01s";
+    let blank = "\n".repeat(1_000_000);
+    let run = Text::from(format!("{blank}{summary}{blank}"));
+    let parsed = crate::heap::limited(1 << 20, || parse_summaries(&run));
+    let written = written(&parsed);
+    let path = std::path::Path::new(&directory).join("parsed");
+    std::fs::write(path, json::line(&written)).expect("the role writes what it parsed");
+}
+
+/// The parser holds no table of a run's lines: the role's parse ends with the run's one summary
+/// under a limit that refuses a table of its two million lines.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_is_parsed_line_by_line_with_no_table_of_its_lines() {
+    let scratch = crate::paths::tests::Scratch::new("summaries-role");
+    let executable = std::env::current_exe().expect("the test executable is named");
+    let mut command = std::process::Command::new(executable);
+    command
+        .args([
+            "--exact",
+            "selector::summaries::tests::role_of_a_parse_under_a_limit_on_each_request",
+            "--test-threads=1",
+        ])
+        .env(ROLE, &scratch.0);
+    let start = crate::restart::Start::of(&mut command, STARTED);
+    let output = crate::restart::bounded(command, std::time::Duration::from_secs(120));
+    assert!(
+        output.status.success(),
+        "{}\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    start.expect_taken();
+    let parsed = std::fs::read_to_string(scratch.0.join("parsed")).expect("the role parsed");
+    let summary = r#"{"lines": 1, "passed": 1, "failed": 0, "ignored": 0, "filtered": 0, "ok": [], "FAILED": [], "ignored_names": []}"#;
+    assert_eq!(
+        parsed,
+        format!(r#"{{"targets": [["<listing>", {summary}]]}}"#)
     );
 }

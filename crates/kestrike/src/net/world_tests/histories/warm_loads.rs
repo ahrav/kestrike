@@ -213,8 +213,9 @@ use crate::oracle::{
     CutId, Hypothesis, KeyId, MAX_KEYS, NEVER_SERVED, Outcome as Answer, Recorder, Script, Tenure,
     Verdict, check, preserved,
 };
+use crate::storage::checkpoint::tests::open_loaded;
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, open_suffix, publish,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, publish,
 };
 use crate::storage::owner_fixture::{last_sample, units_free};
 use crate::storage::page_coverage::{Coverage, Entry, Fencing, Interval, page_of};
@@ -237,10 +238,11 @@ use super::keyops::{close_storage, drain_closed};
 use super::power_cuts::{delta_unit, halt, seen, waiting_metadata};
 use super::*;
 
-/// The records layout `arm_warm` requires the volume to admit. `units` is the
-/// warm fixture storage's metadata prefix, which `admits_layout` compares
-/// exactly; `slots` is `MIN_SLOTS`; each slot spans `slot_units(UNIT_ENTRIES)`
-/// units and holds `UNIT_ENTRIES` entries, one checkpoint data unit's worth.
+/// The records layout `arm_warm` binds and requires the volume to admit.
+/// `units` is the warm fixture storage's metadata prefix, which
+/// `admits_layout` compares exactly; `slots` is `MIN_SLOTS`; each slot spans
+/// `slot_units(UNIT_ENTRIES)` units and holds `UNIT_ENTRIES` entries, one
+/// checkpoint data unit's worth.
 const LAYOUT: Layout = Layout {
     units: crate::storage::owner_fixture::PREFIX_UNITS,
     slots: 3,
@@ -268,7 +270,7 @@ const BOUNDS: SuffixBounds = SuffixBounds {
         uncertified: 16,
     },
     step: 8,
-    margin: 1,
+    margin: 5,
 };
 
 /// The hypothesis the judgment's captured and activate rows cite: the warm
@@ -504,9 +506,15 @@ fn arm_wide(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 /// Seeds the tenure's shard record and volume record under `layout` and
-/// starts the warm-load state with key 1, the scene's resident object.
+/// starts the warm-load state with key 1, the scene's resident object. The
+/// scene's first tenure attached under the fixture authority, which carries
+/// no volume record's layout, so the step records `layout` in the storage's
+/// shared words as the layout that attach bound, and the premise forms when
+/// the volume then admits it: when `layout` spans the storage's metadata
+/// units.
 fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
-    if !world.scene.owner.admits_layout(&layout) {
+    let bound = world.storage().set_attached_layout(layout).is_ok();
+    if !bound || !world.scene.owner.admits_layout(&layout) {
         return premised(world, false, ADMITTED);
     }
     let Some(unit) = resident_unit(world.storage(), 1) else {
@@ -518,9 +526,14 @@ fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
     let records = restart_tests::store(
         ShardRecord {
             generation: target.generation,
+            active: tenure.active(),
             ..restart_tests::shard_record(target.attempts)
         },
-        VolumeRecord { layout, ..with_c() },
+        VolumeRecord {
+            volume: tenure.active(),
+            layout,
+            ..with_c()
+        },
     );
     let mut host = client(&records);
     let read = host
@@ -825,9 +838,11 @@ fn advance_pass(world: &mut Mixed<'_, '_, '_>, now: u64, pass: &mut Pass) -> Adv
             pass.polled = world.owner_polls;
             Advanced::Waiting
         }
-        Some(UnitDone::Written { slot: at, unit: of })
-            if !pass.reading && (at, of) == (slot, unit) =>
-        {
+        Some(UnitDone::Written {
+            slot: at,
+            unit: of,
+            count: 1,
+        }) if !pass.reading && (at, of) == (slot, unit) => {
             (pass.reading, pass.submitted) = (true, false);
             Advanced::Waiting
         }
@@ -835,9 +850,6 @@ fn advance_pass(world: &mut Mixed<'_, '_, '_>, now: u64, pass: &mut Pass) -> Adv
             (pass.reading, pass.submitted) = (false, false);
             pass.unit += 1;
             Advanced::Waiting
-        }
-        Some(UnitDone::Failed { slot: at, unit: of }) if (at, of) == (slot, unit) => {
-            Advanced::Failed
         }
         Some(_) => Advanced::Failed,
     }
@@ -917,16 +929,17 @@ fn publish_attempted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 pub(super) fn open_tenure_suffix(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let storage = world.storage();
+    let ends = (world.scene.owner.certified()).expect("the owner's attach committed");
     let warm = warm_state(world);
     let read = warm.read.take().expect("the shard record");
-    let ends: &[(u64, u64)] = &[];
-    let opened = open_suffix(
+    let opened = open_loaded(
         &mut warm.host,
         &mut warm.possible,
         (read, warm.own),
-        (storage, ends),
+        (storage, &ends),
         BOUNDS,
-    );
+    )
+    .0;
     let Ok((read, opened)) = opened else {
         return premised(world, false, SUFFIX_OPENED);
     };
@@ -2903,7 +2916,7 @@ pub(crate) mod tests {
     };
 
     thread_local! {
-        /// The control of the device [`relaunch_keeping_the_tenures_control`] kept from the tenure between two incarnations, with the count of events the device had logged by then.
+        /// The control of the device that [`relaunch_keeping`] kept from the tenure between two incarnations, in the returning step and in the unwinding one, with the count of events the device had logged by then.
         static TENURE: std::cell::RefCell<Option<(crate::storage::owner_fixture::SimControl, u64)>> =
             const { std::cell::RefCell::new(None) };
     }
@@ -2996,7 +3009,10 @@ pub(crate) mod tests {
     /// tenure's body returned or unwound. `loaded_over` owns the arena the
     /// tenure's device attaches over and unmaps it as it ends, ahead of the
     /// next incarnation's attach: its own controls drop the device's
-    /// pending write first, running none.
+    /// pending write first, running none. Each run records no first failure
+    /// and ends as a pass that counts, each required check fired, as its
+    /// history declares, so the control is read behind a relaunch that went
+    /// through and a script that ran to its end.
     #[test]
     fn a_tenures_control_kept_past_its_load_holds_no_pending_command() {
         use super::super::super::super::put_tests::dropped_unrun;
@@ -3039,7 +3055,9 @@ pub(crate) mod tests {
         );
         for history in [&RETURNS, &UNWINDS] {
             TENURE.with(|cell| cell.borrow_mut().take());
-            let _ = ended(history, ROOTS[0]);
+            let (terminal, first) = ended(history, ROOTS[0]);
+            assert_eq!(first, None, "{}: {terminal:?}", history.name);
+            assert!(terminal.counts(), "{}: {terminal:?}", history.name);
             let kept = TENURE.with(|cell| cell.borrow_mut().take());
             let kept = kept.expect("the tenure's load ended Open and its body kept the control");
             dropped_unrun(&kept);

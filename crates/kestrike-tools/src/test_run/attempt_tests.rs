@@ -92,6 +92,49 @@ fn summaries_are_the_lines_that_open_with_the_words_and_none_of_a_text_with_a_su
         .push_code_point(0xdc80)
         .expect("a surrogate is a code point of a text");
     assert_eq!(summaries(&surrogate), Vec::<Text>::new());
+    for result_line in [
+        "test result::holds ... ok",
+        "test result::holds - should panic ... FAILED",
+        "test result:",
+    ] {
+        assert_eq!(
+            summaries(&Text::from(result_line)),
+            Vec::<Text>::new(),
+            "{result_line:?}"
+        );
+    }
+}
+
+#[test]
+fn an_attempt_of_a_test_whose_id_begins_with_result_is_judged_by_its_one_summary() {
+    const COUNTS: &str = "0 ignored; 0 measured; 3 filtered out; finished in 0.00s";
+    let scratch = crate::paths::tests::Scratch::new("test-run-attempt-result-module");
+    let out = scratch.0.join("attempt-1.stdout");
+    let judge = |test: &str, outcome: &str, summary: &str, status: i32| {
+        let summary = format!("{summary}; {COUNTS}");
+        let output = format!("\nrunning 1 test\ntest {test}{outcome}\n\n{summary}\n\n");
+        std::fs::write(&out, output).expect("the attempt's output is written");
+        let mut entry = Object::new();
+        let judged = judged(&mut entry, "attempt-1", 1, &Text::from(test), status, &out);
+        let listed = Value::Array(vec![Value::String(Text::from(summary.as_str()))]);
+        assert_eq!(entry.get("summary"), Some(&listed), "{test:?}{outcome:?}");
+        judged
+    };
+    let reproduced = Stop::refused(REPRODUCED, Text::from("reproduced on attempt 1"));
+    for test in ["result::holds", "result: holds", "result:"] {
+        let passed = "test result: ok. 1 passed; 0 failed";
+        let failed = "test result: FAILED. 0 passed; 1 failed";
+        assert_eq!(judge(test, " ... ok", passed, 0), Ok(()), "{test:?}");
+        for outcome in [
+            " ... FAILED",
+            " ... FAILED <0.250s>",
+            " - should panic ... FAILED",
+            " ... printedFAILED",
+        ] {
+            let judged = judge(test, outcome, failed, 101);
+            assert_eq!(judged, Err(reproduced.clone()), "{test:?}{outcome:?}");
+        }
+    }
 }
 
 /// The values are those of Python's `round(ended - started, 3)` on the same floats.

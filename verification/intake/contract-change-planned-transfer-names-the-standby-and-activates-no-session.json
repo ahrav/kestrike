@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-planned-transfer-names-the-standby-and-activates-no-session",
+  "kind": "contract-change",
+  "changed": "The invariant of planned-transfer-names-the-standby-and-activates-no-session states the lane's refusal ahead of the shard write (host::lane::transferable): a volume record of another shard or in another state than active, one without the target's enrolled pair, and one whose owner's pair the target's restart could not preempt. The clause on an attach end between the job's two requests names the owner's attach beside the target's. fleet-handoff-target-reads-its-role-and-an-ended-target-parks-until-the-designated-host-takes-over states that the fleet's episode asks the same rule, and how a takeover fence's End inside the transfer ends in the fleet.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-transfer-names-the-standby-and-activates-no-session",
+    "reason": "host::lane::tests::a_transfer_over_a_volume_record_that_reads_retired_or_deleted_writes_nothing, host::lane::tests::a_transfer_refuses_an_owner_behind_a_detach_or_a_force_detach_with_no_mark and net::takeover_history_tests::fleet::handoff_tests::a_fence_end_inside_the_transfer_holds_the_target_and_a_third_host_takes_the_shard_over hold the clauses."
+  }
+}

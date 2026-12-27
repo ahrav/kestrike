@@ -1,14 +1,19 @@
-//! A listing `ip` flags as interrupted is a failed read.
+//! A listing beside which `ip` writes to its standard error is a failed
+//! read.
 //!
 //! Where the kernel flags a reply of a listing as interrupted, `ip` prints
 //! [`DUMP_INTERRUPTED`] on its standard error and ends with status 0, and
-//! the listing may lack an entry that stood throughout. The binder judges
+//! the listing may lack an entry that stood throughout; where a reply
+//! reaches it cut short it prints [`TRUNCATED`] and reads on. The binder
+//! judges
 //! no such listing: the replay of a release that read it fails at its
 //! `network` step, ahead of the commands that would rest on the listing,
 //! and a bind refuses. A release whose replay failed replays again, with
 //! listings of its own, only where the returned ENI's name changed
 //! meanwhile; in these cases it did not, and the release fails with the
-//! record kept. Any other text on standard error beside status 0 fails no run.
+//! record kept. Any other text on standard error beside status 0 fails a
+//! listing run the same way, and a run beside an empty standard error is
+//! the control.
 //!
 //! Each case runs the binder over the fake kernel, with the listing runs
 //! the case names going through the tool runner itself: a stand-in tool,
@@ -17,11 +22,20 @@
 //! error, and ends with status 0. The stand-ins start ahead of the case's
 //! fixture and behind the fixture's spawn guard, since a child shares the
 //! test process's open files until it executes.
+//!
+//! The runner counts a stand-in's deadline from its start, so the case's
+//! fixture and the binder's work ahead of the listing run fall inside that
+//! deadline. Deadline expiry and a flagged listing both produce `Err`, and
+//! a bind refuses both. Each case asserts the [`Ended`] of each stand-in's
+//! run beside the binder's answer. When the runner stops a stand-in at its
+//! deadline, [`failure`] identifies the timed-out stand-in.
+//! The wait for the spawn guard ends ahead of each stand-in's start.
 
 use std::cell::RefCell;
 use std::fs::File;
 use std::io;
 use std::net::Ipv4Addr;
+use std::os::fd::BorrowedFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -31,26 +45,39 @@ use super::eni::EniError;
 use super::fixture::{ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, spawn_quiet};
 use super::host::{Fed, Kernel, Started, SysfsKernel, run_once_finished};
 use super::replay_control::lists;
-use super::tool::{DUMP_INTERRUPTED, LIMITS};
+use super::tool::{self, LIMITS, Stopped};
+use super::tool_tests::{DUMP_INTERRUPTED, stop_record};
 
 /// The kernel whose runner the stand-ins run under.
 static RUNNER: SysfsKernel = SysfsKernel;
 
 /// The stand-in for `ip`, as `sh` runs it: it prints its input on its
 /// standard output, then its first argument and a newline on its standard
-/// error, and ends with status 0.
-const STAND_IN: &str = "cat; printf '%s\\n' \"$1\" >&2";
+/// error where that argument is no empty text, and ends with status 0.
+const STAND_IN: &str = "cat; [ -z \"$1\" ] || printf '%s\\n' \"$1\" >&2";
 
 /// A line `ip` does not print, for a run whose standard error holds text
-/// and no flag.
+/// that is none of `ip`'s.
 const OTHER_TEXT: &str = "a line that flags no listing";
+
+/// The words `ip` prints on its standard error for a reply of a dump that
+/// reached it cut short: it passes over that reply, reads on, and ends
+/// with status 0 where no later reply fails. The entries of the reply are
+/// missing from the listing. The words are those of iproute2 from 6.1.0
+/// to 6.10.0.
+const TRUNCATED: &str = "Message truncated";
 
 /// A listing the binder reads, by the call it reads it through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Read {
-    /// A restore's link listing ahead of its first command.
+    /// The tool's version, ahead of a bind's first other `ip` process and
+    /// of a release's first driver write.
+    Version,
+    /// A restore's link listing, ahead of its first command and again
+    /// behind the route listings of its route read.
     Links,
-    /// A restore's route read between its addresses and its routes.
+    /// The route listings of a restore's route read, between its addresses
+    /// and its routes.
     Routes,
     /// A capture's IPv4 listings.
     Capture,
@@ -58,6 +85,43 @@ enum Read {
     Capture6,
     /// A bind's listing of the ENI's neighbor entries.
     Neighbors,
+}
+
+/// `Ended` classifies a stand-in run's result for the case's property.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Ended {
+    /// The run returned the listing the stand-in was fed.
+    Listed,
+    /// The run failed as `InvalidData` with an error that shows what the
+    /// stand-in wrote to its standard error.
+    Flagged,
+    /// The run's error carries the runner's [`Stopped`] record for this
+    /// bound.
+    Stopped(tool::Bound),
+    /// `Other` carries the `Debug` form of unexpected output or an
+    /// unclassified error.
+    Other(String),
+}
+
+impl Ended {
+    /// `listing` is the input fed to the stand-in that produced `answer`.
+    /// A [`Stopped`] record decides ahead of the error's kind and text.
+    fn of(answer: &io::Result<String>, listing: &str) -> Self {
+        match answer {
+            Ok(printed) if printed == listing => Self::Listed,
+            Ok(printed) => Self::Other(format!("{printed:?}")),
+            Err(error) => match stop_record(error) {
+                Some(Stopped { bound, .. }) => Self::Stopped(bound),
+                None if error.kind() == io::ErrorKind::InvalidData
+                    && (error.to_string())
+                        .starts_with("the listing run wrote to its standard error: ") =>
+                {
+                    Self::Flagged
+                }
+                None => Self::Other(format!("{error:?}")),
+            },
+        }
+    }
 }
 
 /// A [`FakeKernel`] whose listing runs go through the stand-ins started for
@@ -70,11 +134,17 @@ struct StoodIn {
     stand_ins: RefCell<Vec<(Read, Box<dyn Started>)>>,
     /// Each listing run the binder asked for, in order.
     reads: RefCell<Vec<Read>>,
+    /// `ended` pairs each [`Read`] a stand-in ran for with its outcome, in
+    /// finish order.
+    ended: RefCell<Vec<(Read, Ended)>>,
 }
 
 /// Starts a stand-in for each of `listings`, the [`Read`] it stands in for
 /// and the text it prints on its standard error.
 fn stand_ins(listings: &[(Read, &str)]) -> Vec<(Read, Box<dyn Started>)> {
+    if listings.is_empty() {
+        return Vec::new();
+    }
     let quiet = spawn_quiet();
     let started = (listings.iter())
         .map(|&(read, text)| {
@@ -106,10 +176,13 @@ impl StoodIn {
 }
 
 /// A listing run on the fake, with the stand-in that prints what it lists.
-/// The run is told by its words once it is fed: the restore's link listing
-/// by its arguments, its route read by the bound it runs within, a
-/// capture's IPv6 program by its family, and the neighbor listing from a
-/// capture's IPv4 program by its input.
+/// The run is told by its words once it is fed: the read of the tool's
+/// version and the restore's link listings
+/// by their arguments, a
+/// capture's IPv6 program by its family, the neighbor listing and a
+/// capture's IPv4 program by their input, which lists the neighbors or the
+/// rules, and the route listings of a restore's route read as the
+/// remaining one.
 struct Relisted<'k> {
     kernel: &'k StoodIn,
     program: String,
@@ -124,20 +197,44 @@ impl Started for Relisted<'_> {
     {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         let read = match (args.as_slice(), self.stdout) {
-            (["-o", "link", "show"], _) => Read::Links,
-            (_, Some(_)) => Read::Routes,
-            (args, None) if args.contains(&"-6") => Read::Capture6,
+            (["-V"], _) => Read::Version,
+            (["-json", "-details", "link", "show"], _) => Read::Links,
+            (args, _) if args.contains(&"-6") => Read::Capture6,
             _ if input.starts_with("neigh ") => Read::Neighbors,
-            _ => Read::Capture,
+            _ if input.contains("rule show") => Read::Capture,
+            _ => Read::Routes,
         };
         let fake = &self.kernel.inner;
         let listing = run_once_finished(fake, &self.program, &args, self.stdout)
             .feed(input)
             .finish();
         match (listing, self.kernel.stand_in(read)) {
-            (Ok(listing), Some(stand_in)) => stand_in.feed(&listing),
+            (Ok(listing), Some(stand_in)) => Box::new(Noted {
+                kernel: self.kernel,
+                read,
+                run: stand_in.feed(&listing),
+                listing,
+            }),
             (listing, _) => Box::new(Listed(listing)),
         }
+    }
+}
+
+/// `finish` records the run's [`Ended`] on `kernel` under `read` and
+/// returns the run's result.
+struct Noted<'k> {
+    kernel: &'k StoodIn,
+    read: Read,
+    listing: String,
+    run: Box<dyn Fed>,
+}
+
+impl Fed for Noted<'_> {
+    fn finish(self: Box<Self>) -> io::Result<String> {
+        let answer = self.run.finish();
+        let ended = Ended::of(&answer, &self.listing);
+        self.kernel.ended.borrow_mut().push((self.read, ended));
+        answer
     }
 }
 
@@ -171,6 +268,16 @@ impl Kernel for StoodIn {
         stdout: usize,
     ) -> io::Result<String> {
         self.inner.run_within(program, args, input, stdout)
+    }
+
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        held: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        self.inner.run_holding(program, args, input, held)
     }
 
     /// Every listing run of the binder comes through here, the one
@@ -243,6 +350,7 @@ fn stood_in(
             inner: kernel,
             stand_ins: RefCell::new(stand_ins),
             reads: RefCell::default(),
+            ended: RefCell::default(),
         },
         state_dir: fixture.state_dir(),
     }
@@ -253,6 +361,7 @@ fn stood_in(
 /// it, each command line the fake
 /// kernel ran, each listing run the release asked for and each stand-in
 /// that no listing run took.
+/// `ended` holds the [`Ended`] of each stand-in's run.
 struct Released {
     answer: Result<(), String>,
     intact: bool,
@@ -261,6 +370,7 @@ struct Released {
     runs: Vec<String>,
     reads: Vec<Read>,
     unused: Vec<Read>,
+    ended: Vec<(Read, Ended)>,
 }
 
 impl Released {
@@ -275,9 +385,14 @@ impl Released {
     /// Whether the release failed at its `network` step with an error that
     /// names `ip`'s sentence, and left the record as the bind wrote it.
     fn failed_on_the_flag(&self) -> bool {
-        let named = (self.answer.as_ref()).is_err_and(|error| {
-            error.contains("step: \"network\"") && error.contains(DUMP_INTERRUPTED)
-        });
+        self.failed_naming(DUMP_INTERRUPTED)
+    }
+
+    /// Whether the release failed at its `network` step with an error that
+    /// holds `text`, and left the record as the bind wrote it.
+    fn failed_naming(&self, text: &str) -> bool {
+        let named = (self.answer.as_ref())
+            .is_err_and(|error| error.contains("step: \"network\"") && error.contains(text));
         named && self.intact
     }
 }
@@ -286,7 +401,6 @@ impl Released {
 /// stand-in for each of `listings`: the listing run it stands in for and
 /// the text it prints on its standard error.
 fn released_through(listings: &[(Read, &str)]) -> Released {
-    let started = Instant::now();
     let stand_ins = stand_ins(listings);
     let fixture = Fixture::new(4096);
     let Binder { kernel, .. } = {
@@ -299,7 +413,6 @@ fn released_through(listings: &[(Read, &str)]) -> Released {
     let written = std::fs::read(&record).expect("premise: the bind wrote its record");
     let binder = stood_in(&fixture, kernel, stand_ins);
     let answer = binder.release(&[]).map_err(|error| format!("{error:?}"));
-    in_time(started);
     Released {
         answer,
         intact: std::fs::read(&record).is_ok_and(|kept| kept == written),
@@ -308,6 +421,7 @@ fn released_through(listings: &[(Read, &str)]) -> Released {
         runs: binder.kernel.inner.runs.take(),
         reads: binder.kernel.reads.take(),
         unused: binder.kernel.unused(),
+        ended: binder.kernel.ended.take(),
     }
 }
 
@@ -330,12 +444,57 @@ fn a_release_whose_link_listing_ip_flags_as_interrupted_fails_before_any_command
             seen.writes(),
             seen.driver.as_deref(),
             &seen.reads[..],
-            &seen.unused[..]
+            &seen.unused[..],
+            &seen.ended[..]
         ),
-        (true, vec![], Some("ena"), &[Read::Links][..], &[][..]),
-        "(failed at the network step on `ip`'s sentence with the record as written, the commands that \
-         write, the ENI's driver, the listing runs, the stand-ins no run took) of {:?}",
-        seen.answer
+        (
+            true,
+            vec![],
+            Some("ena"),
+            &[Read::Version, Read::Links][..],
+            &[][..],
+            &[(Read::Links, Ended::Flagged)][..]
+        ),
+        "{}",
+        failure(
+            &seen.ended,
+            &format!(
+                "(failed at the network step on `ip`'s sentence with the record as written, the \
+                 commands that write, the ENI's driver, the listing runs, the stand-ins no run took, \
+                 each stand-in's run) of {:?}",
+                seen.answer
+            )
+        )
+    );
+}
+
+/// A link listing in which a reply reached `ip` cut short lacks that
+/// reply's devices, one that holds the word `if<N>` among them, and `ip`
+/// says so in other words than those of an interrupted dump
+/// ([`TRUNCATED`]) and ends with status 0. The release reads no such
+/// listing: it fails at its `network` step with the record as the bind
+/// wrote it and runs no command that writes, so the device the listing
+/// left out takes no MTU, no link state and no address.
+#[test]
+fn a_release_whose_link_listing_ip_notes_as_truncated_fails_before_any_command_that_writes() {
+    let seen = released_through(&[(Read::Links, TRUNCATED)]);
+    assert_eq!(
+        (
+            seen.failed_naming(TRUNCATED),
+            seen.writes(),
+            seen.driver.as_deref(),
+            &seen.unused[..],
+        ),
+        (true, vec![], Some("ena"), &[][..]),
+        "{}",
+        failure(
+            &seen.ended,
+            &format!(
+                "(failed at the network step on `ip`'s words with the record as written, the \
+                 commands that write, the ENI's driver, the stand-ins no run took) of {:?}",
+                seen.answer
+            )
+        )
     );
 }
 
@@ -354,29 +513,123 @@ fn a_release_whose_route_read_ip_flags_as_interrupted_fails_ahead_of_every_route
             seen.failed_on_the_flag(),
             kinds,
             &seen.reads[..],
-            &seen.unused[..]
+            &seen.unused[..],
+            &seen.ended[..]
         ),
         (
             true,
             vec!["link", "link", "addr"],
-            &[Read::Links, Read::Routes][..],
-            &[][..]
+            &[Read::Version, Read::Links, Read::Routes][..],
+            &[][..],
+            &[(Read::Routes, Ended::Flagged)][..]
         ),
-        "(failed at the network step on `ip`'s sentence with the record as written, the object of each \
-         command that writes, the listing runs, the stand-ins no run took) of {:?} behind {:?}",
-        seen.answer,
-        seen.runs
+        "{}",
+        failure(
+            &seen.ended,
+            &format!(
+                "(failed at the network step on `ip`'s sentence with the record as written, the \
+                 object of each command that writes, the listing runs, the stand-ins no run took, \
+                 each stand-in's run) of {:?} behind {:?}",
+                seen.answer, seen.runs
+            )
+        )
     );
 }
 
-/// The control for the two cases above: the same listings through the same
-/// stand-ins, which print another line on their standard error and end
-/// with status 0, are read as the fake's own. The release ends `Ok`,
+/// The link listing behind the route listings is a listing run as the
+/// first is: where `ip` flags it, behind a first listing and route
+/// listings it does not flag, the release fails behind the MTU, the link
+/// state and the address and ahead of every route command, since the
+/// flagged listing may lack the device that holds the word `if<N>`.
+#[test]
+fn a_release_whose_second_link_listing_ip_flags_as_interrupted_fails_ahead_of_every_route_command()
+{
+    let seen = released_through(&[(Read::Links, ""), (Read::Links, DUMP_INTERRUPTED)]);
+    let kinds: Vec<&str> = (seen.writes().iter())
+        .filter_map(|run| run.split_whitespace().nth(1))
+        .collect();
+    assert_eq!(
+        (
+            seen.failed_on_the_flag(),
+            kinds,
+            &seen.reads[..],
+            &seen.unused[..],
+            &seen.ended[..]
+        ),
+        (
+            true,
+            vec!["link", "link", "addr"],
+            &[Read::Version, Read::Links, Read::Routes, Read::Links][..],
+            &[][..],
+            &[(Read::Links, Ended::Listed), (Read::Links, Ended::Flagged)][..]
+        ),
+        "{}",
+        failure(
+            &seen.ended,
+            &format!(
+                "(failed at the network step on `ip`'s sentence with the record as written, the \
+                 object of each command that writes, the listing runs, the stand-ins no run took, \
+                 each stand-in's run) of {:?} behind {:?}",
+                seen.answer, seen.runs
+            )
+        )
+    );
+}
+
+/// Text on a listing's standard error that is none of `ip`'s sentences
+/// fails the listing run as `ip`'s sentence does: beside the link listing
+/// the release fails at its `network` step with the record as the bind
+/// wrote it and runs no command that writes, and beside the route read it
+/// fails behind the MTU, the link state and the address and ahead of every
+/// route command.
+#[test]
+fn a_release_whose_listings_print_other_text_on_standard_error_fails_as_one_ip_flags() {
+    let links = released_through(&[(Read::Links, OTHER_TEXT)]);
+    let routes = released_through(&[(Read::Routes, OTHER_TEXT)]);
+    let kinds: Vec<&str> = (routes.writes().iter())
+        .filter_map(|run| run.split_whitespace().nth(1))
+        .collect();
+    assert_eq!(
+        (
+            links.failed_naming(OTHER_TEXT),
+            links.writes(),
+            &links.ended[..],
+            routes.failed_naming(OTHER_TEXT),
+            kinds,
+            &routes.ended[..],
+            (&links.unused[..], &routes.unused[..]),
+        ),
+        (
+            true,
+            vec![],
+            &[(Read::Links, Ended::Flagged)][..],
+            true,
+            vec!["link", "link", "addr"],
+            &[(Read::Routes, Ended::Flagged)][..],
+            (&[][..], &[][..]),
+        ),
+        "{}",
+        failure(
+            &[links.ended.clone(), routes.ended.clone()].concat(),
+            &format!(
+                "(failed at the network step on the text with the record as written, the commands \
+                 that write and the stand-in's run, beside the link listing; the same beside the \
+                 route read, with the object of each command that writes; the stand-ins no run \
+                 took) of {:?} and {:?}",
+                links.answer, routes.answer
+            )
+        )
+    );
+}
+
+/// The control for the cases above: the same listings through stand-ins
+/// that write nothing to their standard error and end
+/// with status 0 are read as the fake's own. The release ends `Ok`,
 /// removes the record and runs the command lines of a release with no
 /// stand-in.
 #[test]
-fn a_release_whose_listings_print_other_text_on_standard_error_restores_as_one_that_prints_none() {
-    let noted = released_through(&[(Read::Links, OTHER_TEXT), (Read::Routes, OTHER_TEXT)]);
+fn a_release_whose_listings_print_nothing_on_standard_error_restores_as_one_with_no_stand_in() {
+    let noted = released_through(&[(Read::Links, ""), (Read::Routes, "")]);
     let plain = released_through(&[]);
     assert_eq!(
         (
@@ -385,18 +638,25 @@ fn a_release_whose_listings_print_other_text_on_standard_error_restores_as_one_t
             noted.kept,
             &noted.runs,
             &noted.reads[..],
-            &noted.unused[..]
+            &noted.unused[..],
+            &noted.ended[..]
         ),
         (
             Ok(()),
             false,
             false,
             &plain.runs,
-            &[Read::Links, Read::Routes][..],
-            &[][..]
+            &[Read::Version, Read::Links, Read::Routes, Read::Links][..],
+            &[][..],
+            &[(Read::Links, Ended::Listed), (Read::Routes, Ended::Listed)][..]
         ),
-        "(the answer, the record as the bind wrote it, a record standing, the command lines, the \
-         listing runs, the stand-ins no run took) of the release beside text"
+        "{}",
+        failure(
+            &noted.ended,
+            "(the answer, the record as the bind wrote it, a record standing, the command lines, the \
+             listing runs, the stand-ins no run took, each stand-in's run) of the release through \
+             quiet stand-ins"
+        )
     );
     assert_eq!(
         (
@@ -415,20 +675,26 @@ fn a_release_whose_listings_print_other_text_on_standard_error_restores_as_one_t
 /// What one bind showed: its answer, whether it wrote a driver attribute,
 /// whether its record stands, the ENI's driver behind it and each stand-in
 /// that no listing run took.
+/// `ended` holds the [`Ended`] of each stand-in's run.
 struct Bound {
     answer: Result<(), String>,
     wrote: bool,
     recorded: bool,
     driver: Option<String>,
     unused: Vec<Read>,
+    ended: Vec<(Read, Ended)>,
 }
 
 /// Binds the fixture's ENI over the fake kernel with a stand-in for each of
 /// `listings`: the listing run it stands in for and the text it prints on
 /// its standard error.
 fn bound_through(listings: &[(Read, &str)]) -> Bound {
-    let started = Instant::now();
-    let stand_ins = stand_ins(listings);
+    bound_with(stand_ins(listings))
+}
+
+/// Binds the fixture's ENI over the fake kernel with `stand_ins` for its
+/// listing runs.
+fn bound_with(stand_ins: Vec<(Read, Box<dyn Started>)>) -> Bound {
     let fixture = Fixture::new(4096);
     let binder = stood_in(&fixture, FakeKernel::new(&fixture.host), stand_ins);
     let manifest = Fixture::manifest_of(&binder.host);
@@ -445,31 +711,33 @@ fn bound_through(listings: &[(Read, &str)]) -> Bound {
         others: &[],
     };
     let answer = (binder.bind(&request).map(drop)).map_err(|error| format!("{error:?}"));
-    in_time(started);
     Bound {
         answer,
         wrote: !binder.kernel.inner.writes.borrow().is_empty(),
         recorded: mappings_path(&fixture.state_dir()).exists(),
         driver: observed(&fixture, ENI_BDF).0,
         unused: binder.kernel.unused(),
+        ended: binder.kernel.ended.take(),
     }
 }
 
-/// The stand-ins start ahead of the case's fixture, and the runner counts
-/// each one's deadline from its start. A stand-in that passed its deadline
-/// fails its run as a flagged listing does, so a case's answer shows the
-/// flag only where the case ended inside that deadline from `started`, the
-/// instant ahead of the first stand-in's start.
-///
-/// # Panics
-///
-/// Where the deadline of a tool run has passed since `started`.
-fn in_time(started: Instant) {
-    let took = started.elapsed();
-    assert!(
-        took < LIMITS.total,
-        "premise: the case ends inside a stand-in's deadline, and took {took:?}"
-    );
+/// A stand-in stopped at its deadline makes the case inconclusive about
+/// `property`.
+fn failure(ended: &[(Read, Ended)], property: &str) -> String {
+    let late: Vec<Read> = (ended.iter())
+        .filter(|(_, ended)| *ended == Ended::Stopped(tool::Bound::Deadline))
+        .map(|&(read, _)| read)
+        .collect();
+    if late.is_empty() {
+        return property.to_owned();
+    }
+    format!(
+        "premise: each stand-in ends inside a tool run's deadline of {:?} from its start, and the \
+         runner stopped the stand-ins for {late:?} at it. A host under heavy load can hold a case \
+         that long between a stand-in's start and its listing run, and so can a stand-in that stays \
+         open once it is fed. The case shows nothing of its property: {property}",
+        LIMITS.total
+    )
 }
 
 /// The refusal of a bind whose read of `what` failed.
@@ -488,20 +756,87 @@ fn unverifiable(what: &'static str) -> Result<(), String> {
 #[test]
 fn a_bind_whose_capture_ip_flags_as_interrupted_is_refused_before_any_driver_write() {
     for read in [Read::Capture, Read::Capture6] {
-        let seen = bound_through(&[(read, DUMP_INTERRUPTED)]);
-        assert_eq!(
-            (
-                seen.answer,
-                seen.wrote,
-                seen.recorded,
-                seen.driver.as_deref(),
-                &seen.unused[..]
-            ),
-            (unverifiable("ip"), false, false, Some("ena"), &[][..]),
-            "(the answer, a driver write, a record, the ENI's driver, the stand-ins no run took) of the \
-             bind whose {read:?} is flagged"
-        );
+        refused_on_the_flag(read, &bound_through(&[(read, DUMP_INTERRUPTED)]));
     }
+}
+
+/// The deadline control uses the flagged-capture assertion so that both
+/// tests check for [`Ended::Flagged`].
+#[track_caller]
+fn refused_on_the_flag(read: Read, seen: &Bound) {
+    assert_eq!(
+        (
+            &seen.answer,
+            seen.wrote,
+            seen.recorded,
+            seen.driver.as_deref(),
+            &seen.unused[..],
+            &seen.ended[..]
+        ),
+        (
+            &unverifiable("ip"),
+            false,
+            false,
+            Some("ena"),
+            &[][..],
+            &[(read, Ended::Flagged)][..]
+        ),
+        "{}",
+        failure(
+            &seen.ended,
+            &format!(
+                "(the answer, a driver write, a record, the ENI's driver, the stand-ins no run took, \
+                 each stand-in's run) of the bind whose {read:?} is flagged"
+            )
+        )
+    );
+}
+
+/// `finish` reproduces the runner's error for a tool stopped at its
+/// deadline: `TimedOut` carrying the [`Stopped`] record.
+struct Late;
+
+impl Started for Late {
+    fn feed<'s>(self: Box<Self>, _input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        self
+    }
+}
+
+impl Fed for Late {
+    fn finish(self: Box<Self>) -> io::Result<String> {
+        let stopped = Stopped {
+            pid: 0,
+            bound: tool::Bound::Deadline,
+            reaped: true,
+        };
+        Err(io::Error::new(io::ErrorKind::TimedOut, stopped))
+    }
+}
+
+/// A bind returns the same refusal for a capture listing whose run was
+/// stopped at its deadline as for a flagged one. The stand-in's [`Ended`]
+/// distinguishes the two outcomes, and the flagged-capture assertion fails
+/// on the deadline premise.
+#[test]
+#[should_panic(expected = "the runner stopped the stand-ins for [Capture] at it")]
+fn a_bind_whose_capture_stand_in_is_stopped_at_its_deadline_fails_the_case_on_its_premise() {
+    let seen = bound_with(vec![(Read::Capture, Box::new(Late))]);
+    assert_eq!(
+        (
+            &seen.answer,
+            seen.wrote,
+            seen.recorded,
+            seen.driver.as_deref(),
+            &seen.unused[..]
+        ),
+        (&unverifiable("ip"), false, false, Some("ena"), &[][..]),
+        "(the answer, a driver write, a record, the ENI's driver, the stand-ins no run took) of the \
+         bind whose capture was stopped"
+    );
+    refused_on_the_flag(Read::Capture, &seen);
 }
 
 /// A bind takes each peer's next hop from the ENI's neighbor entries, and
@@ -514,34 +849,96 @@ fn a_bind_whose_neighbor_listing_ip_flags_as_interrupted_is_refused_with_no_reco
     assert_eq!(
         (
             seen.answer,
+            seen.wrote,
             seen.recorded,
             seen.driver.as_deref(),
-            &seen.unused[..]
+            &seen.unused[..],
+            &seen.ended[..]
         ),
-        (unverifiable("neighbors"), false, Some("ena"), &[][..]),
-        "(the answer, a record, the ENI's driver, the stand-ins no run took)"
+        (
+            unverifiable("neighbors"),
+            false,
+            false,
+            Some("ena"),
+            &[][..],
+            &[(Read::Neighbors, Ended::Flagged)][..]
+        ),
+        "{}",
+        failure(
+            &seen.ended,
+            "(the answer, a driver write, a record, the ENI's driver, the stand-ins no run took, each \
+             stand-in's run)"
+        )
     );
 }
 
-/// The control for the two cases above: the first run of each listing a
-/// bind reads goes through a stand-in that prints another line on its
+/// Text on a listing's standard error that is none of `ip`'s sentences
+/// refuses a bind as `ip`'s sentence does: beside either listing of the
+/// capture and beside the neighbor listing, before any driver write and
+/// with no record.
+#[test]
+fn a_bind_whose_listings_print_other_text_on_standard_error_is_refused_as_one_ip_flags() {
+    for read in [Read::Capture, Read::Capture6] {
+        refused_on_the_flag(read, &bound_through(&[(read, OTHER_TEXT)]));
+    }
+    let seen = bound_through(&[(Read::Neighbors, OTHER_TEXT)]);
+    assert_eq!(
+        (
+            seen.answer,
+            seen.wrote,
+            seen.recorded,
+            &seen.unused[..],
+            &seen.ended[..]
+        ),
+        (
+            unverifiable("neighbors"),
+            false,
+            false,
+            &[][..],
+            &[(Read::Neighbors, Ended::Flagged)][..]
+        ),
+        "{}",
+        failure(
+            &seen.ended,
+            "(the answer, a driver write, a record, the stand-ins no run took, each stand-in's run)"
+        )
+    );
+}
+
+/// The control for the cases above: the first run of each listing a
+/// bind reads goes through a stand-in that writes nothing to its
 /// standard error and ends with status 0, and the bind succeeds with its
 /// record written and the ENI on `vfio-pci`.
 #[test]
-fn a_bind_whose_listings_print_other_text_on_standard_error_succeeds() {
+fn a_bind_whose_listings_print_nothing_on_standard_error_succeeds() {
     let seen = bound_through(&[
-        (Read::Capture, OTHER_TEXT),
-        (Read::Capture6, OTHER_TEXT),
-        (Read::Neighbors, OTHER_TEXT),
+        (Read::Capture, ""),
+        (Read::Capture6, ""),
+        (Read::Neighbors, ""),
     ]);
     assert_eq!(
         (
             seen.answer,
             seen.recorded,
             seen.driver.as_deref(),
-            &seen.unused[..]
+            &seen.unused[..],
+            &seen.ended[..]
         ),
-        (Ok(()), true, Some("vfio-pci"), &[][..]),
-        "(the answer, a record, the ENI's driver, the stand-ins no run took)"
+        (
+            Ok(()),
+            true,
+            Some("vfio-pci"),
+            &[][..],
+            &[
+                (Read::Capture, Ended::Listed),
+                (Read::Capture6, Ended::Listed),
+                (Read::Neighbors, Ended::Listed)
+            ][..]
+        ),
+        "{}",
+        failure(
+            &seen.ended,
+            "(the answer, a record, the ENI's driver, the stand-ins no run took, each stand-in's run)"
+        )
     );
 }

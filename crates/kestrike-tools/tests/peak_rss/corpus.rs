@@ -130,21 +130,6 @@ pub(super) struct Verdict {
     pub differences: Vec<&'static str>,
 }
 
-impl Verdict {
-    /// `case` is the script's `check` of a file that holds `data`, which prints the verdict's line and
-    /// exits with its code.
-    pub(super) fn case(&self) -> Case {
-        let record = format!("{DIR}/evidence/peak-rss.txt");
-        let bound = self.bound.to_string();
-        let mut words = vec!["check", &record, &self.pattern, &bound];
-        words.extend(self.what.as_deref());
-        let mut case = Case::new(self.name.clone(), self.source, &words)
-            .file("evidence/peak-rss.txt", &self.data);
-        case.differences.clone_from(&self.differences);
-        case
-    }
-}
-
 const fn stated(
     id: &'static str,
     why: &'static str,
@@ -168,6 +153,7 @@ const START: &str = "a binary that does not start ends the run with one line tha
 const SEPARATOR: &str = "a binary whose file name holds a tab or a line feed is refused before it starts, where the script started it and wrote a row of more than three fields";
 const BOUND: &str = "a BOUND_MIB that is no integer ends 1 with one line, where the script ended 1 with the interpreter's traceback";
 const PATTERN: &str = "NAME admits literal characters and positive classes, each with an optional ?, * or +, and a NAME outside that set ends 2 with its line on standard output, where the script compiled any Python pattern and ended 1 with a traceback on one it could not compile";
+const COMMANDS: &str = "the usage line names the command own, which holds a test process's own peak and its tree's peak each to a bound and which the script lacked";
 const PROBE: &str = "the probe's child is a fork of the tool, whose failed create ends the probe with one line, where the script's child was an interpreter that ended with its traceback";
 
 pub(super) const DIFFERENCES: &[Difference] = &[
@@ -270,6 +256,13 @@ pub(super) const DIFFERENCES: &[Difference] = &[
         "stderr",
         "",
         "peak-rss: Not a directory: '{dir}/evidence/file/peak-rss.holds.{random}'\n",
+    ),
+    stated(
+        "usage",
+        COMMANDS,
+        "stderr",
+        "[WHAT] | holds DIRECTORY",
+        "[WHAT] | own RECORD NAME BOUND_MIB TREE_BOUND_MIB | holds DIRECTORY",
     ),
 ];
 
@@ -676,14 +669,17 @@ pub(super) fn check() -> Vec<Case> {
         .differs("pattern-stdout")
         .differs("pattern-stderr")
         .differs("pattern-exit"),
-        checked("too few words", "generated", &[record, library], data).differs("name"),
+        checked("too few words", "generated", &[record, library], data)
+            .differs("name")
+            .differs("usage"),
         checked(
             "too many words",
             "generated",
             &[record, library, "1", "w", "x"],
             data,
         )
-        .differs("name"),
+        .differs("name")
+        .differs("usage"),
     ];
     cases.push(checked(
         "a label",
@@ -828,9 +824,15 @@ pub(super) fn run() -> Vec<Case> {
         shell("a hold of a directory that does not stand", "exit 0")
             .env(hold, "{dir}/absent")
             .held(),
-        Case::new("no words", "generated", &[]).differs("name"),
-        Case::new("a word that names no command", "generated", &["frob"]).differs("name"),
-        Case::new("run with no binary", "generated", &["run"]).differs("name"),
+        Case::new("no words", "generated", &[])
+            .differs("name")
+            .differs("usage"),
+        Case::new("a word that names no command", "generated", &["frob"])
+            .differs("name")
+            .differs("usage"),
+        Case::new("run with no binary", "generated", &["run"])
+            .differs("name")
+            .differs("usage"),
     ]
 }
 
@@ -871,12 +873,15 @@ pub(super) fn holds() -> Vec<Case> {
         )
         .differs("name")
         .differs("errno-36"),
-        Case::new("holds with no directory", "generated", &["holds"]).differs("name"),
+        Case::new("holds with no directory", "generated", &["holds"])
+            .differs("name")
+            .differs("usage"),
         Case::new(
             "holds with two directories",
             "generated",
             &["holds", "{dir}/evidence", "{dir}/home"],
         )
-        .differs("name"),
+        .differs("name")
+        .differs("usage"),
     ]
 }

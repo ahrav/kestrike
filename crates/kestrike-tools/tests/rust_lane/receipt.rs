@@ -73,7 +73,7 @@ fn verifier_path_takes_precedence_over_the_lane_environment() {
 }
 
 pub(crate) fn credit(lane: &Lane, job: &str) -> Value {
-    let run = lane.run_within(credit_command(lane, job, &[]), CREDIT);
+    let run = lane.run_at_work(credit_command(lane, job, &[]), CREDIT);
     let output = parsed(&run.stdout);
     for (exit, code) in [(0, 0_u64), (1, 1_u64)] {
         if member(&output, "code") == &Value::Integer(code.into()) {

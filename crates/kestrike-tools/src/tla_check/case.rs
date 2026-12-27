@@ -1,11 +1,12 @@
 //! The record of one TLC run of a model and the rules that read its declared outcome: the exit status
 //! TLC gives it, whether it completes, and the property a mutation case kills.
 
+use std::ffi::OsStr;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{Error, device, identity, lifecycle, recovery};
+use super::{Error, device, identity, lifecycle, loss_fence, recovery};
 use crate::classes;
 use crate::python;
 use crate::text::Text;
@@ -111,6 +112,12 @@ impl Case {
     }
 }
 
+/// Whether the runner and the judge credit `case` only behind TLC's back-to-state line
+/// ([`super::ends_in_lasso`]): the loss fence's temporal controls, each of whose counterexamples is a lasso.
+pub fn needs_lasso(case: &Case) -> bool {
+    case.target == loss_fence::TARGET && case.expected.starts_with("Error: Temporal property ")
+}
+
 static ACTION: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r"\A{}+\z", *python::WORD)));
 
@@ -162,6 +169,39 @@ pub const EXIT_STATUS: [(&str, u8); 5] = [
     ("Error: Action property", 13),
     ("Error: Temporal property", 13),
 ];
+
+pub fn tlc_words<'a>(
+    liveness: bool,
+    jar: &'a OsStr,
+    workers: &'a str,
+    module: &'a str,
+) -> Vec<&'a OsStr> {
+    let check: &[&str] = if liveness {
+        &["-lncheck", "final"]
+    } else {
+        &[]
+    };
+    let run = [
+        "tlc2.TLC",
+        "-workers",
+        workers,
+        "-fp",
+        "0",
+        "-seed",
+        "1",
+        "-coverage",
+        "1",
+    ];
+    let model = ["-config", "model.cfg", module];
+    ["-Xmx4g", "-XX:+UseParallelGC", "-cp"]
+        .map(OsStr::new)
+        .into_iter()
+        .chain([jar])
+        .chain(run.map(OsStr::new))
+        .chain(check.iter().map(OsStr::new))
+        .chain(model.map(OsStr::new))
+        .collect()
+}
 
 /// The status of the first row of [`EXIT_STATUS`] whose prefix opens `expected`.
 ///
@@ -219,13 +259,13 @@ pub fn killing(case: &Case) -> Result<Option<String>, Error> {
     Ok(None)
 }
 
-/// Every case of the lifecycle, identity, recovery and device families, in that order and each family in
-/// its declared order; each name stands once in the list.
+/// Each case name stands once in the list, and each family keeps its declared order.
 pub fn cases() -> Vec<Case> {
     let mut all = lifecycle::cases();
     all.extend(identity::cases());
     all.extend(recovery::cases());
     all.extend(device::cases());
+    all.extend(loss_fence::cases());
     all
 }
 

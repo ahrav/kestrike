@@ -58,13 +58,15 @@ enum Arrival {
     Retained,
 }
 
-/// The reading that submits the command after the refused ones.
+/// After the refused readings, `Inside` and `Renewed` submit the command; `SteppedBack` keeps it staged.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Admitted {
     /// A reading one microsecond before the existing window's exclusive end.
     Inside,
     /// A reading at the old window's end, after a Report submitted at that instant renewed the window.
     Renewed,
+    /// A reading one microsecond before the window's exclusive end, taken after a submission read that end.
+    SteppedBack,
 }
 
 type Tested<'s, 'a, D> = Volume<'s, 'a, TestPlatform, D>;
@@ -150,17 +152,23 @@ fn rechecks_its_own_reading<D: Disk>(
     }
 
     let (submitted, device) = (volume.report.metadata_submitted, medium(control));
-    let mut readings = [
+    let mut readings = vec![
         (Some(end), "at the window's exclusive end"),
         (None, "absent"),
         (Some(sample - 1), "below the latest deadline sample"),
     ];
-    // Each reading is the first one tried for two of the six command kinds.
+    // Each reading is the first one tried for at least two of the seven command kinds.
     readings.rotate_left(match expect {
         Target::Probe { .. } | Target::Delta(_) => 0,
-        Target::Root | Target::UnitWrite { .. } => 1,
+        Target::Root | Target::Clear | Target::UnitWrite { .. } => 1,
         Target::Slot | Target::UnitRead { .. } => 2,
     });
+    if admitted == Admitted::Inside {
+        readings.retain(|(reading, _)| *reading != Some(end));
+    }
+    if admitted == Admitted::SteppedBack {
+        readings.push((Some(end - 1), "below the end that a submission read"));
+    }
     for (reading, why) in readings {
         time.set(reading);
         assert_eq!(
@@ -195,6 +203,7 @@ fn rechecks_its_own_reading<D: Disk>(
                 "{case}: a Report submitted at the old end renewed the window"
             );
         }
+        Admitted::SteppedBack => return,
     }
     assert!(
         volume.report.metadata_submitted > submitted && medium(control) > device,
@@ -217,6 +226,7 @@ fn by_the_step<D: Disk>(volume: &mut Tested<'_, '_, D>) {
 enum Stage {
     ProbeA,
     ProbeB,
+    Clear,
     Root,
     UnitWrite,
     UnitRead,
@@ -236,7 +246,8 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
         Machine::issued(bounds, &session, own()),
         clock(Rc::clone(&time)),
         session,
-    );
+    )
+    .laid_out(default_prefix_layout());
     let buffers = arena();
     let storage = super::gate_fixture::storage();
     let (mut volume, control, _registry) = attach_reserving(&storage, &buffers, authority);
@@ -278,7 +289,19 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
         matches!(volume.metadata.phase, Phase::Unformatted)
     });
     volume.format_from(fixture_format).expect("fresh media");
-    assert!(matches!(volume.metadata.phase, Phase::Reset { .. }));
+    assert!(matches!(volume.metadata.phase, Phase::Clear { .. }));
+    if stage == Stage::Clear {
+        return rechecks_its_own_reading(
+            volume,
+            &control,
+            &time,
+            (Target::Clear, case.0, case.1),
+            by_the_step,
+        );
+    }
+    settle(volume, &control, "the RESET of slot A", |volume| {
+        matches!(volume.metadata.phase, Phase::Reset { .. })
+    });
     if stage == Stage::Root {
         return rechecks_its_own_reading(
             volume,
@@ -316,7 +339,15 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
             volume,
             &control,
             &time,
-            (Target::UnitWrite { slot, unit }, case.0, case.1),
+            (
+                Target::UnitWrite {
+                    slot,
+                    unit,
+                    count: 1,
+                },
+                case.0,
+                case.1,
+            ),
             |volume| {
                 volume
                     .stage_unit_write(&possible, &mut reserved, unit)
@@ -354,6 +385,14 @@ fn a_staged_probe_is_submitted_only_on_its_own_reading_inside_the_window() {
     }
 }
 
+/// During a first format, the volume submits the staged clear command only when the serving-clock reading for that submission falls inside the Report window.
+#[test]
+fn a_staged_clear_command_is_submitted_only_on_its_own_reading_inside_the_window() {
+    for case in ARRIVALS {
+        over_the_reserving_driver(Stage::Clear, case, reading);
+    }
+}
+
 /// A staged RESET root write is held back by the same three readings and submitted on one inside the window.
 #[test]
 fn a_staged_reset_root_write_is_submitted_only_on_its_own_reading_inside_the_window() {
@@ -385,7 +424,7 @@ fn a_staged_checkpoint_unit_read_back_is_submitted_only_on_its_own_reading_insid
 fn negative_control_a_probe_admitted_on_the_deadline_sample_fails_its_own_reading_check() {
     over_the_reserving_driver(
         Stage::ProbeA,
-        (Arrival::Immediate, Admitted::Inside),
+        (Arrival::Immediate, Admitted::Renewed),
         |time| {
             Box::new(AtTheSample {
                 time,
@@ -398,7 +437,7 @@ fn negative_control_a_probe_admitted_on_the_deadline_sample_fails_its_own_readin
 /// A cold tenure over the simulated device with no reservation commands, so no Report renews its window, opens its
 /// suffix log, publishes one object and seals the block that records it; the next metadata step stages that block's
 /// write in the journal cell.
-fn a_sealed_suffix_block(arrival: Arrival) {
+fn a_sealed_suffix_block(arrival: Arrival, admitted: Admitted) {
     use super::super::checkpoint::SuffixLimits;
     use super::super::device::sim::media;
     use super::super::publication_tests::publish;
@@ -416,7 +455,8 @@ fn a_sealed_suffix_block(arrival: Arrival) {
         Machine::issued(bounds, &session, own()),
         Box::new(Reading(Rc::clone(&time))),
         session,
-    );
+    )
+    .laid_out(layout());
     let own_suffix = Suffix {
         session: authority.session().get(),
         start: 0,
@@ -457,16 +497,18 @@ fn a_sealed_suffix_block(arrival: Arrival) {
         &mut dev.volume,
         &dev.control,
         &time,
-        (Target::Delta(lsn), arrival, Admitted::Inside),
+        (Target::Delta(lsn), arrival, admitted),
         by_the_step,
     );
 }
 
-/// A staged suffix block write is held back by the same three readings and submitted on one just inside the existing window.
+/// A failed reading or one below the latest deadline sample keeps the suffix block write staged. A reading just before the window's end submits the write if it meets the latest sample. Once the clock samples the exclusive end, that same earlier reading keeps the write staged.
 #[test]
 fn a_staged_suffix_block_write_is_submitted_only_on_its_own_reading_inside_the_window() {
-    a_sealed_suffix_block(Arrival::Immediate);
-    a_sealed_suffix_block(Arrival::Retained);
+    for admitted in [Admitted::Inside, Admitted::SteppedBack] {
+        a_sealed_suffix_block(Arrival::Immediate, admitted);
+        a_sealed_suffix_block(Arrival::Retained, admitted);
+    }
 }
 
 /// A successor takes the volume over from a tenure that left a named checkpoint and loads it warm over the reserving
@@ -477,12 +519,13 @@ fn a_warm_slot_read(arrival: Arrival, admitted: Admitted) {
     use super::helpers::PARK;
     use super::warm::sim_tests::{attach_successor, shard_store, storage, tenure_a_with};
     use crate::failover::takeover::tests::{
-        Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+        Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
     };
 
     let predecessor = tenure_a_with(50, |n| [&key(n)[..4], &[n; 40][..]].concat());
     let records = shard_store(predecessor.named, false);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");

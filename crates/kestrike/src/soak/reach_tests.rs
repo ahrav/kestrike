@@ -6,8 +6,10 @@ use std::rc::Rc;
 use super::bound::tenure;
 use super::monitor_tests::{SimSoak, fixture};
 use super::store::tests::{remove, state};
-use super::store::{Opened, open};
-use super::{AbortSite, Aborted, PLANT_NO_READ, SMOKE, Soak, SoakConfig, SoakFailure, Witnesses};
+use super::store::{Shared, open_shared as open};
+use super::{
+    AbortSite, Aborted, FillCause, PLANT_NO_READ, SMOKE, Soak, SoakConfig, SoakFailure, Witnesses,
+};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
 use crate::failover::serving::Cause;
@@ -19,6 +21,8 @@ use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, config_for, fac
 use crate::storage::{
     EngineBudget, FormatId, LookupError, MetadataOutcome, Operation, Readiness, Volume,
 };
+
+type Opened = super::store::Opened<Shared, Shared>;
 
 const CONFIG: SoakConfig = SoakConfig {
     seed: 0x5EED,
@@ -152,17 +156,24 @@ fn run_over(
     run_with(lock, device, (window, None), drive)
 }
 
-fn run_with(
+struct Attached<'s> {
+    storage: &'s crate::storage::Storage<crate::storage::owner_fixture::TestPlatform>,
+    control: crate::storage::owner_fixture::SimControl,
+    taken: u32,
+}
+
+fn attached_over<R>(
     lock: &mut OwnerLock,
     device: &Media,
-    (window, looped): (u64, Option<std::time::Duration>),
-    drive: impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock),
-) -> Result<Run, String> {
+    window: u64,
+    run: impl FnOnce(Scene<'_, '_, '_, '_>, &mut OwnerLock, Attached<'_>) -> R,
+) -> Result<R, String> {
     let _gated = crate::storage::gated();
     let Opened {
         session,
         mut client,
         read,
+        ..
     } = open(lock, &nvme())?;
     let taken = read.read().value().attempts;
     let (storage, arena) = fixture();
@@ -199,12 +210,53 @@ fn run_with(
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
     soak.device = Some(control.clone());
-    let mut scene = Scene {
+    let scene = Scene {
         soak,
         records: &mut records,
         now,
     };
-    drive(&mut scene, lock);
+    let attached = Attached {
+        storage: &storage,
+        control,
+        taken,
+    };
+    Ok(run(scene, lock, attached))
+}
+
+/// `cut_over` drops the soak when `drive` returns, leaving commands still held by the device unapplied.
+fn cut_over(
+    lock: &mut OwnerLock,
+    device: &Media,
+    drive: impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock),
+) -> Result<(), String> {
+    attached_over(lock, device, WIDE, |mut scene, lock, _| {
+        drive(&mut scene, lock)
+    })
+}
+
+fn run_with(
+    lock: &mut OwnerLock,
+    device: &Media,
+    (window, looped): (u64, Option<std::time::Duration>),
+    drive: impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock),
+) -> Result<Run, String> {
+    attached_over(lock, device, window, |mut scene, lock, attached| {
+        drive(&mut scene, lock);
+        closed(scene, lock, attached, looped)
+    })
+}
+
+fn closed(
+    scene: Scene<'_, '_, '_, '_>,
+    lock: &OwnerLock,
+    attached: Attached<'_>,
+    looped: Option<std::time::Duration>,
+) -> Run {
+    let Attached {
+        storage,
+        control,
+        taken,
+    } = attached;
     let Scene { soak, records, .. } = scene;
     let (readiness, format) = (soak.volume.readiness(), soak.volume.format_id());
     let (ended, witnesses, windows) = match looped {
@@ -251,7 +303,7 @@ fn run_with(
         .filter(|line| line.contains("\"cut\""))
         .map(str::to_owned)
         .collect();
-    Ok(Run {
+    Run {
         failure: ended.failure,
         line: lifecycle(&ended.receipt),
         cuts,
@@ -265,7 +317,7 @@ fn run_with(
         resident,
         missing,
         write_ends: (report.writes_failed, report.writes_done),
-    })
+    }
 }
 
 fn soak_for(steps: usize) -> impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock) {
@@ -310,8 +362,17 @@ fn names_failure(line: &str, failure: Option<SoakFailure>) -> bool {
 
 #[test]
 fn a_soak_over_a_single_reach_disk_drains_opened_fresh_and_its_next_run_opens_cold() {
-    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    let (state, mut lock) = scratch("reach-drains");
+    for (at, fill) in crate::storage::device::sim::Fill::ALL
+        .into_iter()
+        .enumerate()
+    {
+        let _fill = fill.hold();
+        a_single_reach_soak_drains_fresh_and_then_cold(&format!("reach-drains-{at}"));
+    }
+}
+
+fn a_single_reach_soak_drains_fresh_and_then_cold(name: &str) {
+    let (state, mut lock) = scratch(name);
     let device = media(MEDIA);
     let first = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();
     assert_eq!(first.failure, None, "{first:?}");
@@ -497,7 +558,7 @@ fn a_pending_label_of_another_format_id_ends_label_and_the_store_commits_nothing
 fn a_run_that_ends_unformatted_or_with_its_last_root_in_flight_closes_never_serving() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut unformatted = Vec::new();
-    for n in 0..8 {
+    for n in 0..50 {
         let (state, mut lock) = scratch(&format!("reach-ends-unformatted-{n}"));
         let device = media(MEDIA);
         let planted = std::cell::RefCell::new(None);
@@ -659,6 +720,8 @@ fn a_run_that_reached_live_keeps_its_acceptance_code_beside_a_later_metadata_fai
                 end: 16,
             };
             let identity = (Crc32c::detect(), tenure.shard());
+            // The soak's authority carries no layout, so the case records the one its log opens over as bound.
+            (scene.soak.storage).set_attached_layout(layout).unwrap();
             let opened = (scene.soak.storage)
                 .with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
             assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
@@ -953,22 +1016,45 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
     ] {
         let _assumed = crate::storage::device::assume_supplies(assumed);
         let (state, mut lock) = scratch(name);
-        let Opened {
-            mut client, read, ..
-        } = open(&mut lock, &bound).unwrap();
+        let held = super::store::Hold::take(&lock);
+        let prepared = super::store::open_held(&mut lock, held, &bound).unwrap();
         assert_eq!(super::store::reach(&bound), reach, "{name}");
-        let bumped = read.read().clone();
-        let (records, kept) = super::bound::composed(reach, &mut client, read, Some(limits));
+        let mut client = None;
+        let line = |session| format!("session {session}");
+        let super::bound::Activated {
+            session,
+            records,
+            line,
+            label: _,
+        } = super::bound::activated(prepared, &mut client, line).unwrap();
+        let persisted = super::store::tests::shard_record(&state);
+        assert_eq!(
+            (persisted.generation.get(), persisted.attempts),
+            (1, 1),
+            "{name}: the persisted bump"
+        );
+        assert_eq!(
+            (session.get(), line.as_str()),
+            ((1 << 32) | 2, "session 4294967298"),
+            "{name}: the session g * 2^32 + 2E of generation 1 and E = 1, and the line built from it"
+        );
+        let kept = super::bound::reserved(reach, Some(limits));
         match reach {
             Reach::Shared => {
                 assert!(records.is_none(), "{name}: a shared run holds no handle");
                 assert_eq!(kept, Some(limits), "{name}");
             }
             Reach::Instance | Reach::Attached => {
-                let records = records.expect("a single-reach run holds a handle");
+                let mut records = records.expect("a single-reach run holds a handle");
+                let enrolled = records.enrolled().map(|read| *read.value());
                 assert!(
-                    records.enrolled() == Some(&bumped),
-                    "{name}: the handle's enrolled read is the bump's"
+                    enrolled == Some(persisted),
+                    "{name}: the handle's enrolled read is the persisted bump"
+                );
+                assert_eq!(
+                    records.enrolled_own(&session),
+                    Ok(crate::host::renewal::Own::Matched),
+                    "{name}: the handle's enrolled read carries the version the store holds the bump at"
                 );
                 assert_eq!(kept, None, "{name}");
             }
@@ -1021,10 +1107,15 @@ fn tenancies_drawn_ahead_take_their_sessions_in_the_order_they_open() {
     for (at, draw) in draws.into_iter().enumerate() {
         let tenancy = draw.take(&setup.lock).unwrap();
         let record = shard_now(&setup.lock);
-        let records = tenancy.records.expect("a single-reach store handle");
+        let mut records = tenancy.records.expect("a single-reach store handle");
         let read = records.enrolled().expect("the bump's read");
         assert_eq!(record.attempts as usize, at + 1);
         assert_eq!(read.value(), &record, "draw {at} holds the current record");
+        assert_eq!(
+            records.enrolled_own(tenancy.authority.session()),
+            Ok(crate::host::renewal::Own::Matched),
+            "draw {at} holds the current record at the version the store holds it at"
+        );
         assert_eq!(
             tenancy.authority.session().target().attempts,
             record.attempts,
@@ -1349,36 +1440,47 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_run_unrenewed() {
 #[test]
 fn a_close_behind_one_closed_read_fails_the_run_unrenewed_with_that_read_s_count_and_store_class() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    let (state, mut lock) = scratch("reach-unrenewed-at-close");
-    let device = media(MEDIA);
-    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
-        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
-        assert!(scene.until(400, live));
-        shard_mode(lock, 0o644);
-        scene.now.set(PERIOD);
-        scene.step();
-        shard_mode(lock, 0o600);
+    for interrupted in [false, true] {
+        let (state, mut lock) = scratch("reach-unrenewed-at-close");
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+            assert!(scene.until(400, live));
+            shard_mode(lock, 0o644);
+            scene.now.set(PERIOD);
+            scene.step();
+            shard_mode(lock, 0o600);
+            assert_eq!(
+                scene.soak.failure(),
+                None,
+                "premise: one closed read is below the bound"
+            );
+            assert!(
+                scene.soak.paused(),
+                "premise: the record window reads closed"
+            );
+            if interrupted {
+                scene.soak.interrupt();
+            }
+        })
+        .unwrap();
+        drop(lock);
+        remove(&state);
+        let class = crate::failover::report::StoreClass::from(
+            &crate::storage::store::StoreError::Unavailable,
+        );
+        let unrenewed = Some(SoakFailure::Unrenewed {
+            reads: 1,
+            store: Some(class),
+        });
+        assert_eq!(run.failure, unrenewed, "interrupted={interrupted}: {run:?}");
+        assert!(names_failure(&run.line, unrenewed), "{run:?}");
         assert_eq!(
-            scene.soak.failure(),
-            None,
-            "premise: one closed read is below the bound"
+            run.line.contains("\"replaced\": \"Interrupted\""),
+            interrupted,
+            "a SIGTERM ahead of the close is the replaced failure: {run:?}"
         );
-        assert!(
-            scene.soak.paused(),
-            "premise: the record window reads closed"
-        );
-    })
-    .unwrap();
-    drop(lock);
-    remove(&state);
-    let class =
-        crate::failover::report::StoreClass::from(&crate::storage::store::StoreError::Unavailable);
-    let unrenewed = Some(SoakFailure::Unrenewed {
-        reads: 1,
-        store: Some(class),
-    });
-    assert_eq!(run.failure, unrenewed, "{run:?}");
-    assert!(names_failure(&run.line, unrenewed), "{run:?}");
+    }
 }
 
 #[test]
@@ -1562,7 +1664,13 @@ fn a_fill_whose_device_write_failed_ends_the_soak_fill_at_the_pause() {
     })
     .unwrap();
     assert!(
-        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        matches!(
+            run.failure,
+            Some(SoakFailure::Fill {
+                cause: FillCause::Write,
+                ..
+            })
+        ),
         "{run:?}"
     );
     drop(lock);
@@ -1605,9 +1713,9 @@ fn a_fill_open_when_the_pause_begins_is_aborted_and_the_soak_resumes() {
     remove(&state);
 }
 
-const REJECTED: SoakFailure = SoakFailure::Records {
+const UNSENT: SoakFailure = SoakFailure::Records {
     class: crate::failover::report::StoreClass::Refused,
-    error: crate::storage::store::StoreError::Refused(crate::storage::store::Refusal::Rejected),
+    error: crate::storage::store::StoreError::Refused(crate::storage::store::Refusal::Unsent),
 };
 
 #[test]
@@ -1641,12 +1749,9 @@ fn a_store_that_refuses_the_pending_label_ends_records_with_no_device_write() {
         shard_mode(lock, 0o600);
     })
     .unwrap();
-    assert_eq!(run.failure, Some(REJECTED), "{run:?}");
+    assert_eq!(run.failure, Some(UNSENT), "{run:?}");
     assert!(
-        code(
-            &run.line,
-            "SingleReachCheck::Records error=Refused(Rejected)"
-        ),
+        code(&run.line, "SingleReachCheck::Records error=Refused(Unsent)"),
         "{run:?}"
     );
     assert_eq!(run.writes, 0, "{run:?}");
@@ -1656,42 +1761,40 @@ fn a_store_that_refuses_the_pending_label_ends_records_with_no_device_write() {
     remove(&state);
 }
 
+fn commit_refused(scene: &mut Scene<'_, '_, '_, '_>, lock: &mut OwnerLock) {
+    let control = scene.soak.device.clone().unwrap();
+    let mut held = None;
+    for _ in 0..400 {
+        scene.step();
+        held = write_tokens(&control).get(1).copied();
+        if let Some(token) = held {
+            control.hold(token);
+            break;
+        }
+    }
+    let held = held.expect("slot B's RESET write");
+    refuse_the_next_label_write(lock);
+    control.release(held);
+    for _ in 0..50 {
+        scene.step();
+        if scene.soak.failure().is_some() {
+            break;
+        }
+    }
+    assert!(the_label_write_was_reached(), "premise: a label write");
+    assert_ne!(scene.soak.volume.readiness(), Readiness::Live);
+    shard_mode(lock, 0o600);
+}
+
 #[test]
 fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-commit-refused");
     let device = media(MEDIA);
-    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
-        let control = scene.soak.device.clone().unwrap();
-        let mut held = None;
-        for _ in 0..400 {
-            scene.step();
-            held = write_tokens(&control).get(1).copied();
-            if let Some(token) = held {
-                control.hold(token);
-                break;
-            }
-        }
-        let held = held.expect("slot B's RESET write");
-        refuse_the_next_label_write(lock);
-        control.release(held);
-        for _ in 0..50 {
-            scene.step();
-            if scene.soak.failure().is_some() {
-                break;
-            }
-        }
-        assert!(the_label_write_was_reached(), "premise: a label write");
-        assert_ne!(scene.soak.volume.readiness(), Readiness::Live);
-        shard_mode(lock, 0o600);
-    })
-    .unwrap();
-    assert_eq!(run.failure, Some(REJECTED), "{run:?}");
+    let run = run_over(&mut lock, &device, WIDE, commit_refused).unwrap();
+    assert_eq!(run.failure, Some(UNSENT), "{run:?}");
     assert!(
-        code(
-            &run.line,
-            "SingleReachCheck::Records error=Refused(Rejected)"
-        ),
+        code(&run.line, "SingleReachCheck::Records error=Refused(Unsent)"),
         "{run:?}"
     );
     assert_eq!(
@@ -1701,6 +1804,68 @@ fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
     );
     drop(lock);
     remove(&state);
+}
+
+#[test]
+fn a_run_cut_behind_two_misread_roots_under_a_pending_label_leaves_the_enrollment_to_finish_under_its_first_id()
+ {
+    use crate::storage::device::sim::Fault;
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    for behind in 0..3 {
+        let (state, mut lock) = scratch(&format!("reach-misread-{behind}"));
+        let device = media(MEDIA);
+        run_over(&mut lock, &device, WIDE, commit_refused).unwrap();
+        let first = shard_now(&lock).label.expect("premise: a label");
+        let roots = crate::storage::volume_fixture::root_formats(&device, 4096);
+        assert_eq!(
+            (first.state, roots),
+            (LabelState::Pending, [Some(first.id); 2]),
+            "premise: a pending label over both of its roots"
+        );
+        let before = device.borrow().clone();
+        cut_over(&mut lock, &device, |scene, lock| {
+            let control = scene.soak.device.clone().unwrap();
+            let (mut misread, mut left) = (0, None);
+            for _ in 0..400 {
+                let reads = read_tokens(&control);
+                for &token in reads.iter().take(2).skip(misread) {
+                    control.fault(token, Fault::CorruptSuccess);
+                }
+                misread = reads.len().min(2);
+                scene.step();
+                let drawn = shard_now(lock).label != Some(first);
+                let decided = drawn || scene.soak.failure().is_some();
+                left = left.or(decided.then_some(behind));
+                match left {
+                    Some(0) => break,
+                    Some(turns) => left = Some(turns - 1),
+                    None => {}
+                }
+            }
+            assert_eq!(misread, 2, "premise: both nominal reads were misread");
+            assert_eq!(left, Some(0), "premise: the run drew a label or ended");
+        })
+        .unwrap();
+        let cut = (shard_now(&lock).label, *device.borrow() == before);
+        let clean = [(); 2].map(|()| {
+            let run = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();
+            (run.failure, run.witnesses.served, run.label, run.format)
+        });
+        let committed = Some(Label {
+            state: LabelState::Committed,
+            id: first.id,
+        });
+        assert_eq!(
+            (cut, clean),
+            (
+                (Some(first), true),
+                [(None, true, committed, Some(first.id)); 2]
+            ),
+            "cut {behind} turns behind its decision: the misreading run leaves the record and the device as they were, and each clean run serves under the first ID"
+        );
+        drop(lock);
+        remove(&state);
+    }
 }
 
 #[test]
@@ -1771,7 +1936,13 @@ fn a_device_write_that_fails_after_the_pause_began_ends_the_soak_fill() {
     })
     .unwrap();
     assert!(
-        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        matches!(
+            run.failure,
+            Some(SoakFailure::Fill {
+                cause: FillCause::Write,
+                ..
+            })
+        ),
         "{run:?}"
     );
     drop(lock);
@@ -1832,7 +2003,13 @@ fn a_device_write_that_fails_beside_an_outstanding_write_of_a_paused_fill_ends_t
             "premise: the held write is outstanding"
         );
         assert!(
-            matches!(scene.soak.failure(), Some(SoakFailure::Fill { .. })),
+            matches!(
+                scene.soak.failure(),
+                Some(SoakFailure::Fill {
+                    cause: FillCause::Write,
+                    ..
+                })
+            ),
             "the pause recorded the failed write: {:?}",
             scene.soak.failure()
         );
@@ -1840,7 +2017,13 @@ fn a_device_write_that_fails_beside_an_outstanding_write_of_a_paused_fill_ends_t
     })
     .unwrap();
     assert!(
-        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        matches!(
+            run.failure,
+            Some(SoakFailure::Fill {
+                cause: FillCause::Write,
+                ..
+            })
+        ),
         "{run:?}"
     );
     drop(lock);
@@ -2109,14 +2292,27 @@ fn a_paused_fill_whose_write_outlasts_the_patience_ends_the_soak_fill() {
         scene.soak.config.patience = std::time::Duration::ZERO;
         scene.step();
         scene.soak.config.patience = patience;
-        assert_eq!(scene.soak.failure(), Some(SoakFailure::Fill { key }));
+        assert_eq!(
+            scene.soak.failure(),
+            Some(SoakFailure::Fill {
+                key,
+                cause: FillCause::Overdue
+            })
+        );
         assert!(scene.soak.filling.is_none(), "the fill ended");
         assert!(scene.soak.aborted_fill);
         control.release(token);
     })
     .unwrap();
     let key = held_key.expect("the drive ran");
-    assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
+    assert_eq!(
+        run.failure,
+        Some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Overdue
+        }),
+        "{run:?}"
+    );
     drop(lock);
     remove(&state);
 }
@@ -2419,18 +2615,14 @@ fn a_quiesced_read_behind_a_renewed_closure_is_the_pause_s_only_while_no_withdra
             let op = a_read_behind_a_renewed_closure(scene, withdraw);
             scene.soak.done(op, ReadStatus::Quiesced);
             let failure = scene.soak.failure();
+            let withdrawn = withdraw.then_some(SoakFailure::Withdrawn {
+                cause: Cause::Flipped,
+            });
             assert_eq!(
-                matches!(
-                    failure,
-                    Some(SoakFailure::Read {
-                        status: ReadStatus::Quiesced,
-                        ..
-                    })
-                ),
-                withdraw,
-                "withdrawn {withdraw}: {failure:?}"
+                failure, withdrawn,
+                "withdraw={withdraw}: a read that ends Quiesced behind the planted withdrawal fails the run \
+                 with its cause, and one behind a renewed closure alone is the pause's"
             );
-            assert!(withdraw || failure.is_none(), "{failure:?}");
         })
         .unwrap();
         drop(run);
@@ -2591,7 +2783,13 @@ fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() 
         assert!(scene.soak.paused(), "premise: the window reads closed");
         scene.soak.storage.close();
         scene.soak.advance();
-        assert_eq!(scene.soak.failure(), Some(SoakFailure::Fill { key }));
+        assert_eq!(
+            scene.soak.failure(),
+            Some(SoakFailure::Fill {
+                key,
+                cause: FillCause::Receive
+            })
+        );
     })
     .unwrap();
     drop(run);
@@ -3697,7 +3895,13 @@ fn the_device_failure_mark_follows_the_device_s_verdict_and_not_a_closed_window_
                 "the mark is the device's verdict"
             );
             scene.step();
-            let fatal = matches!(scene.soak.failure(), Some(SoakFailure::Fill { .. }));
+            let fatal = matches!(
+                scene.soak.failure(),
+                Some(SoakFailure::Fill {
+                    cause: FillCause::Write,
+                    ..
+                })
+            );
             assert_eq!(fatal, failing, "{:?}", scene.soak.failure());
             assert!(scene.soak.filling.is_none() && scene.soak.aborted_fill);
         })
@@ -3706,6 +3910,43 @@ fn the_device_failure_mark_follows_the_device_s_verdict_and_not_a_closed_window_
         drop(lock);
         remove(&state);
     }
+}
+
+#[test]
+fn a_cut_that_waits_on_its_receipt_renews_the_record_window_as_a_turn_does() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-cut-renews");
+    let device = media(MEDIA);
+    let mut seen = None;
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live), "premise: the run reaches live");
+        let closures = scene.soak.closures;
+        let (now, until) = (scene.now.clone(), scene.now.get() + 3 * WINDOW);
+        let clock = now.clone();
+        super::AT_FLUSH.set(Some(Box::new(move || {
+            clock.set(clock.get() + PERIOD);
+            clock.get() < until
+        })));
+        // With `patience` at `Duration::MAX`, the `AT_FLUSH` hook ends the cut's wait when the scene's clock
+        // reaches `until`.
+        let patience = scene.soak.config.patience;
+        scene.soak.config.patience = std::time::Duration::MAX;
+        scene.soak.cut(Some(&mut *scene.records));
+        scene.soak.config.patience = patience;
+        super::AT_FLUSH.take();
+        assert!(now.get() >= until, "premise: the cut waited three windows");
+        seen = Some((scene.soak.failure(), scene.soak.closures - closures));
+        assert!(
+            !scene.soak.paused(),
+            "the window stands open behind the cut"
+        );
+    })
+    .unwrap();
+    drop(lock);
+    remove(&state);
+    assert_eq!(seen, Some((None, 0)), "(failure, closures of the window)");
+    assert_eq!(run.failure, None, "{run:?}");
 }
 
 #[test]
@@ -3729,14 +3970,26 @@ fn a_marked_fill_s_failed_write_behind_a_renewal_fails_the_turn_whose_poll_colle
         }
         assert_eq!(outstanding(&scene.soak), 0, "premise: the terminal arrived");
         assert!(
-            matches!(scene.soak.failure(), Some(SoakFailure::Fill { .. })),
+            matches!(
+                scene.soak.failure(),
+                Some(SoakFailure::Fill {
+                    cause: FillCause::Write,
+                    ..
+                })
+            ),
             "the turn that collected the terminal: {:?}",
             scene.soak.failure()
         );
     })
     .unwrap();
     assert!(
-        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        matches!(
+            run.failure,
+            Some(SoakFailure::Fill {
+                cause: FillCause::Write,
+                ..
+            })
+        ),
         "{run:?}"
     );
     drop(lock);
@@ -3765,9 +4018,22 @@ fn a_marked_fill_s_failed_write_in_the_close_s_polls_fails_the_run() {
         "premise: the close's first poll released the write behind its device tick"
     );
     let key = key.expect("premise: the marked fill's key");
-    assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
+    assert_eq!(
+        run.failure,
+        Some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Write
+        }),
+        "{run:?}"
+    );
     assert!(
-        names_failure(&run.line, Some(SoakFailure::Fill { key })),
+        names_failure(
+            &run.line,
+            Some(SoakFailure::Fill {
+                key,
+                cause: FillCause::Write
+            })
+        ),
         "the lifecycle line names the failed fill's key: {run:?}"
     );
     assert_eq!(
@@ -3904,9 +4170,22 @@ fn an_unmarked_fill_whose_write_failed_on_the_last_turn_s_poll_fails_the_run_at_
     })
     .unwrap();
     let key = key.expect("premise: the fill's key");
-    assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
+    assert_eq!(
+        run.failure,
+        Some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Write
+        }),
+        "{run:?}"
+    );
     assert!(
-        names_failure(&run.line, Some(SoakFailure::Fill { key })),
+        names_failure(
+            &run.line,
+            Some(SoakFailure::Fill {
+                key,
+                cause: FillCause::Write
+            })
+        ),
         "the lifecycle line names the failed fill's key: {run:?}"
     );
     assert_eq!(
@@ -3953,9 +4232,22 @@ fn an_unmarked_fill_whose_failed_write_the_close_s_first_poll_collects(old: bool
     .unwrap();
     let closed_in = begun.get().expect("premise: the drive ran").elapsed();
     let key = key.expect("premise: the fill's key");
-    assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
+    assert_eq!(
+        run.failure,
+        Some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Write
+        }),
+        "{run:?}"
+    );
     assert!(
-        names_failure(&run.line, Some(SoakFailure::Fill { key })),
+        names_failure(
+            &run.line,
+            Some(SoakFailure::Fill {
+                key,
+                cause: FillCause::Write
+            })
+        ),
         "the lifecycle line names the failed fill's key: {run:?}"
     );
     assert_eq!(
@@ -3998,44 +4290,82 @@ fn a_record_basis_close_behind_a_refused_write(site: AbortSite) {
     })
     .unwrap();
     let (key, ends) = open.expect("premise: the fill's key");
-    aborted_unfailed(run.failure, &run.line, key, (ends, run.write_ends), site);
+    let withdrawn = Some(SoakFailure::Withdrawn {
+        cause: Cause::Planned,
+    });
+    let closed = (ends, run.write_ends);
+    aborted_unfailed((run.failure, withdrawn), &run.line, key, closed, site);
     assert!(unpublished(&run, key), "the run published: {run:?}");
     drop(lock);
     remove(&state);
 }
 
 /// When a withdrawal refuses the write's terminal, `progress().failed` is `true` while `terminal_failed()` is
-/// `false`, and the close aborts the unmarked fill at its entry with `failure == None`.
+/// `false`, and the close aborts the unmarked fill at entry.
 #[test]
-fn an_unmarked_fill_whose_terminal_a_withdrawal_refused_is_aborted_at_the_close_with_no_failure() {
+fn an_unmarked_fill_whose_terminal_a_withdrawal_refused_is_aborted_at_the_close_and_the_read_back_fails_withdrawn()
+ {
     a_record_basis_close_behind_a_refused_write(AbortSite::Entry);
 }
 
 /// When a withdrawal stands with the write outstanding, the close's poll applies the refused terminal and aborts
-/// the fill with `failure == None`.
+/// the fill.
 #[test]
-fn a_fill_whose_write_a_withdrawal_refuses_in_the_close_s_poll_is_aborted_there_with_no_failure() {
+fn a_fill_whose_write_a_withdrawal_refuses_in_the_close_s_poll_is_aborted_there_and_the_read_back_fails_withdrawn()
+ {
     a_record_basis_close_behind_a_refused_write(AbortSite::Poll);
 }
 
 fn a_report_basis_close_behind_a_refused_write(site: AbortSite) {
     super::ABORTED.set(None);
     let mut open = None;
-    let closed = report_basis_closed(|soak, _| open = Some(refused_write(soak, None, site)));
-    let (key, ends) = open.expect("premise: the fill's key");
+    let closed = report_basis_closed(|soak, _| {
+        let write = refused_write(soak, None, site);
+        let held = soak.published.iter().flatten().count();
+        open = Some((write, held));
+    });
+    let ((key, ends), held) = open.expect("premise: the fill's key");
     let line = &closed.line;
-    aborted_unfailed(closed.failure, line, key, (ends, closed.write_ends), site);
+    assert_eq!(held, 0, "premise: the run holds no record to read back");
+    let withdrawn = Some(SoakFailure::Withdrawn {
+        cause: Cause::Planned,
+    });
+    aborted_unfailed(
+        (closed.failure, withdrawn),
+        line,
+        key,
+        (ends, closed.write_ends),
+        site,
+    );
     let found = closed.lookup(key);
     assert_eq!(found, Err(LookupError::Missing), "key {key}: {line}");
 }
 
 #[test]
-fn a_report_basis_close_aborts_with_no_failure_an_open_fill_whose_terminal_a_withdrawal_refused() {
+fn a_report_basis_close_behind_a_withdrawal_fails_withdrawn_with_no_record_to_read_back_and_aborts_the_open_fill()
+ {
     a_report_basis_close_behind_a_refused_write(AbortSite::Entry);
 }
 
 #[test]
-fn a_report_basis_close_whose_poll_applies_a_write_a_withdrawal_refuses_aborts_with_no_failure() {
+fn a_report_basis_read_back_with_no_record_held_records_the_withdrawal_itself() {
+    report_basis(|mut soak, _| {
+        refused_write(&mut soak, None, AbortSite::Entry);
+        let held = soak.published.iter().flatten().count();
+        assert_eq!(held, 0, "premise: the run holds no record to read back");
+        assert!(soak.witnesses.served, "premise: the volume served");
+        assert_eq!(soak.failure(), None, "premise: no failure recorded yet");
+        let _ = soak.read_back();
+        let withdrawn = Some(SoakFailure::Withdrawn {
+            cause: Cause::Planned,
+        });
+        assert_eq!(soak.failure(), withdrawn);
+    });
+}
+
+#[test]
+fn a_report_basis_close_whose_poll_applies_a_write_a_withdrawal_refuses_fails_withdrawn_and_aborts_the_fill()
+ {
     a_report_basis_close_behind_a_refused_write(AbortSite::Poll);
 }
 
@@ -4069,25 +4399,97 @@ fn a_record_basis_turn_behind_a_refused_write_records_the_standing_withdrawal_as
     assert!(names_failure(&run.line, withdrawn), "{run:?}");
 }
 
-/// `advance` ends the fill whose write the withdrawal refused, and records `Fill`.
+/// `advance` ends the fill whose write the withdrawal refused, and the turn records `Withdrawn` with the cause
+/// the withdrawal holds.
 #[test]
-fn a_report_basis_turn_behind_a_refused_write_records_the_fill_through_advance() {
+fn a_report_basis_turn_behind_a_refused_write_records_the_withdrawal_through_advance() {
     super::ABORTED.set(None);
-    let (key, turned, failure, line) = report_basis(|mut soak, _| {
-        let (key, _) = refused_write(&mut soak, None, AbortSite::Entry);
+    let (turned, failure, line) = report_basis(|mut soak, _| {
+        let _ = refused_write(&mut soak, None, AbortSite::Entry);
         step_at_zero_age(&mut soak, None);
         let turned = (soak.failure(), soak.filling.is_some(), super::ABORTED.get());
         let ended = soak.close();
-        (key, turned, ended.failure, lifecycle(&ended.receipt))
+        (turned, ended.failure, lifecycle(&ended.receipt))
     });
-    let fill = Some(SoakFailure::Fill { key });
+    let withdrawn = Some(SoakFailure::Withdrawn {
+        cause: Cause::Planned,
+    });
     assert_eq!(
         turned,
-        (fill, false, None),
+        (withdrawn, false, None),
         "(the turn's failure, the fill still open, the abort): {line}"
     );
-    assert_eq!(failure, fill, "the close keeps it: {line}");
-    assert!(names_failure(&line, fill), "{line}");
+    assert_eq!(failure, withdrawn, "the close keeps it: {line}");
+    assert!(names_failure(&line, withdrawn), "{line}");
+}
+
+#[test]
+fn a_failure_that_stands_on_its_own_keeps_its_name_behind_a_withdrawal_and_stays_the_run_s_first() {
+    let (first, second) = report_basis(|mut soak, _| {
+        let (key, _) = refused_write(&mut soak, None, AbortSite::Entry);
+        assert!(soak.witnesses().served, "premise: the volume served");
+        let bytes = SoakFailure::Bytes { key, generation: 0 };
+        soak.fail(bytes);
+        let first = (soak.failure(), Some(bytes));
+        soak.fail(SoakFailure::Read {
+            key,
+            status: crate::storage::ReadStatus::Quiesced,
+        });
+        (first, (soak.failure(), Some(bytes)))
+    });
+    assert_eq!(
+        first.0, first.1,
+        "bytes that differ stand on their own behind a withdrawal"
+    );
+    assert_eq!(second.0, second.1, "the first failure stands");
+}
+
+#[test]
+fn a_run_that_never_served_keeps_a_refused_operation_s_name_behind_a_withdrawal_and_ends_on_the_close_s_lost_authority()
+ {
+    use crate::storage::gate_fixture::{arena_with, attach_reserving};
+    for recorded in [false, true] {
+        let (storage, _) = fixture();
+        let arena = arena_with(16, 8);
+        let standby = crate::storage::ServingAuthority::fixture_standby();
+        let (volume, control, _registry) = attach_reserving(&storage, &arena, standby);
+        let reader = storage.register().unwrap();
+        let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+        soak.device = Some(control);
+        for _ in 0..16 {
+            let _ = soak.step();
+        }
+        assert_eq!(
+            (soak.witnesses().served, soak.failure()),
+            (false, None),
+            "premise: the authority never served"
+        );
+        let event = crate::failover::serving::Event::Withdraw(Cause::Planned);
+        let _ = soak.volume.authority_event(event);
+        assert_eq!(
+            soak.volume.authority_withdrawal(),
+            Some(Cause::Planned),
+            "premise: the authority holds a withdrawal"
+        );
+        let refused = SoakFailure::Read {
+            key: 2,
+            status: crate::storage::ReadStatus::Quiesced,
+        };
+        if recorded {
+            soak.fail(refused);
+            assert_eq!(soak.failure(), Some(refused));
+        }
+        let ended = soak.close();
+        let lost = SoakFailure::Metadata {
+            outcome: MetadataOutcome::Unfenced(crate::storage::GateRefusal::AuthorityLost),
+        };
+        assert_eq!(
+            (ended.failure, ended.replaced),
+            (Some(lost), recorded.then_some(refused)),
+            "recorded={recorded}: the close's refusal at the gate is the run's with and without a recorded \
+             failure that a volume that never served explains"
+        );
+    }
 }
 
 /// `AGE_FILL` supplies the open fill's age for the turn. `advance` records `SoakFailure::Fill` when the fill's age
@@ -4098,12 +4500,6 @@ fn a_turn_s_advance_fails_a_fill_aged_past_patience_and_keeps_a_fill_aged_inside
         let (key, token) = staged_write(&mut soak, control, None);
         control.hold(token);
         let patience = soak.config.patience;
-        assert!(
-            std::time::Instant::now()
-                .checked_sub(2 * patience)
-                .is_some(),
-            "premise: the monotonic clock reads past twice the patience"
-        );
         let turn = |soak: &mut SimSoak<'_, '_>, age| {
             super::AGE_FILL.set(Some(age));
             let _ = soak.step_with(None);
@@ -4116,7 +4512,10 @@ fn a_turn_s_advance_fails_a_fill_aged_past_patience_and_keeps_a_fill_aged_inside
         let ended = soak.close();
         (key, inside, past, ended.failure, lifecycle(&ended.receipt))
     });
-    let fill = Some(SoakFailure::Fill { key });
+    let fill = Some(SoakFailure::Fill {
+        key,
+        cause: FillCause::Overdue,
+    });
     assert_eq!(
         inside,
         (None, true),
@@ -4172,11 +4571,18 @@ fn a_write_set_whose_completed_write_the_token_refused_reads_failed_once_the_tok
     remove(&state);
 }
 
+const UNRENEWED: Option<SoakFailure> = Some(SoakFailure::Unrenewed {
+    reads: 0,
+    store: None,
+});
+
 #[test]
-fn a_record_window_that_closes_inside_the_close_aborts_the_open_fill_with_no_failure() {
+fn a_record_window_that_closes_inside_the_close_s_read_back_fails_the_run_unrenewed_and_aborts_the_open_fill()
+ {
     let (run, key, ends) = closed_at_the_close_s_reading("reach-close-in-close", 2);
     let site = AbortSite::Poll;
-    aborted_unfailed(run.failure, &run.line, key, (ends, run.write_ends), site);
+    let closed = (ends, run.write_ends);
+    aborted_unfailed((run.failure, UNRENEWED), &run.line, key, closed, site);
     assert!(unpublished(&run, key), "the run published: {run:?}");
     assert!(run.line.contains("\"closures\": 1}"), "{run:?}");
 }
@@ -4186,10 +4592,7 @@ fn a_record_window_that_closes_inside_the_close_aborts_the_open_fill_with_no_fai
 fn a_record_window_that_closes_at_the_close_s_first_clock_reading_fails_the_run_unrenewed_and_counts_the_write_failed()
  {
     let (run, key, (failed, done)) = closed_at_the_close_s_reading("reach-close-at-entry", 1);
-    let unrenewed = Some(SoakFailure::Unrenewed {
-        reads: 0,
-        store: None,
-    });
+    let unrenewed = UNRENEWED;
     assert_eq!(run.failure, unrenewed, "{run:?}");
     assert!(names_failure(&run.line, unrenewed), "{run:?}");
     assert_eq!(
@@ -4208,27 +4611,33 @@ fn a_record_window_that_closes_at_the_close_s_first_clock_reading_fails_the_run_
     assert!(run.line.contains("\"closures\": 1}"), "{run:?}");
 }
 
-/// The close's fourth serving-clock reading comes after the write's terminal.
 #[test]
-fn a_record_window_that_closes_at_the_close_s_fourth_clock_reading_counts_the_write_written_with_no_failure()
+fn a_record_window_that_closes_behind_the_write_s_terminal_counts_the_write_written_and_fails_the_run_only_ahead_of_the_read_back_s_end()
  {
-    let (run, key, (failed, done)) = closed_at_the_close_s_reading("reach-close-behind-write", 4);
-    assert_eq!(run.failure, None, "{run:?}");
-    assert!(names_failure(&run.line, None), "{run:?}");
-    assert_eq!(
-        run.write_ends,
-        (failed, done + 1),
-        "the write completed ahead of the closure: {run:?}"
-    );
-    assert_eq!(
-        super::ABORTED.get(),
-        aborted(key, false, 0, AbortSite::Poll),
-        "a poll's pause step ended the fill with no write outstanding: {run:?}"
-    );
-    assert!(unpublished(&run, key), "the run published: {run:?}");
-    assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
-    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
-    assert!(run.line.contains("\"closures\": 1}"), "{run:?}");
+    for (reading, failure, closures) in [(6, UNRENEWED, true), (12, None, false)] {
+        let name = format!("reach-close-behind-write-{reading}");
+        let (run, key, (failed, done)) = closed_at_the_close_s_reading(&name, reading);
+        assert_eq!(run.failure, failure, "reading {reading}: {run:?}");
+        assert!(names_failure(&run.line, failure), "{run:?}");
+        assert_eq!(
+            run.write_ends,
+            (failed, done + 1),
+            "reading {reading}: the write completed ahead of the closure: {run:?}"
+        );
+        assert_eq!(
+            super::ABORTED.get(),
+            aborted(key, false, 0, AbortSite::Poll),
+            "a poll's pause step ended the fill with no write outstanding: {run:?}"
+        );
+        assert!(unpublished(&run, key), "the run published: {run:?}");
+        assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
+        assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+        assert_eq!(
+            run.line.contains("\"closures\": 1}"),
+            closures,
+            "reading {reading}: a closure the read-back's polls observed is counted: {run:?}"
+        );
+    }
 }
 
 /// Stages a fill of one outstanding write on the record basis, arms `STEP_AT` to close the record window at the
@@ -4324,14 +4733,14 @@ fn refused_write(
 }
 
 fn aborted_unfailed(
-    failure: Option<SoakFailure>,
+    (failure, expected): (Option<SoakFailure>, Option<SoakFailure>),
     line: &str,
     key: u8,
     ((failed, done), closed): ((u64, u64), (u64, u64)),
     site: AbortSite,
 ) {
-    assert_eq!(failure, None, "{line}");
-    assert!(names_failure(line, None), "{line}");
+    assert_eq!(failure, expected, "{line}");
+    assert!(names_failure(line, expected), "{line}");
     assert_eq!(
         super::ABORTED.get(),
         aborted(key, false, 0, site),
@@ -4342,6 +4751,21 @@ fn aborted_unfailed(
     assert_eq!(closed, ends, "the close's write ends: {line}");
     assert!(line.contains("\"aborted_fill\": true"), "{line}");
     assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
+}
+
+fn leave_the_close_one_held_write(soak: &mut SimSoak<'_, '_>) {
+    for n in 0..CONFIG.keys.get() {
+        soak.invalidate(n).expect("premise: an invalidation");
+    }
+    let published = soak.published.iter().flatten().count();
+    let fill = soak.filling.as_ref().expect("premise: an open fill");
+    let outstanding = fill.fill.outstanding_commands(&soak.volume);
+    assert_eq!(
+        (published, soak.reads.len(), outstanding, soak.failure()),
+        (0, 0, 1, None),
+        "premise: (the keys to read back, the live reads, the fill's outstanding commands, the failure) ahead \
+         of the close"
+    );
 }
 
 #[test]
@@ -4374,11 +4798,15 @@ fn a_fill_whose_write_is_outstanding_at_the_close_s_bound_fails_the_run_and_leav
                 "premise: the held write has no terminal"
             );
             assert_eq!(scene.soak.failure(), None);
+            leave_the_close_one_held_write(&mut scene.soak);
             scene.soak.config.patience = std::time::Duration::from_millis(20);
         })
         .unwrap();
         let key = key.expect("premise: the fill's key");
-        let fill = Some(SoakFailure::Fill { key });
+        let fill = Some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Overdue,
+        });
         assert_eq!(run.failure, fill, "marked={marked}: {run:?}");
         assert!(names_failure(&run.line, fill), "marked={marked}: {run:?}");
         assert_eq!(
@@ -4500,9 +4928,15 @@ fn staged_write(
 }
 
 fn aged(soak: &mut SimSoak<'_, '_>) {
-    let past = std::time::Instant::now().checked_sub(2 * soak.config.patience);
+    let twice = i128::try_from(2 * soak.config.patience.as_micros()).unwrap();
+    let now = i128::from(soak.now());
     let fill = soak.filling.as_mut().expect("premise: an open fill");
-    fill.begun = past.expect("premise: the monotonic clock reads past twice the patience");
+    fill.begun = now - twice;
+    let begun = fill.begun;
+    assert!(
+        soak.age(begun) > soak.config.patience.as_micros(),
+        "premise: the fill is older than the patience"
+    );
 }
 
 fn a_report_basis_close_with_an_open_fill(history: History, old: bool) {
@@ -4536,6 +4970,7 @@ fn a_report_basis_close_with_an_open_fill(history: History, old: bool) {
             }
             Pending => {
                 assert!(!collected(soak), "premise: the held write has no terminal");
+                leave_the_close_one_held_write(soak);
                 soak.config.patience = std::time::Duration::from_millis(20);
             }
         }
@@ -4544,13 +4979,28 @@ fn a_report_basis_close_with_an_open_fill(history: History, old: bool) {
         }
     });
     let key = key.expect("premise: the fill's key");
-    let (ending, pending, ended) = match history {
-        FailedBeforeTheClose => ("drained", 0, aborted(key, true, 0, AbortSite::Entry)),
-        FailedInTheClose => ("drained", 0, aborted(key, true, 0, AbortSite::Poll)),
-        Pending => ("retained", 1, aborted(key, false, 1, AbortSite::FinalTake)),
+    let (ending, pending, ended, cause) = match history {
+        FailedBeforeTheClose => (
+            "drained",
+            0,
+            aborted(key, true, 0, AbortSite::Entry),
+            FillCause::Write,
+        ),
+        FailedInTheClose => (
+            "drained",
+            0,
+            aborted(key, true, 0, AbortSite::Poll),
+            FillCause::Write,
+        ),
+        Pending => (
+            "retained",
+            1,
+            aborted(key, false, 1, AbortSite::FinalTake),
+            FillCause::Overdue,
+        ),
     };
     let line = &closed.line;
-    let fill = Some(SoakFailure::Fill { key });
+    let fill = Some(SoakFailure::Fill { key, cause });
     assert_eq!(closed.failure, fill, "{line}");
     assert!(names_failure(line, fill), "{line}");
     assert_eq!(
@@ -4814,7 +5264,10 @@ fn a_fill_whose_budget_ends_between_two_close_polls_is_judged_by_the_terminal_th
             "premise: the close held the fill at the second poll, whose tick delivers the terminal"
         );
         let key = key.expect("premise: the fill's key");
-        let expected = failing.then_some(SoakFailure::Fill { key });
+        let expected = failing.then_some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Write,
+        });
         assert_eq!(run.failure, expected, "failing={failing}: {run:?}");
         assert!(names_failure(&run.line, expected), "{run:?}");
         assert_eq!(
@@ -4857,7 +5310,10 @@ fn a_report_basis_close_judges_a_fill_whose_budget_ends_between_two_polls_by_the
         );
         let key = key.expect("premise: the fill's key");
         let line = &closed.line;
-        let expected = failing.then_some(SoakFailure::Fill { key });
+        let expected = failing.then_some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Write,
+        });
         assert_eq!(closed.failure, expected, "failing={failing}: {line}");
         assert!(names_failure(line, expected), "{line}");
         assert_eq!(
@@ -4916,7 +5372,10 @@ fn a_failed_terminal_applied_ahead_of_the_close_stands_ahead_of_a_failure_its_fi
         .unwrap();
         let key = key.expect("premise: the fill's key");
         let expected = match latched {
-            true => SoakFailure::Fill { key },
+            true => SoakFailure::Fill {
+                key,
+                cause: FillCause::Write,
+            },
             false => NO_CLOCK,
         };
         assert_eq!(run.failure, Some(expected), "latched={latched}: {run:?}");
@@ -4959,7 +5418,10 @@ fn a_report_basis_close_records_a_failed_terminal_applied_ahead_of_it_ahead_of_i
         let key = key.expect("premise: the fill's key");
         let line = &closed.line;
         let expected = match latched {
-            true => SoakFailure::Fill { key },
+            true => SoakFailure::Fill {
+                key,
+                cause: FillCause::Write,
+            },
             false => NO_CLOCK,
         };
         assert_eq!(closed.failure, Some(expected), "latched={latched}: {line}");
@@ -5063,8 +5525,7 @@ fn a_report_basis_run_whose_last_reset_terminal_the_close_s_first_poll_collects_
 }
 
 #[test]
-fn on_the_report_basis_a_turn_that_reaches_serving_behind_its_poll_s_latch_leaves_the_mark_to_the_next_poll()
- {
+fn on_the_report_basis_a_turn_whose_replay_reaches_serving_sets_the_served_mark_itself() {
     let (storage, arena) = fixture();
     let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
     let volume = Volume::attach(
@@ -5095,12 +5556,162 @@ fn on_the_report_basis_a_turn_that_reaches_serving_behind_its_poll_s_latch_leave
         soak.volume.window_basis(),
         Some(crate::storage::Basis::Record)
     );
-    assert!(!soak.witnesses().served, "the turn latched no mark");
-    soak.poll();
-    assert!(serving(&soak), "premise: the authority still serves");
-    assert!(soak.witnesses().served, "the next poll latched the mark");
+    assert!(
+        soak.witnesses().served,
+        "the turn whose replay reached Serving set the mark"
+    );
     let ended = soak.close();
     assert_eq!(ended.failure, None);
+}
+
+type ReservingSoak<'s, 'a, W> = Soak<
+    's,
+    'a,
+    crate::storage::owner_fixture::TestPlatform,
+    crate::storage::gate_fixture::Reserving,
+    W,
+>;
+
+fn reserving<'s, 'a, W: std::io::Write>(
+    storage: &'s crate::storage::Storage<crate::storage::owner_fixture::TestPlatform>,
+    arena: &'a crate::storage::BufferArena<crate::storage::owner_fixture::TestPlatform>,
+    receipt: W,
+) -> (
+    ReservingSoak<'s, 'a, W>,
+    crate::storage::device::sim::SimControl,
+    crate::storage::gate_fixture::Control,
+    Rc<Cell<u64>>,
+) {
+    let (mut volume, control, registry) = crate::storage::gate_fixture::attach_reserving(
+        storage,
+        arena,
+        crate::storage::ServingAuthority::fixture(),
+    );
+    let now = Rc::new(Cell::new(0));
+    volume.set_serving_clock(Box::new(OwnerClock {
+        strategy: Strategy::Honest {
+            offset_us: 0,
+            error_us: 0,
+        },
+        now: Rc::clone(&now),
+    }));
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(storage, volume, reader, CONFIG, receipt);
+    soak.device = Some(control.clone());
+    (soak, control, registry, now)
+}
+
+const REPORT_PERIOD_US: u64 = 100;
+
+fn turns_to_serving<W: std::io::Write>(
+    soak: &mut ReservingSoak<'_, '_, W>,
+    clock: &Cell<u64>,
+    limit: usize,
+) -> usize {
+    let serving = crate::failover::serving::State::Serving;
+    let mut taken = 0;
+    while soak.volume.authority_state() != serving && taken < limit {
+        clock.set(clock.get() + REPORT_PERIOD_US);
+        let _ = soak.step();
+        taken += 1;
+    }
+    taken
+}
+
+#[test]
+fn on_the_report_basis_another_holder_s_report_at_the_first_poll_behind_serving_fails_the_run_withdrawn()
+ {
+    use crate::soak_tests::{Shut, another_holder, another_host_holds, printed};
+    let ended = |shut: bool| {
+        let storage = crate::storage::owner_fixture::heap_storage_on(512 << 10, 64 << 10);
+        let arena = crate::storage::gate_fixture::arena_with(16, 8);
+        let full = Rc::new(Cell::new(false));
+        let (mut soak, _control, registry, clock) =
+            reserving(&storage, &arena, Shut(Rc::clone(&full)));
+        let asked = registry.borrow().reports();
+        let taken = turns_to_serving(&mut soak, &clock, 400);
+        assert!(taken < 400, "premise: the run reaches Serving");
+        assert!(
+            registry.borrow().reports() > asked,
+            "premise: the turn that reached Serving left a Report at the driver"
+        );
+        another_host_holds(&registry);
+        soak.poll();
+        assert_eq!(
+            soak.volume.authority_withdrawal(),
+            Some(another_holder()),
+            "premise: the first poll behind Serving applied the other holder's Report"
+        );
+        if shut {
+            full.set(true);
+            soak.checkpoint();
+        }
+        let failure = soak.close().failure;
+        (failure, printed(failure))
+    };
+    let keep = "kestrike-soak: remedy: keep the receipt, the file of its name with .partial behind it where one \
+                stands, and the volume as they stand";
+    let (failure, lines) = ended(false);
+    assert_eq!(
+        failure,
+        Some(SoakFailure::Withdrawn {
+            cause: another_holder()
+        }),
+        "{lines}"
+    );
+    assert!(lines.contains(keep), "{lines}");
+    let (failure, lines) = ended(true);
+    let error = super::ReceiptError::of(&std::io::Error::from_raw_os_error(libc::ENOSPC));
+    assert_eq!(
+        failure,
+        Some(SoakFailure::Receipt {
+            error,
+            withdrawn: Some(another_holder())
+        }),
+        "{lines}"
+    );
+    assert!(lines.contains(keep), "{lines}");
+}
+
+#[test]
+fn a_report_basis_run_that_first_serves_inside_its_close_ends_never_serving_behind_the_close_s_second_poll()
+ {
+    use crate::storage::device::sim::QuiesceMode;
+    let storage = crate::storage::owner_fixture::heap_storage_on(512 << 10, 64 << 10);
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let turns = {
+        let (mut twin, _control, _registry, clock) = reserving(&storage, &arena, Vec::new());
+        turns_to_serving(&mut twin, &clock, 400)
+    };
+    assert!(
+        turns > 1 && turns < 400,
+        "premise: turn {turns} reaches Serving"
+    );
+    let storage = crate::storage::owner_fixture::heap_storage_on(512 << 10, 64 << 10);
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, control, registry, clock) = reserving(&storage, &arena, Vec::new());
+    let taken = turns_to_serving(&mut soak, &clock, turns - 1);
+    assert_eq!(taken, turns - 1);
+    assert!(
+        !soak.witnesses().served,
+        "premise: the last timed turn ends short of Serving"
+    );
+    clock.set(clock.get() + REPORT_PERIOD_US);
+    registry.borrow_mut().budget = Some(1);
+    control.set_quiesce(QuiesceMode::Reset);
+    let ended = soak.close();
+    let line = lifecycle(&ended.receipt);
+    assert_eq!(
+        registry.borrow().budget,
+        Some(0),
+        "premise: the close's first poll took the last answer, so its own Report stood at the device's stop: {line}"
+    );
+    assert!(
+        line.contains("\"reason_code\": \"opened fresh\""),
+        "premise: the close's first poll reached Live: {line}"
+    );
+    assert_eq!(ended.failure, Some(SoakFailure::NeverServing), "{line}");
+    assert!(line.contains("served: false"), "{line}");
 }
 
 fn remapped(setup: &crate::bind::authority_tests::Setup, serial: &str) {
@@ -5123,6 +5734,26 @@ fn remapped_as(
         ..recorded
     });
     mappings.write(&setup.state.join("mappings")).unwrap();
+}
+
+#[test]
+fn a_store_opens_again_once_a_deferred_draw_s_tenancy_has_ended() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    remapped(&setup, SERIAL);
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let draw = super::draw(&mut setup.lock, own());
+    assert!(matches!(draw, super::Draw::Deferred { .. }));
+    let tenancy = draw.take(&setup.lock).unwrap();
+    let during = super::store::open(&mut setup.lock, &nvme).map(drop);
+    drop(tenancy);
+    let behind = super::store::open(&mut setup.lock, &nvme).map(drop);
+    let locked = during.is_err_and(|refusal| refusal.contains("is locked by another store value"));
+    assert_eq!(
+        (locked, behind),
+        (true, Ok(())),
+        "(a second store value is refused while the tenancy lives; the open behind the tenancy's end)"
+    );
 }
 
 #[test]
@@ -5242,7 +5873,7 @@ fn a_deferred_draw_of_a_malformed_volume_id_ends_at_its_take_with_the_store_s_re
 fn a_deferred_draw_of_a_kind_the_driver_does_not_attach_ends_at_its_take_ahead_of_the_store() {
     use super::bound_tests::store_files;
     let mut setup = crate::bind::authority_tests::Setup::new();
-    let nvme = super::policy::tests::mapped(&setup, DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let nvme = super::policy::tests::mapped(&setup, DeviceKind::Hdd, (0x1d0f, 0xcd02));
     assert!(
         !crate::storage::device::attaches_kind(nvme.kind, nvme.pci),
         "premise: the driver does not attach the kind"
@@ -5253,4 +5884,21 @@ fn a_deferred_draw_of_a_kind_the_driver_does_not_attach_ends_at_its_take_ahead_o
     let expected = "the mappings record kind hdd, which the driver does not attach";
     assert_eq!(taken, Err(expected.to_owned()));
     assert_eq!(store_files(&setup.state), None, "no soak store");
+}
+
+#[test]
+fn a_second_store_over_a_single_reach_device_is_refused_at_every_run() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (other_state, mut other_lock, other) = formatted("single-second-source");
+    for _ in 0..2 {
+        let run = run_over(&mut other_lock, &other, WIDE, soak_for(300)).unwrap();
+        assert_eq!(run.failure, None, "{run:?}");
+    }
+    let (state, mut lock) = scratch("single-second");
+    for _ in 0..8 {
+        refused_with_no_write(&mut lock, &other, MetadataOutcome::OtherDevice);
+    }
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
 }

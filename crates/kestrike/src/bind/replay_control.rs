@@ -21,7 +21,7 @@ use std::marker::PhantomData;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -156,17 +156,17 @@ impl Control {
 
 /// The address of the entry `socket` in the fixture tree open as `tree`. A
 /// socket address holds a path shorter than 108 bytes, and the tree lies
-/// under the temporary directory, whose path alone can be longer. The
+/// under the scratch base, whose path alone can be longer. The
 /// supervisor and its child therefore each name the tree through a
 /// descriptor of their own, and the address's length follows from the
 /// descriptor's digits and `socket` wherever the tree lies.
-pub(super) fn address(tree: &File, socket: &str) -> String {
-    format!("/proc/self/fd/{}/{socket}", tree.as_raw_fd())
+pub(super) fn address(tree: &File, socket: &Path) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", tree.as_raw_fd())).join(socket)
 }
 
 /// Connects this thread to the supervisor listening at the entry `socket`
 /// of the fixture tree `root`. `mode` is the binder call the thread runs.
-pub(super) fn connect(root: PathBuf, socket: &str, mode: &str) {
+pub(super) fn connect(root: PathBuf, socket: &Path, mode: &str) {
     let tree = File::open(&root).unwrap();
     let stream = UnixStream::connect(address(&tree, socket)).unwrap();
     CONTROL.set(Some(Control {
@@ -281,8 +281,10 @@ pub(super) fn driver_before(device: &str, file: &str, value: &str) -> Option<&'s
 }
 
 /// Whether the command line `line` is one of the listings a restore reads:
-/// the link listing ahead of its first command, and the three of its route
-/// read, the routes by a device word, the links and every IPv4 route. Every
+/// the tool's version ahead of a release's first driver write, the link
+/// listing ahead of a replay's first command and behind its route
+/// listings, and the two route listings of its route read, the routes by
+/// a device word and every IPv4 route. Every
 /// other line is a step: a command that writes, whatever word it carries,
 /// as `ip route replace 10.0.2.0/24 proto show dev if6` carries `show` as a
 /// protocol's name, and a listing a restore is not known to read, which the
@@ -291,8 +293,8 @@ pub(super) fn lists(line: &str) -> bool {
     let words: Vec<&str> = line.split_whitespace().collect();
     matches!(
         words[..],
-        ["ip", "-o", "link", "show"]
-            | ["ip", "-4", "-o", "link", "show"]
+        ["ip", "-V"]
+            | ["ip", "-json", "-details", "link", "show"]
             | ["ip", "-4", "-o", "route", "show", "table", "all"]
             | ["ip", "-4", "-o", "route", "show", "table", "all", "dev", _]
     )
@@ -300,8 +302,10 @@ pub(super) fn lists(line: &str) -> bool {
 
 /// The step a release or a rollback runs the restoring command `line` as,
 /// or `None` for a listing a restore reads ([`lists`]), which is no step of
-/// the binder model: the link listing before its first command and the
-/// three commands of the route read between its addresses and its routes.
+/// the binder model: the read of the tool's version, the link listing
+/// before a replay's first command and the
+/// three listings of the route read between its addresses and its routes,
+/// its two route listings and the link listing behind them.
 /// `None` as well
 /// for a command of a bind and for a command of an unconnected thread.
 pub(super) fn network_phase(mode: &str, line: &str) -> Option<&'static str> {

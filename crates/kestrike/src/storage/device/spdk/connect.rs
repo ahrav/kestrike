@@ -3,10 +3,12 @@
 //! ([`SpdkDisk::ready`]), then map and verify the arena registration and enable the driver's reservation commands
 //! over it ([`ready`]). A step that fails after the attach returns the
 //! attached driver with the failure, so its caller ends it through [`stop`] like any other attached driver; a fencer's
-//! table that still owns a command ends through [`stop_table`].
+//! table that still owns a command ends through [`stop_table`]. For tests and under the lab cfg, a caller whose
+//! stage attached its controller ahead of the records connects through the installs of the `withheld` module, which
+//! attach nothing and answer the same [`Connected`].
 //!
-//! PROVEN-STOP (`NoPredecessorEffectAfterFB`): [`stop`] quiesces the controller until it reports `Stopped` within the
-//! patience, takes the stop proof, records the device stopped in the registration, unregisters the arena under a
+//! PROVEN-STOP (`NoPredecessorEffectAfterFB`): [`stop`] quiesces the controller until it reports `Stopped`,
+//! takes the stop proof, records the device stopped in the registration, unregisters the arena under a
 //! watchdog and detaches. A stop that stays unproven parks the thread with the controller attached and the arena
 //! registered (`hold`), since a command the controller still owns may write its buffer.
 
@@ -20,7 +22,8 @@ use crate::bind::{DeviceLock, Host, Metadata, OwnerLock};
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::native::{
-    ArenaRegistration, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
+    ArenaRegistration, Kept, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
+    write_signals_blocked,
 };
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
@@ -32,14 +35,23 @@ use crate::storage::device::{
 #[derive(Debug)]
 pub enum ConnectError<D> {
     Attach(SpdkAttachError),
-    /// After the attach, the controller's registers read CC.EN or CSTS.RDY clear, or a register read failed.
+    /// After the attach, the controller's registers read CC.EN or CSTS.RDY clear or CSTS.CFS set, a register read
+    /// failed, or the library's failure flag read set: the readiness sample the install on a withheld attachment
+    /// takes. An
+    /// install on a withheld attachment also answers it for a driver that left the running state under its Host
+    /// Identifier commands.
     Controller(Box<D>),
     Unready(Box<D>, Unready),
 }
 
 /// A connect's result: the ready driver and the pair its controller connected with, or why it failed.
 ///
-/// A connect does the device work that precedes the first reservation command. It returns `Ok` once the controller
+/// A connect does the device work that precedes the first reservation command: the attach under an authority or,
+/// where the caller's stage attached the controller ahead of the records, the install of the authority on that
+/// attachment. That withheld attach is the one device work ahead of the records (the WITHHELD invariant of the
+/// `withheld` module): it resets and connects this host's own controller, with no host identifier, no reservation
+/// command and no read or write. A connect
+/// returns `Ok` once the controller
 /// reports ready with the pair's host ID set and confirmed and with every command of the driver ended; for a restart,
 /// `restart::Device::ready` also requires every request of the earlier incarnation to have completed at the card.
 ///
@@ -71,6 +83,11 @@ pub enum Unready {
     Map(RegistrationError),
     Verify(RegistrationError),
     Reservations(SubmitRefusal),
+    /// The install of an authority on a withheld attachment refused, with the refusal its checks share with the
+    /// standing attach. The driver that comes back holds no authority and withholds the medium.
+    /// A fencer takes that driver and drops this reason, so the caller's connect closure records the refusal
+    /// before returning it.
+    Install(SpdkAttachError),
 }
 
 /// Maps and verifies `registration` and enables `disk`'s reservation commands over it, in that order.
@@ -92,7 +109,9 @@ pub fn ready<N: Native>(
 /// the unmapped registration the driver leases. The caller reads `record` through the `lock` the restart's
 /// `LocalSource` reads, and it must be the record the restart checks at its step 2: the same binding and pair. The
 /// fencer's host-ID step compares the host ID alone, and the attach checks the record's instance and volume against
-/// the mappings file, which must be current for the host's instance and boot.
+/// the mappings file, which must be current for the host's instance and boot. The attach then refuses a device entry
+/// whose recorded identity, recorded namespace ID or recorded geometry the driver's rules refuse, each ahead of the
+/// device lock and the native connect.
 ///
 /// Between the attach and [`ready`], [`SpdkDisk::ready`] must report the controller enabled and ready.
 ///
@@ -152,6 +171,10 @@ impl FreshAdmission {
         self.authority.mapped()
     }
 
+    pub(crate) fn pair(&self) -> crate::failover::evidence::Pair {
+        self.authority.pair()
+    }
+
     #[cfg(test)]
     pub(crate) fn of(authority: crate::bind::AttachAuthority, config: SpdkConfig) -> Self {
         Self { authority, config }
@@ -167,7 +190,10 @@ impl FreshAdmission {
 /// In this order: `SpdkAttachError::Config` for an invalid `config`;
 /// `SpdkAttachError::Authority(AdmissionError::Binding)` for a shared `reach`; `SpdkAttachError::Authority` with the
 /// admission's refusal; `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs from
-/// the `reach` argument; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a mapped namespace ID of zero.
+/// the `reach` argument; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a mapped namespace ID of 0 or
+/// 0xFFFFFFFF; `SpdkAttachError::Identity` with the part of the recorded identity that `recorded_identity` refuses;
+/// `SpdkAttachError::AlreadyAttached` when a driver of this process holds the mapped address;
+/// `SpdkAttachError::KernelBinding` when the mapped address is not bound to `vfio-pci`.
 pub fn admit_fresh(
     host: &Host,
     lock: &OwnerLock,
@@ -188,6 +214,9 @@ pub fn admit_fresh(
     let mapped = authority.mapped();
     super::disk::single_entry(mapped, reach)?;
     super::checks::recorded_identity(mapped).map_err(SpdkAttachError::Identity)?;
+    if !super::checks::recorded_geometry(mapped) {
+        return Err(SpdkAttachError::Authority(AdmissionError::Unattached));
+    }
     if super::disk::address_attached(&mapped.bdf) {
         return Err(SpdkAttachError::AlreadyAttached);
     }
@@ -257,8 +286,13 @@ pub(crate) fn attach_or_hold<D>(
     let leased = registration.devices();
     attach(registration).inspect_err(|error| {
         if registration.devices() > leased {
+            let kept = match registration.kept() {
+                Some(Kept::Unproven) => " with its stop unproven",
+                Some(Kept::Undetached) => " behind a refused detach",
+                None => "",
+            };
             hold(&format!(
-                "attach: {error}\nkestrike: the refused attach kept the controller attached"
+                "attach: {error}\nkestrike: the refused attach kept the controller attached{kept}"
             ));
         }
     })
@@ -295,7 +329,12 @@ impl<'l, N: Native> Inspected<'l, N> {
             deadline,
             "the stop outlived its deadline at its proven disable",
         );
-        let (watchdog, undone) = unregistered(registration, arm)?;
+        let (watchdog, undone) = unregistered_within(registration, arm, || {
+            admit(
+                deadline,
+                "the stop outlived its deadline inside its unregistration",
+            );
+        })?;
         admit(
             deadline,
             "the stop outlived its deadline at its unregistration",
@@ -313,7 +352,7 @@ fn readied<'l, N: Native>(
     mut disk: SpdkDisk<'l, N>,
     registration: &mut ArenaRegistration<'_>,
 ) -> Connected<SpdkDisk<'l, N>> {
-    if !disk.ready() {
+    if !disk.reach_ready() {
         return Err(ConnectError::Controller(Box::new(disk)));
     }
     match ready(registration, &mut disk) {
@@ -352,18 +391,44 @@ fn disabled<N: Native>(
     registration: &mut ArenaRegistration<'_>,
     patience: Duration,
 ) -> Result<(), String> {
-    let stopping = Instant::now();
-    while disk.quiesce() != QuiesceStatus::Stopped {
-        if stopping.elapsed() > patience {
-            hold("the controller's stop stayed unproven");
-        }
-    }
-    let Some(stopped) = disk.stop_proof() else {
-        hold("the controller gave no stop proof")
+    let stopped = match proven(disk, patience) {
+        Ok(stopped) => stopped,
+        Err(StopUnproven::Disable) => hold("the controller's stop stayed unproven"),
+        Err(StopUnproven::Proof) => hold("the controller gave no stop proof"),
     };
     registration
         .device_stopped(stopped)
         .map_err(|error| format!("device stopped: {error:?}"))
+}
+
+/// Why [`proven`] returned no stop proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopUnproven {
+    /// A quiesce was still short of `Stopped` after the patience.
+    Disable,
+    /// The stopped driver holds no stop proof: an earlier stop took it.
+    Proof,
+}
+
+/// Quiesces `disk` until it reports `Stopped` and takes its stop proof. It parks nothing: a caller that must not
+/// return behind an unproven stop holds on the error, as [`stop`] does. A quiesce that returns `Stopped` after
+/// `patience` elapsed still gives the proof.
+///
+/// # Errors
+///
+/// `Disable` when a quiesce was still short of `Stopped` after `patience`, and `Proof` when the stopped driver
+/// gave no proof. The controller then stays attached, and enabled where its disable is unproven.
+pub(super) fn proven<N: Native>(
+    disk: &mut SpdkDisk<'_, N>,
+    patience: Duration,
+) -> Result<crate::native::DeviceStopped, StopUnproven> {
+    let stopping = Instant::now();
+    while disk.quiesce() != QuiesceStatus::Stopped {
+        if stopping.elapsed() > patience {
+            return Err(StopUnproven::Disable);
+        }
+    }
+    disk.stop_proof().ok_or(StopUnproven::Proof)
 }
 
 /// On a refused detach, `detached` calls [`Watchdog::disarm`] and retains the driver through `drop(watchdog)`.
@@ -392,8 +457,17 @@ pub(crate) fn unregistered<'a>(
     registration: ArenaRegistration<'a>,
     arm: impl FnOnce() -> Result<Watchdog, String>,
 ) -> Result<(Watchdog, Unregistered<'a>), String> {
+    unregistered_within(registration, arm, || {})
+}
+
+/// Before each native teardown call, `undo` runs `gate` and then checks `watchdog.due()`. If `gate` parks the caller, the caller retains `registration` while parked.
+fn unregistered_within<'a>(
+    registration: ArenaRegistration<'a>,
+    arm: impl FnOnce() -> Result<Watchdog, String>,
+    gate: impl Fn(),
+) -> Result<(Watchdog, Unregistered<'a>), String> {
     let watchdog = arm()?;
-    match registration.unregister(&watchdog) {
+    match registration.unregister_within(&watchdog, gate) {
         Ok(undone) => Ok((watchdog, undone)),
         Err(retained) => {
             let _ = watchdog.disarm();
@@ -407,10 +481,16 @@ pub(crate) fn unregistered<'a>(
 
 pub(crate) const TEARDOWN: Duration = Duration::from_secs(30);
 
+pub(crate) const TEARDOWN_EXPIRED: &str = "the teardown watchdog expired";
+
+fn unstarted(error: std::io::Error) -> String {
+    format!("watchdog: {error}")
+}
+
 /// When the watchdog misses its deadline, [`Park`] parks the watchdog worker indefinitely, so the owner thread waits
 /// indefinitely when it drops the watchdog.
 pub(crate) fn teardown_watchdog() -> Result<Watchdog, String> {
-    parking_watchdog(TEARDOWN, "the teardown watchdog expired")
+    parking_watchdog(TEARDOWN, TEARDOWN_EXPIRED)
 }
 
 /// Arms a watchdog of `deadline` over [`Park`], which parks the watchdog's worker behind the notice `expired` when
@@ -423,23 +503,18 @@ pub(crate) fn parking_watchdog(
     deadline: Duration,
     expired: &'static str,
 ) -> Result<Watchdog, String> {
-    Watchdog::arm(deadline, Arc::new(Park(expired))).map_err(|error| format!("watchdog: {error}"))
-}
-
-pub(crate) fn teardown_reserved() -> Result<Reserved, String> {
-    parking_reserved(TEARDOWN, "the teardown watchdog expired")
+    Watchdog::arm(deadline, Arc::new(Park(expired))).map_err(unstarted)
 }
 
 pub(crate) fn parking_reserved(
     deadline: Duration,
     expired: &'static str,
 ) -> Result<Reserved, String> {
-    Watchdog::reserve(deadline, Arc::new(Park(expired)))
-        .map_err(|error| format!("watchdog: {error}"))
+    Watchdog::reserve(deadline, Arc::new(Park(expired))).map_err(unstarted)
 }
 
 /// Ends a fencer's table that still owns a command through PROVEN-STOP: quiesces it until every command of the table
-/// ended, within `patience`, then ends its driver through [`stop`] with the patience left. A quiesce still unproven
+/// ended, then ends its driver through [`stop`] with the patience left. A quiesce still unproven
 /// after `patience` parks the thread with the table, its buffers and `registration` held, since a command the
 /// controller still owns may write its buffer.
 ///
@@ -480,14 +555,22 @@ impl Supervisor for Park {
     }
 }
 
+/// `deadline` is the attach phase's watchdog.
 pub(crate) struct Within<'a> {
     pub(crate) deadline: &'a Watchdog,
     pub(crate) claim: &'a mut Option<DeviceLock>,
 }
 
+/// `admit` parks the calling thread when `deadline` has expired.
 pub(crate) fn admit(deadline: &Watchdog, late: &str) {
     if deadline.due() {
         hold(late);
+    }
+}
+
+pub(super) fn admit_within(deadline: Option<&Watchdog>, late: &str) {
+    if let Some(deadline) = deadline {
+        admit(deadline, late);
     }
 }
 
@@ -505,20 +588,45 @@ pub(crate) fn file_size_signal_blocked() -> bool {
 #[cfg(test)]
 type Held = Box<dyn FnOnce(&str)>;
 
+static AHEAD_OF_A_PARK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(crate) fn ahead_of_a_park(lines: Option<String>) -> Option<String> {
+    let mut ahead = AHEAD_OF_A_PARK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::replace(&mut *ahead, lines)
+}
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
 }
 
+const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
+
+/// When the mask call and `AHEAD_OF_A_PARK.try_lock()` both succeed, the thread takes any pending lines and
+/// attempts to write them before the notice.
+///
 /// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
-/// blocks `SIGXFSZ` on itself: a notice written past the file size limit would end the process and the custody
-/// with it. A thread whose mask call fails skips the notice. A notice standard error
-/// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
+/// blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself, by one mask call: a notice written past the file size
+/// limit, or into a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`,
+/// would end the process and the custody with it, and a notice written from a background group to a terminal
+/// that stops such writers would stop the process. The block stays on the thread, which parks for good, so a
+/// signal that a refused write leaves pending is never delivered. A thread whose mask call fails skips the
+/// notice. A notice standard error refuses is dropped: an unwind out of here would end the process with the
+/// custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
-    if file_size_signal_blocked() {
+    let blocked = write_signals_blocked();
+    crate::net::serving::ignore_terminal_signals();
+    if blocked {
+        let ahead = (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take());
+        let mut error = std::io::stderr().lock();
+        if let Some(lines) = ahead {
+            let _ = writeln!(error, "{lines}");
+        }
         let _ = writeln!(
-            std::io::stderr().lock(),
-            "kestrike: {why}; custody stays held until the host is contained"
+            error,
+            "kestrike: {why}; custody stays held until the host is contained\n{ENDS}"
         );
     }
     #[cfg(test)]

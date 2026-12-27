@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-host-gate-closed-in-default-build-selected-shape",
+  "kind": "contract-change",
+  "changed": "The invariant of a-host-gate-closed-in-default-build named AttachShape::EBS as the shape HostGate::admit holds every gate but the fixture's to. HostGate::admit now runs AttachShape::admit_granted, which selects the shape from the attached driver's validated largest transfer and the storage's record chunk length and then checks the attach's inputs against it, so the invariant reads \"ahead of the shape the device's grant selects\" for \"ahead of AttachShape::EBS\". The gate's private value type keeps two variants; the serving gate's variant is renamed Serving from Ebs, and the pinned texts of crates/kestrike/src/gates_closed_tests.rs move with the gate's sentence. A grant at or above 262,144 bytes selects AttachShape::EBS member for member, so an ebs volume's composition, request and order stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's clauses stand: the gate's constructors, its literal, its private value type of two variants, the lab constructor's value and the two places that name the fixture's value are pinned as before, and the three tests the record lists pass on the moved pins. What the serving gate admits is held by the cases of crates/kestrike/src/host/gate_tests.rs: at 262,144 the EBS cases pass unchanged, at 131,072 the selected composition is admitted and an owner starts, each member departing from the selected shape is refused Departs naming it, a grant whose buffer falls below the chunk length is refused HeaderFit and a depth past the driver's is refused Table."
+  }
+}

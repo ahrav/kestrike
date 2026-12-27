@@ -15,7 +15,7 @@ const DOCUMENT: &str = include_str!("keyops_recorded.json");
 fn recorded_cases_keep_all_fields_input_digests_and_argv() {
     pinned_provenance(DOCUMENT).unwrap();
     let path = "quint/keyops.qnt";
-    let bytes = fs::read(top().join(path)).unwrap();
+    let bytes = crate::quint_check::sweep_tests::read_bytes(&top(), path).unwrap();
     check_pin(path, &blob_id::<sha1::Sha1>(&bytes), MODEL_BLOB).unwrap();
     control(DOCUMENT, FAMILY_NAME, 72);
 }
@@ -216,7 +216,7 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
     for trace in declared.traces() {
         let leaf = format!("{}.itf.json", trace.name());
         let candidate = fixtures.0.join(&leaf);
-        fs::copy(original.join(leaf), &candidate).unwrap();
+        crate::quint_check::sweep_tests::staged(&original, &leaf, &fixtures.0).unwrap();
         fs::set_permissions(candidate, fs::Permissions::from_mode(0o444)).unwrap();
     }
     let probes = rows(DOCUMENT, "trace_probes").unwrap();
@@ -234,14 +234,14 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
         let directory = scratch.0.join(declared.directory());
         fs::create_dir(&source).unwrap();
         fs::create_dir_all(&directory).unwrap();
-        fs::copy(tree.join("quint").join(MODEL), source.join(MODEL)).unwrap();
+        crate::quint_check::sweep_tests::staged(&tree.join("quint"), MODEL, &source).unwrap();
         for trace in declared.traces() {
             let leaf = format!("{}.itf.json", trace.name());
             let candidate = directory.join(&leaf);
             fs::copy(fixtures.0.join(leaf), &candidate).unwrap();
             fs::set_permissions(candidate, fs::Permissions::from_mode(0o600)).unwrap();
         }
-        damage(&directory, defect);
+        damage(&directory, ("expiry", FAMILY_NAME), defect);
         let result = DISPATCH.inputs(&case, &source);
         match row.get("refusal").unwrap() {
             Value::Null => assert_eq!(result.unwrap().len(), 2),
@@ -249,8 +249,11 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
         }
     }
 }
-fn damage(directory: &Path, defect: &str) {
-    let first = directory.join("expiry.itf.json");
+
+/// Plants `defect` in the committed traces copied to `directory`: on the trace `first`, whose record
+/// stands under `key` of its `#meta`, or as a file beside it.
+pub(in crate::quint_check) fn damage(directory: &Path, (first, key): (&str, &str), defect: &str) {
+    let first = directory.join(format!("{first}.itf.json"));
     match defect {
         "clean" => (),
         "missing" => fs::remove_file(first).unwrap(),
@@ -270,11 +273,11 @@ fn damage(directory: &Path, defect: &str) {
                     states.pop().unwrap();
                 }
                 "digest" => {
-                    keyops_metadata(body)
+                    recorded(body, key)
                         .insert("model_sha256", Value::String("0".repeat(64).into()));
                 }
                 "recipe" => {
-                    let Some(Value::Array(recipe)) = keyops_metadata(body).get_mut("recipe") else {
+                    let Some(Value::Array(recipe)) = recorded(body, key).get_mut("recipe") else {
                         panic!("expected recipe array")
                     };
                     recipe[0] = Value::String("tick".into());
@@ -287,12 +290,12 @@ fn damage(directory: &Path, defect: &str) {
     }
 }
 
-fn keyops_metadata(body: &mut Object) -> &mut Object {
+fn recorded<'b>(body: &'b mut Object, key: &str) -> &'b mut Object {
     let Some(Value::Object(meta)) = body.get_mut("#meta") else {
         panic!("expected metadata object")
     };
-    let Some(Value::Object(keyops)) = meta.get_mut(FAMILY_NAME) else {
-        panic!("expected keyops record")
+    let Some(Value::Object(record)) = meta.get_mut(key) else {
+        panic!("expected the writer's record")
     };
-    keyops
+    record
 }

@@ -13,8 +13,8 @@
 
 use super::super::device::BlockWrite;
 use super::super::record::{Crc32c, RunningCrc};
-use super::sector::{WriteId, stamp, stamped};
-#[cfg(test)]
+use super::sector::{SECTOR, TAG, WriteId, stamp, stamped};
+use super::{ROOT_AREA, UNIT_BYTES};
 use crate::failover::records::MAX_ROOT_UNIT;
 
 pub(crate) const MAGIC: [u8; 8] = *b"IMGCMETA";
@@ -46,6 +46,12 @@ const CRC_AT: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormatId(pub(crate) [u8; 16]);
 
+impl FormatId {
+    pub const fn bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+
 /// The metadata prefix's recorded layout: blocks of `unit` bytes tiling `metadata_units` units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Layout {
@@ -73,6 +79,8 @@ pub(crate) struct Header {
 pub(crate) enum Undecodable {
     /// The block has another length, or a field failed its check: the magic, the crc, the role, a zero format ID or generation, or the self-index; for a root, also a payload field `root::decode` refuses.
     Invalid,
+    /// Every byte of a root slot's area block is zero (`root::probe`).
+    Blank,
     /// The magic matched and the version differs from [`VERSION`], in a block whose role byte or crc does not check.
     Unsupported { version: u16 },
     /// The magic matched, the version differs from [`VERSION`], and the role byte names the caller's role and the crc
@@ -222,6 +230,14 @@ pub(crate) fn open(
     {
         return Err(Undecodable::Invalid);
     }
+    #[cfg(test)]
+    if planted(Plant::MagicAlone) {
+        return Ok((
+            FormatId(field(block, FORMAT_AT)),
+            u64::from_le_bytes(field(block, GENERATION_AT)),
+            u64::from_le_bytes(field(block, SEQUENCE_AT)),
+        ));
+    }
     let version = u16::from_le_bytes(field(block, VERSION_AT));
     if version != VERSION {
         let sealed = block[ROLE_AT] == role as u8 && checks(crc, block);
@@ -319,6 +335,8 @@ pub(crate) fn judged(
 /// Whether `head`, the first bytes of a root position, rules out a root of the layout of `len`-byte blocks written with
 /// `write`. The first 24 bytes suffice to decide whether to exclude the position. If the version is unfamiliar,
 /// matching magic and unit length keep the position eligible for further checks.
+///
+/// When `head` contains fewer than 16 bytes, `excluded` returns `false`, so `verified` calls `judged`.
 pub(crate) fn excluded(head: &[u8], len: usize, write: BlockWrite) -> bool {
     if head.len() < UNITS_AT {
         return false;
@@ -437,6 +455,8 @@ pub(crate) enum Plant {
     /// [`Fold::begin`] admits a recorded unit of at most [`MAX_ROOT_UNIT`] bytes in place of [`WIDER_READ`].
     FoldCapped,
     SkipsIdentity,
+    /// A matching magic suffices for [`open`] and `delta::decode` to admit a block.
+    MagicAlone,
 }
 
 #[cfg(test)]
@@ -487,4 +507,180 @@ pub(crate) fn field<const N: usize>(block: &[u8], at: usize) -> [u8; N] {
     let mut bytes = [0; N];
     bytes.copy_from_slice(&block[at..at + N]);
     bytes
+}
+
+/// [`patterned`] tests each root slot in 4,096-byte blocks.
+pub(crate) const PATTERN_BLOCK: usize = 4096;
+/// A block holds a pattern when any byte value occurs more than `BLOCK_BOUND` times across the sectors that
+/// [`patterned`] counts. A block of independent uniform bytes holds one with a chance of about 6.4e-18.
+pub(crate) const BLOCK_BOUND: usize = 64;
+/// A 512-byte sector that [`patterned`] counts holds a pattern when any byte value occurs more than
+/// `SECTOR_BOUND` times in it. A sector of independent uniform bytes holds one with a chance of about 4.9e-17.
+pub(crate) const SECTOR_BOUND: usize = 24;
+
+/// `Pattern` identifies which threshold [`patterned`] reports. The block threshold takes precedence; otherwise,
+/// [`patterned`] reports the first sector that exceeds the sector threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pattern {
+    /// A byte value occurs more than [`BLOCK_BOUND`] times in the block.
+    Block,
+    /// A byte value occurs more than [`SECTOR_BOUND`] times in the block's sector of this index.
+    Sector(u8),
+}
+
+/// `slot` contains the bytes of one root slot. `patterned` returns the index of the first [`PATTERN_BLOCK`]-byte
+/// block that holds a pattern, and the threshold that found it.
+///
+/// The RESET-sector check tests the first sector's header and zero tail in both encodings. The check accepts a
+/// later sector only in `BlockWrite::Sealed` mode, when the sector has at least `TAG` bytes and every byte from
+/// `TAG / 2` onward is zero. `patterned` skips blocks whose sectors all pass the zero-sector or the RESET-sector
+/// check, even when their byte counts exceed a threshold. In every other block, `patterned` counts the sectors
+/// that hold a nonzero byte. When `torn` is true, it counts only those that also fail the RESET-sector check.
+pub(crate) fn patterned(slot: &[u8], write: BlockWrite, torn: bool) -> Option<(u32, Pattern)> {
+    let (sealed, own) = match write {
+        BlockWrite::Sealed => (true, SECTORED),
+        BlockWrite::Atomic => (false, VERSION),
+    };
+    let reset = |at: usize, bytes: &[u8]| match at {
+        0 => {
+            bytes.len() >= HEAD
+                && bytes[..VERSION_AT] == MAGIC
+                && u16::from_le_bytes(field(bytes, VERSION_AT)) == own
+                && bytes[ROLE_AT] == Role::Root as u8
+                && u64::from_le_bytes(field(bytes, SEQUENCE_AT)) == 0
+                && zero(&bytes[HEAD..])
+        }
+        _ => sealed && bytes.len() >= TAG && zero(&bytes[TAG / 2..]),
+    };
+    let sectors = PATTERN_BLOCK / SECTOR;
+    for (index, block) in slot.chunks(PATTERN_BLOCK).enumerate() {
+        let mut whole = [0_u16; 256];
+        let (mut foreign, mut sector) = (false, None);
+        for (at, bytes) in block.chunks(SECTOR).enumerate() {
+            let zeros = zero(bytes);
+            let ours = zeros || reset(index * sectors + at, bytes);
+            foreign |= !ours;
+            if zeros || ours && torn {
+                continue;
+            }
+            let mut counts = [0_u16; 256];
+            for &byte in bytes {
+                counts[usize::from(byte)] += 1;
+            }
+            if sector.is_none()
+                && counts
+                    .iter()
+                    .any(|&count| usize::from(count) > SECTOR_BOUND)
+            {
+                sector = Some(at as u8);
+            }
+            for (sum, count) in whole.iter_mut().zip(counts) {
+                *sum += count;
+            }
+        }
+        let found = match whole.iter().any(|&count| usize::from(count) > BLOCK_BOUND) {
+            true => Some(Pattern::Block),
+            false => sector.map(Pattern::Sector),
+        };
+        if let (true, Some(pattern)) = (foreign, found) {
+            return Some((index as u32, pattern));
+        }
+    }
+    None
+}
+
+/// `Ok` contains the format ID, writer generation, and role sequence, in that order.
+pub(crate) type RootRead = Result<(FormatId, u64, u64), Undecodable>;
+
+/// Candidate root block lengths are positive multiples of [`UNIT_BYTES`] up to [`MAX_ROOT_UNIT`].
+const ROOT_LENGTHS: usize = (MAX_ROOT_UNIT / UNIT_BYTES) as usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Roots {
+    /// Slot A, the block at byte 0.
+    pub(crate) a: RootRead,
+    pub(crate) b: [Option<RootRead>; ROOT_LENGTHS],
+}
+
+impl Roots {
+    pub(crate) fn whole(&self) -> bool {
+        self.a.is_ok() || self.b.iter().flatten().any(Result::is_ok)
+    }
+}
+
+pub(crate) fn roots(crc: Crc32c, area: &[u8; ROOT_AREA]) -> Roots {
+    let unit = UNIT_BYTES as usize;
+    let recorded = |at: usize| {
+        let head = &area[at..at + UNITS_AT];
+        let len = u32::from_le_bytes(field(head, UNIT_AT)) as usize;
+        let admitted = head[..VERSION_AT] == MAGIC
+            && len != 0
+            && len.is_multiple_of(unit)
+            && len <= MAX_ROOT_UNIT as usize;
+        admitted.then_some(len)
+    };
+    let judge = |at: usize, len: usize, index: u64| {
+        let block = &area[at..at + len];
+        let write = match u16::from_le_bytes(field(block, VERSION_AT)) {
+            SECTORED => BlockWrite::Sealed,
+            _ => BlockWrite::Atomic,
+        };
+        verified(crc, block, write, index)
+            .and_then(|opened| super::root::fields(block, opened).map(|_| opened))
+    };
+    let len = recorded(0).unwrap_or(unit);
+    let a = judge(0, len, 0);
+    let b = std::array::from_fn(|n| {
+        let at = (n + 1) * unit;
+        let stands = match a {
+            Ok(_) => at == len,
+            Err(_) => recorded(at) == Some(at),
+        };
+        stands.then(|| judge(at, at, 1))
+    });
+    Roots { a, b }
+}
+
+impl std::fmt::Display for Roots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let slot = |f: &mut std::fmt::Formatter<'_>, name: &str, at: u64, read: &RootRead| {
+            write!(f, "slot {name} at {at} ")?;
+            match *read {
+                Ok((format, generation, sequence)) => {
+                    f.write_str("whole block format ")?;
+                    for byte in format.0 {
+                        write!(f, "{byte:02x}")?;
+                    }
+                    write!(f, " generation {generation} sequence {sequence}")
+                }
+                Err(Undecodable::Invalid | Undecodable::Blank) => {
+                    f.write_str("not whole (invalid)")
+                }
+                Err(Undecodable::Unsupported { version }) => write!(
+                    f,
+                    "version {version:#06x} of another encoding, crc holds, another role"
+                ),
+                Err(Undecodable::Foreign { version }) => {
+                    write!(f, "version {version:#06x} of another encoding, crc holds")
+                }
+                Err(Undecodable::ForeignLayout) => f.write_str("not whole (foreign layout)"),
+            }
+        };
+        slot(f, "A", 0, &self.a)?;
+        let mut found = false;
+        for (n, read) in (1..).zip(&self.b) {
+            if let Some(read) = read {
+                f.write_str("; ")?;
+                slot(f, "B", n * UNIT_BYTES, read)?;
+                found = true;
+            }
+        }
+        if found {
+            return Ok(());
+        }
+        write!(
+            f,
+            "; no slot B: no block from {UNIT_BYTES} to {MAX_ROOT_UNIT} records its offset as its unit"
+        )
+    }
 }

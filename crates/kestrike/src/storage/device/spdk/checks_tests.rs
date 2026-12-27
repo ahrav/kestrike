@@ -16,7 +16,7 @@ fn field<const N: usize>(text: &str, pad: u8) -> [i8; N] {
     out
 }
 
-const PCI: Option<(u16, u16)> = Some((0x1d0f, 0x8061));
+const PCI: Option<((), (u16, u16))> = Some(((), (0x1d0f, 0x8061)));
 
 fn recorded(serial: &str) -> AcceptedIdentity {
     AcceptedIdentity {
@@ -65,14 +65,14 @@ fn identity_needs_the_serial_model_and_pci_identity_of_the_recorded_volume() {
         ),
         (
             "another PCI pair",
-            identity_matches(&serial, &model, Some((0x1d0f, 0xcd00)), &expected),
+            identity_matches(&serial, &model, Some(((), (0x1d0f, 0xcd00))), &expected),
             Err(IdentityPart::Pci {
                 read: Some((0x1d0f, 0xcd00)),
             }),
         ),
         (
             "another PCI vendor with the recorded device ID",
-            identity_matches(&serial, &model, Some((0x144d, 0x8061)), &expected),
+            identity_matches(&serial, &model, Some(((), (0x144d, 0x8061))), &expected),
             Err(IdentityPart::Pci {
                 read: Some((0x144d, 0x8061)),
             }),
@@ -135,7 +135,7 @@ fn identity_needs_the_serial_model_and_pci_identity_of_the_recorded_volume() {
         ),
         (
             "the PCI pair with its vendor and device swapped",
-            identity_matches(&serial, &model, Some((0x8061, 0x1d0f)), &expected),
+            identity_matches(&serial, &model, Some(((), (0x8061, 0x1d0f))), &expected),
             Err(IdentityPart::Pci {
                 read: Some((0x8061, 0x1d0f)),
             }),
@@ -165,7 +165,7 @@ fn identity_needs_the_serial_model_and_pci_identity_of_the_recorded_volume() {
             identity_matches(
                 &field::<20>("vol0abd", b' '),
                 &other_model,
-                Some((0x1d0f, 0xcd00)),
+                Some(((), (0x1d0f, 0xcd00))),
                 &expected,
             ),
             serial_read("vol0abd"),
@@ -235,6 +235,38 @@ fn only_an_id_of_the_active_namespace_list_is_listed() {
         id
     });
     assert_eq!((stuck, steps), (false, 1), "a step that fails to ascend");
+}
+
+/// The driver's read of the Changed Namespace List spares its namespace only where no entry names it and none
+/// names every namespace. An empty list and a list of other namespaces spare it, one whose bytes read the
+/// namespace's ID in the other byte order among them; its own ID in the first, a middle or the last of the 1,024
+/// entries, the entry that names every namespace, and its ID behind a zero entry do not.
+#[test]
+fn a_changed_namespace_list_spares_a_namespace_it_does_not_name() {
+    use super::checks::list_spares;
+    let list = |entries: &[(usize, u32)]| {
+        let mut list = [0u8; 4096];
+        for &(at, id) in entries {
+            list[4 * at..4 * at + 4].copy_from_slice(&id.to_le_bytes());
+        }
+        list
+    };
+    assert!(list_spares(&list(&[]), 5), "an empty list");
+    let others: &[(usize, u32)] = &[(0, 2), (1, 9), (2, 0x0500_0000)];
+    assert!(list_spares(&list(others), 5), "other namespaces alone");
+    let named: [(&str, &[(usize, u32)]); 5] = [
+        ("the first entry", &[(0, 5)]),
+        (
+            "an entry among other namespaces'",
+            &[(0, 2), (1, 5), (2, 9)],
+        ),
+        ("the last entry", &[(1023, 5)]),
+        ("every namespace", &[(0, u32::MAX)]),
+        ("an entry behind a zero one", &[(0, 2), (2, 5)]),
+    ];
+    for (name, entries) in named {
+        assert!(!list_spares(&list(entries), 5), "{name}");
+    }
 }
 
 fn mapping(nsid: u32, sector_size: u32, capacity: u64) -> crate::bind::NvmeBinding {

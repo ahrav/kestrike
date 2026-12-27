@@ -3,28 +3,45 @@
 This record holds the durability and failure guarantees that the production code and the repository's
 documents state. A grid states what a completed write, an acknowledged mutation, an acknowledged invalidation
 and a published checkpoint keep across a crash, a host loss and a planned handoff. After the grid stand the
-recorded removal, the losses with their recorded causes, the eligible membership and five recovery events. A
-row restates what its cited places say and decides nothing: it adds no promise that the places do not make.
-The cited places were read at commit `399ab7e0aeaf7f3ef0cbe5ae0a84754e452f64ac`, for the device kind `ebs`.
+recorded removal, the losses with their recorded causes, the eligible membership, five recovery events and
+the limit of a tenure's captures. A row restates what its cited places say and decides nothing: it adds no
+promise that the places do not make.
+The cited places were read at commit `d81861065cc02f5f9662d1d5e73a7bd9537af1cf`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
-citation of one of the three resolves in the tree of that change, and every other place resolves at the commit
-above.
+citation of one of the three resolves in the tree that holds the citing text. Four names of
+`crates/kestrike/src/failover/reconcile.rs` are later than the commit above and resolve in that tree as well:
+`ReconcileError::HoldLost`, `reconcile::flip_pends`,
+`Reconciler::end_named` and the write of `Reconciler::retire_spare` that the loss attempt's end rests on. So do
+`admits_transfer` of `crates/kestrike/src/host/lane.rs`, `ZoneLoop::detach_reaches` of
+`crates/kestrike/src/failover/zone_loop/reclaim.rs` and the case that step 2 of
+`docs/runbooks/failover/RB-activation.md` names. So do the start conditions of a roll over a record
+that names no standby, which the limit of a tenure's captures states from `roll_starts` and `standby_met`,
+and the places of the point on the pass at the open of a cold tenure that this record names and does not quote.
+Every other place resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
+`docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
+quotation that stands on no line of its path in the working tree.
 
 A guarantee names the assumptions it rests on by their names in `docs/storage-assumptions.md`. It carries no
 class: a class belongs to the claim that a later change holds against it. Two premises that a guarantee can
 rest on have no row in that record. The preservation model's lineage registrant set is named in that
 record's section on END, and a claim cites it by those words. The client's part of the boundary
 UNRECORDED-INVALIDATE is stated in this record, and a claim cites it by the boundary's name. A claim takes
-each as an `external assumption`. Every guarantee here speaks of the production
-source as test builds compose it, since the owner composition runs behind gates that only test builds open
+each as an `external assumption`. Three more premises have no row of their own in that record and stand inside
+its row EXPIRY-CLOCK. A guarantee that names EXPIRY-CLOCK rests on them.
+Every guarantee here speaks of the production
+source as test builds compose it, since the owner composition runs behind gates that test builds open and,
+beside them, only a build under the lab cfg, which no manifest, Cargo configuration, workflow or unit file sets
 (DEPLOYED-COMPOSITION in `docs/storage-assumptions.md`). The decisions that name this record stand in
 `docs/DECISIONS.md` under the heading "Checkpoint and recovery correctness".
 
 ## How to read a row
 
 - **Stating places.** A place is a path, a named item and a few of its words in quotation marks. A search of
-  the path for the quoted words finds the place. A quotation never runs past the end of its source line, so
-  two quotations side by side, with only a space between them, are consecutive lines of one passage. Every
+  the path for the quoted words finds the place. A quotation belongs to the path named last before it in its
+  section. No quotation follows this record's own path: its own line would hold its words, and the tool
+  `record-places` reports one as a fault. A quotation never runs past the end of its source line, so
+  two quotations side by side, with only a space between them, are consecutive lines of one passage. A
+  quotation whose source line holds a straight quotation mark stands in curved marks. Every
   word outside quotation marks is this record's restatement. No row holds a line number.
 - **Not stated.** Where no place states a guarantee, its cell reads "not stated".
 - **Differences.** Where two places state one thing in different words, the row says so.
@@ -38,8 +55,11 @@ source as test builds compose it, since the owner composition runs behind gates 
 - **A crash.** The owner process ends with no planned exit, and the next incarnation on the same host runs the
   same-host restart (`crates/kestrike/src/failover/restart.rs`, the module's documentation:
   "The same-host restart sequence: the one path by which a restarted process reaches the fencing boundary (FB) on"
-  the volume it owns). The recovery events and the boundary UNRECORDED-INVALIDATE use the word for either
-  unplanned end, this one or a host loss.
+  the volume it owns). The grid, its rules, the opening of the boundary UNRECORDED-INVALIDATE and the other
+  cells of the recovery events use the word for this end alone. The word
+  stands for either unplanned end, this one or a host loss, in three places: in the statements of the first
+  two recovery events; in the quoted opening of the decision on an invalidation whose outcome is unknown; and
+  where the boundary speaks of the crash of its own case.
 - **A host loss.** The owner's host is lost, and the standby that the shard record names takes the tenure over
   (`crates/kestrike/src/failover/takeover.rs`, the module's documentation:
   "The same-volume takeover: the one path by which the shard record's standby acquires a new tenure on the retained"
@@ -48,33 +68,193 @@ source as test builds compose it, since the owner composition runs behind gates 
   "HOST-LOSS-KEEPS-VOLUME: no exit authorizes a replacement. [`Exit::Retire`] alone carries a flip request,"
   "which no automatic step serves"). The shard's active volume changes by a flip of the reconciler, and the
   reconciler has two (`crates/kestrike/src/failover/reconcile.rs`, the module's documentation:
-  "removal; the gated generation flips: the flip to a replacement after actual volume loss ([`Reconciler::flip`])"
+  "removal; the gated generation flips: the flip to a replacement after actual volume loss (`Reconciler::flip`)"
   "and the flip that serves a host's retirement request under an operator's release ([`Reconciler::flip_for`]);").
   The first is the loss route. The reconciler names a replacement volume only on the control plane's evidence
   of the loss (`crates/kestrike/src/failover/loss.rs`, the module's documentation:
   "Actual volume loss, kept apart from host loss. The reconciler names a replacement volume only on the control"
   plane's evidence that the shard's active volume is lost), which is supply S4 of
   `docs/storage-assumptions.md`. That evidence is the condition of the automatic decision to provision and
-  performs no flip: the flip is a later gated step, which its caller invokes only under the receipt that the
-  loss started (`crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:
-  "[`Reconciler::flip`] activates a replacement after actual volume loss. Its caller invokes it only under the"
+  performs no flip: the flip is a later gated step. The gate's documentation states a duty of the flip's
+  caller: the caller invokes the flip only under the replacement receipt started on that loss. The gate
+  authorizes the call and does not establish the loss, and the flip itself checks the tenure, the spare and
+  the hold (`crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:
+  "`Reconciler::flip` activates a replacement after actual volume loss. Its caller invokes it only under the"
   "replacement receipt started on that loss: the gate authorizes the step, and the receipt records the loss"
-  decision). The second flip needs no evidence of a loss. It serves a retirement request that a host raised
-  for the active volume, and only under an operator's release; the request alone moves nothing (the same
-  documentation:
+  decision; `Reconciler::flip`:
+  "hold the replacement receipt started on that loss; this step checks the tenure, the spare and the hold.").
+  The automatic caller of the loss route, the zone loop, checks more than that duty names. On each tick it
+  takes its flip only where the current survey still admits the loss, and its call of
+  `Reconciler::fenced_flip`, of which `Reconciler::flip_to` is the public wrapper,
+  follows the step's own read of the receipt, which equals the survey's receipt
+  (`crates/kestrike/src/failover/zone_loop/replace.rs`, LOSS-NEEDS-EVIDENCE:
+  "naming and the flip each require `plan::complete_loss` to admit the survey's `VolumeJudgement`; the hold's start"
+  "needs the loss `confirmed`. The check runs on every tick, so a receipt that opened on earlier evidence advances"
+  "only while the loss still reads. A lost replacement is retired only on a complete view that ends a run of";
+  FLIP-ENTRY:
+  "FLIP-ENTRY: `flip_to` follows the step's receipt read, which equals the survey's receipt: the spare is the"
+  "receipt's created volume, unheld, at the generation after the shard record's. `flip_to` conditions its write").
+  FLIP-ENTRY names the step's call by its public wrapper, `flip_to`.
+  The loss flip's checks stand behind a fence. `Reconciler::flip` stands under `#[cfg(test)]`, so it is
+  compiled for the crate's tests alone. The zone loop's call, `Reconciler::fenced_flip`, runs the reads,
+  checks and writes that it shares with `Reconciler::flip` through `flip_over` behind
+  FLIP-FENCE (`crates/kestrike/src/failover/reconcile.rs`, `Reconciler::flip_to`:
+  "FLIP-FENCE: `flip_to` flips `fence.witness.shard` when the shard and listings satisfy the witness checks."
+  "The shard read must equal the witness's target, active volume and spare and stand at the witness's shard"
+  "version, which the flip's exact-version shard commit then expects.").
+  The fence is the flip's precondition (`crates/kestrike/src/failover/zone_loop/replace.rs`, FLIP-ENTRY:
+  "`Reason::Spare`. A receipt at any other later generation raises a step conflict. The flip's precondition is its"
+  "fence (FLIP-FENCE in `failover::reconcile`): two clean listings of the displaced volume that `ZoneLoop::fence`"
+  "kept for the receipt's attempt."). Behind a graceful detach the fence's clean listings rest on a premise
+  of the provider's control plane, which `docs/storage-assumptions.md` holds as the row DETACH-RELEASE: that
+  such a listing omits an instance only once the process that holds the device released it. The row
+  DETACHED-STATUS of that record holds a second premise, which bears on the loss rule alone: a volume with no
+  attachment may list no status value for the loss rule to read, and the flip behind the fence can then stay
+  unwritten. The withdrawal of an attempt and the enrollment beside a pending receipt need a value as well, so
+  behind a detach of every host such a shard has no owner until the volume lists one or a person acts.
+  The second flip needs no evidence of a loss. It serves a retirement request that a host raised
+  for the active volume, and only under an operator's release; the request alone moves nothing
+  (`crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:
   "decision. [`Reconciler::flip_for`] serves a host's retirement request under an operator's release: the request"
   "alone leaves the shard on its active volume (HOST-LOSS-KEEPS-VOLUME)."). The record that either flip writes
   names no checkpoint (`crates/kestrike/src/failover/flip.rs`, the module's documentation: `flipped`
   "clears the spare and the standby, and sets"
   "`ck := none` with no cut and no ancestry, since the suffixes they name are of the displaced volume's journal.").
-  Both flips stand behind gates that only test builds open (STANDBY-GATE, in the section on the deployment
-  assumption of `docs/storage-assumptions.md`). This record states no guarantee across either change of the
+  The loss route's flip stands behind `StandbyGate`, which test builds and a build under the lab cfg construct,
+  and the retirement flip behind `OperatorRelease`, which test builds alone construct (STANDBY-GATE, in the
+  section on the deployment assumption of `docs/storage-assumptions.md`). This record states no guarantee across either change of the
   active volume: no cell of the grid and no row of the losses speaks of what a displaced volume held.
+  The loss route's fence holds the flip behind the displaced volume's detach and commits it only at the shard
+  record's version its fence kept. It carries one limit where the displaced owner lists again: a flip commit
+  parked across that relisting commits where it lands before the first barrier a reconciler writes behind a
+  listing of the relisting and no shard write moved the version it expects. That barrier is the shard
+  write-back of the step that took the listing, or the tick's post-pass where that step returned with no barrier.
+  No bound of one tick holds for that window; the next clean listing and
+  the reconciliation behind the flip retire the relisted instance, the reconciliation by a detach of the
+  instance from the retired volume that the loop which retired it, or any loop whose survey lists the
+  attachment, sends. Ahead of that detach the loop reads the volume's record, which reads retired and binds the
+  instance in an entry, and behind it the shard's record, which names the volume neither active nor spare. The
+  detach names the retired volume alone, so it detaches no successor's state. On the active volume, the detach
+  of a relisted instance whose entry reads gone waits while another live or paired host holds that instance. A
+  commit that lands behind a
+  reconciler's fence step that sees the relisted instance meets the write-back that step commits and reads not
+  committed; a step whose write-back does not commit leaves the window open until a write-back lands.
+  A commit in that window leaves the relisted owner attached to the displaced volume until the retirement's
+  detach of the instances listed on the retired volume takes effect
+  (`crates/kestrike/src/failover/zone_loop/reclaim.rs`, the documentation of `ZoneLoop::leftovers`:
+  "LEFTOVER-DETACH: `leftovers` detaches an instance listed on a retired displaced volume after a loss flip. It"),
+  and ENDED-GRANTS-NOTHING denies it the shard once the retirement ends its entry
+  (`crates/kestrike/src/failover/poll.rs`, the documentation of `Contradiction::Ended`:
+  "ENDED-GRANTS-NOTHING: when [`VolumeRecord::ended`] returns `true` for the holder's host, the owner withdraws and"
+  "both restart and takeover refuse admission."). Until a poll of it reads the flip's shard record or the
+  retired volume record, its serving machine admits I/O on the displaced volume within its serving window, and no
+  rule orders the spare's first acknowledged INVALIDATE behind the end of that window: the spare's volume holds no
+  reservation of the displaced owner's. The window ends at most one Report window, delta, behind the relisted
+  owner's last Report ahead of the flip
+  (`crates/kestrike/src/failover/serving.rs`, the module's invariants:
+  "WINDOW-IS-AVAILABILITY: a Report's belief holds on `[t_submit, t_submit + delta)`"), a bound of the window
+  and none of bytes, and the provider premise DETACH-RELEASE places that Report ahead of the flip
+  (`docs/storage-assumptions.md`, the row DETACH-RELEASE:
+  "Behind a graceful detach of an instance, the control plane's listing of the volume keeps that instance's").
+  Under DETACH-RELEASE the relisted owner's process released the device before a listing omitted it, so each
+  device read of its tenure precedes the flip and the spare's first acknowledged INVALIDATE: a GET that it
+  answers behind the flip reads no device and hands out no byte. Where that premise fails, its Reports keep
+  passing and it serves until its first poll that reads either record while its store reads answer
+  (POLL-WITHIN-WINDOW, `crates/kestrike/src/host/duties.rs`, the module's invariants:
+  "[`Periods::new`] admits only periods under which that poll completes inside the window."), or else until
+  the leftover detach takes effect, plus delta.
+  A second limit stands on the settle a reconciler counts from another's detach: it reads that detach by the
+  shard record's version its barrier and its write-back after the detach's return moved, never by the other's
+  clock, so a reconciler that stops between its two write-backs leaves its return unread, and the settle counts
+  from a tick behind the first survey that follows this reconciler's reading of the first. A fence that a
+  reconciler makes counts its settle from the same place, a tick behind the first survey that follows the step that
+  made it, in a restarted reconciler as well. A reconciler restarted while the loss reads unconfirmed
+  ahead of the fence's first detach takes the fence's bound from its first survey, so each such restart postpones the
+  alarm by at most one bound; behind that detach, whose mark the replacement receipt keeps, each wait ahead of the
+  fence raises the alarm at once, in a restarted reconciler as well.
+  A loss attempt and a same-volume takeover contend for one version of the displaced volume's record
+  (DETACH-ENDS-FIRST). The barrier makes three writes, each at the version the fence's witness read: the shard
+  record, the receipt, and the displaced volume's record (`Reconciler::bar` and `Reconciler::end_named` of
+  `crates/kestrike/src/failover/reconcile.rs`). The third write ends the live entry of each host but the owner whose
+  instance the step detaches, and it is the commit point. Each batch that detaches makes it, changed or not, so an
+  attach entry parked at the earlier version refuses its condition as well. A takeover needs one record with the owner's mark and its
+  own live entry, and the third write needs a record read ahead of that mark, so one of the two commits first and the
+  other reads it. Where the mark commits first, the third write refuses and no detach goes out. Where the third write
+  commits first, the parked mark refuses its condition, the takeover's fence reads the standby's entry ended in the
+  record that its own writes are conditioned on, and every takeover on that entry refuses
+  (ENDED-GRANTS-NOTHING). An ended entry stays ended, so that holds behind a flip, a hold, an abandon of the attempt,
+  a rejection of its replacement, a reconciler that stops at any of these steps, and a detach whose reply is lost.
+  The provider's `DetachVolume` names the volume and the instance alone, and no bound holds from its start to its
+  effect: a detach that takes effect late finds no successor on the instance it names.
+  The next reconciler resolves the attempt from the records. It flips over a volume that still reads lost, or it
+  withdraws an attempt whose volume has read available again for the loss rule's own run of ticks, past the loss
+  stage's bound. A withdrawal that stops at any of its own writes, or loses the reply of one, leaves a receipt that a
+  later survey of any loop moves on by the same two counts: the created volume's record names the shard and the
+  shard record names no spare. A rejected replacement ends in that way too over a volume that reads available, and
+  waits for an operator over a lost one. Each of these ends writes the displaced volume's record back unchanged
+  ahead of its first write of the shard record (`Reconciler::retire_spare`), so a third write still in flight then
+  refuses its condition, and a planned transfer, which refuses beside a spare that awaits its flip, commits behind
+  that write. A withdrawal counts toward the attempts' bound, behind which the shard waits for an operator. A shard
+  whose pending receipt is unheld and has no named spare enrolls a standby over a volume that reads available. A host whose entry an
+  attempt ended serves again only under a new attach entry, which a reconciler writes behind two listings without the
+  host's instance. The first of them stands a settle time and a tick behind the start of the survey that follows the
+  one that found the attempt's receipt moved or its spare gone, or that first read the shard behind the attempt, so
+  it stands behind the request of any reconciler of the zone. No new entry of the shard is written ahead of that
+  start, and one written later refuses where the receipt moved behind the survey that planned it.
+  Ahead of each detach the fence reads the receipt, the shard record and last the displaced volume's record again,
+  each at the version the barrier wrote (`Reconciler::barred_stands`), and then its own clock (`Budget::in_tick`): the
+  last reading ahead of a request stands less than one tick past the survey's time, so less than one tick behind the
+  barrier's first write, and a step without such a reading ahead of the barrier writes no fence mark, ends no entry
+  and sends nothing. No check holds a thread that stands still between
+  that last reading and its request.
+  Six limits stand on this order. That a request acts on no attachment made behind those two listings is the row
+  REQUEST-SETTLE of `docs/storage-assumptions.md`, which counts from the request's start, so it holds a request that a
+  stopped thread sends late to that later start; what the listings show is the row DETACH-RELEASE of that record. No
+  run proves either. The owner's
+  own entry stays live through an attempt, so an owner that starts again between the barrier and the detach can lose
+  its device to the detach; it retires on that loss, and the takeover's fence then ends its entry. An owner that hands
+  the shard over behind the attempt is named standby on that entry again only once the settle time above has passed
+  (`ZoneLoop::detach_reaches`), so a transfer back to it stands behind the request under REQUEST-SETTLE. A detach of an
+  instance that a gone entry alone binds ends no entry. A volume whose attachments the attempt took and which then
+  lists no status value is neither flipped nor withdrawn by a reconciler that holds no evidence of its own detach: the
+  shard waits under `Alarm(Fence)`. A loss that comes ahead of a stopped withdrawal's run of healthy ticks leaves the
+  receipt over a retired spare, and the shard waits under `Alarm(Foreign)` for an operator. An owner's mark beside a named spare keeps the loss path
+  closed, so where that standby is lost and the volume reads lost as well, the shard waits under `Alarm(Fence)` for an
+  operator.
+  The reclaim's detach, of an ended or a gone entry's instance, stands in the same order against the next attachment
+  of that instance. It starts on a clock reading less than one tick past its survey's time, or is not sent
+  (`Budget::in_tick`), and its witness is read behind that time. A host whose earlier entry on the volume closed takes a new entry
+  one tick and a settle time behind the start of the survey that follows the one that found the entry gone, by the
+  same count, in each reconciler and behind each restart. So a request of any
+  reconciler acts ahead of the new attachment under REQUEST-SETTLE. Where the volume's listing shows the instance
+  ahead of the reconciler's own attach request, the host takes no role until that count has passed again. Two cases
+  stay outside: an attach request of another reconciler can act up to one tick behind the second of the two listings
+  that a gone entry rests on, and an instance that it attaches and a detach takes again between two surveys starts no
+  count.
+  The gate that actuates the loss route stays closed outside tests and the lab. The change that opens it cites the case
+  that runs both orders of the third write and the takeover's compare-and-swap
+  (`docs/runbooks/failover/RB-activation.md`, step 2).
+  An operator's hold on a created replacement counts from the commit of the shard record's write-back that the
+  reconciler makes behind the receipt's hold (HOLD-BARRIER, `Reconciler::latch` in the same file). A flip that
+  read the receipt ahead of the hold can commit until then. Where it does, the hold is lost: the shard stands on
+  the replacement, the receipt still reads held at the shard record's own generation, and the reconciler whose
+  write-back finds the flip reports the loss by name (`ReconcileError::HoldLost`). A reconciler that stops between
+  the two writes reports nothing, and a later one reads the receipt as an earlier replacement's.
+  At most one of the takeover's fence and the loss flip's fence runs on a shard. While the shard record names
+  the spare that the replacement receipt of the next generation records as created, held or not, and the displaced
+  volume's record holds no mark of the owner, the takeover's fence neither ends nor marks the attach of any
+  displaced host, and its two writers read both records again ahead of their write (`reconcile::flip_pends`). The
+  owner's mark closes the loss path until the takeover commits, and behind it the fence ends and marks every other
+  displaced host. A naming of the spare that commits between that read and the write of the mark stands beside the
+  mark: the loss path then stays closed under `Alarm(Fence)` until the takeover commits, and no detach goes out.
 - **A planned handoff.** The planned transfer of a serving tenure to its named standby: the owner drains,
   withdraws and writes the transfer (`crates/kestrike/src/failover/planned/machine.rs`, the module's
   documentation: "THE CUT RULE: the machine withdraws only on the acknowledgment of the certify it requested last, when the"
   acknowledged record meets the rule's conditions; `docs/runbooks/failover/RB-handoff.md`, the row
-  Applies to / excludes: "A planned transfer of one shard to the standby its record names").
+  Applies to / excludes: "A planned transfer of one shard to the standby its record names"). The transfer refuses
+  while the shard record names a spare that awaits its flip, whose attempt detaches the named standby, and over a
+  volume with a recorded modification, which the target's restart refuses (`admits_transfer` of
+  `crates/kestrike/src/host/lane.rs`).
 - **A recovery.** The next tenure's warm bootstrap, after a restart and after a takeover alike. It reads the
   checkpoint, the cut and the ancestry that the shard record names
   (`crates/kestrike/src/storage/volume/warm.rs`, the module's invariants:
@@ -94,9 +274,17 @@ source as test builds compose it, since the owner composition runs behind gates 
   "So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment.";
   `NoAckBeforeAuthoritative`:
   "queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry").
+  The coverage layer and the owner differ on where the acknowledgment point lies. The coverage layer names
+  its own point, the
+  `Done` of a page write (`crates/kestrike/src/storage/cache/coverage.rs`, the module's invariants:
+  "ACK-ON-COMMIT: [`Fencing::cover_page`] returns [`Progress::Done`], the INVALIDATE's acknowledgment point, only on"
+  "the acknowledged success of its own compare-and-swap with the page's fence equal to the tenure's session."),
+  and the owner says of that `Done` that by itself it acknowledges no entry, in the words of
+  `Owner::cover_end` above. This record uses the owner's point, in the grid's row of an acknowledged
+  invalidation as well.
   The store's acknowledged commit of the page write is needed and is not enough: the reply of a write that a
   drain of the mutations ended, or that a later `Owner::cover_pending` abandoned, acknowledges nothing
-  (`Owner::drain`:
+  (`crates/kestrike/src/net/owner.rs`, `Owner::drain`:
   "one reach [`Owner::cover_end`], acknowledges nothing, and a follow-up request it asks for, the saturated write";
   `Owner::cover_pending`: "its reply, should one reach [`Owner::cover_end`], acknowledges nothing").
   For an INVALIDATE that came over the wire the owner then attempts to queue one INVALIDATED for each session
@@ -104,8 +292,21 @@ source as test builds compose it, since the owner composition runs behind gates 
   INVALIDATE for a held entry replaces that asker only with
   a higher session sequence (`crates/kestrike/src/net/owner.rs`, `hold_invalidation`:
   "Datagrams reorder, so the owner answers the same-session INVALIDATE for an entry with the highest session sequence; a wire asker also takes a local row's slot.").
-  The reply ring can refuse the INVALIDATED (`crates/kestrike/src/net/serve.rs`, `queue_reply`:
-  "a full ring, or a peer outside the core, drops it and counts the drop"); an INVALIDATE that the owner made
+  A full reply ring refuses the INVALIDATED. At the commit this record cites the ring then dropped the answer
+  and counted the drop (`crates/kestrike/src/net/serve.rs`, `queue_reply`:
+  "a full ring, or a peer outside the core, drops it and counts the drop"). The owner has since come to keep,
+  while the asker's session is its peer's active one, an
+  INVALIDATED that its asker's full reply ring refuses: it offers the answer again behind each poll's send
+  until a ring takes it, and it drops the answer unsent, with each INVALIDATED a ring took and has not sent,
+  where it retires the asker's peer, at a replaced session, at a withdrawn or closed authority and at its
+  close; behind a latched device loss a send round withholds the answer a ring took, as it withholds every
+  INVALIDATED there. The documentation of `Owner::cover_end` states the keep in the tree. The owner has also since
+  come to send an INVALIDATED, with no page write, for a wire INVALIDATE whose entry the page value of an
+  acknowledged coverage write of its tenure already blocks: that answer appends no entry, and it rests on the
+  committed page value that the tenure's fencing adopted from that write's acknowledged reply, which blocks the
+  versions it names whether or not the owner acknowledged an INVALIDATE through that write
+  (`Owner::hold_invalidation` and
+  `Fencing::acknowledged_blocks` state the rule in the tree, as COMMITTED-REPEAT). An INVALIDATE that the owner made
   locally has no wire asker and takes no reply. A coverage write that committed and that the owner did not
   adopt is no acknowledged invalidation. It is the second case of the tenth entry of the decisions
   (`docs/DECISIONS.md`, the decision that opens "An INVALIDATE that was never acknowledged":
@@ -131,8 +332,13 @@ A cell's list is not the whole of what its guarantee rests on. It holds what the
 what the rules on the warm load, on the volume and the published checkpoint, and on the END premises give.
 What the other rules give holds beside every list it applies to and is written in no cell:
 GATE-BEFORE-MEDIUM, RESTORE where the store was rolled back, the model's lineage registrant set, and the crash
-column's premises for an outgoing owner's restart. DEPLOYED-COMPOSITION, which the head of this record gives to
-every guarantee, holds beside every list as well.
+column's premises for an outgoing owner's restart. The rules on the END premises and on a model's result also
+give a cell across a crash premises that no cell holds. Where the restart takes its lineage arm, END-foreign
+and NEW-EXCLUSION stand in place of END-self for what the restart's own preempt adds. Where the crashed
+tenure began by a takeover or by the lineage arm, both hold beside the list. Where the cell cites a result of
+the preservation model or of the suffix model, it rests on the model's END, which is both premises: END-self
+stays on either arm of the restart, and END-foreign holds beside the list. DEPLOYED-COMPOSITION, which the
+head of this record gives to every guarantee, holds beside every list as well.
 
 - Every recovery reads the medium behind the fence gate, so it rests on GATE-BEFORE-MEDIUM
   (`crates/kestrike/src/storage/volume/warm.rs`, SOURCE-LICENSES:
@@ -145,7 +351,7 @@ every guarantee, holds beside every list as well.
   (`crates/kestrike/src/storage/recovery/suffix.rs`, ONE-SLOT-COUNT: every tenure that
   "can write or read a volume's retained history runs one effective pool slot count, and that count is at most the"
   volume layout's entry cap). The row EXPIRY-CLOCK of `docs/storage-assumptions.md` names three clock premises
-  that the repository does not check, and the converted deadline is bounded only until the host's first
+  that the repository does not establish, and the converted deadline is bounded only until the host's first
   suspend.
 - A cell that rests on STORE-CONTRACT rests on RESTORE as well where the store was rolled back.
 - A recovery that follows a takeover or a planned transfer reads the volume that its predecessor wrote, so its
@@ -186,7 +392,9 @@ every guarantee, holds beside every list as well.
   "ended attach's key. The completion guarantee covers the preempted registration's earlier commands that remain at"
   "the controller."; `crates/kestrike/src/failover/restart.rs`, NoPredecessorEffectAfterFB:
   "the self Preempt-and-Abort aborts what remains under the own registration"), and leaves a late landing to
-  the read's checks and to the recovery order. That abort and those checks establish neither the premise nor
+  three carriers (`crates/kestrike/src/storage/volume/fence.rs`, ADMISSION-CAPABILITY:
+  "so the recovery order after the boundary, the record checks and the preservation mechanism carry the residual of an earlier registration's effect that is already past the controller").
+  That abort and those carriers establish neither the premise nor
   the retention that a model result carries under it (`quint/README.md`, the preservation model's premises:
   "freed unit. Without `END`, a live older attempt can revert a reused payload"
   "unit, row unit or journal block, so no design over a finite set of reused" "units retains S.";
@@ -204,7 +412,12 @@ every guarantee, holds beside every list as well.
   owner restarts on its own host, and that recovery rests on what the column of a crash names.
 - The row of an acknowledged invalidation stands apart from the rules above on the warm load, on the volume,
   on the published checkpoint and on the END premises. It rests on the store's coverage and reads no volume,
-  so its cells name STORE-CONTRACT alone, and those rules give them nothing. Its cells cite the coverage's
+  so its cells name STORE-CONTRACT alone, and those rules give them nothing. The repository's shard-record
+  writers keep the page count set at creation (`crates/kestrike/src/failover/records.rs`, `ShardRecord`:
+  "the page count `B` and cap `C_page` fixed at creation"), and the coverage writer preserves the page's prior
+  blocked set on replacement (see the item on a version left out by the fenced coverage, in the section on the
+  fifth exclusion); STORE-CONTRACT alone requires neither.
+  Its cells cite the coverage's
   own rules, the fencing of every page and the coverage model, which are reads and writes of the store
   (`crates/kestrike/src/storage/cache/coverage.rs`, the module's invariants:
   "CARRY-FORWARD: a coverage write an earlier tenure submitted either commits before a successor's fence"
@@ -217,9 +430,9 @@ The losses under a row stand in the section on losses, each with its recorded ca
 | What | Across a crash | Across a host loss | Across a planned handoff |
 | --- | --- | --- | --- |
 | A completed write | The write is on the volume. `crates/kestrike/src/storage/recovery/mod.rs`, the premise under NO-REISSUE: "a `Written` terminal stands for persistence under the profile's completion-without-volatile-cache assumption". `crates/kestrike/src/storage/device/profile.rs`, the landing rule: a write whose range qualifies "leaves all old or all new" "bytes in its range after a crash, a reset or an error status". A write of the earlier incarnation that lands late changes no served byte (`crates/kestrike/src/failover/restart.rs`, NoPredecessorEffectAfterFB: a landing that passes the read's checks "carries that entry's own identity and checksummed bytes"). The first two statements rest on DURABLE, END-self and S2. The statement on a late landing rests on the read's check of an entry's identity, whose session comes from the tenure's own acknowledged write of the shard record (`crates/kestrike/src/failover/restart.rs`, NoEpochReuse: "the session comes only from the acknowledged success of this attempt's own bump"), so it rests on STORE-CONTRACT as well. | `quint/README.md`, the premise DURABLE of the preservation model: a completed write and a landed attempt "is on the volume, and host loss reverts none of them"; and `AttemptsAgree`: "Every pending attempt targets a quarantined unit or the unit its own write owns." Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, SAME-VOLUME and S2. | "not stated" as a statement of its own for a handoff. Its ground is stated by places that speak of no one event: a completed write's persistence (`crates/kestrike/src/storage/recovery/mod.rs`, the premise under NO-REISSUE: "a `Written` terminal stands for persistence under the profile's completion-without-volatile-cache assumption"), and the target's attach of the volume that its predecessor wrote (SAME-VOLUME in `docs/storage-assumptions.md`). The planned exit machine states what its withdrawal does not wait for (`crates/kestrike/src/failover/planned/machine.rs`, the module's documentation: "No [`Input`] counts outstanding device commands, so no withdrawal waits on an unrelated device completion."); the sentence speaks of the machine's inputs and states nothing of what a completed write keeps. The suffix model runs one recovery after a transfer (`quint/README.md`, the suffix model: "the recovery after the transfer, the target's or the" "outgoing owner's same-host restart after a refused or unknown transfer, is" "`recover`, which then records `handoffRecover`."). No cited place carries this row's cells across a crash and across a host loss over to a handoff. |
-| An acknowledged mutation | A whole record that stands before its suffix's first hole replays at the restart's recovery, whether or not its writer saw the completion of its block. The suffix model states its properties for a successor (`quint/README.md`, the suffix model: the successor's fence ends the "attempts, and its recovery replays the checkpoint and then every suffix of" the chain from the cut); this cell applies them to the restart because the restart stages the same warm bootstrap (`crates/kestrike/src/storage/volume/warm.rs`, SOURCE-LICENSES: the source names what "a restart's or takeover's acknowledged write committed"). The properties, in `quint/README.md`, are `ReplayReflectsCut` ("A recovery loads only acknowledged entries, and every checkpoint entry it does not load is excluded by a whole tombstone or superseded by a later level") and `Retained` ("Every entry live at the last durable block recovers unless a whole tombstone excludes it, a later level superseded it after its removal, a block of its suffix before its insert is not intact on the medium, or a block of its own insert is not intact"). `crates/kestrike/src/storage/recovery/delta_replay.rs`, the module's documentation: "FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a whole record of any suffix excludes its" identity, and "NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it are named as dropped." An acknowledged record behind a hole that the replay classes as the tail is lost as the unflushed tail, which the section on losses states; the suffix bounds how many records that can be (`crates/kestrike/src/storage/recovery/suffix.rs`, REFUSE-BEFORE-ACK: "`uncertified` blocks past the certified end, so the records a replay could count as unflushed tail stay bounded"). Rests on DURABLE, END-self, EXPIRY-CLOCK, STORE-CONTRACT, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. | The successor's recovery replays the suffix chain. `quint/README.md`, the suffix model: host loss keeps the open block and every unlanded attempt from the successor, and the successor's fence ends the "attempts, and its recovery replays the checkpoint and then every suffix of" the chain from the cut; `Retained`, `ReplayReflectsCut` and `UncertifiedBounded` ("The head runs at most `UNCERTIFIED` blocks past the certified end, so the acknowledged records a replay could count as an unflushed tail stay bounded") state what recovers. Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK, STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. | `quint/README.md`, the suffix model's `HandoffCutIsExact`: "The recovery after a planned transfer loads exactly the membership at the withdrawal, the drain's checkpoint and its sealed suffix certified through the head", "unless a fault damaged a block from the cut to the head and the replay reports damage"; and `TransferAtCertifiedHead`: "The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block". `crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE: "W3: the newest suffix position is settled at the certified end, and the record's own-session suffix is" certified at that end or, where the record holds no suffix, the record's cut is at that end. The section on the membership at the withdrawal names what the target's load omits beside the model's property. Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK, STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. |
-| An acknowledged invalidation | The versions that the INVALIDATE names stay out. `crates/kestrike/src/storage/cache/coverage.rs`, the module's invariants: "ACK-ON-COMMIT: [`Fencing::cover_page`] returns [`Progress::Done`], the INVALIDATE's acknowledgment point, only on" the acknowledged success of its own compare-and-swap of the coverage page. `crates/kestrike/src/failover/restart.rs`, step 9: "Fence every coverage page under the new session (`Fencing::fenced`), so the acknowledged invalidations" "precede the tenure's service". `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: the load omits a "`(key, version)` the tenure's fenced coverage covers". The owner's removal reaches further than the versions that the INVALIDATE names (`crates/kestrike/src/net/owner.rs`, `Owner::invalidate_interval`: "Removal ends every version of `key`, treating versions outside `interval` as hidden evictions"); a version outside them is a removed entry, under the row of an acknowledged mutation. Rests on STORE-CONTRACT. | `crates/kestrike/src/storage/cache/coverage.rs`, CARRY-FORWARD: every INVALIDATE an "earlier tenure acknowledged is in a successor's coverage once the successor fenced every page". `crates/kestrike/src/failover/takeover.rs`, step 9: the takeover fences every coverage page under the new session, "so the acknowledged invalidations precede the tenure's service". `quint/README.md`, the coverage model's `FencedCoverageComplete`: "A tenure that fenced every page covers every INVALIDATE an earlier tenure acknowledged." Rests on STORE-CONTRACT. | `crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE: "W4: the newest coverage reading, fed after mutations stopped, shows no write that can still be acknowledged". The drain acknowledges nothing it still holds (`crates/kestrike/src/net/owner.rs`, `Owner::drain`: "Entering `DrainStage::Mutations` drops the held INVALIDATEs unacknowledged"), and the target fences every coverage page in its own restart, as across a crash. Rests on STORE-CONTRACT. |
-| A published checkpoint | The recovery reads the slot that the store names, and that slot holds the published capture. `crates/kestrike/src/storage/checkpoint.rs`, the module's invariants: "`RootNamedByStore`: [`SlotReader`] reads only the slot `ck` names and the delta blocks of the record's ancestry"; `ReservedBeforeWrite`: "so no unit of a slot the store may name is written (`SlotNotOverwrittenWhileNamed`)"; `VerifiedBeforePublish`: "so a published slot names the whole cut". `quint/README.md`, the prefix model: `NamedSlotHoldsItsCapture` ("The slot the store names holds the units of the capture its Publish published.") and `NoStaleLoad` ("A warm recovery loads the named capture's own units."). Rests on DURABLE, END-self, EXPIRY-CLOCK, STORE-CONTRACT, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. | `quint/README.md`, the preservation model: `Retained` ("Every possibly named cut's rows and eligible payloads, and outside a store restoration the named cut's, are on the media or on a damaged unit (retention across host loss)."), `LossIsFaultLocal` ("Recovery loads every eligible entry of the cut whose row unit and payload unit are undamaged."), `NoResurrection` ("Recovery loads only entries eligible at the cut, and no entry a later fill of its key superseded.") and `RecoveredInstalled` ("Recovery installs exactly the entries it reports recovered."). The model's index states the condition: "BGR is qualified at the stated bounds, conditional on `END`, NEW-EXCLUSION," "DURABLE and EXPIRY-CLOCK, on RESTORE for the rollback cases, and on the durable" "lineage registrant set the fence reads from tenure arithmetic". The model's recovery checks each payload unit, and the warm load reads none. The model's journal holds tombstones alone, and the code's replay also applies each whole INSERT that stands before its suffix's first hole, an entry that the rows of the cut do not name. The section on the eligible membership names both differences. Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK, STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. | `crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE: "W1: the tenure's possibly named set settled to the record's checkpoint" and "W2: the record names the checkpoint of this drain's acknowledged Publish". `quint/README.md`, the suffix model's `TransferFollowsPublish`: "At the planned transfer the exit has published its checkpoint after fills stopped". The transfer write keeps what the recovery reads: `quint/README.md`, the tenure model's handoff schedule, says that it keeps the shard record's "checkpoint, cut and suffix chain, which the suffix model's recovery reads" "unchanged; no Quint case checks that premise, which the transfer writer's Rust" tests carry. Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK, STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. |
+| An acknowledged mutation | A whole record that stands before its suffix's first hole replays at the restart's recovery, whether or not its writer saw the completion of its block. The suffix model states its properties for a successor (`quint/README.md`, the suffix model: the successor's fence ends the "attempts, and its recovery replays the checkpoint and then every suffix of" the chain from the cut); this cell applies them to the restart because the restart stages the same warm bootstrap (`crates/kestrike/src/storage/volume/warm.rs`, SOURCE-LICENSES: the source names what "a restart's or takeover's acknowledged write committed"). The properties, in `quint/README.md`, are `ReplayReflectsCut` ("A recovery loads only acknowledged entries, and every checkpoint entry it does not load is excluded by a whole tombstone or superseded by a later level") and `Retained` ("Every entry live at the last durable block recovers unless a whole tombstone excludes it, a later level superseded it after its removal, a block of its suffix before its insert is not intact on the medium, or a block of its own insert is not intact"). `crates/kestrike/src/storage/recovery/delta_replay.rs`, the module's documentation: "FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a record that decoded whole of any suffix" "excludes its identity whatever the holes: a tombstone depends on no other record, and an identity names one" incarnation, and "NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it, each in a whole record" "that passes its own checks, are named as dropped." For the exception that a REPLACE made to FRONTIER at `b36a341437d3` and `399ab7e0`, here and in the exclusion table, see the section on the recorded removal. An acknowledged record behind a hole that the replay classes as the tail is lost as the unflushed tail, which the section on losses states; the suffix bounds how many records that can be (`crates/kestrike/src/storage/recovery/suffix.rs`, REFUSE-BEFORE-ACK: "`uncertified` blocks past the certified end, so the records a replay could count as unflushed tail stay bounded"). `Retained` speaks of the entries a replay computes, and that bound of the records a replay could count as tail; neither speaks of what a load installs (`quint/README.md`, the suffix model: "damage hole, so `Retained` and the `RecoveredIntact` exception describe the" "entries a replay computes."). A warm load installs the replay's entries only where it does not refuse, and its conversion omits an entry that the fenced coverage covers, a pair that every later load judges expired too and a binding published live-only (`crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: "RETAINED-OR-REFUSED: each admitted entry is retained, omitted as expired or live-only, or refused. An entry is", "`(key, version)` the tenure's fenced coverage covers, or a record of version 0 whose key the coverage", and "The omission applies alike to a checkpoint entry and to a" "certified suffix's insert."). The section on losses holds both, in the loss of an entry that the load's conversion omits and in the loss of a refused warm load. Rests on DURABLE, END-self, EXPIRY-CLOCK, STORE-CONTRACT, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. | The successor's recovery replays the suffix chain. `quint/README.md`, the suffix model: host loss keeps the open block and every unlanded attempt from the successor, and the successor's fence ends the "attempts, and its recovery replays the checkpoint and then every suffix of" the chain from the cut; `Retained`, `ReplayReflectsCut` and `UncertifiedBounded` ("The head runs at most `UNCERTIFIED` blocks past the certified end, so the acknowledged records a replay could count as an unflushed tail stay bounded") state what the model's recovery loads and bound the records a replay could count as tail. What the successor's warm load installs can be less than the entries a replay computes, as the cell across a crash says. Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK, STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. | `quint/README.md`, the suffix model's `HandoffCutIsExact`: "The recovery after a planned transfer loads exactly the membership at the withdrawal, the drain's checkpoint and its sealed suffix certified through the head", "unless a fault damaged a block from the cut to the head and the replay reports damage"; and `TransferAtCertifiedHead`: "The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block". `crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE: "W3: the newest suffix position is settled at the certified end, and the record's own-session suffix is" certified at that end or, where the record holds no suffix, the record's cut is at that end. The section on the membership at the withdrawal names what the target's load omits beside the model's property. Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK, STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. |
+| An acknowledged invalidation | The versions that the INVALIDATE names stay out. A purge that the owner never acknowledged, sent while the owner was dark, may still read as present behind a warm return: no acknowledged invalidation is lost, and an unacknowledged one is not promised; an INVALIDATE whose coverage write may have committed is the row of an ambiguous outcome. In this record's words the purge is an INVALIDATE, the dark owner one that is down between its crash and its restart, and the warm return a restart whose warm load restores the earlier binding. The boundary UNRECORDED-INVALIDATE, in the section on the fifth exclusion, states the case with every condition, and for a host loss as well: it also requires that the recovery reads no whole record of the removal in the suffixes from the cut and that no checkpoint it loads reflects the removal. The sentence on the purge rests on the decision in `docs/DECISIONS.md` that opens "After a crash or an unplanned host loss". `crates/kestrike/src/storage/cache/coverage.rs`, the module's invariants: "ACK-ON-COMMIT: [`Fencing::cover_page`] returns [`Progress::Done`], the INVALIDATE's acknowledgment point, only on" the acknowledged success of its own compare-and-swap of the coverage page. That place names the acknowledgment point of the coverage layer, and the owner says that `Done` alone acknowledges no entry (`crates/kestrike/src/net/owner.rs`, `Owner::cover_end`: "So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment."). This row uses the owner's point, which the section on words defines, and cites ACK-ON-COMMIT for the committed page write that the owner's acknowledgment follows. `crates/kestrike/src/failover/restart.rs`, step 9: `Fencing::fenced` fences "every coverage page under the new session", "so the acknowledged invalidations" precede the tenure's service. `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: the load omits a "`(key, version)` the tenure's fenced coverage covers". The owner's removal reaches further than the versions that the INVALIDATE names and stops short of the whole key: it ends an object and a fill at version 0 and at every version at or below the interval's high end, and one above it that the key's coverage with the interval in it excludes, and it leaves one at a nonzero version above the high end that this coverage admits (`crates/kestrike/src/net/owner.rs`, `Owner::invalidate_interval`, in the tree that holds this sentence); a removed version outside the interval is a removed entry, under the row of an acknowledged mutation. The acknowledgment confirms the fence of the interval and not that the key is empty. Rests on STORE-CONTRACT. | `crates/kestrike/src/storage/cache/coverage.rs`, CARRY-FORWARD: every INVALIDATE an "earlier tenure acknowledged is in a successor's coverage once the successor fenced every page". `crates/kestrike/src/failover/takeover.rs`, step 9: the takeover fences every coverage page under the new session, "so the acknowledged invalidations precede the tenure's service". `quint/README.md`, the coverage model's `FencedCoverageComplete`: "A tenure that fenced every page covers every INVALIDATE an earlier tenure acknowledged." Rests on STORE-CONTRACT. | `crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE: "W4: the newest coverage reading, fed after mutations stopped, shows no write that can still be acknowledged". The drain acknowledges nothing it still holds (`crates/kestrike/src/net/owner.rs`, `Owner::drain`: "Entering `DrainStage::Mutations` drops the held INVALIDATEs unacknowledged"), and the target fences every coverage page in its own restart, as across a crash. Rests on STORE-CONTRACT. |
+| A published checkpoint | The recovery reads the slot that the store names, and that slot holds the published capture. `crates/kestrike/src/storage/checkpoint.rs`, the module's invariants: "`RootNamedByStore`: [`SlotReader`] reads only the slot `ck` names and the delta blocks of the record's ancestry"; `ReservedBeforeWrite`: "so no unit of a slot the store may name is written (`SlotNotOverwrittenWhileNamed`)"; `VerifiedBeforePublish`: "so a published slot names the whole cut". `quint/README.md`, the prefix model: `NamedSlotHoldsItsCapture` ("The slot the store names holds the units of the capture its Publish published.") and `NoStaleLoad` ("A warm recovery loads the named capture's own units."). Rests on DURABLE, END-self, EXPIRY-CLOCK, STORE-CONTRACT, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. | `quint/README.md`, the preservation model: `Retained` ("Every possibly named cut's rows and eligible payloads, and outside a store restoration the named cut's, are on the media or on a damaged unit (retention across host loss)."), `LossIsFaultLocal` ("Recovery loads every eligible entry of the cut whose row unit and payload unit are undamaged."), `NoResurrection` ("Recovery loads only entries eligible at the cut, and no entry a later fill of its key superseded.") and `RecoveredInstalled` ("Recovery installs exactly the entries it reports recovered."). The model's index states the condition: "BGR is qualified at the stated bounds, conditional on `END`, NEW-EXCLUSION," "DURABLE and EXPIRY-CLOCK, on RESTORE for the rollback cases, and on the durable" "lineage registrant set the fence reads from tenure arithmetic". The model's recovery checks each payload unit, and the warm load reads none. The model's journal holds tombstones alone, and the code's replay also applies each whole INSERT that stands before its suffix's first hole, an entry that the rows of the cut do not name. The section on the eligible membership names these differences. The preservation model's `NoResurrection` rules out the earlier entry after a later fill of its key; the model refuses a refill while the evicted entry's tombstone is pending (`quint/README.md`, Definitions: "a replacement follows its" "predecessor's frontier tombstone, invalidation or expiry."). In the code, if the later fill's REPLACE never lands and its block reads as the unflushed tail, neither half applies, so a successful takeover can restore the earlier checkpoint entry if the rest of the replay keeps it and the warm load does not omit it (`crates/kestrike/src/storage/recovery/delta_replay.rs`, CHECK-BEFORE-APPLY: "and a record" "only when whole"; `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: "Every other admitted entry restores"). Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK, STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. | `crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE: "W1: the tenure's possibly named set settled to the record's checkpoint" and "W2: the record names the checkpoint of this drain's acknowledged Publish". `quint/README.md`, the suffix model's `TransferFollowsPublish`: "At the planned transfer the exit has published its checkpoint after fills stopped". The transfer write keeps what the recovery reads: `quint/README.md`, the tenure model's handoff schedule, says that it keeps the shard record's "checkpoint, cut and suffix chain, which the suffix model's recovery reads" "unchanged; no Quint case checks that premise, which the transfer writer's Rust" tests carry. Rests on DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK, STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2. |
 
 Three notes on the grid, each from a cited place.
 
@@ -235,16 +448,25 @@ Three notes on the grid, each from a cited place.
   "slot on any damaged suffix history". The section on losses states what the code does. A hole that the replay
   classes as the tail is no damaged history in that sense: by itself it refuses no load, as the loss of the
   unflushed tail states.
+- The model and the code differ on a followed suffix. The suffix model's recovery replays every suffix of the
+  chain from the cut, and the code reads a suffix that a later session's suffix follows below its certified end
+  and no further (row `suffix-closed`). The two apply the same records where a tenure's blocks land in LSN order,
+  no block lands behind a recovery, the load that raised the end installed over no damage, and no block that load
+  took for a hole reads whole later. No comparison of traces links the model to the replay, and this record cites
+  no property of the model for a history outside those four conditions.
 - A recovered entry is served under the read's checks (`crates/kestrike/src/storage/mod.rs`, the module's index
   of invariants:
   "IDENTITY-BEFORE-BYTES: a volume read exposes payload bytes only as chunks whose crc32c matched the header's table").
 
 ## The recorded removal
 
-A removal that the suffix recorded leaves its identity out of every recovery that reads the whole record
+A recorded removal excludes its identity when replay decodes its record whole, except that at `b36a341437d3`
+and `399ab7e0` a REPLACE did so only if its new entry passed the reader's limits and session check. The
+module's documentation at the commit this record cites states the rule without that exception
 (`crates/kestrike/src/storage/recovery/delta_replay.rs`, the module's documentation:
-"FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a whole record of any suffix excludes its"
-"identity whatever the holes: a tombstone depends on no other record, and an identity names one incarnation").
+"FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a record that decoded whole of any suffix"
+"excludes its identity whatever the holes: a tombstone depends on no other record, and an identity names one"
+incarnation).
 A removal whose record never reached the medium adds no tombstone, so its entry is not excluded by it: an entry
 that the rows of the cut name stays eligible where no other exclusion of the membership applies
 (`quint/README.md`, the preservation model's definitions: an eviction whose
@@ -278,14 +500,15 @@ so an append or a publication that the suffix refuses was never acknowledged and
 
 | Loss | What is lost | Recorded cause | Stating places |
 | --- | --- | --- | --- |
-| Damage that a recovery reader meets | By the action of the damage's row in the corruption table. | The row's label and, where the table gives the row one, its class label. The rows: the root rows, the activation rows, the `header-` rows, `unit-header`, `unit-chunk`, `unit-data-content`, `unit-count`, `unit-0-counts`, `unit-unread`, `slot-contradiction`, `slot-repeat`, `block-header`, `block-chunk`, `block-content`, `block-unread`, `suffix-damage`, `suffix-tail`, `suffix-dropped`, `guard-refusal`, `attach-unreadable`, `attach-stale-write`, `attach-other-encoding` and `withheld-entry`. | `crates/kestrike/src/storage/recovery/mod.rs`, the corruption table's lead, states the three actions: "`recover` proceeds and loses nothing beyond what the damage destroyed", "`skip` yields nothing from the damaged unit", and "`refuse` ends the load or the attach with a typed outcome and installs nothing". |
-| A checkpoint unit that fails its check | The entries with a checkpoint row on the unit. The load installs the rest and keeps the damage as its loss record. Where failed data units leave no whole entry of the slot, the attach refuses and installs nothing; a torn unit 0 loses no entry. | Rows `unit-header`, `unit-chunk` and `unit-data-content`; the alarm `StaleWrite`; `WarmReport`, with `failed_units` and `first_damage`. | `crates/kestrike/src/storage/recovery/mod.rs`, rows `unit-header` and `unit-chunk`: "The unit adds no row and is listed as failed, the entries with a row on it are lost, and the alarm is `StaleWrite`." and "The attach refuses `Unloadable(StaleWrite)` when the failed data units left no whole entry of the slot."; row `unit-0-counts`: "a torn unit 0 is row `unit-header` or `unit-chunk` and loses no entry". `crates/kestrike/src/storage/checkpoint.rs`, `RootNamedByStore`: such a unit "loses only the entries with a row on it (`LossIsFaultLocal`)". `crates/kestrike/src/storage/volume/warm.rs`, `stage_warm`: a load whose failed units lose "entries installs the rest and keeps its damage as the loss record, which the recovery report carries". `crates/kestrike/src/storage/volume/report.rs`, `WarmReport`: "Loss accounting for a warm bootstrap's slot and its suffix." and, for `failed_units`, "Slot units that failed their identity, crc or content check; the entries with a row on them are lost." |
-| The unflushed tail of a suffix | The acknowledged records from the suffix's first hole on, where the replay classes that hole as the tail. Only the first hole of a suffix takes a class. It is the tail where it lies at or above the certified end, its block did not pass its identity and crc checks, and no block of its suffix behind it passed them. A block that failed its identity or crc check is one such block. A block that the device could not read is another: an unread first hole at or above the certified end is the tail where no block of its suffix behind it passed its checks, and the replay lists its LSN as unread under either class. A first hole below the certified end, one in a block that passed both checks and failed its content, and one with a block of its suffix behind it that passed them are damage; a later hole of the suffix takes no class of its own. The whole records before the hole apply, whether or not their writer saw their completion. An insert behind the hole is absent after the recovery. A removal behind it adds no tombstone, so its entry is not excluded by it: an entry that the rows of the cut name stays eligible where no other exclusion applies, and an entry that a whole INSERT of a suffix brought in recovers under the row of an acknowledged mutation. The class stands apart from the conditions that refuse the warm install. A tail by itself refuses no load, and it does not show that the load installed: a load whose replay lists an unread LSN, or a block at or above its suffix's certified end that verifies under the other block-write encoding, refuses and installs nothing whatever tails it counts, under the loss of a refused warm load. The replay judges by what it reads: a block that landed and was damaged later reads as the tail in the same way, and the load records no damage for it. The slot of a removal in such a block may already be returned, since the rule EXCLUSION-BEFORE-REUSE returns it once the block lies inside the durable prefix; whether it is still held is "not stated". | Row `suffix-tail`; `WarmReport`, with `suffix_tails`, and with `suffix_unread` beside it for an unread first hole. | `crates/kestrike/src/storage/recovery/mod.rs`, row `suffix-tail`: "Any other hole ends the suffix's unflushed tail, and the records before it apply."; row `suffix-damage`: "On a read failure, the replay lists the LSN as unread and treats its block as a hole." and "Damage or an unread LSN blocks installation."; row `attach-other-encoding`: "When a suffix block at or above its suffix's certified end matches the other block-write encoding for the same shard, session and LSN, warm attach returns `Unloadable(OtherEncoding)` before installing data." `crates/kestrike/src/storage/recovery/delta_replay.rs`, NO-SKIP: a "hole below the certified end, in a block that passed its identity and crc checks, or followed by such a block" "of its suffix, which the one-outstanding writer wrote only after it, is damage; any other hole is the tail."; `SuffixReport`, the fields `damage` and `tails`: "The first hole of each suffix that is damage." and "The first hole of each suffix that ends its unflushed tail."; and `SuffixReport::installable`: "The replay entries qualify for installation when `unread`, `damage`, and `other` are all empty." and "Dropped inserts, tails, exclusions, supersessions and withheld entries are the replay's" "outcome and leave the report installable; the warm install still refuses a load with a withheld entry." `crates/kestrike/src/storage/volume/report.rs`, `WarmReport`, the fields `suffix_damage` and `suffix_tails`: "Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail." `crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLimits`: "so the acknowledged records a replay could count as an unflushed tail stay bounded". |
-| An entry that the load's conversion omits | A binding published live-only, and a version that the tenure's fenced coverage excludes though no INVALIDATE named it: every version of a key on a saturated page, the versions inside the hull that replaces a key's intervals, and a version-0 entry whose key the coverage touches. | When the current warm attempt has adopted all its conversion pieces without refusal, it records their total omissions in `WarmReport.omitted`. Each skipped entry adds one, whether for an absent pair, permanent expiry or fenced coverage. Helper completion alone does not update the report. With no destinations the attempt starts at the marks with zero omissions. | `crates/kestrike/src/storage/volume/warm.rs`, `convert`: for an entry that reaches the pair check, conversion counts the absent pair as an omission and skips the entry, as it omits and counts each other kind ("is omitted, and its units stay free"), and `live_only` names the live-only binding: the absent pair "stays live-only: no load can honor its deadline, so every load omits its entry." A refusal before the check does not install it or count that omission. `crates/kestrike/src/storage/cache/coverage.rs`, `Coverage::excludes`, the one rule that FILL admission and warm recovery apply: "A saturated page of `key` excludes every version."; and `Limits`: "The bounds a coverage write keeps: past `intervals` intervals of one key on a page, the key's intervals become" "their hull; past `page_bytes` encoded bytes, the page is written saturated." `crates/kestrike/src/storage/volume/report.rs`, `WarmReport`, the field `omitted`: "Entries the conversion omitted: a portable pair whose deadline lies at or below the earliest bound of the load's" "reading, less one second on a stepped scale, a covered `(key, version)`, or a version-0 entry whose key the" coverage touches; the field's documentation does not name the live-only binding, which `convert` counts with the rest. The expiry check by itself does not omit an entry whose pair the load's reading or sample alone judges expired. Where no other rule of the conversion omits such an entry and the warm attempt that converts it commits, the field `installed` counts it at the commit ("Entries installed at the commit. An entry whose pair the load's reading or sample alone judges expired counts" "here: it installs as a member that reads expired and holds its units."). The fenced coverage omits such an entry where it covers it, as it omits any other. And the conversion gives such an entry the whole second of the load's sample as its deadline, so where that second reaches the `u32::MAX` clamp it has no deadline to give and the pair is withheld. The conversion omits the entry first where the fenced coverage excludes it; otherwise `convert` puts the refusal `Unrestorable` in the helper's result, with the cause `Clock` for an entry of one extent and the cause `Limit` for an entry of other than one extent (`crates/kestrike/src/storage/portable/recovery.rs`, `Recovery::retained`: "Such a pair gets the sample's own whole second, which every later sample of this host has reached: its entry is expired here and its units stay held." and "A sample whose whole second reaches the `u32::MAX` clamp has no such deadline, and the pair is withheld `Overflow`."; `crates/kestrike/src/storage/volume/warm.rs`, `convert`, which judges an entry "by these rules in order": "an entry of other than one extent, a pair withheld for any" "other cause, a malformed pair other than the absent one included, a record length that names no payload within" "`max_units` units, or a record the writer's session does not admit refuses it `Unrestorable`", and whose body gives the cause: "_ if extents.len() != 1 => LoadCause::Limit," "_ => LoadCause::Clock,"; `crates/kestrike/src/storage/portable/reason.rs`, `ClockReason`: "`Other` preserves a provider cause or identifies `BackwardStep` or `Overflow` from a refused pair conversion."). |
-| An entry that the replay supersedes | Among the checkpoint's entries and the inserts that the replay applied: an entry that a later entry of its key supersedes, in replay order, an earlier insert of the same suffix among them; and an entry that shares a payload unit or a slot with an entry of a later level, whether that later entry is itself superseded or not. Only an entry that no whole removal record excludes supersedes another. A later entry that its own whole REMOVE, or the removal half of a whole REPLACE, excludes supersedes nothing, and neither does an insert that the replay dropped behind a hole. The replay drops a superseded entry with no tombstone, and supersession by itself refuses no load. Among suffix entries the replay has not excluded, it compares each pair sharing a payload unit and each earlier claimant of a slot with that slot's latest claimant. For a compared pair of one level, if the earlier entry is superseded the pair withholds neither; otherwise it withholds the earlier entry and withholds the later one unless that later entry is already superseded (`crates/kestrike/src/storage/recovery/delta_replay.rs`, `resolve`, in its body: "if fate[earlier] != 2 {" "(fate[earlier], fate[later]) = (1, fate[later].max(1));"). A withheld entry refuses the load, under the loss of a refused warm load. An entry that nothing supersedes can still be omitted or refused by another check of the load. | `WarmReport`, with `slot_superseded`, for the slot's entries that a suffix entry superseded; the replay's `SuffixReport`, with `superseded`, for each superseded identity of the suffix. The slot's entries withheld for a session that the reader does not admit count in another field, `slot_withheld`: they are no supersession, and they refuse the load. | `crates/kestrike/src/storage/recovery/delta_replay.rs`, ONE-OWNER: "A later entry of a key supersedes earlier" "ones; an entry sharing a payload unit or a slot with an entry of a later level, superseded or not, is" "superseded, because that level's tenure allocated it only after its recovery excluded the earlier owner; two" "entries of one level sharing a unit or slot, neither superseded, are both withheld. Loss stays local to the" entries a fault names, and the withholding is row `withheld-entry`; the same documentation, on a checkpoint entry, which is "superseded exactly when it meets a key, slot or unit of a suffix entry no record excluded, and no checkpoint entry" changes a suffix entry's fate; `keys`, which gives the fate by key with no condition on the level: "`excluded` names, 2 for an entry a later entry of its key that is not excluded supersedes, and 0 otherwise."; `resolve`, which takes no entry that a record excluded: "Keeps at most one owner per key, payload unit and slot among the `entries` [`keys`] did not exclude, by ONE-OWNER," and, in its body, "A later level supersedes; in one level an earlier entry that is not superseded is withheld, and so is its peer."; and `SuffixReport`, the field `superseded`: "Identities a later entry of their key, or of a later level sharing a unit or slot, superseded." `crates/kestrike/src/storage/volume/report.rs`, `WarmReport`, the fields `slot_superseded` and `slot_withheld`, which one comment documents together: "The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit." `crates/kestrike/src/storage/recovery/checkpoint.rs`, `SlotLoad`, gives each field its own sentence: "The slot's entries a suffix entry superseded." and "The slot's entries withheld because the reader does not admit their session." |
+| Damage that a recovery reader meets | By the action of the damage's row in the corruption table. | The row's label and, where the table gives the row one, its class label. The rows: the root rows, the activation rows, the `header-` rows, `unit-header`, `unit-chunk`, `unit-data-content`, `unit-count`, `unit-0-counts`, `unit-unread`, `slot-contradiction`, `slot-repeat`, `block-header`, `block-chunk`, `block-content`, `block-unread`, `suffix-damage`, `suffix-tail`, `suffix-closed`, `suffix-dropped`, `guard-refusal`, `attach-unreadable`, `attach-stale-write`, `attach-other-encoding` and `withheld-entry`. | `crates/kestrike/src/storage/recovery/mod.rs`, the corruption table's lead, states the three actions: "`recover` proceeds and loses nothing beyond what the damage destroyed", "`skip` yields nothing from the damaged unit", and "`refuse` ends the load or the attach with a typed outcome and installs nothing". |
+| A checkpoint unit that fails its check | The entries with a checkpoint row on the unit. The load installs the rest and keeps the damage as its loss record. Where failed data units leave no whole entry of the slot, the attach refuses and installs nothing; a torn unit 0 loses no entry. The load reads the window of a failed unit once more, whole, and compares each unit of it with its first read, by the result of its checks and by the crc32c over all the unit's bytes as read. The class stands where both reads of a unit agree. A unit whose two reads differ, or that either read lacks, counts as unread, and the load holds with its checkpoint named. Two different images of a unit share that crc32c with odds of one in 2^32. The row `slot-contradiction` is an exception: where the slot's intact units contradict each other or unit 0's counts, also by the rows that the decoded units place on a failed or unread unit, the whole slot loads cold with `StaleWrite` and the attach installs nothing, whatever entries the failed units left whole. Two units that name different forms are one such contradiction, over forms 0 and 1, the two forms the decode reads: a data unit that names one of the two counts its form once its identity, its chunk checksum and, on an area of the `Sealed` verdict, its sector stamps pass, also where that unit then fails its own content check alike on both reads. A unit whose two reads differ counts no form, and neither does a data unit that names any other form, which fails its content check under row `unit-data-content`. No build of today writes a slot of two forms: the encode writes form 0 alone. | Rows `unit-header`, `unit-chunk` and `unit-data-content`; the alarm `StaleWrite`; `WarmReport`, with `failed_units` and `first_damage`, and with `unread_units` and `disputed_units` for a unit whose two reads differ. | `crates/kestrike/src/storage/recovery/mod.rs`, rows `unit-header` and `unit-chunk`: "The unit adds no row and is listed as failed, the entries with a row on it are lost, and the alarm is `StaleWrite`." and "The attach refuses `Unloadable(StaleWrite)` when the failed data units left no whole entry of the slot."; row `unit-0-counts`: "A torn unit 0 reads as row `unit-header` or `unit-chunk` and loses no entry." The exception: the same file, row `slot-contradiction`, states the contradictions of a slot's intact units with each other and with unit 0's counts, counts among them that "two intact units name different forms", and says: "The slot loads cold with `StaleWrite`." Row `unit-data-content` of that file places a data unit of an unknown form among the units that fail their content check. `crates/kestrike/src/storage/recovery/checkpoint.rs`, `Context::unit`, records the form of a data unit that names form 0 or 1 behind its header, chunk checksum and sector checks and ahead of its content checks ("A unit with nonzero reserved bytes still contributes to the form tally."), and the module's documentation names the form a build writes: "form 1, one row per extent of an entry, entries in capture order and extents in sequence order. The encode" "writes form 0." `crates/kestrike/src/storage/recovery/compact_unit_tests.rs` holds the case of a data unit that names form 0 in a compact slot and fails its own checks, whose slot loads cold: "fn a_compact_slot_with_a_data_unit_naming_form_0_that_fails_its_checks_loads_cold() {". `crates/kestrike/src/storage/checkpoint.rs`, `RootNamedByStore`: such a unit "loses only the entries with a row on it (`LossIsFaultLocal`)". `crates/kestrike/src/storage/recovery/checkpoint.rs`, CONFIRM-BEFORE-COUNT: "Incorrect bytes in a device read can invalidate checks for multiple units and blocks in that read." and "The decode defers a window whose read failed a unit's check and requests the whole read again"; and the type `Seen`: "pairs a unit's first-read result with the checksum of the full unit". `crates/kestrike/src/storage/volume/warm.rs`, `stage_warm`: a load whose failed units lose "entries installs the rest and keeps its damage as the loss record, which the recovery report carries". `crates/kestrike/src/storage/volume/report.rs`, `WarmReport`: "Loss accounting for a warm bootstrap's slot and its suffix." and, for `failed_units`, "Slot units that failed their identity, crc or content check; the entries with a row on them are lost." |
+| A data unit that the device fails to read | The entries with a checkpoint row on the unit. The class stands for a data unit alone, at a tenure that runs capture passes, where the slot's decoded units hold a whole entry: a slot read that ends in the NVMe status Unrecovered Read Error is followed by a read of each of its units alone, and the unit is lost where one read of it alone and each of `metadata_retries` further ones end in that status and the load has classed fewer units lost than one read window holds. One read window's units may be lost in a load; above that the units stay unread and the start holds, since a device that fails many units at once is no device with a bad unit. The number is assumed. The load installs the rest and counts the unit as unread. No restored entry is served until the tenure's Publish names another slot: a GET of one answers `Contended` meanwhile, a fill reservation refuses `Bootstrapping`, and a store that is away keeps that state until it answers. A tenure whose capture start is refused for every later turn, or for want of a free checkpoint slot, while that Publish is owed and no roll or accepted restart runs ends with a rerun. A start that ends before that Publish leaves the record naming the slot, and the next start reads it again, the unit among it: where the unit then reads, its rows load, and the ended start served none of the slot's entries and took no fill, so no row that returns was superseded by a fill of its key. Behind the Publish no start reads the slot, so no row of the unit returns. Unit 0, a slot whose decoded units hold no whole entry, a unit past the count above, a unit one of whose reads returned bytes, came back short or ended in another status, and a unit at a tenure with no capture policy stay unread, and the load holds as a refused warm load does. Where another check refuses the load beside such a unit, the cold fallback counts the unit as unread and holds. | Row `unit-unread`; `WarmReport`, with `unread_units` and `first_damage`; the alarm row `retention-damage`. | `crates/kestrike/src/storage/recovery/mod.rs`, the corruption table's row `unit-unread`: "The unit adds no row, the entries with a row on it are lost, and the alarm is `Unreadable`." The row's sentences on a lost data unit are later than the commit above and resolve in the tree that holds this record, and so do the names of the code, which this cell gives with no quotation: `Word::grants_recovered` and `Word::fill_refusal` of `crates/kestrike/src/storage/readiness.rs`, `SlotDecode::finish` of `crates/kestrike/src/storage/recovery/checkpoint.rs`, `SlotReader::unreadable` and `LOST_WINDOWS` of `crates/kestrike/src/storage/checkpoint.rs`, and `Duties::start` of `crates/kestrike/src/host/duties_capture.rs`. |
+| The unflushed tail of a suffix | The acknowledged records from the suffix's first hole on, where the replay classes that hole as the tail. Only the first hole of a suffix takes a class. It is the tail where it lies at or above the certified end, its block did not pass its identity and crc checks, and no block of its suffix behind it passed them. A block that failed its identity or crc check is one such block. A block that the device could not read is another: an unread first hole at or above the certified end is the tail where no block of its suffix behind it passed its checks, and the replay lists its LSN as unread under either class. An unread LSN holds the load, and so does an unread unit of the slot: a read that the device fails or that comes back short is not issued again in the same start, and the next start reads anew. One read is an exception, under the loss of a data unit that the device fails to read: a slot read that ends in an unrecovered read error, at a tenure that runs capture passes. A first hole below the certified end, one in a block that passed both checks and failed its content, and one with a block of its suffix behind it that passed them are damage; a later hole of the suffix takes no class of its own. The whole records before the hole apply, whether or not their writer saw their completion. An insert behind the hole is absent after the recovery. A removal behind it adds no tombstone, so its entry is not excluded by it: an entry that the rows of the cut name stays eligible where no other exclusion applies, and an entry that a whole INSERT of a suffix brought in recovers under the row of an acknowledged mutation. So an acknowledged REPLACE behind the hole reverts its key: its insert half is absent, its removal half excludes nothing, and the key's earlier entry serves again where the rows of the cut or a whole INSERT before the hole name it and no other exclusion applies. A REMOVE that the owner wrote for an eviction brings its entry back in the same way. An acknowledged INVALIDATE behind the hole keeps its versions out: its acknowledgment waits on the committed write of its coverage page, and the conversion omits the entries that the tenure's fenced coverage covers, under the loss of an entry that the load's conversion omits. The same coverage refuses a later FILL of a version it covers: the owner ends the FILL's bytes `Revoked` and its publication `Superseded`. The class stands apart from the conditions that refuse the warm install. A tail by itself refuses no load, and it does not show that the load installed: a load whose replay lists an unread LSN, or a block at or above its suffix's certified end that verifies under the other block-write encoding, refuses and installs nothing whatever tails it counts, under the loss of a refused warm load. The replay judges by what it reads: a block that landed and was damaged later reads as the tail in the same way, and the load records no damage for it. The load judges every block by its first completed read. It then issues once more, whole, the read of each suffix's first hole, of each block that verifies under the other block-write encoding, of each block of a failed record check and of the block whose passed checks first class a first hole at or above the certified end as damage, and, where no read of a block failed, each read behind a tail up to the suffix's recorded end or, for a suffix recorded longer than the delta region, the region's end. It compares the two reads of every block those reads hold byte for byte, a block that passed among them. Where all agree, the judgment stands, and the load applies the records of its first reads and no others. A block whose two reads differ, or that either read lacks, counts as unread, and the load holds with its checkpoint named. So one wrong read that fails a check costs a start and no record, and a drop of the checkpoint for a failed check needs two equal failing reads. Where the replay withholds an entry of a suffix, two entries of one tenure on one unit or slot that no later entry supersedes, the load issues once more each read of that suffix's blocks, so a drop of the checkpoint for such an entry needs two equal reads of the suffix. The range behind a tail ends at the recorded end, since an acknowledged record can lie above the certified end by as many blocks as the writer's own `uncertified` allows, and the shard record does not hold that bound. The comparison rests on the premise UNWRITTEN-STABLE of `docs/storage-assumptions.md`: a block that was never written returns the same bytes at each read until it is written. Two limits stay. The same wrong bytes on both reads pass the comparison, and one lasting fault can return them: a first hole at or above the certified end that fails alike twice reads as the tail where no later block of its suffix shows it as damage, and a REPLACE or an eviction's REMOVE in it is lost. A wrong image that fits its checks on a block's only read is applied, as a load with no second read applies it; no session writes one LSN twice with other content, so such an image is a payload that changed on its way and still meets its checksum. A block that returns other bytes at every read holds every start. The slot of a removal in such a block may already be returned, since the rule EXCLUSION-BEFORE-REUSE returns it once the block lies inside the durable prefix; whether it is still held is "not stated". A suffix block that an inheriting tenure's load misread and took for the tail is one that a later load can read, with the removals and inserts it holds, while the block's suffix is the record's last or suffixes of its own session alone follow it (`crates/kestrike/src/storage/recovery/suffix.rs`, REFUSE-BEFORE-ACK: the warm load of such a tenure omits "entries the record keeps and mistakes a suffix block for the unflushed tail."; `crates/kestrike/src/storage/recovery/delta_replay.rs`, CLOSED-TAIL: "Replay reads the ancestry's last suffix, and a" "suffix followed by suffixes of its own session alone, over its whole range."). Where the device fails the read of such a block at that later load, the load installs nothing and holds, and the load that reads the block applies the removals and inserts it holds. An insert it applies names the units its entry held, and the inheriting tenure may have written over them: until that tenure's suffix stands in the record its FILLs publish nothing, but a FILL reserves and writes its payload once the volume is open, ahead of the open's reservation. A read of the applied entry then ends at the header or chunk mismatch it finds, and the key answers missing where the header no longer names its record; the FILL that wrote those units stands in no record. Once a suffix of another session follows the block's suffix in the record, that suffix is closed at its certified end: the replay reads it below that end alone, at that load and at every later one, whether a block at or above the end reads whole, fails a check or cannot be read. The inheriting tenure certifies the end its own load established ahead of its reservation, so the closed blocks are the ones its load left out. An acknowledged fill, REPLACE or eviction's REMOVE that such a load left out at or above the end therefore stays out at every later start: the filled key answers missing, the replaced key answers with its earlier publication where the rows of the cut or a whole INSERT below the end name it, and the evicted entry stays eligible. A GET of an evicted key whose entry stays eligible reads the unit that entry names. Where no later fill took the unit, the GET returns the entry's verified bytes. Where a fill of another key took it, the read ends as a key mismatch at its first extent and the GET answers `Missing`. Where a later version of the same key took it, the read ends as an allocation mismatch and the GET answers `IntegrityError`. Neither mismatch delivers a byte. A fill of such a key that a later tenure admits is a publication of its own. The certified end bounds the replay and is no bound on what its writer acknowledged. An acknowledged INVALIDATE at or above the end keeps its versions out by its coverage page, as behind a tail; the page is then the one holder of that INVALIDATE, since no start reads its REMOVE, and no write of the tree shrinks a page's blocked set. The exclusion holds for the starts of a build with this rule: a build without it reads the suffix over its recorded range, and `docs/runbooks/failover/RB-rollback.md` holds a zone to builds with the rule from its first deploy. The unit capacity adds no refusal for that entry: where the REMOVE of a covered entry stands at or above the end, each later load of a build that holds its unit total to the entries it restores omits that entry again by its coverage, where it reaches the conversion, and counts no unit for it. So the omitted entry causes no `Units` refusal of a load whose successor acknowledged a fill over the freed units, and that fill recovers where the load's other checks pass; no covered version is served. A build without that rule that holds the rule of the closed end counts the entry and can refuse such a load; a build without either reads the suffix over its recorded range, applies the REMOVE and excludes the entry ahead of its count. `docs/runbooks/failover/RB-rollback.md` states the order of those builds as well. An evicted or replaced entry whose removal stands at or above the end and that no coverage excludes is omitted by its pair alone: a load omits it where the pair's deadline lies at or below the earliest bound of the load's reading, less one second on a stepped scale, and a later load whose bound so taken lies below that deadline restores it as a member that reads expired and holds its units. Where fills that hold none of those units stand beside it and the restored units pass the capacity, that load refuses `Units`. It installs nothing and holds with its checkpoint named. A later start whose reading omits the entry again opens and serves the fills, where the load's other checks pass. A start behind a drop opens cold, under the loss of the cold fallback: the record leaves an LSN for a suffix of the refusing tenure, the fallback's clear of the checkpoint commits, and the owner's composition calls the fallback. No deployed composition calls it at this revision (`docs/runbooks/failover/RB-blocker.md`, the section on the cold fallback). No read is served from the restored entry. The stop is a tail of its own cause, `BlockHole::Closed`: it refuses no load, and it adds nothing to the unread count and takes nothing from it. The reader issues no command over a block at or above a closed end: its first reads, their second reads and each reread end at the certified end, which the start takes from the shard record it loads under, ahead of any read. So a block at or above a closed end holds no start, whatever it returns, and stands in no count of missed or unread blocks, while a hole below the end keeps its cause and its second read and a command that fails below the end holds the start. | Row `suffix-tail`; `WarmReport`, with `suffix_tails`, with `suffix_unread` beside it for an unread first hole, and with `disputed_blocks` for a block whose two reads returned other bytes. For a suffix closed at its certified end: row `suffix-closed`; `WarmReport`, with `suffix_closed`, which counts it apart from `suffix_tails`. | `docs/DECISIONS.md`, the section on recovery: "An entry that the conversion omits adds no unit". `crates/kestrike/src/storage/recovery/mod.rs`, row `suffix-tail`: "Any other hole ends the suffix's unflushed tail, and the records before it apply."; row `suffix-closed`: "When a suffix from another session follows in the ancestry, replay reads the earlier suffix only below its certified end (`BlockHole::Closed`)."; row `suffix-damage`: "On a read failure, the replay lists the LSN as unread and treats its block as a hole." and "Damage or an unread LSN blocks installation."; row `attach-other-encoding`: "When a suffix block at or above its suffix's certified end matches the other block-write encoding for the same shard, session and LSN, warm attach returns `Unloadable(OtherEncoding)` before installing data." `crates/kestrike/src/storage/recovery/checkpoint.rs`, `ReplayJob::replay`, which keeps the first bytes of the reads its judgment rests on: "firsts.retain(|read, _| judged.contains(read));"; and `SlotDecode::compare`, which compares them with the second: "if first.is_none() || first != second {". `crates/kestrike/src/storage/recovery/delta_replay.rs`, CLOSED-TAIL: "if a later suffix in the ancestry belongs to a different session, replay stops at the first LSN in" "the earlier suffix's range at or above its certified end."; NO-SKIP: a "hole below the certified end, in a block that passed its" "identity and crc checks, or followed by such a block of its suffix, which the one-outstanding writer wrote only" "after it, is damage; any other hole is the tail."; `SuffixReport`, the fields `damage` and `tails`: "The first hole of each suffix that is damage." and "The first hole of each suffix that ends its unflushed tail."; and `SuffixReport::installable`: "The replay entries qualify for installation when `unread`, `damage`, and `other` are all empty." and, of tails, "Tails, exclusions, supersessions and withheld entries are the replay's" "outcome and leave the report installable; the warm install still refuses a load with a withheld entry." `crates/kestrike/src/storage/volume/report.rs`, `WarmReport`, the fields `suffix_damage` and `suffix_tails`: "Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail." `crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLimits`: "so the acknowledged records a replay could count as an unflushed tail stay bounded". `crates/kestrike/src/net/owner.rs`, the documentation of `Owner::cover_end`: "So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment."; of `Owner::receive_fill`: "returns `ReceiveError::Revoked` before consuming input when the installed fencing's `Fencing::admits` returns `false` for `fill`."; and of `Owner::publish_fill`: "Otherwise, `publish_fill` returns `Superseded` if `coverage` is `Some` and `Fencing::admits` rejects the fill's key and version". `crates/kestrike/src/storage/cache/coverage.rs`, the module's invariants: "ACK-ON-COMMIT: [`Fencing::cover_page`] returns [`Progress::Done`], the INVALIDATE's acknowledgment point, only on". `crates/kestrike/src/storage/volume/suffix_failed_tail_tests.rs`, the case "fn a_failed_last_suffix_block_revives_no_invalidated_key_and_restores_an_evicted_or_replaced_entry()", which holds a failed last block of a suffix to each of the three ends. `crates/kestrike/src/storage/checkpoint_tests.rs`, the case "fn a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end()", and `crates/kestrike/src/net/takeover_history_tests/failed_tail.rs`, the case "fn no_tenure_behind_a_failed_last_block_serves_a_version_its_acknowledged_invalidate_covers()", which hold the reader's commands and the tenures behind a closed end to those ends. `crates/kestrike/src/net/owner.rs`, `read_status`, the arm of a key mismatch at a first extent: "ReadStatus::HeaderMismatch(HeaderMismatch::Key) if !verified => Status::Missing,"; and the arm of every other header mismatch, which begins "ReadStatus::HeaderMismatch(_)" and ends "ReadStatus::ChunkMismatch { .. } => Status::IntegrityError,". `crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs`, the case "fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_behind_the_closed_end()", which holds the read of an evicted key to those two mismatches. |
+| An entry that the load's conversion omits | A binding published live-only, and a version that the tenure's fenced coverage excludes though no INVALIDATE named it: every version of a key on a saturated page, the versions inside the hull that replaces a key's intervals, and a version-0 entry whose key the coverage touches. | When the current warm attempt has adopted all its conversion pieces without refusal, it records their omissions in two counts. Each entry skipped for an absent pair or for fenced coverage adds one to `WarmReport.omitted`, and each entry skipped for permanent expiry alone adds one to `WarmReport.expired`; an entry that the fenced coverage excludes adds to `omitted` whatever its pair reads. The owner's report entry, where it holds a retention account, carries the saturating sum of the two counts as `entries.retention.omitted`. Helper completion alone does not update the report. With no destinations the attempt starts at the marks with zero omissions. | `crates/kestrike/src/storage/volume/warm.rs`, `convert`: for an entry that reaches the pair check, conversion counts the absent pair as an omission and skips the entry, as it omits and counts each other kind ("is omitted, and its units stay free"), and `live_only` names the live-only binding: the absent pair "stays live-only: no load can honor its deadline, so every load omits its entry." A refusal before the check does not install it or count that omission. `crates/kestrike/src/storage/cache/coverage.rs`, `Coverage::excludes`, the one rule that FILL admission and warm recovery apply: "A saturated page of `key` excludes every version."; and `Limits`: "The bounds a coverage write keeps: past `intervals` intervals of one key on a page, the key's intervals become" "their hull; past `page_bytes` encoded bytes, the page is written saturated." `crates/kestrike/src/storage/volume/report.rs`, `WarmReport`, the field `omitted`: "Entries the conversion omitted with an absent pair, with a covered `(key, version)`, or at version 0 with a" "key the coverage touches."; the field `expired`: "The conversion counts each entry it skips for permanent expiry." The expiry check by itself does not omit an entry whose pair the load's reading or sample alone judges expired. Where no other rule of the conversion omits such an entry and the warm attempt that converts it commits, the field `installed` counts it at the commit ("Entries installed at the commit. An entry whose pair the load's reading or sample alone judges expired counts" "here: it installs as a member that reads expired and holds its units."). The fenced coverage omits such an entry where it covers it, as it omits any other. And the conversion gives such an entry the whole second of the load's sample as its deadline, so where that second reaches the `u32::MAX` clamp it has no deadline to give and the pair is withheld. The conversion omits the entry first where the fenced coverage excludes it; otherwise `convert` puts the refusal `Unrestorable` in the helper's result with the cause `Clock`, for an entry of one extent and of any other extent count alike, since its body reads a withheld pair ahead of the extent count (`crates/kestrike/src/storage/portable/recovery.rs`, `Recovery::retained`: "Such a pair gets the sample's own whole second, which every later sample of this host has reached: its entry is expired here and its units stay held." and "A sample whose whole second reaches the `u32::MAX` clamp has no such deadline, and the pair is withheld `Overflow`."; `crates/kestrike/src/storage/volume/warm.rs`, `convert`, which judges an entry "by these rules in order": "an entry of other than one extent, a pair withheld for any" "other cause, a malformed pair other than the absent one included, a record length that names no payload within" "`max_units` units, or a record the writer's session does not admit refuses it `Unrestorable`"; `crates/kestrike/src/storage/portable/reason.rs`, `ClockReason`: "`Other` preserves a provider cause or identifies `BackwardStep` or `Overflow` from a refused pair conversion."). The two counts and their sum: `crates/kestrike/src/storage/volume/warm.rs`, `convert`: "A fence exclusion takes precedence over deadline expiry in the omission count."; `crates/kestrike/src/storage/volume/report.rs`, `WarmReport::left_out`: "self.omitted.saturating_add(self.expired)"; `crates/kestrike/src/failover/report/observed.rs`, `Retention::of`: "omitted: warm.left_out(),". |
+| An entry that the replay supersedes | Among the checkpoint's entries and the inserts that the replay applied: an entry that a later entry of its key supersedes, in replay order, an earlier insert of the same suffix among them; and an entry that shares a payload unit or a slot with an entry of a later level, whether that later entry is itself superseded or not. Only an entry that no whole removal record excludes supersedes another. A later entry that its own whole REMOVE, or the removal half of a whole REPLACE, excludes supersedes nothing, and neither does an insert that the replay dropped behind a hole. The replay drops a superseded entry with no tombstone, and supersession by itself refuses no load. Among suffix entries the replay has not excluded, it compares each pair sharing a payload unit and each earlier claimant of a slot with that slot's latest claimant. For a compared pair of one level, if the earlier entry is superseded the pair withholds neither; otherwise it withholds the earlier entry and withholds the later one unless that later entry is already superseded (`crates/kestrike/src/storage/recovery/delta_replay.rs`, `resolve`, in its body: "if fate[earlier] != 2 {" "(fate[earlier], fate[later]) = (1, fate[later].max(1));"). A withheld entry refuses the load, under the loss of a refused warm load. An entry that nothing supersedes can still be omitted or refused by another check of the load. | `WarmReport`, with `slot_superseded`, for the slot's entries that a suffix entry superseded; the replay's `SuffixReport`, with `superseded`, for each superseded identity of the suffix. The slot's entries withheld for a session that the reader does not admit count in another field, `slot_withheld`: they are no supersession, and they refuse the load. | `crates/kestrike/src/storage/recovery/delta_replay.rs`, ONE-OWNER: "A later entry of a key supersedes earlier" "ones; an entry sharing a payload unit or a slot with an entry of a later level, superseded or not, is" "superseded, because that level's tenure allocated it only after its recovery excluded the earlier owner; two" "entries of one level sharing a unit or slot, neither superseded, are both withheld. Loss stays local to the" entries a fault names, and the withholding is row `withheld-entry`; the same documentation, on a checkpoint entry, which is "superseded exactly when it meets a key, slot or unit of a suffix entry no record excluded, and no checkpoint entry" changes a suffix entry's fate; `keys`, which gives the fate by key with no condition on the level: "`excluded` names, 2 for an entry a later entry of its key that is not excluded supersedes, and 0 otherwise."; `resolve`, which takes no entry that a record excluded: "Keeps at most one owner per key, payload unit and slot among the `entries` [`keys`] did not exclude, by ONE-OWNER," and, in its body, "A later level supersedes; in one level an earlier entry that is not superseded is withheld, and so is its peer," "except that a later entry that is superseded stays superseded."; and `SuffixReport`, the field `superseded`: "Identities a later entry of their key, or of a later level sharing a unit or slot, superseded." `crates/kestrike/src/storage/volume/report.rs`, `WarmReport`, the fields `slot_superseded` and `slot_withheld`, which one comment documents together: "The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit." `crates/kestrike/src/storage/recovery/checkpoint.rs`, `SlotLoad`, gives each field its own sentence: "The slot's entries a suffix entry superseded." and "The slot's entries withheld because the reader does not admit their session." |
 | A refused warm load | Nothing by the refusal itself: the load installs nothing and holds, and the volume and its recovery evidence stay for a later load. A slot that loads cold, a damaged suffix history, an unread unit or block, a refusal of the load guard and a withheld entry each end this way. | The typed refusal `LoadRefusal`, and `LoadCause`, the class of the check that refused: `Saved`, `Limit` or `Clock`. Rows `unit-count`, `unit-0-counts`, `slot-contradiction`, `suffix-damage`, `suffix-dropped`, `guard-refusal`, `attach-unreadable`, `attach-stale-write`, `attach-other-encoding` and `withheld-entry`. | `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: "A refused attempt keeps the volume and its recovery evidence for a later load". `crates/kestrike/src/storage/recovery/mod.rs`, rows `attach-stale-write`, `attach-unreadable`, `suffix-damage` and `guard-refusal`: "The attach refuses `Unloadable(StaleWrite)` and installs nothing.", "The attach refuses `Unloadable(Unreadable)` and installs nothing.", "Damage or an unread LSN blocks installation." and "Nothing loads, and the attach refuses `Unloadable` with the rule". `crates/kestrike/src/storage/recovery/load_guard.rs`, `LoadCause`: "[`LoadCause`] classifies the check that refused a warm load.", with "`Saved` classifies damaged, malformed or contradictory saved state.", "`Limit` classifies saved state that exceeds the reader's storage limits or uses an incompatible" representation, and `Clock`, "The recovery clock's verdict." |
 | The report of the batch load guard | What `guarded_load` reports for a checkpoint whose entries fail the guard as a set: a cold start that loads none of them. At a warm attach the same refusal ends as row `guard-refusal` states, under the loss of a refused warm load. | `EvictCause::Refused` for each entry, then one alarm that names the `LoadRefusal`. The enum's other two causes, `StaleWriteLoss` and `Unreadable`, name a slot unit that failed its check or went unread, and `guarded_load` reports neither. | `crates/kestrike/src/storage/recovery/load_guard.rs`, the module's documentation ("Admission of a recovered checkpoint: a warm start loads every entry, a cold start loads none."), `LoadEvent` ("What a cold start reports: one `Evict` per checkpoint entry, in checkpoint order, then one `Alarm`.") and `EvictCause` ("Why a checkpoint entry was evicted at load.") and `guarded_load` ("otherwise `Cold` with an `Evict { cause: Refused }` for every entry in order followed by `Alarm { refusal }`"). |
-| The cold fallback | What the refused checkpoint held. A committed fallback clear stops naming that checkpoint and its replay ancestry with one exact-version write. A bootstrap over that record takes the cold path; the clear neither erases the payloads nor ensures that a successor opens. | `LoadCause::Saved` or `LoadCause::Limit`, recorded with the load's refusal through `RecoveryStatus::fell_back`. The record is made on two returns of the clear and on no other: its success, and `StoreError::Log`, a failed write of the client's log behind the store's acknowledged commit. It is made only where the owner holds both the refused load and its cause. So the store's acknowledged commit of the clear does not by itself make the record, and the record is not atomic with the clear. An unknown reply, the regression return, and an unwind from the log write after commit produce neither a new fallback refusal-and-cause record nor a held-load status for handover. An unknown reply leaves commitment undecided (UNKNOWN-MAY-COMMIT, in the row STORE-CONTRACT of `docs/storage-assumptions.md`). The handover test arms the store before calling fallback; the clear commits and the client then returns regression. The gated caller reports the unwind as unknown and does not retry the clear. On those three ends the fallback records no cause. If the next incarnation reaches bootstrap over the cleared record, that bootstrap is cold; it can still refuse instead of opening. It can also refuse ahead of the bootstrap: the clear keeps the record's attempt count (`crates/kestrike/src/failover/flip.rs`, `dropped`: "On success, `dropped` clears `read`'s checkpoint, cut and ancestry and preserves every other field."), and a same-host restart refuses in its first step a record whose count stands at its end (`crates/kestrike/src/failover/restart.rs`, `Check::Exhausted`: "Step 1: the shard record's session counters are exhausted, at `g = 2^32 - 1` or `E = ATTEMPTS_MAX`."). Where a clear of unknown reply did not commit, the checkpoint stays named and the attempt has still handed over no status of the held load. On a definite non-commit, fallback returns the held-load status for handover if bring-up withheld one. It does not create a missing status or publish it to the cell itself. What is absent is the fallback's record and its handover; the owner that refused still holds the account of its own load. The clear has further conditions, and every other refused load holds with the shard record unchanged: a load refused with `LoadCause::Clock`, one with no recorded cause, and one of cause `Saved` or `Limit` that fails a condition of the clear. | `crates/kestrike/src/host/fallback.rs`, the module's documentation ("When a bring-up stops before `Live`, [`decide`] evaluates the load's [`Account`]" and "[`fall_back`] calls [`Client::drop_checkpoint`]") and `fall_back` (a "committed drop records the load's refusal and cause in `recovery` with [`RecoveryStatus::fell_back`]"). The function's documentation and its body differ: the documentation speaks of a committed drop, and the body makes the record on the returns `Ok` and `StoreError::Log` alone, where the refused load and its cause are both present ("`StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed."). `crates/kestrike/src/host/fallback_handover_tests.rs`, `a_clear_that_did_not_commit_behind_a_verdict_of_drop_puts_the_held_status_in_the_cell`: "load's refusal and cause at the held target. A clear that commits leaves the cell empty, and so do an unanswered" "write and a log write that fails behind the commit, whose ends show no definite non-commit."; the case finds no recorded pair behind an unanswered write, committed or not, and behind a `Regression` return over a cleared record. `a_second_call_behind_a_log_write_that_unwound_releases_no_status_for_the_cleared_checkpoint` finds the checkpoint cleared and no status released behind a log write that unwound; the body of `fall_back` makes its record behind the clear's return, which an unwind does not reach. `docs/DECISIONS.md`, the section on recovery: "an attempt that itself unwinds is reported as unknown and is not repeated", "A warm load refused with the recorded cause `Saved` or `Limit` clears its shard record's checkpoint, cut and ancestry by one exact-version write", "The clear is issued only where nothing of the device went unread, the tenure's authority and the device's identity stand, the tenure holds its complete coverage fencing, and the cold root decision over the same root pair would reset or format.", "Every other refused load holds with the record unchanged, a load with no recorded cause among them.", and "a cold open gives up only what the refused checkpoint held". |
+| The cold fallback | What the refused checkpoint held. A committed fallback clear stops naming that checkpoint and its replay ancestry with one exact-version write. A bootstrap over that record takes the cold path; the clear neither erases the payloads nor ensures that a successor opens. A cold open over the cleared record also gives up the entries that only the suffixes of that replay ancestry would recover, which the refused checkpoint did not hold. The fallback clears the checkpoint that its caller hands it and no other. That value is the checkpoint the bring-up's load was given, from a source other than the read that the clear conditions on, and none for a load that was given none. Where its caller hands none, or that read names another checkpoint, a drop that would be issued makes no store request and the record keeps the checkpoint it names. | `LoadCause::Saved` or `LoadCause::Limit`, recorded with the load's refusal through `RecoveryStatus::fell_back`. The record is made on two returns of the clear and on no other: its success, and `StoreError::Log`, a failed write of the client's log behind the store's acknowledged commit. It is made only where the owner holds both the load's refusal and its cause. So the store's acknowledged commit of the clear does not by itself make the record, and the record is not atomic with the clear. An unknown reply, the regression return, and an unwind from the log write after commit produce neither a new fallback refusal-and-cause record nor a held-load status for handover. An unknown reply leaves commitment undecided (UNKNOWN-MAY-COMMIT, in the row STORE-CONTRACT of `docs/storage-assumptions.md`). The handover test arms the store before calling fallback; the clear commits and the client then returns regression. The gated caller reports the unwind as unknown and does not retry the clear. On those three ends the fallback records no cause. If the next incarnation reaches bootstrap over the cleared record, that bootstrap is cold; it can still refuse instead of opening. It can also refuse ahead of the bootstrap: the clear keeps the record's attempt count (`crates/kestrike/src/failover/flip.rs`, `dropped`: "On success, `dropped` clears `read`'s checkpoint, cut and ancestry and preserves every other field."), and a same-host restart refuses in its first step a record whose count stands at its end (`crates/kestrike/src/failover/restart.rs`, `Check::Exhausted`: "Step 1: the shard record's session counters are exhausted, at `g = 2^32 - 1` or `E = ATTEMPTS_MAX`."). A restart can also lose its bump to the clear. A request whose outcome is unknown may still commit after the client issues its next request (`crates/kestrike/src/storage/store/client.rs`, SERIAL-ISSUE: "SERIAL-ISSUE: a request whose outcome is unknown may still commit after the client issues the next request."). Where a clear of unknown reply commits between the next incarnation's read of the record and that incarnation's bump, the bump fails its version condition and the restart refuses with no session (`crates/kestrike/src/failover/restart.rs`, BumpAtOwnGeneration: "BumpAtOwnGeneration: the bump conditions on the version of the step-1 read, so it commits only at the"; NoEpochReuse: "NoEpochReuse: the session comes only from the acknowledged success of this attempt's own bump. A failed bump," "a timeout and a lost acknowledgment refuse, and no later read of the shard record licenses proceeding."). Where a clear of unknown reply did not commit, the checkpoint stays named and the attempt has still handed over no status of the held load. On a definite non-commit, fallback returns the held-load status for handover if bring-up withheld one. It does not create a missing status or publish it to the cell itself. What is absent is the fallback's record and its handover; the owner that refused still holds the account of its own load. The clear has further conditions, and every other refused load holds with the shard record unchanged: a load refused with `LoadCause::Clock`, one with no recorded cause, and one of cause `Saved` or `Limit` that fails a condition of the clear. | In `crates/kestrike/src/host/fallback.rs`, the module names the decision ("[`decide`] evaluates the load's [`Account`]") and the clear ("On [`Verdict::Drop`]," "[`fall_back`] calls [`Client::drop_checkpoint`] at most once, with the refused checkpoint its caller hands it," "and calls no writer for a caller that hands none."). The documentation of `fall_back` gives the rule for a drop that reaches the clear: a "drop whose `Client::drop_checkpoint` call returns `Ok` or `Err(StoreError::Log)` records the refusal, the cause" "and the owner's tenure in `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a refused load and" "its cause. Both results follow a clear that the store acknowledged and the client adopted in memory, and" "`Err(StoreError::Log)` reports that the client's log write failed after that adoption." The same documentation names the checkpoint that the drop clears and the two refusals: "`refused` is the caller's value: the checkpoint the bring-up's load was given, from a source other than the" "stored read, and `None` for a load that was given none. The drop clears that checkpoint alone. Where `refused`" "is `None`, a drop that would be issued calls no writer and returns [`Fallback::Refused`] with" "[`Stale::Target`]. Where the stored read names another checkpoint than `refused`, the writer refuses the drop" "ahead of its write, with [`Stale::Target`] on a client it admits. Neither refusal makes a store request, and" "the record keeps the checkpoint it names." The record is made by the helper that `fall_back` calls and not by the body of `fall_back` ("fall_back_owner(gate, owner, &unbrought.exit, decided, refused, clearing)"): `fall_back_owner` makes it on the returns `Ok` and `StoreError::Log` of the clear alone ("if matches!(dropped, Ok(_)" or "Err(StoreError::Log)) {"), and only where the load's refusal and its cause are both present ("if let Some((load, cause)) = owner.refused_load().zip(cause) {" "recovery.fell_back(load.refusal, cause, target);"; its comment: "`StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed."). `crates/kestrike/src/host/fallback_handover_tests.rs`, `a_clear_that_did_not_commit_behind_a_verdict_of_drop_puts_the_held_status_in_the_cell`: "load's refusal and cause at the held target. A clear that commits leaves the cell empty, and so do an unanswered" "write and a log write that fails behind the commit, whose ends show no definite non-commit."; the case finds no recorded pair behind an unanswered write, committed or not, and behind a `Regression` return over a cleared record. `a_second_call_behind_a_log_write_that_unwound_releases_no_status_for_the_cleared_checkpoint` finds the checkpoint cleared and no status released behind a log write that unwound; the body of `fall_back_owner` makes its record behind the clear's return, which an unwind does not reach. `docs/DECISIONS.md`, the section on recovery: "an attempt that itself unwinds is reported as unknown and is not repeated", "A warm load refused with the recorded cause `Saved` or `Limit` clears its shard record's checkpoint, cut and ancestry by one exact-version write", "The clear is issued only where nothing of the device went unread, the tenure's authority and the device's identity stand, the tenure holds its complete coverage fencing, and the cold root decision over the same root pair would reset or format.", "Every other refused load holds with the record unchanged, a load with no recorded cause among them.", and "a cold open gives up only what the refused checkpoint held". The entry of 2026-12-22 of the section on checkpoint and recovery correctness narrows those last words for the suffixes that a clear stops naming: "A cold open behind a committed fallback clear gives up what the refused checkpoint held and the entries that only the suffixes of its replay ancestry would recover." `docs/DECISIONS.md`, the entry of 2026-12-24 of the section on checkpoint and recovery correctness, states the ruled bound of a load over a damaged journal history: "Whole-load refusal is the accepted bound of a damaged journal history, and the ruling states its assumption on the writer, its limit and its cost." |
 
 ## The eligible membership
 
@@ -304,9 +527,9 @@ a fifth, which the section on the fifth exclusion names.
 | --- | --- | --- |
 | An acknowledged invalidation | The coverage page that carries the invalidation's entry. | `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: the load omits a "`(key, version)` the tenure's fenced coverage covers, or a record of version 0 whose key the coverage" touches. |
 | An expiry | The row's deadline, under EXPIRY-CLOCK and under the premises that the row EXPIRY-CLOCK of `docs/storage-assumptions.md` names. | `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: an entry is "omitted only on evidence that it left the retained set or never joined it: a portable pair that every later" load judges expired too. |
-| A tombstone on the frontier at or above the cut's LSN | A whole removal record on the medium. | `crates/kestrike/src/storage/recovery/delta_replay.rs`, the module's documentation: "FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a whole record of any suffix excludes its" identity. |
+| A tombstone on the frontier at or above the cut's LSN | A whole removal record on the medium, in a block that the replay reads. A removal record at or above the certified end of a suffix that a later session's suffix follows excludes nothing (row `suffix-closed`); where it is an acknowledged INVALIDATE's, the coverage page keeps its versions out. | `crates/kestrike/src/storage/recovery/delta_replay.rs`, the module's documentation: "FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a record that decoded whole of any suffix" "excludes its identity whatever the holes: a tombstone depends on no other record, and an identity names one" incarnation. |
 | Accounted damage | A damaged unit, which takes with it every entry with a row or its payload on it. | `quint/README.md`, the preservation model's definitions: "A damage set is the set of entries a damaged unit takes with it". The section on losses gives the code's causes. |
-| An entry whose invalidation has an ambiguous outcome | The decision that the section on the fifth exclusion names. After a crash or a host loss the boundary UNRECORDED-INVALIDATE ends it. At a planned transfer the boundary's point on a planned transfer states what the code does with an INVALIDATE that left no record; how a decision reads that case is "not stated". | No line of code states this exclusion; the section on the fifth exclusion gives the places that carry part of it. |
+| An entry whose invalidation has an ambiguous outcome | The decision that the section on the fifth exclusion names. After a crash or a host loss the boundary UNRECORDED-INVALIDATE ends it. At a planned transfer the boundary's point on a planned transfer discusses an unacknowledged INVALIDATE that removed an object before withdrawal but left neither a committed coverage write carrying its entry nor a record of its removal read whole in the sealed suffix; the decision treats an ambiguous outcome as an invalidation and directs recovery to leave the object out, until a model and a conformance check establish the other reading. If the checkpoint the target loads reflects the removal and replay from the cut does not reinsert the old incarnation, that load omits it; the removal alone does not bar a later FILL. | No line of code states this exclusion; the section on the fifth exclusion gives the places that carry part of it. |
 
 The places differ: the code's load omits two kinds of entry that the model's definition does not name. The
 section on losses holds both, in the loss of an entry that the load's conversion omits.
@@ -327,21 +550,91 @@ The places differ on three more points.
   of a recovery that reads that journal. The code's suffix records an INSERT as well, and the replay applies
   each whole INSERT that stands before its suffix's first hole
   (`crates/kestrike/src/storage/recovery/delta_replay.rs`, the module's documentation:
-  "NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it are named as dropped.";
+  "NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it, each in a whole record"
+  "that passes its own checks, are named as dropped.";
   `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED, speaks of both kinds of entry:
   "The omission applies alike to a checkpoint entry and to a" "certified suffix's insert."). The definition
-  names the payloads that the rows of the cut name, so the eligible membership holds no such entry. What a
-  recovery keeps of one stands in the row of an acknowledged mutation, by the suffix model's `Retained`. A
+  names the payloads that the rows of the cut name, so the eligible membership holds no such entry. The row
+  of an acknowledged mutation cites SOURCE-LICENSES for the history a restart or takeover selects. In the
+  code a failed suffix block read is a hole; later inserts of that suffix in whole records that pass their
+  own checks are named as dropped, and the unread LSN blocks installation
+  (`crates/kestrike/src/storage/recovery/delta_replay.rs`, `records`:
+  "Some(entry) => load.dropped.push(identity_of(&entry)),";
+  `crates/kestrike/src/storage/recovery/mod.rs`, row `suffix-damage`:
+  "Damage or an unread LSN blocks installation."). The row gives the suffix model's `Retained` and
+  `ReplayReflectsCut` for the modeled replay (`quint/README.md`,
+  the suffix model: "`Retained` and the `RecoveredIntact` exception describe the"
+  "entries a replay computes."; `ReplayReflectsCut`: "A recovery loads only acknowledged entries").
+  On restart or takeover a successful warm load reads the checkpoint slot named by the shard record, replays
+  the record's suffix chain from the cut, and installs only the entries left after its admission checks and
+  its omissions for fenced coverage, expiry and live-only bindings
+  (`crates/kestrike/src/storage/checkpoint.rs`, `RootNamedByStore`:
+  "the slot `ck` names and the delta blocks of the record's ancestry";
+  `crates/kestrike/src/storage/recovery/delta_replay.rs`, `patch`:
+  "the suffix's live entries in replay order"; `crates/kestrike/src/storage/volume/warm.rs`, `convert`:
+  "is omitted, and its units stay free"). A
   change of the definition is a decision (`docs/DECISIONS.md`, the decision that defines the eligible
-  membership: "A change of this definition is a decision of this file."). At a planned transfer no such entry
-  stands above the cut, by the suffix model's `TransferFollowsPublish` (`quint/README.md`): at the transfer
-  "every block on the medium from the cut on holds REMOVE records alone: the drain's checkpoint holds every entry the recovery loads, and the suffix past it only removes".
-  That property speaks of a transfer, which follows the drain's own Publish. A planned restart or roll of a
-  tenure whose log stayed closed makes no Publish of its own, and the next tenure there replays the certified
-  predecessor suffixes above the cut, each whole INSERT before a suffix's first hole among their records
-  (`crates/kestrike/src/failover/planned/machine.rs`, UNOPENED:
-  "UNOPENED: a restart or roll with no Publish of its own, by a tenure whose log stayed closed since its open"
-  and "tenure replays the checkpoint and the certified predecessor suffixes this tenure loaded (`HandoffCutIsExact`).").
+  membership: "A change of this definition is a decision of this file."). At a planned transfer the code stops
+  fills ahead of the drain's capture pass. Before the deadline the machine returns `Step::StopFills` on its
+  first record in `Received` if the shard, generation, owner and attempt counter match, that counter has room
+  for both the transfer's bump and the target's restart bump and the record names the target as standby; it
+  returns `Step::Capture` on a later clock input before the deadline in `FillsStopped` if it has not yet asked
+  for capture (`crates/kestrike/src/failover/planned/machine.rs`, `Planned::draining`:
+  "(State::FillsStopped, Input::Clock(_)) if !self.capturing =>"; `refusal`:
+  "ExitKind::Transfer { target } => record.standby == Some(target),"; `budgeted`:
+  "ExitKind::Transfer { .. } => 2,"; `Step::Capture`:
+  "Start a capture pass with the planned-restart and fill-stopped flags set, and Publish its checkpoint.").
+  When a shard and volume view submitted after the ledger accepts the transfer request returns both records,
+  with capture starts enabled, the duties' open state other than `Open::Stopped` and the target enrolled on the
+  active volume, the duties perform the stop as a drain of the fills; on a later turn they take the capture
+  step, if issued, as a request to start (`crates/kestrike/src/host/duties_roll.rs`, `roll_start`:
+  "Starts the machine of an accepted request from a view submitted after its acceptance",
+  "roll.volume_read && *view > views", "Step::StopFills if !self.capture_runs()" and
+  "Step::StopFills if transfers(&planned) && !roll.standby_enrolled"; `capture_runs`:
+  "(self.capture.as_ref()).is_some_and(|capture| capture.start_at != u64::MAX)" "&& self.open != Open::Stopped"
+  (before using the first view, `roll_start` performs `Step::Resume(Resume::Deadline)` if the turn has reached
+  the capped deadline from receipt: "if now >= received_us.saturating_add(deadline_us)"; for the running
+  drain's deadline see `crates/kestrike/src/failover/planned/machine.rs`, `Planned::draining`:
+  "if self.now_us >= self.deadline_at_us"); `crates/kestrike/src/host/duties_roll.rs`, `roll_turn`:
+  "0 => Some(Input::Clock(now)),"; `perform`:
+  "Step::StopFills => owner.drain(DrainStage::Fills, now)," "Step::Capture => roll.capture = Some(Asked::Start),").
+  The fills stage refuses a fresh PUT BEGIN at fill admission; when the drain leaves open admission after the
+  volume-loss check, it ends each live upload not already draining and leaves an already queued PUT RESULT in
+  place (`crates/kestrike/src/net/owner.rs`, `DrainStage`:
+  "`Fills` rejects PUT BEGIN with `Status::OwnerUnavailable` and terminates unpublished uploads.";
+  `Owner::drain`: "an upload that published keeps its" "queued PUT RESULT."). Besides the checks on the
+  tenure, attempt budget, standby, deadline, floor, suffix and coverage, withdrawal for a transfer requires the
+  record acknowledged by the last certify to name the checkpoint and cut of the drain's acknowledged Publish
+  (`crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE:
+  "W2: the record names the checkpoint of this drain's acknowledged Publish"; `Planned::certified`:
+  "let named = record.checkpoint == Some(checkpoint) && record.cut == cut;"). No cited place of the code says
+  in words that no INSERT stands above the cut at the transfer. Beside the code's order of fill stop, capture,
+  Publish, certify and withdrawal, the suffix model states a
+  bound on its medium: at its transfer this drain has published its checkpoint after fills stopped, and every
+  record in every block whose LSN is at or above the cut is a REMOVE (`quint/suffix.qnt`,
+  `TransferFollowsPublish`:
+  “val TransferFollowsPublish = ev == "transfer" implies (drainPublished and 0.to(J - 1).forall(u =>”
+  “region.get(u).lsn < cut or region.get(u).recs.foldl(true, (rems, r) => rems and r.kind == "rem")))”).
+  This rules out an INSERT there at the modeled transfer; it is not a check of the Rust journal.
+  That property speaks of a transfer, which follows the drain's own Publish. A planned restart or roll can
+  withdraw with no Publish of its own, as a roll raised for no free checkpoint slot does, and it then
+  withdraws over the receipt's checkpoint (`crates/kestrike/src/failover/planned/machine.rs`, `ExitKind::Roll`:
+  "`publish` is false for a roll raised because no"
+  "checkpoint slot is free: that roll skips the capture and the Publish."; THE CUT RULE:
+  "W2: the record names the checkpoint of this drain's acknowledged Publish, or, for a restart or roll that skipped"
+  "the Publish, the receipt's checkpoint;"). Such a drain takes the path that UNOPENED names only where,
+  before any seal is issued, two conditions both hold, and the machine tests each: the drain made no Publish
+  of its own, and the tenure's log stayed closed since its open (`Planned::skips_suffix`:
+  "self.unopened && restarts && self.published.is_none() && !self.seal_issued"; UNOPENED:
+  "UNOPENED: a restart or roll with no Publish of its own, by a tenure whose log stayed closed since its open").
+  Where both hold, the next tenure replays the certified predecessor suffixes above the cut, each whole
+  INSERT before a suffix's first hole among their records (UNOPENED:
+  "tenure replays the checkpoint and the certified predecessor suffixes this tenure loaded (`HandoffCutIsExact`).").
+  Where the log opened, the drain seals and, before it withdraws, either certifies the tenure's own suffix at
+  the settled end or confirms a record with no suffix and its cut at that end (THE CUT RULE:
+  "W3: the newest suffix position is settled at the certified end, and the record's own-session suffix is"
+  "certified at that end, or, when the record holds no suffix at all, the record's cut is at that end.";
+  `crates/kestrike/src/host/lane.rs`, `ran`: "false => checkpoint::confirm(client, &mut possible, &read, own),").
 - The replay drops an entry that a later entry supersedes. The model names the half by key
   (`quint/README.md`, the preservation model's definitions:
   "`NoResurrection` also refuses a recovered entry that a later fill of its" key superseded). In the code a
@@ -355,8 +648,8 @@ The places differ on three more points.
 - The model's recovery checks each payload unit (`quint/README.md`, the preservation model's section on
   barrier-gated reuse: "payload unit separately, so a damaged unit loses only its damage set."). The warm
   bootstrap reads none: its reads stay inside the records layout
-  (`crates/kestrike/src/storage/volume/warm.rs`, READ-ONLY-PREFIX:
-  "then the slot reader's reads, each inside the records layout's slots or delta region; it stages no root write").
+  (`crates/kestrike/src/storage/volume/warm.rs`, READ-ONLY-PREFIX: the slot reader's reads stay inside
+  "the records layout's slots or delta region").
   So the load installs an entry whose payload unit is damaged. A later read of that entry exposes nothing
   from the chunk that fails its check or from any later chunk, and nothing at all where the record header
   fails; the chunks verified ahead of the failed one were handed off
@@ -374,7 +667,7 @@ The places differ on three more points.
 
 The exclusion of an entry whose invalidation has an ambiguous outcome rests on a decision and on no line of
 code: the decision of 2026-12-15 in `docs/DECISIONS.md` that opens
-"An invalidation whose outcome is unknown at a crash or at a transfer". The repository says three things of
+"An invalidation whose outcome is unknown at a crash or at a transfer". The repository says four things of
 the case:
 
 - The model's S excludes acknowledged invalidations only. `quint/README.md`, the cross-model joins: a witness
@@ -384,24 +677,46 @@ the case:
 - The warm load omits an entry that its tenure's fenced coverage covers. `quint/README.md`, the cross-model
   joins: the Rust warm "load omits an entry its tenure's fenced coverage covers" (RETAINED-OR-REFUSED of
   `crates/kestrike/src/storage/volume/warm.rs`).
+- The preservation oracle's judgment is inconclusive where only an unknown outcome removes an entry and no
+  earlier verdict fails the history.
+  `quint/README.md`, the cross-model joins: "and `oracle::preserved` judges"
+  "an entry that only an unknown outcome removes Inconclusive"
+  (`crates/kestrike/src/oracle/preservation.rs`, the module's documentation:
+  "An entry that leaves the set only through a cancelled or timed-out"
+  "publication, replacement or invalidation, which may or may not have"
+  "landed, makes the judgment inconclusive, since the history records no" "evidence that the entry left.";
+  `preserved`, on the order of its verdicts:
+  "The verdict of `check` when it is not a pass; then a `Restart` violation"
+  "naming the first member of a retained set that was neither served nor"
+  "excused, in any activation; then `UnknownExclusion` naming the first"
+  "captured entry that only an unknown outcome removes from a retained set.").
 - The model's index leaves the case open. `quint/README.md`, the cross-model joins: the projection
   "leaves open whether" "a committed, unacknowledged INVALIDATE removes its entry from S".
 
-The decision reads the case as an invalidation. Two rules of the code carry parts of that reading, each for
-what it names; a checkpoint whose capture pass took a snapshot without the object, as a later pass of the
-removing tenure does, carries the removal itself; and one boundary ends the reading after a crash or a host
-loss.
+The decision reads the case as an invalidation. Fenced coverage and a whole removal record each carry what
+they name; a checkpoint that recovery loads can also reflect the INVALIDATE's removal of an incarnation in
+its start-of-pass membership.
+UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
 
 - **Left out by the fenced coverage.** A version is left out after a recovery where the recovering tenure's
-  fenced coverage excludes it: by an acknowledged invalidation, or by a coverage write that committed whether
-  or not it was acknowledged. `crates/kestrike/src/storage/cache/coverage.rs`, the module's invariants:
+  fenced coverage excludes it. A coverage write that commits an invalidation's entry carries its interval
+  forward, whether or not the invalidation was acknowledged, if the successor fences every page under the
+  writer's shard page count and each later write of the page preserves the prior blocked set. Each page write
+  in `crates/kestrike/src/storage/cache/coverage.rs` "keeps the page's fence and"
+  "blocked set at least as large as the value it replaces". The decision in `docs/DECISIONS.md` that opens
+  "An INVALIDATE that was never acknowledged" states the bar at the load and at a later FILL for the committed
+  coverage write alone; when the successor fences every page under the writer's shard page count and this
+  module makes each later write of the page, the bar follows from the quoted invariant and the fencing, load
+  and FILL rules below. The module `crates/kestrike/src/storage/cache/coverage.rs` states:
   "CARRY-FORWARD: a coverage write an earlier tenure submitted either commits before a successor's fence"
   "commits, and the fence's read carries its entry, or fails its version condition".
   `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: the load omits a
   "`(key, version)` the tenure's fenced coverage covers". The same coverage refuses a later FILL of a covered
   version (`crates/kestrike/src/storage/cache/coverage.rs`, `Fencing::admits`:
   "Whether FILL admission may admit `version` of `key`: every page is fenced, the tenure is not withdrawn, and"
-  the coverage does not exclude the version; `quint/README.md`, the coverage model's `NoCoveredResidency`:
+  the coverage does not exclude the version). The coverage model's property speaks of an acknowledged entry
+  alone, so this record cites it for an acknowledged invalidation and not for a coverage write that committed
+  unacknowledged (`quint/README.md`, the coverage model's `NoCoveredResidency`:
   "No resident FILL is an entry that its tenure or an earlier one acknowledged.").
 - **Left out by a removal record.** An identity is left out where a whole removal record of it stands in a
   suffix that the recovery reads. Where the tenure's suffix must record every membership change, the
@@ -413,7 +728,8 @@ loss.
   identity, which is one incarnation: the object's key, its allocation, the session of the tenure that wrote
   it and its cache version, which is the version of the resident that was removed, inside the INVALIDATE's
   interval or outside it (`crates/kestrike/src/storage/recovery/delta_replay.rs`, FRONTIER:
-  "identity whatever the holes: a tombstone depends on no other record, and an identity names one incarnation";
+  "excludes its identity whatever the holes: a tombstone depends on no other record, and an identity names one"
+  incarnation;
   `crates/kestrike/src/storage/record/header.rs`, `RecordIdentity`:
   "Who a record belongs to: the object's key, its allocation, the session `g·2^32 + a` of the tenure that wrote it and the object's cache version.").
   What the record lacks is the interval of versions that the INVALIDATE named, and any exclusion of a version
@@ -430,13 +746,13 @@ loss.
   stand in the sealed suffix and no coverage write of theirs committed
   (`crates/kestrike/src/net/owner.rs`, `Owner::drain`:
   "Entering `DrainStage::Mutations` drops the held INVALIDATEs unacknowledged").
-- **Left out by a checkpoint whose capture pass took a snapshot without the object.** An object is left out
-  as well where the recovery loads a checkpoint whose capture pass took a snapshot without the object, which
-  is so of a pass that the removing tenure starts behind the removal: that checkpoint omits the
-  object, whether or not the INVALIDATE left a coverage write or a removal record, and the decision on an
-  invalidation whose outcome is unknown holds for it (`docs/DECISIONS.md`, the decision that opens
-  "An INVALIDATE that was never acknowledged":
-  "An object is also left out where the checkpoint that the recovery loads was taken by a capture pass whose snapshot does not hold the object, which is so of a pass that the removing tenure starts behind the removal: that checkpoint omits the object, and the entry of 2026-12-15 on an invalidation whose outcome is unknown holds for it.").
+- **Left out by a checkpoint that reflects the removal.** If the checkpoint this recovery loads captured the
+  membership after this INVALIDATE removed the incarnation, with that removal reflected in its start-of-pass
+  snapshot, the checkpoint omits that incarnation; so does the load if replay from the cut does not reinsert
+  it. Neither a coverage write nor a removal record is
+  needed for that result (`docs/DECISIONS.md`, the decision of 2026-12-17 that opens
+  "After a crash or an unplanned host loss":
+  "Where the pass whose checkpoint the recovery loads captured the membership that this removal left, the entry of 2026-12-15 on an invalidation whose outcome is unknown holds for the removed incarnation at that load.").
   A capture reproduces the membership as it stood when its pass started
   (`crates/kestrike/src/storage/recovery/capture.rs`, the module's documentation:
   "One capture pass reproduces the membership as it stood at `t0`, the `insert_step` reading when the pass started, while insertions and removals continue."),
@@ -447,12 +763,13 @@ loss.
   Such a checkpoint carries the removal and nothing else of the INVALIDATE. It holds no interval of versions
   and refuses no later FILL; the coverage alone refuses one.
   `capture_unpublish` clears the slot's step at every removal, so a pass that the removing tenure starts
-  behind the removal takes a snapshot without the object
+  behind the removal omits that incarnation if it is still absent because of the removal
   (`crates/kestrike/src/storage/capture.rs`, the documentation of `capture_unpublish`:
   "Removes `slot` from the membership without saving it: clears its step word and lowers `eligible` and `member_rows` when the word was nonzero."
   and "Every membership removal ends here"; `crates/kestrike/src/storage/recovery/capture.rs`, the module's
   documentation: "A slot belongs to the snapshot exactly when its step is nonzero and `step <= t0`."); a pass
-  of a later tenure whose own load restored the object holds it again, which is the boundary's own outcome
+  of a later tenure whose own load restored the incarnation, as the boundary allows, holds it again if it is
+  still a member when the pass starts
   (`crates/kestrike/src/storage/capture.rs`, `begin_capture`, which refuses a start while the load runs:
   "An attached volume's unfinished bootstrap can still install restored slots at steps above any `t0` read now.").
   A removal during the pass leaves the object in the published checkpoint where the object was a member when
@@ -464,25 +781,37 @@ loss.
   "an unrecorded member of the snapshot makes the pass unpublishable. A recorded removal lies at or above the"
   "pass's cut, which every record after the start does, so a replay from the cut excludes the member and the"
   "pass stays publishable."). The absence of both does not establish installation.
-- **UNRECORDED-INVALIDATE.** An INVALIDATE that was never acknowledged and left neither a committed coverage
-  write nor a whole removal record is not an invalidation after a crash or a host loss: the earlier version may
-  be served again, with its exact bytes, until the client's resend is acknowledged.
+- **UNRECORDED-INVALIDATE.** After a crash or an unplanned host loss, behind a successful fence of every
+  coverage page and on an installable recovery, an INVALIDATE is not an invalidation where the owner never
+  acknowledged it, no coverage write that carries its entry committed ahead of the successor's fence, the
+  recovery reads no whole record of its removal in the suffixes from the cut, and no checkpoint the recovery
+  loads reflects that removal in its start-of-pass membership. If recovery restores the earlier binding, a
+  reader may again receive that version's exact published bytes. The checkpoint case concerns the snapshot at
+  the start of the pass, not the time its checkpoint published. Restoration from a suffix requires the record
+  that inserted the earlier binding to be whole and ahead of its suffix's first hole. The history of a
+  member that joined behind the capture pass's start
+  is a source reading of the owner as test builds compose it, not an observed history; no attach ran.
+  Applying it to a deployed owner assumes DEPLOYED-COMPOSITION, an external assumption.
   - Consequence: a reader can see a miss in the old tenure and then the earlier bytes after the recovery. The
-    owner removes the object ahead of the coverage write (`crates/kestrike/src/net/owner.rs`,
+    owner removes an object that the INVALIDATE wins over ahead of the coverage write (`crates/kestrike/src/net/owner.rs`,
     `Owner::invalidate_interval`: it "removes `key`'s object and revokes its current attempt" and
     "then holds the entry in the tenure's coverage to block FILL admission").
-  - A fresh resend removes the current mapping before the page write is acknowledged; a new lookup uses the
+  - A fresh resend removes the current mapping, where its version is 0 or lies at or below the resend's high
+    end, before the page write is acknowledged; a new lookup uses the
     mapping then current, and only versions excluded by coverage are barred from returning by that coverage
     (`crates/kestrike/src/net/owner.rs`, `Owner::invalidate_interval`:
     "then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`";
     `crates/kestrike/src/storage/cache/coverage.rs`, `Coverage::excludes`:
     "apply: a nonzero version while an interval of `key` contains it, and version 0, judged by its key, while any"
-    "interval of `key` is held. A saturated page of `key` excludes every version."). A fresh hold removes the
-    current resident without comparing its version; an already held pair need not remove again. A version
+    "interval of `key` is held. A saturated page of `key` excludes every version."). A fresh hold compares
+    the resident's version and the fill's, each under the one hold of the shard gate that acts on it: it
+    removes a resident and ends a fill at version 0 or at or below the interval's high end, and leaves one at a
+    nonzero version above the high end that the key's coverage with the interval in it admits; an already held
+    pair need not remove again. A version
     outside the resulting blocked set is not barred by that set. A new lookup can find it again if a later
-    fill passes admission and the publication checks and is still mapped. Hidden eviction describes the
-    effect (`crates/kestrike/src/net/owner.rs`, `Owner::invalidate_interval`:
-    "Removal ends every version of `key`, treating versions outside `interval` as hidden evictions"); the
+    fill passes admission and the publication checks and is still mapped. A removed version outside the
+    interval is a hidden eviction in effect (`crates/kestrike/src/net/owner.rs`, `Owner::invalidate_interval`,
+    in the tree that holds this sentence); the
     removal's recorded cause, when required, is `Self::Always { .. } => Some(Cause::Invalidate)`
     (`crates/kestrike/src/storage/remove.rs`, `Step::cause`:
     "Self::Always { .. } => Some(Cause::Invalidate),"). A lease that a read
@@ -494,15 +823,17 @@ loss.
     INVALIDATED on, and a client that received none sends it again (`crates/kestrike/src/net/client.rs`,
     `Client::invalidate`: "The client sends the frame once; retrying is the caller's." and
     "so the caller resends with a new `invalidate` call"). A resend is a new INVALIDATE. Where the owner no
-    longer holds the entry of the first one, the resend's removal ends every version of the key, a newer one
-    outside its interval among them (`crates/kestrike/src/net/owner.rs`, `Owner::invalidate_interval`:
-    "Removal ends every version of `key`, treating versions outside `interval` as hidden evictions"); such a
-    version is a removed entry, under the row of an acknowledged mutation.
+    longer holds the entry of the first one, the resend's removal ends the key's object and fill at version 0
+    and at every version at or below its high end, and leaves a newer one at a nonzero version above its
+    interval that the key's coverage still admits (`crates/kestrike/src/net/owner.rs`,
+    `Owner::invalidate_interval`, in the tree that holds this sentence); a removed
+    version outside the interval is a removed entry, under the row of an acknowledged mutation.
   - The boundary is a ruled reading, and its reason has three parts. A recovery rebuilds the membership from
     three things: the fenced coverage pages, the checkpoint it loads and the whole records of the suffix it
     replays. A request that reached none of the three left nothing that a recovery can honor. Dropping an
     eligible object on that
-    evidence would break the invariant that every eligible object survives a recovery with its exact contents.
+    evidence would break the invariant that every eligible object survives a recovery with its exact contents
+    and that each dropped object is accounted to a cause that a stated guarantee names.
     The alternative was weighed and not taken: an invalidation with no visible effect ahead of its durable
     record, in which the owner removes the object from serving only once its removal record is inside the
     durable journal prefix or its coverage write has committed, holds the same invariants at the cost of the
@@ -555,9 +886,9 @@ loss.
       an unread block, or a record still open at its suffix's end, which is damage
       (`crates/kestrike/src/storage/recovery/mod.rs`, row `suffix-damage`:
       "A record still open at the suffix's end is damage.").
-    - A checkpoint whose capture pass took a snapshot without the object, as a pass that the removing tenure
-      starts behind the removal does, published ahead of the crash. The object stays out, by the rule above
-      on such a checkpoint.
+    - The removing tenure started a pass after the removal and published its checkpoint before the crash. If
+      recovery loads that checkpoint, whose snapshot reflects the departure of the removed incarnation, the
+      decision quoted above leaves that incarnation out at that load.
       A removal during the pass leaves the object in the checkpoint the pass publishes if it was a member when
       the pass started: the checkpoint alone does not exclude it by that removal, but replay of the removal's
       whole record from the cut excludes its incarnation
@@ -571,38 +902,72 @@ loss.
       `crates/kestrike/src/storage/volume/warm.rs`, `convert`: "is omitted, and its units stay free"); that
       restoration is an outcome the boundary allows. Where the hole is damage, the load refuses, as
       the first of these inputs states.
-  - At a planned transfer, an object that such an INVALIDATE removed ahead of the withdrawal is out of the
-    membership at the withdrawal by that removal, which the drain's checkpoint and its sealed suffix carry to
-    the target (`HandoffCutIsExact`, in the section on the membership at the withdrawal). That removal does
-    not by itself refuse a later FILL of the INVALIDATE's versions at the target: a removal record refuses no
-    FILL, as the rule on a removal record states. The target's coverage refuses such a FILL where it excludes
+  - This planned-transfer case concerns a removal by the transferring tenure or an earlier removal reflected
+    in the membership it loaded: an incarnation that an unacknowledged INVALIDATE with no committed coverage
+    write
+    carrying its entry removed ahead of the withdrawal is out of the
+    membership at the withdrawal by that removal. The case is an INVALIDATE that left no whole removal record,
+    so the sealed suffix carries nothing of that removal to the target. The drain's checkpoint carries it
+    where the drain's pass starts behind the removal with the incarnation still absent because of it, by the
+    rule above on a checkpoint that reflects the
+    removal. That removal does
+    not by itself refuse a later FILL of the INVALIDATE's versions at the target: such a checkpoint refuses no
+    later FILL, as the rule on it states. The target's coverage refuses such a FILL where it excludes
     the version, and it holds the entries of the INVALIDATEs that the target itself still holds, a resend
     among them, ahead of their acknowledgment (`crates/kestrike/src/storage/cache/coverage.rs`,
     `Fencing::hold`:
     "Adds `entry` to the coverage with no request, so FILL admission refuses its versions while its write waits.").
-    A version that the coverage does not exclude is not admitted by that alone: `Fencing::admits` also needs
-    every page fenced and the tenure not withdrawn, as the rule on the fenced coverage cites, and the PUT
-    core keeps its own checks, its caps among them (`crates/kestrike/src/net/put.rs`, the module's
-    documentation: "The owner's PUT core bounds concurrent uploads by a global PUT cap and a per-peer PUT cap.").
-    How a decision reads the case at a planned transfer is
-    "not stated": the boundary's decision speaks of a crash. Two places
+    A version that the coverage does not exclude is not admitted by that alone. `Fencing::admits` reads the
+    coverage through `Fencing::coverage`, which answers only once every page is fenced and while the fencing
+    holds no latched withdrawal from the coverage pages (`crates/kestrike/src/storage/cache/coverage.rs`,
+    `Fencing::coverage`:
+    "The coverage that FILL admission and residency check against, once every page is fenced and while the"
+    "tenure is not withdrawn.", and in its body
+    "(self.withdrawn.is_none() && self.complete()).then_some(&self.coverage)"; `Withdraw`:
+    "Why a tenure withdraws from its shard's coverage pages. The [`Fencing`] latches every cause [`Fencing::fence`],"
+    "[`Fencing::fence_all`], [`Fencing::cover_page`] and [`Fencing::cover_end`] return after a request or a read.").
+    That latch is the fencing's own. It is not the planned withdrawal of serving authority, which is an event
+    of the owner's authority (`crates/kestrike/src/host/duties_roll.rs`, `withdraw_planned`:
+    "owner.authority_event(Event::Withdraw(Cause::Planned), now);"). With a fencing installed, the PUT core
+    applies the coverage check at a BEGIN and again ahead of the index insert, and it has checks of its own
+    besides, its caps among them (`crates/kestrike/src/net/put.rs`, the module's documentation:
+    "The owner's PUT core bounds concurrent uploads by a global PUT cap and a per-peer PUT cap." and
+    "Coverage: with a fencing installed, a BEGIN starts an attempt only while [`Fencing::admits`] its key and version, and a ready FILL reaches the index insert only when the same check passes again just before it.").
+    The boundary's exception concerns a crash or an unplanned host loss. If the request's outcome is unknown
+    at the planned transfer, the decision named at the start of this section treats it as an invalidation and
+    directs recovery to leave the object out until a model and a conformance check establish the other
+    reading. Two places
     bound the case: the withdrawal waits on the coverage
     (`crates/kestrike/src/failover/planned/machine.rs`, THE CUT RULE:
     "W4: the newest coverage reading, fed after mutations stopped, shows no write that can still be acknowledged"),
     and the drain acknowledges nothing it still holds (`crates/kestrike/src/net/owner.rs`, `Owner::drain`:
     "Entering `DrainStage::Mutations` drops the held INVALIDATEs unacknowledged").
-  - The boundary rests on a decision: the decision of 2026-12-15 in `docs/DECISIONS.md` that opens
+  - The boundary rests on the decision of 2026-12-17 in `docs/DECISIONS.md` that opens
+    "After a crash or an unplanned host loss" for
+    the opening and checkpoint rules, and otherwise on the decision of 2026-12-15 in `docs/DECISIONS.md` that
+    opens
     "An INVALIDATE that was never acknowledged". That decision is a reading of the decision on an invalidation
     whose outcome is unknown, which the head of this section names.
 
 ### The membership that was eligible at the withdrawal
 
 For a planned handoff, the membership that was eligible at the withdrawal is S at the withdrawal, with the
-five exclusions above, by the decision that defines the eligible membership. The fifth holds at a planned
-transfer where the invalidation left a committed coverage write or a whole removal record. An INVALIDATE
-that left neither excludes nothing by the fifth exclusion: the object that the owner removed for it is out of
-the membership by that removal, and the boundary's point on a planned transfer states what the target's FILL
-admission does with its versions; how a decision reads the case is "not stated". `quint/README.md`, the suffix
+five exclusions above, by the decision that defines the eligible membership. At a planned transfer with every
+coverage page fenced and an installable recovery, the fifth holds for what each record names: if a coverage
+write carrying the request's entry committed, the target uses the same shard page count as the coverage writer
+and each later write of that page preserves the prior blocked set, the target's fenced coverage bars versions
+of that key in the request's interval at the load and at a later FILL; a record of this removal read whole in
+the sealed suffix excludes the incarnation it names from the load. For an INVALIDATE of a resident object, a
+required suffix
+must accept the removal record before the clear; a cold, unrequired log permits a clear without a record, and
+a required but unopened log refuses the removal. If the unacknowledged request left neither record for the
+target to read, but the target loads the drain's checkpoint whose pass started with that incarnation still
+absent because the owner had removed it, the snapshot omits it. On the fill-stopped drain history described
+beside `TransferFollowsPublish`, replay from the cut does not reinsert it, so it stays out of the load. The
+checkpoint
+does not bar a later FILL in
+the interval; the boundary points to the coverage and PUT checks. If its outcome is unknown at transfer, the
+decision treats the request as an invalidation, as the fifth exclusion states. `quint/README.md`, the suffix
 model's `HandoffCutIsExact`:
 "The recovery after a planned transfer loads exactly the membership at the withdrawal, the drain's checkpoint and its sealed suffix certified through the head",
 "unless a fault damaged a block from the cut to the head and the replay reports damage".
@@ -617,7 +982,8 @@ path.
 There the certified predecessor suffixes stand above the cut, and the replay applies each whole INSERT that
 stands in one before its first hole. The eligible membership holds no such entry, as the section on the
 eligible membership states: what the next tenure keeps of one stands in the row of an acknowledged mutation,
-and `TransferFollowsPublish`, by which no INSERT stands above the cut, speaks of a transfer alone.
+and `TransferFollowsPublish`, which rules out an INSERT above the cut at the modeled transfer, speaks of a
+transfer alone.
 The places differ: the model's property names no entry that the load's conversion omits, and the target's
 warm load omits a binding published live-only and a version that the fenced coverage excludes though no
 INVALIDATE named it, at a handoff as at every load
@@ -633,16 +999,29 @@ of the conversion omits it and the warm attempt that converts it commits
 "The attempt ends `Unloadable` with the guard's refusal when `verdict` refuses, `Unreadable` when a unit or a"
 suffix block went unread), as the loss of an
 entry that the load's conversion omits states
-(`crates/kestrike/src/storage/volume/report.rs`, `WarmReport`, the field `omitted`:
-"Entries the conversion omitted: a portable pair whose deadline lies at or below the earliest bound of the load's"
-"reading, less one second on a stepped scale, a covered `(key, version)`, or a version-0 entry whose key the"
-coverage touches; the field `installed`: "here: it installs as a member that reads expired and holds its units.").
+(`crates/kestrike/src/storage/volume/report.rs`, `WarmReport`, the field `expired`:
+"The conversion counts each entry it skips for permanent expiry.";
+the field `installed`: "here: it installs as a member that reads expired and holds its units.";
+`crates/kestrike/src/storage/portable/recovery.rs`, `Recovery::retained`:
+"So a deadline at or below the earliest bound, less that second, is `Expired` at every later recovery, and only that pair stays `Expired` here.").
 
 The places differ on one more point: a target that completes its restart and its warm load can hold fewer
 entries than the membership at the withdrawal. A data unit of the checkpoint that fails its check behind the
-withdrawal loses the entries with a row on it. The load installs the survivors and records the loss in
-`WarmReport`. For failed data units it refuses only where they leave no whole entry of the slot. A torn
-unit 0 loses no entry, and an intact unit 0 whose counts fail refuses the slot
+withdrawal, alike on the two reads the load makes of its window, loses the entries with a row on it. The load
+installs the survivors and records the loss in `WarmReport`. For failed data units by themselves it refuses only where they leave no whole entry of the slot.
+A slot whose intact units contradict each other or unit 0's counts loads cold, whatever entries the failed
+units left whole (`crates/kestrike/src/storage/recovery/mod.rs`, row `slot-contradiction`). Two units that
+name different forms are one such contradiction, over forms 0 and 1, the two forms the decode reads
+(the same row: "two intact units name different forms"). A data unit that names one of the two counts its
+form once its identity, its chunk checksum and, on an area of the `Sealed` verdict, its sector stamps pass,
+also where that unit then fails its own content check alike on both reads; a unit whose two reads differ
+counts no form, and neither does a data unit that names any other form, which fails its content check under
+row `unit-data-content`. No build of today writes a slot of two forms:
+the encode writes form 0 alone
+(`crates/kestrike/src/storage/recovery/checkpoint.rs`, the module's documentation:
+"form 1, one row per extent of an entry, entries in capture order and extents in sequence order. The encode"
+"writes form 0."). A torn
+unit 0 loses no entry, and an intact unit 0 whose counts or form fail refuses the slot
 (`crates/kestrike/src/storage/recovery/mod.rs`, rows `unit-count` and `unit-0-counts`:
 "The slot loads cold with `StaleWrite`"). The loss of a checkpoint unit that fails its check, in the section on losses, gives
 the cited places (`crates/kestrike/src/storage/volume/warm.rs`, `stage_warm`: a load whose failed units lose
@@ -650,11 +1029,80 @@ the cited places (`crates/kestrike/src/storage/volume/warm.rs`, `stage_warm`: a 
 That statement stands on two entries of `docs/DECISIONS.md`. The entry of 2026-12-15 on the eligible membership
 takes out of the membership the entries that accounted damage excludes: the membership is the model's set
 "less the entries that an acknowledged invalidation, an expiry, a tombstone on the frontier at or above the cut or accounted damage excludes".
-The entry of 2026-12-15 on a recovery under corruption names the present behavior as provisional:
-"Until that decision the recovery behavior of 2026-12-15 stands". So this record states the behavior of the
-commit it was read at, under a decision that names that behavior as provisional. Under the provisional
-decision, the completed, undamaged handoff load is compared with the withdrawal membership less live-only
-bindings, versions excluded by fenced coverage, and permanently expired pairs. For expiry, the stored deadline
+The entry of 2026-12-15 on a recovery under corruption is completed by the decision of 2026-12-16 in
+`docs/DECISIONS.md`:
+"A recovery that meets damage keeps the behavior that the code had on 2026-12-15, by kind of damage". So this
+record states the behavior of the base branch's last commit of 2026-12-15 (UTC), `b36a341437d3`, as retained
+under corruption by the 2026-12-16 decision in `docs/DECISIONS.md` that opens "A recovery that meets damage",
+subject to the order decided in the `docs/DECISIONS.md` entry at `d0e27e47` that opens
+"The suffix replay excludes the replaced identity of a REPLACE record that decoded whole" (for that order's
+replay outcomes in the production source as test builds compose it: `simulation result` on hand-packed replay
+cases, `verification/obligations.json`, `whole-replace-excludes-its-old-identity-at-a-failed-new-entry`, job
+`workspace`; deployment takes DEPLOYED-COMPOSITION as an `external assumption`). At `b36a341437d3`
+and
+at `399ab7e0`, replay skipped such a REPLACE if its new entry failed the reader's limits or session check;
+under the decision it excludes the old identity first. Both orders leave the damaged history unfit to install.
+In citations
+to places outside the three records, the quoted words stand at that commit except for fifteen groups, which
+the base branch took later. The open qualification and close clause of EXCLUSION-BEFORE-REUSE in
+`crates/kestrike/src/storage/recovery/mod.rs` stand at `399ab7e0`. The words of FRONTIER and NO-SKIP and the
+comment in the body of `resolve`, quoted from `crates/kestrike/src/storage/recovery/delta_replay.rs`, the
+cold fallback row's documentation of `fall_back` on a drop that reaches the clear and, in the point on a host
+loss, the sentence of `grant_lost`'s documentation in `crates/kestrike/src/net/owner.rs` stand at `d0e27e47`
+and not at `399ab7e0`; the quoted REPLACE
+decision stands in `docs/DECISIONS.md` at `d0e27e47`.
+Five groups stand at `083e88a7a736bc3fb42fefe068a1090a154e2264` and not at
+`a73f6c1373601927902bfb386286198f2488ef09`: the
+two quotations of `crates/kestrike/src/failover/reconcile.rs` that name `Reconciler::flip` in a code span,
+where the earlier commits hold a link; the documentation of `CaptureError::NoFreeCheckpointSlot` in
+`crates/kestrike/src/storage/recovery/capture.rs`; in the cold fallback row, the module documentation's
+two lines on the clear, the paragraph of `fall_back`'s documentation on `refused`, the call of
+`fall_back_owner` quoted from the body of `fall_back`, and the line of `fall_back_owner`'s body that pairs
+the refused load with its cause; in the point on a host loss, the fence sentence of FLIP-ENTRY
+in `crates/kestrike/src/failover/zone_loop/replace.rs`; and, in the section on the limit of a tenure's
+captures, the words of `Storage::cut_intact`'s documentation in `crates/kestrike/src/storage/capture.rs` on a
+storage with no attached volume.
+Two groups stand at `b6dc9b3f22bd5035b2211219edddd0c165a8c165` and not at
+`083e88a7a736bc3fb42fefe068a1090a154e2264`: in
+the loss row of a checkpoint unit that fails its check and in the point above on a target that holds fewer
+entries, the sentence of row `unit-0-counts` on a torn unit 0 and the words of row `slot-contradiction` on two
+forms, both of `crates/kestrike/src/storage/recovery/mod.rs`, and the two quotations of
+`crates/kestrike/src/storage/recovery/checkpoint.rs`, on the form tally and on the form the encode writes,
+with the case's name quoted from `crates/kestrike/src/storage/recovery/compact_unit_tests.rs`; and, in the
+loss row of the unflushed tail of a suffix, the sentence of `Owner::receive_fill`'s documentation in
+`crates/kestrike/src/net/owner.rs` on a fill that the installed fencing refuses.
+Four groups stand at the commit this record cites and not at `b6dc9b3f22bd5035b2211219edddd0c165a8c165`: in
+the loss rows of a checkpoint unit that fails its check and of the unflushed tail of a suffix, the five
+quotations of `crates/kestrike/src/storage/recovery/checkpoint.rs` on a load's second read, from
+CONFIRM-BEFORE-COUNT, the type `Seen`, `ReplayJob::replay` and `SlotDecode::compare`, and the case's name
+quoted from `crates/kestrike/src/storage/volume/suffix_failed_tail_tests.rs`; in the loss row of the
+unflushed tail of a suffix, the words on a suffix closed at its certified end, from REFUSE-BEFORE-ACK of
+`crates/kestrike/src/storage/recovery/suffix.rs`, CLOSED-TAIL of
+`crates/kestrike/src/storage/recovery/delta_replay.rs` and the row `suffix-closed` of
+`crates/kestrike/src/storage/recovery/mod.rs`, with the two cases' names quoted from
+`crates/kestrike/src/storage/checkpoint_tests.rs` and
+`crates/kestrike/src/net/takeover_history_tests/failed_tail.rs`; in the same row, the sentence of
+`SuffixReport::installable`'s documentation that opens with the tails; and, in the point on a host loss, the
+three lines of `Reconciler::flip_to`'s documentation on FLIP-FENCE in
+`crates/kestrike/src/failover/reconcile.rs` and the line LEFTOVER-DETACH of
+`crates/kestrike/src/failover/zone_loop/reclaim.rs`.
+The guarantees keep that date unless amended by
+decision; the later wording of the close clause does not move it. At the end of 2026-12-15 (UTC), the date the
+decisions give for the guarantees and the recovery behavior retained by the 2026-12-16 decision in
+`docs/DECISIONS.md` that opens "A recovery that meets damage", the index in
+`crates/kestrike/src/storage/mod.rs` already named the close case and, for a service call that observed
+admission closed under the gate, `reusable` in `crates/kestrike/src/storage/recovery/durable.rs` admitted a
+retired slot at any position exactly when it held no rights; on 2026-12-16 the base branch took the close
+clause that EXCLUSION-BEFORE-REUSE quotes from `crates/kestrike/src/storage/recovery/mod.rs` and later reached
+`399ab7e0`, `d0e27e47`, `a73f6c1373601927902bfb386286198f2488ef09`,
+`083e88a7a736bc3fb42fefe068a1090a154e2264` and `b6dc9b3f22bd5035b2211219edddd0c165a8c165`.
+Independently of the 2026-12-16 decision in `docs/DECISIONS.md` that opens "A recovery that meets damage", the
+completed, undamaged handoff load is compared with the withdrawal membership less live-only bindings, versions
+excluded by fenced coverage, and permanently expired pairs (a reading of the production source as test builds
+compose it, with these external assumptions: DURABLE, END-self, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK,
+STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL and S2 for the handoff cells, GATE-BEFORE-MEDIUM
+for the reads, RESTORE on rollback, CLOCK-PROVIDER and ONE-CONTRACT for warm conversion, and
+DEPLOYED-COMPOSITION for deployment). For expiry, the stored deadline
 must be at or below the earliest bound, reduced by one second to a floor of zero on a stepped scale.
 `HandoffCutIsExact` stays the model's
 property under the model's own faults, which damage blocks of the suffix alone (`quint/README.md`, the suffix
@@ -669,8 +1117,402 @@ assumptions are that row's lists, with what the grid's rules give beside every l
 
 | Event | The guarantee it rests on | Assumptions |
 | --- | --- | --- |
-| After a crash that follows an acknowledged invalidation, the object stays invalidated across restarts and transfers. | The row of an acknowledged invalidation. The coverage only grows (`quint/README.md`, the coverage model's `CoverageNeverDecreases`: "No page's fence or blocked set shrinks across its committed writes"), each next tenure fences every page before it serves (step 9 of `crates/kestrike/src/failover/restart.rs` and of `crates/kestrike/src/failover/takeover.rs`), and the warm load omits what the fenced coverage covers (RETAINED-OR-REFUSED). The same coverage refuses a later FILL of a covered version (`Fencing::admits`, which the section on the fifth exclusion cites). | Those of the row of an acknowledged invalidation. |
-| An invalidation whose outcome is unknown at a crash or at a transfer is treated as an invalidation. | The fifth exclusion. The statement rests on a decision and on no line of code: the decision of 2026-12-15 in `docs/DECISIONS.md` that opens "An invalidation whose outcome is unknown at a crash or at a transfer". The rules of the fifth exclusion, left out by the fenced coverage and left out by a removal record, carry it where the invalidation left a committed coverage write or a whole removal record, each for what it names; a checkpoint whose capture pass took a snapshot without the object, as a later pass of the removing tenure does, leaves the object out, as the rule on such a checkpoint states; and after a crash or a host loss UNRECORDED-INVALIDATE ends it. At a planned transfer the boundary's point on a planned transfer states what the code does with an INVALIDATE that left neither; how a decision reads that case is "not stated". | For the coverage rule, those of the row of an acknowledged invalidation. For the removal record, those of the row of an acknowledged mutation, in the column of the crash, the host loss or the planned handoff that the recovery follows. For the checkpoint whose capture pass took a snapshot without the object, those of the row of a published checkpoint, in the same column. The client's part of UNRECORDED-INVALIDATE. |
-| Over a corrupted or unreadable checkpoint unit or journal block, recovery serves correct bytes alone and accounts each lost object to the damage. | The read's checks (`crates/kestrike/src/storage/mod.rs`, the module's index of invariants: "IDENTITY-BEFORE-BYTES: a volume read exposes payload bytes only as chunks whose crc32c matched the header's table"), the locality of a failed unit's loss (`crates/kestrike/src/storage/checkpoint.rs`, `RootNamedByStore`: "loses only the entries with a row on it (`LossIsFaultLocal`)"), and the rows of the section on losses, which name the cause of each loss. `docs/DECISIONS.md` holds the open question of what a recovery keeps beside the damage: "Whether a recovery under corruption keeps the objects that the damage leaves untouched is decided from evidence". One damaged block is accounted otherwise: where a suffix's first hole is a block at or above the certified end that did not pass its identity and crc checks, with no block of its suffix behind it that passed them, the replay classes the hole as the unflushed tail and not as damage, as the section on losses states. A damaged block behind an earlier hole of its suffix takes no class of its own: the first hole carries the class, and where that hole is damage the load refuses. | Those of the rows of an acknowledged mutation and of a published checkpoint, in the grid's column for the crash, the host loss or the planned handoff that the recovery follows. |
+| After a crash that follows an acknowledged invalidation, the object stays invalidated across restarts and transfers. | The row of an acknowledged invalidation. The coverage only grows (`quint/README.md`, the coverage model's `CoverageNeverDecreases`: "No page's fence or blocked set shrinks across its committed writes"), each next tenure fences every page before it serves (step 9 of `crates/kestrike/src/failover/restart.rs` and of `crates/kestrike/src/failover/takeover.rs`), and the warm load omits what the fenced coverage covers (RETAINED-OR-REFUSED). The same coverage refuses a later FILL of a covered version (`Fencing::admits`, which the section on the fifth exclusion cites). The event speaks of what the owner serves and admits behind the acknowledgment, and of no erasure: the invalidated object's bytes stand on the volume until a later fill is written over their place (`crates/kestrike/src/storage/mod.rs`, a receive writes its extent to the end, "zeroing the bytes from the record's end to the extent's end"), and the coverage page keeps the INVALIDATE's key (`crates/kestrike/src/storage/cache/coverage.rs`, `ENTRY_LEN`: "The bytes of one encoded entry: the 32-byte key, then the interval's low and high bounds"). | Those of the row of an acknowledged invalidation. |
+| An invalidation whose outcome is unknown at a crash or at a transfer is treated as an invalidation. | The fifth exclusion rests on the decision of 2026-12-15 in `docs/DECISIONS.md` that opens "An invalidation whose outcome is unknown at a crash or at a transfer". A coverage write that commits the request's entry carries its interval forward if the successor fences every page under the writer's shard page count and each later write of that page preserves the prior blocked set, as the coverage writer does (see the item on a version left out by the fenced coverage, in the section on the fifth exclusion); the load omits versions the successor's fenced coverage excludes. A record of this removal read whole in the suffixes from the cut excludes the incarnation it names. A loaded checkpoint reflects the removal if its start-of-pass snapshot omits that incarnation as a result of the removal. Neither the removal record nor the checkpoint bars a later FILL by itself. After a crash or an unplanned host loss, behind a successful fence of every coverage page and on an installable recovery, UNRECORDED-INVALIDATE ends the decision's reading for an INVALIDATE that the owner never acknowledged and that reached none of these three inputs. At a planned transfer the boundary states what happens when the unacknowledged INVALIDATE removed an incarnation before withdrawal but left neither a committed coverage write nor a whole removal record in the sealed suffix; if the request's outcome is unknown at that transfer, the decision named in this row directs recovery to leave the object out until a model and a conformance check establish the other reading. | Use the assumptions of the acknowledged-invalidation row for fenced coverage (with the shard record keeping its original page count and each later committed write of the page preserving its prior blocked set), the acknowledged-mutation row for the removal record and the published-checkpoint row for the checkpoint, in the column for the recovery event. The history of a member that joined behind the capture pass's start is a source reading of the owner as test builds compose it, not a run; no attach ran. Applying it to a deployed owner assumes DEPLOYED-COMPOSITION, an external assumption. The client's part of UNRECORDED-INVALIDATE applies. |
+| Over a corrupted or unreadable checkpoint unit or journal block, recovery serves correct bytes alone and accounts each lost object to the damage. | The read's checks (`crates/kestrike/src/storage/mod.rs`, the module's index of invariants: "IDENTITY-BEFORE-BYTES: a volume read exposes payload bytes only as chunks whose crc32c matched the header's table"), the locality of a failed unit's loss (`crates/kestrike/src/storage/checkpoint.rs`, `RootNamedByStore`: "loses only the entries with a row on it (`LossIsFaultLocal`)"), and the rows of the section on losses, which name the cause of each loss. `docs/DECISIONS.md` decides what a recovery keeps beside the damage in its 2026-12-16 entry that opens "A recovery that meets damage keeps the behavior that the code had on 2026-12-15, by kind of damage"; the general refusal order is a reading of the production source as test builds compose it (deployment takes DEPLOYED-COMPOSITION as an `external assumption`), and a `simulation result` is the basis for one atomic-layout case of each of that entry's twelve named corruption-table rows on the simulated device (`verification/obligations.json`, `warm-attach-counts-what-each-corruption-row-installs-and-gives-up`, job `workspace`; DURABLE for completed writes). One damaged block is accounted otherwise: where a suffix's first hole is a block at or above the certified end that did not pass its identity and crc checks, with no block of its suffix behind it that passed them, the replay classes the hole as the unflushed tail and not as damage, as the section on losses states. A damaged block behind an earlier hole of its suffix takes no class of its own: the first hole carries the class, and where that hole is damage the load refuses. | Those of the rows of an acknowledged mutation and of a published checkpoint, in the grid's column for the crash, the host loss or the planned handoff that the recovery follows. |
 | After a planned handoff whose transfer write lands, the successor recovers exactly the eligible membership. | The cells of an acknowledged mutation and of a published checkpoint across a planned handoff: `HandoffCutIsExact`, with THE CUT RULE of `crates/kestrike/src/failover/planned/machine.rs` as the order that the withdrawal keeps. The membership is the one that the section on the membership at the withdrawal defines, with the differences it names. The transfer write preserves the checkpoint, cut and ancestry already in the certified record. The successor must still restart and load; replay, damage and conversion govern what it can install. The model permits a different recovered set only if replay reports damage and an LSN in the half-open interval from the cut to the prior head was damaged (`quint/suffix.qnt`, `HandoffCutIsExact`: "or (damage and damagedLsns.exists(l => l >= cut and l < prior._4)))"). For a target that completes restart and warm load with no failed unit or reported damage, the withdrawal membership stands less live-only bindings, covered versions and permanently expired pairs. The expiry bound is the earliest reading less one second on stepped time, saturating at zero, and the earliest reading itself on smeared time. Separately, a failed data unit costs its rows; only a load that can still commit installs its otherwise eligible survivors, as that section states with the two decisions it stands on. | Those of the two cells. |
-| Where the transfer write is refused or its outcome is unknown, ownership follows the shard record as read after the outcome. | `crates/kestrike/src/host/duties_roll.rs`, TRANSFER-OFF-POLL: after a refused or unknown outcome the duties feed the machine only "the shard record of a view submitted after that outcome: a record naming this tenure ends in one same-host" "restart ([`Rerun::Planned`]), and a later tenure ends [`Exit::Deposed`]". `docs/runbooks/failover/RB-handoff.md`, the section on what the code does: "After a refused or unknown transfer the owner reads the record from a view issued after the outcome: its own" tenure restarts once. `docs/runbooks/failover/RB-unknown-write.md`, the section on what the code does: "A planned transfer write that returns unknown leaves the outgoing owner withdrawn. It reads the shard record" from a view issued after the outcome. A transfer of unknown outcome can still commit behind that read. The restart's own bump settles it where the bump is acknowledged or fails its version condition, and a bump that times out or loses its acknowledgment refuses with no session: `crates/kestrike/src/failover/restart.rs`, NoEpochReuse, says that "the session comes only from the acknowledged success of this attempt's own bump" and that "no later read of the shard record licenses proceeding", and `quint/README.md`, the tenure model's run `handoffUnknownUncommittedRestarts`, that "The reply is lost with the transfer undecided; `h1`'s restart bumps first, the transfer fails its condition on `E`". `quint/README.md`, the tenure model's `NoEmissionAfterTransfer`: "No attempt takes a command action under the tenure it transferred". | STORE-CONTRACT; for the restart's recovery, what the column of a crash names. Where the transfer of unknown outcome committed, the target's recovery is that of the event above. |
+| Where the transfer write is refused or its outcome is unknown, ownership follows the shard record as read after the outcome. | `crates/kestrike/src/host/duties_roll.rs`, TRANSFER-OFF-POLL: after a refused or unknown outcome the duties feed the machine only "the shard record of a view submitted after that outcome: a record naming this tenure ends in one same-host" "restart ([`Rerun::Planned`]), and a later tenure ends [`Exit::Deposed`]". `docs/runbooks/failover/RB-handoff.md`, the section on what the code does: "After a refused or unknown transfer the owner reads the record from a view issued after the outcome: its own" tenure restarts once. `docs/runbooks/failover/RB-unknown-write.md`, the section on what the code does: "A planned transfer write that returns unknown leaves the outgoing owner withdrawn. It reads the shard record" from a view issued after the outcome. A transfer of unknown outcome can still commit behind that read. The restart's own bump settles it where the bump is acknowledged against the transfer's version, not where it merely fails its version condition, and a bump that times out or loses its acknowledgment refuses with no session: `crates/kestrike/src/failover/restart.rs`, NoEpochReuse, says that "the session comes only from the acknowledged success of this attempt's own bump" and that "no later read of the shard record licenses proceeding", and `quint/README.md`, the tenure model's run `handoffUnknownUncommittedRestarts`, that "The reply is lost with the transfer undecided; `h1`'s restart bumps first, the transfer fails its condition on `E`". `quint/README.md`, the tenure model's `NoEmissionAfterTransfer`: "No attempt takes a command action under the tenure it transferred". | STORE-CONTRACT; for the restart's recovery, what the column of a crash names. Where the transfer of unknown outcome committed, the target's recovery is that of the event above. |
+
+## The limit of a tenure's captures
+
+A tenure publishes at most as many captures as the volume's recorded layout has checkpoint slots. Refusing a
+capture at the limit changes no member and is no loss: the section on losses holds no row for it, and no
+object's absence is accounted to it.
+
+- **The limit.** K is the count of checkpoint slots of the volume's recorded layout
+  (`crates/kestrike/src/failover/records.rs`, `Layout`:
+  "The volume's prefix layout: `M` metadata units, `K` checkpoint slots of `S` units, and the entry cap `N_max`."),
+  and a tenure of K slots publishes at most K captures (`crates/kestrike/src/storage/checkpoint.rs`, the
+  module's invariants, `QuarantineUntilBarrier`: "a tenure of `K` slots publishes at most `K` captures").
+  A tenure can publish fewer. A stage is one capture's staged checkpoint. It reserves a slot outside the
+  possibly named set and outside the quarantine (`ReservedBeforeWrite`:
+  "reserves one slot outside the set and the quarantine for one"), and a stage that
+  `StagedCheckpoint::abandon` ends before its Publish is submitted publishes nothing: the call releases the
+  reservation, and the slot is quarantined where a unit write was staged and free otherwise
+  (`QuarantineUntilBarrier`:
+  "and the slot of a staged checkpoint" "abandoned after a unit write, is quarantined for the rest of the tenure";
+  `StagedCheckpoint::abandon`:
+  "Ends the stage. An unpublished stage releases its reservation: the slot is quarantined once a unit write was"
+  "staged and free otherwise."). A stage that is dropped with no such call before its Publish is submitted
+  keeps its reservation, and every later reservation of the tenure is refused (`StagedCheckpoint`:
+  "a stage dropped unpublished keeps its reservation, and every"
+  "later reservation of the tenure refuses `Busy`.").
+  A stage that ends after its Publish was submitted does not by ending change the set: the first submission
+  ended the stage's reservation and entered its slot into the set, and the end of a stage acts only while the
+  set holds that stage's reservation (`PossiblyNamed::consume`:
+  "Ends `staged`'s reservation as its Publish is submitted; the Publish enters the slot into the set.";
+  `PossiblyNamed::release_stage`:
+  "Ends `staged`'s reservation when the set holds it, quarantining its slot when a unit write exposed it.").
+  Apart from a tracked shard-record write that `Client::replace` refuses before calling `Store::write`, which
+  `PossiblyNamed::abandon` removes as described below for a Publish and which the invariant's text leaves out,
+  the set shrinks only on the acknowledged
+  success of one of the tenure's own writes of the shard record, at a version at least the last settled one
+  and with no own write submitted after it still unsucceeded. Until then the set holds the slot of each
+  submitted Publish that the client did not so refuse, beside the slot, if any, that the store named before it
+  (`PossNamedCoversStore`:
+  "`PossNamedCoversStore`: [`PossiblyNamed`] holds every slot the store names or an own shard-record write whose"
+  "outcome is unknown may name. Submitting a Publish adds its slot. The set shrinks only on the acknowledged success"
+  "of an own exact-version write at a version at least the last one a success settled, with no own write submitted"
+  "after it still unsucceeded, and then holds only the slot that write committed over."). That success
+  settles the set: it leaves in the set only the slot that the committed record names, if it names one, and
+  quarantines each dropped slot that the tenure wrote. It settles the set also over an earlier own write that
+  has not succeeded, whatever slot that write named (`PossiblyNamed::succeeded`:
+  "`version` is at least the last settled one and every own write that has not succeeded was submitted before"
+  "`write`, the set becomes `named` alone and every slot it dropped is quarantined; otherwise `write` is marked").
+  A tracked Publish write that `Client::replace` refuses before calling `Store::write` can never commit, and
+  its slot is quarantined when the
+  set no longer holds it (`PossiblyNamed::abandon`:
+  "Removes `write`, which the client refused before sending any request, so it can never commit, and quarantines"
+  "its slot when the set no longer holds it: the stage that wrote the slot may have left attempts on it.").
+  The set still holds the slot where an earlier Publish of that slot was sent
+  (`crates/kestrike/src/storage/checkpoint_tests.rs`,
+  `a_retry_refused_before_sending_keeps_the_slot_an_earlier_sent_write_may_name`:
+  "Set arithmetic over stages reserved directly on one slot: a later Publish of that slot that the client refuses"
+  "before sending keeps the slot an earlier sent Publish may name. An exact retry of one stage is").
+  A Publish's own write settles on the store's acknowledged outcome for it, or on the acknowledged success of
+  a later own exact-version write of the shard record (`crates/kestrike/src/storage/checkpoint.rs`, `publish`:
+  "storage from running between that read and the settlement of this Publish's write: the store's acknowledged"
+  "outcome for it, or the acknowledged success of a later own exact-version write, after which it cannot commit. A").
+  K is reached only where each stage that wrote a unit reaches its Publish and that Publish commits
+  (`QuarantineUntilBarrier`: "Each slot therefore takes at most one" "exposed reservation per tenure"). Under
+  the owner's duties, K is reached only where every capture's Publish settles, except the tenure's last, which
+  can commit with its reply lost and stay unsettled (`publish`:
+  "write whose outcome is unknown stays unsettled when this call returns."). After a Publish's store error
+  the owner's duties settle the set before the next capture start: where the Publish was over a record that
+  already named a checkpoint and no log reopen was owed at completion, no capture starts until a Confirm over
+  a later view's read succeeds, and where
+  it was a first Publish, over a record that named no checkpoint, or a Publish for which the log reopen was
+  still owed, none starts until the open has run again from a later view and confirmed the
+  shard record (`crates/kestrike/src/host/duties.rs`, the module's documentation:
+  "After a Publish over a record that already named a checkpoint ends with a store error, a [`Job::Confirm`] over"
+  "the next view's read settles the set before the next capture start.",
+  "A first Publish over a record that named no checkpoint moves the open from `Opened` back to"
+  "`Opening`, so the suffix opens, and after a store error back to `Viewing`, so the open runs again from the next"
+  and "over the view's layout and named checkpoint, confirms the shard record by the tenure's own exact-version write";
+  `crates/kestrike/src/host/duties_capture.rs`, `Duties::published`:
+  "with the log closed runs its open again after this Publish: from `Opening` when the Publish returns"
+  "`Ok(read)`, and from the view after a store error, as after a first Publish; a Publish refused before any").
+  Where the store error shows the lane's client withdrawn, the tenure ends with no Confirm, so that Publish
+  is the tenure's last (`crates/kestrike/src/host/duties.rs`, the module's documentation:
+  "withdrawn ends the tenure with [`Rerun::Withdrawn`]: the client issues no further request, so the next").
+  The rules of the set alone ask less, since a later write's success settles the set over an earlier write,
+  in the words of `PossiblyNamed::succeeded` above.
+- **The reason.** A slot that the tenure wrote and that leaves the possibly named set is quarantined for the
+  rest of the tenure, because an earlier attempt may still land on it
+  (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`:
+  "a slot this tenure wrote that leaves the set" and "an earlier attempt may still land on it,"). The slot
+  named at the tenure's start goes free when it leaves the set, since no attempt of the tenure reached it (the
+  same rule: "and the slot named at the tenure's" "start, which no attempt of this tenure reached, leaves the set free.";
+  `PossiblyNamed::quarantine_left`:
+  "Quarantines each slot of `before` that the set no longer holds, except the slot named at the tenure's start,"
+  "which goes free."). Against the attempts of earlier tenures, its going free rests on the END premise
+  (`quint/README.md`, the prefix model:
+  "shrink drops; this model adds that exception for the start's slot, which rests"
+  "on the END premise that the tenure's fence ended every earlier attempt."). The start's slot goes free once.
+  The set holds it as the start's slot only while it stays in the set, and once it has left, a capture that
+  writes a unit to it makes it a slot that the tenure wrote (`crates/kestrike/src/storage/checkpoint.rs`,
+  `PossiblyNamed`, the field `fenced`: "The slot named at the tenure's start while it stays in the set."). Each
+  slot takes at most one reservation whose stage wrote a unit, so the start's slot counts among the K
+  (`QuarantineUntilBarrier`: "Each slot therefore takes at most one" "exposed reservation per tenure";
+  `PossiblyNamed::release_stage`: "quarantining its slot when a unit write exposed it.").
+- **At the limit.** A capture start with no free slot is refused before its pass starts, and so before any
+  unit is submitted: the capture start asks the set for a free slot and refuses when it has none
+  (`crates/kestrike/src/storage/checkpoint.rs`, `PossiblyNamed::free_slot`:
+  "A capture start takes `free_slot().is_some()`"
+  "as its `checkpoint_slot_free` and refuses `CaptureError::NoFreeCheckpointSlot` on `false`";
+  `crates/kestrike/src/storage/recovery/capture.rs`, `Capture::start`, among the errors of the function that
+  starts a pass: "`NoFreeCheckpointSlot` if `checkpoint_slot_free` is false."). The placement check refuses a
+  stage in the same state before any unit is submitted (`crates/kestrike/src/storage/volume/placement.rs`, the
+  module's documentation:
+  "The pure checkpoint-slot placement check, which refuses a capture before any unit is submitted when every slot is unavailable or the entry count exceeds `N_max`.").
+  The refusal's documentation names four causes, and the limit is the third. In the first three the caller
+  reported no free slot. The fourth is a storage whose attached volume bound no layout over the storage's
+  metadata units, where a capture start and a proof both refuse
+  (`crates/kestrike/src/storage/recovery/capture.rs`, `CaptureError::NoFreeCheckpointSlot`:
+  "No checkpoint slot can be written. The caller reported none free: a stage holds the reservation, the layout"
+  "fails its floor, or every slot is possibly named or quarantined. Or the storage's attached volume bound no"
+  "layout over the storage's metadata units, so it stages no checkpoint unit and opens no suffix; a capture"
+  "start and a proof both refuse there."; for a proof, the documentation of `Storage::cut_intact` in
+  `crates/kestrike/src/storage/capture.rs` sets a storage with no attached volume under the same refusal, which
+  "covers a storage with no attached volume and an attach that carried no layout or one over other units").
+  The duties reach the fourth cause through no start of theirs: their open stops before it builds a set
+  where the volume admits no layout, by the decision of 2026-12-16 in `docs/DECISIONS.md` that opens
+  "A proof is returned only behind an attach that bound a layout".
+  The duties count a refused start of theirs and report it to the roll, the owner-raised same-host restart at a
+  tenure bound (`crates/kestrike/src/host/duties_capture.rs`, `Duties::captures`:
+  "`refused` counts refused starts"; `bound_refused`:
+  "Reports a refused start or stage to the roll. `bound`, a start with no free checkpoint slot or a stage refused"
+  "for placement, sets [`Duties::roll_due`] and leaves the roll unpublished."). Duties built through both the
+  capture and the roll builders may start a bound roll if its guards hold and no accepted restart or transfer
+  is pending; a roll that starts may resume the tenure before withdrawal
+  (`crates/kestrike/src/host/duties_roll.rs`, `roll_start`:
+  "if let Some((request, received_us, views, cap)) = roll.accepted {"; `perform`: "owner.resume(reason);").
+  Two start conditions are that a record read meets the planned machine's standby condition and the duties'
+  read names that record's checkpoint and cut. A record meets the standby condition where it names a standby
+  or reads `Instance` or `Attached` reach. A record that meets it by its reach alone starts a roll only once
+  the tenure's open is the roll's least period old and the duties hold a composition of the next start
+  (`crates/kestrike/src/host/duties_roll.rs`, `roll_starts`, with `standby_met` of the planned machine).
+  `roll_starts` also asks the tenure's own suffix in the viewed record and room in that record for the
+  restart's bump and for one attempt behind it. ROLL-START names the tenure that rolls
+  (`crates/kestrike/src/host/duties_roll.rs`, the module's invariants:
+  "ROLL-START: a roll starts only for a serving tenure with a capture policy and an idle capture pass, at `Opened`").
+  A tenure whose log stayed closed rolls under a rule of its own, with the reopen still owed, and each such
+  roll follows one exhaustion of the tenure's checkpoint slots (the same invariants:
+  "CLOSED-LOG ROLL: a tenure whose log stayed closed since its open, with the reopen still owed, rolls when the view"
+  and "roll follows one exhaustion of the tenure's checkpoint slots, a refused pass waiting one view period, and").
+  A third rule meets ROLL-START's own-suffix condition for a tenure whose Publish cut at the end of its
+  reserved suffix and so dropped that suffix from the record: with the handoff due, no reopen owed and a
+  checkpoint named in the view, a view that names the read's checkpoint and cut and a duties' read that shows
+  no suffix of the tenure's own meet that condition (the same invariants:
+  "BOUND-CUT ROLL: a Publish whose cut reaches the end of the tenure's reserved suffix drops that suffix from the"
+  "record, and at the tenure's bound the store step leaves the record as that Publish wrote it. With the handoff"
+  "due, a view that names the read's checkpoint and cut and a duties' read that shows the dropped suffix satisfy"
+  "ROLL-START's own-suffix condition."; the same file, `cut_at_handoff`:
+  "&& !self.open_again" "&& record.checkpoint.is_some()").
+  A roll that starts by this rule behind a start refused for no free slot publishes nothing, since that
+  refusal left the roll unpublished, in the words of `bound_refused` above
+  (`crates/kestrike/src/host/duties_roll.rs`, `roll_start`:
+  "let publish = !self.roll_unpublished && !self.open_again;").
+  So a start refused for no free checkpoint slot or a stage refused for placement makes the roll due and does
+  not by itself start it. Where the conditions of none of the three
+  rules hold, no such roll starts, and the flag stays set
+  (`crates/kestrike/src/host/duties.rs`, the module's documentation:
+  "`roll_due`, once set, stays set for the rest of the tenure."). A tenure that gets such a refusal at the
+  limit while the
+  record still names no checkpoint is in that state while the record it views shows no suffix of its own. The
+  record as the tenure's own open left it shows none, since `Duties::begin` requires empty ancestry when no
+  checkpoint is named (`crates/kestrike/src/host/duties.rs`:
+  "let manifest = record.checkpoint.is_some() || record.ancestry.as_slice().is_empty();") and the open asks
+  for no reservation over that record
+  (`crates/kestrike/src/storage/checkpoint.rs`, `open_suffix`:
+  "While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request.");
+  the third rule asks a checkpoint named in the view; and the tenure owes no reopen, which an open owes only
+  where it settled closed on a refused reservation
+  (`crates/kestrike/src/host/duties_roll.rs`, `Duties::unopened`:
+  "holds certified to the end the warm load established: the open settled closed on a refused reservation, which").
+  A roll raised at the limit publishes nothing (`crates/kestrike/src/host/duties.rs`, the module's documentation:
+  "Either placement condition suppresses the roll's Publish for the";
+  `crates/kestrike/src/failover/planned/machine.rs`, `ExitKind::Roll`:
+  "The owner-raised same-host restart at a tenure bound. `publish` is false for a roll raised because no"
+  "checkpoint slot is free: that roll skips the capture and the Publish."). Until a roll starts the tenure
+  serves hits, and a suffix that is open refuses mutations at its bound
+  (`crates/kestrike/src/host/duties.rs`, the module's documentation:
+  "Until a roll starts, the tenure keeps serving hits and its log refuses mutations at the bound."); the next
+  point cites that bound and says what a log that is not open does. Duties with either builder missing start
+  no such roll (the same documentation:
+  "With either builder missing no bound roll starts").
+- **What it costs.** Once every slot but the one that the store names, if it names one, is quarantined, the
+  tenure publishes no later capture: a quarantined slot stays so for the rest of the tenure, in the words of
+  `QuarantineUntilBarrier` that the point on the limit quotes. A capture's Publish writes its cut into the
+  shard record (`crates/kestrike/src/storage/checkpoint.rs`, `VerifiedBeforePublish`:
+  "It writes the proof's suffix cut"), so no later capture of the tenure moves the cut. A suffix that still
+  admits mutations can grow toward its bound in that time
+  (`crates/kestrike/src/storage/recovery/suffix.rs`, BARRIER-GATED-REUSE:
+  "the tenure's LSNs lie below `min(floor, start) + J`"), and a required log that never opened admits none
+  (the same file, `SuffixLog::require`:
+  "recorded once the log opens, and refused `Closed` until then and after a close."). Each of these refusals
+  precedes any change, and so any acknowledgment: the suffix's refusal of a mutation, at that bound or while
+  the log is closed, and the refusal of a reservation (the same
+  file, REFUSE-BEFORE-ACK: "REFUSE-BEFORE-ACK: every refusal precedes any change.";
+  `crates/kestrike/src/storage/checkpoint.rs`, `ReserveRefusal`: "A refusal changes nothing."). A log that
+  nothing requires is in a third state: its fills and removals can proceed with no suffix record, and none
+  meets a
+  refusal of the log (`crates/kestrike/src/storage/capture.rs`, `capture_membership_guard`:
+  "an unrequired log's FILLs and removals proceed unrecorded, as they do with no suffix"). Once its last pass
+  has ended, the log of a tenure at the limit is in that state where no warm install, no returned proof and
+  no open required it, since a capture pass's hold of the log ends with the pass
+  (`crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog`:
+  "A warm install and a proof `cut_intact` returns require the log, so every logical membership"
+  "change is recorded or refused from then on, and the tenure opens it once its record names a checkpoint, which"
+  and "earlier pass [holds](Self::hold) the log required while it runs, so no unrecorded change can release it.";
+  `SuffixLog::hold`:
+  "Ending the" "hold withdraws that requirement and leaves one that [`require`](Self::require) or an open made.");
+  no later capture of the tenure names a change that proceeds so, and such a change is no acknowledged
+  mutation, which the words of this record define as a change whose record the suffix admitted. The capture
+  refusal itself is no loss, by the rule that opens the section on losses. A client can receive PUT RESULT for
+  a later unrecorded fill, yet a restart that reaches bootstrap over a record that still names no checkpoint
+  starts cold and does not restore that fill (`crates/kestrike/src/net/put.rs`, `publish`:
+  "put.reply(serve, None, Kind::PutResult, None, 0);"; `crates/kestrike/src/storage/volume/warm.rs`,
+  `WarmSource::new`: "record naming no checkpoint, whose tenure starts cold").
+- **What would lift it.** An in-tenure barrier that ends the tenure's earlier attempts on a slot
+  (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`: "a longer tenure needs"
+  "an in-tenure barrier that frees the quarantine."). Production runs no such barrier (the same rule:
+  "and no in-tenure barrier ends such attempts."). Under the END premise the next tenure's fence ends those
+  attempts, so a tenure's set starts with no slot quarantined (the same rule:
+  "Under the preservation model's END premise the next tenure's fence"
+  "is that barrier, so [`PossiblyNamed::new`] starts with an empty quarantine"). END is END-self, where the
+  next tenure is a same-host restart that preempts its own key, together with END-foreign, where the next
+  tenure preempts another host's key, by a takeover or by a restart's lineage arm (`quint/README.md`, the
+  preservation model's premises: "`END` in the model is END-self and END-foreign together.";
+  `docs/storage-assumptions.md`, the rows END-self and END-foreign: "At a restart's preempt of its own key"
+  and "At a preempt of another host's key, by a takeover or by a restart's lineage arm"). The rules of the
+  grid on the END premises say where one of the two holds beside the other. END-self and END-foreign stay
+  external assumptions, and the quarantine stays as the code holds it (`docs/DECISIONS.md`, the decision that
+  opens "END-self, END-foreign and NEW-EXCLUSION stay external assumptions":
+  "The quarantine rule of `crates/kestrike/src/storage/checkpoint.rs` and the fence gate of `crates/kestrike/src/storage/volume/fence.rs` stay as they are").
+- **The standing checks.** A test of the set and of the capture start checks the refusal ahead of any unit
+  in a layout of three slots, and it hands the set's own answer to the capture start
+  (`crates/kestrike/src/storage/checkpoint_tests.rs`, `a_capture_with_no_free_slot_refuses_before_any_unit`:
+  "A tenure that starts with a named checkpoint in a three-slot layout settles three captures, the first freeing the"
+  "start's slot for the second, and then every slot is named or quarantined: a capture start refuses `NoFreeCheckpointSlot` before its pass begins, the reservation"
+  "refuses, and neither the record nor any slot changes."; in its body: "possible.free_slot().is_some(),").
+  A test of the duties checks the limit on a serving tenure. It asserts that no slot was staged by two
+  captures, that the staged slots number the layout's slots and the duties' Publish count equals the number of
+  staged slots, and that the roll is then due with no last-step signal showing a handoff and at least one
+  refusal counted
+  (`crates/kestrike/src/host/duties_step_tests.rs`,
+  `a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot`, in its body:
+  "slot {slot} staged by two captures", "the passes used every slot: {slots:?}",
+  "each staged slot took a committed Publish", "assert!(duties.roll_due());",
+  "assert!(!duties.suffix_due().is_some_and(|due| due.handoff));" and
+  "assert!(duties.captures().refused >= Some(1));"). That count holds refused encode dispatches and stages
+  beside refused starts
+  (`crates/kestrike/src/host/duties_capture.rs`, `Duties::captures`:
+  "one a view period while a refusal lasts, and refused encode dispatches and stages."), and a stage refused
+  for placement sets the flag as a start with no free slot does, in the words of `bound_refused` above, so
+  this test does not tell a refused start from a refused stage; the test above carries the refusal of the
+  start.
+  A test runs a roll with no free slot through its restart and checks the roll's kind, which for this trigger
+  publishes nothing, and the attempt of the restart (`crates/kestrike/src/host/duties_roll_tests.rs`,
+  `a_roll_with_no_free_slot_restarts_on_the_named_checkpoint_and_the_certified_suffix`:
+  "assert_rolled(Trigger::Slot);"; `assert_rolled`: "let publish = trigger == Trigger::Handoff;" and
+  "{trigger:?}: the restart runs at E + 1"), and the obligation record that lists the test says that such a roll skips
+  the Publish (`verification/obligations.json`, the record
+  `tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal`:
+  "a suffix-bound roll publishes and a roll for no free slot or a placement refusal skips the Publish"). The
+  prefix model's section states the same limit for its slots (`quint/README.md`, the prefix model: "With no"
+  "in-tenure barrier, a tenure of `SLOTS` slots publishes at most `SLOTS` captures.").
+- **The pass at the open of a cold tenure.** This point states the behavior of the tree that holds this
+  record, and not that of the commit above or of 2026-12-15. A tenure whose duties hold a capture policy and
+  that opens cold, over a record that names no checkpoint,
+  owes its first publication from that open: the duties' settle of that open sets the capture's
+  publication due, and a due publication makes a pass's start due whatever the policy's time ceiling. Duties
+  with no capture policy set none due at a cold open, start no pass and report the field unavailable
+  (`crates/kestrike/src/host/duties.rs`, `Duties::settle`, the sentence of its documentation on an open that
+  settles over a record that names no checkpoint and the arm of its body that sets the flag;
+  `crates/kestrike/src/host/duties_capture.rs`, `Duties::capturing`, the paragraph of its documentation on what
+  makes a pass due; `Duties::start`, in its body:
+  "Most turns end here: no start is due until the policy's triggers, a due publication or the roll say so." and
+  "A due publication counts as the byte trigger for this start, which clears it."). What that buys is the size of the pass: it is due when the open
+  settles and not at the policy's time ceiling. Where its start is admitted on that turn, it captures what
+  the tenure stored by then, and not what the tenure stored until the ceiling. A start that a busy capture
+  mutex defers, or that is refused, leaves the publication due, and the pass captures the membership at its
+  later start; a start refused on every try leaves no pass. Under a ceiling that is already due as the open
+  settles, the ceiling would start a pass on that turn as well, and the rule brings no start forward. Where it
+  publishes, the pass at the open is one of the tenure's K
+  captures, in the words of `QuarantineUntilBarrier` that the point on the limit quotes. A pass at the open
+  that ends unpublished behind a unit write of its stage leaves that stage's slot quarantined for the rest of
+  the tenure, and one that ends ahead of its first unit write leaves the slot free
+  (`crates/kestrike/src/host/duties_capture.rs`, the module's documentation:
+  "a pass that ends unpublished after a unit write abandons its stage, which quarantines"). The rule holds no
+  fill at the open, and that is its limit. A fill that commits while the pass at the open runs, ahead of that
+  pass's proof, commits with no
+  suffix record, as the point on what the limit costs says of a log that nothing requires, and makes the pass
+  unpublishable, as does the unrecorded removal of a member that the pass's snapshot holds
+  (`crates/kestrike/src/storage/recovery/capture.rs`, `Capture::joined`:
+  "insertion while a pass is in flight makes the pass unpublishable. The member's step lies above the pass's";
+  `Capture::left`:
+  "an unrecorded member of the snapshot makes the pass unpublishable. A recorded removal lies at or above the").
+  The pass ends unpublished with the publication still due. Where it staged no unit write, its slot is free,
+  and the retry starts at the earlier of two times:
+  one view period behind that end, and the turn at which the policy's time ceiling next comes due. So under a
+  ceiling shorter than one view period the retry starts where the ceiling alone would place it, and under a
+  longer one it waits the view period. Where the pass at the open staged a unit write, it spent its slot,
+  whether or not it published, and the retry waits for the time ceiling alone, under either ceiling: a stage
+  whose unit writes fail, a pass that a change released behind a unit write, a Publish that is refused and a
+  Publish that the store does not answer each spend a slot, and the publication that the open made due spends
+  the tenure's K captures no faster than the ceiling does, one ceiling apart. That wait holds the due
+  publication's own retries and no other start: a start that a planned exit asks for is not held by it and can
+  spend the next slot ahead of the ceiling
+  (`crates/kestrike/src/host/duties_capture.rs`, the module's documentation:
+  "the slot; a Publish whose outcome is unknown leaves its slot possibly named until a later success settles it.";
+  `Duties::finish`, the sentence of its documentation on a pass that staged a unit write).
+  A refused start between them waits one view period more. A start that a planned exit asks for waits behind
+  a held view period and behind a refused start's, and does not wait for the ceiling
+  (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`:
+  "A pass that started while a publication was due and ended with it still due, its Publish refused or never"
+  "submitted, holds the next start one view period, as a refused start does; a publication that came due while"
+  and the sentence of its documentation on a read that names no checkpoint;
+  `Duties::start`:
+  "A refused start waits one view period. A halted tenure";
+  in its body: "let due = now >= capture.start_at").
+  The retry holds the closed log required while it runs, over what the tenure stored by its start, and its
+  proof requires the log until the open that runs again behind a committed Publish opens it
+  (`crates/kestrike/src/storage/recovery/capture.rs`, `Capture::start`, in its body:
+  "Once an unrecorded change released a pass, each later pass holds the suffix required, so the changes that"
+  "would release it refuse before their acknowledgment and the pass can publish.";
+  `crates/kestrike/src/storage/capture.rs`, `cut_intact`, in its body:
+  "A published proof makes the membership recoverable from its checkpoint, so every later change to it is"
+  "recorded in the tenure's suffix or refused."), so the log refuses each
+  fill published while the retry runs and, where the retry reaches its proof, from the retry's start until
+  that open, behind the fill's whole record and ahead of any
+  change, and a PUT answers the
+  refusal with the status `ObjectPressure` (`crates/kestrike/src/storage/publication.rs`, `FillPublishError`,
+  the variants `Incomplete` and `History`:
+  "A write of the record is outstanding or failed, or the record was never wholly submitted; no record was bound and no shard gate taken."
+  and "The tenure's suffix refused the publication's record, its log full, stalled, past its certified bound, at its";
+  `crates/kestrike/src/net/put.rs`, `publish_status`:
+  "FillPublishError::IndexFull | FillPublishError::History => Status::ObjectPressure,"). A retry that ends
+  ahead of its proof, as on a refused stage, ends its hold with it: fills commit with no suffix record again
+  until the next retry starts, no sooner than the same rule places it, and that retry holds the log again
+  (`crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog::hold`:
+  "hold withdraws that requirement and leaves one that"). Where a pass at the open that no change releases
+  reaches its proof, the log refuses the same way each fill published from that proof
+  until the open behind a committed Publish. The tree gives a
+  floor for the retry's start and no upper bound. With `e` the turn time at which the released pass ends,
+  `s` the turn time at which the retry starts, `v` the view period and `c` the turn time at which the policy's
+  time ceiling next comes due, `s >= min(e + v, c)`, and `s >= c` where the released pass staged a unit
+  write and no planned exit asks the start; each refused start between them sets the floor one view
+  period behind its own turn (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`, in its body:
+  "capture.start_at = capture.start_at.max(now.saturating_add(view_us));"; `Duties::start`, in its body:
+  "capture.start_at = now.saturating_add(view_us);"). A view period is at most half the withholding window,
+  `v <= 5,000,000 / 2 = 2,500,000` microseconds (`crates/kestrike/src/host/duties.rs`, `VIEW_US`:
+  "The longest view period, half the availability withhold's `W_US`.";
+  `crates/kestrike/src/failover/withhold.rs`: "pub const W_US: u64 = 5_000_000;"). Where the retry reaches its
+  proof, the refused span runs from
+  the retry's start until the open that runs again behind a committed Publish opens the log; the tree sizes two
+  parts of it in work, gives its unit writes a floor in time and gives no part of it an upper bound in time.
+  The walk visits every slot of the pool, at most 41 a turn and none on a turn whose visit the storage answers
+  unavailable,
+  whatever the tenure stored (`crates/kestrike/src/host/duties_capture.rs`, `Pass::Walking`:
+  "The walk visits [`UNIT_ENTRIES`] slots a turn into `cut`."). The pass writes and reads back its units
+  one command at a time (the module's documentation:
+  "cut's whole encode on the recovery helpers, one checkpoint-unit command at a time to write and read back every"),
+  and a checkpoint of `N` entries of one extent each spans `U(N) = ceil(N / 41) + 1` units, so
+  `U(4,100) = 100 + 1 = 101` (`crates/kestrike/src/storage/recovery/checkpoint.rs`, `units`:
+  "The units a checkpoint of `rows` rows spans: unit 0 and one unit per [`UNIT_ENTRIES`] rows, the slot sizing of";
+  `crates/kestrike/src/failover/records.rs`, `UNIT_ENTRIES`:
+  "The checkpoint entries one 4 KiB unit holds after its header: `q = (4096 - 128) / 96 = 41`."). The duties
+  stage each unit write once the capture policy says the unit is due, and the policy sets the next one due a
+  paced interval behind each submission, so a pass that stages all `U(N)` units spends `U(N) - 1` paced
+  intervals or more on the duties' turn clock between its first and its last unit write
+  (`crates/kestrike/src/storage/recovery/capture_policy.rs`, `CapturePolicy::submitted`:
+  "schedules the next unit one interval after the actual submission time"). No code holds
+  the time of one unit's write and read-back: that premise is unchecked, and no place of the tree states an
+  upper bound of the span in time. A test of the duties checks the pass at the open on a cold tenure under
+  fills from its open, on a fixture that admits the start on the open's turn: it
+  asserts that no publication is due ahead of the open's settle, that the first pass starts on the turn the
+  open settles and that the retry starts one view period or more behind the released pass's end, and it counts
+  the fills refused `History` behind the retry's start and the span they fall in, on a scripted clock and a
+  simulated device; a second test holds the same start under a time ceiling that is due at the open and
+  shorter than one view period, and that the retry there starts at the ceiling; three more hold the retry
+  behind a pass that staged a unit write: a cold tenure whose unit writes fail starts its passes one ceiling
+  apart, and behind a first Publish that times out at the store with nothing committed the retry starts where
+  the ceiling places it, on the turn the open stands opened again under a ceiling already due and one ceiling
+  behind the first start under a longer one
+  (`crates/kestrike/src/host/duties_capture_tests.rs`, the cases
+  `a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles`,
+  `a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_retries_at_the_ceiling`,
+  `a_cold_tenure_under_failing_unit_writes_spends_its_slots_one_time_ceiling_apart`,
+  `a_cold_first_publish_that_times_out_uncommitted_retries_when_its_open_stands_opened_again` and
+  `a_cold_first_publish_that_times_out_uncommitted_holds_its_retry_to_a_long_time_ceiling`).

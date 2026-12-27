@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 
 use super::events::at;
 use super::part::{
-    ATTACHES, BLOCKERS, CLASSES, CLOSED, CREATES, Class, DECISIONS, ENROLLMENTS, ExceptionRow,
-    Flags, GENERATION_MAX, HEALTHS, NEEDS, OUTCOMES, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS,
-    STANDBYS, STEP_ERRORS, STORE_ALARMS, Standby, VERDICTS, ZonePart,
+    ALARMS, ATTACHES, BLOCKERS, CLASSES, CLOSED, CREATES, Class, DECISIONS, ENROLLMENTS,
+    ExceptionRow, Flags, GENERATION_MAX, HEALTHS, HOLD_ALARMS, HoldAlarm, LSN_END_LIMITS,
+    LSN_END_MAX, NEEDS, OUTCOMES, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS, STANDBYS, STEP_ERRORS,
+    STORE_ALARMS, Standby, VERDICTS, ZonePart,
 };
 use super::{MAX_ROWS, MAX_ZONES, ROW_LEN, ReconcilerStatus, SCHEMA};
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
@@ -19,7 +20,7 @@ use crate::failover::report::{
     Envelope, KeptBoot, Members, ReportError, SealError, WriterId, admit, authenticated, field,
     flag, flagged, take_writer,
 };
-use crate::failover::rollout::{Reason, State};
+use crate::failover::rollout::{Reason, State, published};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::MAX_HOSTS;
 use crate::net::ownership::Shard;
@@ -27,10 +28,12 @@ use crate::net::ownership::Shard;
 const MAGIC: &[u8; 4] = b"RSTS";
 const DOMAIN: &[u8; 16] = b"ebs-recon-status";
 const KEY_DOMAIN: &[u8] = b"ebs-recon-status-key";
-/// The 4-byte counts of a part: seven classes, the stale count, five standby states, two needs, nineteen
+/// The 4-byte counts of a part: seven classes, the stale count, five standby states, two needs, the survey
 /// blockers, four attach counts, five closed causes, four receipt and four volume counts, four verdicts, the
 /// self-suspect count, four store outcomes, the event counts, the omitted count, the count of owners whose
-/// attach ended and the count of shards enrolling past the stuck bound.
+/// attach ended, the count of shards enrolling past the stuck bound and two alarm counts by reason.
+/// The final counts cover shards whose owner reads lost at an unfenced generation, the subset the tick reads
+/// as replaced, and the moved, unserved shards.
 const COUNTS: usize = CLASSES.len()
     + 1
     + (STANDBYS.len() - 1)
@@ -51,13 +54,15 @@ const COUNTS: usize = CLASSES.len()
     + CREATES.len()
     + ATTACHES.len()
     + RECLAIMS.len()
+    + 3
+    + 2 * ALARMS.len()
     + 3;
 /// The zone (2), the tick (8), the flags (1), the counts, the flagged stale age and the flagged count of unnamed
-/// volumes (9 each), five pairs of 17 bytes (the census, the pairs, the silent hosts and the two budgets), the store
-/// alarm (1), the deploy gate's state and reason (1 each) and the row count (1).
-pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 5 * 17 + 1 + 2 + 1;
+/// volumes (9 each), six pairs of 17 bytes (the census, the pairs, the silent hosts and the three budgets), the store
+/// alarm (1), the deploy gate's state, reason and hold alarm (1 each) and the row count (1).
+pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 6 * 17 + 1 + 3 + 1;
 
-const _: () = assert!(PART_LEN == 570 && ROW_LEN == 14 && super::MAX_LEN == 16_368);
+const _: () = assert!(PART_LEN == 640 && ROW_LEN == 14 && super::MAX_LEN == 17_488);
 
 /// The key that authenticates one reconciler's statuses. It has no `Debug`, so no format string prints it. A key
 /// from [`StatusKey::derive`] lies in its own HMAC domain, so no host report key derived from the same secret
@@ -69,6 +74,12 @@ impl StatusKey {
     /// The status key of `reconciler_key` authenticates statuses in an HMAC domain of their own.
     pub fn derive(reconciler_key: &[u8; 32]) -> Self {
         Self(hmac(reconciler_key, &[KEY_DOMAIN]))
+    }
+
+    pub fn sealed_at(self, writer: Host, bytes: &[u8]) -> Result<u64, ReportError> {
+        let key = |host| (host == writer).then_some(self);
+        let status = StatusReader::default().accept(bytes, key)?;
+        Ok(status.sealed_at_us)
     }
 }
 
@@ -250,10 +261,15 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     f.members(&mut part.hosts.silent)?;
     field(within(part.hosts.silent, MAX_HOSTS as u64))?;
     f.count(&mut part.hosts.self_suspect)?;
-    f.members(&mut part.budgets.attempts)?;
-    field(limit_is(part.budgets.attempts, u64::from(ATTEMPTS_MAX)))?;
-    f.members(&mut part.budgets.generation)?;
-    field(limit_is(part.budgets.generation, GENERATION_MAX))?;
+    let b = &mut part.budgets;
+    for (budget, limits) in [
+        (&mut b.attempts, &[u64::from(ATTEMPTS_MAX)][..]),
+        (&mut b.generation, &[GENERATION_MAX][..]),
+        (&mut b.lsn, &LSN_END_LIMITS[..]),
+    ] {
+        f.members(budget)?;
+        field(limit_among(*budget, limits))?;
+    }
     f.label(STORE_ALARMS, &mut part.store.alarm)?;
     f.counts(&mut part.store.outcomes)?;
     let e = &mut part.events;
@@ -273,25 +289,26 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     f.coded(&State::ALL, &mut part.gate_state)?;
     f.coded(&Reason::ALL, &mut part.gate_reason)?;
     field(paired(part.gate_state, part.gate_reason))?;
+    f.label(HOLD_ALARMS, &mut part.gate_hold_alarm)?;
+    field(part.gate_hold_alarm == HoldAlarm::Clear || part.gate_state == Some(State::Held))?;
     f.count(&mut part.owners_ended)?;
     field(u64::from(part.owners_ended) <= MAX_SLOTS as u64)?;
     f.count(&mut part.enrolling_past)?;
-    field(part.enrolling_past <= part.standby[at(STANDBYS, Standby::Enrolling)])
+    field(part.enrolling_past <= part.standby[at(STANDBYS, Standby::Enrolling)])?;
+    f.counts(&mut part.events.alarms)?;
+    f.counts(&mut part.events.begun)?;
+    f.count(&mut part.owners_lost_unfenced)?;
+    field(u64::from(part.owners_lost_unfenced) <= MAX_SLOTS as u64)?;
+    f.count(&mut part.owners_lost_unfenced_replaced)?;
+    field(part.owners_lost_unfenced_replaced <= part.owners_lost_unfenced)?;
+    f.count(&mut part.moved_unserved)?;
+    field(u64::from(part.moved_unserved) <= MAX_SLOTS as u64)
 }
 
-/// Whether the gate's state and reason form a pair the gate emits: no reason without a state, `NoWave` with `Idle`
-/// alone and `Idle` with it alone, a reason beside `Held` and `Halted`, and none beside `Admitting` and `Done`.
-/// `Verifying` reads with or without a reason. `HostMove` and `Owns` are command-only reasons. `Inventory` reads
-/// beside `Held` alone, where `Gate::advance` holds on a candidate or a retry that the check refused `Inventory`.
 fn paired(state: Option<State>, reason: Option<Reason>) -> bool {
-    match (state, reason) {
-        (None, reason) => reason.is_none(),
-        (Some(State::Idle), reason) => reason == Some(Reason::NoWave),
-        (Some(state), Some(Reason::Inventory)) => state == State::Held,
-        (Some(_), Some(Reason::NoWave | Reason::HostMove | Reason::Owns)) => false,
-        (Some(State::Held | State::Halted), reason) => reason.is_some(),
-        (Some(State::Admitting | State::Done), reason) => reason.is_none(),
-        (Some(State::Verifying), _) => true,
+    match state {
+        None => reason.is_none(),
+        Some(state) => published(state, reason),
     }
 }
 
@@ -303,10 +320,10 @@ fn within(members: Members, max: u64) -> bool {
     }
 }
 
-/// Whether a known `members` reads `limit` as its limit; an unavailable one holds.
-fn limit_is(members: Members, limit: u64) -> bool {
+/// `Members::Unavailable` satisfies the limit constraint for any `limits`.
+fn limit_among(members: Members, limits: &[u64]) -> bool {
     match members {
-        Members::Known { limit: held, .. } => held == limit,
+        Members::Known { limit: held, .. } => limits.contains(&held),
         Members::Unavailable => true,
     }
 }
@@ -450,7 +467,7 @@ impl StatusWriter {
     ///
     /// [`SealError::Early`] before [`SealError::Entries`], for more than [`MAX_ZONES`] zones or a zone with more
     /// than [`MAX_ROWS`] rows, before [`SealError::Exhausted`] before [`SealError::Field`], which names the
-    /// decoder's refusal of the encoding.
+    /// decoder's refusal of the encoding, or a known LSN budget whose limit differs from [`LSN_END_MAX`].
     pub fn seal(
         &mut self,
         zones: &[ZonePart],
@@ -465,6 +482,8 @@ impl StatusWriter {
             put_part(&mut body, part);
         }
         decode(&body).map_err(SealError::Field)?;
+        let own = |zone: &ZonePart| limit_among(zone.budgets.lsn, &[LSN_END_MAX]);
+        field(zones.iter().all(own)).map_err(SealError::Field)?;
         Ok(self.envelope.close(&self.key.0, DOMAIN, body, slot))
     }
 }
@@ -496,7 +515,7 @@ impl StatusReader {
             false => Ok(()),
         };
         let key = |host| key(host).map(|key| key.0);
-        let body = authenticated(bytes, (MAGIC, SCHEMA, DOMAIN), layout, key)?;
+        let body = authenticated(bytes, (MAGIC, (SCHEMA, SCHEMA), DOMAIN), layout, key)?;
         let status = decode(body)?;
         admit(
             &mut self.seen,

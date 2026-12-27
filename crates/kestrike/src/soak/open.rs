@@ -1,12 +1,15 @@
 //! During soak startup, enrolled volumes use record labels to coordinate formatting and replay.
 
 use super::SoakFailure;
+use super::store::VolumeLabel;
 use crate::entropy::{nonce_from, os_entropy};
 use crate::failover::records::{Label, LabelState};
 use crate::failover::report::StoreClass;
 use crate::host::renewal::{Own, Renewal};
 use crate::storage::store::StoreError;
-use crate::storage::{Basis, Disk, FormatId, MetadataOutcome, Platform, Readiness, Volume};
+use crate::storage::{
+    Basis, Disk, FormatId, MetadataOutcome, Platform, Readiness, StoreLabel, Volume,
+};
 
 fn records(error: &StoreError) -> SoakFailure {
     SoakFailure::Records {
@@ -73,17 +76,14 @@ pub(crate) enum Step {
     Closed { store: Option<StoreClass> },
 }
 
-/// `read_step` sends a read when one is due, or when `superseded` is true: the handle answers [`Own::Superseded`]
-/// on the record basis. After a read, authority withdrawal takes precedence over the read result and yields
-/// [`SoakFailure::Withdrawn`]. While the tenure stands, `StoreError::Unavailable` yields [`Step::Closed`] when
-/// `superseded` is false and [`SoakFailure::Records`] when `superseded` is true.
+/// `read_step` sends a read when one is due, or when the handle answers [`Own::Superseded`] on the record basis.
+/// After a read, authority withdrawal takes precedence over the read result and yields [`SoakFailure::Withdrawn`].
+/// While the tenure stands, `StoreError::Unavailable` from `records.read` yields [`SoakFailure::Records`] when the handle answers [`Own::Superseded`] on the record basis and [`Step::Closed`] otherwise.
 ///
 /// # Errors
 ///
-/// [`SoakFailure::Label`] when the handle lacks an enrolled read on the record basis, its enrolled read names
-/// another tenure, the handle answers [`Own::Foreign`], or `superseded` is true and the read succeeds without a
-/// withdrawal; [`SoakFailure::Records`] when the handle's client read fails, the read returns a store error other
-/// than `StoreError::Unavailable`, or `superseded` is true and the read returns any store error;
+/// [`SoakFailure::Label`] when the handle lacks an enrolled read on the record basis, its enrolled read names another tenure, the handle answers [`Own::Foreign`], or the handle answers [`Own::Superseded`] on the record basis and the read succeeds without a withdrawal.
+/// While the tenure stands, `read_step` returns [`SoakFailure::Records`] if the handle's client read fails, if `records.read` returns a store error other than `StoreError::Unavailable`, or if `records.read` returns `StoreError::Unavailable` while the handle answers [`Own::Superseded`] on the record basis.
 /// [`SoakFailure::Withdrawn`] on a read that withdrew the tenure.
 pub(crate) fn read_step<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
@@ -105,6 +105,7 @@ pub(crate) fn read_step<P: Platform, D: Disk>(
         }),
         Ok(()) if superseded => Err(SoakFailure::Label),
         Ok(()) if window_open(volume) => Ok(Step::Renewed),
+        Ok(()) if volume.serving_window().2 > records.sent_at() => Ok(Step::Idle),
         Ok(()) => Ok(Step::Closed { store: None }),
     }
 }
@@ -233,4 +234,58 @@ fn commit<P: Platform, D: Disk>(
         .write_label(volume.tenure(), id, LabelState::Committed)
         .map(|()| Some(true))
         .map_err(|error| self::records(&error))
+}
+
+pub(super) fn digits(format: FormatId) -> String {
+    format.0.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub(super) fn unwritten(error: &std::io::Error) -> SoakFailure {
+    super::bound::complain(format_args!(
+        "kestrike-soak: soak store: the label record: {error}"
+    ));
+    SoakFailure::Label
+}
+
+pub(super) fn unmarked(error: &std::io::Error) {
+    super::bound::complain(format_args!(
+        "kestrike-soak: soak store: the label record could not be marked behind this refusal: {error}. A store that stays unmarked can take the volume at a further run: start no run under this state directory while its soak-store/label reads otherwise than `none`, and escalate with this line and the failure's lines"
+    ));
+}
+
+pub(super) fn format_kept<P: Platform, D: Disk>(
+    volume: &mut Volume<'_, '_, P, D>,
+    label: &mut VolumeLabel,
+) -> Result<(), SoakFailure> {
+    if !volume.format_admitted() {
+        return Err(metadata(volume.metadata_outcome()));
+    }
+    let id = match label.kept() {
+        StoreLabel::Pending(id) => id,
+        _ => match nonce_from(os_entropy) {
+            Ok(id) => FormatId(id),
+            Err(error) => return volume.format_from(|_| Err(error)).map_err(metadata),
+        },
+    };
+    label
+        .write(StoreLabel::Pending(id))
+        .map_err(|error| unwritten(&error))?;
+    let formatted = volume.format_from(|bytes| {
+        *bytes = id.0;
+        Ok(())
+    });
+    formatted.map_err(metadata)
+}
+
+pub(super) fn commit_kept<P: Platform, D: Disk>(
+    volume: &Volume<'_, '_, P, D>,
+    label: &mut VolumeLabel,
+) -> Result<(), SoakFailure> {
+    match label.kept() {
+        StoreLabel::Pending(id) if volume.format_id() == Some(id) => label
+            .write(StoreLabel::Committed(id))
+            .map_err(|error| unwritten(&error)),
+        StoreLabel::Pending(_) => Err(SoakFailure::Label),
+        _ => Ok(()),
+    }
 }

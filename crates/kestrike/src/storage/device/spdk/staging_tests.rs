@@ -363,3 +363,41 @@ fn negative_control_a_retained_staging_reference_outlives_a_callback() {
     assert_eq!(retained.staged(), 1);
     free(slots);
 }
+
+#[test]
+fn a_delivery_whose_push_unwinds_behind_a_terminal_reports_that_terminal_once_and_keeps_the_rest() {
+    let mut slots = Slots::new(3);
+    let indices: Vec<u32> = (0..3)
+        .map(|token| state(&mut slots).accept(200 + token).unwrap())
+        .collect();
+    for (n, &index) in indices.iter().enumerate() {
+        callback(&slots, index, Some(0x0001 | ((n as u16) << 1)));
+    }
+    state(&mut slots).certify();
+    let mut pushed = Vec::new();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        state(&mut slots).deliver(3, |token, status| {
+            pushed.push((token, status));
+            std::panic::resume_unwind(Box::new("the push unwinds behind its first terminal"));
+        })
+    }));
+    assert!(
+        unwound.is_err(),
+        "premise: the delivery unwound out of its first push"
+    );
+    assert_eq!(
+        pushed,
+        [(200, 0x0001)],
+        "premise: the push took the oldest terminal before it unwound"
+    );
+    assert_eq!(
+        drain(&mut slots, 3),
+        [(201, 0x0003), (202, 0x0005)],
+        "a later delivery hands over each terminal behind the pushed one, once, and the pushed one to no later pick"
+    );
+    assert!(
+        drain(&mut slots, 3).is_empty(),
+        "a further delivery repeats no terminal"
+    );
+    free(slots);
+}

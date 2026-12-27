@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume-seventh",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume ends a listing's relisting window at the first barrier behind it whose shard write-back commits, where it ended it at the barrier step behind the listing whatever that step wrote, and names a hold's own shard write-back and the hold's barrier behind a survey that reads the receipt held among the writes that make a parked flip refuse, where it named the hold's barrier behind a wait a hold refused. Its LIMITS add that a barrier which commits nothing leaves the window open with no bound of one tick, and that the model releases no hold. They state the attach's two premises, an admission in no tick behind the spare's naming and an effect within one settle period of the admission, where they read that the attach takes effect in its write-back's tick. The record's controls add return-without-post-pass.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume",
+    "reason": "Each barrier of the model has an outcome that commits nothing, which adds no listing to seen; the hold is two steps and the tick's post-pass reads the receipt as the survey read it (Post, ZoneLoop::held_barriers); and the binder's attach is an admission (BAdmit) and the provider's effect up to a settle period behind it (BLand). loss-fence (136197719 distinct states) and loss-fence-turning (291065862) pass with FlipUnreachable and BinderOrFlip among Safety's invariants. return-without-post-pass drops the post-pass barrier behind a return and violates FlipUnreachable at Land (27 states), and every earlier control of the record keeps its kill. The model drops the state that no later step reads, the whole memory of a fence that ended and the settle clock behind a hold; with that state kept, loss-fence passes as well and every control and witness gives the same verdict."
+  }
+}

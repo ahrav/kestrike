@@ -7,7 +7,8 @@ use kestrike::failover::zone_loop::evidence::{Instance, InstanceState, StatusChe
 use kestrike::failover::zone_loop::sources::InstanceSource;
 
 use super::Instances;
-use crate::credentials::Role;
+use crate::credentials::{REFRESH_SPACING, Role};
+use crate::ec2::pages::Refusal;
 use crate::ec2::replay::{
     Answer, Replay, ZONE, adverse, answers, assert_each_fault_unlisted, assert_paged,
     assert_zone_names, client, client_in, edited, fixture, listing, listing_named, listing_of, ok,
@@ -391,6 +392,8 @@ fn a_local_zone_listing_names_its_zone_on_every_page() {
 
 /// A read after an unlisted read starts again from the first page with no
 /// token and lists the healthy view.
+/// The adapter holds the first failure of a read that returned `Unlisted`, here the second page's status and
+/// error code, until its next read starts: none before the first read and none behind a read that listed.
 #[test]
 fn a_read_after_an_unlisted_read_starts_from_the_first_page() {
     let bodies = bodies();
@@ -401,9 +404,17 @@ fn a_read_after_an_unlisted_read_starts_from_the_first_page() {
     let replay = Replay::new(script);
     let mut instances =
         Instances::new(client(replay.clone(), "fake", DEADLINE), listing(3)).unwrap();
+    assert_eq!(instances.refused(), None);
     assert_eq!(instances.instances(ZONE), Err(Unlisted));
     assert_eq!(replay.sent().len(), 2);
+    let second_page = Refusal::Status {
+        action: "DescribeInstanceStatus",
+        status: 500,
+        code: Some("InternalError".to_owned()),
+    };
+    assert_eq!(instances.refused(), Some(&second_page));
     assert_eq!(instances.instances(ZONE), Ok(authored()));
+    assert_eq!(instances.refused(), None);
     assert_paged(
         &replay.sent()[2..],
         "DescribeInstanceStatus",
@@ -709,9 +720,12 @@ fn every_other_status_and_every_lost_call_on_a_later_page_leaves_the_instances_u
 /// The pages of one read share one refresh attempt while the held
 /// credentials are unexpired. A cold read fetches credentials inside the
 /// refresh margin on its first page, and its later pages sign with them.
-/// With the metadata service silent, a later read's first page waits for
+/// With the metadata service silent, the first page of a read dated
+/// `REFRESH_SPACING` later waits for
 /// one refresh and its later pages sign with the held credentials, so the
-/// read lists. When the held credentials expire between pages, the next
+/// read lists. Each reading of that read's clock stands a spacing behind the
+/// one before it, so the read's one deadline alone skips the later pages'
+/// refreshes. When the held credentials expire between pages, the next
 /// page refreshes again, and the read is unlisted when that refresh fails.
 #[test]
 fn the_pages_of_one_read_share_one_refresh_attempt() {
@@ -735,6 +749,8 @@ fn the_pages_of_one_read_share_one_refresh_attempt() {
     assert!(instances.instances(ZONE).is_ok());
     assert_eq!(service.served.await_requests(3), 3);
     *credentials.lock().unwrap() = Credentials::Silent;
+    clock.set(origin() + REFRESH_SPACING);
+    clock.step(REFRESH_SPACING);
     assert!(instances.instances(ZONE).is_ok());
     assert_eq!(service.served.await_requests(4), 4);
     assert_eq!(replay.sent().len(), 6);

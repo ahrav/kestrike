@@ -53,11 +53,18 @@ fn found_within(
     procfs: impl Fn(&std::fs::File) -> io::Result<bool>,
     file: &OsStr,
 ) -> Found {
-    match entry(descriptors, procfs, file) {
+    reading(entry(descriptors, procfs, file))
+}
+
+#[cfg(target_os = "linux")]
+fn reading(opened: Result<Entry, Unopened>) -> Found {
+    match opened {
         Ok(Entry::Regular(file)) => held(&file),
         Ok(Entry::Other(_)) => Found::Unread("it is no regular file".to_owned()),
         Err(Unopened::Named(error)) if error.raw_os_error() == Some(libc::ENOENT) => Found::Absent,
-        Err(Unopened::Named(error) | Unopened::Reopened(error)) => Found::Unread(reason(&error)),
+        Err(Unopened::Named(error) | Unopened::Status(error) | Unopened::Reopened(error)) => {
+            Found::Unread(reason(&error))
+        }
         Err(Unopened::Refused(words)) => Found::Unread(words),
     }
 }

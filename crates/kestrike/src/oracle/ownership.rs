@@ -40,8 +40,26 @@
 //!   accepted count at withdrawal.
 //! - [`O3`], "a successor recovered from a cut other than the one its volume
 //!   last made durable", states `RootNamedByStore` and `O-RESTART` (obligation
-//!   record `takeover-history-preserves-the-retained-set`). Each `Recovered`
-//!   step's cut equals the durable cut of its tenure's `Fenced` step.
+//!   record `takeover-history-preserves-the-retained-set`). A `Recovered`
+//!   step passes only where its cut equals the durable cut of its tenure's
+//!   `Fenced` step.
+//!
+//!   The monitor holds the retired cuts, a set that only grows, and at most
+//!   one inherited cut. A `Dropped` step counts when its tenure is the latest
+//!   fenced tenure, its cut is the durable cut that fence read, a `Recovered`
+//!   step of that tenure named that cut and passed, no counted drop retired
+//!   the cut before, and its cause is `Saved` or `Limit`
+//!   ([`LoadCause::counts`]). A counted drop adds its cut to the retired cuts
+//!   and clears the inherited cut. An uncounted drop keeps the inherited cut
+//!   if present; otherwise, the monitor inherits the cut the latest fence
+//!   expected, if any. A fence expects its durable cut, or the inherited cut
+//!   where the fence reads no durable cut, and a fence that reads a durable
+//!   cut no counted drop retired clears the inherited cut. A `Recovered` step
+//!   that names a cut passes where that cut is its fence's durable cut and no
+//!   counted drop retired that cut, and one that names no cut passes where
+//!   its fence expects none: a recovery that names a retired cut fails O3,
+//!   and so does one that names no cut under a fence that expects a cut. A
+//!   `Dropped` step of a tenure that no earlier step fenced is malformed.
 //!
 //! The monitor returns [`Inconclusive::Malformed`] with the tenure field for
 //! any of these steps, wherever it lies in the list: a fence at or below an
@@ -60,7 +78,8 @@
 //!   serving duties publish to a cut of its own. When the harness
 //!   recorded a whole-volume loss since the volume's previous `Fenced` step,
 //!   or since the history began, the step carries `None`, so a cold start at
-//!   the first fence after a recorded volume loss passes O3. A later fence
+//!   the first fence after a recorded volume loss passes O3 where the
+//!   inherited cut is `None`. A later fence
 //!   with no new recorded loss carries the cut again while the record names
 //!   its checkpoint, so a cold start there fails O3. A whole-volume loss
 //!   recorded after a fence that carried the cut and before that tenure's
@@ -107,9 +126,14 @@
 //!   histories is a harness result until its replay traces the failure to
 //!   cache code.
 //! - The harness judges a device capture beyond its bound inconclusive. No test
-//!   fills a capture past its bound, no control fails the seeded cycles' wiring
-//!   of this verdict or the ownership arms of the actual-volume-loss control,
-//!   and no count records how often each rule's precondition forms.
+//!   fills a capture past the bound its device starts with. Two cases of the
+//!   takeover history tests lower a bound instead: one lowers a successor's to
+//!   no event ahead of its bootstrap and reads this verdict from the world's
+//!   judgment while that tenure is live, and one lowers a torn-down tenure's
+//!   to the events its capture holds, so that the drain passes it, and reads
+//!   the overflow flag of the step list. No control fails the seeded cycles'
+//!   wiring of this verdict or the ownership arms of the actual-volume-loss
+//!   control, and no count records how often each rule's precondition forms.
 //! - The deposed-fill history and its control check that C's accepted-write
 //!   count rises over a fill offered after D's fence; `so4` under `Frozen`
 //!   checks that C's accepted-read count rises after the pause and that C's

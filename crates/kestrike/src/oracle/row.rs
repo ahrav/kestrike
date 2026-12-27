@@ -25,7 +25,7 @@ use super::custody::{Checkpoint, Custodian};
 use super::evidence::{Decision, DurableFact, Evidence};
 use super::ids::{
     ClientId, ClockSample, CutId, Episode, Incarnation, KeyId, Label, OpId, Ordinal, ResourceId,
-    ResourceKind, SessionId, Subject, Tenure,
+    ResourceKind, SessionId, Subject, Tenure, UntrustedReading,
 };
 use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::tenure::Place;
@@ -76,7 +76,8 @@ pub(crate) struct Row {
     /// The device-boundary evidence of a write submission or completion: each captured write command of the attempt and its delivered terminal.
     pub(crate) commands: Option<Vec<super::command::CommandEvidence>>,
     /// The tenure tag of a completed response; on a `Restart`, the tenure it
-    /// activates.
+    /// activates; on a `Dropped` or a `LoadRefused` row, the tenure that
+    /// dropped the cut or whose load refused it.
     pub(crate) tenure: Option<Tenure>,
     /// Where a request's effect lands: the tenure its session was bound to
     /// when it was sent, or the client's high-water at send as a floor.
@@ -93,14 +94,19 @@ pub(crate) struct Row {
     /// at its linearization point.
     pub(crate) covers: Option<Cover>,
     /// The retained cut an activation recovers from, a restore names, a
-    /// capture belongs to, or a cut record names.
+    /// capture belongs to, a cut record names, a drop gave up, or a refused
+    /// load left.
     pub(crate) cut: Option<CutId>,
     /// A captured entry's row unit and payload unit.
     pub(crate) captured_units: Option<(u32, u32)>,
-    /// The unit a damage row names; `None` names the whole volume.
+    /// The unit a damage row names; `None` names the whole volume. On a
+    /// `LoadRefused` row, the unit of a journal block that the load read.
     pub(crate) damaged_unit: Option<u32>,
     /// The load cause a `Dropped` row names.
     pub(crate) load_cause: Option<LoadCause>,
+    /// The script's witness that the provider it gave the publishing tenure
+    /// read untrusted at this publication.
+    pub(crate) provider: Option<UntrustedReading>,
 }
 
 impl Row {
@@ -231,6 +237,7 @@ impl Row {
     }
 
     /// The tenure-order fields each sit on the kinds that carry them, a
+    /// publication or a replacement alone carries a provider witness, a
     /// client's answer carries its tenure tag and the client's acceptance,
     /// and an acceptance names the client and the tag it judged and belongs
     /// only to an answer; a `Restart` activates a tenure.
@@ -254,6 +261,11 @@ impl Row {
         {
             return Some(Field::Version);
         }
+        if self.provider.is_some()
+            && !matches!(self.kind, ActionKind::Publish | ActionKind::Replace)
+        {
+            return Some(Field::Provider);
+        }
         if let Some(cover) = self.covers
             && (self.kind != ActionKind::Invalidate
                 || matches!(cover, Cover::Range { lo, hi } if lo > hi))
@@ -268,6 +280,7 @@ impl Row {
                     | ActionKind::Captured
                     | ActionKind::CutRecorded
                     | ActionKind::Dropped
+                    | ActionKind::LoadRefused
             )
         {
             return Some(Field::Cut);
@@ -275,7 +288,9 @@ impl Row {
         if self.captured_units.is_some() && self.kind != ActionKind::Captured {
             return Some(Field::CapturedUnits);
         }
-        if self.damaged_unit.is_some() && self.kind != ActionKind::Damaged {
+        if self.damaged_unit.is_some()
+            && !matches!(self.kind, ActionKind::Damaged | ActionKind::LoadRefused)
+        {
             return Some(Field::DamagedUnit);
         }
         if self.load_cause.is_some() && self.kind != ActionKind::Dropped {
@@ -352,6 +367,7 @@ impl Row {
             captured_units: None,
             damaged_unit: None,
             load_cause: None,
+            provider: None,
         }
     }
 
@@ -489,6 +505,7 @@ impl Row {
             Field::CapturedUnits => self.captured_units.is_some(),
             Field::DamagedUnit => self.damaged_unit.is_some(),
             Field::LoadCause => self.load_cause.is_some(),
+            Field::Provider => self.provider.is_some(),
             Field::Evidence | Field::Open => true,
         }
     }
@@ -534,6 +551,8 @@ pub(crate) enum Field {
     CapturedUnits,
     DamagedUnit,
     LoadCause,
+    /// The provider witness a publication carries.
+    Provider,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

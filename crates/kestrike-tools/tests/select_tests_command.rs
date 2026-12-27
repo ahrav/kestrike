@@ -21,8 +21,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::pre_push_checks::push::top;
 use crate::restart::{bounded, shell_word};
 use crate::scratch_support::scratch_root;
@@ -101,24 +101,6 @@ fn texts(value: &Value) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// `Scratch` removes its directory's tree on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("select-tests-command-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn made(directory: &Path) {
     DirBuilder::new()
         .recursive(true)
@@ -129,6 +111,10 @@ fn made(directory: &Path) {
 
 fn write_new(path: &Path, bytes: &[u8], mode: u32) {
     made(path.parent().expect("each written path has a parent"));
+    if mode & 0o111 != 0 {
+        crate::stand_in::executable_mode(path, bytes, mode);
+        return;
+    }
     OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -225,7 +211,7 @@ struct Started {
 /// `replay` runs `changed` on the tree between the start's end and the second listing, so a caller can
 /// stand for a start that writes a file.
 fn replay(row: &Value, changed: impl FnOnce(&Path)) -> Started {
-    let scratch = Scratch::new();
+    let scratch = Scratch::within(scratch_root(), "select-tests-command");
     let bin = stand_ins(&scratch.0);
     let tree = tree(&scratch.0, row);
     let before = entries(&tree);

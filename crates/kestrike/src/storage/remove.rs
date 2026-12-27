@@ -84,7 +84,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 
 use super::allocation::RetireOutcome;
-use super::attempt::{Associations, scan};
+use super::attempt::{Associations, CacheVersion, scan};
 use super::budget::{WorkBudget, WorkKind};
 use super::capture::PoisonOnUnwind;
 use super::fill::{self, FillSerial};
@@ -157,9 +157,10 @@ pub enum InvalidateError {
     BudgetExhausted,
     /// Every paid gate attempt found the shard busy or poisoned, the attempt
     /// allowance was zero, or no shard is enabled; the owner's
-    /// `invalidate_interval` also refuses `Contended` while its held pairs are
-    /// full, or while readiness reads `Detached` or `Loading` and a bootstrap
-    /// may still restore the key.
+    /// `invalidate_interval` also refuses `Contended` while its held pairs and
+    /// the INVALIDATED answers it keeps for a full reply ring together fill
+    /// their bound, or while readiness reads `Detached` or `Loading` and a
+    /// bootstrap may still restore the key.
     Contended,
     /// The shard's tables are malformed; the gate is poisoned.
     Corrupt,
@@ -260,8 +261,12 @@ enum Step<'k> {
     /// [`Ending::Replacing`]; the table is only read.
     OnlyIfFound { refuse: bool },
     /// The step commits either way: the ordering point of an invalidation
-    /// of `key`, whose current attempt the hold also revokes.
-    Always { key: &'k Key },
+    /// of `key`. The hold revokes `key`'s current attempt when `spares`
+    /// returns `false` for the attempt's cache version.
+    Always {
+        key: &'k Key,
+        spares: &'k dyn Fn(CacheVersion) -> bool,
+    },
     /// The pair must be found: the caller read it under this same hold, so
     /// a walk that misses it found a malformed table, and the hold fails
     /// closed.
@@ -488,6 +493,25 @@ impl<P: Platform> Storage<P> {
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Invalidation, InvalidateError> {
+        self.invalidate_sparing(key, |_| false, tries, budget)
+    }
+
+    /// [`invalidate`](Self::invalidate) with a version test. Under the shard gate, the hold calls `spares` with
+    /// the respective cache versions of the resident and `key`'s current attempt. The resident stays visible
+    /// when `spares` returns `true` for its version, and the attempt stays associated when `spares` returns
+    /// `true` for its version. The [`Invalidation`] reports `None` for a spared resident and for a spared
+    /// attempt, and the hold commits its sequence step.
+    ///
+    /// # Errors
+    ///
+    /// As for [`invalidate`](Self::invalidate).
+    pub fn invalidate_sparing(
+        &self,
+        key: &Key,
+        spares: impl Fn(CacheVersion) -> bool,
+        tries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<Invalidation, InvalidateError> {
         if self.is_closed() {
             return Err(InvalidateError::Closed);
         }
@@ -512,8 +536,19 @@ impl<P: Platform> Storage<P> {
             &route,
             tries,
             budget,
-            Step::Always { key },
-            |candidate, budget| fingerprint_matches(self, candidate, route.fingerprint(), budget),
+            Step::Always {
+                key,
+                spares: &spares,
+            },
+            |candidate, budget| {
+                if !fingerprint_matches(self, candidate, route.fingerprint(), budget)? {
+                    return Ok(false);
+                }
+                let version = (self.pool().versions().get(candidate.slot().0))
+                    .ok_or(Refusal::Corrupt)?
+                    .load(Ordering::Relaxed);
+                Ok(!spares(CacheVersion(version)))
+            },
         );
         match ended {
             Ok(Ended {
@@ -605,9 +640,11 @@ impl<P: Platform> Storage<P> {
                 let joint = match (step, &found) {
                     // SAFETY: the caller holds `route.shard()`'s gate for
                     // this whole call.
-                    (Step::Always { key }, _) => unsafe { self.joint(route, key, budget) }
-                        .map(Some)
-                        .map_err(Ending::from),
+                    (Step::Always { key, spares }, _) => {
+                        unsafe { self.joint(route, (key, spares), budget) }
+                            .map(Some)
+                            .map_err(Ending::from)
+                    }
                     (Step::OnlyIfFound { refuse: true }, Some(_)) => {
                         // SAFETY: as above.
                         match unsafe { self.associated(route, budget) } {
@@ -657,7 +694,7 @@ impl<P: Platform> Storage<P> {
     unsafe fn joint(
         &self,
         route: &KeyRoute,
-        key: &Key,
+        (key, spares): (&Key, &dyn Fn(CacheVersion) -> bool),
         budget: &mut WorkBudget,
     ) -> Result<Joint<'_>, Refusal> {
         let association = match self.fill_table(route.shard()) {
@@ -673,6 +710,7 @@ impl<P: Platform> Storage<P> {
                     budget,
                 )?
                 .association
+                .filter(|&(record, _)| !spares(CacheVersion(hold.versions[record])))
                 .map(|(record, serial)| {
                     let owner = AllocationId::of_record_tag(hold.view.rows[record].allocation());
                     (
@@ -782,7 +820,7 @@ fn clear_member(
         return clear(tables, found, step, joint, budget, || Ok(()));
     };
     let slot = id.slot_index();
-    let mut capture = pool.capture_membership_lock().map_err(Refusal::from)?;
+    let mut capture = pool.capture_membership_guard().map_err(Refusal::from)?;
     let saving = capture.needs_save(pool.capture_step(&capture, slot), slot);
     let cause = step.cause().filter(|_| capture.suffix.required());
     // Every returning path below ends the pool hold through `release`, so the hold's drop is a panic under it, in the identity read, the commit or the entry copy, and that drop poisons the gate also when a thread that was already unwinding took it.

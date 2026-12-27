@@ -29,7 +29,7 @@ use super::evict::Commit;
 use super::evict_tests::generous;
 use super::extent::RawPartition;
 use super::fill::Record;
-use super::owner_fixture::write_tokens;
+use super::owner_fixture::{write_holds, write_tokens};
 use super::publish_tests::{PAGE, TRIES, budget, index_config, key, storage_config, storage_from};
 use super::register::Registration;
 use super::tables::{SlotIndex, SlotState};
@@ -84,7 +84,7 @@ fn object() -> Key {
 
 /// The trace with every ITF integer as a number, every set as an array and every map as an object keyed by its
 /// keys' decimal text.
-fn plain(v: &mut Value) {
+pub(super) fn plain(v: &mut Value) {
     match v {
         Value::Object(map) if map.contains_key("#bigint") => {
             *v = map["#bigint"]
@@ -116,11 +116,11 @@ fn plain(v: &mut Value) {
     }
 }
 
-fn n(v: &Value, field: &str) -> i64 {
+pub(super) fn n(v: &Value, field: &str) -> i64 {
     v[field].as_i64().unwrap()
 }
 
-fn text<'v>(v: &'v Value, field: &str) -> &'v str {
+pub(super) fn text<'v>(v: &'v Value, field: &str) -> &'v str {
     v[field].as_str().unwrap()
 }
 
@@ -181,17 +181,30 @@ fn model_refs(st: &Value, s: &str) -> usize {
 }
 
 /// Whether `raw` books the model's free, reserved, resident and retired units: a held unit's payload terms count
-/// the metadata and body lengths its reservation named, and the rest of the unit is waste.
-fn raw_agrees(raw: RawPartition, [free, reserved, resident, retired]: [usize; 4]) -> bool {
+/// `PAYLOAD` bytes; storage books the remainder as waste. The model's free units include the `withheld` units of
+/// the allocator's hold set, whose whole bytes the storage books as waste.
+fn raw_agrees(
+    raw: RawPartition,
+    [free, reserved, resident, retired]: [usize; 4],
+    withheld: usize,
+) -> bool {
     let held = SLOTS - free;
-    (raw.free, raw.reserved, raw.resident, raw.retired, raw.waste)
-        == (
-            (SLOTS + 1 - held) * IO_UNIT,
-            reserved * PAYLOAD,
-            resident * PAYLOAD,
-            retired * PAYLOAD,
-            held * (IO_UNIT - PAYLOAD),
-        )
+    let Some(waste) = raw.waste.checked_sub(withheld * IO_UNIT) else {
+        return false;
+    };
+    (
+        raw.free + withheld * IO_UNIT,
+        raw.reserved,
+        raw.resident,
+        raw.retired,
+        waste,
+    ) == (
+        (SLOTS + 1 - held) * IO_UNIT,
+        reserved * PAYLOAD,
+        resident * PAYLOAD,
+        retired * PAYLOAD,
+        held * (IO_UNIT - PAYLOAD),
+    )
 }
 
 enum Fill<'s, 'a> {
@@ -210,6 +223,9 @@ struct Replay<'s, 'a> {
     bound: BTreeMap<i64, AllocationId>,
     /// The held write command of each model slot.
     writes: BTreeMap<i64, CommandToken>,
+    /// `failed` tracks model slot IDs from failed `writeDone` events.
+    failed: std::collections::BTreeSet<i64>,
+    withheld: usize,
     /// The advisory admission of the one object shape, decided while admission was open and kept for every
     /// reservation, as a caller keeps it for the life of its attempt.
     admitted: Admitted,
@@ -357,6 +373,7 @@ impl<'s, 'a> Replay<'s, 'a> {
                     .ok_or("writeDone without a held write")?;
                 let ok = ev["ok"].as_bool().unwrap();
                 if !ok {
+                    self.failed.insert(n(ev, "s"));
                     self.device
                         .control
                         .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
@@ -557,7 +574,17 @@ impl<'s, 'a> Replay<'s, 'a> {
         {
             return Err(format!("ledger at {i}"));
         }
-        if !raw_agrees(ledger.raw, units) {
+        let returned = (self.failed.iter().copied())
+            .filter(|s| text(&st["slots"][s.to_string()], "state") == "Free")
+            .collect::<Vec<_>>();
+        for s in returned {
+            self.failed.remove(&s);
+            self.withheld += 1;
+        }
+        if write_holds(self.storage).1 != self.withheld as u64 {
+            return Err(format!("hold set at {i}"));
+        }
+        if !raw_agrees(ledger.raw, units, self.withheld) {
             return Err(format!("raw ledger at {i}"));
         }
         let mut occupied: Vec<(i64, bool, bool)> = records(self.storage)
@@ -615,6 +642,8 @@ fn replay(json: &str) -> Result<usize, String> {
         leases: BTreeMap::new(),
         bound: BTreeMap::new(),
         writes: BTreeMap::new(),
+        failed: std::collections::BTreeSet::new(),
+        withheld: 0,
         admitted,
     };
     run.clock(0);
@@ -785,7 +814,7 @@ fn judged(json: &str) -> Verdict {
 }
 
 /// `fixture` with `edit` applied to its parsed trace.
-fn altered(fixture: &str, edit: impl FnOnce(&mut Value)) -> String {
+pub(super) fn altered(fixture: &str, edit: impl FnOnce(&mut Value)) -> String {
     let mut trace: Value = serde_json::from_str(fixture).unwrap();
     edit(&mut trace);
     trace.to_string()
@@ -947,10 +976,10 @@ fn a_raw_ledger_that_misbooks_the_payload_disagrees() {
         waste: IO_UNIT - reserved,
         ..RawPartition::default()
     };
-    assert!(raw_agrees(booked(PAYLOAD), units));
-    assert!(!raw_agrees(booked(0), units), "payload booked as waste");
+    assert!(raw_agrees(booked(PAYLOAD), units, 0));
+    assert!(!raw_agrees(booked(0), units, 0), "payload booked as waste");
     assert!(
-        !raw_agrees(booked(IO_UNIT), units),
+        !raw_agrees(booked(IO_UNIT), units, 0),
         "whole extent booked as payload"
     );
 }

@@ -1,6 +1,7 @@
 //! The key sources' table. A valid key file loads into the view an owner's start accepts. Each refusal carries the
 //! principal or the line the row names and no key text, and leaves the file's directory as it stood. The loader
 //! under test is a parameter of the table, so the control runs the same rows over a planted loader.
+//! The last case holds the load of a configuration's keys to that configuration's own clients and grant.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -8,8 +9,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use super::{KeysError, PrincipalKeys};
-use crate::host::config::tests::Scratch;
-use crate::host::config::{CLIENTS_MAX, FILE_BYTES, FileError};
+use crate::host::config::tests::{Scratch, VALID, edited};
+use crate::host::config::{CLIENTS_MAX, Config, FILE_BYTES, FileError};
 use crate::net::{KEY_LEN, KeyError, KeyRing, PeerId};
 use crate::storage::EngineBudget;
 
@@ -390,4 +391,39 @@ fn a_line_that_is_no_text_names_its_principal_only_where_the_configuration_holds
     let returns = (line(11) + &line(12)).replace('\n', "\r\n");
     let path = scratch.file("owner.keys", returns.as_bytes(), 0o600);
     assert!(PrincipalKeys::load(&path, &PEERS, &PUT).is_ok());
+}
+
+/// The keys of a configuration load from the file its `keys` line names, for its own clients in peer order,
+/// `client.<n>` as peer `n` whatever the order of the lines, and for its own PUT grant. The configuration names
+/// principal 12 as peer 0 and 11 as peer 1 and grants PUT to 12 alone: the view holds the peers in that order,
+/// where a load of the principals in the order of their numbers holds 11 first, and the grant of 12 alone,
+/// where a load that grants each client holds both. The same configuration with a grant for 12 and then for
+/// principal 13, which is no client of it, is refused by the grant's rule for 13, where a load with no grant,
+/// or with the grant's first principal alone, accepts the file.
+#[test]
+fn the_keys_of_a_configuration_load_for_its_own_clients_and_its_own_put_grant() {
+    let scratch = Scratch::new("owner-keys");
+    let keys = scratch.file("owner.keys", (line(11) + &line(12)).as_bytes(), 0o600);
+    let configured = |put: &str| {
+        let edits = [
+            ("keys", keys.to_str().unwrap()),
+            ("client.0", "12@10.0.0.12:4101"),
+            ("client.1", "11@10.0.0.11:4100"),
+            ("put", put),
+        ];
+        let text = (edits.iter()).fold(VALID.to_owned(), |text, (key, value)| {
+            edited(&text, key, Some(value))
+        });
+        let path = scratch.file("owner.conf", text.as_bytes(), 0o600);
+        let config = Config::load(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        config
+    };
+    let loaded = PrincipalKeys::of(&configured("12")).unwrap();
+    loaded.with_view(|view| {
+        assert_eq!((view.principals, view.put), (&[12, 11][..], &[12][..]));
+    });
+    let refused = PrincipalKeys::of(&configured("12;13")).map(drop);
+    let no_client = KeysError::Put(KeyError::Unknown { principal: 13 });
+    assert_eq!(refused, Err(no_client));
 }

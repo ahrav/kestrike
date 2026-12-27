@@ -1,9 +1,11 @@
-//! A restart carries a warm source exactly when its shard record names a checkpoint.
+//! A restart carries a warm source exactly when its shard record names a checkpoint, and carries the stored
+//! volume record's layout to its attach in both cases.
 //!
 //! `Restart::run` over the store double and a device double reaches the fencing boundary twice: once over a
 //! shard record that names a checkpoint and a cut, where `Restarted::warm()` is `Some` and its `layout()`
 //! equals the stored volume record's layout, and once over the same record with no checkpoint, where
-//! `Restarted::warm()` is `None`. In both runs every coverage page holds the new session as its fence.
+//! `Restarted::warm()` is `None`. In both runs every coverage page holds the new session as its fence, the
+//! capability carries the stored layout, and the serving authority built from it binds that layout at its attach.
 
 use super::records::{CoveragePage, Layout, NamedCheckpoint, ShardRecord, VolumeRecord};
 use super::restart::tests::{
@@ -39,6 +41,9 @@ struct Seen {
     commands: Vec<&'static str>,
     /// The layout of the warm source the capability carries, when it carries one.
     warm: Option<Layout>,
+    /// The volume record's layout the capability carries, and the layout the serving authority built from the
+    /// capability binds at its attach.
+    carried: Option<(Layout, Option<Layout>)>,
     /// The layout of the volume record the store holds after the restart.
     stored: Option<Layout>,
     /// The session of the acknowledged bump, and the session the fencing ran under.
@@ -84,13 +89,14 @@ fn restarted_over(record: ShardRecord) -> Seen {
         .ok()
         .map(|read| read.value().layout);
     let restarted = outcome.as_ref().ok();
-    let seen = Seen {
+    let mut seen = Seen {
         refused: outcome
             .as_ref()
             .err()
             .map(|refused| format!("{:?}", refused.check)),
         commands: card.log.clone(),
         warm: restarted.and_then(|restarted| restarted.warm().map(|source| *source.layout())),
+        carried: None,
         stored,
         sessions: restarted
             .map(|restarted| (restarted.session().get(), restarted.fencing().session())),
@@ -98,7 +104,14 @@ fn restarted_over(record: ShardRecord) -> Seen {
         fences,
         names: (bumped.checkpoint, bumped.cut),
     };
-    drop(outcome);
+    if let Ok(restarted) = outcome {
+        use crate::storage::gate_fixture::ZeroClock;
+        let carried = restarted.layout();
+        let bounds = restart().bounds;
+        let (authority, _fencing) =
+            crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), restarted);
+        seen.carried = Some((carried, authority.bound_layout()));
+    }
     drop(card);
     drop(store);
     seen
@@ -174,4 +187,28 @@ fn the_same_restart_over_a_record_naming_no_checkpoint_carries_no_warm_source() 
         seen.warm, None,
         "a record naming no checkpoint gives no warm source"
     );
+}
+
+/// The tenure's checkpoint units and suffix blocks take their address from the volume record's layout, and a
+/// later recovery reads them under it, so the restart carries that layout to the attach whether or not its record
+/// names a checkpoint. Over both records the capability carries the stored layout and the serving authority built
+/// from it binds that layout: beside the warm source that reads under it, and alone for the tenure that starts
+/// cold.
+#[test]
+fn a_restart_carries_the_stored_layout_to_its_attach_with_and_without_a_warm_source() {
+    let named = ShardRecord {
+        checkpoint: Some(named()),
+        cut: 5,
+        ..shard_record(READ_ATTEMPTS)
+    };
+    for (record, warm) in [(named, Some(STORED)), (shard_record(READ_ATTEMPTS), None)] {
+        let seen = restarted_over(record);
+        assert_eq!(fenced_under_the_new_session(&seen), Ok(bumped_session()));
+        assert_eq!(seen.warm, warm, "premise: the warm source");
+        assert_eq!(
+            seen.carried,
+            Some((STORED, Some(STORED))),
+            "warm {warm:?}: the capability's layout and the layout its authority binds"
+        );
+    }
 }

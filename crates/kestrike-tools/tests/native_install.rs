@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use kestrike_tools::python::hexdigest;
 use kestrike_tools::tools::native_install::USAGE;
 use kestrike_tools::tools::native_install::cleared::KEPT;
 use kestrike_tools::tools::native_install::prefix::LISTED;
@@ -37,11 +38,14 @@ impl Drop for Case {
     }
 }
 
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).expect("the tool writes UTF-8")
+}
+
 fn ran(words: &[&OsStr]) -> (Option<i32>, String, String) {
     let mut command = Command::new(BINARY);
     command.arg(top()).arg("native-install").args(words);
     let output = bounded(command, LIMIT);
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the tool writes UTF-8");
     (
         output.status.code(),
         text(output.stdout),
@@ -57,7 +61,7 @@ fn listed(path: &Path) -> bool {
 /// `modules` reads a line that starts with `pub mod `, `pub(crate) mod ` or `mod ` and ends in
 /// `;` as a declaration. The first set holds the names declared on the line immediately following
 /// `#[cfg(target_os = "linux")]`; the second set includes all names `modules` recognizes.
-fn modules(text: &str) -> (BTreeSet<&str>, BTreeSet<&str>) {
+pub(crate) fn modules(text: &str) -> (BTreeSet<&str>, BTreeSet<&str>) {
     let (mut linux, mut all) = (BTreeSet::new(), BTreeSet::new());
     let mut gated = false;
     for line in text.lines().map(str::trim) {
@@ -97,7 +101,8 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
     assert_eq!(
         declared,
         BTreeSet::from([
-            "cleared", "command", "digest", "prefix", "register", "scratch"
+            "apply", "cleared", "command", "digest", "outputs", "prefix", "register", "scratch",
+            "sums"
         ])
     );
     for module in declared {
@@ -131,6 +136,12 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["prefix"],
         &["arm-part", "/a", "/b"],
         &["prefix", "/a", "/b"],
+        &["patches"],
+        &["patches", "/a", "/b"],
+        &["archives"],
+        &["archives", "/a", "/b"],
+        &["apply", "/a", "/b"],
+        &["apply", "/a", "/b", "/c", "/d"],
         &["digest-prefixes"],
         &["digest-prefixes", "/a/include", "/a"],
         &[
@@ -147,6 +158,11 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["cleared", "true"],
         &["cleared", "true", "--"],
         &["scratch", "/a"],
+        &["named-output"],
+        &["named-output", "/a", "/b"],
+        &["unnamed-outputs"],
+        &["unnamed-outputs", "/a"],
+        &["unnamed-outputs", "/a", "/b", "/c"],
         &["build", "/a"],
         &["--help"],
     ] {
@@ -220,6 +236,8 @@ fn digest_prefixes_prints_the_record_s_prefix_or_raw_on_one_line() {
     let words = ["digest-prefixes", install, "/opt/spdk", &line].map(OsStr::new);
     let refusal = "native-install: the record's prefix `/usr\\n/local` is no line of UTF-8 text\n";
     assert_eq!(ran(&words), (Some(1), String::new(), refusal.to_owned()));
+    let words = ["digest-prefixes", install, "/opt", &line].map(OsStr::new);
+    assert_eq!(ran(&words), (Some(0), "raw\n".to_owned(), String::new()));
 }
 
 /// `build` of the install script refuses an answer of the word `prefix` that holds a byte outside
@@ -292,6 +310,164 @@ fn prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one
     let head = format!("native-install: {} holds the byte `$`; ", dollar.display());
     assert!(stderr.starts_with(&head), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
+}
+
+fn sums(directory: &Path, names: &[&OsStr]) -> String {
+    let mut command = Command::new("sha256sum");
+    command.arg("--").args(names).current_dir(directory);
+    let output = bounded(command, LIMIT);
+    assert!(output.status.success(), "sha256sum {names:?}");
+    String::from_utf8(output.stdout).expect("sha256sum writes UTF-8")
+}
+
+#[test]
+fn archives_and_patches_print_the_lines_and_the_digest_of_the_host_s_sha256sum() {
+    let case = Case::new();
+    let lib = case.0.join("lib");
+    let patches = case.0.join("root/patches");
+    fs::create_dir_all(&lib).unwrap();
+    fs::create_dir_all(&patches).unwrap();
+    let ordered = ["-lead.a", "a\nb.a", "a b.a", "a\\b.a", "libB.a", "liba.a"];
+    for (at, name) in ordered.iter().rev().enumerate() {
+        fs::write(lib.join(name), format!("archive {at}")).unwrap();
+    }
+    fs::write(lib.join(".hidden.a"), "hidden").unwrap();
+    fs::write(lib.join("liba.so"), "shared").unwrap();
+    let names: Vec<&OsStr> = ordered.iter().map(OsStr::new).collect();
+    let expected = sums(&lib, &names);
+    assert_eq!(expected.lines().count(), ordered.len(), "{expected}");
+    let printed = ran(&[OsStr::new("archives"), lib.as_os_str()]);
+    assert_eq!(printed, (Some(0), expected, String::new()));
+    let ordered = [
+        "patches/-lead.patch",
+        "patches/0001 a.patch",
+        "patches/0002-b.patch",
+    ];
+    for (at, name) in ordered.iter().rev().enumerate() {
+        fs::write(case.0.join("root").join(name), format!("patch {at}")).unwrap();
+    }
+    let names: Vec<&OsStr> = ordered.iter().map(OsStr::new).collect();
+    let lines = sums(&case.0.join("root"), &names);
+    assert_eq!(lines.lines().count(), ordered.len(), "{lines}");
+    let digest = format!("{}\n", hexdigest(lines.as_bytes()));
+    let root = case.0.join("root");
+    let printed = ran(&[OsStr::new("patches"), root.as_os_str()]);
+    assert_eq!(printed, (Some(0), digest, String::new()));
+}
+
+fn quiet(command: &mut Command) -> &mut Command {
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+}
+
+fn git(tree: &Path, words: &[&str]) {
+    let mut command = Command::new("git");
+    quiet(command.arg("-C").arg(tree).args(words));
+    let output = bounded(command, LIMIT);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "git {words:?}: {stderr}");
+}
+
+fn staged(tree: &Path, path: &str) -> String {
+    let mut command = Command::new("git");
+    quiet(
+        command
+            .arg("-C")
+            .arg(tree)
+            .arg("show")
+            .arg(format!(":{path}")),
+    );
+    let output = bounded(command, LIMIT);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "git show :{path}: {stderr}");
+    text(output.stdout)
+}
+
+fn applied(
+    directory: &Path,
+    root: &Path,
+    copy: &Path,
+    tree: &Path,
+) -> (Option<i32>, String, String) {
+    let mut command = Command::new(BINARY);
+    command.arg(top()).args(["native-install", "apply"]);
+    quiet(command.args([root, copy, tree]).current_dir(directory));
+    let output = bounded(command, LIMIT);
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+fn change(from: &str, to: &str) -> String {
+    format!("--- a/file\n+++ b/file\n@@ -1 +1 @@\n-{from}\n+{to}\n")
+}
+
+#[test]
+fn apply_applies_a_copy_of_each_patch_in_byte_order_and_prints_the_digest_of_the_copies() {
+    let case = Case::new();
+    let (root, tree) = (case.0.join("root"), case.0.join("tree"));
+    let file = tree.join("file");
+    fs::create_dir_all(root.join("patches")).unwrap();
+    fs::create_dir(&tree).unwrap();
+    git(&tree, &["init", "--quiet"]);
+    fs::write(&file, "one\n").unwrap();
+    git(&tree, &["add", "file"]);
+    let set = [
+        ("0002-second.patch", change("two", "three")),
+        ("0001-first.patch", change("one", "two")),
+    ];
+    for (name, patch) in &set {
+        fs::write(root.join("patches").join(name), patch).unwrap();
+    }
+    let (code, digest, stderr) = ran(&[OsStr::new("patches"), root.as_os_str()]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let copy = case.0.join("copy");
+    let first = applied(&case.0, &root, &copy, &tree);
+    assert_eq!(first, (Some(0), digest.clone(), String::new()));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "three\n");
+    assert_eq!(
+        staged(&tree, "file"),
+        "one\n",
+        "the apply changed the index"
+    );
+    for (name, patch) in &set {
+        let copied = fs::read_to_string(copy.join("patches").join(name)).unwrap();
+        assert_eq!(&copied, patch, "{name}");
+    }
+    let again = applied(&case.0, &root, &copy, &tree);
+    let line = format!(
+        "native-install: {} cannot be made: File exists (os error 17)\n",
+        copy.display()
+    );
+    assert_eq!(again, (Some(1), String::new(), line));
+    let other = case.0.join("other");
+    let (code, stdout, stderr) = applied(&case.0, &root, &other, &tree);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+    let head = format!("native-install: git -C {} apply ", tree.display());
+    assert!(stderr.starts_with(&head), "{stderr}");
+    assert!(!stderr.contains("--index"), "{stderr}");
+    assert!(
+        stderr.contains("/other/patches/0001-first.patch: "),
+        "{stderr}"
+    );
+    assert!(other.join("patches/0002-second.patch").is_file());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "three\n");
+    fs::remove_file(root.join("patches/0001-first.patch")).unwrap();
+    fs::write(
+        root.join("patches/0002-second.patch"),
+        change("three", "four"),
+    )
+    .unwrap();
+    let (code, later, stderr) = ran(&[OsStr::new("patches"), root.as_os_str()]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    assert_ne!(later, digest);
+    let relative = applied(&case.0, &root, Path::new("relative"), &tree);
+    assert_eq!(relative, (Some(0), later, String::new()));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "four\n");
+    assert!(case.0.join("relative/patches/0002-second.patch").is_file());
 }
 
 fn started(
@@ -380,7 +556,6 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
         ("PATH", path.as_os_str()),
         ("HOME", OsStr::new("/home of the caller")),
         ("TMPDIR", case.0.as_os_str()),
-        ("PIP_CONFIG_FILE", OsStr::new("/etc/pip of the caller.conf")),
         ("CC", OsStr::new("cc -pipe")),
         ("CFLAGS", OsStr::new("-O1 -g")),
         ("LDFLAGS", OsStr::new("")),
@@ -395,6 +570,7 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
         ("LC_ALL", "C"),
         ("MAKE", "false"),
         ("MAKEFLAGS", "libdir=/elsewhere"),
+        ("PIP_CONFIG_FILE", "/etc/pip of the caller.conf"),
         ("PIP_INDEX_URL", "https://elsewhere.invalid/simple"),
         ("PKG_CONFIG_PATH", "/elsewhere"),
         ("prefix", "/elsewhere"),
@@ -407,7 +583,7 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
     );
     let line = |(name, value): &(&str, &OsStr)| format!("{name}={}", value.to_str().unwrap());
     assert_eq!(lines(&variables), kept.iter().map(line).collect());
-    let two = [kept[0], kept[4]];
+    let two = [kept[0], kept[3]];
     let mut variables = two.to_vec();
     variables.extend(
         beside
@@ -444,8 +620,7 @@ fn cleared_exits_127_for_a_command_it_does_not_find_and_126_for_one_it_cannot_st
     let plain = root.join("plain");
     fs::write(&plain, "#!/bin/sh\n").unwrap();
     let bare = root.join("bare");
-    fs::write(&bare, "exit 0\n").unwrap();
-    fs::set_permissions(&bare, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::stand_in::executable(&bare, "exit 0\n");
     let absent = root.join("absent");
     let variables = [("PATH", root.as_os_str())];
     for (command, code, error) in [

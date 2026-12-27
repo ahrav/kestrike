@@ -1,5 +1,10 @@
 //! The ignored `merge` case combines the files of one run's units. Each unit corresponds to one `measure` command. A merge whose checks pass publishes `cell-samples` ahead of its `cell-record`, and the record of exit 0 states the merge's success. `cell-samples` contains the common header, one span per phase from the earliest `begin_us` to the latest `end_us`, and all units' rows in `KESTRIKE_CELL_UNITS` order. For each phase, `cell-record` reports `rows`, `hit_bytes` and acknowledged `fill_bytes` per unit and in total.
 
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
@@ -24,7 +29,7 @@ use super::owner::{CHUNK_LEN, ENGINE_BUDGET, FORM, Overlap};
 use super::phases::PHASES;
 use super::record::{IDENTITY, RECORD, SAMPLES};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
-use super::shape::{DRY_BACKING, Values, arena_pages, budgeted, granted};
+use super::shape::{Arena, DRY_BACKING, Values, arena_pages, budgeted, granted};
 use super::state;
 use super::tape::Header;
 use super::tools::{Printed, built, sha256_of};
@@ -36,9 +41,10 @@ use crate::storage::{EngineBudget, IO_UNIT, MAX_CPUS, MAX_READ_AHEAD};
 pub(crate) const USAGE: &str = "\
 merge: the samples of N measure units of one run, merged into one samples file and one record of the run.
 A unit is one measure command of the N, each on a device, a state directory and an owner CPU of its own and
-stepped by its starter through KESTRIKE_CELL_STEP. Run the ignored case behind the units, as the user that owns
-the run's directory:
+stepped by its starter through KESTRIKE_CELL_STEP. Run the command behind the units, as the user that owns
+the run's directory, as the ignored case or as the measure binary's subcommand:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::merge::merge --nocapture
+  <binary> merge
 Required variables:
   KESTRIKE_CELL_STATE          the run's directory, an absolute path whose last name is no symbolic link, with
                                or without a trailing / or /.: mode 0700, owned by the command's user,
@@ -102,11 +108,10 @@ writes at the step its units and phases name: beside phases, failure notes alone
 cell-record: with a kind, standard output: with a kind, or cell-samples: or cell-record: its removal failed:
 with a kind, or cell-record: its rewrite failed: with a kind, joined by '; ', where a kind is a name of letters
 and digits that opens with a capital, as an io::ErrorKind is named; beside units and no phase, the refusal of
-the one-device and owner CPU rule over the listed units under the record's kind or with the units after unit 1
-read as volumes, since the merge reads a pair of units as volumes where either unit is of a volume kind; where
-that rule under the record's kind refuses them and passes them with the units after unit 1 read as no volumes,
-a refusal of a unit after unit 1 at a compared key up to kind; where that rule under the record's kind passes
-them, a refusal of a later check that names a listed unit's state where it names a unit (a compared key,
+the one-device and owner CPU rule over the listed units read under the record's kind or read as volumes, since
+the merge reads every unit as a volume where any listed unit is of a volume kind; where that rule under the
+record's kind passes them, a refusal of a later check that names a listed unit's state where it names a unit
+(a compared key,
 bytes, hugepages, a load, the step rule, the merged file's limit or a sum past 64 bits; a load and a step refusal
 are read by their opening alone, since their figures stand in no such record), either one followed by such
 notes; and beside no unit, any text that is not empty; and whose exit is 0 where units lists a unit, with no
@@ -141,8 +146,9 @@ whose counts pass 32 bits, pools whose records take more than 268435456 bytes or
 take more than the 268435456 bytes of an attach's budget, a
 table_depth below 8 or above the 192 commands that the driver's default I/O queue of 256 entries holds,
 read_commands of 0, read_commands, metadata_commands and the rig's 2 reservation commands that together reach
-table_depth, a read_ahead above the build's limit, or a buffer_bytes that is no power of two from 8192 to
-2097152; a samples file longer than 8 GiB; a
+table_depth, a read_ahead above the build's limit, a buffer_bytes that is no power of two from 8192 to
+2097152, or a write_join stated as 0, no multiple of 4096, or above buffer_bytes or 262144; a samples file longer
+than 8 GiB; a
 samples file whose SHA-256 is not its record's samples_sha256, or that lacks its record's header or the five
 phases in order, or holds a line above 4096 bytes, a get under load or refill, a fill under load that is not
 acknowledged, a load with no fill or a row of more than 536870912 bytes, the object limit; a generator of null,
@@ -156,18 +162,19 @@ above its free count, or, beside a shape, an arena other than the pages of 2 MiB
 rounded up; an identity whose serial the build's rule refuses or whose namespace is not letters and
 digits alone. The serial's rule in a build of the commit that holds this file: 1 to 20 printable ASCII
 characters with no space and no =, or a volume ID (vol or vol- and hexadecimal digits). In a build of the start
-commit, whose measure command has the EBS kind alone: a volume ID. Each bound and rule above is the one of the
+commit, whose measure command has the EBS kind alone: a volume ID. A build of the start commit refuses any
+stated write_join. Each bound and rule above is the one of the
 build that runs the merge, the bytes of the read records, the read_ahead limit and the serial's rule among
 them, and the merge takes a unit of that executable alone: a run's units are merged by the executable that
 measured them. It also refuses:
 a run where the merge's read of its own executable fails, where no cell-record that lists a unit stands in the
 run's directory;
 units that differ in form, run,
-cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape,
+cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
-device (a namespace in common, or a serial in common: the same text, or, where either of the two units is of the
+device (a namespace in common, or a serial in common: the same text, or, where any unit of the run is of the
 kind ebs or hdd, a volume ID read alike with and without its -) or of one owner CPU
 (cpus.owner), which it refuses behind every unit's record and identity and ahead of every samples file's read,
 with a record that lists the units; hugepages set in one unit and not
@@ -277,7 +284,7 @@ fn counted(rows: u64, hit_bytes: u64, fill_bytes: u64) -> bool {
 
 pub(crate) const ROW_LINE_MIN: u64 = "[0,0,0,\"get\",0,1,\"hit\"]\n".len() as u64;
 
-/// `given_by` reads `KESTRIKE_CELL_STATE` through `Reader::state`, so a run directory that `placed` classifies as `Overlap::Overlapping` or `Overlap::StateUnread` returns `Err("KESTRIKE_CELL_STATE")`. `Overlap::DeviceUnread(kind)` for the run directory returns `Err(format!("device-directory view {kind:?}"))`. A unit that `placed` classifies as `Overlap::Overlapping` or `Overlap::DeviceUnread` returns `Err("KESTRIKE_CELL_UNITS")`. A unit classified `Overlap::Apart` or `Overlap::StateUnread` stays listed, and `prepared`, the entry rule and `read_units` then read it by its number.
+/// `given_by` reads `KESTRIKE_CELL_STATE` through `Reader::state`, so a run directory that `placed` classifies as `Overlap::Overlapping` or `Overlap::StateUnread` returns the error of `Reader::misplaced`. `Overlap::DeviceUnread(kind)` for the run directory returns `Err(format!("device-directory view {kind:?}"))`. A unit that `placed` classifies as `Overlap::Overlapping` or `Overlap::DeviceUnread` returns the error of `Reader::held("UNITS", ..)`, which holds the variable's value and the units' rule. A unit classified `Overlap::Apart` or `Overlap::StateUnread` stays listed, and `prepared`, the entry rule and `read_units` then read it by its number.
 pub(crate) fn given_by(
     var: &dyn Fn(&str) -> Option<OsString>,
     placed: Placed<'_>,
@@ -287,23 +294,27 @@ pub(crate) fn given_by(
         (state, None) => state,
         (_, Some(kind)) => return Err(format!("device-directory view {kind:?}")),
     };
-    Reader::held("STATE", plain(&state))?;
-    let units: Vec<String> = (reader.text("UNITS")?.split(':'))
-        .map(str::to_owned)
-        .collect();
+    let rule = "the run's directory is a path with no .. component";
+    Reader::held("STATE", state.display(), rule, plain(&state))?;
+    let text = reader.text("UNITS")?;
+    let units: Vec<String> = text.split(':').map(str::to_owned).collect();
     let mut seen = HashSet::new();
     let apart = |unit: &Path| matches!(placed(unit), Overlap::Apart | Overlap::StateUnread(_));
     let once = |unit: &String| {
         listable(unit) && seen.insert(PathBuf::from(unit)) && apart(Path::new(unit))
     };
     let listed = (1..=UNITS_MAX).contains(&units.len()) && units.iter().all(once);
-    Reader::held("UNITS", listed)?;
+    let rule = format!(
+        "1 to {UNITS_MAX} absolute paths with no .. component joined by ':', each once and none at, inside or holding the device directory"
+    );
+    Reader::held("UNITS", &text, &rule, listed)?;
     let units = units.into_iter().map(PathBuf::from).collect();
     let bound_ppm = match reader.set("GENERATOR_PPM")? {
         Some(_) => reader.number("GENERATOR_PPM")?,
         None => BOUND_PPM,
     };
-    Reader::held("GENERATOR_PPM", (1..=1_000_000).contains(&bound_ppm))?;
+    let inside = (1..=1_000_000).contains(&bound_ppm);
+    Reader::held("GENERATOR_PPM", bound_ppm, "1 to 1000000", inside)?;
     Ok(Given {
         state,
         units,
@@ -348,7 +359,7 @@ fn row(line: &str) -> Option<(&str, &str, u64)> {
         .try_for_each(|field| number(field).map(drop))?;
     let (op, outcome, bytes) = (quoted(op)?, quoted(outcome)?, number(bytes)?);
     let known = match op {
-        "get" => matches!(outcome, "hit" | "miss" | "refused" | "error"),
+        "get" => matches!(outcome, "hit" | "miss" | "refused" | "error" | "mismatched"),
         "fill" => matches!(outcome, "acked" | "refused" | "error"),
         _ => false,
     };
@@ -550,6 +561,11 @@ fn marked<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<String>,
     String::deserialize(source).map(Some)
 }
 
+/// With `default` and `deserialize_with = "joined"`, the derive decodes a missing key to `None`; `joined` rejects an explicit `null`.
+fn joined<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(source).map(Some)
+}
+
 /// `Keyed<T>` decodes `T` from a JSON object alone. A derived struct decoder also reads an array as the struct's members in declaration order.
 struct Keyed<T>(T);
 
@@ -594,6 +610,31 @@ struct Drained {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Carried {
+    commands: u64,
+    members: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Written {
+    load: Keyed<Carried>,
+    steady: Keyed<Carried>,
+    saturation: Keyed<Carried>,
+    restart: Keyed<Carried>,
+    refill: Keyed<Carried>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Shaped {
     read_ops: u32,
     read_commands: u32,
@@ -601,6 +642,8 @@ pub(crate) struct Shaped {
     buffer_bytes: u32,
     table_depth: u16,
     metadata_commands: u32,
+    #[serde(default, deserialize_with = "joined")]
+    write_join: Option<u32>,
     sha256: String,
 }
 
@@ -665,6 +708,9 @@ struct Record {
     #[serde(deserialize_with = "stated")]
     tools_sha256: Option<String>,
     rustc: String,
+    #[serde(deserialize_with = "stated")]
+    install_patches: Option<String>,
+    commit_patches: String,
     load_source: String,
     #[serde(deserialize_with = "stated")]
     load_start: Option<String>,
@@ -689,6 +735,9 @@ struct Record {
     hugepages: Option<Keyed<Pages>>,
     opens: Vec<Value>,
     gets_reported_from_draining: Keyed<Drained>,
+    payload_writes: Keyed<Written>,
+    #[serde(deserialize_with = "stated")]
+    restart_wait_us: Option<u64>,
     #[serde(deserialize_with = "stated")]
     cut: Option<String>,
     #[serde(deserialize_with = "stated")]
@@ -879,8 +928,10 @@ impl Merged {
         };
         let shaped = match (&self.shape, &first.shape_sha256) {
             (None, None) => Some(None),
-            (Some(Keyed(shape)), Some(digest)) if shape.sha256 == *digest && shape.stated() => {
-                shape.charged().ok().map(Some)
+            (Some(Keyed(shape)), Some(digest))
+                if shape.sha256 == *digest && shape.stated(Arena::of(kind)) =>
+            {
+                shape.charged(Arena::of(kind)).ok().map(Some)
             }
             _ => None,
         };
@@ -898,14 +949,13 @@ impl Merged {
         admitted_header(run, &header, class, commit) && digests && arenas
     }
 
-    fn devices(&self, later: Option<bool>) -> Vec<Device<'_>> {
-        let first = volume_kind(self.kind.as_deref());
-        (self.units.iter().enumerate())
-            .map(|(k, Keyed(unit))| Device {
-                volume: match k {
-                    0 => first,
-                    _ => later.unwrap_or(first),
-                },
+    fn volumes(&self) -> bool {
+        volume_kind(self.kind.as_deref())
+    }
+
+    fn devices(&self) -> Vec<Device<'_>> {
+        (self.units.iter())
+            .map(|Keyed(unit)| Device {
                 serial: &unit.serial,
                 namespace: &unit.namespace,
                 owner: unit.cpus.0.owner,
@@ -917,7 +967,7 @@ impl Merged {
         let units = || self.units.iter().map(|Keyed(unit)| unit);
         let shaped = units().all(|unit| unit.shape_sha256.is_some() == self.shape.is_some());
         let pages: Vec<_> = units().map(MergedUnit::pages).collect();
-        distinct(&self.devices(None)).is_ok() && shaped && paged(&pages).is_ok()
+        distinct(&self.devices(), self.volumes()).is_ok() && shaped && paged(&pages).is_ok()
     }
 
     fn caused(&self, refusal: &str) -> bool {
@@ -933,29 +983,13 @@ impl Merged {
         if !self.phases.is_empty() {
             return noted(cause);
         }
-        let reading = |later| distinct(&self.devices(later)).err();
-        if [None, Some(true)]
-            .map(reading)
-            .iter()
+        let reading = |volumes| distinct(&self.devices(), volumes).err();
+        let [stated, volumes] = [self.volumes(), true].map(reading);
+        let shared = [&stated, &volumes]
+            .into_iter()
             .flatten()
-            .any(|why| why == cause)
-        {
-            return true;
-        }
-        match (reading(None), reading(Some(false))) {
-            (None, _) => self.later(cause),
-            (Some(_), None) => self.kinded(cause),
-            (Some(_), Some(_)) => false,
-        }
-    }
-
-    fn kinded(&self, cause: &str) -> bool {
-        let kind = COMPARED.iter().position(|&key| key == "kind");
-        let keys = &COMPARED[..kind.map_or(0, |at| at + 1)];
-        (self.units.iter().enumerate().skip(1)).any(|(k, Keyed(unit))| {
-            let dir = Path::new(&unit.state);
-            (keys.iter()).any(|key| named(k, dir)(unlike(key)) == cause)
-        })
+            .any(|why| why == cause);
+        shared || (stated.is_none() && self.later(cause))
     }
 
     fn later(&self, cause: &str) -> bool {
@@ -1133,18 +1167,23 @@ impl Shaped {
             buffer_bytes: self.buffer_bytes,
             table_depth: self.table_depth,
             metadata_commands: self.metadata_commands,
+            write_join: self.write_join.unwrap_or(0),
         }
     }
 
-    fn stated(&self) -> bool {
-        hex(&self.sha256, 64) && self.formed()
+    fn stated(&self, arena: Arena) -> bool {
+        hex(&self.sha256, 64) && self.formed(arena)
     }
 
-    fn formed(&self) -> bool {
+    fn formed(&self, arena: Arena) -> bool {
         let values = self.values();
         let depth = u32::from(self.table_depth);
-        let pooled = values.pools().is_some_and(|pools| pools.is_ok());
-        let table = granted(IO_UNIT as u64, &values).is_ok_and(|granted| depth <= granted.depth);
+        let pooled = arena.pooled(&values).is_some_and(|pools| pools.is_ok());
+        let granted = granted(IO_UNIT as u64, &values);
+        let table = granted.as_ref().is_ok_and(|granted| depth <= granted.depth);
+        let join = values.write_join;
+        let joined =
+            granted.is_ok_and(|granted| join <= granted.transfer) && super::binding::joins(join);
         let shares = limits().is_ok_and(|limits| {
             let taken = [
                 self.read_commands,
@@ -1155,16 +1194,20 @@ impl Shaped {
         });
         self.read_ops > 0
             && self.read_commands > 0
+            && self.metadata_commands > 0
             && pooled
             && self.buffer_bytes.is_multiple_of(CHUNK_LEN)
             && depth >= TICK.submit_burst.max(TICK.terminal_burst)
             && table
             && shares
             && self.read_ahead <= MAX_READ_AHEAD
+            && self.write_join != Some(0)
+            && join.is_multiple_of(IO_UNIT as u32)
+            && joined
     }
 
-    pub(crate) fn charged(&self) -> Result<u64, String> {
-        let pools = match self.values().pools() {
+    pub(crate) fn charged(&self, arena: Arena) -> Result<u64, String> {
+        let pools = match arena.pooled(&self.values()) {
             Some(Ok(pools)) => pools,
             Some(Err(why)) => return Err(format!("the buffer pools: {why}")),
             None => return Err("the buffer pools: counts above 32 bits".to_owned()),
@@ -1222,7 +1265,7 @@ impl Record {
             .into_iter()
             .all(digest)
             && (self.targets_sha256.as_deref()).is_none_or(|text| hex(text, 64))
-            && (self.shape.as_ref()).is_none_or(|Keyed(shape)| shape.stated());
+            && (self.shape.as_ref()).is_none_or(|Keyed(shape)| shape.stated(Arena::of(&self.kind)));
         held.then(|| header_line(&header, &self.run))
     }
 }
@@ -1261,7 +1304,7 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     let past =
         |why| format!("{RECORD} holds a shape above a byte bound of the merging build: {why}");
     let arena = match &read.shape {
-        Some(Keyed(shape)) => Some(shape.charged().map_err(past)?),
+        Some(Keyed(shape)) => Some(shape.charged(Arena::of(&read.kind)).map_err(past)?),
         None => None,
     };
     let Some(Keyed(generator)) = &read.generator else {
@@ -1398,7 +1441,8 @@ pub(crate) fn read_units(
     built: &str,
 ) -> Result<(Vec<OwnerLock>, Vec<Unit>), Refusal> {
     let (locks, heads) = headed(given, limit, built).map_err(unlisted)?;
-    if let Err(why) = distinct(&devices(&heads)) {
+    let volume = |head: &Head| volume_kind(head.listed.record["kind"].as_str());
+    if let Err(why) = distinct(&devices(&heads), heads.iter().any(volume)) {
         let listed = heads.into_iter().map(|head| head.listed);
         return Err((why, listed.collect()));
     }
@@ -1456,15 +1500,14 @@ fn headed(given: &Given, limit: u64, built: &str) -> Result<Heads, String> {
     Ok((locks, heads))
 }
 
-fn distinct(units: &[Device<'_>]) -> Result<(), String> {
+fn distinct(units: &[Device<'_>], volumes: bool) -> Result<(), String> {
     let normal: Vec<String> = units
         .iter()
         .map(|unit| serial_normal(unit.serial))
         .collect();
     for (k, unit) in units.iter().enumerate() {
         for (j, other) in units.iter().enumerate().take(k) {
-            let volume = unit.volume || other.volume;
-            let serial = unit.serial == other.serial || (volume && normal[j] == normal[k]);
+            let serial = unit.serial == other.serial || (volumes && normal[j] == normal[k]);
             let (j, k) = (j + 1, k + 1);
             if serial || unit.namespace == other.namespace {
                 return Err(format!("units {j} and {k} hold one device"));
@@ -1481,7 +1524,6 @@ fn distinct(units: &[Device<'_>]) -> Result<(), String> {
 }
 
 struct Device<'d> {
-    volume: bool,
     serial: &'d str,
     namespace: &'d str,
     owner: u64,
@@ -1494,7 +1536,6 @@ fn volume_kind(kind: Option<&str>) -> bool {
 fn devices(heads: &[Head]) -> Vec<Device<'_>> {
     (heads.iter())
         .map(|head| Device {
-            volume: volume_kind(head.listed.record["kind"].as_str()),
             serial: &head.listed.serial,
             namespace: &head.listed.namespace,
             owner: head.figures.owner,
@@ -2149,6 +2190,10 @@ pub(crate) fn writable(descriptor: libc::c_int) -> Result<(), String> {
 #[test]
 #[ignore = "needs a cell's run: the state directories of its measure units and the KESTRIKE_CELL_* variables of the merge's usage text"]
 fn merge() {
+    run();
+}
+
+pub(crate) fn run() -> ! {
     super::said::entered();
     let ready = super::tools::limits_as_errors().and_then(|()| writable(libc::STDOUT_FILENO));
     if let Err(why) = ready {

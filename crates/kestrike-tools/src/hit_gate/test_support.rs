@@ -214,10 +214,10 @@ pub(crate) fn placed_again(path: &Path, bytes: &[u8]) {
 
 /// The thread's limit under which a case runs a command whose reservation is to fail. The committed
 /// catalog, the largest file a command reads in place, is smaller.
-pub(crate) const UNFIT_LIMIT: usize = 4 << 20;
+pub(crate) const UNFIT_LIMIT: usize = 16 << 20;
 
-/// The text of `object` with a first member `key` of an array of a million zeros. The zeros and
-/// commas occupy 1,999,999 bytes, under half of [`UNFIT_LIMIT`], so for a small `object` a read under
+/// The text of `object` with a first member `key` of an array of four million zeros. The zeros and
+/// commas occupy 7,999,999 bytes, under half of [`UNFIT_LIMIT`], so for a small `object` a read under
 /// the limit takes the file, and the parsed array requires a reservation above the limit. Where
 /// `object` holds `key` again, a read that gives a repeated key its last value returns the value of
 /// `object`. `padded` panics where the committed catalog no longer fits under the limit, since a
@@ -232,7 +232,94 @@ pub(crate) fn padded(object: &str, key: &str) -> String {
          {UNFIT_LIMIT} bytes: raise UNFIT_LIMIT and the count of zeros together"
     );
     let rest = object.strip_prefix('{').expect("an object's text");
-    format!("{{\"{key}\": [{}], {rest}", vec!["0"; 1_000_000].join(","))
+    format!("{{\"{key}\": [{}], {rest}", vec!["0"; 4_000_000].join(","))
+}
+
+/// The member that [`repeated`] plants and then spells as the repeated key.
+const SECOND: &str = "the-second-spelling";
+
+fn nested(value: &Value, root: bool) -> Option<&Object> {
+    match value {
+        Value::Object(members) if !root && !members.is_empty() => Some(members),
+        Value::Object(members) => members.iter().find_map(|(_, value)| nested(value, false)),
+        Value::Array(items) => items.iter().find_map(|value| nested(value, false)),
+        _ => None,
+    }
+}
+
+fn planted(members: &Object, ahead: bool) -> Object {
+    let mut found = Object::new();
+    if ahead {
+        found.insert(SECOND, Value::Null);
+    }
+    for (key, value) in members.iter() {
+        found.insert(key.clone(), value.clone());
+    }
+    if !ahead {
+        found.insert(SECOND, Value::Null);
+    }
+    found
+}
+
+fn planted_below(value: &Value, root: bool, done: &mut bool, ahead: bool) -> Value {
+    match value {
+        Value::Object(members) if !root && !*done && !members.is_empty() => {
+            *done = true;
+            Value::Object(planted(members, ahead))
+        }
+        Value::Object(members) => {
+            let mut found = Object::new();
+            for (key, value) in members.iter() {
+                found.insert(key.clone(), planted_below(value, false, done, ahead));
+            }
+            Value::Object(found)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|value| planted_below(value, false, done, ahead))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// `repeated` returns four texts of the object `sound`, each with one key spelled twice, beside
+/// that key as [`Text::repr`] writes it. Two texts repeat the first key of the top level, and two
+/// repeat the first key of the first nonempty object in a depth-first traversal below the root.
+/// In each pair the second spelling holds null and stands once ahead of the object's members and
+/// once behind them.
+///
+/// # Panics
+///
+/// `repeated` panics unless `sound` is a nonempty object containing a nonempty nested object. It
+/// also panics unless each planted document's serialized text contains exactly one occurrence of
+/// `"the-second-spelling": null`.
+pub(crate) fn repeated(sound: &Value) -> Vec<(String, String)> {
+    let Value::Object(top) = sound else {
+        panic!("the sound document is an object");
+    };
+    let first = |members: &Object| {
+        let (key, _) = members.iter().next().expect("the object holds a member");
+        key.clone()
+    };
+    let below = nested(sound, true).expect("the sound document nests an object");
+    let spelled = |key: &Text| format!("{}: null", json::line(&Value::String(key.clone())));
+    let mark = spelled(&Text::from(SECOND));
+    let mut texts = Vec::new();
+    for (key, deep) in [(first(top), false), (first(below), true)] {
+        for ahead in [true, false] {
+            let document = if deep {
+                planted_below(sound, true, &mut false, ahead)
+            } else {
+                Value::Object(planted(top, ahead))
+            };
+            let line = json::line(&document);
+            assert_eq!(line.matches(&mark).count(), 1, "{SECOND} stands once");
+            texts.push((line.replace(&mark, &spelled(&key)), key.repr()));
+        }
+    }
+    texts
 }
 
 #[cfg(test)]

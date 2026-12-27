@@ -174,13 +174,27 @@ fn a_trace_heading_is_no_outcome_only_as_a_whole_line() {
     assert_eq!(TERMINAL + ORDER + HEADINGS, rows.len());
 }
 
+/// The script credits `A` in this log: its location runs from the cut line `<A line 3` into the entry
+/// of `B` on the next line, so the script assigns `B`'s generated-state count of 2 to `A`.
+const ACROSS: &str = "<A line 3\n<B line 3, col 1 to line 3, col 9 of module M>: 0:2\n<C line 3, col 1 to \
+                      line 3, col 9 of module M>: 0:3\n";
+
 #[test]
 fn an_action_is_covered_by_its_last_coverage_line_with_a_generated_state() {
-    let count = replay(&ROWS, "uncovered", as_written, |arguments| {
+    let departed = std::cell::Cell::new(0);
+    let expected = |row: &Row| {
+        if log_of(&row.arguments, 1) != ACROSS {
+            return as_written(row);
+        }
+        assert_eq!(row.result, Ok(values::<&str>(&[])));
+        departed.set(departed.get() + 1);
+        Ok(values(&["A"]))
+    };
+    let count = replay(&ROWS, "uncovered", expected, |arguments| {
         let case = case_of(object_of(&arguments[0]));
         uncovered(&case, log_of(arguments, 1)).map(|missing| values(&missing))
     });
-    assert_eq!(count, 39);
+    assert_eq!((count, departed.get()), (39, 1));
 }
 
 #[test]
@@ -328,4 +342,87 @@ fn an_unterminated_string_of_escaped_quotes_refuses_its_step() {
     }
     let closed = format!("State 2: <Exclude(\"{escaped}\"){location}");
     assert!(ends_with(&trace(&closed), &["Exclude"]));
+}
+
+#[test]
+fn a_coverage_entry_is_one_whole_line_and_a_cut_one_ends_its_action_s_earlier_count() {
+    let case = super::Case::new(
+        "stray",
+        "Stray",
+        "Stray",
+        "Stray",
+        &["Next", "Other", "Last"],
+    );
+    let missing = |log: &str| uncovered(&case, log).ok();
+    let named = |names: &[&str]| Some(names.iter().map(|&name| name.to_owned()).collect());
+    let others = "<Other line 9>: 2:3\n<Last line 2>: 4:5\n";
+    let whole = format!("<Next line 3>: 1:7\n{others}");
+    assert_eq!(missing(&whole), named(&[]));
+    for cut in [
+        "<Next line 3>: 1:",
+        "<Next line 3>: 1",
+        "<Next line 3>:",
+        "<Next line 3>",
+        "<Next line 3",
+        "<Next line",
+        "<Next line 3>: 1:7 and more",
+        "<Next line 3>: x:7",
+        "<Next line 3>: 1:7\r\r",
+    ] {
+        for ended in ["\n", "", "\r\n"] {
+            let below = format!("{whole}{cut}{ended}");
+            assert_eq!(missing(&below), named(&["Next"]), "{below:?}");
+        }
+        let above = format!("{cut}\n{whole}");
+        assert_eq!(missing(&above), named(&[]), "{above:?}");
+    }
+    for stray in [
+        " <Next line 3>: 1:",
+        "<Nextline 3>: 1:",
+        "<Next 3>: 1:",
+        "Next line 3>: 1:",
+    ] {
+        let below = format!("{whole}{stray}\n");
+        assert_eq!(missing(&below), named(&[]), "{below:?}");
+    }
+    let across = format!("<Next line 3\n{others}");
+    assert_eq!(missing(&across), named(&["Next"]));
+    let apart = format!("<Next line 3\n>: 1:7\n{others}");
+    assert_eq!(missing(&apart), named(&["Next"]));
+    let many = format!("{}>: 1:7\n{others}", "<Next line 3\n".repeat(20_000));
+    assert_eq!(missing(&many), named(&["Next"]));
+    let returned = whole.replace('\n', "\r\n");
+    assert_eq!(missing(&returned), named(&[]));
+}
+
+#[test]
+fn a_whole_header_without_a_generated_count_keeps_and_grants_no_count() {
+    let case = super::Case::new("stray", "Stray", "Stray", "Stray", &["Init", "Next"]);
+    let missing = |log: &str| uncovered(&case, log).ok();
+    let named = |names: &[&str]| Some(names.iter().map(|&name| name.to_owned()).collect());
+    let at = "line 3, col 1 to line 3, col 9 of module M";
+    let next = format!("<Next {at}>: 4:7\n");
+    let counted = format!("<Init {at}>: 1:1\n{next}");
+    let zero = format!("<Init {at}>: 1:0\n{next}");
+    for header in [
+        format!("<Init {at}>"),
+        format!("<Init {at}>: 5"),
+        format!("<Init {at}>\r"),
+    ] {
+        let below = format!("{counted}{header}\n");
+        assert_eq!(missing(&below), named(&[]), "{below:?}");
+        let unreached = format!("{zero}{header}\n");
+        assert_eq!(missing(&unreached), named(&["Init"]), "{unreached:?}");
+        let alone = format!("{header}\n{next}");
+        assert_eq!(missing(&alone), named(&["Init"]), "{alone:?}");
+    }
+    for damaged in [
+        format!("<Init {at}>: 1:"),
+        format!("<Init {at}>: 1:1 and more"),
+        format!("<Init {at}>\r\r"),
+        "<Init line 3>".to_owned(),
+    ] {
+        let below = format!("{counted}{damaged}\n");
+        assert_eq!(missing(&below), named(&["Init"]), "{below:?}");
+    }
 }

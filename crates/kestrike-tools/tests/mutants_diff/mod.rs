@@ -18,6 +18,7 @@ use kestrike_tools::text::Text;
 
 use fixture::{Fixture, Plan, SOURCE, lib_rs, listed, registered, t, two_mutants};
 
+use crate::restart::shell_word;
 use crate::scratch_support::{FILE_SIZE, MARK, delegating};
 
 fn integer(value: &Value) -> String {
@@ -515,7 +516,16 @@ fn an_empty_diff_and_an_excluded_only_diff_list_nothing_and_build_nothing() {
     fx.write(&format!("{SOURCE}/bind/host.rs"), "pub fn host() {}\n");
     let excluded = fx.commit("excluded");
     fx.plan(&Plan::default());
-    for (base, head, listings) in [(&fx.head, &docs, 0), (&docs, &excluded, 1)] {
+    let none = format!("mutants: the range changes no file under {SOURCE}\n");
+    let one = format!(
+        "mutants: the range changes 1 file under {SOURCE} and the listing holds no mutant; \
+         .cargo/mutants.toml names the files and the mutants a run leaves out\n"
+    );
+    for (base, head, listings, files, said) in [
+        (&fx.head, &docs, 0, "0", &none),
+        (&docs, &docs, 0, "0", &none),
+        (&docs, &excluded, 1, "1", &one),
+    ] {
         for stale in fx.reports() {
             fs::remove_file(stale).expect("a stale report is removed");
         }
@@ -530,9 +540,85 @@ fn an_empty_diff_and_an_excluded_only_diff_list_nothing_and_build_nothing() {
         assert!(complete(&report));
         assert!(outcomes_of(&report).is_empty());
         assert_eq!(counts(&report)[0], "0");
+        assert_eq!(integer(get(&report, "diff_files")), files, "{}", out.all());
+        let lines: Vec<&str> = out.stderr.split_inclusive('\n').collect();
+        assert_eq!(lines.len(), 2, "{}", out.all());
+        assert!(lines[0].starts_with("report: "), "{}", out.all());
+        assert_eq!(lines[1], said.as_str(), "{}", out.all());
         assert_eq!(fx.listings().len(), listings);
     }
     assert!(fx.builds().is_empty());
+}
+
+#[test]
+fn a_run_with_mutants_records_the_count_of_its_files_and_prints_its_lines_as_before() {
+    let fx = Fixture::new("counted");
+    fx.plan(&Plan::caught(&two_mutants()));
+    let out = fx.start().run();
+    assert_eq!(out.code, 0, "{}", out.all());
+    let report = fx.report(Some(&out));
+    assert_eq!(integer(get(&report, "diff_files")), "1");
+    let line = format!(
+        "mutants: {} against {} on aarch64: 2 listed, 2 caught, 0 missed, 0 timeout, 0 unviable; complete\n",
+        short(&fx.head),
+        short(&fx.base)
+    );
+    assert_eq!(out.stdout, line);
+    let openings: Vec<&str> = out
+        .stderr
+        .lines()
+        .map(|line| line.split_once(' ').map_or(line, |(opening, _)| opening))
+        .collect();
+    assert_eq!(openings, ["mutants:", "report:"], "{}", out.all());
+    assert!(
+        out.stderr.starts_with("mutants: testing 2 mutants; "),
+        "{}",
+        out.all()
+    );
+}
+
+#[test]
+fn a_run_of_the_checkout_s_head_says_that_it_judges_the_commit_where_the_working_tree_differs() {
+    let fx = Fixture::new("working-tree");
+    fx.plan(&Plan::caught(&two_mutants()));
+    let judged = format!(
+        "mutants: the working tree differs from HEAD under {SOURCE}; the run judges the commit {}\n",
+        short(&fx.head)
+    );
+    let committed = fx.start().run();
+    assert_eq!(committed.code, 0, "{}", committed.all());
+    assert!(
+        committed.stderr.starts_with("mutants: testing "),
+        "{}",
+        committed.all()
+    );
+    let said = |out: &fixture::Out| out.stderr.starts_with(&judged);
+
+    fx.write("README.md", "a change outside the source\n");
+    let outside = fx.start().run();
+    assert!(!said(&outside), "{}", outside.all());
+
+    fx.write(&lib_rs(), "pub fn one() -> u32 { 3 }\n");
+    let edited = fx.start().run();
+    assert!(said(&edited), "{}", edited.all());
+    assert_eq!((edited.code, &edited.stdout), (0, &committed.stdout));
+    let unjudged = fx.start().base(&fx.base).head(&fx.base).run();
+    assert!(!said(&unjudged), "{}", unjudged.all());
+    assert_eq!(unjudged.stdout, "mutants: 0 listed\n");
+
+    fx.git(&["checkout", "-q", "--", lib_rs().as_str()]);
+    fx.write(&format!("{SOURCE}/new.rs"), "pub fn new() {}\n");
+    let untracked = fx.start().run();
+    assert!(said(&untracked), "{}", untracked.all());
+
+    let unread = format!(
+        "mutants: the working tree's state under {SOURCE} could not be read; the run judges the \
+         commit {}\n",
+        short(&fx.head)
+    );
+    let refused = fx.start().env(fx.git_wrapper("fail-status")).run();
+    assert!(refused.stderr.starts_with(&unread), "{}", refused.all());
+    assert_eq!((refused.code, &refused.stdout), (0, &committed.stdout));
 }
 
 #[test]
@@ -1129,6 +1215,31 @@ fn the_default_names_each_unit_test_target_of_the_inventory() {
     );
 }
 
+/// libtest matches `--skip` filters by substring. A filter that ends with `::` matches a module's path, so
+/// the default skips the tests of the modules it names.
+#[test]
+fn each_default_skip_names_a_module() {
+    let after = fixture::DEFAULT_TESTS
+        .iter()
+        .position(|word| *word == "--")
+        .expect("the default holds `--`");
+    let skipped: Vec<&str> = fixture::DEFAULT_TESTS[after + 1..]
+        .chunks(2)
+        .map(|pair| match pair {
+            ["--skip", word] => *word,
+            other => panic!("the default's filters are pairs of --skip and a word: {other:?}"),
+        })
+        .collect();
+    assert_eq!(skipped, ["bind::", "native::", "soak::", "soak_tests::"]);
+    for word in skipped {
+        let module = word.strip_suffix("::").unwrap_or("");
+        assert!(
+            !module.is_empty() && module.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+            "{word:?} names one module and ends with `::`"
+        );
+    }
+}
+
 #[test]
 fn an_inherited_cargo_build_jobs_reaches_the_listing_and_the_run() {
     let fx = Fixture::new("build-jobs");
@@ -1583,9 +1694,6 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
     std::os::unix::fs::symlink("real/sub", fx.repo.join("link")).expect("the link is made");
     crate::restart::executable(&fx.repo.join("real/tools/cargo"), standins::CARGO);
     fx.plan(&Plan::caught(&one_mutant("2:1: m")));
-    // The tool and the stand-in name the invoking directory by its resolved path, which differs from
-    // the fixture's own where a symbolic link stands on the way to the scratch directory.
-    let repo = fs::canonicalize(&fx.repo).expect("the repository resolves");
     let path = fx
         .env
         .iter()
@@ -1606,7 +1714,7 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
         let elsewhere: Vec<bool> = fx
             .calls()
             .iter()
-            .map(|call| std::path::Path::new(&call.cwd) != repo)
+            .map(|call| std::path::Path::new(&call.cwd) != fx.repo)
             .collect();
         assert_eq!(
             elsewhere,
@@ -1635,8 +1743,13 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
         })
         .collect();
     let expected = (
-        Some(repo.join("home").to_string_lossy().into_owned()),
-        Some(repo.join("link/../rustup").to_string_lossy().into_owned()),
+        Some(fx.repo.join("home").to_string_lossy().into_owned()),
+        Some(
+            fx.repo
+                .join("link/../rustup")
+                .to_string_lossy()
+                .into_owned(),
+        ),
     );
     assert_eq!(homes, [expected.clone(), expected]);
 }
@@ -1822,8 +1935,20 @@ fn the_user_diff_settings_and_hooks_leave_the_patch_and_the_worktree_unchanged()
     let hook = fx.repo.join(".git/hooks/post-checkout");
     executable(
         &hook,
-        &format!("#!/bin/sh\ntouch {}\n", fx.state.join("hooked").display()),
+        &format!(
+            "#!/bin/sh\ntouch {}\n",
+            shell_word(&fx.state.join("hooked"))
+        ),
     );
+    // The hook writes its mark when started by its path, so the mark's absence behind the run shows
+    // that the worktree add started no hook.
+    let hooked = fx.state.join("hooked");
+    let control = std::process::Command::new(&hook)
+        .status()
+        .expect("the hook starts");
+    assert!(control.success(), "the hook ends with status 0: {control}");
+    assert!(hooked.exists(), "the hook writes its mark where it runs");
+    fs::remove_file(&hooked).expect("the mark is removed");
     let name = format!("{SOURCE}/long.rs:10:1: m");
     fx.plan(&Plan::caught(&listed(
         &format!("{SOURCE}/long.rs"),
@@ -2026,6 +2151,7 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
             match rest {
                 ["rev-parse", "--show-toplevel"] => "top".to_owned(),
                 ["rev-parse", "--verify", .., revision] => format!("verify {revision}"),
+                ["--no-optional-locks", "status", ..] => "status".to_owned(),
                 ["diff", "--text", ..] => "diff".to_owned(),
                 ["worktree", act, ..] => format!("worktree {act}"),
                 ["mutants", "--version"] => "version".to_owned(),
@@ -2053,6 +2179,8 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
             (&git, format!("verify {}^{{commit}}", fx.base)),
             (&cargo, "version".to_owned()),
             (&cargo, "-vV".to_owned()),
+            (&git, "verify HEAD^{commit}".to_owned()),
+            (&git, "status".to_owned()),
             (&git, "diff".to_owned()),
             (&git, "worktree add".to_owned()),
             (&cargo, "list".to_owned()),

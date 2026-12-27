@@ -3,9 +3,9 @@
 //! the proven stop and the teardown order, then a volume round trip and a
 //! cold start.
 //!
-//! The volume tests are ignored by default and fail without
-//! `KESTRIKE_MAPPINGS` naming the mappings file, so a run without the
-//! volume never reports a pass. Each attach of the volume takes its session
+//! The volume tests are ignored by default and fail without `KESTRIKE_MAPPINGS`
+//! naming the state directory's `mappings` file, so a run without the volume
+//! never reports a pass. Each attach of the volume takes its session
 //! from the soak store in the mappings file's state directory, creating it
 //! on first use and bumping it on every run, so tests and soaks on one bound
 //! volume share that store and keep its sessions rising. The store requires
@@ -41,47 +41,92 @@
 //! which the host judges by observed completions, and overwrites the
 //! volume's second 64 KiB. Its schedule runs by default over the scripted
 //! driver, with its failed-stop and early-drain controls.
+//!
+//! The module `pair` holds the two sides of the observation on a pair of
+//! hosts over one Multi-Attach io2 volume, the holder's and the non-holder's;
+//! its documentation states their commands, their inputs and their lines.
 
-// The modules declared below take this macro, so their tests build in the library's target.
+#[cfg(test)]
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+#[cfg(test)]
 mod batch;
 mod cell;
+#[cfg(test)]
+mod fence_premise;
+#[cfg(test)]
 mod gated;
+#[cfg(test)]
 mod io2;
+#[cfg(test)]
+mod io2_journal;
+#[cfg(test)]
+mod pair;
+#[cfg(test)]
+mod quiet_route;
+#[cfg(test)]
+mod raw_volume;
+#[cfg(test)]
 mod warm_cycle;
 
+#[cfg(test)]
 pub(crate) use cell::owner::cpus_of;
+#[cfg(all(feature = "measure", not(test)))]
+pub use cell::subcommands::main as measure;
 
+#[cfg(test)]
+use std::ffi::OsStr;
+#[cfg(test)]
 use std::path::Path;
+#[cfg(test)]
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
+#[cfg(test)]
 use sha2::{Digest, Sha256};
+#[cfg(test)]
 use spdk_sys as sys;
 
+#[cfg(test)]
 use super::super::profile::{PersistenceProfile, UnitSource, completion_is_durable};
+#[cfg(test)]
 use super::super::torn_write::TornWriteFields;
-use super::disk::{SpdkConfig, SpdkDisk, StopReport};
-use super::disk_tests::{SCRIPT, Scripted, limits};
+use super::disk::SpdkConfig;
+#[cfg(test)]
+use super::disk::{SpdkAttachError, SpdkDisk, StopReport};
+#[cfg(test)]
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, limits};
+#[cfg(test)]
 use super::native::{Native, Spdk};
-use crate::bind::{Host, Mappings, OwnerLock};
+#[cfg(test)]
+use crate::bind::{Host, Mappings, MappingsError, OwnerLock, SerialRule, identity_row};
+#[cfg(test)]
 use crate::native::{
-    ArenaRegistration, DmaPolicy, EnvConfig, Environment, PciAddress, RegistrationStep, Supervisor,
-    Watchdog, registration_tests,
+    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved, Watchdog,
+    registration_tests,
 };
+use crate::native::{PciAddress, Supervisor};
+use crate::storage::TickConfig;
+#[cfg(test)]
 use crate::storage::owner_fixture::{TestPlatform, hardware_storage_on, heap_storage_on};
+#[cfg(test)]
 use crate::storage::record::HeaderMismatch;
+#[cfg(test)]
 use crate::storage::volume::{RawRead, ReadOp};
+#[cfg(test)]
 use crate::storage::volume_fixture::{close_and_release, open_polled};
+#[cfg(test)]
 use crate::storage::writable_tests::bytes;
+#[cfg(test)]
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, Completion, CompletionSink, Decision,
     DeviceRange, DeviceStatus, Disk, EngineBudget, ExtentLease, Operation, PoolKind,
-    QuiesceProgress, QuiesceStatus, Quiesced, ReadEvent, ReadStatus, RefusalReason, Storage,
-    Terminal, TickConfig, Volume, WorkBudget,
+    QuiesceProgress, QuiesceStatus, Quiesced, ReadEvent, ReadStatus, Refusal, RefusalReason,
+    Storage, Terminal, Volume, WorkBudget,
 };
 
 struct Unreachable;
@@ -97,6 +142,7 @@ const CONFIG: SpdkConfig = SpdkConfig {
     timeout_io_us: 30_000_000,
     timeout_admin_us: 30_000_000,
 };
+#[cfg(test)]
 const RAW: usize = 512 << 10;
 const TICK: TickConfig = TickConfig {
     submit_burst: 8,
@@ -104,20 +150,85 @@ const TICK: TickConfig = TickConfig {
     validate_bytes: 1 << 20,
 };
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
-/// The smallest FIS test timeout whose half still holds an EBS read at normal latency.
-const MIN_FIS_TIMEOUT_US: u64 = 200_000;
 
-type SpdkVolume<'s, 'a, 'l, N = Spdk> = Volume<'s, 'a, TestPlatform, SpdkDisk<'l, N>>;
-
-fn pick_one(disk: &mut SpdkDisk<'_>) -> Completion {
-    let (start, mut out) = (Instant::now(), Vec::with_capacity(1));
-    while out.is_empty() {
-        assert!(start.elapsed() < PATIENCE, "a completion arrived");
-        disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
-    }
-    out[0]
+#[cfg(test)]
+thread_local! {
+    /// Whether standard error did not take a diagnostic of a stop on this thread: behind such a line
+    /// [`diagnose`] writes none, for this stop and for every later one of the thread.
+    static UNTAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The diagnostics of a stop that wait for its first stop call on this thread, in the order [`owe`] took
+    /// them.
+    static OWED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// A line given up at its bound leaves the stop's wait some of its patience: the first stop call's line stands
+/// ahead of the wait's first register read.
+#[cfg(test)]
+const _: () = assert!(fence_premise::LINE_BOUND.as_nanos() < PATIENCE.as_nanos());
+
+/// Keeps `line`, a diagnostic of a stop that falls between the pick that rings the doorbell and the first stop
+/// call, for the next [`diagnose`] of this thread, which writes it ahead of its own line. Between that pick
+/// and the first stop call the device holds the commands, and a write there, which its stream can hold for
+/// the bound of a line, would let the device end each of them ahead of the disable: the stop would then find
+/// nothing outstanding. The first stop call's line is written behind the call that starts the disable, so the
+/// kept lines stand on standard error in the order of their calls, behind that start.
+#[cfg(test)]
+fn owe(line: std::fmt::Arguments<'_>) {
+    let line = line.to_string();
+    OWED.with_borrow_mut(|owed| owed.push(line));
+}
+
+/// Writes one diagnostic of a stop to standard error, behind each line [`owe`] kept on this thread, through
+/// the soak's bounded line writer. Standard error
+/// takes the line within [`fence_premise::LINE_BOUND`], the bound of a side's line, or the stop gives the line
+/// up, whether standard error refused it or took nothing within the bound: between the dispatch of a stop's
+/// commands and its proof an unwind would end the process, and a write with no bound would hold it, with the
+/// commands outstanding. Behind the first line that standard error did not take, the calling thread writes no
+/// further diagnostic through this writer, of this stop or of a later one, so a standard error that takes
+/// nothing costs the thread one bound for the lines of this writer. The stop routine's lines behind its
+/// dispatch, the outstanding-stop witness and the stop print through it, and
+/// so does a case of the fence premise that says, behind its stop, the line its record refused. With
+/// a standard error that takes every line, each line ends whole on that stream ahead of the next, in the
+/// order of the calls. In a libtest harness that runs a selection of cases the lines go to libtest's capture
+/// of the calling case, as the cell's lines do, and not to the harness's descriptor 2, which carries libtest's
+/// writes alone; a process started with `--exact` or `--nocapture`, as each hardware case and each case's
+/// own child is, writes them to its standard error.
+#[cfg(test)]
+fn diagnose(line: std::fmt::Arguments<'_>) {
+    for owed in OWED.take() {
+        diagnosed(format_args!("{owed}"));
+    }
+    diagnosed(line);
+}
+
+/// Hands one line of [`diagnose`] to libtest's capture in a harness, and else to standard error within the
+/// bound of a line, unless the thread's latch stands.
+#[cfg(test)]
+fn diagnosed(line: std::fmt::Arguments<'_>) {
+    use std::os::fd::AsFd;
+    if cell::said::kept(format_args!("{line}\n")) {
+        return;
+    }
+    if !UNTAKEN.get() {
+        let within = fence_premise::LINE_BOUND;
+        let taken = crate::soak::complain_within(std::io::stderr().as_fd(), line, within);
+        UNTAKEN.set(taken.is_err());
+    }
+}
+
+/// The smallest FIS test timeout whose half still holds an EBS read at normal latency.
+#[cfg(test)]
+const MIN_FIS_TIMEOUT_US: u64 = 200_000;
+
+#[cfg(test)]
+type SpdkVolume<'s, 'a, 'l, N = Spdk> = Volume<'s, 'a, TestPlatform, SpdkDisk<'l, N>>;
+
+#[cfg(test)]
+fn pick_one(disk: &mut SpdkDisk<'_>) -> Completion {
+    pick_each(disk, 1)[0]
+}
+
+#[cfg(test)]
 fn pick_each<N: Native>(disk: &mut SpdkDisk<'_, N>, count: usize) -> Vec<Completion> {
     let (start, mut out) = (Instant::now(), Vec::with_capacity(count));
     while out.len() < count {
@@ -125,19 +236,28 @@ fn pick_each<N: Native>(disk: &mut SpdkDisk<'_, N>, count: usize) -> Vec<Complet
         let before = out.len();
         disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
         assert!(out.len() - before <= 1);
+        assert!(
+            out.len() > before || !disk.lost(),
+            "the driver lost its device with commands outstanding: {:?}",
+            disk.controller_event()
+        );
     }
     out
 }
 
 /// Quiesces `disk` until it proves the controller disabled.
+#[cfg(test)]
 fn stop<N: Native>(disk: &mut SpdkDisk<'_, N>) {
     let start = Instant::now();
     while disk.quiesce() != QuiesceStatus::Stopped {
-        assert!(start.elapsed() < PATIENCE, "the controller disabled");
+        if start.elapsed() >= PATIENCE {
+            super::connect::hold("the controller's stop stayed unproven");
+        }
     }
 }
 
 /// Undoes `registration` after `disk` stopped, then detaches the controller.
+#[cfg(test)]
 fn teardown<N: Native>(mut registration: ArenaRegistration<'_>, mut disk: SpdkDisk<'_, N>) {
     registration
         .device_stopped(disk.stop_proof().unwrap())
@@ -147,6 +267,7 @@ fn teardown<N: Native>(mut registration: ArenaRegistration<'_>, mut disk: SpdkDi
     assert!(disk.detach(&undone).is_ok());
 }
 
+#[cfg(test)]
 fn start<'a, 'l>(
     lock: &'l OwnerLock,
     env: &'a Environment,
@@ -156,6 +277,7 @@ fn start<'a, 'l>(
 }
 
 /// Registers the arena, attaches a driver under `config`, maps and verifies, and passes the canary.
+#[cfg(test)]
 fn start_with<'a, 'l>(
     lock: &'l OwnerLock,
     env: &'a Environment,
@@ -173,6 +295,7 @@ fn start_with<'a, 'l>(
     )
 }
 
+#[cfg(test)]
 fn start_under<'a, 'l>(
     lock: &'l OwnerLock,
     env: &'a Environment,
@@ -180,33 +303,20 @@ fn start_under<'a, 'l>(
     config: SpdkConfig,
     policy: DmaPolicy,
 ) -> (ArenaRegistration<'a>, SpdkDisk<'l>) {
-    let mut registration = ArenaRegistration::register(env, arena, policy).unwrap();
-    let mut disk = SpdkDisk::attach_without_authority(
-        &crate::bind::Host::system(),
+    let own = crate::failover::evidence::Pair {
+        exhid: crate::failover::identity::Exhid::new([1; 16]).unwrap(),
+        key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
+    };
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let attached = attach_as(
         lock,
-        &mut registration,
-        config,
-        crate::failover::evidence::Pair {
-            exhid: crate::failover::identity::Exhid::new([1; 16]).unwrap(),
-            key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
-        },
-        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
-    )
-    .unwrap();
-    let facts = disk.attach_facts().unwrap();
-    eprintln!(
-        "identify: {:?} {:?}, completion-without-volatile-cache {:?}",
-        facts.identify.decoded(),
-        facts.identify.transfer(),
-        completion_is_durable(facts.identify.raw().record(), &facts.identity)
+        env,
+        arena,
+        (config, policy),
+        (own, limits),
+        Refused::Unwinds,
     );
-    registration.map().unwrap();
-    eprintln!(
-        "startup: {:?} {disk:?} {:?}",
-        registration.verify().unwrap(),
-        disk.geometry()
-    );
-    disk.enable_reservations(&registration).unwrap();
+    let (registration, mut disk) = attached.expect("an attach that unwinds returns no failure");
     let canary = arena.acquire(PoolKind::ReadResponse).unwrap();
     drop(
         disk.canary(&registration, canary, Duration::from_secs(5))
@@ -215,6 +325,145 @@ fn start_under<'a, 'l>(
     (registration, disk)
 }
 
+/// What [`attach_as`] does with a step that failed.
+/// Under either policy, `connect::attach_or_hold` parks the failed attach if its rollback leaves the controller
+/// attached.
+#[derive(Clone, Copy)]
+#[cfg(test)]
+enum Refused {
+    /// Unwinds at the step, with the driver and the registration as the step left them: the standing hardware
+    /// cases, whose guards follow their attach.
+    Unwinds,
+    /// Returns the failure as a value. An attach that failed and kept its controller attached parks with the
+    /// registration, the arena and the locks live. A step that failed behind the attach ends the driver and its
+    /// registration through the shared proven stop within the patience, which parks with both where the disable
+    /// stays unproven.
+    Stops(Duration),
+}
+
+#[cfg(test)]
+impl Refused {
+    /// The failure `reason` of a step that left no controller attached.
+    ///
+    /// # Panics
+    ///
+    /// With `reason`, where a failure unwinds.
+    fn clean(self, reason: String) -> String {
+        match self {
+            Self::Unwinds => panic!("{reason}"),
+            Self::Stops(_) => reason,
+        }
+    }
+
+    /// The failure `reason` of a step behind the attach, or of the table over the driver. `held` is the attached
+    /// driver and the registration it leased: the shared proven stop takes both, disables the controller and
+    /// proves it before it unregisters and detaches, and parks with both where the disable stays unproven within
+    /// the patience. Returns `reason`, followed by the stop's own failure where a step behind the proven disable
+    /// failed, so a bring-up that failed never reads as a success.
+    ///
+    /// # Panics
+    ///
+    /// With `reason`, where a failure unwinds: the unwind drops the driver and then its registration, as the
+    /// step's unwrap did.
+    fn stopped<N: Native>(
+        self,
+        reason: String,
+        held: (SpdkDisk<'_, N>, ArenaRegistration<'_>),
+    ) -> String {
+        let Self::Stops(patience) = self else {
+            panic!("{reason}")
+        };
+        let (disk, registration) = held;
+        match super::connect::stop(disk, registration, patience) {
+            Ok(watchdog) => {
+                drop(watchdog);
+                reason
+            }
+            Err(teardown) => format!("{reason}; behind the proven disable, {teardown}"),
+        }
+    }
+}
+
+/// Registers the arena, attaches a driver under `config` as the pair `own`, maps and verifies, and enables the
+/// driver's reservation commands. It issues no medium command: a caller reads the canary or passes a gate value
+/// before its first read or write.
+///
+/// # Errors
+///
+/// In words, the step that failed, where `refused` returns a failure: by then no controller of this attach is
+/// attached with its disable unproven, as [`Refused::Stops`] states.
+#[cfg(test)]
+fn attach_as<'a, 'l>(
+    lock: &'l OwnerLock,
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    (config, policy): (SpdkConfig, DmaPolicy),
+    (own, limits): (
+        crate::failover::evidence::Pair,
+        crate::storage::ReservationLimits,
+    ),
+    refused: Refused,
+) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l>), String> {
+    let registration = ArenaRegistration::register(env, arena, policy)
+        .map_err(|error| refused.clean(format!("register: {error:?}")))?;
+    let host = crate::bind::Host::system();
+    let attach = |registration: &mut ArenaRegistration<'_>| {
+        SpdkDisk::attach_without_authority(&host, lock, registration, config, own, limits)
+    };
+    readied(attach, registration, refused)
+}
+
+/// The attach of [`attach_as`] and the steps behind it, over any native: `attach` leases its device from
+/// `registration`, which is unmapped. Each of the two diagnostics is one write that standard error may refuse,
+/// and a refusal is dropped: an unwind there would end the process with the controller attached. The calling
+/// thread blocks the file size signal ahead of each write and keeps it blocked, so a diagnostic past the file
+/// size limit is such a refusal and no signal, whose default action would end the process the same way. A
+/// thread whose mask call fails writes neither diagnostic. The map, the verification and the enabling run
+/// whatever became of a diagnostic.
+///
+/// # Errors
+///
+/// As [`attach_as`].
+#[cfg(test)]
+fn readied<'a, 'l, N: Native>(
+    attach: impl FnOnce(&mut ArenaRegistration<'_>) -> Result<SpdkDisk<'l, N>, SpdkAttachError>,
+    mut registration: ArenaRegistration<'a>,
+    refused: Refused,
+) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l, N>), String> {
+    let attached = super::connect::attach_or_hold(&mut registration, attach);
+    let mut disk = match attached {
+        Ok(disk) => disk,
+        Err(error) => return Err(refused.clean(format!("attach: {error}"))),
+    };
+    if let Some(facts) = disk.attach_facts() {
+        let durable = completion_is_durable(facts.identify.raw().record(), &facts.identity);
+        let (decoded, transfer) = (facts.identify.decoded(), facts.identify.transfer());
+        if super::connect::file_size_signal_blocked() {
+            crate::soak::complain(format_args!(
+                "identify: {decoded:?} {transfer:?}, completion-without-volatile-cache {durable:?}"
+            ));
+        }
+    }
+    let verified = registration.map().and_then(|()| registration.verify());
+    let report = match verified {
+        Ok(report) => report,
+        Err(error) => {
+            let reason = format!("map and verify: {error:?}");
+            return Err(refused.stopped(reason, (disk, registration)));
+        }
+    };
+    let geometry = disk.geometry();
+    if super::connect::file_size_signal_blocked() {
+        crate::soak::complain(format_args!("startup: {report:?} {disk:?} {geometry:?}"));
+    }
+    if let Err(error) = disk.enable_reservations(&registration) {
+        let reason = format!("enable reservations: {error:?}");
+        return Err(refused.stopped(reason, (disk, registration)));
+    }
+    Ok((registration, disk))
+}
+
+#[cfg(test)]
 fn publish<'s>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut SpdkVolume<'s, '_, '_>,
@@ -252,6 +501,10 @@ fn publish<'s>(
         }
         volume.poll_storage(0, &mut out);
         assert!(
+            !volume.table_mut().recorded_loss(),
+            "the volume lost its device with the fill's writes outstanding"
+        );
+        assert!(
             start.elapsed() < PATIENCE,
             "the fill's writes finished: {taken} of {} bytes taken, {progress:?}, last receive refusal {last_refusal:?}, readiness {:?}, {:?}",
             payload.len(),
@@ -263,10 +516,12 @@ fn publish<'s>(
         .expect("published")
 }
 
+#[cfg(test)]
 fn finish(volume: &mut SpdkVolume<'_, '_, '_>, op: ReadOp) -> (Vec<u8>, ReadStatus) {
     finish_by(volume, op, Instant::now() + PATIENCE)
 }
 
+#[cfg(test)]
 fn finish_by(
     volume: &mut SpdkVolume<'_, '_, '_>,
     op: ReadOp,
@@ -274,6 +529,10 @@ fn finish_by(
 ) -> (Vec<u8>, ReadStatus) {
     let (mut bytes, mut out) = (Vec::new(), Vec::with_capacity(8));
     loop {
+        assert!(
+            !volume.table_mut().recorded_loss(),
+            "the volume lost its device with the read outstanding"
+        );
         assert!(Instant::now() < deadline, "the read ended");
         volume.poll_storage(0, &mut out);
         for event in out.drain(..) {
@@ -289,6 +548,7 @@ fn finish_by(
 }
 
 /// Publishes a record and reads it back byte for byte, returning what a cold start reads it by.
+#[cfg(test)]
 fn round_trip<'s>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut SpdkVolume<'s, '_, '_>,
@@ -313,6 +573,7 @@ fn round_trip<'s>(
 }
 
 /// Closes `volume` until it quiesced, releases it for its driver, stops the driver, undoes the registration, then detaches.
+#[cfg(test)]
 fn shut(volume: SpdkVolume<'_, '_, '_>, registration: ArenaRegistration<'_>) {
     let (start, mut out) = (Instant::now(), Vec::with_capacity(8));
     let (_, mut disk) = close_and_release(
@@ -337,15 +598,75 @@ fn address(bdf: &str) -> PciAddress {
     }
 }
 
-/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller.
-fn bound() -> (OwnerLock, Environment) {
+/// The mappings file `KESTRIKE_MAPPINGS` names, read by its path and held to the running instance and boot. The
+/// read stands ahead of the owner lock, so its case holds it to the lock's own read ([`locked_as_read`]). A path
+/// whose last component is not `mappings` is refused ahead of the read, as [`locked_at`] refuses it: its case
+/// acts on this record ahead of the lock, and the lock reads no other entry of its directory.
+#[cfg(test)]
+fn mapped() -> Mappings {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
     let path = Path::new(&path);
+    assert!(
+        crate::soak::names_mappings(path),
+        "KESTRIKE_MAPPINGS names the state directory's `mappings` file"
+    );
     let mappings = Mappings::read(path).unwrap();
     let (instance, boot) = Host::system().instance_and_boot().unwrap();
     mappings.check_current(&instance, &boot).unwrap();
-    let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
+    mappings
+}
+
+/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller, for a
+/// case that is handed no volume: [`bound_to`] with no expectation.
+#[cfg(test)]
+fn bound() -> (OwnerLock, Environment) {
+    bound_to(None)
+}
+
+/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller:
+/// [`locked_to`] with `expected`, the volume the case was handed, where one is given, then [`started`] over the
+/// mappings it returns. A refusal panics in [`locked_to`], ahead of the environment's initialization, so the case
+/// takes no device step.
+#[cfg(test)]
+fn bound_to(expected: Option<&OsStr>) -> (OwnerLock, Environment) {
+    let (lock, mappings) = locked_to(expected);
+    let env = started(&mappings);
+    (lock, env)
+}
+
+/// The half of [`bound`] ahead of the environment, for a case that is handed no volume: [`locked_to`] with no
+/// expectation.
+#[cfg(test)]
+fn locked() -> (OwnerLock, Mappings) {
+    locked_to(None)
+}
+
+/// The half of [`bound_to`] ahead of the environment: the owner lock over the volume `KESTRIKE_MAPPINGS` names, and
+/// the mappings read through that lock and held there to the running instance and boot ([`locked_at`]). It
+/// reads the host's instance and boot, takes the lock and reads the mappings file through it: it
+/// starts no environment and opens nothing of the mapped function, so a case that checks its records under the
+/// lock ahead of [`started`] ends a refused check with the function untouched. Where `expected` is given, the
+/// volume the case was handed, the record read through the lock is held to it under that lock
+/// ([`locked_as_read`]), and a refusal panics here, with no environment started. A case that is handed no volume
+/// reads once and compares nothing.
+#[cfg(test)]
+fn locked_to(expected: Option<&OsStr>) -> (OwnerLock, Mappings) {
+    let path =
+        std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
+    let (instance, boot) = Host::system().instance_and_boot().unwrap();
+    let (lock, mappings) = locked_at(Path::new(&path), (&instance, &boot), || {}).unwrap();
+    if expected.is_some() {
+        locked_as_read(&lock, &mappings, expected).unwrap_or_else(|why| panic!("{why}"));
+    }
+    (lock, mappings)
+}
+
+/// The half of [`bound`] behind the lock: an environment allowing only the controller of `mappings`, which are
+/// the ones [`locked`] or [`locked_to`] returned, so the environment is given the address of the function that
+/// the locked mappings file names.
+#[cfg(test)]
+fn started(mappings: &Mappings) -> Environment {
     // SAFETY: reads this thread's CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();
     let allowed = [address(
@@ -355,13 +676,181 @@ fn bound() -> (OwnerLock, Environment) {
             .expect("the mappings record a volume")
             .bdf,
     )];
-    let env = Environment::initialize(&EnvConfig {
+    Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
     })
-    .unwrap();
-    (lock, env)
+    .unwrap()
+}
+
+/// The owner lock of the directory that holds `path`, and the mappings read through that lock and held there to
+/// `instance` and `boot`, so the record a case gives its environment is the one its lock serializes and its attach
+/// reads. `path` names that directory's `mappings` entry, the one entry the lock reads. `ahead_of_the_read` runs
+/// between the lock's acquisition and the read. A refusal behind the acquisition ends the lock.
+///
+/// # Errors
+///
+/// `Io` of kind `InvalidInput` for a path whose last component is not `mappings`, then `Io` for a lock that is
+/// not acquired, then the errors of [`OwnerLock::mappings`], then `Instance`, then `Boot`, for a record of
+/// another instance or boot.
+#[cfg(test)]
+fn locked_at(
+    path: &Path,
+    (instance, boot): (&str, &str),
+    ahead_of_the_read: impl FnOnce(),
+) -> Result<(OwnerLock, Mappings), MappingsError> {
+    if !crate::soak::names_mappings(path) {
+        let named = "KESTRIKE_MAPPINGS names the state directory's `mappings` file";
+        let refused = std::io::Error::new(std::io::ErrorKind::InvalidInput, named);
+        return Err(MappingsError::Io(refused));
+    }
+    let lock = OwnerLock::acquire(path.parent().unwrap()).map_err(MappingsError::Io)?;
+    ahead_of_the_read();
+    let mappings = lock.mappings()?;
+    mappings.check_current(instance, boot)?;
+    Ok((lock, mappings))
+}
+
+/// The record a volume case starts from is the `mappings` entry of the directory whose owner lock the fixture
+/// took, as that entry stands under the lock, and the fixture checks the instance and the boot on that read.
+/// The rows, in their order:
+/// - the state directory holds a record of another instance. An act between the lock and the read exchanges the
+///   directory under the state path for a stand-in that holds a record of another boot, and writes a record of
+///   the running instance and boot into the locked directory: the fixture returns that record and keeps the lock
+///   of the directory it read, and the stand-in's lock has no holder;
+/// - the path names another entry of a directory no row has locked by then, which holds that directory's own
+///   record: the fixture refuses the name and makes no lock file;
+/// - an act between the lock and the read writes a record of another boot, then one of another instance, over
+///   the locked directory's record of the running host: the fixture refuses each by its check.
+///
+/// The first row rejects each fixture that reads by the path, or ahead of the act: the state path names a record
+/// of another instance ahead of the lock and one of another boot behind the exchange, and the locked directory
+/// holds the record the row expects only behind the act. The last row rejects a check made on a read taken
+/// ahead of its act, and its two refusals take one directory's lock in turn, so the second shows that the first
+/// ended its lock.
+#[test]
+fn the_fixture_reads_and_checks_the_mappings_of_the_directory_it_locked() {
+    use crate::bind::mappings_tests::sample;
+    use std::io::ErrorKind::{InvalidInput, WouldBlock};
+    let _live = crate::bind::fixture::Live::enter();
+    let [held, behind] = [None, Some("a-later-driver")].map(sample);
+    let other_boot = Mappings {
+        boot: "another-boot".into(),
+        ..held.clone()
+    };
+    let other_instance = Mappings {
+        instance: "another-instance".into(),
+        ..held.clone()
+    };
+    let current = (held.instance.as_str(), held.boot.as_str());
+    let scratch = crate::scratch::own_dir(&std::env::temp_dir(), "spdk-fixture", 0o700);
+    let [state, aside, stand_in, checked] =
+        ["state", "aside", "stand-in", "checked"].map(|name| scratch.join(name));
+    let seeded = [
+        (&state, &other_instance),
+        (&stand_in, &other_boot),
+        (&checked, &held),
+    ];
+    for (directory, record) in seeded {
+        std::fs::create_dir(directory).unwrap();
+        record.write(&directory.join("mappings")).unwrap();
+    }
+    let mut named = None;
+    let exchanged = locked_at(&state.join("mappings"), current, || {
+        std::fs::rename(&state, &aside).unwrap();
+        std::fs::rename(&stand_in, &state).unwrap();
+        behind.write(&aside.join("mappings")).unwrap();
+        named = Some(Mappings::read(&state.join("mappings")));
+    });
+    let kept = OwnerLock::acquire(&aside).map(drop);
+    let free = OwnerLock::acquire(&state).map(drop);
+    let exchanged = exchanged.map(|(_, read)| read);
+    held.write(&checked.join("copy")).unwrap();
+    let misnamed = locked_at(&checked.join("copy"), current, || {}).map(|(_, read)| read);
+    let lock_file = checked.join(crate::bind::LOCK_NAME).exists();
+    let entry = checked.join("mappings");
+    let [boot, instance] = [&other_boot, &other_instance].map(|foreign| {
+        held.write(&entry).unwrap();
+        locked_at(&entry, current, || foreign.write(&entry).unwrap()).map(|(_, read)| read)
+    });
+    std::fs::remove_dir_all(&scratch).unwrap();
+    assert!(
+        matches!(
+            (&exchanged, &misnamed, &boot, &instance),
+            (
+                Ok(read),
+                Err(MappingsError::Io(refusal)),
+                Err(MappingsError::Boot),
+                Err(MappingsError::Instance),
+            ) if *read == behind && refusal.kind() == InvalidInput
+        ),
+        "the exchange: {exchanged:?}; an entry of another name: {misnamed:?}; a record of another boot: \
+         {boot:?}; a record of another instance: {instance:?}"
+    );
+    assert!(
+        matches!(&named, Some(Ok(read)) if *read == other_boot),
+        "the premise of the exchange: behind it the state path names the stand-in's record: {named:?}"
+    );
+    let kind = |taken: std::io::Result<()>| taken.map_err(|error| error.kind());
+    assert_eq!(
+        (kind(kept), kind(free), lock_file),
+        (Err(WouldBlock), Ok(()), false),
+        "the lock of the directory read behind the exchange, the stand-in's lock, and a lock file made for the \
+         refused name"
+    );
+}
+
+/// Holds the mappings a case read by the path `KESTRIKE_MAPPINGS` names, ahead of its owner lock, to the ones
+/// `lock` reads from its state directory. A claim and a read of the function ahead of the lock come from the
+/// first; the environment's allowed address, the records, the attach and the lines come from the second. They
+/// differ where the entry changed between the two reads, or the path came to name another directory ahead of the
+/// lock's acquisition. For a case that was handed a volume, [`locked_to`] hands it the record that its own lock
+/// read, so the two are one entry read twice under that lock.
+///
+/// Where the two are equal and `expected` is given, the locked mappings pass only where they record an NVMe
+/// entry whose `volume` is `expected`, byte for byte, on a kind and PCI pair whose row of the binder's identity
+/// table takes the volume ID as its serial ([`identity_row`]). A local device recorded under that volume's name
+/// stands on a row whose serial the operator states, and is refused. The binder refuses a bind and a release
+/// while the lock is held, so neither replaces the entry that passed until the case drops its lock.
+///
+/// # Errors
+///
+/// In words, the first that holds: the lock's mappings do not read; they are not the ones read ahead of the lock;
+/// they do not record `expected` on a row whose serial is the volume ID.
+#[cfg(test)]
+fn locked_as_read(
+    lock: &OwnerLock,
+    read: &Mappings,
+    expected: Option<&OsStr>,
+) -> Result<(), String> {
+    let locked = lock
+        .mappings()
+        .map_err(|error| format!("the owner lock's mappings file does not read: {error:?}"))?;
+    if &locked == read {
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        let held = locked.nvme.as_ref().is_some_and(|entry| {
+            OsStr::new(&entry.volume) == expected
+                && identity_row(entry.kind, entry.pci)
+                    .is_some_and(|row| row.serial == SerialRule::VolumeId)
+        });
+        if held {
+            return Ok(());
+        }
+        return Err(
+            "the mappings the owner lock holds do not record the volume KESTRIKE_FIS_EXPECTED_VOLUME names on a \
+             kind and PCI pair whose serial is the volume ID: a fault case runs on the volume its start handed it \
+             and on no other device"
+                .to_owned(),
+        );
+    }
+    Err(
+        "the mappings KESTRIKE_MAPPINGS names are not the ones the owner lock holds: the variable names the \
+         state directory's own mappings file, and nothing changes it between the two reads"
+            .to_owned(),
+    )
 }
 
 /// Aborts the process when dropped during an unwind, so a failed check never
@@ -476,6 +965,82 @@ fn the_attached_volume_derives_a_persistence_profile() {
     teardown(registration, disk);
 }
 
+#[test]
+#[ignore = "needs a local NVMe disk or a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
+fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_depth() {
+    use crate::storage::{AttachShape, ReservationLimits};
+    let (lock, env) = bound();
+    let policy = DmaPolicy {
+        allow_no_iommu: true,
+    };
+    let own = crate::failover::evidence::Pair {
+        exhid: crate::failover::identity::Exhid::new([1; 16]).unwrap(),
+        key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
+    };
+    let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let config = |queue_depth| {
+        let config = SpdkConfig {
+            queue_depth,
+            ..CONFIG
+        };
+        (config, policy)
+    };
+    let refused = Refused::Stops(PATIENCE);
+    let first = arena_on(TestPlatform::linux(), 16, 5);
+    let (registration, disk) = attach_as(&lock, &env, &first, config(24), (own, limits), refused)
+        .unwrap_or_else(|failure| panic!("{failure}"));
+    let facts = disk.attach_facts().expect("the attach's facts").clone();
+    let depth = disk.geometry().queue_depth;
+    let shape = AttachShape::granted(&disk, 8192);
+    crate::soak::complain(format_args!(
+        "grant: {:?} queue_depth {depth} serial {} nsid {} shape {shape:?}",
+        facts.identify.transfer(),
+        facts.identity.serial,
+        facts.identity.nsid
+    ));
+    let shape = shape.expect("a shape the grant selects");
+    assert!(
+        u32::from(shape.table_depth) <= depth,
+        "the selected table of {} fits the driver's depth of {depth}",
+        shape.table_depth
+    );
+    drop(super::connect::stop(disk, registration, PATIENCE).expect("the proven stop"));
+    assert!(matches!(
+        first.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+    let buffer = shape.buffer_bytes;
+    let second = crate::storage::volume_fixture::pools_with(
+        TestPlatform::linux(),
+        (16, buffer),
+        (8, buffer),
+        16_384,
+        2,
+    );
+    let depth = u32::from(shape.table_depth);
+    let (registration, disk) =
+        attach_as(&lock, &env, &second, config(depth), (own, limits), refused)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+    let again = disk.attach_facts().expect("the attach's facts").clone();
+    crate::soak::complain(format_args!(
+        "grant: again {:?} queue_depth {} serial {} nsid {}",
+        again.identify.transfer(),
+        disk.geometry().queue_depth,
+        again.identity.serial,
+        again.identity.nsid
+    ));
+    assert_eq!(
+        (again.identity.serial, again.identity.nsid),
+        (facts.identity.serial, facts.identity.nsid)
+    );
+    assert_eq!(AttachShape::granted(&disk, 8192), Ok(shape));
+    drop(super::connect::stop(disk, registration, PATIENCE).expect("the proven stop"));
+    assert!(matches!(
+        second.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+}
+
 /// The persistence contract holds on the volume across a host-side
 /// controller disable, a detach and a fresh attach in this process.
 /// `KESTRIKE_IDLE_OBSERVATION_MS` is the window, in milliseconds, a write
@@ -586,6 +1151,7 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
     let held: Vec<_> = (0..geometry.queue_depth)
         .map(|_| arena.acquire(PoolKind::ReadResponse).unwrap())
         .collect();
+    let guard = AbortOnUnwind;
     let first = DeviceRange::new(0, 4096).unwrap();
     for (n, slot) in held.iter().enumerate() {
         // SAFETY: as above.
@@ -662,6 +1228,7 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
 
     // Quiesced: proven controller disable, then permanent refusal and silence.
     stop(&mut disk);
+    drop(guard);
     // SAFETY: as above.
     let gone = unsafe {
         disk.submit_read(
@@ -743,14 +1310,19 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
 /// Reads, then writes, the outstanding-stop schedule hands the driver, one
 /// per `SPAN`-byte block from the volume's start; the writes cover the
 /// volume's second 64 KiB.
+#[cfg(test)]
 const READS: u64 = 4;
+#[cfg(test)]
 const WRITES: u64 = 4;
+#[cfg(test)]
 const SPAN: u32 = 16384;
 
+#[cfg(test)]
 type SpdkTable<'a, 'l, N> = CommandTable<'a, SpdkDisk<'l, N>>;
 
 /// Why the outstanding-stop schedule earned no stop credit.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(test)]
 enum StopFailure {
     /// The witness pick delivered a terminal or left no command at the device.
     Drained {
@@ -758,6 +1330,8 @@ enum StopFailure {
         staged: usize,
         delivered: usize,
     },
+    /// The witness pick recorded the device's loss.
+    Lost,
     /// The first stop call found every command returned, or SPDK refused to
     /// start the disable with every command still held.
     NotDraining(QuiesceProgress),
@@ -774,6 +1348,7 @@ enum StopFailure {
 /// commands the first call found outstanding, the terminals the proving
 /// call left to later calls, and each command's one terminal.
 #[derive(Debug)]
+#[cfg(test)]
 struct Stopped {
     reports: Vec<StopReport>,
     first_outstanding: u32,
@@ -786,6 +1361,7 @@ struct Stopped {
 }
 
 /// The CC.EN and CSTS.RDY masks.
+#[cfg(test)]
 fn masks() -> (u32, u32) {
     // SAFETY: the mask accessors read native constants.
     unsafe {
@@ -797,6 +1373,7 @@ fn masks() -> (u32, u32) {
 }
 
 /// The table's pending commands and the read and write pools' buffers in storage custody.
+#[cfg(test)]
 fn census<N: Native>(
     table: &SpdkTable<'_, '_, N>,
     arena: &BufferArena<TestPlatform>,
@@ -811,6 +1388,7 @@ fn census<N: Native>(
 /// Submits `reads` reads from block 0, then `writes` writes of a per-block
 /// pattern from block [`READS`], in submission order; `reads` is at most
 /// [`READS`], so the two ranges stay apart.
+#[cfg(test)]
 fn dispatch_of<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
     arena: &'a BufferArena<TestPlatform>,
@@ -826,31 +1404,58 @@ fn dispatch_of<'a, N: Native>(
                 .unwrap()
         })
         .collect();
-    tokens.extend((READS..READS + writes).map(|block| {
-        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-        buffer.bytes_mut()[..SPAN as usize].fill(block as u8);
-        table.submit_write(buffer, range(block)).unwrap()
-    }));
+    let fill = |block: u64, bytes: &mut [u8]| bytes.fill(block as u8);
+    let written = dispatch_writes(table, arena, READS..READS + writes, fill);
+    tokens.extend(written.map(Result::unwrap));
     tokens
+}
+
+/// Submits one write of [`SPAN`] bytes at each block of `blocks`, in order, each after `fill` wrote its bytes from
+/// the block's number, and yields each write's token or the table's refusal of it. A write is submitted as its
+/// result is taken, so a caller that stops at a refusal submits no write behind it.
+#[cfg(test)]
+fn dispatch_writes<'a, D: Disk>(
+    table: &mut CommandTable<'a, D>,
+    arena: &'a BufferArena<TestPlatform>,
+    blocks: impl IntoIterator<Item = u64>,
+    mut fill: impl FnMut(u64, &mut [u8]),
+) -> impl Iterator<Item = Result<CommandToken, Refusal>> {
+    let range = |block: u64| DeviceRange::new(block * u64::from(SPAN), SPAN).unwrap();
+    blocks.into_iter().map(move |block| {
+        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        fill(block, &mut buffer.bytes_mut()[..SPAN as usize]);
+        let sent = table.submit_write(buffer, range(block));
+        sent.map_err(|rejected| rejected.refusal)
+    })
 }
 
 /// One pick, whose completion poll rings the submission doorbell, so the
 /// device holds every accepted command without a staged terminal. Credits
 /// the witness only when that count is nonzero and the pick delivered
 /// nothing; a submit alone proves host custody, since the doorbell rings
-/// only in a poll.
+/// only in a poll. Its line is kept by [`owe`] for the first stop call's
+/// [`diagnose`], which follows the start of the disable: a write between
+/// the pick and the first stop call would give the device the time of the
+/// write to end the commands. A witness that fails writes its line at
+/// once, since no stop of these commands follows it.
+#[cfg(test)]
 fn witness<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
     out: &mut Vec<Terminal<'a>>,
 ) -> Result<usize, StopFailure> {
     let delivered = table.poll(out).delivered;
+    if table.recorded_loss() {
+        return Err(StopFailure::Lost);
+    }
     let super::DriverWitness {
         accepted, staged, ..
     } = table.driver_witness();
-    eprintln!(
+    let outstanding = delivered == 0 && accepted > staged;
+    let said: fn(std::fmt::Arguments<'_>) = if outstanding { owe } else { diagnose };
+    said(format_args!(
         "outstanding before stop: accepted {accepted}, staged {staged}, delivered {delivered}"
-    );
-    if delivered == 0 && accepted > staged {
+    ));
+    if outstanding {
         Ok(accepted - staged)
     } else {
         Err(StopFailure::Drained {
@@ -868,6 +1473,20 @@ fn witness<'a, N: Native>(
 /// buffer in storage custody; the proof then ends every outstanding command
 /// as `Quiesced`. The first call only starts the disable; each later call
 /// reads the registers once, so each later call's report is a fresh read.
+/// Each diagnostic goes through [`diagnose`]: standard error takes it
+/// within two seconds or the stop gives it up, and behind the first line
+/// that standard error did not take the thread writes none. The first stop
+/// call's line follows the call that starts the disable, and ahead of it
+/// stand the lines that [`owe`] kept between the witness's pick and that
+/// call. Two of the
+/// stop's four diagnostic sites stand ahead of its proof: the first stop
+/// call's line, written once, and the registers' line, written in each
+/// turn of the wait that reads a report. That wait runs under the caller's
+/// patience, ten seconds in the restart form's stop and in the standing
+/// stop cases. The two census checks
+/// ahead of the proof still unwind: a census that differs is the driver's
+/// defect and not an output's.
+#[cfg(test)]
 fn stop_outstanding<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
     arena: &BufferArena<TestPlatform>,
@@ -877,7 +1496,7 @@ fn stop_outstanding<'a, N: Native>(
     let mut reports = Vec::new();
     let leased = table.driver_witness().leased;
     let mut progress = table.quiesce(out);
-    eprintln!("first stop call: {progress:?}");
+    diagnose(format_args!("first stop call: {progress:?}"));
     let first_outstanding = match progress {
         QuiesceProgress::Draining { outstanding } if outstanding > 0 => outstanding,
         _ => return Err(StopFailure::NotDraining(progress)),
@@ -885,10 +1504,10 @@ fn stop_outstanding<'a, N: Native>(
     loop {
         let report = table.driver_witness().stop;
         if let Some(report) = report {
-            eprintln!(
+            diagnose(format_args!(
                 "registers: CC {:#010x} CSTS {:#010x} proven {}",
                 report.cc, report.csts, report.proven
-            );
+            ));
             reports.push(report);
         }
         match progress {
@@ -918,7 +1537,9 @@ fn stop_outstanding<'a, N: Native>(
         _ => 0,
     };
     while let QuiesceProgress::Delivering { remaining } = progress {
-        eprintln!("delivering after the proof: {remaining} remaining");
+        diagnose(format_args!(
+            "delivering after the proof: {remaining} remaining"
+        ));
         progress = table.quiesce(out);
     }
     assert_eq!(progress, QuiesceProgress::Quiesced(Quiesced::DeviceStopped));
@@ -930,8 +1551,10 @@ fn stop_outstanding<'a, N: Native>(
     ))
 }
 
+#[cfg(test)]
 impl Stopped {
-    /// Sorts the terminals in `out` by how they ended.
+    /// Sorts the terminals in `out` by how they ended. Its one diagnostic goes through [`diagnose`]: an unwind
+    /// behind the proof would lose the stop's terminals.
     fn sorted(
         reports: Vec<StopReport>,
         first_outstanding: u32,
@@ -961,10 +1584,10 @@ impl Stopped {
                 other => stopped.completed.push(other.token()),
             }
         }
-        eprintln!(
+        diagnose(format_args!(
             "returns after stop: completed {:?}, quiesced reads {:?}, writes of unknown outcome {:?}",
             stopped.completed, stopped.quiesced_reads, stopped.unknown_writes
-        );
+        ));
         stopped
     }
 }
@@ -974,6 +1597,7 @@ impl Stopped {
 /// set), the commands the first stop call found outstanding are exactly
 /// the ones the proof ended, since a stopping driver polls no completion,
 /// and every dispatched command returned one terminal.
+#[cfg(test)]
 fn check_stopped(stopped: &Stopped, tokens: &[CommandToken]) {
     let (en, rdy) = masks();
     let certificate = *stopped.reports.last().expect("a register read");
@@ -1005,6 +1629,7 @@ fn check_stopped(stopped: &Stopped, tokens: &[CommandToken]) {
 /// The CPU this thread runs on, the first `model name` in `/proc/cpuinfo`
 /// (empty on AArch64, whose kernels print none), the kernel release, and the
 /// native build.
+#[cfg(test)]
 fn pins() -> String {
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
     let cpuinfo = read("/proc/cpuinfo");
@@ -1036,25 +1661,61 @@ fn the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding() {
 
 /// Stops the controller with `reads` reads and `writes` writes outstanding,
 /// recording each command's evidence before the stop and checking that the
-/// proof ends exactly those commands, once each.
+/// proof ends exactly those commands, once each. Each line it prints behind
+/// the dispatch goes through [`diagnose`], the line that opens
+/// `evidence before stop: ` among them, on standard error: a
+/// print that unwound between the dispatch and the proven stop would end
+/// the process with the commands outstanding. The census line behind the
+/// witness is kept by [`owe`] for the first stop call, as the witness's is.
+#[cfg(test)]
 fn stop_with(reads: u64, writes: u64) {
     let (lock, env) = bound();
     eprintln!("pins: {}", pins());
     let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let (registration, disk) = start(&lock, &env, &arena);
+    stop_on((&lock, &env), &arena, (reads, writes), None);
+    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
+    env.finish(&watchdog).unwrap();
+    assert!(matches!(
+        arena.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+}
+
+/// `stop_on` attaches the bound disk and detaches it after `stop_outstanding` proves the stop.
+/// When `hold` is `Some(duration)`, SPDK withholds matching reads and writes from the disk for `duration`.
+#[cfg(test)]
+fn stop_on(
+    (lock, env): (&OwnerLock, &Environment),
+    arena: &BufferArena<TestPlatform>,
+    (reads, writes): (u64, u64),
+    hold: Option<Duration>,
+) -> String {
+    let (registration, disk) = start(lock, env, arena);
     let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    let mut table = CommandTable::new(disk, &arena, depth, &mut EngineBudget::new(usize::MAX))
+    let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
         .unwrap();
+    if let Some(hold) = hold {
+        let micros = u64::try_from(hold.as_micros()).expect("a hold of 64 bits of microseconds");
+        for (opcode, count) in [(OPC_READ, reads), (OPC_WRITE, writes)] {
+            let count = u32::try_from(count).expect("a count within the schedule");
+            if count > 0 {
+                let rc = table
+                    .driver()
+                    .inject(opcode, true, micros, count, INTERNAL_ERROR);
+                assert_eq!(rc, 0, "SPDK installs the injection");
+            }
+        }
+    }
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
-    let tokens = dispatch_of(&mut table, &arena, reads, writes);
+    let tokens = dispatch_of(&mut table, arena, reads, writes);
     let mut out = Vec::with_capacity(tokens.len());
     for (i, token) in tokens.iter().enumerate() {
         let evidence = table
             .evidence(*token)
             .expect("evidence for a dispatched command");
-        eprintln!("evidence before stop: {token:?} {evidence:?}");
+        diagnose(format_args!("evidence before stop: {token:?} {evidence:?}"));
         let (operation, kind) = if (i as u64) < reads {
             (Operation::Read, PoolKind::ReadResponse)
         } else {
@@ -1067,33 +1728,134 @@ fn stop_with(reads: u64, writes: u64) {
     }
     witness(&mut table, &mut out).expect("an outstanding witness");
     assert!(table.driver_witness().leased, "the driver holds its lease");
-    eprintln!("census before stop: {:?}", census(&table, &arena));
+    owe(format_args!(
+        "census before stop: {:?}",
+        census(&table, arena)
+    ));
+    let held = hold.map(|hold| {
+        let watched = held_back(&mut table, &mut out, tokens.len());
+        let watched = watched.as_micros();
+        format!(" held back {hold:?}, none ended in {watched} us of picks")
+    });
     let start_at = Instant::now();
-    let stopped = match stop_outstanding(&mut table, &arena, &mut out, || {
+    let outcome = stop_outstanding(&mut table, arena, &mut out, || {
         start_at.elapsed() < PATIENCE
-    }) {
+    });
+    let took = start_at.elapsed();
+    let (timeouts, _) = table.driver().timeouts();
+    let row = |proof: &dyn std::fmt::Debug, out: &[Terminal<'_>]| {
+        format!(
+            "{reads} reads {writes} writes{}: stop returned after {} us, {proof:?}; ends [{}]; timeouts {timeouts}",
+            held.as_deref().unwrap_or_default(),
+            took.as_micros(),
+            ends_of(&tokens, out, took).join(", ")
+        )
+    };
+    let stopped = match outcome {
         Ok(stopped) => stopped,
         Err(failure) => {
-            eprintln!("failed stop, memory retained: {failure:?}");
+            if held.is_some() {
+                diagnose(format_args!(
+                    "held stop: {}; attached again no, the controller stays attached",
+                    row(&format_args!("unproven by {failure:?}"), &out)
+                ));
+            }
+            diagnose(format_args!("failed stop, memory retained: {failure:?}"));
             panic!("the stop stayed unproven");
         }
     };
     check_stopped(&stopped, &tokens);
     assert!(tokens.iter().all(|token| table.evidence(*token).is_none()));
+    let certificate = stopped.reports.last().expect("a register read");
+    let proof = format_args!(
+        "proven by CC {:#010x} CSTS {:#010x}",
+        certificate.cc, certificate.csts
+    );
+    let row = row(&proof, &out);
     drop(out);
-    eprintln!("final census: {:?}", census(&table, &arena));
-    assert_eq!(census(&table, &arena), (0, 0, 0));
+    diagnose(format_args!("final census: {:?}", census(&table, arena)));
+    assert_eq!(census(&table, arena), (0, 0, 0));
     let Ok(disk) = table.release_idle() else {
         panic!("a quiesced table holds no pending or abandoned record");
     };
     teardown(registration, disk);
     drop(guard);
-    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
-    env.finish(&watchdog).unwrap();
-    assert!(matches!(
-        arena.release(),
-        Ok(crate::storage::Released::Complete)
+    row
+}
+
+/// The held-stop case passes [`stop_on`] a `HOLD` longer than both `CONFIG.timeout_io_us` and `PATIENCE`.
+#[cfg(test)]
+const HOLD: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const _: () = assert!(
+    HOLD.as_micros() > CONFIG.timeout_io_us as u128 && HOLD.as_nanos() > PATIENCE.as_nanos()
+);
+#[cfg(test)]
+const WATCH: Duration = Duration::from_secs(1);
+
+/// `held_back` polls `table` until [`WATCH`] has passed and returns the actual observation time, which can
+/// exceed [`WATCH`]. `held` is the expected number of outstanding commands at each poll.
+///
+/// # Panics
+///
+/// A poll delivers a terminal, or the number of outstanding commands differs from `held`.
+#[cfg(test)]
+fn held_back<'a>(
+    table: &mut SpdkTable<'a, '_, Spdk>,
+    out: &mut Vec<Terminal<'a>>,
+    held: usize,
+) -> Duration {
+    let watch = Instant::now();
+    while watch.elapsed() < WATCH {
+        let delivered = table.poll(out).delivered;
+        let super::DriverWitness {
+            accepted, staged, ..
+        } = table.driver_witness();
+        assert!(
+            delivered == 0 && accepted.checked_sub(staged) == Some(held),
+            "SPDK holds each command back: {held} held, accepted {accepted}, staged {staged}, delivered {delivered}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let watched = watch.elapsed();
+    diagnose(format_args!(
+        "held back: {held} outstanding, none ended in {} us of picks",
+        watched.as_micros()
     ));
+    watched
+}
+
+/// `ends_of` returns one entry per token in input order, including `not ended` for tokens awaiting a
+/// terminal. For `Quiesced`, `took` denotes the observation time; for other terminals, `took` gives an upper
+/// bound on completion time.
+///
+/// # Panics
+///
+/// `out` holds two terminals of one command or a terminal of no command of `tokens`.
+#[cfg(test)]
+fn ends_of(tokens: &[CommandToken], out: &[Terminal<'_>], took: Duration) -> Vec<String> {
+    assert!(
+        out.iter()
+            .all(|terminal| tokens.contains(&terminal.token())),
+        "each terminal ends a dispatched command: {out:?}"
+    );
+    let took = took.as_micros();
+    tokens
+        .iter()
+        .map(|token| {
+            let mut ends = out.iter().filter(|terminal| terminal.token() == *token);
+            let end = ends.next();
+            assert!(
+                ends.next().is_none(),
+                "each command ends once at the most: {out:?}"
+            );
+            match end {
+                None => format!("{token:?} not ended"),
+                Some(end @ Terminal::Quiesced { .. }) => format!("{end:?} at {took} us"),
+                Some(end) => format!("{end:?} by {took} us"),
+            }
+        })
+        .collect()
 }
 
 /// The controller stops with reads alone outstanding.
@@ -1110,13 +1872,74 @@ fn the_spdk_driver_stops_with_a_write_outstanding() {
     stop_with(0, WRITES);
 }
 
+/// SPDK holds each arm's commands back from the disk during driver shutdown.
+///
+/// Each `held stop:` result applies to the driver and disk used in that run.
+#[test]
+#[ignore = "needs a local NVMe disk or a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
+fn a_stop_with_commands_held_back_from_the_disk_names_its_outcome_and_ends_each_once_at_the_most() {
+    let (lock, env) = bound();
+    // `assume_label` gives S4 of a single-reach disk its mechanism, and the attach takes such a disk.
+    let volume = lock.mappings().unwrap().nvme.unwrap();
+    let _label = super::super::assume_label(volume.kind);
+    eprintln!("pins: {}", pins());
+    let arena = arena_on(TestPlatform::linux(), 16, 5);
+    let policy = DmaPolicy {
+        allow_no_iommu: true,
+    };
+    let own = crate::failover::evidence::Pair {
+        exhid: crate::failover::identity::Exhid::new([1; 16]).unwrap(),
+        key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
+    };
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    for (reads, writes) in [(1, 0), (READS, 0), (0, 1), (0, WRITES)] {
+        let row = stop_on((&lock, &env), &arena, (reads, writes), Some(HOLD));
+        let refused = Refused::Stops(PATIENCE);
+        let again = attach_as(
+            &lock,
+            &env,
+            &arena,
+            (CONFIG, policy),
+            (own, limits),
+            refused,
+        );
+        let (served, attached) = match again {
+            Ok((registration, mut disk)) => {
+                let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+                let read = disk
+                    .canary(&registration, buffer, Duration::from_secs(5))
+                    .map(drop);
+                let served = format!("attached again yes, one read {read:?}");
+                (served, Some((registration, disk)))
+            }
+            Err(failure) => (format!("attached again no, {failure}"), None),
+        };
+        eprintln!("held stop: {row}; {served}");
+        let (registration, mut disk) =
+            attached.expect("the next arm needs the disk attached again");
+        stop(&mut disk);
+        teardown(registration, disk);
+    }
+    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
+    env.finish(&watchdog).unwrap();
+    assert!(matches!(
+        arena.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+}
+
 /// The NVMe read opcode, and the generic internal-error status code an injection writes.
+#[cfg(test)]
 const OPC_READ: u8 = 0x02;
+#[cfg(test)]
 const INTERNAL_ERROR: (u8, u8) = (0, 0x06);
+#[cfg(test)]
+const OPC_WRITE: u8 = 0x01;
 
 /// What an injected read's run observed: whether an application deadline
 /// detached it first, and its terminal's variant, operation and status.
 #[derive(Debug)]
+#[cfg(test)]
 struct InjectedEnd {
     expired: bool,
     variant: &'static str,
@@ -1128,6 +1951,7 @@ struct InjectedEnd {
 /// over `disk`, and polls until its terminal arrives, cancelling it once
 /// `expire` passes to model an application deadline; then removes the
 /// injection. The expired read must keep its slot and buffer incarnation.
+#[cfg(test)]
 fn injected_read<'a>(
     arena: &'a BufferArena<TestPlatform>,
     disk: SpdkDisk<'a>,
@@ -1163,6 +1987,10 @@ fn injected_read<'a>(
             eprintln!("application expiry after {:?}", start.elapsed());
         }
         table.poll(&mut out);
+        assert!(
+            !out.is_empty() || !table.recorded_loss(),
+            "the table lost its device with the injected read outstanding"
+        );
     }
     eprintln!("terminal after {:?}: {:?}", start.elapsed(), out[0]);
     let end = match &out[0] {
@@ -1190,6 +2018,7 @@ fn injected_read<'a>(
 /// Whether `status` is exactly the status an injection of [`INTERNAL_ERROR`]
 /// writes: its status code type and code, with the CRD, M and DNR bits clear;
 /// a submitted command keeps its device phase bit, the one bit left out.
+#[cfg(test)]
 fn injected(status: Option<DeviceStatus>) -> bool {
     let code = u16::from(INTERNAL_ERROR.1) << 1 | u16::from(INTERNAL_ERROR.0) << 9;
     matches!(status, Some(DeviceStatus::Nvme(raw)) if raw & 0xFFFE == code)
@@ -1246,6 +2075,7 @@ fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
     ));
 }
 
+#[cfg(test)]
 fn shut_table<'l, N: Native>(
     mut table: SpdkTable<'_, 'l, N>,
     arena: &BufferArena<TestPlatform>,
@@ -1268,7 +2098,8 @@ fn shut_table<'l, N: Native>(
 /// `KESTRIKE_CONTROLLER_REQUESTS` and `KESTRIKE_CONTROLLER_ACKS` name,
 /// to fence the endpoint and contain the device and host. The registration
 /// stays retained with the backing mapped, and the watchdog's drop waits
-/// for the controller's acknowledgement.
+/// for the controller's acknowledgement. The case's order is
+/// [`stall_escalates`], which a case without a volume runs as well.
 #[test]
 #[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS, and the containment controller's FIFOs"]
 fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
@@ -1290,25 +2121,66 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
         )
         .unwrap(),
     );
-    let (lock, env) = bound();
-    let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let (mut registration, disk) = start(&lock, &env, &arena);
-    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    let mut table = CommandTable::new(disk, &arena, depth, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
+    stall_escalates(
+        &supervisor,
+        |supervisor| Watchdog::reserve(Duration::from_millis(100), supervisor),
+        || (bound(), arena_on(TestPlatform::linux(), 16, 5)),
+        |(lock, env), arena| {
+            let (registration, disk) = start(lock, env, arena);
+            let depth = u16::try_from(CONFIG.queue_depth).unwrap();
+            let table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
+                .map_err(|(error, _)| error)
+                .unwrap();
+            (registration, table)
+        },
+        Reserved::begin,
+    );
+}
+
+/// The stall case over the volume that `bind` binds and `attach` attaches: the cell's, or the scripted
+/// driver's over a heap arena. `reserve` starts the worker of the case's watchdog first, idle, so a worker
+/// that cannot start fails the case with nothing bound and no command dispatched. The deadline starts where
+/// `begin` runs, at the entry of the stall the case plants ahead of the proof and behind the lines the stop
+/// wrote ahead of it: it times the planted stall alone, whatever time standard error took for those lines,
+/// and no hang ahead of the stall. The stall hands the begun watchdog into a place declared behind the
+/// guard, so an unwind joins it, which runs its containment to its return, ahead of the guard's abort.
+#[cfg(test)]
+fn stall_escalates<B, N, W, R>(
+    supervisor: &Arc<crate::native::ControllerSupervisor<W, R>>,
+    reserve: impl FnOnce(Arc<dyn Supervisor>) -> std::io::Result<Reserved>,
+    bind: impl FnOnce() -> (B, BufferArena<TestPlatform>),
+    attach: impl for<'a> FnOnce(
+        &'a B,
+        &'a BufferArena<TestPlatform>,
+    ) -> (ArenaRegistration<'a>, SpdkTable<'a, 'a, N>),
+    begin: impl FnOnce(Reserved) -> Watchdog + 'static,
+) where
+    N: Native,
+    W: std::io::Write + Send + 'static,
+    R: std::io::BufRead + Send + 'static,
+{
+    let reserved =
+        reserve(supervisor.clone()).expect("the watchdog's worker starts ahead of the bind");
+    let (bound, arena) = bind();
+    let (mut registration, mut table) = attach(&bound, &arena);
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
+    // Declared after the guard, so an unwind joins a begun watchdog ahead of the guard's abort.
+    let begun = std::rc::Rc::new(std::cell::RefCell::new(None));
     let tokens = dispatch_of(&mut table, &arena, READS, WRITES);
     let mut out = Vec::with_capacity(tokens.len());
     witness(&mut table, &mut out).expect("an outstanding witness");
-    eprintln!("census before stall: {:?}", census(&table, &arena));
-    let watchdog = Watchdog::arm(Duration::from_millis(100), supervisor.clone()).unwrap();
-    let waited = supervisor.clone();
+    owe(format_args!(
+        "census before stall: {:?}",
+        census(&table, &arena)
+    ));
+    let (waited, handed) = (supervisor.clone(), std::rc::Rc::clone(&begun));
     let stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stalling = stalled.clone();
     table.driver().stall_before_proof(move || {
         let unrequested_at_entry = !waited.requested();
+        // The worker idled until this statement, so the deadline starts with the stall.
+        *handed.borrow_mut() = Some(begin(reserved));
         let start = Instant::now();
         while !waited.requested() && start.elapsed() < PATIENCE {
             std::thread::sleep(Duration::from_millis(5));
@@ -1324,6 +2196,7 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
     })
     .expect("the disable proves the stop after the stall");
     check_stopped(&stopped, &tokens);
+    let watchdog: Watchdog = begun.take().expect("the stall began the watchdog");
     assert!(watchdog.expired());
     // Asserted after the proof, so a stall the request did not land inside fails the case with the device stopped.
     assert!(
@@ -1354,14 +2227,14 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
     drop(guard);
 }
 
-/// A scripted table holding the dispatched schedule, its driver leased
-/// from `registration`; its polls complete
-/// every command unless the script queues poll results.
-fn scripted<'a>(
+/// A scripted table that holds no command, its driver leased from `registration`; its polls complete every
+/// command unless the script queues poll results.
+#[cfg(test)]
+fn scripted_table<'a>(
     arena: &'a BufferArena<TestPlatform>,
     registration: &mut ArenaRegistration<'_>,
     address: &str,
-) -> (SpdkTable<'a, 'a, Scripted>, Vec<CommandToken>) {
+) -> SpdkTable<'a, 'a, Scripted> {
     SCRIPT.take();
     let mut disk =
         SpdkDisk::<Scripted>::scripted_leased(address, limits(CONFIG.queue_depth), registration);
@@ -1370,9 +2243,21 @@ fn scripted<'a>(
     disk.mark_verified(probe.range(SPAN).unwrap());
     drop(probe);
     let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
+    CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
-        .unwrap();
+        .unwrap()
+}
+
+/// A scripted table holding the dispatched schedule, its driver leased
+/// from `registration`; its polls complete
+/// every command unless the script queues poll results.
+#[cfg(test)]
+fn scripted<'a>(
+    arena: &'a BufferArena<TestPlatform>,
+    registration: &mut ArenaRegistration<'_>,
+    address: &str,
+) -> (SpdkTable<'a, 'a, Scripted>, Vec<CommandToken>) {
+    let mut table = scripted_table(arena, registration, address);
     let tokens = dispatch_of(&mut table, arena, READS, WRITES);
     (table, tokens)
 }
@@ -1380,6 +2265,7 @@ fn scripted<'a>(
 /// Two completion polls without completions, one for the witness pick and
 /// one for the first stop call's pick, then a disable that reads CC.EN
 /// still set `unproven` times before the proving read.
+#[cfg(test)]
 fn script_disable(unproven: usize) {
     let (en, _) = masks();
     SCRIPT.with_borrow_mut(|script| {
@@ -1584,6 +2470,64 @@ fn an_early_drain_fails_the_outstanding_witness() {
 }
 
 #[test]
+fn a_witness_pick_that_reads_the_set_removal_flag_polls_no_queue_and_earns_no_witness() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let (mut table, tokens) = scripted(&arena, &mut registration, "scripted:lost-outstanding-stop");
+    let picks = super::disk::PICKS_PER_REMOVAL_READ as usize;
+    SCRIPT.with_borrow_mut(|script| {
+        script
+            .poll
+            .extend(std::iter::repeat_n((0, false), picks - 1));
+    });
+    let mut out = Vec::with_capacity(tokens.len());
+    for pick in 1..picks {
+        assert_eq!(table.poll(&mut out).delivered, 0, "pick {pick}");
+    }
+    let requested = |calls: &[Call]| {
+        calls
+            .iter()
+            .filter(|&&call| call == Call::Requested)
+            .count()
+    };
+    assert_eq!(
+        (requested(&calls()), table.recorded_loss()),
+        (0, false),
+        "premise: the removal read is due on the witness pick"
+    );
+    SCRIPT.with_borrow_mut(|script| script.requested = true);
+    let before = calls().len();
+    assert_eq!(witness(&mut table, &mut out), Err(StopFailure::Lost));
+    assert_eq!(
+        calls()[before..].to_vec(),
+        [Call::Requested],
+        "the witness pick read the set flag and polled no queue"
+    );
+    assert_eq!(
+        census(&table, &arena),
+        (8, 4, 4),
+        "the table keeps every command's buffer"
+    );
+    let stopped = stop_outstanding(&mut table, &arena, &mut out, || true).unwrap();
+    check_stopped(&stopped, &tokens);
+    assert_eq!(
+        (
+            stopped.first_outstanding,
+            stopped.completed.len(),
+            stopped.quiesced_reads.len(),
+            stopped.unknown_writes.len()
+        ),
+        (8, 0, 4, 4),
+        "the proven stop ends each command once"
+    );
+    drop(out);
+    assert_eq!(census(&table, &arena), (0, 0, 0));
+}
+
+#[test]
 fn the_outcome_collection_takes_every_read_at_the_configured_depth() {
     SCRIPT.take();
     let arena = arena_on(TestPlatform::heap(4096), 16, 5);
@@ -1614,6 +2558,7 @@ fn the_outcome_collection_takes_every_read_at_the_configured_depth() {
 
 /// What a fault row does while the controller's injected fault is in effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 enum Fault {
     Read,
     Write,
@@ -1623,6 +2568,7 @@ enum Fault {
 /// The driver's timeout-callback count and the command ID of its last
 /// report, when that report was on an I/O queue; `(0, None)` when the driver
 /// reported no timeout or its last report was on the admin queue.
+#[cfg(test)]
 fn io_timeouts<N: Native>(volume: &mut SpdkVolume<'_, '_, '_, N>) -> (u64, Option<u16>) {
     match volume.table_mut().driver().timeouts() {
         (count, Some((qpair, cid))) if qpair != 0 => (count, Some(cid)),
@@ -1637,8 +2583,17 @@ fn io_timeouts<N: Native>(volume: &mut SpdkVolume<'_, '_, '_, N>) -> (u64, Optio
 /// and, once the controller marks the fault ended, checks a read or a fill
 /// exact at normal latency. A stop row closes the volume with the read
 /// outstanding; a stop it cannot prove keeps every hold and parks.
+///
+/// The row runs on the volume its start handed it. Its first act reads `KESTRIKE_FIS_EXPECTED_VOLUME` as the
+/// operating system holds the value, and panics where the variable is absent; a value that is no UTF-8 stays a
+/// handed volume, one that equals no recorded volume. [`bound_to`] then ends the row, ahead of the environment
+/// and of every device step, unless the mappings its owner lock holds record that volume on a row whose serial
+/// is the volume ID.
+#[cfg(test)]
 fn under_fault(fault: Fault) {
-    let (mut lock, env) = bound();
+    let handed =
+        std::env::var_os("KESTRIKE_FIS_EXPECTED_VOLUME").expect("the controller's contract volume");
+    let (mut lock, env) = bound_to(Some(handed.as_os_str()));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     faulted(fault, &mut lock, &env, &arena);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
@@ -1649,6 +2604,7 @@ fn under_fault(fault: Fault) {
     ));
 }
 
+#[cfg(test)]
 fn faulted(
     fault: Fault,
     lock: &mut OwnerLock,
@@ -1755,6 +2711,10 @@ fn faulted(
         let op = volume.read(lease, u64::MAX).expect("a read");
         let (issued, mut read, mut timed) = (Instant::now(), Vec::new(), false);
         let status = 'read: loop {
+            assert!(
+                !volume.table_mut().recorded_loss(),
+                "the volume lost its device with the read outstanding"
+            );
             assert!(Instant::now() < deadline, "the read reached its terminal");
             volume.poll_storage(0, &mut out);
             for event in out.drain(..) {
@@ -1817,6 +2777,7 @@ fn faulted(
 
 /// Waits until the controller's mark file at `mark` exists, or returns
 /// `false` once the abandon mark appears first.
+#[cfg(test)]
 fn wait_for(mark: &str, abandoned: &str, deadline: Instant) -> bool {
     while !Path::new(mark).exists() {
         if Path::new(abandoned).exists() {
@@ -1828,6 +2789,7 @@ fn wait_for(mark: &str, abandoned: &str, deadline: Instant) -> bool {
     true
 }
 
+#[cfg(test)]
 fn settle(
     volume: SpdkVolume<'_, '_, '_>,
     registration: ArenaRegistration<'_>,
@@ -1840,6 +2802,7 @@ fn settle(
 /// Replaces `key` with `payload`, polling until its writes finish, and
 /// returns the lease, whether an I/O timeout arrived during the writes, and
 /// how long they took.
+#[cfg(test)]
 fn fill_under_fault<'s, N: Native>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut SpdkVolume<'s, '_, '_, N>,
@@ -1875,6 +2838,10 @@ fn fill_under_fault<'s, N: Native>(
             taken += count;
         }
         volume.poll_storage(0, &mut out);
+        assert!(
+            !volume.table_mut().recorded_loss(),
+            "the volume lost its device with the fill's writes outstanding"
+        );
         if let (count, Some(cid)) = io_timeouts(volume)
             && !timed
             && count > before
@@ -1893,6 +2860,7 @@ fn fill_under_fault<'s, N: Native>(
 }
 
 /// Reads `key` until one read completes exact within half the timeout.
+#[cfg(test)]
 fn restored_read<'s>(
     volume: &mut SpdkVolume<'s, '_, '_>,
     reader: &mut crate::storage::Registration<'s, TestPlatform>,
@@ -1930,6 +2898,7 @@ fn restored_read<'s>(
 
 /// Replaces `key` until one fill's writes finish within half the timeout
 /// with no I/O timeout, then reads it back exact.
+#[cfg(test)]
 fn restored_write<'s>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut SpdkVolume<'s, '_, '_>,
@@ -1965,6 +2934,7 @@ fn restored_write<'s>(
 /// Closes the volume while the read stays outstanding under the fault: a
 /// proven stop releases the driver and tears down; an unproven one keeps
 /// every hold and parks until the host is contained.
+#[cfg(test)]
 fn stop_under_fault(
     mut volume: SpdkVolume<'_, '_, '_>,
     registration: ArenaRegistration<'_>,
@@ -2037,6 +3007,7 @@ fn a_stop_under_an_injected_fault_with_a_read_outstanding_is_proven_or_holds_cus
     under_fault(Fault::Stop);
 }
 
+#[cfg(test)]
 fn scripted_volume<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
@@ -2143,6 +3114,7 @@ fn a_drained_table_shuts_to_a_driver_that_proves_its_stop_for_teardown() {
     teardown(registration, disk);
 }
 
+#[cfg(test)]
 fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -> BufferArena<P> {
     let pools = [
         crate::storage::PoolSpec {
@@ -2176,31 +3148,22 @@ fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -
     BufferArena::initialize(&config, platform, &mut EngineBudget::new(usize::MAX)).unwrap()
 }
 
-/// A production attach reaches Live and round-trips a record on the bound volume: the state directory holds a host
-/// key, a signed assignment naming this instance, volume and zone, and the local record the fresh path writes;
-/// `SpdkDisk::attach` admits them and closes the medium gate; a read before the volume's gate refuses
-/// `NotVerified`; the volume's gate passes on the device's own Register, Acquire and Report, opens the driver's
-/// medium gate, formats and replays to Live. Serving comes from the test's fixture authority over the recorded
-/// pair, the stand-in for the restart sequence's authority. The volume must be Multi-Attach io2, which carries NVMe
-/// reservations and the extended host identifier, bound as a disposable test binding under a state directory
-/// outside `/run`: the test writes the host key and assignment there when absent. The attach sets the recorded
-/// host identifier on the controller, which keeps it across reconnects, so no qualification profile attaches the
-/// same attachment in the same boot.
-#[test]
-#[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, that no qualification profile attaches in the same boot"]
-fn a_production_attach_reaches_live_and_serving_on_the_volume() {
-    use crate::bind::Metadata;
+/// The owner's records a production attach admits for the volume's attach entry `entry`, written where the state
+/// directory lacks them: a host key, an assignment signed under it that names this instance, the bound volume and
+/// the zone `metadata` gives and carries the entry's key incarnation, and the local record the fresh path writes
+/// at attempt 0. The state directory is the owner lock's: a 0700 directory of this user outside `/run`. Records
+/// that stood before the call are kept as they are, another attach entry's among them, and the attach behind the
+/// call then takes the pair they record. A case that attaches as `entry` and as no other holds the directory to
+/// it behind this call ([`held_to_entry`]).
+#[cfg(test)]
+fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metadata, entry: u32) {
     use crate::failover::assignment::{Assignment, Content};
     use crate::failover::identity::Incarnation;
-    use crate::storage::ReservationLimits;
     use std::fs;
     use std::os::unix::fs::OpenOptionsExt;
-    let (mut lock, env) = bound();
-    let host = Host::system();
     let (instance, _) = host.instance_and_boot().unwrap();
     let volume = lock.mappings().unwrap().nvme.unwrap().volume;
-    let az = crate::bind::Imds::connect(60)
-        .unwrap()
+    let az = metadata
         .get("placement/availability-zone")
         .unwrap()
         .trim()
@@ -2237,7 +3200,7 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
         volume: volume.clone(),
         az,
         attachment: volume.clone(),
-        incarnation: Incarnation::new(1).unwrap(),
+        incarnation: Incarnation::new(entry + 1).unwrap(),
         content: Content::Format,
         delete_on_termination: Some(false),
         ..crate::failover::assignment_tests::sample()
@@ -2245,13 +3208,61 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     private("assignment", &assignment.sign(&key).unwrap());
     if !state.join("authority").exists() {
         lock.prepare_fresh(
-            &host,
+            host,
             0,
-            crate::failover::records::attachment_key(0).unwrap(),
+            crate::failover::records::attachment_key(entry).unwrap(),
             || Ok::<(), ()>(()),
         )
-        .unwrap();
+        .expect("the state directory's assignment is of this attach entry");
     }
+}
+
+/// Holds the local record of `lock`'s state directory to the attach entry `entry`: the key of the record's pair
+/// carries that entry's key incarnation, `entry + 1`, as the entry's assignment does. A directory that another
+/// attach entry's run filled would give an attach that entry's pair.
+///
+/// # Errors
+///
+/// In words: a local record that does not read, or the incarnation its key carries where that is not the
+/// entry's.
+#[cfg(test)]
+fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
+    use crate::failover::restart::LocalSource;
+    let record = lock
+        .local()
+        .map_err(|error| format!("the state directory's local record does not read: {error:?}"))?;
+    let held = record.pair().key.incarnation().get();
+    if entry.checked_add(1) == Some(held) {
+        return Ok(());
+    }
+    Err(format!(
+        "the state directory's records carry key incarnation {held}, and this run attaches as entry {entry}, \
+         whose key incarnation is one above its number"
+    ))
+}
+
+/// A production attach reaches Live and round-trips a record on the bound volume: the state directory holds a host
+/// key, a signed assignment naming this instance, volume and zone, and the local record the fresh path writes;
+/// `SpdkDisk::attach` admits them and closes the medium gate; a read before the volume's gate refuses
+/// `NotVerified`; the volume's gate passes on the device's own Register, Acquire and Report, opens the driver's
+/// medium gate, formats and replays to Live. Serving comes from the test's fixture authority over the recorded
+/// pair, the stand-in for the restart sequence's authority. The volume must be Multi-Attach io2, which carries NVMe
+/// reservations and the extended host identifier, bound as a disposable test binding under a state directory
+/// outside `/run`: the test writes the host key and assignment there when absent. The attach sets the recorded
+/// host identifier on the controller, which keeps it across reconnects, so no qualification profile attaches the
+/// same attachment in the same boot.
+#[test]
+#[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, that no qualification profile attaches in the same boot"]
+fn a_production_attach_reaches_live_and_serving_on_the_volume() {
+    use crate::storage::ReservationLimits;
+    let (mut lock, env) = bound();
+    let host = Host::system();
+    recorded(
+        &mut lock,
+        &host,
+        &crate::bind::Imds::connect(60).unwrap(),
+        0,
+    );
     let authority = crate::soak::recorded_tenure_authority(&mut lock, &host);
     let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
     let storage = hardware_storage_on(RAW, 3 * 16384, 64);
@@ -2264,14 +3275,10 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
         },
     )
     .unwrap();
-    let mut disk = SpdkDisk::<Spdk>::attach(
-        &host,
-        &lock,
-        &crate::bind::Imds::connect(60).unwrap(),
-        &mut registration,
-        CONFIG,
-        limits,
-    )
+    let metadata = crate::bind::Imds::connect(60).unwrap();
+    let mut disk = super::connect::attach_or_hold(&mut registration, |registration| {
+        SpdkDisk::<Spdk>::attach(&host, &lock, &metadata, registration, CONFIG, limits)
+    })
     .unwrap();
     assert!(disk.medium_withheld(), "the attach closes the medium gate");
     registration.map().unwrap();
@@ -2308,6 +3315,11 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     let (start, mut out) = (Instant::now(), Vec::with_capacity(8));
     while volume.authority_state() != crate::failover::serving::State::Serving {
         assert!(
+            !volume.table_mut().recorded_loss(),
+            "the volume lost its device short of Serving: {:?}",
+            volume.authority_report()
+        );
+        assert!(
             start.elapsed() < PATIENCE,
             "Serving after Live: {:?}",
             volume.authority_report()
@@ -2332,88 +3344,29 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
 
 /// The same-host restart reaches the fencing boundary through the host fencer and `connect_restart` on the bound
 /// volume, after `a_production_attach_reaches_live_and_serving_on_the_volume` on the same binding, and its driver or
-/// outstanding table ends through the shared proven stop.
+/// outstanding table ends through the shared proven stop. The case reads the local record and enrolls it under its
+/// owner lock ahead of its environment's start ([`locked`], then [`started`]), so a record that does not read or
+/// that the fixture refuses ends the case with the mapped function untouched.
 #[test]
 #[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
 fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
-    use crate::failover::attachments::InstanceId;
-    use crate::failover::poll::Holder;
-    use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
-    use crate::failover::restart::LocalSource;
-    use crate::failover::restart::tests::{self as restart_tests, store};
-    use crate::host::fencer::{Fencer, Release};
-    use crate::host::inputs::{Inputs, restart};
-    use crate::storage::ReservationLimits;
-    use crate::storage::store_tests::{client, shard};
-    let (lock, env) = bound();
-    let host = Host::system();
-    let record = lock
-        .local()
+    let (lock, mappings) = locked();
+    let limits = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
+    let record = crate::failover::restart::LocalSource::local(&lock)
         .expect("the local record a production attach wrote");
-    let own = record.pair();
-    let volume = VolumeId::new(&record.binding().volume).unwrap();
-    let holder = Holder {
-        volume,
-        host: restart_tests::host(),
-        instance: InstanceId::new(&record.binding().instance).unwrap(),
-    };
-    let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
-    let bounds = crate::storage::gate_fixture::bounds_of(limits);
-    let enrolled = VolumeRecord {
-        volume,
-        pairs: Vec::new(),
-        ..restart_tests::volume_record()
-    }
-    .enroll(holder.host, own, &bounds)
-    .unwrap()
-    .expect("the own pair enrolls for this host's attach");
-    let records = store(
-        ShardRecord {
-            active: volume,
-            ..restart_tests::shard_record(1)
-        },
-        enrolled,
-    );
+    let enrolled = enrolled(record, limits).unwrap_or_else(|refusal| panic!("{refusal}"));
+    let env = started(&mappings);
+    let host = Host::system();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let mut registration = ArenaRegistration::register(
-        &env,
-        &arena,
-        DmaPolicy {
-            allow_no_iommu: true,
-        },
-    )
-    .unwrap();
+    let policy = DmaPolicy {
+        allow_no_iommu: true,
+    };
+    let mut registration = ArenaRegistration::register(&env, &arena, policy).unwrap();
     let clock = crate::storage::BootClock::default();
-    let (restarted, released) = {
-        let (lock, host, registration) = (&lock, &host, &mut registration);
-        let mut fencer = Fencer::new(
-            &crate::host::HostGate::qualified(),
-            move || {
-                super::connect::connect_restart::<Spdk>(
-                    host,
-                    lock,
-                    registration,
-                    CONFIG,
-                    record,
-                    limits,
-                )
-            },
-            limits,
-            &arena,
-            &clock,
-        );
-        let inputs = Inputs::new(shard(), holder, bounds, limits, 4)
-            .expect("the bounds repeat the limits' registrants and Report deadline");
-        let restarted = restart(&inputs, &[]).run(&mut client(&records), lock, &mut fencer);
-        (restarted, fencer.release())
-    };
-    let patience = Duration::from_secs(30);
-    let stopped = |released| match released {
-        Release::Driver(disk) => super::connect::stop(disk, registration, patience),
-        Release::Outstanding(table) => super::connect::stop_table(table, registration, patience),
-        Release::Unconnected => panic!("the restart never attached: {restarted:?}"),
-    };
-    let watchdog = stopped(released).unwrap();
+    let (restarted, released, _) =
+        restart_through_the_fencer(&lock, &host, (&arena, &clock), &mut registration, &enrolled);
+    let watchdog = stop_released(released, registration, Duration::from_secs(30))
+        .unwrap_or_else(|error| panic!("{error}: {restarted:?}"));
     env.finish(&watchdog).unwrap();
     let attempts = restarted
         .expect("the restart reaches the fencing boundary")
@@ -2425,4 +3378,169 @@ fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
         Ok(crate::storage::Released::Complete)
     ));
     assert_eq!(attempts, 2);
+}
+
+/// Ends what a fencer released through the shared proven stop: its driver, or its table that still owns a command.
+#[cfg(test)]
+fn stop_released<N: Native>(
+    released: crate::host::fencer::Release<'_, SpdkDisk<'_, N>>,
+    registration: ArenaRegistration<'_>,
+    patience: Duration,
+) -> Result<Watchdog, String> {
+    use crate::host::fencer::Release;
+    match released {
+        Release::Driver(disk) => super::connect::stop(disk, registration, patience),
+        Release::Outstanding(table) => super::connect::stop_table(table, registration, patience),
+        Release::Unconnected => Err("the fencer never attached".to_owned()),
+    }
+}
+
+/// What the restart's fixture holds for one local record, in the store's place: the record, the holder it
+/// binds, and a volume record that enrolls the record's pair for the holder's live attach under the bounds of
+/// `limits`. [`enrolled`] is its one constructor, and [`restart_through_the_fencer`] runs over it.
+#[cfg(test)]
+struct Enrolled {
+    record: crate::failover::record::LocalRecord,
+    holder: crate::failover::poll::Holder,
+    volume: crate::failover::records::VolumeRecord,
+    limits: crate::storage::ReservationLimits,
+}
+
+/// The fixture's enrollment of `record` for a same-host restart under `limits`. The fixture's volume record
+/// holds one live attach of its host, at entry 0, and a volume record enrolls a pair for a live attach only
+/// under that entry's own key: the fixture enrolls the pair of a record whose key is the key of attach entry
+/// 0, as the records of the production attach case carry it where that case wrote them, and of no other. It
+/// reads the record it is given and nothing of the device or of a state directory, so a case calls it ahead of
+/// its first attach.
+///
+/// # Errors
+///
+/// In words, with nothing attached: a record whose volume or instance is no ID of its form, and a pair the
+/// fixture's volume record refuses to enroll, with the refusal.
+#[cfg(test)]
+fn enrolled(
+    record: crate::failover::record::LocalRecord,
+    limits: crate::storage::ReservationLimits,
+) -> Result<Enrolled, String> {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::poll::Holder;
+    use crate::failover::records::{VolumeId, VolumeRecord};
+    use crate::failover::restart::tests as restart_tests;
+    let binding = record.binding();
+    let volume = VolumeId::new(&binding.volume).ok_or_else(|| {
+        let named = &binding.volume;
+        format!("the local record's volume {named:?} is no volume ID; nothing is attached")
+    })?;
+    let instance = InstanceId::new(&binding.instance).ok_or_else(|| {
+        let named = &binding.instance;
+        format!("the local record's instance {named:?} is no instance ID; nothing is attached")
+    })?;
+    let holder = Holder {
+        volume,
+        host: restart_tests::host(),
+        instance,
+    };
+    let bounds = crate::storage::gate_fixture::bounds_of(limits);
+    let unenrolled = VolumeRecord {
+        volume,
+        pairs: Vec::new(),
+        ..restart_tests::volume_record()
+    };
+    let enrolling = unenrolled.enroll(holder.host, record.pair(), &bounds);
+    let volume = enrolling.map_err(|refused| {
+        format!(
+            "the restart's fixture does not enroll the local record's pair: {refused:?}; nothing is attached"
+        )
+    })?;
+    // The record enrolled into holds no pair, so the enrollment is no replay of a pair it already holds.
+    let volume = volume.expect("a volume record with no pair enrolls the pair it admits");
+    Ok(Enrolled {
+        record,
+        holder,
+        volume,
+        limits,
+    })
+}
+
+/// The same-host restart through the host fencer and `connect_restart` on the bound volume, over what
+/// [`enrolled`] holds for the local record a production attach wrote, and over the unmapped `registration`: the
+/// one sequence of the standing restart case and of the fence premise's restart form. The store it runs over
+/// holds the enrolled volume record, and the connect takes the enrolled record. It reads no local record
+/// itself: the sequence's own second step reads the record of `lock` and holds it to the pair enrolled here,
+/// so a record whose pair, instance or volume changed behind the caller's enrollment is refused there, ahead
+/// of the connect. Every device step passes through a
+/// [`Tapped`](fence_premise::tap::Tapped) wrapper. Returns the sequence's result, what the fencer released, for
+/// the caller's proven stop, and what the wrapper saw.
+#[cfg(test)]
+fn restart_through_the_fencer<'a, 'l>(
+    lock: &'l OwnerLock,
+    host: &Host,
+    (arena, clock): (&'a BufferArena<TestPlatform>, &'a crate::storage::BootClock),
+    registration: &mut ArenaRegistration<'_>,
+    enrolled: &Enrolled,
+) -> (
+    Result<crate::failover::restart::Restarted, crate::failover::restart::Refused>,
+    crate::host::fencer::Release<'a, SpdkDisk<'l>>,
+    fence_premise::tap::Taps,
+) {
+    use crate::failover::records::ShardRecord;
+    use crate::failover::restart::tests::{self as restart_tests, store};
+    use crate::host::fencer::Fencer;
+    use crate::host::inputs::{Inputs, restart};
+    use crate::storage::store_tests::{client, shard};
+    let (record, holder, limits) = (enrolled.record.clone(), enrolled.holder, enrolled.limits);
+    let bounds = crate::storage::gate_fixture::bounds_of(limits);
+    let records = store(
+        ShardRecord {
+            active: holder.volume,
+            ..restart_tests::shard_record(1)
+        },
+        enrolled.volume.clone(),
+    );
+    let mut fencer = Fencer::new(
+        &crate::host::HostGate::qualified(),
+        move || {
+            super::connect::connect_restart::<Spdk>(
+                host,
+                lock,
+                registration,
+                CONFIG,
+                record,
+                limits,
+            )
+        },
+        limits,
+        arena,
+        clock,
+    );
+    let inputs = Inputs::new(shard(), holder, bounds, limits, 4)
+        .expect("the bounds repeat the limits' registrants and Report deadline");
+    let mut tapped = fence_premise::tap::Tapped::new(&mut fencer);
+    let restarted = restart(&inputs, &[]).run(&mut client(&records), lock, &mut tapped);
+    let taps = tapped.into_taps();
+    (restarted, fencer.release(), taps)
+}
+
+#[test]
+fn the_capped_driver_forwards_its_simulated_device_s_loss_and_word() {
+    use crate::storage::device::loss_pairing::{Subject, reports};
+    use crate::storage::device::sim::SimDisk;
+    use cell::cap::Capped;
+    reports::<Capped<SimDisk>>(|| {
+        let (disk, control) =
+            crate::storage::volume_fixture::attached(crate::storage::volume_fixture::config_for(7));
+        let cap = disk.geometry().capacity;
+        let disk = Capped::new(disk, cap)
+            .map_err(|(refusal, _)| refusal)
+            .unwrap();
+        Subject::simulated(disk, control)
+    });
+}
+
+#[test]
+fn the_dry_driver_keeps_the_default_loss_answers() {
+    use cell::shape::Dry;
+    let (disk, _control) =
+        crate::storage::volume_fixture::attached(crate::storage::volume_fixture::config_for(7));
+    crate::storage::device::loss_pairing::unlatched::<Dry>(&Dry::of(&disk));
 }

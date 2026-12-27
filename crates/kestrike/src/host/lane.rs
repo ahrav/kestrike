@@ -42,19 +42,21 @@ use std::thread::{Scope, ScopedJoinHandle};
 use super::gate::HostGate;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::evidence::Pair;
-use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord};
-use crate::failover::retire::Target;
+use crate::failover::flip::volume_state;
+use crate::failover::loss::Receipt;
+use crate::failover::reconcile::{StandbyGate, flip_pends};
+use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{
-    self, CaptureEpoch, CutIntact, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue,
-    WriteRefused,
+    self, CaptureEpoch, CutIntact, LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds,
+    SuffixDue, WriteRefused,
 };
 use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
     Alarm, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred, WatermarkLog,
 };
-use crate::storage::{CpuSet, Platform, Storage, contain};
+use crate::storage::{CpuSet, LoadedEnds, Platform, Storage, contain};
 
 /// The most jobs outstanding at once.
 pub const DEPTH: usize = 4;
@@ -78,15 +80,14 @@ pub enum Job {
         read: Read<ShardRecord>,
         own: Target,
     },
-    /// Opens the tenure's suffix over `read` ([`checkpoint::open_suffix`]), first certifying each `(session, certified
-    /// end)` of `ends`, the predecessor suffix ends the warm load established. The lane passes `ends` on unchecked.
+    /// `ends` identifies the predecessor suffix ends the load certified for the owner's attach.
     /// Over a storage that returns `None` for its block-write verdict the job sends no store request and returns the
     /// read with `false`.
     Open {
         possible: PossiblyNamed,
         read: Read<ShardRecord>,
         own: Target,
-        ends: Vec<(u64, u64)>,
+        ends: LoadedEnds,
         bounds: SuffixBounds,
     },
     /// Lists the attachments of `volume` through `plane`; `sent_at` is the owner's turn time at the submit.
@@ -95,9 +96,8 @@ pub enum Job {
         volume: VolumeId,
         sent_at: u64,
     },
-    Page {
-        request: PageRequest,
-    },
+    /// Each request represents an in-flight write to a distinct page.
+    Page { requests: Vec<PageRequest> },
     /// Runs one store step of the tenure's open suffix over `read`, which shows `own`, under `bounds`.
     Step {
         possible: PossiblyNamed,
@@ -123,8 +123,14 @@ pub enum Job {
     /// ENDED-GRANTS-NOTHING: the job reads the volume record of `read`'s active volume after the shard read whose
     /// version the write conditions on, and issues the write only when that record enrolls a pair for `target`'s live
     /// attach. A target whose entry reads ended, gone or unenrolled refuses `Stale(Target)`, and a failed read returns
-    /// its error, each with no write. The volume read and the shard write are two requests: an attach end that commits
-    /// between them is the outcome the target's own restart checks read.
+    /// its error. Each error ends the job before the shard write. An attach end can commit between the volume read and
+    /// the shard write.
+    ///
+    /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): a shard's step acts on no volume that another shard's record
+    /// owns, so the job judges the volume record that read returned under `read` by [`volume_state`] and refuses
+    /// `Stale(Target)`, with no write, where the record names another shard than `read`'s. A record that names no
+    /// shard passes, as it passes every reader of the rule. A name that lands behind the volume read is read at
+    /// the target's role read, which parks on it (`host::recover`).
     Transfer {
         gate: StandbyGate,
         read: Read<ShardRecord>,
@@ -178,9 +184,15 @@ pub enum Done {
     /// request.
     /// An error can follow writes that committed. `false` also follows a storage that returns `None` for its
     /// block-write verdict.
+    /// `spent` is the opening's decision that the read record leaves no LSN for a suffix of the tenure. The opening
+    /// takes it behind its ownership, layout and manifest checks and ahead of its certification write, so it stands
+    /// beside a refused or unanswered certification as beside `WriteRefused::Spent`.
+    /// `lost` holds the open's tries of the capture mutex that found it held.
     Open {
         possible: PossiblyNamed,
         opened: Result<(Read<ShardRecord>, bool), WriteRefused>,
+        spent: bool,
+        lost: LostTries,
     },
     Listing {
         plane: Plane,
@@ -188,15 +200,17 @@ pub enum Done {
         sent_at: u64,
     },
     Page {
-        reply: PageReply,
+        replies: Vec<PageReply>,
     },
     /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes.
-    /// `due` is `None` if the step fails to acquire the capture mutex on its single try, the storage or opened log
-    /// belongs to a different pair than the set, or the set does not hold the read under `own`.
+    /// `due` is `None` if the step's sample finds the storage in finalization or fails its one try of the capture
+    /// mutex, the storage or opened log belongs to a different pair than the set, or the set does not hold the read
+    /// under `own`. `lost` holds the step's tries of the capture mutex that found it held.
     Step {
         possible: PossiblyNamed,
         stepped: Result<Read<ShardRecord>, WriteRefused>,
         due: Option<SuffixDue>,
+        lost: LostTries,
     },
     /// The Publish's set and stage, and the committed read or the refusal.
     Publish {
@@ -210,7 +224,8 @@ pub enum Done {
         certified: Result<Read<ShardRecord>, WriteRefused>,
     },
     /// The gate the job carried and [`Client::transfer`]'s result, or the enrollment read's refusal with no write:
-    /// `Stale(Target)` for a target the volume record leaves unenrolled and the read's error for a failed read.
+    /// `Stale(Target)` for a target the volume record leaves unenrolled or a volume record that names another shard
+    /// than the job's read, and the read's error for a failed read.
     Transfer {
         gate: StandbyGate,
         transferred: Result<Transferred, StoreError>,
@@ -268,14 +283,21 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             ends,
             bounds,
         } => {
-            let opened = checkpoint::open_suffix(
+            let mut lost = LostTries::default();
+            let (opened, spent) = checkpoint::open_suffix(
                 client,
                 &mut possible,
                 (read, own),
                 (storage, &ends),
                 bounds,
+                &mut lost,
             );
-            Done::Open { possible, opened }
+            Done::Open {
+                possible,
+                opened,
+                spent,
+                lost,
+            }
         }
         Job::Listing {
             mut plane,
@@ -289,8 +311,8 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 sent_at,
             }
         }
-        Job::Page { request } => Done::Page {
-            reply: request.run(client),
+        Job::Page { requests } => Done::Page {
+            replies: PageRequest::run_all(requests, client),
         },
         Job::Step {
             mut possible,
@@ -298,12 +320,20 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             own,
             bounds,
         } => {
-            let (stepped, due) =
-                checkpoint::suffix_step(client, &mut possible, (read, own), storage, bounds);
+            let mut lost = LostTries::default();
+            let (stepped, due) = checkpoint::suffix_step(
+                client,
+                &mut possible,
+                (read, own),
+                storage,
+                bounds,
+                &mut lost,
+            );
             Done::Step {
                 possible,
                 stepped,
                 due,
+                lost,
             }
         }
         Job::Publish(publish) => {
@@ -347,7 +377,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             // A tenure whose log never opened records no suffix of its own: its own exact-version write over the
             // record settles the set and proves the record still holds the tenure.
             let certified = match own_suffix {
-                true => checkpoint::certify(client, &mut possible, (&read, own), (session, end)),
+                true => checkpoint::certify(client, &mut possible, (&read, own), end),
                 false => checkpoint::confirm(client, &mut possible, &read, own),
             };
             Done::Certify {
@@ -368,13 +398,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let skips = false;
             let enrolled = match skips {
                 true => Ok(()),
-                false => (client.read::<VolumeRecord>(Key::Volume(read.value().active))).and_then(
-                    |read| {
-                        (read.value().enrolled(target).is_some())
-                            .then_some(())
-                            .ok_or(StoreError::Stale(crate::failover::retire::Stale::Target))
-                    },
-                ),
+                false => admits_transfer(client, read.value(), target),
             };
             let transferred =
                 enrolled.and_then(|()| client.transfer(&gate, &read, &outgoing, target));
@@ -400,7 +424,38 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
     contain(run).unwrap_or(Done::Panicked)
 }
 
-/// A [`Job::Publish`]'s inputs: every value [`checkpoint::publish`] takes, moved to the lane thread.
+pub(crate) fn transferable(record: &ShardRecord, held: &VolumeRecord, target: Host) -> bool {
+    let active = volume_state(record, held) == Ok(VolumeState::Active);
+    let unmodified = held.modification.is_none();
+    let mut owned = (held.pairs.iter()).filter(|recorded| recorded.host == record.owner);
+    active
+        && unmodified
+        && held.enrolled(target).is_some()
+        && owned.any(|recorded| held.preemptable(recorded))
+}
+
+pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    record: &ShardRecord,
+    target: Host,
+) -> Result<(), StoreError> {
+    let refused = StoreError::Stale(Stale::Target);
+    let volume = client.read::<VolumeRecord>(Key::Volume(record.active))?;
+    if !transferable(record, volume.value(), target) {
+        return Err(refused);
+    }
+    if record.spare.is_none() {
+        return Ok(());
+    }
+    match client.read::<Receipt>(Key::Replacement(record.shard)) {
+        Err(StoreError::Absent) => Ok(()),
+        Ok(receipt) if !flip_pends(record, receipt.value()) => Ok(()),
+        Ok(_) => Err(refused),
+        Err(error) => Err(error),
+    }
+}
+
+/// [`Job::Publish`] carries the inputs for [`checkpoint::publish`] to the lane thread.
 #[derive(Debug)]
 pub struct Publish {
     pub possible: PossiblyNamed,
@@ -409,6 +464,7 @@ pub struct Publish {
     pub cut: CutIntact,
     pub epoch: CaptureEpoch,
     pub staged: StagedCheckpoint,
+    /// `loss` carries `owner.loss_word()` to the lane thread. If `LossWord::is_lost` returns `true`, the lane sets `published` to `Err(WriteRefused::Lost)` and returns `possible` and `staged` unchanged.
     pub loss: Option<crate::storage::LossWord>,
 }
 
@@ -537,7 +593,7 @@ enum Mode<'scope, S, L, P: Platform> {
         done: mpsc::Receiver<Handed>,
         /// The count of completions the owner took from `done`.
         adopted: u64,
-        handle: Option<ScopedJoinHandle<'scope, Client<S, L>>>,
+        handle: Option<ScopedJoinHandle<'scope, Option<Client<S, L>>>>,
         storage: &'scope Storage<P>,
     },
     #[cfg(test)]
@@ -554,6 +610,7 @@ pub(crate) struct Inline<'scope, S, L, P: Platform> {
     holding: bool,
     /// [`Inline::defer`] initializes the queue; [`Inline::release_deferred`] runs one queued job per call in FIFO order.
     deferred: Option<VecDeque<Job>>,
+    sampled: VecDeque<Option<(u64, u64)>>,
     opens: Vec<Result<bool, WriteRefused>>,
 }
 
@@ -574,28 +631,38 @@ where
     L: WatermarkLog + Send + 'scope,
     P: Platform,
 {
-    /// Starts the lane thread in `scope` over `client` and `storage`, placed on `cpus`, the recovery helpers' CPU set.
+    /// Starts the lane thread in `scope` over the client `client` holds and `storage`, placed on `cpus`, the
+    /// recovery helpers' CPU set. The client leaves `client` for the thread once the thread stands on `cpus`.
     /// Under `INLINE_RECOVERY`, a test build returns an inline lane that runs each job on the submitting thread.
     ///
     /// # Errors
     ///
-    /// If the thread's start or its placement on `cpus` fails, `start` drops `client` and returns the error.
+    /// If the thread's start or its placement on `cpus` fails, `start` returns the error and the client stays in
+    /// `client`: the thread that failed never held it.
+    ///
+    /// # Panics
+    ///
+    /// When `client` holds no client.
     pub fn start<'env>(
         _gate: &HostGate,
         scope: &'scope Scope<'scope, 'env>,
-        mut client: Client<S, L>,
+        client: &mut Option<Client<S, L>>,
         storage: &'scope Storage<P>,
         cpus: CpuSet,
     ) -> std::io::Result<Self> {
+        // The client is read in its place here and leaves it at one of the two takes below.
+        const OFFERED: &str = "a client to start the lane over";
+        let started = client.as_ref().expect(OFFERED).outcomes();
         #[cfg(test)]
         if crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get) {
-            return Ok(Self::inline(client, storage));
+            return Ok(Self::inline(client.take().expect(OFFERED), storage));
         }
-        let started = client.outcomes();
         let waiting = Arc::new(Waiting::new());
         // At most `DEPTH` completions wait for adoption (BOUNDED), so a send never waits.
         let (sender, done) = mpsc::sync_channel(DEPTH);
         let (placed, placement) = mpsc::sync_channel(1);
+        // The client crosses to the thread on this channel, behind a placement that held.
+        let (handing, handed) = mpsc::sync_channel(1);
         let queue = Arc::clone(&waiting);
         let builder = std::thread::Builder::new().name("store-lane".to_owned());
         #[expect(
@@ -614,23 +681,34 @@ where
             if !placed_on_cpus {
                 tests::refused_placement_sent();
             }
-            if placed_on_cpus {
-                while let Some(job) = queue.next() {
-                    let kind = std::mem::discriminant(&job);
-                    let done = ran(job, &mut client, storage);
-                    if sender.send((kind, done, Monitors::of(&client))).is_err() {
-                        break;
-                    }
-                    queue.landed.fetch_add(1, Ordering::Release);
-                }
+            // A thread whose placement failed is handed no client, and neither is one whose owner hung up: each
+            // ends with none.
+            if !placed_on_cpus {
+                return None;
             }
-            client
+            let mut client: Client<S, L> = handed.recv().ok()?;
+            while let Some(job) = queue.next() {
+                let kind = std::mem::discriminant(&job);
+                let done = ran(job, &mut client, storage);
+                if sender.send((kind, done, Monitors::of(&client))).is_err() {
+                    break;
+                }
+                queue.landed.fetch_add(1, Ordering::Release);
+            }
+            Some(client)
         })?;
         let applied = (placement.recv())
             .unwrap_or_else(|_| Err(std::io::Error::other("the lane ended before its placement")));
         if let Err(error) = applied {
             let _ = handle.join();
             return Err(error);
+        }
+        // The channel holds one client, so the send waits for nothing. It fails only where the thread ended, and
+        // returns the client, which goes back to its place.
+        if let Err(mpsc::SendError(unsent)) = handing.send(client.take().expect(OFFERED)) {
+            *client = Some(unsent);
+            let _ = handle.join();
+            return Err(std::io::Error::other("the lane ended before its client"));
         }
         Ok(Self {
             mode: Mode::Thread {
@@ -660,6 +738,7 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 released: VecDeque::new(),
                 holding: false,
                 deferred: None,
+                sampled: VecDeque::new(),
                 opens: Vec::new(),
             })),
             outstanding: Vec::with_capacity(DEPTH),
@@ -687,9 +766,9 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 waiting.ready.notify_one();
             }
             #[cfg(test)]
-            Mode::Inline(inline) => match inline.deferred.as_mut() {
-                Some(deferred) => deferred.push_back(job),
-                None => inline.run(kind, job),
+            Mode::Inline(inline) => match inline.deferred.is_some() {
+                true => inline.queue(job),
+                false => inline.run(kind, job),
             },
         }
         self.outstanding.push(kind);
@@ -778,6 +857,7 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 handle
                     .join()
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    .expect("the thread of a started lane was handed the client")
             }
             #[cfg(test)]
             Mode::Inline(inline) => inline.client.take().expect("a live lane holds its client"),
@@ -833,11 +913,33 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
         self.deferred.get_or_insert_with(VecDeque::new);
     }
 
+    /// A deferred `Job::Step` uses the `(head, durable)` pair captured at submission when `with_suffix` succeeds.
+    fn queue(&mut self, job: Job) {
+        let sample = match &job {
+            Job::Step { .. } => {
+                let sampled = self.storage.with_suffix(|log| (log.head(), log.durable()));
+                sampled.ok()
+            }
+            _ => None,
+        };
+        self.sampled.push_back(sample);
+        self.deferred
+            .get_or_insert_with(VecDeque::new)
+            .push_back(job);
+    }
+
+    pub(crate) fn deferred_len(&self) -> usize {
+        self.deferred.as_ref().map_or(0, VecDeque::len)
+    }
+
     pub(crate) fn release_deferred(&mut self) -> bool {
         let Some(job) = self.deferred.as_mut().and_then(VecDeque::pop_front) else {
             return false;
         };
+        let sample = self.sampled.pop_front().flatten();
+        checkpoint::SUBMITTED.with(|submitted| submitted.set(sample));
         self.run(std::mem::discriminant(&job), job);
+        checkpoint::SUBMITTED.with(|submitted| submitted.set(None));
         true
     }
 

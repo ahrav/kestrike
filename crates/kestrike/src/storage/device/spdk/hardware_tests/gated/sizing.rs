@@ -46,12 +46,26 @@ impl Pattern {
     }
 }
 
+/// A tenure's shape beside its workload's PUT width, the concurrency the workload's bytes state. The sizing, the storage and the endpoint take the PUT cap from `width` ([`put_cap`]). The shape's own `concurrency` stays the exercise's, which the arena's pools and the read operations follow.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Wide<'s> {
+    pub(crate) shape: &'s Shape,
+    pub(crate) width: u32,
+}
+
+impl std::ops::Deref for Wide<'_> {
+    type Target = Shape;
+
+    fn deref(&self) -> &Shape {
+        self.shape
+    }
+}
+
 /// # Errors
 ///
-/// Sizing fails if a class exceeds `EXTENT_PAYLOAD`, a capacity calculation overflows, the prefix leaves too little
-/// payload, or the coverage page exceeds `ITEM_LIMIT`.
+/// `sized` returns the first sizing error. Class sizing requires at least one class; each `metadata + body` sum must fit in `usize` and be at most `EXTENT_PAYLOAD`. The sum `pattern.fills + pattern.invalidations` must fit in `u64` and be at most `retired_slots(shape)`. The pool requires `max(shape.keys * EXTENTS, object_slots(shape)) <= CAPTURE_SLOTS`. Other errors include overflow in slot, entry-cap, or layout calculations, a `shape.bytes` off the unit, insufficient payload after the prefix, and a coverage page larger than `ITEM_LIMIT`.
 pub(crate) fn sized(
-    shape: &Shape,
+    shape: &Wide<'_>,
     pattern: Pattern,
     bounds: &SuffixBounds,
 ) -> Result<Sized, String> {
@@ -68,7 +82,9 @@ pub(crate) fn sized(
         .max(slots);
     if cap > CAPTURE_SLOTS as u64 {
         return Err(format!(
-            "keys: a pool of {cap} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
+            "{}: {} keys need a pool of {cap} slots, which passes the capture's slot bound of {CAPTURE_SLOTS}",
+            super::super::cell::inputs::Reader::name("KEYS"),
+            shape.keys
         ));
     }
     let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
@@ -145,11 +161,13 @@ fn backlog_units(retirements: u64, charge: u64) -> Result<u64, String> {
     Ok(backlog.max(charge.saturating_mul(2)))
 }
 
-pub(crate) fn object_slots(shape: &Shape) -> Result<u64, String> {
-    let (puts, retired) = (
-        u64::from(crate::net::owner_tests::OWNER.put.puts),
-        retired_slots(shape)?,
-    );
+/// The PUTs the gated owner's endpoint admits at once for its one principal: the workload's PUT width, and the standard test owner's PUT cap at the least. The storage keeps a fill record, two lease credits, an object slot and a promise of its watermark floor for each.
+pub(crate) fn put_cap(shape: &Wide<'_>) -> u32 {
+    (shape.width).max(crate::net::owner_tests::OWNER.put.puts)
+}
+
+pub(crate) fn object_slots(shape: &Wide<'_>) -> Result<u64, String> {
+    let (puts, retired) = (u64::from(put_cap(shape)), retired_slots(shape)?);
     (shape.keys.checked_add(puts))
         .and_then(|slots| slots.checked_add(retired))
         .and_then(|slots| slots.checked_add(1))
@@ -159,7 +177,7 @@ pub(crate) fn object_slots(shape: &Shape) -> Result<u64, String> {
 /// `storage` rejects a warm-load guard larger than 64 MiB and sets `recovery.input_bytes` to at least the guard
 /// size.
 pub(crate) fn storage(
-    shape: &Shape,
+    shape: &Wide<'_>,
     pattern: Pattern,
     layout: &Layout,
 ) -> Result<Storage<TestPlatform>, String> {
@@ -208,16 +226,17 @@ pub(crate) fn storage(
                 .max()
                 .unwrap_or(0),
         ),
-        lease_limit: 2 * shape.concurrency as usize + 16,
+        lease_limit: 2 * put_cap(shape) as usize + 16,
         object_rights: (shape.concurrency as usize + 1).max(8),
         reader_limit: 2,
         volume,
     };
     let retirements = retirements(shape, pattern)?;
-    let (validated, backlog) = watermarked(&mut config, (retirements, record_units))?;
+    let (validated, backlog) =
+        watermarked(&mut config, (retirements, record_units), put_cap(shape))?;
     resident(shape, &validated, (slots as u64, backlog))?;
     let limits = [slots; SHARDS];
-    let fills = [shape.concurrency.max(1) as usize; SHARDS];
+    let fills = [put_cap(shape) as usize; SHARDS];
     let index = IndexConfig {
         shards: ShardLimits::Explicit(&limits),
         load: Ratio {
@@ -247,12 +266,12 @@ pub(crate) fn storage(
 /// `resident` requires the placeable ceiling to hold the watermark's `low_units`, one largest charge for every key
 /// and every PUT the endpoint admits, the retired allowance, and `Cmax - 1` units of fragmentation per object slot.
 fn resident(
-    shape: &Shape,
+    shape: &Wide<'_>,
     validated: &ValidatedConfig,
     (slots, retired): (u64, u64),
 ) -> Result<(), String> {
     let refused = |error| format!("storage config: {error:?}");
-    let puts = crate::net::owner_tests::OWNER.put.puts;
+    let puts = put_cap(shape);
     let low = validated.structural_floor(puts).map_err(refused)?;
     let charge = (validated.structural_floor(1).map_err(refused)?)
         .saturating_sub(validated.structural_floor(0).map_err(refused)?);
@@ -276,6 +295,7 @@ fn resident(
 fn watermarked(
     config: &mut StorageConfig,
     (retirements, class_units): (u64, u64),
+    puts: u32,
 ) -> Result<(ValidatedConfig, u64), String> {
     let refused = |error| format!("storage config: {error:?}");
     config.volume.maintenance = None;
@@ -287,10 +307,12 @@ fn watermarked(
             low_units,
             min_free_slots: 1,
             retired_units,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         })
     };
     config.volume.maintenance = marks(bare.placeable_ceiling());
-    let puts = crate::net::owner_tests::OWNER.put.puts;
     let floor = (config.validate().map_err(refused)?)
         .structural_floor(puts)
         .map_err(refused)?;

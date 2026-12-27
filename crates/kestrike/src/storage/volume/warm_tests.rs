@@ -12,8 +12,10 @@ use super::super::super::device::sim::{Captured, Media, SimControl, media};
 use super::super::super::ledger::EngineBudget;
 use super::super::super::lookup::LookupError;
 use super::super::super::lookup_tests::lookup;
-use super::super::super::portable::{ClockOther, ClockReason, Untrusted};
-use super::super::super::publication_tests::publish;
+use super::super::super::portable::{
+    ClockContract, ClockOther, ClockReason, ClockScale, Reading, Trust, Untrusted,
+};
+use super::super::super::publication_tests::{payload, publish};
 use super::super::super::publish_tests::key;
 use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
 use super::super::super::readiness::{Event, State};
@@ -26,11 +28,12 @@ use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
     Device, MEDIA, TestVolume, arena_with, attach_over, fenced, fenced_over, read_back,
 };
-use super::super::super::{MetadataOutcome, ReadStatus, ReserveError, Storage};
+use super::super::super::{MetadataOutcome, ReadStatus, Registration, ReserveError, Storage};
 use super::super::bootstrap_tests::submitted;
 use super::super::helpers::PARK;
 use super::super::journal_tests::storage_with;
 use super::Stage;
+use crate::failover::records::CoveragePage;
 use crate::index::IndexConfig;
 use crate::storage::checkpoint::SlotReader;
 
@@ -162,7 +165,7 @@ pub(super) fn written(count: u8) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
     written_in(narrow, count)
 }
 
-fn written_in(
+pub(super) fn written_in(
     make: fn() -> Storage<TestPlatform>,
     count: u8,
 ) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
@@ -194,7 +197,35 @@ fn written_bodies(
     (store, entries, units(&storage))
 }
 
-/// The allocator's free and placeable units and the slot ledger's resident count, read in one pool-gate hold.
+/// The media, captured entries and units of [`written`] for its two objects, with the fill of key 1 begun at
+/// `version` where every fill of [`written`] begins at version 0.
+fn written_with_key_one_at(version: u64) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
+    use super::super::super::publication_tests::DEADLINE;
+    use super::super::super::publish_tests::{TRIES, budget};
+    use super::super::super::writable_tests::reserve_at;
+    let store = media(MEDIA);
+    let storage = narrow();
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::over(&storage, &buffers, Rc::clone(&store));
+    for (n, version) in [(1, version), (2, 0)] {
+        let (key, body) = (key(n), [n; 40]);
+        let version = super::super::super::CacheVersion(version);
+        let mut fill = reserve_at(&storage, &key, version, 4, body.len()).unwrap();
+        dev.fill(&mut fill, &payload(&key, &body));
+        let published = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget());
+        drop(published.unwrap());
+        let mut budget = super::super::super::budget::WorkBudget::new(1 << 20);
+        storage
+            .service_fills(crate::index::ShardIndex(0), 8, &mut budget)
+            .unwrap();
+    }
+    storage.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(&storage);
+    assert_eq!(entries.len(), 2);
+    (store, entries, units(&storage))
+}
+
+/// The allocator's free units and its placeable units, in that order, read in one pool-gate hold.
 pub(super) fn units(storage: &Storage<TestPlatform>) -> (u64, u64) {
     let pool = storage.live_pool().unwrap();
     let mut access = pool.lock().unwrap();
@@ -277,7 +308,7 @@ pub(super) fn decoded_from(
         reader,
         (limits, &EngineBudget::unlimited()),
         (index.hasher.clone(), DESTINATIONS),
-        read_len,
+        (read_len, crate::storage::checkpoint::WINDOWS),
     )
     .unwrap();
     while !slot.done() {
@@ -461,6 +492,25 @@ pub(super) fn served<'s>(
     delivered.bytes
 }
 
+/// The bytes a read of `key` through `reader` delivers, or `None` where the key reads missing. Any other refusal of
+/// the lookup and a read that does not complete fail the test.
+pub(super) fn read_or_miss<'s, D: super::super::super::device::Disk>(
+    reader: &mut Registration<'s, TestPlatform>,
+    volume: &mut super::super::Volume<'s, '_, TestPlatform, D>,
+    control: &SimControl,
+    key: &[u8; 32],
+) -> Option<Vec<u8>> {
+    match lookup(reader, key, 4) {
+        Ok(lease) => {
+            let delivered = read_back(volume, control, &lease);
+            assert_eq!(delivered.status, ReadStatus::Complete);
+            Some(delivered.bytes)
+        }
+        Err(LookupError::Missing) => None,
+        Err(refused) => panic!("{refused:?}"),
+    }
+}
+
 /// Brings a loaded volume to `Live` through replay of its restored rows; a load that restored none is live at once.
 pub(super) fn live<D: super::super::super::device::Disk>(
     storage: &Storage<TestPlatform>,
@@ -573,6 +623,62 @@ fn a_recovered_entry_misses_before_live_and_serves_exact_bytes_at_live() {
             );
         },
     );
+}
+
+#[test]
+fn a_complete_read_counts_earlier_over_a_recovered_record_and_not_over_the_reader_s_own() {
+    use super::sim_tests::SUFFIX_LIMITS;
+    use crate::failover::records::Suffix;
+    let counted = |volume: &TestVolume<'_, '_>| {
+        let reads = volume.report();
+        (reads.complete, reads.complete_earlier)
+    };
+    let fills = |storage: &Storage<TestPlatform>| {
+        let mut budget = super::super::super::budget::WorkBudget::new(1 << 20);
+        storage
+            .service_fills(crate::index::ShardIndex(0), 8, &mut budget)
+            .unwrap();
+    };
+    let store = media(MEDIA);
+    let buffers = arena_with(4, 9);
+    let entries = {
+        let writer = narrow();
+        let mut dev = Device::over(&writer, &buffers, Rc::clone(&store));
+        drop(publish(&writer, &mut dev, &key(1), &[1; 40]).unwrap());
+        fills(&writer);
+        served(&writer, &mut dev.volume, &dev.control, 1);
+        assert_eq!(counted(&dev.volume), (1, 0), "the writer's own record");
+        writer.start_capture(1024, true, 1024).unwrap();
+        drain(&writer)
+    };
+    let storage = narrow();
+    let buffers = arena_with(4, 9);
+    let (mut volume, control) = attach_over(&storage, &buffers, &store).unwrap();
+    let own = Suffix {
+        session: volume.authority.session().get(),
+        start: 0,
+        certified: 0,
+        end: 8,
+    };
+    let load = handed(&storage, entries);
+    volume.assume_warm(load, fenced(&[])).unwrap();
+    PARK.with(|park| park.set(true));
+    settle(&mut volume, &control);
+    PARK.with(|park| park.set(false));
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    live(&storage, &mut volume);
+    let layout = super::super::super::volume_fixture::prefix_layout(&storage);
+    let open = (SUFFIX_LIMITS, &layout);
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
+    assert_eq!(opened, Ok(true), "the warm tenure's suffix opens");
+    let mut dev = Device { volume, control };
+    drop(publish(&storage, &mut dev, &key(9), &[9; 40]).unwrap());
+    fills(&storage);
+    assert_eq!(counted(&dev.volume), (0, 0));
+    served(&storage, &mut dev.volume, &dev.control, 9);
+    assert_eq!(counted(&dev.volume), (1, 0), "the warm volume's own fill");
+    served(&storage, &mut dev.volume, &dev.control, 1);
+    assert_eq!(counted(&dev.volume), (2, 1), "the writer's record");
 }
 
 /// A fill reservation at every stage of the warm bootstrap, the commit's own tick included, refuses
@@ -1283,7 +1389,7 @@ fn a_load_refused_at_the_marks_keeps_its_omitted_count() {
             );
             assert!(volume.warm_decided(), "the collision decides the account");
             let retention = crate::failover::report::Retention::of(&volume.recovery_report());
-            assert_eq!((retention.installed, retention.omitted), (0, 1));
+            assert_eq!((retention.installed, retention.omitted), (Some(0), Some(1)));
         },
     );
 }
@@ -1330,7 +1436,9 @@ fn a_covered_or_expired_entry_is_omitted_and_its_units_stay_free() {
             settle(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             let warm = volume.metadata.warm.as_ref().unwrap();
-            assert_eq!((warm.rows(), warm.omitted), (1, 2));
+            assert_eq!((warm.rows(), warm.omitted, warm.expired), (1, 1, 1));
+            let report = volume.recovery_record().warm;
+            assert_eq!((report.omitted, report.expired), (1, 1));
             assert_eq!(units(storage).0, writer.0 + 2);
             live(storage, volume);
             let mut reader = storage.register().unwrap();
@@ -1415,6 +1523,13 @@ fn a_reused_payload_unit_fails_identity_at_residency() {
             );
             assert!(delivered.bytes.is_empty(), "key {n}");
         }
+        let reads = volume.report();
+        let counted = (
+            reads.header_mismatch,
+            reads.complete,
+            reads.complete_earlier,
+        );
+        assert_eq!(counted, (2, 0, 0));
     });
 }
 
@@ -1471,8 +1586,8 @@ fn a_damaged_load_installs_its_survivors_only_with_its_loss_record() {
                     1,
                     0,
                     Some(crate::failover::report::Damage::Chunk),
-                    41,
-                    0,
+                    Some(41),
+                    Some(0),
                     full.held_units,
                 ),
                 "{retention:?}"
@@ -2248,6 +2363,113 @@ fn a_budget_one_byte_short_of_the_warm_bytes_refuses_memory() {
     }
 }
 
+fn warm_share(storage: &Storage<TestPlatform>, rows: u32) -> (super::Planned, usize) {
+    use crate::failover::records::{Ancestry, Layout, NamedCheckpoint};
+    let session = crate::storage::ServingAuthority::fixture().session.get();
+    let layout = Layout {
+        units: super::super::super::owner_fixture::PREFIX_UNITS,
+        slots: 3,
+        slot_units: 4,
+        entries: rows,
+    };
+    let named = NamedCheckpoint {
+        slot: 0,
+        session,
+        capture: 1,
+        units: 2,
+    };
+    let source = super::WarmSource {
+        shard: shard(),
+        named,
+        cut: 0,
+        ancestry: Ancestry::new(&[]).unwrap(),
+        layout,
+        reader: session,
+        coverage: fenced(&[]),
+        captures: false,
+    };
+    let unit = super::super::super::IO_UNIT as u32;
+    let planned = super::Planned::on(storage, (unit, unit), &source).unwrap();
+    let reader = SlotReader::estimate(
+        &layout,
+        (named, 0, &[]),
+        (&planned.limits, planned.destinations),
+        (planned.read_len, planned.windows),
+    )
+    .unwrap();
+    (planned, planned.envelope - reader)
+}
+
+#[test]
+fn the_plan_counts_a_member_for_each_row_up_to_the_pools_slots() {
+    let storage = many();
+    let slots = storage.pool().descriptor().slot_count as u32;
+    let share = |rows| warm_share(&storage, rows).1;
+    assert_eq!(share(2 * slots), share(slots), "rows past the slots");
+    assert!(share(slots - 1) < share(slots), "rows below the slots");
+}
+
+#[test]
+fn the_plan_counts_the_windows_its_recovery_limits_fund() {
+    let envelope = |windows: usize| {
+        let storage = super::sim_tests::storage_changed(|config| {
+            let recovery = &mut config.volume.recovery;
+            (recovery.input_bytes, recovery.output_bytes) = (windows * 4096, windows * 98_304);
+        });
+        warm_share(&storage, 8).0.envelope
+    };
+    let (one, two, most, past) = (envelope(1), envelope(2), envelope(32), envelope(40));
+    assert!(
+        two - one >= 4096,
+        "a second window charge of 4,096 input and 98,304 output bytes adds a window's buffer: {one} {two}"
+    );
+    assert!(
+        most - two >= 30 * 4096,
+        "each of thirty more window charges adds a window's buffer: {two} {most}"
+    );
+    assert_eq!(
+        past, most,
+        "limits of forty window charges plan the thirty-two windows a reader holds at most"
+    );
+}
+
+/// With `2 * slots` layout rows, one member per slot fits the warm share and reaches `Stage::Convert`. A load
+/// that names each slot in two destinations yields `LoadRefusal::Memory`, leaves `warm.cause` as `None`, and
+/// preserves the table.
+#[test]
+fn a_member_a_slot_stages_within_the_plan_and_two_members_a_slot_refuse_memory() {
+    let (store, entries, _) = written_in(many, 1);
+    for copies in [1, 2] {
+        let load = |storage: &Storage<TestPlatform>, _| {
+            let slots = storage.pool().descriptor().slot_count as u64;
+            let destinations = warm_share(storage, 1).0.destinations;
+            let members = planted(&entries[0], copies * slots, false, 1..);
+            let shards = members.chunks(slots as usize).map(|copy| {
+                let mut copy = copy.to_vec();
+                for (at, (entry, _)) in copy.iter_mut().enumerate() {
+                    entry.allocation = (at as u64) << 32 | 1;
+                }
+                vec![Chunk::holding(&copy)]
+            });
+            let mut shards: Vec<Vec<Chunk>> = shards.collect();
+            shards.resize(destinations, Vec::new());
+            SlotLoad::handed(shards)
+        };
+        relaunch_in(many, &store, &[], load, |storage, volume, control| {
+            let slots = storage.pool().descriptor().slot_count as u32;
+            volume.budget = EngineBudget::new(warm_share(storage, 2 * slots).1);
+            if copies == 1 {
+                return reach(volume, control, Stage::Convert);
+            }
+            let before = pristine(storage);
+            settle(volume, control);
+            let outcome = MetadataOutcome::Unloadable(LoadRefusal::Memory);
+            refused(storage, volume, control, (outcome, before));
+            assert_eq!(volume.recovery_report().warm.cause, None);
+        });
+    }
+}
+
 /// A restored entry whose deadline passes after `Live` refuses its lookup `Expired` at residency.
 #[test]
 fn a_restored_entry_past_its_deadline_at_residency_is_expired() {
@@ -2340,11 +2562,11 @@ fn an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit() {
     let absent: Planted = |entry, _| (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
     let wide: Planted = |entry, units| entry.extents = at(units - 2, 2);
     let omitted = [
-        (expired, &[][..]),
-        (absent, &[][..]),
-        (wide, &[entries[0].key][..]),
+        (expired, &[][..], (0, 1)),
+        (absent, &[][..], (1, 0)),
+        (wide, &[entries[0].key][..], (1, 0)),
     ];
-    for (edit, covered) in omitted {
+    for (edit, covered, counted) in omitted {
         let load = planted(edit);
         relaunch_covered(
             &store,
@@ -2354,7 +2576,8 @@ fn an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit() {
                 settle(volume, control);
                 assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
                 let warm = volume.metadata.warm.as_ref().unwrap();
-                assert_eq!((warm.rows(), warm.omitted), (1, 1));
+                assert_eq!(warm.rows(), 1);
+                assert_eq!((warm.omitted, warm.expired), counted);
                 live(storage, volume);
                 let n = entries[1].key[0];
                 assert_eq!(
@@ -2386,8 +2609,9 @@ fn an_absent_pair_is_omitted_at_either_of_two_clock_readings() {
             settle(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             let warm = volume.metadata.warm.as_ref().unwrap();
-            let expected = if restored { (1, 1) } else { (0, 2) };
-            assert_eq!((warm.rows(), warm.omitted), expected, "at {earliest}");
+            let expected = if restored { (1, 1, 0) } else { (0, 1, 1) };
+            let counted = (warm.rows(), warm.omitted, warm.expired);
+            assert_eq!(counted, expected, "at {earliest}");
             let freed = if restored { 1 } else { 2 };
             assert_eq!(units(storage).0, writer.0 + freed, "at {earliest}");
             live(storage, volume);
@@ -2412,6 +2636,142 @@ fn an_absent_pair_is_omitted_at_either_of_two_clock_readings() {
             }
         });
     }
+}
+
+fn conversion_of(
+    storage: &Storage<TestPlatform>,
+    volume: &TestVolume<'_, '_>,
+    chunks: Vec<Chunk>,
+    covered: &[[u8; 32]],
+    (contract, sample): (ClockContract, (Option<u64>, Reading)),
+) -> super::Convert {
+    let (slots, payload_units): (usize, u64) = (4096, 4096);
+    let lanes = storage.recovery.helpers as usize;
+    super::Convert {
+        destination: 0,
+        chunks,
+        split: super::Split {
+            lane: super::super::super::tables::lane_len(slots, lanes),
+            band: (payload_units.div_ceil(64) as usize).div_ceil(lanes),
+            lanes,
+            payload_units,
+            slots,
+        },
+        coverage: std::sync::Arc::new(fenced(covered)),
+        contracts: (contract.encode(), contract),
+        sample,
+        record: storage.record,
+        max_units: u64::from(volume.max_units),
+        writer: volume.authority.session().get(),
+    }
+}
+
+fn converted_under(
+    storage: &Storage<TestPlatform>,
+    volume: &TestVolume<'_, '_>,
+    entries: &[CaptureEntry],
+    covered: &[[u8; 32]],
+    clock: (ClockContract, (Option<u64>, Reading)),
+) -> super::Converted {
+    let chunks = vec![Chunk::holding(&printed(storage, entries))];
+    super::convert::<false>(conversion_of(storage, volume, chunks, covered, clock))
+}
+
+#[test]
+fn the_conversion_counts_an_entry_expired_only_on_a_trusted_verdict_outside_the_coverage() {
+    use super::super::super::portable::scripted::TEST_EARLIEST;
+    const SECOND: u64 = 1_000_000_000;
+    let (store, mut entries, _) = written(2);
+    let mark = TEST_EARLIEST + 10 * SECOND;
+    (entries[0].deadline_ns, entries[0].lifetime_ms) = (mark + 3_600 * SECOND, 7_200_000);
+    let read = |earliest: u64, width: u64| Reading {
+        earliest,
+        latest: earliest + width,
+        trust: Trust::Trusted,
+    };
+    let sampled = (Some(5 * SECOND), read(mark, 2_000_000));
+    let ended = (mark, 1_000);
+    relaunch(&store, whole(&entries), |storage, volume, _| {
+        let smeared = storage.clock;
+        let converted = |pair: (u64, u32), covered: bool, alone: bool, clock| {
+            let mut entries = entries.clone();
+            (entries[1].deadline_ns, entries[1].lifetime_ms) = pair;
+            let key = [entries[1].key];
+            let covered = if covered { &key[..] } else { &[][..] };
+            let handed = &entries[usize::from(alone)..];
+            converted_under(storage, volume, handed, covered, clock)
+        };
+        let counted = |pair, covered, alone, clock| {
+            let out = converted(pair, covered, alone, clock);
+            let restored = out.placed.len() + out.late.len();
+            (restored, out.omitted, out.expired, out.refusal, out.cause)
+        };
+        let open = |restored, omitted, expired| (restored, omitted, expired, None, None);
+        let rows = [
+            ("on the bound", ended, false, open(1, 0, 1)),
+            (
+                "1 ms above",
+                (mark + 1_000_000, 1_000),
+                false,
+                open(2, 0, 0),
+            ),
+            ("covered", ended, true, open(1, 1, 0)),
+            ("absent", (0, 0), false, open(1, 1, 0)),
+        ];
+        for (name, pair, covered, counts) in rows {
+            let clock = (smeared, sampled);
+            assert_eq!(counted(pair, covered, false, clock), counts, "{name}");
+        }
+        assert_eq!(smeared.scale, ClockScale::UtcSmeared);
+        let stepped = ClockContract {
+            scale: ClockScale::UtcStepped,
+            ..smeared
+        };
+        let cutoff = mark - SECOND;
+        let on = counted((cutoff, 1_000), false, true, (stepped, sampled));
+        assert_eq!(on, open(0, 0, 1), "stepped, on the cutoff");
+        let above = converted((cutoff + 1, 1_000), false, true, (stepped, sampled));
+        let deadlines: Vec<u32> = (above.placed.iter())
+            .map(|placed| placed.expires_at_s)
+            .collect();
+        let kept = (deadlines, above.omitted, above.expired, above.refusal);
+        assert_eq!(
+            kept,
+            (vec![5], 0, 0, None),
+            "stepped, 1 ns above the cutoff"
+        );
+        let refusal = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+        let refused = (0, 0, 0, Some(refusal), Some(LoadCause::Clock));
+        let wide = storage.clock.max_uncertainty_ns + 1;
+        let withheld = [
+            (
+                "untrusted",
+                (Some(5 * SECOND), Reading::untrusted(Untrusted::Missing)),
+            ),
+            ("unsampled", (None, read(mark, 2_000_000))),
+            ("too wide", (Some(5 * SECOND), read(mark, wide))),
+        ];
+        for (name, sample) in withheld {
+            let clock = (smeared, sample);
+            assert_eq!(counted(ended, false, true, clock), refused, "{name}");
+        }
+    });
+}
+
+#[test]
+fn a_load_of_expired_entries_alone_opens_empty_and_counts_each_expired() {
+    let (store, mut entries, _) = written(3);
+    for entry in &mut entries {
+        entry.deadline_ns = u64::from(entry.lifetime_ms) * 1_000_000 + 1;
+    }
+    relaunch(&store, whole(&entries), |storage, volume, control| {
+        let before = pristine(storage);
+        settle(volume, control);
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+        let warm = volume.recovery_record().warm;
+        assert_eq!((warm.installed, warm.omitted, warm.expired), (0, 0, 3));
+        assert_eq!((units(storage), resident(storage)), (before, 0));
+    });
 }
 
 /// An entry the slot decode withholds, here one of another session epoch whose pair has also expired, leaves the load's
@@ -2464,6 +2824,606 @@ fn a_mismatched_clock_contract_refuses_the_stage_and_opens_no_empty_cache() {
             ),
         );
     });
+}
+
+type Clocked = (
+    MetadataOutcome,
+    (Option<LoadCause>, Option<ClockReason>),
+    u64,
+);
+
+fn clocked(
+    absent: &[bool],
+    build: impl FnOnce(&Storage<TestPlatform>, Vec<CaptureEntry>) -> SlotLoad,
+    (untrusted, plant): (bool, bool),
+) -> Clocked {
+    let (store, mut entries, _) = written(absent.len() as u8);
+    for (entry, absent) in entries.iter_mut().zip(absent) {
+        if *absent {
+            (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
+        }
+    }
+    relaunch(
+        &store,
+        |storage, _| build(storage, entries),
+        |storage, volume, control| {
+            if untrusted {
+                volume.clock = super::super::clock::Clock::new(
+                    super::super::super::portable::scripted::ScriptedClock::untrusted(),
+                );
+            }
+            let before = pristine(storage);
+            super::KEPT_PAIRS_ALONE.with(|armed| armed.set(plant));
+            settle(volume, control);
+            super::KEPT_PAIRS_ALONE.with(|armed| armed.set(false));
+            let warm = volume.recovery_record().warm;
+            if volume.metadata_outcome() == MetadataOutcome::Open && warm.installed == 0 {
+                assert_eq!((units(storage), resident(storage)), (before, 0));
+                let live = volume.begin_replay(storage.feed_contract(), 0);
+                assert_eq!(live, Ok(State::Live));
+            }
+            (
+                volume.metadata_outcome(),
+                (warm.cause, warm.reason),
+                warm.omitted,
+            )
+        },
+    )
+}
+
+fn one_chunk(
+    storage: &Storage<TestPlatform>,
+    entries: &[CaptureEntry],
+    dropped: &[usize],
+) -> SlotLoad {
+    let held = printed(storage, entries);
+    let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
+    let destination = crate::index::reduce(held[0].1, DESTINATIONS);
+    shards[destination].push(Chunk::holding(&held).without(dropped));
+    SlotLoad::handed(shards)
+}
+
+#[test]
+fn a_refused_clock_opens_absent_pairs_and_refuses_each_place_of_a_present_pair() {
+    use super::super::super::recovery::checkpoint::{Damage, UnitDamage};
+    type Build = fn(&Storage<TestPlatform>, Vec<CaptureEntry>) -> SlotLoad;
+    type Case = (&'static str, &'static [bool], Build, (bool, bool));
+    let cases: [Case; 9] = [
+        ("every pair absent", &[true, true], handed, (false, false)),
+        (
+            "a failed counts unit among whole data units",
+            &[true, true],
+            |storage, entries| {
+                let mut load = handed(storage, entries);
+                load.slot_found = 2;
+                load.damage = Some(Damage {
+                    first: UnitDamage::Chunk { unit: 0 },
+                    failed: vec![0],
+                    unread: Vec::new(),
+                    other: false,
+                });
+                load
+            },
+            (false, false),
+        ),
+        (
+            "no entry",
+            &[],
+            |_, _| SlotLoad::handed(Vec::new()),
+            (false, false),
+        ),
+        ("a kept entry", &[true, false], handed, (true, true)),
+        (
+            "a dropped entry",
+            &[true, false],
+            |storage, entries| one_chunk(storage, &entries, &[1]),
+            (true, false),
+        ),
+        (
+            "a dropped entry with no kept entry",
+            &[false],
+            |storage, entries| one_chunk(storage, &entries, &[0]),
+            (true, false),
+        ),
+        (
+            "a discarded suffix insert",
+            &[true, true],
+            |storage, entries| {
+                let mut load = handed(storage, entries);
+                load.suffix.paired = 1;
+                load
+            },
+            (true, false),
+        ),
+        (
+            "a failed data unit among whole ones",
+            &[true, true],
+            |storage, entries| {
+                let mut load = handed(storage, entries);
+                load.slot_found = 2;
+                load.damage = Some(Damage {
+                    first: UnitDamage::Chunk { unit: 2 },
+                    failed: vec![2],
+                    unread: Vec::new(),
+                    other: false,
+                });
+                load
+            },
+            (true, false),
+        ),
+        (
+            "a failed counts unit and a failed data unit among whole entries",
+            &[true, true],
+            |storage, entries| {
+                let mut load = handed(storage, entries);
+                load.slot_found = 2;
+                load.damage = Some(Damage {
+                    first: UnitDamage::Chunk { unit: 0 },
+                    failed: vec![0, 2],
+                    unread: Vec::new(),
+                    other: false,
+                });
+                load
+            },
+            (true, false),
+        ),
+    ];
+    let refusal = (
+        Some(LoadCause::Clock),
+        Some(ClockReason::Other(ClockOther::Provider(
+            crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
+                .expect("a provider cause"),
+        ))),
+    );
+    for (name, absent, build, (refuses, planted)) in cases {
+        let kept = absent.iter().filter(|absent| **absent).count() as u64;
+        for (plant, refuses) in [(false, refuses), (true, planted)] {
+            let name = format!("{name}, planted: {plant}");
+            let (outcome, recorded, omitted) = clocked(absent, build, (true, plant));
+            if refuses {
+                let opened =
+                    "a load under a refused clock opened over a saved pair that is present";
+                let unrestorable = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+                assert_eq!(
+                    (outcome, recorded),
+                    (unrestorable, refusal),
+                    "{name}: {opened}"
+                );
+            } else {
+                assert_eq!(
+                    (outcome, recorded),
+                    (MetadataOutcome::Open, (None, None)),
+                    "{name}"
+                );
+                assert_eq!(omitted, kept, "{name}: each kept entry is omitted");
+            }
+        }
+        let (outcome, recorded, _) = clocked(absent, build, (false, false));
+        assert_eq!(
+            (outcome, recorded),
+            (MetadataOutcome::Open, (None, None)),
+            "{name}, trusted"
+        );
+    }
+}
+
+#[test]
+fn a_torn_counts_unit_opens_a_load_of_absent_pairs_under_a_refused_clock() {
+    use super::super::super::IO_UNIT;
+    let (store, mut entries, _) = written(2);
+    for entry in &mut entries {
+        (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
+    }
+    relaunch(
+        &store,
+        |storage, reader| {
+            let (layout, ck, mut bytes) = slot_image_under(&entries, false, entries[0].session);
+            let first = crate::failover::records::FIRST_SLOT_UNIT as usize;
+            let unit_0 = (first + ck.slot as usize * layout.slot_units as usize) * IO_UNIT;
+            bytes[unit_0 + IO_UNIT - 1] ^= 1;
+            let whole = super::super::super::checkpoint::READ_LEN;
+            let cap = limits(storage).n_max;
+            let read = (&bytes[..], whole, None);
+            let load = decoded_from(storage, (&layout, ck, &[]), (reader, cap), read);
+            let failed = load.damage.as_ref().map(|damage| damage.failed.clone());
+            assert_eq!(
+                (load.verdict, failed, load.slot_found),
+                (Ok(()), Some(vec![0]), 2),
+                "premise: the decode loses the counts unit alone"
+            );
+            load
+        },
+        |storage, volume, control| {
+            volume.clock = super::super::clock::Clock::new(
+                super::super::super::portable::scripted::ScriptedClock::untrusted(),
+            );
+            let before = pristine(storage);
+            settle(volume, control);
+            let warm = volume.recovery_record().warm;
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            assert_eq!(
+                (warm.installed, warm.omitted, warm.failed_units, warm.cause),
+                (0, 2, 1, None)
+            );
+            assert_eq!((units(storage), resident(storage)), (before, 0));
+        },
+    );
+}
+
+type RowEnd = (MetadataOutcome, Option<LoadCause>, (u64, u64, u64));
+
+fn row_ended(
+    (make, store): (fn() -> Storage<TestPlatform>, &Media),
+    load: impl FnOnce(&Storage<TestPlatform>, u64) -> SlotLoad,
+    covered: &[[u8; 32]],
+    untrusted: bool,
+) -> RowEnd {
+    relaunch_in(make, store, covered, load, |storage, volume, control| {
+        if untrusted {
+            volume.clock = super::super::clock::Clock::new(
+                super::super::super::portable::scripted::ScriptedClock::untrusted(),
+            );
+        }
+        let before = pristine(storage);
+        settle(volume, control);
+        let outcome = volume.metadata_outcome();
+        if matches!(outcome, MetadataOutcome::Unloadable(_)) {
+            refused(storage, volume, control, (outcome, before));
+        }
+        let warm = volume.recovery_record().warm;
+        assert_eq!(
+            warm.reason.is_some(),
+            warm.cause == Some(LoadCause::Clock),
+            "a clock reason stands beside the cause `Clock` alone"
+        );
+        (
+            outcome,
+            warm.cause,
+            (warm.installed, warm.omitted, warm.expired),
+        )
+    })
+}
+
+#[test]
+fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused_at_the_conversion()
+{
+    use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
+    let (store, written, _) = written(2);
+    let ended = |entries: &[CaptureEntry], covered: &[[u8; 32]]| {
+        row_ended((narrow, &store), whole(entries), covered, false)
+    };
+    let edited = |edit: fn(&mut CaptureEntry)| {
+        let mut entries = written.clone();
+        edit(&mut entries[0]);
+        entries
+    };
+    let malformed = edited(|entry| (entry.deadline_ns, entry.lifetime_ms) = (5_000_000_000, 0));
+    let unissued = edited(|entry| entry.allocation &= !0xFFFF_FFFF);
+    let stepped = edited(|entry| {
+        entry.allocation &= !0xFFFF_FFFF;
+        entry.deadline_ns = u64::MAX / 2;
+    });
+    let unpaired = edited(|entry| {
+        entry.allocation &= !0xFFFF_FFFF;
+        (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
+    });
+    let lapsed = edited(|entry| {
+        entry.allocation &= !0xFFFF_FFFF;
+        entry.deadline_ns = u64::from(entry.lifetime_ms) * 1_000_000 + 1;
+    });
+    let open = |installed, omitted| (MetadataOutcome::Open, None, (installed, omitted, 0));
+    assert_eq!(
+        ended(&malformed, &[]),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            Some(Saved),
+            (0, 0, 0)
+        ),
+        "a kept row of a malformed pair is refused at the conversion"
+    );
+    assert_eq!(
+        ended(&malformed, &[malformed[0].key]),
+        open(1, 1),
+        "a row of a malformed pair whose key the coverage holds is omitted as a sound covered row is"
+    );
+    assert_eq!(
+        ended(&unpaired, &[]),
+        open(1, 1),
+        "a row of the incarnation 0 with the absent pair is omitted as a sound row of that pair is"
+    );
+    assert_eq!(
+        ended(&unissued, &[]),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            Some(Saved),
+            (0, 0, 0)
+        ),
+        "a kept row of the incarnation 0 with a present pair is refused at the conversion"
+    );
+    assert_eq!(
+        ended(&unissued, &[unissued[0].key]),
+        open(1, 1),
+        "a row of the incarnation 0 whose key the coverage holds is omitted as a sound covered row is"
+    );
+    assert_eq!(
+        ended(&stepped, &[]),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            Some(Clock),
+            (0, 0, 0)
+        ),
+        "a kept row of the incarnation 0 whose pair a backward step withholds holds the load as a sound row of that pair does"
+    );
+    assert_eq!(
+        ended(&lapsed, &[]),
+        (MetadataOutcome::Open, None, (1, 0, 1)),
+        "a row of the incarnation 0 whose own deadline ended is counted as a sound ended row is"
+    );
+    assert_eq!(
+        ended(&written, &[]),
+        open(2, 0),
+        "control: the rows as their writer made them open"
+    );
+    let held = (
+        MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+        Some(Clock),
+        (0, 0, 0),
+    );
+    assert_eq!(
+        row_ended((narrow, &store), whole(&unissued), &[], true),
+        held,
+        "control of the stage: under a refused clock it holds a kept row of the incarnation 0 with a present pair \
+         for the clock, ahead of the conversion"
+    );
+    let mut absent = unpaired.clone();
+    (absent[1].deadline_ns, absent[1].lifetime_ms) = (0, 0);
+    assert_eq!(
+        row_ended((narrow, &store), whole(&absent), &[], true),
+        open(0, 2),
+        "control of the stage: under a refused clock a load of absent pairs opens also where a row is of the incarnation 0"
+    );
+    let (crowded, three, _) = self::written(3);
+    let mut kept = three.clone();
+    kept[0].allocation &= !0xFFFF_FFFF;
+    let past = |entries: &[CaptureEntry]| {
+        let load = entries.to_vec();
+        row_ended(
+            (two_units_usable, &crowded),
+            |storage, _| handed(storage, load),
+            &[],
+            false,
+        )
+    };
+    assert_eq!(
+        past(&three),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Units),
+            Some(Limit),
+            (0, 0, 0)
+        ),
+        "premise: three restored units of sound rows pass the two usable ones at the marks"
+    );
+    assert_eq!(
+        past(&kept),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            Some(Saved),
+            (0, 0, 0)
+        ),
+        "a kept row of the incarnation 0 is refused at the conversion, ahead of the unit total of a set past the capacity"
+    );
+    let mut several = unissued.clone();
+    let second = several[0].extents[0];
+    several[0].extents.push(second);
+    assert_eq!(
+        row_ended(
+            (narrow, &store),
+            |storage, _| handed(storage, several),
+            &[],
+            false
+        ),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            Some(Limit),
+            (0, 0, 0)
+        ),
+        "a kept row of the incarnation 0 of two extents answers by its extent count, as a sound row of two extents does"
+    );
+}
+
+fn two_units_usable() -> Storage<TestPlatform> {
+    storage_with(|volume| {
+        let payload =
+            (volume.raw_bytes / super::super::super::IO_UNIT) as u64 - volume.metadata_units;
+        volume.reserve_units = payload - 2;
+    })
+}
+
+#[test]
+fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens_it_or_refuses_its_units()
+ {
+    use super::super::super::extent::ExtentLocator;
+    use super::super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+    use super::super::super::recovery::LoadCause::{Clock, Limit};
+    use crate::host::fallback::{Account, Held, Verdict, decide};
+    let (store, mut alive, _) = written(4);
+    let units = alive.iter().flat_map(|entry| &entry.extents);
+    let units = units.map(|&bits| ExtentLocator::from_bits(bits).len_units());
+    assert!(
+        units.eq([1, 1, 1, 1])
+            && (alive.iter())
+                .all(|entry| entry.lifetime_ms > 0 && entry.deadline_ns > TEST_EARLIEST + 2_000_000),
+        "premise: four entries of one unit each, whose pairs outlive the fixture's reading: {alive:?}"
+    );
+    alive.sort_by_key(CaptureEntry::slot);
+    let fourth = alive.pop().expect("premise: four entries");
+    assert!(
+        alive.windows(2).all(|pair| pair[0].slot() < pair[1].slot()),
+        "premise: the three entries of the loads ascend by slot: {alive:?}"
+    );
+    let mut lapsed = alive.clone();
+    (lapsed[0].deadline_ns, lapsed[0].lifetime_ms) = (TEST_EARLIEST - 1, 1_000);
+    let mut mixed = lapsed.clone();
+    mixed.push(fourth.clone());
+    let within = |at: usize| {
+        let mut passing = alive.clone();
+        (passing[at].deadline_ns, passing[at].lifetime_ms) = (TEST_EARLIEST + 1_000_000, 1_000);
+        passing
+    };
+    let passing = within(0);
+    let mut rounded = alive.clone();
+    (rounded[0].deadline_ns, rounded[0].lifetime_ms) = (TEST_EARLIEST + 2_001_000, 1_000);
+    let mut crowded = passing.clone();
+    crowded.push(fourth.clone());
+    let mut paired = passing.clone();
+    paired.push(fourth);
+    (paired[3].deadline_ns, paired[3].lifetime_ms) = (TEST_EARLIEST + 1_000_000, 1_000);
+    let ended_as = |entries: &[CaptureEntry], untrusted: bool, pieces: Pieces| {
+        relaunch_in(
+            two_units_usable,
+            &store,
+            &[],
+            |storage, _| match pieces {
+                Pieces::Routed => handed(storage, entries.to_vec()),
+                Pieces::Apart => {
+                    let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
+                    for (destination, held) in printed(storage, entries).into_iter().enumerate() {
+                        shards[destination].push(Chunk::holding(&[held]));
+                    }
+                    SlotLoad::handed(shards)
+                }
+                Pieces::Descending => {
+                    let mut held = printed(storage, entries);
+                    held.reverse();
+                    let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
+                    shards[0].push(Chunk::holding(&held));
+                    SlotLoad::handed(shards)
+                }
+            },
+            |storage, volume, control| {
+                if untrusted {
+                    volume.clock = super::super::clock::Clock::new(ScriptedClock::untrusted());
+                }
+                let before = pristine(storage);
+                settle(volume, control);
+                let outcome = volume.metadata_outcome();
+                if outcome != MetadataOutcome::Open {
+                    refused(storage, volume, control, (outcome, before));
+                }
+                let warm = volume.recovery_record().warm;
+                let verdict = decide(&Account {
+                    outcome,
+                    cause: warm.cause,
+                    unread_units: warm.unread_units,
+                    unread_blocks: warm.suffix_missed,
+                    authority: crate::failover::serving::State::Recovering,
+                    identity: true,
+                    covered: true,
+                    cold_root: true,
+                    spent: false,
+                });
+                (
+                    outcome,
+                    warm.cause,
+                    (volume.recovery.warm_droppable(), verdict),
+                    (warm.installed, warm.omitted, warm.expired),
+                )
+            },
+        )
+    };
+    let ended =
+        |entries: &[CaptureEntry], untrusted: bool| ended_as(entries, untrusted, Pieces::Routed);
+    let held = (
+        MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+        Some(Clock),
+        (false, Verdict::Hold(Held::Cause)),
+        (0, 0, 0),
+    );
+    assert_eq!(
+        (ended(&alive, true), ended(&lapsed, true)),
+        (held, held),
+        "under a refused clock each load, which holds a present pair, is held for the clock"
+    );
+    let past = (
+        MetadataOutcome::Unloadable(LoadRefusal::Units),
+        Some(Limit),
+        (true, Verdict::Drop),
+    );
+    assert_eq!(
+        ended(&alive, false),
+        (past.0, past.1, past.2, (0, 0, 0)),
+        "control: under a trusted reading three restored units of live entries pass the two usable ones, ahead \
+         of any table write, and the fallback's verdict over that account, each other gate met, drops"
+    );
+    assert_eq!(
+        ended(&lapsed, false),
+        (
+            MetadataOutcome::Open,
+            None,
+            (false, Verdict::Hold(Held::Outcome)),
+            (2, 0, 1)
+        ),
+        "under a trusted reading that omits the lapsed entry the two restored units fill the two usable ones"
+    );
+    let waits = (
+        MetadataOutcome::Unloadable(LoadRefusal::Units),
+        None,
+        (false, Verdict::Hold(Held::Cause)),
+        (0, 0, 0),
+    );
+    assert_eq!(
+        ended(&passing, false),
+        waits,
+        "an entry whose deadline lies inside the reading's bounds restores as an expired member and keeps its \
+         unit, so three restored units pass the two usable ones; the two units of the live entries fit, so \
+         the refusal names no cause and the fallback's verdict holds on it"
+    );
+    for at in 0..3 {
+        assert_eq!(
+            ended_as(&within(at), false, Pieces::Apart),
+            waits,
+            "with each entry in a conversion piece of its own and entry {at} the expired member, the unit of \
+             that piece is taken off the total of the three pieces"
+        );
+    }
+    assert_eq!(
+        ended_as(&passing, false, Pieces::Descending),
+        waits,
+        "with the three entries in one piece in descending slot order, the expired member is the last of the \
+         piece's late entries, and its unit is taken off the total as an ascending entry's is"
+    );
+    assert_eq!(
+        ended_as(&paired, false, Pieces::Descending),
+        waits,
+        "four entries in one piece in descending slot order, the first and the last of them expired members: \
+         one stands in the piece's ascending run and one among its late entries, and the four restored units \
+         less the two of both fit the two usable ones, where the units of one of them alone leave three"
+    );
+    assert_eq!(
+        ended(&rounded, false),
+        waits,
+        "an entry whose deadline lies a microsecond past the reading's latest bound reads expired by the \
+         rounding to the sample's whole second alone and is kept as an expired member, and its unit is taken \
+         off the total as well"
+    );
+    assert_eq!(
+        ended(&crowded, false),
+        (past.0, past.1, past.2, (0, 0, 0)),
+        "control: three live entries beside the expired member pass the two usable units by themselves, so \
+         the refusal keeps the cause `Limit` and the fallback's verdict drops"
+    );
+    assert_eq!(
+        ended(&mixed, false),
+        (past.0, past.1, past.2, (0, 0, 1)),
+        "three restored units beside one omitted entry pass the two usable ones"
+    );
+}
+
+#[derive(Clone, Copy)]
+enum Pieces {
+    Routed,
+    Apart,
+    Descending,
 }
 
 /// A load of no destination and a load whose every entry the coverage covers each commit an empty restored set: the
@@ -2695,7 +3655,8 @@ fn a_warm_loaded_volume_captures_the_entries_it_restored() {
 
 /// A pool gate another holder keeps at the hold, an install or the commit, and a capture lock another holder keeps at
 /// an install, leave the stage, the lane cursors and the tables as they were for the tick; once released the load
-/// opens. A poisoned capture lock ends the install `MetadataFailed` with no slot installed.
+/// opens. The install's try of a held capture lock raises the pool's count of lost tries by one, and a held pool gate
+/// raises none. A poisoned capture lock ends the install `MetadataFailed` with no slot installed and no count raised.
 #[test]
 fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_it() {
     let (store, entries, writer) = written(3);
@@ -2710,6 +3671,7 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
             let pool = storage.live_pool().unwrap();
             let before = (units(storage), resident(storage));
             let cursors = progress(volume);
+            let lost = storage.capture_lost();
             if capture {
                 let held = pool.capture_lock().unwrap();
                 volume.warm_step();
@@ -2720,6 +3682,11 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
                 held.release();
             }
             assert_eq!(stage(volume), Some(at), "{at:?} {capture}");
+            assert_eq!(
+                storage.capture_lost() - lost,
+                usize::from(capture),
+                "{at:?} {capture}: the tries of the capture lock that the step lost"
+            );
             assert_eq!(
                 (units(storage), resident(storage)),
                 before,
@@ -2744,9 +3711,15 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
         }));
         assert!(poisoned.is_err());
         let before = units(storage);
+        let lost = storage.capture_lost();
         volume.warm_step();
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
         assert_eq!((units(storage), resident(storage)), (before, 0));
+        assert_eq!(
+            storage.capture_lost(),
+            lost,
+            "a poisoned lock is no lost try"
+        );
     });
 }
 
@@ -3013,32 +3986,16 @@ fn measured(
     let (first, second) = held.split_at(held.len() / 4);
     let chunks = vec![Chunk::holding(first), Chunk::holding(second)];
     let one = SlotLoad::handed(vec![chunks.clone()]);
-    let (slots, payload_units): (usize, u64) = (4096, 4096);
-    let lanes = storage.recovery.helpers as usize;
     let index = storage.index().unwrap();
-    let job = super::Convert {
-        destination: 0,
-        chunks,
-        split: super::Split {
-            lane: super::super::super::tables::lane_len(slots, lanes),
-            band: (payload_units.div_ceil(64) as usize).div_ceil(lanes),
-            lanes,
-            payload_units,
-            slots,
-        },
-        coverage: std::sync::Arc::new(fenced(&[])),
-        contracts: (storage.clock.encode(), storage.clock),
-        sample: volume.recovery_sample(),
-        record: storage.record,
-        max_units: u64::from(volume.max_units),
-        writer: volume.authority.session().get(),
-    };
+    let clock = (storage.clock, volume.recovery_sample());
+    let job = conversion_of(storage, volume, chunks, &[], clock);
+    let payload_units = job.split.payload_units;
     let routing = (index.hasher.clone(), index.geometry.clone());
     let groups = super::groups_of(&index.geometry);
     let bytes = super::warm_bytes(&one, payload_units, split(storage), &job.coverage).unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
-    let converted = super::convert(job);
+    let converted = super::convert::<false>(job);
     let (pairs, collided) =
         super::destination_pairs(std::slice::from_ref(&converted), (&routing, &groups), 0);
     let peak = crate::instrument::peak_bytes().wrapping_sub(live);
@@ -3235,28 +4192,296 @@ fn a_bare_drop_of_a_panic_payload_that_panics_unwinds_out_of_spread() {
     );
 }
 
-/// A conversion stops at its first refusal: an entry of two extents in the first chunk refuses `Unrestorable`, the
-/// job consumes that chunk alone, and nothing of the second chunk joins its places or pairs.
 #[test]
-fn a_conversion_stops_at_its_first_refusal_and_consumes_no_later_chunk() {
+fn a_conversion_stops_at_a_refusal_that_holds_and_reads_on_behind_one_that_drops() {
+    use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
+    type Edit = fn(&mut CaptureEntry);
+    let two_extents: Edit =
+        |entry| (entry.extents).push(super::ExtentLocator::new(4000, 1).unwrap().bits());
+    let stepped: Edit = |entry| entry.deadline_ns = u64::MAX / 2;
+    let outside: Edit =
+        |entry| entry.extents = vec![super::ExtentLocator::new(4096, 1).unwrap().bits()];
+    let malformed: Edit = |entry| entry.lifetime_ms = 0;
+    let unissued: Edit = |entry| entry.allocation &= !0xFFFF_FFFF;
+    let foreign: Edit = |entry| entry.session += 1 << 32;
+    let stepped_of_two_extents: Edit = |entry| {
+        entry.deadline_ns = u64::MAX / 2;
+        (entry.extents).push(super::ExtentLocator::new(4000, 1).unwrap().bits());
+    };
+    let backward = Some(ClockReason::Other(ClockOther::BackwardStep));
+    let unrestorable = LoadRefusal::Unrestorable;
+    type Ended = (LoadRefusal, Option<LoadCause>, Option<ClockReason>, usize);
+    type Case<'a> = (&'a str, &'a [(usize, Edit)], Ended);
+    let cases: [Case<'_>; 11] = [
+        (
+            "an entry that drops alone",
+            &[(0, two_extents)],
+            (unrestorable, Some(Limit), None, 2),
+        ),
+        (
+            "a malformed pair behind an entry of two extents",
+            &[(0, two_extents), (5, malformed)],
+            (unrestorable, Some(Limit), None, 2),
+        ),
+        (
+            "a withheld pair behind an entry of the incarnation 0",
+            &[(0, unissued), (1, stepped)],
+            (unrestorable, Some(Clock), backward, 1),
+        ),
+        (
+            "a withheld pair behind an entry of a session the writer does not admit",
+            &[(0, foreign), (1, stepped)],
+            (unrestorable, Some(Clock), backward, 1),
+        ),
+        (
+            "a withheld pair on an entry of two extents",
+            &[(0, stepped_of_two_extents)],
+            (unrestorable, Some(Clock), backward, 1),
+        ),
+        (
+            "a withheld pair on an entry of two extents behind an entry that drops",
+            &[(0, malformed), (5, stepped_of_two_extents)],
+            (unrestorable, Some(Clock), backward, 2),
+        ),
+        (
+            "a withheld pair behind an entry that drops",
+            &[(0, two_extents), (5, stepped)],
+            (unrestorable, Some(Clock), backward, 2),
+        ),
+        (
+            "an extent past the payload behind an entry that drops",
+            &[(0, two_extents), (5, outside)],
+            (LoadRefusal::Bounds, None, None, 2),
+        ),
+        (
+            "a withheld pair in the first chunk ahead of an entry that drops",
+            &[(1, stepped), (5, two_extents)],
+            (unrestorable, Some(Clock), backward, 1),
+        ),
+        (
+            "a withheld pair in the first chunk behind an entry that drops",
+            &[(0, two_extents), (1, stepped)],
+            (unrestorable, Some(Clock), backward, 1),
+        ),
+        (
+            "an extent past the payload in the first chunk",
+            &[(1, outside)],
+            (LoadRefusal::Bounds, None, None, 1),
+        ),
+    ];
     let (store, entries, _) = written_in(many, 1);
     relaunch_in(many, &store, &[], whole(&entries), |storage, volume, _| {
+        for (name, edits, ended) in cases {
+            let prints = (0u64..).map(|n| n.wrapping_mul(SPREAD) | 1);
+            let mut held = planted(&entries[0], 8, false, prints);
+            for (at, edit) in edits {
+                edit(&mut held[*at].0);
+            }
+            let (converted, _, peak, bytes) = measured(storage, volume, &held);
+            let refusal = converted.refusal;
+            assert_eq!(
+                (
+                    refusal,
+                    converted.cause,
+                    converted.reason,
+                    converted.chunks.len()
+                ),
+                (
+                    Some(MetadataOutcome::Unloadable(ended.0)),
+                    ended.1,
+                    ended.2,
+                    ended.3
+                ),
+                "{name}: the refusal, its cause, its clock reason and the chunks consumed"
+            );
+            assert!(
+                peak <= bytes,
+                "{name}: the job peaks at {peak} bytes, past the {bytes} bytes estimated for its load"
+            );
+        }
+        let prints = (0u64..).map(|n| n.wrapping_mul(SPREAD) | 1);
+        let held = planted(&entries[0], 8, false, prints);
+        let (converted, _, clean, _) = measured(storage, volume, &held);
+        assert_eq!(
+            (converted.refusal, converted.placed.len()),
+            (None, 8),
+            "control: the eight entries as planted restore"
+        );
         let prints = (0u64..).map(|n| n.wrapping_mul(SPREAD) | 1);
         let mut held = planted(&entries[0], 8, false, prints);
-        let second = super::ExtentLocator::new(4000, 1).unwrap().bits();
-        held[0].0.extents.push(second);
-        let (converted, _, _, _) = measured(storage, volume, &held);
-        assert_eq!(
-            converted.refusal,
-            Some(MetadataOutcome::Unloadable(LoadRefusal::Unrestorable))
+        malformed(&mut held[7].0);
+        let (converted, _, twice, _) = measured(storage, volume, &held);
+        assert_eq!(converted.cause, Some(Saved), "the last entry drops");
+        assert!(
+            twice <= clean,
+            "a job whose last entry drops converts its piece twice and peaks at {twice} bytes, past the \
+             {clean} bytes of one conversion with no refusal"
         );
+        let places = converted.placed.len() + converted.late.len();
+        let packed: usize = converted.extents.iter().map(Vec::len).sum();
         assert_eq!(
-            converted.chunks.len(),
-            1,
-            "the second chunk is not consumed"
+            (places, packed, converted.units, converted.chunks.len()),
+            (0, 0, 0, 2),
+            "the pass that reads on judges the seven sound entries of both chunks and places none"
         );
-        assert!(converted.placed.is_empty() && converted.late.is_empty());
     });
+}
+
+fn one_job() -> Storage<TestPlatform> {
+    storage_with(|volume| {
+        volume.recovery.helpers = 1;
+        volume.recovery.jobs = 1;
+    })
+}
+
+#[test]
+fn a_piece_that_drops_waits_for_a_piece_still_queued_and_a_hold_there_decides() {
+    let (store, entries, _) = written(2);
+    let mut load = entries.clone();
+    load[0].deadline_ns = u64::MAX / 2;
+    load[1].lifetime_ms = 0;
+    relaunch_in(
+        one_job,
+        &store,
+        &[],
+        |storage, _| {
+            let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
+            for (destination, held) in printed(storage, &load).into_iter().enumerate() {
+                shards[destination].push(Chunk::holding(&[held]));
+            }
+            SlotLoad::handed(shards)
+        },
+        |storage, volume, control| {
+            let before = pristine(storage);
+            let mut waited = None;
+            for _ in 0..64 {
+                if !volume.readiness().initializing() {
+                    break;
+                }
+                let kept = (volume.metadata.warm.as_ref())
+                    .filter(|warm| warm.deferred.is_some())
+                    .map(|warm| (warm.deferred, warm.queued.len(), warm.converting));
+                waited = waited.or(kept);
+                tick(volume, control);
+            }
+            let dropped = (LoadRefusal::Unrestorable, Some(LoadCause::Saved));
+            assert_eq!(
+                waited,
+                Some((Some(dropped), 1, 0)),
+                "premise: the malformed piece landed and was kept while the piece of the withheld pair \
+                 stood queued and no piece was out"
+            );
+            let outcome = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+            refused(storage, volume, control, (outcome, before));
+            let warm = volume.recovery_record().warm;
+            assert_eq!(
+                (warm.cause, warm.reason),
+                (
+                    Some(LoadCause::Clock),
+                    Some(ClockReason::Other(ClockOther::BackwardStep))
+                ),
+                "the piece dispatched behind the kept refusal holds the load"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_piece_that_holds_decides_a_load_whichever_of_its_pieces_lands_first() {
+    use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
+    use super::super::report::RecoveryPhase;
+    type Edit = fn(&mut CaptureEntry);
+    let sound: Edit = |_| {};
+    let malformed: Edit = |entry| entry.lifetime_ms = 0;
+    let two_extents: Edit = |entry| entry.extents.push(entry.extents[0]);
+    let stepped: Edit = |entry| entry.deadline_ns = u64::MAX / 2;
+    let long_tail: Edit = |entry| entry.tail = super::IO_UNIT as u16;
+    let backward = Some(ClockReason::Other(ClockOther::BackwardStep));
+    let unrestorable = LoadRefusal::Unrestorable;
+    type Ended = (LoadRefusal, Option<LoadCause>, Option<ClockReason>);
+    type Case = (&'static str, [Edit; 2], Ended, (u64, usize));
+    let cases: [Case; 7] = [
+        (
+            "a withheld pair lands ahead of a malformed pair",
+            [malformed, stepped],
+            (unrestorable, Some(Clock), backward),
+            (2, 2),
+        ),
+        (
+            "a withheld pair lands behind a malformed pair",
+            [stepped, malformed],
+            (unrestorable, Some(Clock), backward),
+            (3, 1),
+        ),
+        (
+            "a tail of a whole unit lands behind a malformed pair",
+            [long_tail, malformed],
+            (LoadRefusal::Bounds, None, None),
+            (3, 1),
+        ),
+        (
+            "a malformed pair lands ahead of a sound entry",
+            [sound, malformed],
+            (unrestorable, Some(Saved), None),
+            (3, 0),
+        ),
+        (
+            "a malformed pair lands behind a sound entry",
+            [malformed, sound],
+            (unrestorable, Some(Saved), None),
+            (3, 0),
+        ),
+        (
+            "two extents land ahead of a malformed pair",
+            [malformed, two_extents],
+            (unrestorable, Some(Limit), None),
+            (3, 0),
+        ),
+        (
+            "two extents land behind a malformed pair",
+            [two_extents, malformed],
+            (unrestorable, Some(Saved), None),
+            (3, 0),
+        ),
+    ];
+    let (store, entries, _) = written(2);
+    for (name, edits, ended, (adopted, out)) in cases {
+        let mut load = entries.clone();
+        for (entry, edit) in load.iter_mut().zip(edits) {
+            edit(entry);
+        }
+        relaunch(
+            &store,
+            |storage, _| {
+                let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
+                for (destination, held) in printed(storage, &load).into_iter().enumerate() {
+                    shards[destination].push(Chunk::holding(&[held]));
+                }
+                SlotLoad::handed(shards)
+            },
+            |storage, volume, control| {
+                let before = pristine(storage);
+                settle(volume, control);
+                let outcome = MetadataOutcome::Unloadable(ended.0);
+                refused(storage, volume, control, (outcome, before));
+                let recovery = volume.recovery_record();
+                assert_eq!(
+                    (recovery.warm.cause, recovery.warm.reason),
+                    (ended.1, ended.2),
+                    "{name}"
+                );
+                let warm = volume.metadata.warm.as_ref().expect("a staged load");
+                assert_eq!(
+                    (
+                        recovery.phase(RecoveryPhase::Adoption).operations,
+                        warm.converting
+                    ),
+                    (adopted, out),
+                    "{name}: the terminals adopted, of three pieces, and the pieces not folded at the end"
+                );
+            },
+        );
+    }
 }
 
 /// A destination of 2,049 entries that descend by slot and whose fingerprints share one publication group holds every
@@ -3537,7 +4762,7 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
         crate::instrument::reset_peak();
         let mut converted = Vec::with_capacity(pieces.len());
         for (destination, chunks) in pieces {
-            converted.push(super::convert(super::Convert {
+            converted.push(super::convert::<false>(super::Convert {
                 destination,
                 chunks,
                 split,
@@ -3554,6 +4779,84 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
         assert!(!collided);
         assert!(converted.iter().all(|piece| piece.refusal.is_none()));
         assert!(peak <= bytes, "peak {peak} of {bytes} estimated bytes");
+    });
+}
+
+#[test]
+fn the_chunk_lists_of_a_load_of_many_full_units_fit_their_term_of_the_warm_estimate() {
+    use super::super::super::recovery::checkpoint::encode;
+    use super::super::super::recovery::checkpoint_tests::{Fed, SESSION, checkpoint};
+    let (store, entries, _) = written_in(many, 1);
+    relaunch_in(many, &store, &[], whole(&entries), |storage, volume, _| {
+        let (data_units, lanes) = (256, 4);
+        let count = data_units * crate::failover::records::UNIT_ENTRIES as usize;
+        let full: Vec<CaptureEntry> = (0..count as u64)
+            .map(|n| {
+                let mut entry = entries[0].clone();
+                entry.key[..8].copy_from_slice(&n.to_le_bytes());
+                (entry.allocation, entry.session) = (n << 32 | 1, SESSION);
+                entry.extents = vec![super::ExtentLocator::new(n, 1).unwrap().bits()];
+                entry
+            })
+            .collect();
+        let limits = LoadLimits {
+            payload_end: count as u64,
+            slot_count: count,
+            n_max: count,
+            ..limits(storage)
+        };
+        let units = encode(Crc32c::detect(), checkpoint(5), &full, u32::MAX).unwrap();
+        assert_eq!(units.len(), data_units + 1, "every data unit is full");
+        let mut fed = Fed::under(units.len(), limits, DESTINATIONS);
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let load = fed.finish();
+        assert_eq!((load.verdict, &load.damage), (Ok(()), &None));
+        let chunks: usize = load.shards.iter().map(Vec::len).sum();
+        assert_eq!(
+            chunks,
+            DESTINATIONS * data_units,
+            "one chunk for each unit at each destination"
+        );
+        let groups = super::groups_of(&storage.index().unwrap().geometry).1;
+        let estimate = |chunks: usize| {
+            let load = (count, chunks, DESTINATIONS);
+            super::warm_estimate(load, count as u64, (lanes, groups, 0)).unwrap()
+        };
+        let term = estimate(chunks) - estimate(0);
+        let decoded: usize = load.shards.iter().map(Vec::capacity).sum();
+        let pieces = super::pieces(load.shards, lanes);
+        let held: usize = pieces.iter().map(|(_, chunks)| chunks.capacity()).sum();
+        let split = held - decoded;
+        let coverage = std::sync::Arc::new(fenced(&[]));
+        let mut consumed = 0;
+        for (destination, chunks) in pieces {
+            let converted = super::convert::<false>(super::Convert {
+                destination,
+                chunks,
+                split: super::Split {
+                    lane: count.div_ceil(lanes),
+                    band: count.div_ceil(64).div_ceil(lanes),
+                    lanes,
+                    payload_units: count as u64,
+                    slots: count,
+                },
+                coverage: std::sync::Arc::clone(&coverage),
+                contracts: (storage.clock.encode(), storage.clock),
+                sample: volume.recovery_sample(),
+                record: storage.record,
+                max_units: u64::from(volume.max_units),
+                writer: SESSION,
+            });
+            assert!(converted.refusal.is_none(), "{:?}", converted.refusal);
+            consumed += converted.chunks.capacity();
+        }
+        let lists = (split + consumed) * size_of::<Chunk>();
+        assert!(
+            split > 0 && consumed == chunks && lists <= term,
+            "the pieces' {split} split-off handles and the conversions' {consumed} consumed handles hold {lists} bytes beside the {term} the estimate adds for the load's chunks"
+        );
     });
 }
 
@@ -3596,6 +4899,10 @@ fn a_proof_minted_before_the_warm_commit_refuses_at_publish_and_one_after_publis
     let tenure = (shard(), SESSION);
     let before = storage.start_capture(1024, true, 1024).unwrap();
     assert_eq!(drain(&storage), Vec::new());
+    let bound = super::super::super::volume_fixture::prefix_layout(&storage);
+    storage.set_attached_layout(bound).unwrap();
+    (storage.set_block_write(super::super::super::device::BlockWrite::Atomic))
+        .expect("premise: words stored by hand, so that a proof leaves ahead of the attach");
     let early = storage.cut_intact(tenure, before).unwrap();
     let _ = storage.pool().capture_lock().unwrap().finish();
     let spanning = storage.start_capture(1024, true, 1024).unwrap();
@@ -3658,6 +4965,351 @@ fn a_version_zero_entry_under_any_interval_of_its_key_is_omitted() {
             );
         },
     );
+}
+
+/// The page count of the coverage that the saturated-page cases hand a load: `key(n)` lies on page `n % 2`.
+const PAGES: std::num::NonZeroU16 = std::num::NonZeroU16::new(2).unwrap();
+
+/// What a load showed for one captured key: the key, and the bytes a read of it delivered at `Live` or `None` where
+/// the key read missing.
+type Shown = ([u8; 32], Option<Vec<u8>>);
+
+/// What a load counted: the entries it installed and the entries it omitted, by its recovery report, and the units it
+/// left free beyond the writer's.
+struct Counts {
+    installed: u64,
+    omitted: u64,
+    freed: u64,
+}
+
+/// The values of coverage page `page` of [`PAGES`] before and after its saturation, built by the merge function under
+/// a cap of one entry from the entries that two invalidations at version 0 would write: that of `key(held)`, then
+/// that of `key(over)`, which would pass the cap. Asserts as premises that both keys lie on `page`, that the first
+/// value holds its one entry and reads unsaturated, and that the second reads saturated.
+fn saturating(page: u16, [held, over]: [u8; 2]) -> (CoveragePage, CoveragePage) {
+    use super::super::super::cache::coverage::{
+        Interval, Limits, decode_entries, merged, page_len, page_of,
+    };
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: page_len(1),
+    };
+    let zero = super::super::super::CacheVersion(0);
+    let entry = |n: u8| (key(n), Interval::new(zero, zero).unwrap());
+    assert_eq!([held, over].map(|n| page_of(&key(n), PAGES)), [page; 2]);
+    let before = merged(&CoveragePage::default(), entry(held), limits).unwrap();
+    let after = merged(&before, entry(over), limits).unwrap();
+    assert_eq!(decode_entries(&before.entries), Some(vec![entry(held)]));
+    assert_eq!((before.saturated, after.saturated), (false, true));
+    (before, after)
+}
+
+/// The bytes [`written`] and [`written_with_key_one_at`] publish under each of their two keys, as a read delivers
+/// them.
+fn published() -> [([u8; 32], Vec<u8>); 2] {
+    [1, 2].map(|n| (key(n), payload(&key(n), &[n; 40])))
+}
+
+/// [`loaded_from`] on a relaunch of [`narrow`] for the entries [`written`] captured, each at version 0.
+fn loaded_under(pages: &[CoveragePage; 2]) -> (Counts, Vec<Shown>) {
+    loaded_from(narrow, written(2), 0, pages)
+}
+
+/// Runs a warm load of the two entries a writer captured, handed with its media and its units as [`written`] returns
+/// them, on a relaunch of `make` under the coverage of `pages`, the values of pages 0 and 1, to `Live`. Asserts as
+/// premises that keys 1 and 2 lie on pages 1 and 0 and that the captured entry of key 1 stands at version `first` and
+/// that of key 2 at version 0, then that the load ends open and that its recovery report holds the warm attempt's own
+/// installed and omitted counts. Returns what the load counted and what a read of each captured key showed, in key
+/// order.
+fn loaded_from(
+    make: fn() -> Storage<TestPlatform>,
+    (store, entries, writer): (Media, Vec<CaptureEntry>, (u64, u64)),
+    first: u64,
+    pages: &[CoveragePage; 2],
+) -> (Counts, Vec<Shown>) {
+    use super::super::super::cache::coverage::{Coverage, page_of};
+    assert_eq!([1, 2].map(|n| page_of(&key(n), PAGES)), [1, 0]);
+    let mut captured: Vec<_> = (entries.iter())
+        .map(|entry| (entry.key, entry.version))
+        .collect();
+    captured.sort();
+    assert_eq!(captured, [(key(1), first), (key(2), 0)]);
+    relaunch_under(
+        make,
+        &store,
+        Coverage::of_pages(PAGES, pages),
+        whole(&entries),
+        |storage, volume, control| {
+            settle(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            let warm = volume.metadata.warm.as_ref().unwrap();
+            let report = volume.recovery_report().warm;
+            assert_eq!(
+                (report.installed, report.omitted),
+                (warm.rows(), warm.omitted)
+            );
+            let counts = Counts {
+                installed: report.installed,
+                omitted: report.omitted,
+                freed: units(storage).0 - writer.0,
+            };
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            let mut shown: Vec<Shown> = (entries.iter())
+                .map(|entry| {
+                    let read = read_or_miss(&mut reader, volume, control, &entry.key);
+                    (entry.key, read)
+                })
+                .collect();
+            shown.sort();
+            (counts, shown)
+        },
+    )
+}
+
+/// The rule that what a load showed breaks against a reference: `pages`, the values of the coverage pages in page
+/// order, and `published`, the bytes the writer published under each captured key, in the key order of `shown`. The
+/// judge reads a key's page with `page_of` and a value's `saturated` flag and entries, and never the coverage's own
+/// exclusion rule. A key on a saturated page must read missing. The reference holds the coverage alone, so the judge
+/// takes each captured key for an entry that the load restores unless its coverage excludes it, neither live-only
+/// nor expired, as both entries of [`written`] are: nothing excludes such a key whose page is not saturated and
+/// holds no entry of the key, so the load must serve it its published bytes. The judge rules on no captured key that
+/// an entry of an unsaturated page names: the coverage excludes such a key at version 0 under any interval and at a
+/// later version under an interval that contains it, and the reference holds no captured version. It asserts that
+/// the reference names no such key, and that `shown` holds each captured key once, in the order of `published`.
+fn judged(
+    shown: &[Shown],
+    pages: &[CoveragePage; 2],
+    published: &[([u8; 32], Vec<u8>)],
+) -> Result<(), &'static str> {
+    use super::super::super::cache::coverage::{decode_entries, page_of};
+    assert!(
+        (shown.iter().map(|(key, _)| key)).eq(published.iter().map(|(key, _)| key)),
+        "what the load showed holds each captured key once, in the order of the published bytes"
+    );
+    for ((key, bytes), (_, exact)) in shown.iter().zip(published) {
+        let value = &pages[usize::from(page_of(key, PAGES))];
+        let entries = decode_entries(&value.entries).expect("a reference value's entries decode");
+        assert!(
+            value.saturated || entries.iter().all(|(of, _)| of != key),
+            "the judge rules on no captured key that an entry of an unsaturated page names"
+        );
+        if value.saturated && bytes.is_some() {
+            return Err("a captured key on a saturated page is served");
+        }
+        if !value.saturated && bytes.as_ref() != Some(exact) {
+            return Err("a captured key that nothing excludes is missing or is served other bytes");
+        }
+    }
+    Ok(())
+}
+
+/// A warm load that is handed a coverage with a saturated page omits the captured entry whose key lies on that page,
+/// though no invalidation named the key, counts it once and serves the other entry: under the empty page 0 and the
+/// saturated page 1 the load ends open with one entry installed, one omitted and one unit more free than the writer
+/// left, key 1 reads missing, key 2 is served its exact published bytes, and the judge accepts the load against the
+/// page values and the published bytes. Held to published bytes that differ from key 2's in any one byte, the same
+/// load fails by the judge's second rule: the key that nothing excludes is then served other bytes.
+#[test]
+fn a_load_handed_a_saturated_coverage_page_omits_its_member_and_serves_the_other_entry() {
+    let (_, saturated) = saturating(1, [3, 5]);
+    let pages = [CoveragePage::default(), saturated];
+    let [_, (_, two)] = published();
+    let (counts, shown) = loaded_under(&pages);
+    assert_eq!((counts.installed, counts.omitted, counts.freed), (1, 1, 1));
+    assert_eq!(shown, [(key(1), None), (key(2), Some(two.clone()))]);
+    assert_eq!(judged(&shown, &pages, &published()), Ok(()));
+    for at in 0..two.len() {
+        let mut other = published();
+        other[1].1[at] ^= 1;
+        assert_eq!(
+            judged(&shown, &pages, &other),
+            Err("a captured key that nothing excludes is missing or is served other bytes"),
+            "held to published bytes of key 2 that differ in byte {at}"
+        );
+    }
+}
+
+/// Control: the judge fails a load that serves a member of a saturated page. Under page 1 as it stood before the
+/// saturating invalidation, one entry and no saturation, the load omits nothing and serves both keys their exact
+/// bytes, which the judge accepts against the page values the load was handed; held to the saturated value of page 1,
+/// that load fails by the judge's first rule, against the published bytes and against published bytes of key 1 that
+/// differ from the served ones.
+#[test]
+fn a_served_member_of_a_saturated_page_fails_the_judge_of_the_page_values() {
+    let (before, saturated) = saturating(1, [3, 5]);
+    let handed = [CoveragePage::default(), before];
+    let (counts, shown) = loaded_under(&handed);
+    let counted = (counts.installed, counts.omitted, counts.freed);
+    assert_eq!(counted, (2, 0, 0), "premise: nothing is omitted");
+    let served = published().map(|(key, bytes)| (key, Some(bytes)));
+    assert_eq!(shown, served, "premise: key 1 is served its exact bytes");
+    assert_eq!(judged(&shown, &handed, &published()), Ok(()));
+    let saturated = [CoveragePage::default(), saturated];
+    assert_eq!(
+        judged(&shown, &saturated, &published()),
+        Err("a captured key on a saturated page is served")
+    );
+    let mut other = published();
+    other[0].1[0] ^= 1;
+    assert_eq!(
+        judged(&shown, &saturated, &other),
+        Err("a captured key on a saturated page is served"),
+        "whatever bytes the key is served"
+    );
+}
+
+/// Control: the judge fails a load that omits an entry nothing excludes. Under a coverage whose page 0 is saturated
+/// too, the load omits both entries and key 2 reads missing, which the judge accepts against the page values the load
+/// was handed; held to a reference in which page 1 alone is saturated, whether page 0 is empty or holds the one entry
+/// of key 4 that it held before its saturating invalidation, that load fails by the judge's second rule.
+#[test]
+fn an_omitted_entry_that_nothing_excludes_fails_the_judge_of_the_page_values() {
+    let (before, zero) = saturating(0, [4, 6]);
+    let (_, one) = saturating(1, [3, 5]);
+    let handed = [zero, one.clone()];
+    let (counts, shown) = loaded_under(&handed);
+    let counted = (counts.installed, counts.omitted, counts.freed);
+    assert_eq!(counted, (0, 2, 2), "premise: both entries are omitted");
+    assert_eq!(
+        shown,
+        [(key(1), None), (key(2), None)],
+        "premise: key 2 reads missing"
+    );
+    assert_eq!(judged(&shown, &handed, &published()), Ok(()));
+    for unsaturated in [CoveragePage::default(), before] {
+        let reference = [unsaturated, one.clone()];
+        assert_eq!(
+            judged(&shown, &reference, &published()),
+            Err("a captured key that nothing excludes is missing or is served other bytes"),
+            "held to {reference:?}"
+        );
+    }
+}
+
+/// The version at which the later-version cases begin the fill of key 1.
+const LATER: u64 = 5;
+
+/// A warm load that is handed a coverage with a saturated page omits the member of that page at a later version as it
+/// omits one at version 0: with the fill of key 1 begun at version [`LATER`], under the empty page 0 and the
+/// saturated page 1 the load ends open with one entry installed, one omitted and one unit more free than the writer
+/// left, key 1 reads missing, key 2 is served its exact published bytes, and the judge accepts the load against the
+/// page values and the published bytes.
+#[test]
+fn a_load_handed_a_saturated_coverage_page_omits_its_member_at_a_later_version() {
+    let (_, saturated) = saturating(1, [3, 5]);
+    let pages = [CoveragePage::default(), saturated];
+    let [_, (_, two)] = published();
+    let (counts, shown) = loaded_from(narrow, written_with_key_one_at(LATER), LATER, &pages);
+    assert_eq!((counts.installed, counts.omitted, counts.freed), (1, 1, 1));
+    assert_eq!(shown, [(key(1), None), (key(2), Some(two))]);
+    assert_eq!(judged(&shown, &pages, &published()), Ok(()));
+}
+
+/// Control: the judge fails a load that serves a member of a saturated page at a later version. With the fill of key
+/// 1 begun at version [`LATER`], under page 1 as it stood before the saturating invalidation the load omits nothing
+/// and serves both keys their exact bytes, which the judge accepts against the page values the load was handed; held
+/// to the saturated value of page 1, that load fails by the judge's first rule.
+#[test]
+fn a_served_member_of_a_saturated_page_at_a_later_version_fails_the_judge_of_the_page_values() {
+    let (before, saturated) = saturating(1, [3, 5]);
+    let handed = [CoveragePage::default(), before];
+    let (counts, shown) = loaded_from(narrow, written_with_key_one_at(LATER), LATER, &handed);
+    let counted = (counts.installed, counts.omitted, counts.freed);
+    assert_eq!(counted, (2, 0, 0), "premise: nothing is omitted");
+    let served = published().map(|(key, bytes)| (key, Some(bytes)));
+    assert_eq!(shown, served, "premise: key 1 is served its exact bytes");
+    assert_eq!(judged(&shown, &handed, &published()), Ok(()));
+    assert_eq!(
+        judged(&shown, &[CoveragePage::default(), saturated], &published()),
+        Err("a captured key on a saturated page is served")
+    );
+}
+
+/// [`narrow`] under a hasher that routes key 1 to destination `ONE` and key 2 to destination `TWO` of the slot
+/// reader's [`DESTINATIONS`]: the first key pair `(n, !n)`, of `n` below 4096, under which the two keys' fingerprints
+/// reduce so. A storage draws its hash keys from the host when it starts, so a relaunch of [`narrow`] routes the two
+/// captured entries, and with them fills the conversion's pieces, differently from run to run.
+fn routed<const ONE: usize, const TWO: usize>() -> Storage<TestPlatform> {
+    use crate::index::{KeyHasher, LANES, reduce};
+    let destination = |hasher: &KeyHasher, n: u8| {
+        let mut words = [0; LANES];
+        hasher.fingerprints(std::slice::from_ref(&key(n)), &mut words);
+        reduce(words[0], DESTINATIONS)
+    };
+    let hasher = (0u64..1 << 12)
+        .map(|n| KeyHasher::with_key_pair(n, !n))
+        .find(|hasher| (destination(hasher, 1), destination(hasher, 2)) == (ONE, TWO));
+    let mut storage = narrow();
+    storage.install_hasher(hasher.expect("a key pair routes the two keys so"));
+    storage
+}
+
+/// [`routed`] for each of the nine ways the slot reader's three destinations can hold keys 1 and 2, in the order of
+/// key 1's destination and then key 2's: routing `r` sends key 1 to destination `r / 3` and key 2 to `r % 3`.
+const ROUTED: [fn() -> Storage<TestPlatform>; 9] = [
+    routed::<0, 0>,
+    routed::<0, 1>,
+    routed::<0, 2>,
+    routed::<1, 0>,
+    routed::<1, 1>,
+    routed::<1, 2>,
+    routed::<2, 0>,
+    routed::<2, 1>,
+    routed::<2, 2>,
+];
+
+/// What a load omits and serves turns on the saturated pages alone, whatever page is saturated and however the slot
+/// reader routes the two captured entries: for each choice of the saturated pages among the two, page 1 alone, page 0
+/// alone, both and neither, and under each of the nine routings of [`ROUTED`], the load installs the entries off the
+/// saturated pages, omits and counts the entries on them, leaves one unit free for each omitted entry, and the judge
+/// accepts what it showed against the page values and the published bytes. Asserts as a premise that a slot reader of
+/// the session after the writer's, under each routing's storage, decodes keys 1 and 2 into the destinations the
+/// routing names.
+#[test]
+fn a_load_omits_the_members_of_its_saturated_pages_under_every_routing_of_its_entries() {
+    let (_, zero) = saturating(0, [4, 6]);
+    let (_, one) = saturating(1, [3, 5]);
+    let empty = CoveragePage::default();
+    let choices = [
+        [empty.clone(), one.clone()],
+        [zero.clone(), empty.clone()],
+        [zero, one],
+        [empty.clone(), empty],
+    ];
+    let (_, entries, _) = written(2);
+    for (routing, make) in ROUTED.into_iter().enumerate() {
+        let load = decoded(&make(), &entries, entries[0].session + 1, false);
+        let held = |n: u8| {
+            let holds = |chunk: &Chunk| {
+                chunk
+                    .placed()
+                    .any(|(_, entry, _)| entry.identity.key == key(n))
+            };
+            (load.shards.iter()).position(|chunks| chunks.iter().any(holds))
+        };
+        assert_eq!(
+            [held(1), held(2)],
+            [Some(routing / 3), Some(routing % 3)],
+            "premise: the slot reader routes keys 1 and 2 as routing {routing} names"
+        );
+    }
+    for pages in &choices {
+        let gone = pages.iter().filter(|page| page.saturated).count() as u64;
+        for (routing, make) in ROUTED.into_iter().enumerate() {
+            let (counts, shown) = loaded_from(make, written(2), 0, pages);
+            assert_eq!(
+                (counts.installed, counts.omitted, counts.freed),
+                (2 - gone, gone, gone),
+                "routing {routing} under {pages:?}"
+            );
+            assert_eq!(
+                judged(&shown, pages, &published()),
+                Ok(()),
+                "routing {routing} under {pages:?}"
+            );
+        }
+    }
 }
 
 /// A withdrawal that completes just before a stage's pool-gate try-lock is seen by the stage's read under the gate:
@@ -4076,8 +5728,11 @@ type Caused = (
     (u64, u64, u64),
 );
 
-fn caused_by(edit: impl FnOnce(&mut SlotLoad), untrusted: bool) -> Caused {
-    let (store, entries, _) = written(2);
+fn caused_by(edit: impl FnOnce(&mut SlotLoad), (untrusted, absent): (bool, bool)) -> Caused {
+    let (store, mut entries, _) = written(2);
+    for entry in entries.iter_mut().filter(|_| absent) {
+        (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
+    }
     relaunch(
         &store,
         |storage, _| {
@@ -4138,7 +5793,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         let cause = BlockHole::Content;
         lsns.iter().map(|&lsn| Hole { lsn, cause }).collect()
     }
-    let cases: [Case; 19] = [
+    let cases: [Case; 20] = [
         (
             "a saved verdict",
             |load| (load.verdict, load.cause) = (Err(LoadRefusal::Key), Some(Saved)),
@@ -4180,9 +5835,9 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
             (1, 0, 1),
         ),
         (
-            "a final-set units verdict beside a failed read and a suffix past its region",
+            "a final-set limit verdict beside a failed read and a suffix past its region",
             |load| {
-                (load.verdict, load.cause) = (Err(LoadRefusal::Units), Some(Limit));
+                (load.verdict, load.cause) = (Err(LoadRefusal::Entries), Some(Limit));
                 load.mark_final_set();
                 (load.suffix.unread, load.suffix.missed) = (vec![4, 2], 1);
                 load.suffix.overlong = 1;
@@ -4249,7 +5904,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         ),
         (
             "an insert past only the limits",
-            |load| (load.suffix.damage, load.suffix.limited) = (holes(&[3]), 1),
+            |load| (load.suffix.damage, load.suffix.limited) = (holes(&[3]), vec![3]),
             false,
             LoadRefusal::StaleWrite,
             Some(Limit),
@@ -4257,7 +5912,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         ),
         (
             "two damage holes, one of them an insert past only the limits",
-            |load| (load.suffix.damage, load.suffix.limited) = (holes(&[3, 9]), 1),
+            |load| (load.suffix.damage, load.suffix.limited) = (holes(&[3, 9]), vec![3]),
             false,
             LoadRefusal::StaleWrite,
             Some(Saved),
@@ -4305,6 +5960,23 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
             (0, 0, 0),
         ),
         (
+            "a withheld suffix entry beside a block that its two reads leave unread",
+            |load| {
+                let withheld = super::super::super::recovery::delta::Identity {
+                    key: [0; 32],
+                    allocation: 0,
+                    session: 0,
+                    version: 0,
+                };
+                load.suffix.withheld.push(withheld);
+                (load.suffix.unread, load.suffix.missed) = (vec![1], 1);
+            },
+            false,
+            LoadRefusal::Unreadable,
+            None,
+            (1, 1, 0),
+        ),
+        (
             "the clock's verdict",
             |_| {},
             true,
@@ -4338,17 +6010,33 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
     for (name, edit, untrusted, refusal, cause, counts) in cases {
         // Cases starting with `untrusted == false` expect the same refusal under either clock verdict.
         for untrusted in [false, true].into_iter().skip(usize::from(untrusted)) {
-            let name = format!("{name}, clock untrusted: {untrusted}");
-            let (outcome, recorded, open, counted) = caused_by(edit, untrusted);
-            let clocked =
-                (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::Provider(
-                    crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
-                        .expect("a provider cause"),
-                )));
-            assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
-            assert_eq!(recorded, (cause, clocked), "{name}");
-            assert_eq!(open, shown(refusal, cause, clocked), "{name}");
-            assert_eq!(counted, counts, "{name}: unread, missed and overlong");
+            for absent in [false, true]
+                .into_iter()
+                .take(1 + usize::from(cause != Some(Clock)))
+            {
+                let name = format!("{name}, clock untrusted: {untrusted}, pairs absent: {absent}");
+                let (outcome, recorded, open, counted) = caused_by(edit, (untrusted, absent));
+                let clocked =
+                    (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::Provider(
+                        crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
+                            .expect("a provider cause"),
+                    )));
+                assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
+                assert_eq!(recorded, (cause, clocked), "{name}");
+                let account = match counts.1 {
+                    0 => String::new(),
+                    missed => format!(
+                        " unread_units=0 first_unread_unit=- unread_blocks={missed} first_unread_lsn=- \
+                         disputed_units=0 disputed_blocks=0 second_reads=0"
+                    ),
+                };
+                assert_eq!(
+                    open,
+                    format!("{}{account}", shown(refusal, cause, clocked)),
+                    "{name}: an assumed load reads no suffix, so its account names no LSN and no second read"
+                );
+                assert_eq!(counted, counts, "{name}: unread, missed and overlong");
+            }
         }
     }
 }
@@ -4541,7 +6229,7 @@ fn each_refusal_of_the_conversion_records_its_cause_and_the_reason_prints_it() {
                 entry.extents.push(entry.extents[0]);
             },
             LoadRefusal::Unrestorable,
-            Some(Limit),
+            Some(Clock),
         ),
         (
             |entry, units| {

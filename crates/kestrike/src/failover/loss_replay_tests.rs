@@ -467,6 +467,9 @@ fn token_of(s: u64, attempt: u64) -> Result<String, String> {
         phase: Phase::Issued,
         held: false,
         released: false,
+        fence: None,
+        cause: crate::failover::loss::Cause::Loss,
+        judged: None,
     };
     Ok(receipt.token())
 }
@@ -685,21 +688,17 @@ impl Replay {
         }
     }
 
-    /// Stores each shard's record and the record of its first volume, which names no shard. Volume 1's is the
-    /// record `Reconciler::provision` creates, the model's `PROVISIONED`; volume 2's reads active.
     fn seed(&self) -> Result<(), String> {
         for s in SHARDS {
             self.put(Key::Shard(shard_of(s)?), first(s)?.encode())?;
             let volume = volume_of(s)?;
-            if s == 1 {
-                Reconciler::new(open(AsReconciler(self.store.clone())))
-                    .provision(volume, layout())
-                    .map_err(|error| format!("the driver's provision of volume {s}: {error:?}"))?;
-                continue;
-            }
+            let state = match s {
+                1 => VolumeState::Provisioning,
+                _ => VolumeState::Active,
+            };
             let held = VolumeRecord {
                 volume,
-                state: VolumeState::Active,
+                state,
                 source: CreationSource::Provisioned,
                 lineage: Lineage::None,
                 modification: None,
@@ -1136,6 +1135,18 @@ impl Replay {
                 self.serve(run, Key::Replacement(shard_of(s)?), None)?;
             }
             ("abandon", "retire", "ok") if act == "write" => self.settle_write(run)?,
+            ("replacement", "latch", _) | ("create", "hold", _) if act == "write" => {
+                if matches!(run.op.pending(), Message::Read(key) if *key == shard) {
+                    self.serve(run, shard, None)?;
+                    self.settle_write(run)?;
+                }
+            }
+            ("replacement", "receipt", "returned") | ("create", "receipt", "held") => {
+                if matches!(run.op.pending(), Message::Read(key) if *key == shard) {
+                    self.serve(run, shard, None)?;
+                    self.settle_write(run)?;
+                }
+            }
             ("retire", "retire", "retire") if act == "write" => self.settle_write(run)?,
             ("retire", "settle", "settled") => self.settle_write(run)?,
             _ => {}
@@ -2023,7 +2034,7 @@ fn negative_control_an_altered_loss_trace_fails_at_the_altered_state() {
     // A held receipt or a failed provider call conflicts with the create's recorded continuation.
     assert_eq!(
         altered(7, &|state| state[ST]["ev"]["res"] = "held".into()),
-        "read at 7: the step continues with result held"
+        "read at 7: the operation writes Replacement(Shard(1))"
     );
     assert_eq!(
         altered(10, &|state| state[ST]["ev"]["res"] = "failed".into()),

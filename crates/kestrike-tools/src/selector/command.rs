@@ -34,6 +34,8 @@ pub(super) const TOOL: &str = "select-tests";
 
 pub(super) const STREAM_FAILED: u8 = 120;
 
+pub(super) const UNKNOWN_DAY: &str = "the local day is unknown";
+
 pub const INVENTORY: &str = "scripts/test-inventory.json";
 pub const REGISTRY: &str = "scripts/test-registry.json";
 pub const CATALOG: &str = "verification/obligations.json";
@@ -227,7 +229,7 @@ pub(super) fn local_day() -> Text {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&now, &mut tm).is_null() {
-            return Text::from("the local day is unknown");
+            return Text::from(UNKNOWN_DAY);
         }
         tm
     };

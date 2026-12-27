@@ -27,9 +27,9 @@
 //! `STORE_HISTORY_DIR` names a campaign directory: its `commits.jsonl` and, as histories, every other `*.jsonl` file directly in it; any other entry is refused. The fixtures in `store_histories/` are two recorded slices, each with its own commit log: `lin-one-item` satisfies every check and `client-retry` holds one ST4 violation. The tests plant further violations in code, in copies of the first.
 
 // The campaign tests make their directories through `src/scratch.rs`, which
-// uses `std::os::unix` and reads `/dev/urandom`, so off Unix this target
-// holds no test.
-#![cfg(unix)]
+// calls `libc`, a dependency of the crate on 64-bit Linux targets alone, so
+// the test target uses the same gate as `libc`.
+#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #![allow(
     clippy::disallowed_methods,
     clippy::disallowed_types,

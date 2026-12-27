@@ -7,6 +7,7 @@ mod own;
 )]
 mod token;
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "test-start";
@@ -55,12 +56,12 @@ impl Start {
         start
     }
 
-    pub(crate) fn env(&self) -> (&str, &str) {
+    pub(crate) fn env(&self) -> (&str, &OsStr) {
         (
             self.variable,
             self.place
                 .file_name()
-                .and_then(|name| name.to_str())
+                .filter(|name| name.is_ascii())
                 .expect("the generated token directory name is ASCII"),
         )
     }

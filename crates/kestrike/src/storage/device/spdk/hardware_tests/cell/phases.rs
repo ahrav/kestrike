@@ -1,25 +1,24 @@
 //! The five phases of a measured run (load, steady, saturation, restart, refill) through the one timed loop. A run is four stretches over a bench's rig with a session draw directly behind each zeroing, so every open takes a session that the store has recorded since the device was last zeroed.
 
-use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::num::NonZeroUsize;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::measure::StepEnds;
-use super::ops::{Drained, Local, STAGED_LIMIT, overstaged};
+use super::ops::{Drained, Local, STAGED_LIMIT, Written, overstaged};
 use super::owner::{
-    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, clean_stop, idle, open,
-    stop, zero, zero_held,
+    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle,
+    open, stop, warm_reads_peak, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
-use super::timed::{Bounds, Ends, Mode, Row, forward, run};
+use super::timed::{Bounds, Ends, Mode, Row, Turns, counted, forward};
 use super::tools::{POLL, readable, threaded, until};
-use crate::storage::os::{LinuxPlatform, OsCode, Platform};
 
 const SECOND_US: u64 = 1_000_000;
 
@@ -46,19 +45,70 @@ pub(crate) struct Plan {
     pub(crate) samples_limit: u64,
 }
 
-/// A `cut` of `None` means no step ended the run early; a row in `samples` can still read `refused` or `error`.
+/// When `cut` is `None`, the run reached its planned end; rows in `samples` can still read `refused`, `error` or `mismatched`.
 pub(crate) struct Ran {
     pub(crate) samples: Samples,
     pub(crate) opens: Vec<OpenRecord>,
+    /// `peaks[at]` holds the warm-read peak for `opens[at]`.
+    pub(crate) peaks: Vec<Option<u32>>,
     /// `drained` records counts of gets reported from the draining state for each phase whose timed loop ran, in execution order.
     pub(crate) drained: Vec<(&'static str, Drained)>,
+    /// `written` records per-phase counts of submitted payload write commands and the members they carried, in execution order.
+    pub(crate) written: Vec<(&'static str, Written)>,
+    /// `restart_wait_us` is the restart gate's wait in microseconds on a gated run: from the wait's opening reading, which follows the clean stop and the release of its storages, to the restart's first reading. It is `None` on an ungated run and on a run cut ahead of that first reading.
+    pub(crate) restart_wait_us: Option<u64>,
+    /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
+    pub(crate) busy: Vec<(&'static str, Busy)>,
     pub(crate) cut: Option<Cut>,
 }
 
+/// `Busy` records one phase's timed loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Busy {
+    pub(crate) turns: Turns,
+    /// `span_us` is the phase's `end_us - begin_us`, clamped at zero.
+    pub(crate) span_us: u64,
+    /// `cpu_ns` measures `CLOCK_PROCESS_CPUTIME_ID` elapsed across the timed loop. A failed reading or a decrease yields `None`.
+    pub(crate) cpu_ns: Option<u64>,
+    /// `owner_cpu_ns` measures `CLOCK_THREAD_CPUTIME_ID` elapsed across the same loop, on the thread that runs it.
+    pub(crate) owner_cpu_ns: Option<u64>,
+}
+
+fn processor() -> [Option<u64>; 2] {
+    let clocks = [
+        libc::CLOCK_PROCESS_CPUTIME_ID,
+        libc::CLOCK_THREAD_CPUTIME_ID,
+    ];
+    clocks.map(crate::storage::os::clock_ticks)
+}
+
+pub(crate) fn spent(ahead: [Option<u64>; 2], behind: [Option<u64>; 2]) -> [Option<u64>; 2] {
+    std::array::from_fn(|clock| {
+        let read = behind[clock].zip(ahead[clock]);
+        read.and_then(|(behind, ahead)| behind.checked_sub(ahead))
+    })
+}
+
 impl Ran {
+    pub(crate) fn rows(&self) -> Vec<serde_json::Value> {
+        let peak = |at: usize| self.peaks.get(at).copied().flatten();
+        let row = |(at, open): (usize, &OpenRecord)| open.row(peak(at));
+        self.opens.iter().enumerate().map(row).collect()
+    }
+
     pub(crate) fn drained_in(&self, phase: &str) -> Drained {
         let ran = self.drained.iter().find(|(name, _)| *name == phase);
         ran.map_or(Drained::default(), |&(_, drained)| drained)
+    }
+
+    pub(crate) fn written_in(&self, phase: &str) -> Written {
+        let ran = self.written.iter().find(|(name, _)| *name == phase);
+        ran.map_or(Written::default(), |&(_, written)| written)
+    }
+
+    pub(crate) fn busy_in(&self, phase: &str) -> Option<Busy> {
+        let ran = self.busy.iter().find(|(name, _)| *name == phase);
+        ran.map(|&(_, busy)| busy)
     }
 
     pub(crate) fn drained_hit(&self) -> Option<Cut> {
@@ -99,12 +149,12 @@ pub(crate) enum Stretch {
 
 /// A bench carries a run's stretches over its device and draws the sessions of its opens between them. An open takes its sessions from the last draw through [`CellRig::authority`].
 pub(crate) trait Bench<'a> {
-    /// The runner uses the admitted directory for zeroing, opens, and owner-file operations. A store-backed bench rejects `dir` if it resolves to a different directory and returns the session store's state directory on success.
+    /// When [`Bench::held`] returns `None`, the runner uses the admitted directory for zeroing, opens, and owner-file operations. A store-backed bench rejects `dir` if it resolves to a different directory and returns the session store's state directory on success.
     fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
         Ok(dir.to_owned())
     }
 
-    /// `Some` holds the path of a descriptor the bench keeps open on the admitted directory. Each zeroing then runs through [`zero_held`] on that path.
+    /// `Some` holds the path of a descriptor the bench keeps open on the admitted directory. Each zeroing then runs through [`zero_held`] on that path, and each open, with the owner-file and scope writes of its tenure, resolves its names through that path.
     fn held(&self) -> Option<PathBuf> {
         None
     }
@@ -122,16 +172,33 @@ pub(crate) trait Bench<'a> {
 
 /// What a run holds across its stretches: the clock, the samples and the open records.
 pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
-    dir: PathBuf,
-    held: Option<PathBuf>,
+    place: Place,
     plan: &'r Plan,
     tape: &'r Tape,
     slots: NonZeroUsize,
     clock: C,
     samples: Samples,
     opens: Vec<OpenRecord>,
+    peaks: Vec<Option<u32>>,
     step: Option<&'r mut Step>,
     drained: Vec<(&'static str, Drained)>,
+    written: Vec<(&'static str, Written)>,
+    restart_wait_us: Option<u64>,
+    busy: Vec<(&'static str, Busy)>,
+}
+
+/// `Place::Held` names a descriptor that the bench keeps open on the admitted directory. Zeroings and opens resolve names through that descriptor.
+enum Place {
+    Named(PathBuf),
+    Held(PathBuf),
+}
+
+impl Place {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Named(path) | Self::Held(path) => path,
+        }
+    }
 }
 
 fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) -> Result<u64, Cut> {
@@ -142,20 +209,45 @@ fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) ->
     }
 }
 
-/// The unit announces each phase by writing a [`PHASES`] entry and a line feed to `ready`. The starter writes the same line to `go` to release the unit. The `Step` worker owns both pipe ends and handles all pipe I/O: a peer stalled during a copy can hold the kernel pipe lock and block even `O_NONBLOCK` reads and writes. The read buffer holds [`packet_bytes`] bytes, the largest `go` packet in packet mode.
+/// The unit announces each phase by writing a [`PHASES`] entry and a line feed to `ready`. The starter writes the same line to `go` to release the unit. The `Step` worker reads `go`, writes `ready` and closes `go`; [`Closer`] closes `ready`. A peer stalled during a copy can hold the kernel pipe lock, which blocks `O_NONBLOCK` reads and writes and the last close of an end.
 ///
-/// The worker processes one request at a time from a two-slot queue. `Say` writes the phase line, `Look` sends one read result, and `End` stops the worker. Before each request, the worker checks `ended` and discards queued work if drop has begun. On exit, the worker closes both pipe ends before closing the reply channel. [`threaded`] starts the worker with an independent copy of the creating thread's CPU mask.
+/// The worker processes one request at a time from a two-slot queue. `Say` writes the phase line, `Look` sends one read result, and `End` stops the worker. Before each request, the worker checks `ended` and discards queued work if the shutdown has begun. On exit, the worker closes `go` before it closes the reply channel. [`threaded`] starts the worker with an independent copy of the creating thread's CPU mask.
 ///
-/// A look request sets `look` to [`Look::Owed`]; receiving the reply restores [`Look::Idle`]. After a timeout, each turn waits up to `POLL` for the outstanding reply. Only [`Look::Idle`] permits a look request, so the one-slot reply channel has room for its answer. The worker makes each pipe call outside every channel call.
+/// A look request sets `look` to [`Look::Owed`]; receiving the reply restores [`Look::Idle`]. After a timeout, each turn waits up to `POLL` for the outstanding reply. Only [`Look::Idle`] permits a look request. A step made over pipe ends is idle only while the one-slot reply channel is empty, so that channel has room for the answer; a step made by the test constructor `Step::answered` starts idle with its reply in the slot. The worker makes each pipe call outside every channel call.
 ///
-/// Drop sets `ended`, queues `End` if the queue has room, and waits up to one [`WATCH`] in total for the worker to close the reply channel.
+/// [`Step::end`] shuts the gate down. Drop calls it on a gate that is still open.
 ///
-/// The worker checks `ended` before each request, so a request that passes the check can continue after drop begins.
+/// The worker checks `ended` before each request, so a request that passes the check can continue after the shutdown begins.
 pub(crate) struct Step {
     asks: SyncSender<Ask>,
     looks: Receiver<Option<usize>>,
     look: Look,
     ended: Arc<AtomicBool>,
+    closer: Option<Closer>,
+}
+
+/// The worker holds this lock across each write to `ready` and frees it before it reads `go`.
+type Ready = Arc<Mutex<Option<PipeWriter>>>;
+
+/// Dropping `close` asks the `Closer` thread to close `ready`. The [`Ready`] lock orders the close after any write in progress. `closed` disconnects after the close returns.
+struct Closer {
+    close: mpsc::Sender<()>,
+    closed: Receiver<()>,
+}
+
+impl Closer {
+    fn of(ready: &Ready) -> io::Result<Self> {
+        let (close, asked) = mpsc::channel::<()>();
+        let (closing, closed) = mpsc::channel::<()>();
+        let held = ready.clone();
+        threaded(Box::new(move || {
+            let _ = asked.recv();
+            let ready = held.lock().unwrap_or_else(PoisonError::into_inner).take();
+            drop(ready);
+            drop(closing);
+        }))?;
+        Ok(Self { close, closed })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,14 +265,11 @@ enum Ask {
 /// The turn that requests a look waits up to `WATCH` for its reply. After a timeout, later turns wait up to `POLL` each for the same reply. [`released`] further caps each wait at the greater of [`FLOOR`] and the time remaining until the limit.
 pub(crate) const WATCH: Duration = Duration::from_secs(1);
 
+/// [`Step::end`] reports `STEP_HELD` when its [`WATCH`] deadline expires before both pipes close.
+pub(crate) const STEP_HELD: &str = "step-held";
+
 /// When less than `FLOOR` remains before the limit, [`released`] caps the reply timeout at `FLOOR`. That timeout can extend past the limit and covers the `POLL` interval of an empty-pipe look.
 pub(crate) const FLOOR: Duration = Duration::from_millis(20);
-
-/// A packet-mode pipe discards the remainder of a packet on a short read, and a packet holds at most one page of the kernel. `packet_bytes` sizes the read buffer to hold a whole packet.
-pub(crate) fn packet_bytes(page: Result<usize, OsCode>) -> io::Result<usize> {
-    let page = page.map_err(|code| io::Error::from_raw_os_error(code.0))?;
-    Ok(page.max(libc::PIPE_BUF))
-}
 
 /// For each wait, `say` writes the wait's line to `ready` and keeps it where the write succeeds, and `look` matches the kept line across reads from `go`.
 pub(crate) trait Peer: Send + 'static {
@@ -192,8 +281,9 @@ pub(crate) trait Peer: Send + 'static {
 
 /// `line` holds the latest `say`'s line where its write succeeded, and `None` where that write failed or no `say` ran. For a FIFO `go` awaiting its first writer, [`readable`] returns `Ok(false)`; there, with a saved line, `heard` at or before its end and an empty `go` buffer, `look` returns `Some(0)`.
 struct Pipes {
-    go: BufReader<PipeReader>,
-    ready: PipeWriter,
+    go: Arc<PipeReader>,
+    unmatched: Vec<u8>,
+    ready: Ready,
     line: Option<Vec<u8>>,
     readable: Readable,
 }
@@ -202,27 +292,84 @@ pub(crate) type Readable = Box<dyn Fn(&PipeReader) -> io::Result<bool> + Send>;
 
 impl Peer for Pipes {
     fn say(&mut self, line: Vec<u8>) {
-        self.line = self.ready.write_all(&line).is_ok().then_some(line);
+        let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = (ready.as_mut()).is_some_and(|ready| ready.write_all(&line).is_ok());
+        self.line = said.then_some(line);
     }
 
     fn look(&mut self, heard: usize) -> Option<usize> {
         let left = self.line.as_ref()?.get(heard..)?;
-        if self.go.buffer().is_empty() && !(self.readable)(self.go.get_ref()).ok()? {
-            return Some(0);
-        }
-        let got = match self.go.fill_buf() {
-            Ok([]) => return None,
-            Ok(held) => {
-                let got = held.len().min(left.len());
-                (held[..got] == left[..got]).then_some(got)?
+        if self.unmatched.is_empty() {
+            if !(self.readable)(&self.go).ok()? {
+                return Some(0);
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => 0,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
-            Err(_) => return None,
-        };
-        self.go.consume(got);
+            let read = pipe_bytes(&self.go)
+                .and_then(|room| read_whole(&self.go, room, &mut self.unmatched));
+            match read {
+                Ok(0) => return None,
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Some(0),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Some(0),
+                Err(_) => return None,
+            }
+        }
+        let got = self.unmatched.len().min(left.len());
+        (self.unmatched[..got] == left[..got]).then_some(got)?;
+        self.unmatched.drain(..got);
         Some(got)
     }
+}
+
+#[cfg(test)]
+pub(crate) type Looked = Box<dyn FnMut(Option<usize>) + Send>;
+
+#[cfg(test)]
+struct Observed {
+    peer: Pipes,
+    looked: Looked,
+}
+
+#[cfg(test)]
+impl Peer for Observed {
+    fn say(&mut self, line: Vec<u8>) {
+        self.peer.say(line);
+    }
+
+    fn look(&mut self, heard: usize) -> Option<usize> {
+        let seen = self.peer.look(heard);
+        (self.looked)(seen);
+        seen
+    }
+}
+
+/// `pipe_bytes` returns the nominal capacity of `go` in bytes: the pipe's slot count times the kernel page size.
+fn pipe_bytes(go: &PipeReader) -> io::Result<usize> {
+    // SAFETY: `F_GETPIPE_SZ` takes only the descriptor and command arguments, and `go` holds the descriptor open.
+    let size = unsafe { libc::fcntl(go.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    usize::try_from(size).map_err(|_| io::Error::last_os_error())
+}
+
+pub(crate) const ROOM_MOST: usize = 1 << 20;
+
+/// `read_whole` reuses the allocation of `read` for a single read from `go`. The kernel returns any stream bytes preceding the first packet, then the packet, and discards any packet bytes that exceed the remaining buffer space. The extra byte beyond `room`, the capacity reported by [`pipe_bytes`], lets `read_whole` detect a read that exceeds that capacity.
+pub(crate) fn read_whole(
+    mut go: &PipeReader,
+    room: usize,
+    read: &mut Vec<u8>,
+) -> io::Result<usize> {
+    read.clear();
+    if room > ROOM_MOST {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let size = room + 1;
+    read.try_reserve_exact(size)?;
+    read.resize(size, 0);
+    let got = match go.read(read) {
+        Ok(got) if got > room => Err(io::ErrorKind::InvalidData.into()),
+        got => got,
+    };
+    read.truncate(got.as_ref().map_or(0, |got| *got));
+    got
 }
 
 impl Step {
@@ -248,15 +395,30 @@ impl Step {
             looks,
             look: Look::Idle,
             ended: Arc::new(AtomicBool::new(false)),
+            closer: None,
         };
         (step, asked)
     }
 
     /// When `go`'s buffer is empty, the worker calls `readable` on the underlying `PipeReader` and reads from it only if `readable` returns `Ok(true)`.
     fn with_readable(ends: StepEnds, readable: Readable) -> io::Result<Self> {
+        Self::over(ends, readable, |pipes| pipes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observed(ends: StepEnds, looked: Looked) -> io::Result<Self> {
+        Self::over(ends, Box::new(readable), |peer| Observed { peer, looked })
+    }
+
+    fn over<P: Peer>(
+        ends: StepEnds,
+        readable: Readable,
+        peer: impl FnOnce(Pipes) -> P,
+    ) -> io::Result<Self> {
         let (go, ready) = ends.ends();
-        let packet = packet_bytes(LinuxPlatform.page_size())?;
-        for fd in [go.as_raw_fd(), ready.as_raw_fd()] {
+        let fds = [go.as_raw_fd(), ready.as_raw_fd()];
+        let (go, ready) = (Arc::new(go), Arc::new(Mutex::new(Some(ready))));
+        let unblocked = |fd| {
             // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
             let set = unsafe {
                 match libc::fcntl(fd, libc::F_GETFL) {
@@ -264,17 +426,27 @@ impl Step {
                     flags => libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK),
                 }
             };
-            if set < 0 {
-                return Err(io::Error::last_os_error());
+            match set {
+                set if set < 0 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
             }
+        };
+        let set = fds.into_iter().try_for_each(unblocked);
+        let made = set.and_then(|()| Closer::of(&ready)).and_then(|closer| {
+            let mut step = Self::apart(peer(Pipes {
+                go: go.clone(),
+                unmatched: Vec::new(),
+                ready: ready.clone(),
+                line: None,
+                readable,
+            }))?;
+            step.closer = Some(closer);
+            Ok(step)
+        });
+        if made.is_err() {
+            std::mem::forget((go, ready));
         }
-        let go = BufReader::with_capacity(packet, go);
-        Self::apart(Pipes {
-            go,
-            ready,
-            line: None,
-            readable,
-        })
+        made
     }
 
     pub(crate) fn apart(mut peer: impl Peer) -> io::Result<Self> {
@@ -297,7 +469,7 @@ impl Step {
                     Ask::End => break,
                 }
             }
-            // A stalled peer can block even `O_NONBLOCK` I/O, so the worker retains both pipe ends until the blocked call returns.
+            // `Step::end` reads the reply channel's disconnect as the end of the worker's pipe calls, so `peer` drops first.
             drop(peer);
             drop(answers);
         }))?;
@@ -306,7 +478,23 @@ impl Step {
             looks,
             look: Look::Idle,
             ended,
+            closer: None,
         })
+    }
+
+    /// `end` signals the worker to stop and drops [`Closer`]'s `close`. One monotonic [`WATCH`] deadline bounds the wait for both pipes to close. Later calls return `Ok` immediately.
+    pub(crate) fn end(&mut self) -> Result<(), Cut> {
+        let until = Instant::now() + WATCH;
+        if self.ended.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let _ = self.asks.try_send(Ask::End);
+        let closed = self.closer.take().map(|closer| {
+            drop(closer.close);
+            closer.closed
+        });
+        let ended = gone(&self.looks, until) && closed.is_none_or(|closed| gone(&closed, until));
+        ended.then_some(()).ok_or_else(|| Cut::new(STEP_HELD))
     }
 
     fn ask(&mut self, ask: Ask) -> Result<(), Cut> {
@@ -335,18 +523,26 @@ impl Step {
 
 impl Drop for Step {
     fn drop(&mut self) {
-        self.ended.store(true, Ordering::Release);
-        let _ = self.asks.try_send(Ask::End);
-        let until = Instant::now() + WATCH;
-        while let Some(left) = until.checked_duration_since(Instant::now()) {
-            if self.looks.recv_timeout(left).is_err() {
-                break;
-            }
-        }
+        let _ = self.end();
     }
 }
 
-/// The worker writes `word\n` to `ready` and matches that line across reads from `go`, retaining trailing bytes for the next phase. `released` returns `step` if a look is pending at entry. It calls `reading` before requesting the write and after each `looked` call. A missing clock value yields `clock`; a value at or above `limit_us` yields `limit`. Each new look has a [`WATCH`] reply timeout. After a timeout, `released` waits for the same reply in `POLL` intervals. Each wait also uses the greater of [`FLOOR`] and the remaining time as an upper bound. After a partial match, zero progress, or a timeout, `released` calls `turn` once before `reading`. `Interrupted` and `WouldBlock` reads are zero progress. A complete match yields `Ok(())`; other read errors, write errors, `readable` errors, EOF, and mismatches yield `step`. An error from the following `reading` takes precedence over either result.
+/// `gone` discards messages from `from` until its senders disconnect or `until` passes. It returns `true` on disconnect.
+fn gone<T>(from: &Receiver<T>, until: Instant) -> bool {
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        if matches!(from.recv_timeout(left), Err(RecvTimeoutError::Disconnected)) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn ended_behind(why: String, step: Option<&mut Step>) -> String {
+    let ended = step.map_or(Ok(()), Step::end);
+    Cut::new(why).behind(ended).what
+}
+
+/// The worker writes `word\n` to `ready` and matches that line across reads from `go`, retaining trailing bytes for the next phase. `released` returns `step` if a look is pending at entry. It calls `reading` before requesting the write and after each `looked` call. A missing clock value yields `clock`; a value at or above `limit_us` yields `limit`. Each new look has a [`WATCH`] reply timeout. After a timeout, `released` waits for the same reply in `POLL` intervals. Each wait also uses the greater of [`FLOOR`] and the remaining time as an upper bound. After a partial match, zero progress, or a timeout, `released` calls `turn` once before `reading`. `Interrupted` and `WouldBlock` reads are zero progress. A complete match yields `Ok` of the reading taken before the write, the wait's opening reading; other read errors, write errors, `readable` errors, EOF, and mismatches yield `step`. An error from the following `reading` takes precedence over either result.
 ///
 /// When less than [`FLOOR`] remains, `released` can request a reply timeout longer than the remaining time. Repeated zero-progress replies, as on a named pipe that no writer has opened, yield `limit` when `clock` reaches `limit_us`. The starter may read `word\n` from `ready` even after `released` returns an error.
 pub(crate) fn released(
@@ -354,18 +550,19 @@ pub(crate) fn released(
     word: &str,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
     turn: &mut dyn FnMut(),
-) -> Result<(), Cut> {
+) -> Result<u64, Cut> {
     let line = format!("{word}\n").into_bytes();
     let whole = line.len();
     if step.look == Look::Owed {
         return Err(Cut::new("step"));
     }
-    let mut at = reading(clock, limit_us)?;
+    let opened_us = reading(clock, limit_us)?;
+    let mut at = opened_us;
     step.ask(Ask::Say(line))?;
     let mut heard = 0;
     let ended = loop {
         match step.looked(heard, until(Some(at), limit_us).max(FLOOR)) {
-            Ok(Some(got)) if heard + got == whole => break Ok(()),
+            Ok(Some(got)) if heard + got == whole => break Ok(opened_us),
             Ok(Some(got)) => heard += got,
             Ok(None) => {}
             Err(cut) => break Err(cut),
@@ -382,7 +579,10 @@ struct Gate<'g, C> {
     samples: &'g mut Samples,
     commanded: Option<(&'static str, u64)>,
     command: Option<Result<u64, Cut>>,
+    warm_s: Option<u64>,
 }
+
+const UNOBSERVED: &str = "open: no attach reading";
 
 impl<C: FnMut() -> Option<u64>> Attach for Gate<'_, C> {
     fn admit(&mut self) -> Result<(), Cut> {
@@ -404,6 +604,42 @@ impl<C: FnMut() -> Option<u64>> Attach for Gate<'_, C> {
         });
         self.command = Some(read);
     }
+
+    /// With `warm_s` unset, `turn` returns `Turn::Patience` before reading the clock. With `warm_s` set, `turn` computes a deadline `warm_s` seconds after the `command` reading. A missing or failed `command` or deadline overflow yields `Turn::Cut` before the clock read. Otherwise, `turn` calls [`reading`] once and propagates any cut as `Turn::Cut`. A successful reading below the deadline yields `Turn::Taken`; at or past the deadline, `turn` returns `Turn::Over`.
+    fn turn(&mut self) -> Turn {
+        let Some(span_s) = self.warm_s else {
+            return Turn::Patience;
+        };
+        let until = match &self.command {
+            Some(Ok(command_us)) => after(*command_us, span_s),
+            Some(Err(cut)) => Err(cut.clone()),
+            None => Err(Cut::new(UNOBSERVED)),
+        };
+        let within = until.and_then(|until| Ok(reading(self.clock, self.limit_us)? < until));
+        match within {
+            Ok(true) => Turn::Taken,
+            Ok(false) => Turn::Over,
+            Err(cut) => Turn::Cut(cut),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn gate_turn(
+    clock: &mut impl FnMut() -> Option<u64>,
+    limit_us: u64,
+    command: Option<Result<u64, Cut>>,
+    warm_s: Option<u64>,
+) -> Turn {
+    let mut gate = Gate {
+        clock,
+        limit_us,
+        samples: &mut Samples::bounded(0),
+        commanded: None,
+        command,
+        warm_s,
+    };
+    gate.turn()
 }
 
 fn admitting<'c>(
@@ -433,12 +669,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         reading(&mut self.clock, self.plan.limit_us)
     }
 
-    /// `waited` returns at once on the ungated path. On the gated path it holds the run at `word` until the starter releases it, reading the clock each turn.
-    fn waited(&mut self, word: &str, turn: &mut dyn FnMut()) -> Result<(), Cut> {
+    /// `waited` returns `None` at once on the ungated path. On the gated path it holds the run at `word` until the starter releases it, reading the clock each turn, and returns the wait's opening reading.
+    fn waited(&mut self, word: &str, turn: &mut dyn FnMut()) -> Result<Option<u64>, Cut> {
         let Some(step) = self.step.as_deref_mut() else {
-            return Ok(());
+            return Ok(None);
         };
-        released(step, word, (&mut self.clock, self.plan.limit_us), turn)
+        released(step, word, (&mut self.clock, self.plan.limit_us), turn).map(Some)
     }
 
     /// `stepped` waits at `word` with `tenure` open and steps the rig between looks; a cut stops the tenure.
@@ -454,7 +690,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let mut out = Vec::with_capacity(EVENTS);
         let (volume, _) = tenure.parts();
         let waited = self.waited(word, &mut || idle(rig, volume, &mut out));
-        live(rig, tenure, waited).map(|(tenure, ())| tenure)
+        live(rig, tenure, waited).map(|(tenure, _)| tenure)
     }
 
     fn open<'s, 'a, R: CellRig<'a>>(
@@ -462,6 +698,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         rig: &mut R,
         storages: &'s Storages,
         commanded: Option<(&'static str, u64)>,
+        warm_s: Option<u64>,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
         let mut gate = Gate {
             clock: &mut self.clock,
@@ -469,10 +706,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             samples: &mut self.samples,
             commanded,
             command: None,
+            warm_s,
         };
         let shape = &self.plan.shape;
-        let dir = self.held.as_deref().unwrap_or(&self.dir);
-        let (record, tenure) = open(rig, dir, shape, storages, &mut gate);
+        let (record, tenure) = open(rig, self.place.path(), shape, storages, &mut gate);
         let command = gate.command;
         let refused = match &record.reason {
             Some(reason) => format!("open refused {} {reason}", record.reason_code),
@@ -481,11 +718,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let cut = record.cut.clone();
         let unproven = record.unproven;
         let stopped = (record.stop.as_deref()).map_or(Ok(()), |stop| Err(Cut::new(stop)));
+        self.peaks.push(warm_reads_peak(&record, tenure.as_ref()));
         self.opens.push(record);
         match (tenure, command) {
             (Some(tenure), Some(Ok(command_us))) => Ok((tenure, command_us)),
             (Some(tenure), Some(Err(cut))) => Err(halt(rig, tenure, cut)),
-            (Some(tenure), None) => Err(halt(rig, tenure, Cut::new("open: no attach reading"))),
+            (Some(tenure), None) => Err(halt(rig, tenure, Cut::new(UNOBSERVED))),
             (None, command) => {
                 let observed = command.and_then(|read| read.err());
                 let mut cut = cut.or(observed).unwrap_or_else(|| Cut::new(refused));
@@ -535,7 +773,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ends: Ends::AtPoll,
         };
         let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
-        let ran = run(
+        let ahead = processor();
+        let ran = counted(
             &mut ops,
             &mut self.clock,
             (rows, &shape.classes),
@@ -543,17 +782,31 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             bounds,
             &mut |sample| samples.take(sample),
         );
+        let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
         let drained = ops.drained();
+        let written = ops.written();
         drop(ops);
         self.drained.push((span.phase, drained));
+        self.written.push((span.phase, written));
         let ended = match ran {
-            Ok(end_us) => {
+            Ok((end_us, turns)) => {
                 let closed = match span.phase {
                     "saturation" => samples.end_compared(end_us, &|key| compared(tape, plan, key)),
                     _ => samples.end(end_us),
                 };
+                if let (Ok(()), Some(spanned)) = (&closed, samples.spanned(span.phase)) {
+                    let busy = Busy {
+                        turns,
+                        span_us: spanned.end_us.saturating_sub(spanned.begin_us),
+                        cpu_ns,
+                        owner_cpu_ns,
+                    };
+                    self.busy.push((span.phase, busy));
+                }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
             }
+            // A cut tries to write the phase's staged rows and leaves the phase open either way, so the samples
+            // text ends with that phase's opening line followed by any rows already written.
             Err(cut) => Err(unwritten(cut, samples.rows())),
         };
         live(rig, tenure, ended).map(|(tenure, ())| tenure)
@@ -628,9 +881,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.now()?;
         let limit_us = self.plan.limit_us;
         let mut admit = admitting(&mut self.clock, limit_us);
-        match &self.held {
-            Some(held) => zero_held(rig, held, &self.plan.shape, &mut admit),
-            None => zero(rig, &self.dir, &self.plan.shape, &mut admit),
+        match &self.place {
+            Place::Held(held) => zero_held(rig, held, &self.plan.shape, &mut admit),
+            Place::Named(dir) => zero(rig, dir, &self.plan.shape, &mut admit),
         }
     }
 
@@ -644,7 +897,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.waited("load", &mut || {})?;
         self.now()?;
         let storages = Storages::default();
-        let (tenure, _) = self.open(rig, &storages, None)?;
+        let (tenure, _) = self.open(rig, &storages, None, None)?;
         let (tenure, _) = self.begin(rig, tenure, "load")?;
         let tenure = self.timed(rig, tenure, tape.load(), Mode::Closed, whole)?;
 
@@ -671,12 +924,18 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         clean_stop(rig, tenure, &mut admitting(&mut self.clock, plan.limit_us))?;
         drop(storages);
 
-        self.waited("restart", &mut || {})?;
+        let stopped_us = self.waited("restart", &mut || {})?;
         let begin_us = self.now()?;
+        self.restart_wait_us = match stopped_us {
+            Some(at) => Some(begin_us.checked_sub(at).ok_or_else(|| Cut::new("clock"))?),
+            None => None,
+        };
         after(begin_us, plan.restart_span_s)?;
         let storages = Storages::default();
         let restart = Some(("restart", begin_us));
-        let (tenure, command_us) = self.open(rig, &storages, restart)?;
+        // The warm-load gate measures `plan.restart_span_s` from `command_us`. A successful clock reading at or past that deadline yields `Turn::Over`.
+        let span_s = Some(plan.restart_span_s);
+        let (tenure, command_us) = self.open(rig, &storages, restart, span_s)?;
         let (tenure, until) = live(rig, tenure, after(command_us, plan.restart_span_s))?;
         let replay = Mode::Open {
             begin_us: command_us,
@@ -693,7 +952,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         after(begin_us, plan.refill_cap_s)?;
         let storages = Storages::default();
         let refill = Some(("refill", begin_us));
-        let (tenure, command_us) = self.open(rig, &storages, refill)?;
+        let (tenure, command_us) = self.open(rig, &storages, refill, None)?;
         let (tenure, cap) = live(rig, tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
@@ -739,8 +998,11 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     run: &mut Runner<'_, C>,
 ) -> Result<(), Cut> {
     run.fitted()?;
-    run.dir = bench.admits(&run.dir)?;
-    run.held = bench.held();
+    let admitted = bench.admits(run.place.path())?;
+    run.place = match bench.held() {
+        Some(held) => Place::Held(held),
+        None => Place::Named(admitted),
+    };
     bench.over(run, Stretch::Zero)?;
     bench.draw(SERVE_OPENS)?;
     bench.over(run, Stretch::Serve)?;
@@ -750,6 +1012,7 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
 }
 
 /// `five_phases` checks `tape` against `plan`, then runs load, steady, saturation, restart and refill in order over `bench`, with a zeroing and a session draw ahead of the load and ahead of the refill. `Ran.cut` names the step that ended the run early, and `Ran.opens` holds every open record in order, refusals included.
+#[cfg(test)]
 pub(crate) fn five_phases<'a, B: Bench<'a>>(
     bench: &mut B,
     dir: &Path,
@@ -760,7 +1023,7 @@ pub(crate) fn five_phases<'a, B: Bench<'a>>(
     gated(bench, dir, plan, tape, clock, None)
 }
 
-/// `gated` is [`five_phases`] with a gate: where `step` is given, the run waits through [`released`] at each word of [`PHASES`]. The load's wait stands behind the first zeroing and its draw, ahead of the open; the steady's and the saturation's ahead of their opening readings with the tenure open; the restart's behind the clean stop ahead of its first reading; the refill's behind the second zeroing and its draw, ahead of its first reading.
+/// `gated` is [`five_phases`] with a gate: where `step` is given, the run waits through [`released`] at each word of [`PHASES`]. The load's wait stands behind the first zeroing and its draw, ahead of the open; the steady's and the saturation's ahead of their opening readings with the tenure open; the restart's behind the clean stop ahead of its first reading; the refill's behind the second zeroing and its draw, ahead of its first reading. Behind the last stretch or the cut, `gated` calls [`Step::end`] and adds its error to `Ran.cut`.
 pub(crate) fn gated<'a, B: Bench<'a>>(
     bench: &mut B,
     dir: &Path,
@@ -775,29 +1038,45 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         return Ran {
             samples,
             opens,
+            peaks: Vec::new(),
             drained: Vec::new(),
-            cut: Some(Cut::new("concurrency")),
+            written: Vec::new(),
+            restart_wait_us: None,
+            busy: Vec::new(),
+            cut: Some(Cut::new("concurrency").behind(step.map_or(Ok(()), Step::end))),
         };
     };
     let mut runner = Runner {
-        dir: dir.to_owned(),
-        held: None,
+        place: Place::Named(dir.to_owned()),
         plan,
         tape,
         slots,
         clock: forward(clock),
         samples,
         opens,
+        peaks: Vec::new(),
         step,
         drained: Vec::new(),
+        written: Vec::new(),
+        restart_wait_us: None,
+        busy: Vec::new(),
     };
     let cut = (runner.samples.header(tape.header(), &plan.run))
         .and_then(|()| ordered(bench, &mut runner))
         .err();
+    let ended = runner.step.as_deref_mut().map_or(Ok(()), Step::end);
+    let cut = match cut {
+        Some(cut) => Some(cut.behind(ended)),
+        None => ended.err(),
+    };
     Ran {
         samples: runner.samples,
         opens: runner.opens,
+        peaks: runner.peaks,
         drained: runner.drained,
+        written: runner.written,
+        restart_wait_us: runner.restart_wait_us,
+        busy: runner.busy,
         cut,
     }
 }

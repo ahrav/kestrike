@@ -1,0 +1,482 @@
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+use super::{REWRITE, form_problem};
+use crate::environ::Environ;
+use crate::json;
+use crate::paths::tests::Scratch;
+use crate::selector::registry::MAX_REGISTRY_DEPTH;
+use crate::selector::{CATALOG, Error};
+
+const BASELINE: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// Four records as the layout writes them. A record's members stand in the order it holds them:
+/// `controls` follows `tests` in the first.
+const FIRST: &str = r#"    {
+      "id": "a-first",
+      "property": "P-1",
+      "tests": [
+        "net::a_case"
+      ],
+      "controls": []
+    }"#;
+const SECOND: &str = r#"    {
+      "id": "b-second",
+      "invariant": "a caf\u00e9 keeps \u2019one\u2019 key",
+      "tests": []
+    }"#;
+const THIRD: &str = r#"    {
+      "id": "c-third",
+      "tests": []
+    }"#;
+const FOURTH: &str = r#"    {
+      "id": "d-fourth",
+      "tests": []
+    }"#;
+
+/// A catalog of `records` in the layout, with its final line feed. The layout writes an empty
+/// list as `[]` on its member's line.
+fn catalog(records: &[&str]) -> String {
+    let records = if records.is_empty() {
+        "[]".to_owned()
+    } else {
+        format!("[\n{}\n  ]", records.join(",\n"))
+    };
+    format!("{{\n  \"baseline\": \"{BASELINE}\",\n  \"records\": {records}\n}}\n")
+}
+
+fn formed() -> String {
+    catalog(&[FIRST, SECOND, THIRD, FOURTH])
+}
+
+/// The instruction that stands beside the line in every refusal that holds it.
+const CLEAN_HOME: &str = "run this command with `HOME` set for this invocation to a directory \
+                          containing no `.jq`; if you cannot ensure that, do not run it or \
+                          install its output";
+
+/// The words of a refusal of the order or of the layout behind what it found. `form_problem` is
+/// given no tree, so they end with the text the line is run on.
+fn cure() -> String {
+    format!(
+        "; {CATALOG} holds its records in the order of their ids, each member and each item on a \
+         line of its own: write the output of `{REWRITE}` to a separate new file, never onto its \
+         own input and with no option that sorts keys, and move that file into the catalog's \
+         place once `jq` has exited 0; {CLEAN_HOME}; run the line on the text that was judged \
+         and on no other"
+    )
+}
+
+fn judged(text: &str) -> Option<String> {
+    form_problem(text)
+        .unwrap_or_else(|error| panic!("the text is judged: {error:?}"))
+        .map(|problem| problem.to_string())
+}
+
+fn refusal(text: &str) -> String {
+    judged(text).unwrap_or_else(|| panic!("the text is refused: {text}"))
+}
+
+#[test]
+fn a_catalog_in_the_layout_with_its_records_in_the_order_of_their_ids_passes() {
+    assert_eq!(judged(&formed()), None);
+    assert_eq!(judged(&catalog(&[])), None);
+}
+
+/// A tracked path that the tree's attributes do not name.
+const UNNAMED: &str = "verification/control-less.json";
+
+/// The rule judges the bytes of the catalog's file, so a checkout must hold the bytes of the
+/// committed blob. A Git set to convert line endings writes a text file's lines with `\r\n`, which
+/// the rule refuses at line 1 with a line of `jq` that cures nothing, since the blob stands in the
+/// form. The tree's attributes take the catalog out of that conversion, leave its `diff` and
+/// `merge` attributes as they were, and name no other path. Git answers here by the tree's rules
+/// alone: it runs from the checkout's top with no inherited variable of its own, with the global
+/// and system configuration read from `/dev/null`, with no system and no user attribute rules,
+/// and with the directory of an empty scratch repository in the place of the clone's, whose
+/// `info/attributes` would outrank the tree's file.
+#[test]
+fn git_converts_no_line_ending_of_the_catalog_s_file_and_names_no_other_path() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch = Scratch::new("selector-catalog-attributes");
+    let mut environ: Environ = std::env::vars_os()
+        .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_"))
+        .collect();
+    for (name, value) in [
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_SYSTEM", "/dev/null"),
+        ("GIT_ATTR_NOSYSTEM", "1"),
+    ] {
+        environ.push((name.into(), value.into()));
+    }
+    let git = |args: &[&OsStr]| crate::git::output(&environ, args).expect("git starts");
+    let made = git(&["init".as_ref(), "--quiet".as_ref(), scratch.0.as_os_str()]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let mut directory = OsString::from("--git-dir=");
+    directory.push(scratch.0.join(".git"));
+    let mut tree = OsString::from("--work-tree=");
+    tree.push(&top);
+    let mut args: Vec<&OsStr> = vec!["-C".as_ref(), top.as_os_str(), &directory, &tree];
+    args.extend(
+        ["-c", "core.attributesFile=/dev/null", "check-attr"]
+            .iter()
+            .map(OsStr::new),
+    );
+    args.extend(
+        ["text", "diff", "merge", "--", CATALOG, UNNAMED]
+            .iter()
+            .map(OsStr::new),
+    );
+    let asked = git(&args);
+    let answer = String::from_utf8_lossy(&asked.stdout);
+    assert_eq!(
+        (
+            asked.status.code(),
+            String::from_utf8_lossy(&asked.stderr).as_ref()
+        ),
+        (Some(0), ""),
+        "Git answers:\n{answer}"
+    );
+    for attribute in [
+        format!("{CATALOG}: text: unset"),
+        format!("{CATALOG}: diff: unspecified"),
+        format!("{CATALOG}: merge: unspecified"),
+        format!("{UNNAMED}: text: unspecified"),
+    ] {
+        assert!(
+            answer.lines().any(|line| line == attribute),
+            "Git does not answer `{attribute}`; it answers:\n{answer}"
+        );
+    }
+}
+
+#[test]
+fn the_line_of_the_cure_names_the_catalog_s_path() {
+    assert_eq!(
+        REWRITE,
+        format!("LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' {CATALOG}")
+    );
+}
+
+#[test]
+fn records_out_of_order_are_refused_at_the_first_one_out_of_place() {
+    let behind = |record: &str, before: &str| {
+        format!(
+            "the catalog's record '{record}' stands behind '{before}', whose id sorts after its own{}",
+            cure()
+        )
+    };
+    assert_eq!(
+        refusal(&catalog(&[FIRST, THIRD, SECOND, FOURTH])),
+        behind("b-second", "c-third")
+    );
+    assert_eq!(
+        refusal(&catalog(&[SECOND, FIRST, FOURTH, THIRD])),
+        behind("a-first", "b-second")
+    );
+}
+
+/// The order is that of the ids' bytes: an ASCII upper-case letter stands before every ASCII
+/// lower-case one.
+#[test]
+fn the_order_of_the_ids_is_the_order_of_their_bytes() {
+    let upper = THIRD.replace("c-third", "Z-upper");
+    assert_eq!(judged(&catalog(&[&upper, FIRST, SECOND])), None);
+    assert!(
+        refusal(&catalog(&[FIRST, &upper, SECOND]))
+            .starts_with("the catalog's record 'Z-upper' stands behind 'a-first', "),
+    );
+}
+
+/// An id is ordered as the text it stands for and not as its spelling in the file: U+00E9 sorts
+/// behind `z`, where the backslash of its escape would sort before it.
+#[test]
+fn an_escaped_id_is_ordered_by_the_character_it_stands_for() {
+    let plain = THIRD.replace("c-third", "svc-z");
+    let escaped = THIRD.replace("c-third", "svc-\\u00e9");
+    assert_eq!(judged(&catalog(&[&plain, &escaped])), None);
+    assert!(
+        refusal(&catalog(&[&escaped, &plain]))
+            .starts_with("the catalog's record 'svc-z' stands behind 'svc-\u{e9}', "),
+    );
+}
+
+#[test]
+fn two_records_of_one_id_stand_in_order() {
+    let twin = THIRD.replace(
+        "\"tests\": []",
+        "\"tests\": [],\n      \"module\": \"twin\"",
+    );
+    assert_eq!(judged(&catalog(&[FIRST, THIRD, &twin])), None);
+    assert_eq!(judged(&catalog(&[FIRST, &twin, THIRD])), None);
+}
+
+#[test]
+fn a_record_on_one_line_is_refused_at_the_first_line_that_differs() {
+    let line = r#"    {"id": "c-third", "tests": []}"#;
+    assert_eq!(
+        refusal(&catalog(&[FIRST, SECOND, line, FOURTH])),
+        format!(
+            "the catalog's line 17 holds '\"id\": \"c-third\", \"tests\": []}},\\n' where its \
+             layout writes '\\n', from character 6{}",
+            cure()
+        )
+    );
+}
+
+/// A text that is out of order and off the layout is refused for its order.
+#[test]
+fn the_order_is_judged_ahead_of_the_layout() {
+    let line = r#"    {"id": "c-third", "tests": []}"#;
+    assert!(
+        refusal(&catalog(&[FIRST, line, SECOND, FOURTH]))
+            .starts_with("the catalog's record 'b-second' stands behind 'c-third', "),
+    );
+}
+
+#[test]
+fn a_list_on_one_line_is_refused_at_its_line() {
+    let listed = FIRST.replace(
+        "\"tests\": [\n        \"net::a_case\"\n      ],",
+        "\"tests\": [\"net::a_case\"],",
+    );
+    assert_ne!(listed, FIRST);
+    assert_eq!(
+        refusal(&catalog(&[&listed, SECOND, THIRD, FOURTH])),
+        format!(
+            "the catalog's line 7 holds '\"net::a_case\"],\\n' where its layout writes '\\n', \
+             from character 17{}",
+            cure()
+        )
+    );
+}
+
+/// A refusal shows 48 code points of a line from the first that differs, and three dots behind
+/// a line it cut.
+#[test]
+fn a_refusal_shows_a_long_line_cut() {
+    let long = "x".repeat(60);
+    let line = format!(r#"    {{"id": "c-third", "tests": [], "reference": "{long}"}}"#);
+    let found = refusal(&catalog(&[FIRST, SECOND, &line, FOURTH]));
+    let shown = format!(
+        "the catalog's line 17 holds '\"id\": \"c-third\", \"tests\": [], \"reference\": \"{}'... \
+         where its layout writes '\\n', from character 6; ",
+        "x".repeat(4)
+    );
+    assert!(found.starts_with(&shown), "{found}");
+}
+
+#[test]
+fn a_catalog_without_its_final_line_feed_or_with_two_is_refused() {
+    let formed = formed();
+    let bare = formed.strip_suffix('\n').expect("the final line feed");
+    assert_eq!(
+        refusal(bare),
+        format!(
+            "the catalog's line 26 holds '' where its layout writes '\\n', from character 2{}",
+            cure()
+        )
+    );
+    assert_eq!(
+        refusal(&format!("{formed}\n")),
+        format!(
+            "the catalog's line 27 holds '\\n' where its layout writes '', from character 1{}",
+            cure()
+        )
+    );
+}
+
+/// `jq` reads a file `.jq` of its user's home directory ahead of the line's program, and a
+/// definition of `sort_by/1` there replaces the built-in while `jq` exits 0, so the line can drop
+/// a record. A refusal that holds the line therefore holds, right behind the sentence of the line,
+/// the instruction to run it under a home with no such file: the order's refusal and the layout's.
+#[test]
+fn a_refusal_that_holds_the_line_says_to_run_it_with_a_home_that_holds_no_jq_file() {
+    let beside = format!(
+        "`{REWRITE}` to a separate new file, never onto its own input and with no option that \
+         sorts keys, and move that file into the catalog's place once `jq` has exited 0; run \
+         this command with `HOME` set for this invocation to a directory containing no `.jq`; \
+         if you cannot ensure that, do not run it or install its output; "
+    );
+    let line = r#"    {"id": "c-third", "tests": []}"#;
+    for text in [
+        catalog(&[FIRST, THIRD, SECOND, FOURTH]),
+        catalog(&[FIRST, SECOND, line, FOURTH]),
+    ] {
+        let found = refusal(&text);
+        assert!(found.contains(&beside), "{found}");
+    }
+}
+
+/// The layout writes U+00E9 as its escape, so the character itself is a difference of its line.
+#[test]
+fn a_character_written_raw_where_the_layout_escapes_it_is_refused() {
+    let raw = SECOND.replace("caf\\u00e9", "caf\u{e9}");
+    assert_ne!(raw, SECOND);
+    assert_eq!(
+        refusal(&catalog(&[FIRST, &raw, THIRD, FOURTH])),
+        format!(
+            "the catalog's line 14 holds '\u{e9} keeps \\\\u2019one\\\\u2019 key\",\\n' where its \
+             layout writes '\\\\u00e9 keeps \\\\u2019one\\\\u2019 key\",\\n', from character 26{}",
+            cure()
+        )
+    );
+}
+
+#[test]
+fn a_deeper_indentation_is_refused_at_the_first_member() {
+    let four = formed().replace("\n  ", "\n    ");
+    let found = refusal(&four);
+    assert!(
+        found.starts_with("the catalog's line 2 holds '  \"baseline\": ")
+            && found.contains("'... where its layout writes '\"baseline\": ")
+            && found.contains("'..., from character 3; "),
+        "{found}"
+    );
+}
+
+#[test]
+fn a_text_with_no_records_to_order_is_refused_for_what_it_lacks() {
+    assert_eq!(
+        refusal("{\"records\": [}"),
+        "the catalog is no JSON at byte 13: expected a value"
+    );
+    for text in ["[]\n", "{}\n", "{\n  \"records\": {}\n}\n"] {
+        assert_eq!(refusal(text), "the catalog holds no list of records");
+    }
+    let nameless = THIRD.replace("\"id\": \"c-third\"", "\"id\": 3");
+    for record in [nameless.as_str(), "    []"] {
+        assert_eq!(
+            refusal(&catalog(&[FIRST, record, FOURTH])),
+            "the catalog's record 1 holds no text id to sort it by"
+        );
+    }
+}
+
+/// The line of `jq` keeps a number as the file spells it, and the layout writes its shortest
+/// spelling: a number is refused for itself, in the layout's spelling too, and the refusal holds
+/// no line.
+#[test]
+fn a_number_is_refused_with_no_line_of_the_cure() {
+    let number = "a number, which `jq` keeps as the file spells it where the layout writes its \
+                  shortest spelling: the form holds texts, lists, maps, true, false and null";
+    for spelled in ["3", "1.000", "1E+2", "-0", "NaN", "Infinity"] {
+        let counted = THIRD.replace(
+            "\"tests\": []",
+            &format!("\"tests\": [],\n      \"count\": {spelled}"),
+        );
+        assert_eq!(
+            refusal(&catalog(&[FIRST, SECOND, &counted, FOURTH])),
+            format!("the catalog's record 2 holds {number}"),
+            "{spelled}"
+        );
+    }
+    let beside = formed().replace("  \"records\": [", "  \"revision\": 7,\n  \"records\": [");
+    assert_eq!(
+        refusal(&beside),
+        format!("the catalog holds, beside its records, {number}")
+    );
+}
+
+/// `jq` writes a lone surrogate as another character, so the line would change the value.
+#[test]
+fn a_lone_surrogate_is_refused_with_no_line_of_the_cure() {
+    let surrogate =
+        "a lone surrogate in a text or in a member's name, which `jq` writes as another character";
+    for member in ["\"note\": \"\\ud800\"", "\"\\udfff\": \"note\""] {
+        let noted = THIRD.replace("\"tests\": []", &format!("\"tests\": [],\n      {member}"));
+        assert_eq!(
+            refusal(&catalog(&[FIRST, SECOND, &noted, FOURTH])),
+            format!("the catalog's record 2 holds {surrogate}"),
+            "{member}"
+        );
+    }
+}
+
+/// `jq` keeps the last of two members of one name and drops the others, so the line would lose
+/// a value: the repeat is refused for itself, out of order and off the layout as it may be.
+#[test]
+fn a_repeated_member_is_refused_with_no_line_of_the_cure() {
+    let twice = THIRD.replace(
+        "\"tests\": []",
+        "\"tests\": [\n        \"net::one\"\n      ],\n      \"tests\": [\n        \"net::other\"\n      ]",
+    );
+    let repeated = "the catalog repeats the member 'tests' of one object; keep one of them by \
+                    hand, since `jq` keeps the last and drops the others";
+    for records in [
+        [FIRST, SECOND, twice.as_str(), FOURTH],
+        [FIRST, twice.as_str(), SECOND, FOURTH],
+    ] {
+        assert_eq!(refusal(&catalog(&records)), repeated);
+    }
+}
+
+/// A record of the id `c-third` whose member `deep` holds empty lists nested on one line, so that
+/// the catalog that holds it nests `levels` deep: the document, its list of records and the
+/// record are the first three levels. The catalog is off the layout at that member's line.
+fn nested(levels: usize) -> String {
+    let lists = levels - 3;
+    format!(
+        "    {{\n      \"id\": \"c-third\",\n      \"deep\": {}{}\n    }}",
+        "[".repeat(lists),
+        "]".repeat(lists)
+    )
+}
+
+/// A text at the depth to which the check loads a catalog is one the line can cure: its refusal
+/// of the layout holds the line.
+#[test]
+fn a_text_at_the_depth_the_check_loads_keeps_the_line_of_the_cure() {
+    let found = refusal(&catalog(&[
+        FIRST,
+        SECOND,
+        &nested(MAX_REGISTRY_DEPTH),
+        FOURTH,
+    ]));
+    assert!(found.starts_with("the catalog's line 19 holds "), "{found}");
+    assert!(found.ends_with(&cure()), "{found}");
+}
+
+/// One level deeper, a build of `jq` writes a marker in a value's place and exits 0, so the same
+/// text gets a refusal that names the depth and holds no line. Written in the layout it passes:
+/// the depth is refused only where the line would be given.
+#[test]
+fn a_text_one_level_deeper_than_the_check_loads_gets_no_line_of_the_cure() {
+    let deeper = catalog(&[FIRST, SECOND, &nested(MAX_REGISTRY_DEPTH + 1), FOURTH]);
+    assert_eq!(
+        refusal(&deeper),
+        "the catalog nests past 256 levels of lists and maps, the depth `check` loads; bring it \
+         within that depth by hand, since a build of `jq` writes a marker in the place of a \
+         deeper value"
+    );
+    let document = json::parse(&deeper).expect("the text is JSON");
+    let formed = format!("{}\n", json::indented_in_order(&document));
+    assert_eq!(judged(&formed), None);
+}
+
+/// A list of short items nested 200 deep has a layout a hundred times its text. Under a limit
+/// that the reading fits and the layout does not, the judgment is a fault that the check reports,
+/// where a writer with no way to refuse would end the process.
+#[test]
+fn a_layout_that_finds_no_room_is_a_fault() {
+    let items = vec!["\"x\""; 10_000].join(",");
+    let text = format!(
+        "{{\"records\":[],\"notes\":{}{items}{}}}",
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    let found = crate::heap::limited(1 << 20, || form_problem(&text));
+    let Err(Error::Fault(words)) = found else {
+        panic!("{found:?}");
+    };
+    let words = words.to_string();
+    assert!(
+        words.starts_with("the catalog's form is not judged: ")
+            && words.ends_with(" more bytes do not fit in memory"),
+        "{words}"
+    );
+    assert!(refusal(&text).starts_with("the catalog's line 1 holds "));
+}

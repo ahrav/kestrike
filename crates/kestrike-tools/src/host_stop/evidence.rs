@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::files::{Files, Links, proc_path};
+use super::files::{Files, Links, proc_path, within};
 
 /// The exclusive `flock` of a directory, held until the value drops.
 #[derive(Debug)]
@@ -28,6 +28,14 @@ impl Lock {
         let held = self.held.metadata()?;
         let found = files.lstat(path)?;
         Ok((held.dev(), held.ino()) == (found.dev(), found.ino()))
+    }
+
+    pub fn file_system(&self, files: &impl Files) -> io::Result<u32> {
+        files.file_system(&self.held)
+    }
+
+    pub fn within(&self) -> PathBuf {
+        within(&self.held)
     }
 }
 
@@ -81,6 +89,19 @@ pub fn probe(files: &impl Files, root: &Path) -> Result<(), ProbeError> {
         Ok(())
     } else {
         Err(ProbeError::Unresolved(resolved))
+    }
+}
+
+const TMPFS_MAGIC: u32 = libc::TMPFS_MAGIC as u32;
+/// Linux defines `RAMFS_MAGIC` in `linux/magic.h`.
+const RAMFS_MAGIC: u32 = 0x8584_58f6;
+
+/// tmpfs and ramfs keep their files in memory, so a restart of the host loses every file on them.
+pub fn in_memory(kind: u32) -> Option<&'static str> {
+    match kind {
+        TMPFS_MAGIC => Some("tmpfs"),
+        RAMFS_MAGIC => Some("ramfs"),
+        _ => None,
     }
 }
 

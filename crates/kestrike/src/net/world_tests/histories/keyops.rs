@@ -1409,27 +1409,29 @@ pub(super) fn close_storage(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// marks the check, an admitted operation is the violation its rule names,
 /// and any other refusal leaves the premise unformed.
 fn closed_admits_nothing(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    match publication(world, now, live_deadline(now), FillPublishError::Closed) {
-        Answer::Refused => {}
-        Answer::Published => {
+    let published = match publication(world, now, live_deadline(now), FillPublishError::Closed) {
+        Answer::Refused => false,
+        Answer::Published => true,
+        Answer::Other => return unformed(world, CLOSED_REFUSED),
+    };
+    let fill = world
+        .storage()
+        .begin_fill(&key(2), CacheVersion(0), 2, &mut budget())
+        .map(|attempt| attempt.abort());
+    let closed = world.history.marks.contains(&STORAGE_CLOSED);
+    match fill {
+        Ok(()) if !published || closed => {
+            return fail(world, Obligation::History, ADMITTED_CLOSED);
+        }
+        _ if published => {
             return fail(
                 world,
                 Obligation::History,
                 "a publication after the cache closed",
             );
         }
-        Answer::Other => return unformed(world, CLOSED_REFUSED),
-    }
-    match world
-        .storage()
-        .begin_fill(&key(2), CacheVersion(0), 2, &mut budget())
-    {
         Err(BeginError::Closed) => {}
-        Ok(attempt) => {
-            attempt.abort();
-            return fail(world, Obligation::History, ADMITTED_CLOSED);
-        }
-        Err(_) => return unformed(world, CLOSED_REFUSED),
+        _ => return unformed(world, CLOSED_REFUSED),
     }
     judge_closed_lookup(world, CLOSED_REFUSED)
 }
@@ -1523,6 +1525,13 @@ const K5_OPEN_JUDGED: [Step; 6] = replaced(
     K5_CLOSED,
     "close-storage",
     step("close-skipped", fill_written, removed_step),
+);
+
+/// The owner closes at the `close-storage` step.
+const K5_OPEN_FILL_JUDGED: [Step; 6] = replaced(
+    K5_CLOSED,
+    "close-storage",
+    step("close", fill_written, close_admission),
 );
 
 const K5_OPEN: [Step; 6] = replaced(
@@ -2959,7 +2968,7 @@ const fn cramped(history: History) -> History {
 
 const HALF: &[&str] = &[HALF_RECEIVED];
 
-pub(super) const KEYOPS: [History; 66] = [
+pub(super) const KEYOPS: [History; 67] = [
     keyed(
         "k1-publish-admitted",
         &K1_ADMITTED,
@@ -3205,6 +3214,15 @@ pub(super) const KEYOPS: [History; 66] = [
             Expect::Violation(Obligation::History, "a publication after the cache closed"),
         ),
         FILLED,
+    ),
+    control(
+        keyed(
+            "k5-open-fill-judged-closed",
+            &K5_OPEN_FILL_JUDGED,
+            CLOSED_WITNESSES,
+            Expect::Violation(Obligation::History, ADMITTED_CLOSED),
+        ),
+        &[READER_REGISTERED, "replacement filled", OWNER_CLOSED],
     ),
     keyed(
         "k5-lookup-after-close",
@@ -3615,6 +3633,11 @@ mod tests {
                 "a publication after the cache closed",
             ),
             (
+                "k5-open-fill-judged-closed",
+                History,
+                "a fill admitted after the cache closed",
+            ),
+            (
                 "k5-lookup-judged-open",
                 History,
                 "a lookup answered after the cache closed",
@@ -3864,6 +3887,32 @@ mod tests {
             ("k3-second-fill-beside-written-fill", Expect::Pass),
             ("k3-second-fill-at-publication", Expect::Pass),
             ("k3-second-fill-written-judged-late", granted),
+        ] {
+            let declared = KEYOPS.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(declared.expect, expect, "{name}");
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                assert_eq!(
+                    super::super::tests::first_failure(name, root),
+                    expect.failure(),
+                    "{name} at {root}"
+                );
+                super::super::tests::ends_as_declared_at(declared, root);
+            }
+        }
+    }
+
+    #[test]
+    fn the_closed_storage_and_its_two_controls_end_as_declared_under_pinned_roots() {
+        let published =
+            Expect::Violation(Obligation::History, "a publication after the cache closed");
+        let admitted = Expect::Violation(
+            Obligation::History,
+            "a fill admitted after the cache closed",
+        );
+        for (name, expect) in [
+            ("k5-closed-admits-nothing", Expect::Pass),
+            ("k5-open-judged-closed", published),
+            ("k5-open-fill-judged-closed", admitted),
         ] {
             let declared = KEYOPS.iter().find(|h| h.name == name).expect(name);
             assert_eq!(declared.expect, expect, "{name}");

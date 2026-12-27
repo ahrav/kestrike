@@ -10,15 +10,16 @@ use std::time::{Duration, Instant};
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::judge_quint::{bound_files, minted};
-use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const WITHIN: Duration = Duration::from_secs(300);
-const WORDS: [&str; 13] = [
+const WORDS: [&str; 14] = [
     "trees",
+    "installed",
     "identity",
     "judge",
     "pins",
@@ -46,21 +47,9 @@ fn tree() -> PathBuf {
         .expect("the checkout's top resolves")
 }
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("judge-quint-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+/// `made` makes a scratch directory of this suite under the scratch root.
+fn made() -> Scratch {
+    Scratch::within(scratch_root(), "judge-quint")
 }
 
 struct Ended {
@@ -127,7 +116,7 @@ fn last_line(text: &str) -> &str {
 }
 
 #[test]
-fn help_names_the_thirteen_words_with_nothing_on_standard_error() {
+fn help_names_the_fourteen_words_with_nothing_on_standard_error() {
     let ended = ran(&["-h"], &[]);
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
     let listed = format!("{{{}}}", WORDS.join(","));
@@ -135,7 +124,7 @@ fn help_names_the_thirteen_words_with_nothing_on_standard_error() {
 }
 
 #[test]
-fn a_word_outside_the_thirteen_and_a_word_without_its_arguments_exit_2() {
+fn a_word_outside_the_fourteen_and_a_word_without_its_arguments_exit_2() {
     let rows = [
         (
             vec!["frobnicate"],
@@ -157,6 +146,18 @@ fn a_word_outside_the_thirteen_and_a_word_without_its_arguments_exit_2() {
         (
             vec!["trees", "--node", "", "--modules", "m"],
             "judge-quint: error: trees needs its arguments; see the usage",
+        ),
+        (
+            vec![
+                "installed",
+                "--node",
+                "n",
+                "--apalache",
+                "a",
+                "--modules",
+                "m",
+            ],
+            "judge-quint: error: installed needs its arguments; see the usage",
         ),
         (
             vec!["judge"],
@@ -201,7 +202,7 @@ fn a_word_outside_the_thirteen_and_a_word_without_its_arguments_exit_2() {
 
 #[test]
 fn sources_passes_a_clean_checkout_with_nothing_printed_and_refuses_at_exit_2_with_one_line() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let isolated = [
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
@@ -240,7 +241,7 @@ fn sources_passes_a_clean_checkout_with_nothing_printed_and_refuses_at_exit_2_wi
 
 #[test]
 fn trees_digests_the_two_staged_trees_and_refuses_another_tree_with_one_line() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let (node, modules) = (scratch.0.join("node"), scratch.0.join("modules"));
     for directory in [&node, &modules] {
         fs::create_dir(directory).expect("the tree is made");
@@ -324,12 +325,20 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
             (Some(0), ""),
             "shard {index}"
         );
-        ended.out.lines().map(str::to_owned).collect()
+        let listed = ended.out.strip_suffix('\n');
+        let listed =
+            listed.unwrap_or_else(|| panic!("shard {index}'s listing ends in no line feed"));
+        let names: Vec<String> = listed.split('\n').map(str::to_owned).collect();
+        let named = |name: &String| !name.is_empty() && !name.contains('\r');
+        assert!(
+            names.iter().all(named),
+            "shard {index} lists a line that is no name"
+        );
+        let rising = names.windows(2).all(|pair| pair[0] < pair[1]);
+        assert!(rising, "shard {index}'s names stand in strict name order");
+        names
     };
     let (first, second) = (names("0"), names("1"));
-    let mut sorted = first.clone();
-    sorted.sort();
-    assert_eq!(first, sorted, "a shard's names stand in name order");
     let both: BTreeSet<&String> = first.iter().chain(&second).collect();
     assert_eq!(
         both.len(),
@@ -354,46 +363,33 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
     assert_eq!(both.into_iter().cloned().collect::<BTreeSet<_>>(), declared);
 }
 
-/// `recorded_shard` returns the SHA-256 of the standard output that the replay document's row
-/// `shard_0_lists_its_cases` holds for `shard --shard 0`.
-fn recorded_shard() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/judge_quint_replay_recorded.json");
-    let text = fs::read_to_string(&path).expect("the replay document reads");
-    let Ok(Value::Object(document)) = json::parse_unique(&text) else {
-        panic!("the replay document is no JSON object");
+/// `shard_names` returns the listing of `shard`: the registry's `tests` names of that parity in
+/// name order, each followed by a line feed.
+fn shard_names(shard: usize) -> String {
+    let registry = fs::read_to_string(tree().join("verification/quint/expected.json"))
+        .expect("the registry reads");
+    let Ok(Value::Object(registry)) = json::parse_unique(&registry) else {
+        panic!("the registry is no JSON object");
     };
-    let Some(Value::Array(rows)) = document.get("rows") else {
-        panic!("the replay document holds no rows");
+    let Some(Value::Array(tests)) = registry.get("tests") else {
+        panic!("the registry lists no tests");
     };
-    let digests: Vec<String> = rows
+    let mut names: Vec<String> = tests
         .iter()
-        .filter_map(|row| match row {
-            Value::Object(row)
-                if row.get("name") == Some(&Value::String("shard_0_lists_its_cases".into())) =>
-            {
-                match row.get("stdout") {
-                    Some(Value::Object(stdout)) => match stdout.get("sha256") {
-                        Some(Value::String(digest)) => Some(digest.to_string()),
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            }
-            _ => None,
+        .map(|name| match name {
+            Value::String(name) => name.to_string(),
+            other => panic!("{other:?} is no name"),
         })
+        .filter(|name| crate::judge_quint_words::shard_of(name) == shard)
         .collect();
-    let [digest] = digests.as_slice() else {
-        panic!(
-            "the replay document holds {} rows of shard 0",
-            digests.len()
-        );
-    };
-    digest.clone()
+    names.sort_unstable();
+    names.iter().map(|name| format!("{name}\n")).collect()
 }
 
 #[test]
-fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_recorded() {
-    let scratch = Scratch::new();
+fn a_model_whose_input_text_the_runner_refuses_leaves_the_shard_s_names_as_the_registry_lists_them()
+{
+    let scratch = made();
     let models = scratch.0.join("quint");
     fs::create_dir(&models).expect("the scratch quint directory is made");
     for entry in fs::read_dir(tree().join("quint")).expect("the models list") {
@@ -430,10 +426,11 @@ fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_record
 
     let ended = ran_at(&scratch.0, &["shard", "--shard", "0"], &[]);
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
-    assert_eq!(
-        kestrike_tools::python::hexdigest(ended.out.as_bytes()),
-        recorded_shard()
-    );
+    let unaltered = ran(&["shard", "--shard", "0"], &[]);
+    assert_eq!((unaltered.code, unaltered.err.as_str()), (Some(0), ""));
+    assert!(!unaltered.out.is_empty());
+    assert_eq!(ended.out, unaltered.out);
+    assert_eq!(ended.out, shard_names(0));
 }
 
 #[test]
@@ -537,7 +534,7 @@ fn properties_refuse_missing_and_unreadable_models() {
         matches!(unread.get("unreadable"), Some(Value::String(reason)) if reason.to_string().contains("not-a-model.qnt"))
     );
 
-    let scratch = Scratch::new();
+    let scratch = made();
     let models = scratch.0.join("quint");
     fs::create_dir(&models).unwrap();
     let missing = ran_at(&scratch.0, &["properties", "session.qnt"], &[]);
@@ -562,7 +559,7 @@ fn properties_refuse_missing_and_unreadable_models() {
 /// family's committed traces, so a runner that loads is judged with its constants where both stand.
 #[test]
 fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_its_receipt() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let run = [("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3")];
     let shards: Vec<String> = ["0", "1"]
         .iter()
@@ -726,7 +723,7 @@ fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_
 
 #[test]
 fn derive_prints_one_object_of_receipt_and_report_at_exit_0_for_refused_evidence() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     let ended = ran(
@@ -767,7 +764,7 @@ fn derive_prints_one_object_of_receipt_and_report_at_exit_0_for_refused_evidence
 
 #[test]
 fn judge_writes_the_report_and_the_receipt_and_exits_with_the_reports_code() {
-    let scratch = Scratch::new();
+    let scratch = made();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     let path = evidence.to_str().expect("a UTF-8 path");
@@ -859,7 +856,14 @@ fn the_lane_and_the_workflows_join_start_the_tool_for_each_of_the_judges_words()
     assert_eq!(
         starts,
         [
-            "trees", "judge", "artifact", "shard", "identity", "sources", "sources"
+            "trees",
+            "installed",
+            "judge",
+            "artifact",
+            "shard",
+            "identity",
+            "sources",
+            "sources"
         ]
     );
     let workflow = fs::read_to_string(tree().join(".github/workflows/agent-checks.yml"))

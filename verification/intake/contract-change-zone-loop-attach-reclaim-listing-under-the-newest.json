@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-listing-under-the-newest",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record zone-loop-attach-reclaim in the clause on the End of a stuck entry that binds no instance. Two changes of that end met. One had it read the newest listing of the call, as the fence's End does (ZoneLoop::newest), and wait Unlisted on a survey with no listing of the volume or with one that its source reports late. The other had it ask BIND-LISTED of the survey's listing with the attachment IDs that the steps of its tick read behind the survey, and wait Unlisted where one of them is no instance ID. The end holds both (ZoneLoop::shown in crates/kestrike/src/failover/zone_loop/actuate.rs): it reads a listing only where ZoneLoop::newest gives one, and the listing it reads is the survey's with each later read of the call behind it. The clause read \"since the end that binds an instance reads the newest listing of the call, as the fence's End does (ZoneLoop::newest)\". It reads \"since the end that binds an instance reads a listing only where the call holds a newest one, as the fence's End does (ZoneLoop::newest)\". The clause that begins \"the end of an entry that binds no instance asks the rule of the survey's listing\" stands as it was. Each wait of either change stands.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "Its invariant states the rule in \"since the end that binds an instance reads a listing only where the call holds a newest one\". failover::zone_loop::tests::reclaim::an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_whose_volume_listing_comes_late fails where the end reads the survey's listing with the later reads and asks no newest listing: one run of failover::zone_loop over that variant, 1,687 passed and 2 failed, on an aarch64 host. LIMITS: no case tells the survey's listing with the later reads from the newest listing alone; one run of the same cases over an end that reads the newest listing alone passed all 1,689."
+  }
+}

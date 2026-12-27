@@ -10,8 +10,13 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use super::readers_tests::PLAN;
-use super::support_tests::tape_text;
-use super::{Admission, Client, Decided, Plan, StandIn, Stop, Tape, drive};
+use super::support_tests::{Case, File, ORIGIN_US, Rig, tape_text};
+use super::{Admission, Bound, Client, Decided, Phase, Plan, StandIn, Stop, Tape, drive};
+
+/// The text of `file`, a samples file the cases' reader took.
+fn text(file: &File) -> String {
+    file.lines.iter().map(|line| format!("{line}\n")).collect()
+}
 
 /// The fills of the load of the cases' workload, one decision each.
 const LOADED: usize = 12;
@@ -92,24 +97,30 @@ impl Write for Moving {
     }
 }
 
-/// The file's lines with each phase's stamps counted from the phase's begin.
+/// The file's lines with each phase's stamps counted from the phase's begin, and each opening
+/// and closing line as its word and its stamp alone.
 fn from_begin(text: &str) -> Vec<String> {
     let stamp = |text: &str| text.parse::<u64>().expect("a stamp");
+    // The stamp of a phase line stands ahead of the line's counters.
+    let edge = |text: &str| stamp(text.split_once(',').expect("a phase line's counters").0);
     let mut begin_us = 0;
     let mut lines = Vec::new();
     for line in text.lines() {
         if let Some((phase, begin)) = line.split_once(",\"begin_us\":") {
-            begin_us = stamp(begin.trim_end_matches('}'));
+            begin_us = edge(begin);
             lines.push(format!("{phase} begins"));
         } else if let Some((phase, end)) = line.split_once(",\"end_us\":") {
-            let end_us = stamp(end.trim_end_matches('}'));
+            let end_us = edge(end);
             lines.push(format!("{phase} ends at {}", end_us - begin_us));
         } else if let Some(row) = line.strip_prefix('[') {
             let values = row.trim_end_matches(']').split(',');
             let mut values: Vec<String> = values.map(str::to_owned).collect();
-            // `intended_us`, `start_us`, `end_us` and `attempted_us` of a row.
-            for at in [0, 1, 2, 8] {
-                values[at] = (stamp(&values[at]) - begin_us).to_string();
+            // `intended_us`, `start_us`, `end_us` and `attempted_us` of a row, and its
+            // `engine_us` where the client reported one.
+            for at in [0, 1, 2, 8, 12] {
+                if values[at] != "null" {
+                    values[at] = (stamp(&values[at]) - begin_us).to_string();
+                }
             }
             lines.push(values.join(","));
         } else {
@@ -141,7 +152,7 @@ fn no_span_of_a_phase_holds_the_time_the_samples_file_takes_to_write() {
             ahead: Rc::clone(&client.ahead),
             write_us,
         };
-        let ended = drive(&mut client, &tape, &mut out);
+        let ended = drive(&mut client, &tape, false, None, &mut out);
         assert!(ended.is_ok(), "{ended:?}");
         String::from_utf8(out.out).expect("the samples file is UTF-8")
     };
@@ -151,12 +162,59 @@ fn no_span_of_a_phase_holds_the_time_the_samples_file_takes_to_write() {
     assert_eq!(from_begin(&moving), from_begin(&still));
 }
 
+/// The driver asks the client's counters outside every span. On a rig whose every read of its
+/// counters takes 7 microseconds of its clock, each phase's begin moves by the reads ahead of
+/// it and no stamp moves against its phase's begin: the file's phases, the read-back among
+/// them, hold the spans and the rows of a run whose reads take no time. The rig is asked once
+/// for each of the eight bounds in the file's order, the begin of a phase ahead of every call
+/// of the phase and its end behind the last decision, and the clock at which each call began is
+/// the stamp of the bound's line: the begin's read stands directly behind the call, and the
+/// end's directly ahead of it.
+#[test]
+fn no_span_of_a_phase_holds_a_read_of_the_client_s_counters() {
+    let case = Case::new();
+    let run = |bound_us: u64| {
+        let mut rig = Rig::default();
+        rig.bound_us = bound_us;
+        let file = case.closes(&mut rig);
+        (rig, file)
+    };
+    let ((_, still), (rig, slow)) = (run(0), run(7));
+    assert_ne!(still.lines, slow.lines, "the reads moved the clock");
+    assert_eq!(from_begin(&text(&slow)), from_begin(&text(&still)));
+    let asked: Vec<(Phase, Bound)> = rig
+        .bounds
+        .iter()
+        .map(|(phase, bound, ..)| (*phase, *bound))
+        .collect();
+    let phases = [
+        Phase::Load,
+        Phase::Steady,
+        Phase::ReadBack,
+        Phase::Saturation,
+    ];
+    let expected: Vec<(Phase, Bound)> = phases
+        .into_iter()
+        .flat_map(|phase| [(phase, Bound::Begin), (phase, Bound::End)])
+        .collect();
+    assert_eq!(asked, expected);
+    assert_eq!(slow.edges.len(), 8);
+    for ((_, bound, asked_us, _), edge) in rig.bounds.iter().zip(&slow.edges) {
+        // A begin is read behind the call, which took 7 microseconds, and an end ahead of it.
+        let read_us = match bound {
+            Bound::Begin => asked_us + 7,
+            Bound::End => *asked_us,
+        };
+        assert_eq!(edge.stamp_us + ORIGIN_US, read_us, "{edge:?}");
+    }
+}
+
 #[test]
 fn a_steady_phase_whose_last_intended_send_is_past_the_clock_stops_ahead_of_its_first_request() {
     // The clock jumps to one second below its top in the turn that decides the last fill.
     let mut client = Ahead::new(0, Some((LOADED, u64::MAX - 1_000_000)));
     let mut out = Vec::new();
-    let ended = drive(&mut client, &tape(), &mut out);
+    let ended = drive(&mut client, &tape(), false, None, &mut out);
     assert!(matches!(ended, Err(Stop::Client(_))), "{ended:?}");
     assert_eq!(client.handed, LOADED, "no steady request was admitted");
     let text = String::from_utf8(out).expect("the samples file is UTF-8");
@@ -169,10 +227,11 @@ fn a_saturation_whose_span_ends_past_the_clock_stops_ahead_of_its_first_request(
     // clock's range, and the saturation's span of 1 second behind it does not.
     let mut client = Ahead::new(u64::MAX - 2_500_000, None);
     let mut out = Vec::new();
-    let ended = drive(&mut client, &tape(), &mut out);
+    let ended = drive(&mut client, &tape(), false, None, &mut out);
     assert!(matches!(ended, Err(Stop::Client(_))), "{ended:?}");
     let text = String::from_utf8(out).expect("the samples file is UTF-8");
-    stopped_at_the_opening_of(&text, "saturation", "steady");
+    // The read-back closed ahead of the saturation's opening line.
+    stopped_at_the_opening_of(&text, "saturation", "read_back");
     // Every request the client decided is a row of the load or of the steady phase, or a
     // read-back: the saturation admitted none.
     let rows = text.lines().filter(|line| line.starts_with('[')).count();

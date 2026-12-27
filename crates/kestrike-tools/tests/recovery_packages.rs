@@ -13,8 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use kestrike_tools::temp_dir::make_temp_dir;
-
+use crate::paths::tests::Scratch;
 use crate::pre_push_checks::file_size::started;
 use crate::restart::waitable;
 use crate::scratch_support::scratch_root;
@@ -33,24 +32,6 @@ fn tree() -> PathBuf {
         .join("../..")
         .canonicalize()
         .expect("the checkout's top resolves")
-}
-
-/// `Scratch` owns a directory made under the scratch root and removes its tree on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("recovery-packages-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 fn sized(path: &Path) -> File {
@@ -123,7 +104,7 @@ fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
         bounds.rlim_cur,
         LIMIT + (1 << 16)
     );
-    let scratch = Scratch::new();
+    let scratch = Scratch::within(scratch_root(), "recovery-packages");
     let limited = scratch.0.join("limited");
     let (status, err) = ran(sized(&limited), &scratch.0.join("limited.err"), Some(LIMIT));
     assert_eq!(

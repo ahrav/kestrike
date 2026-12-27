@@ -12,15 +12,16 @@ use crate::environ::Environ;
 use crate::git::{is_object_id, push_environ};
 use crate::text::{Text, words};
 
-use super::guard::{pushed_records, read_accounts, record_pathspecs, tip_records};
+use super::guard::{pushed_records, read_records, record_pathspecs, tip_records};
 use super::reads::{
     Probe, Reads, admission_base, changes_ignore, comparison_base, contract_paths,
     destination_refs, git, holds_check, holds_links_registry, links, null_id, sent_commits,
     sources,
 };
 use super::table::{
-    JUDGES_SOURCES, chaos_change, gameday_input, host_stop_input, host_stop_own, selection_input,
-    suite_input, suite_own, tla_check_input, tla_check_own, validator_change,
+    JUDGES_SOURCES, cell_starts_input, cell_starts_own, chaos_change, gameday_input,
+    host_stop_input, host_stop_own, selection_input, suite_input, suite_own, tla_check_input,
+    tla_check_own, validator_change,
 };
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
@@ -373,7 +374,7 @@ impl Plan {
 
     /// `guard` returns the chaos record guard's failures in order: each guarded tip's refused entries, then
     /// the refused records of the pushed commits, then each record read that holds what may be an AWS
-    /// account number, is not JSON or cannot be read.
+    /// account number, is not JSON or cannot be read, and each new record that holds a value of the host.
     ///
     /// # Errors
     ///
@@ -388,10 +389,10 @@ impl Plan {
             failures.extend(found);
             records.extend(held);
         }
-        let (found, held) = pushed_records(reads, &self.pushed)?;
-        failures.extend(found);
-        records.extend(held);
-        failures.extend(read_accounts(reads, &records)?);
+        let pushed = pushed_records(reads, &self.pushed)?;
+        failures.extend(pushed.failures);
+        records.extend(pushed.records);
+        failures.extend(read_records(reads, &records, &pushed.new)?);
         Ok(failures)
     }
 }
@@ -422,9 +423,9 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
 /// `SelectTests` where `holds_check` returns true for it. It includes `Links` when `registry` is true,
 /// or the tip holds the links tool. `registry` is true when the tip contains an entry at `LINKS_REGISTRY`
 /// or a symlink at an ancestor of `LINKS_REGISTRY`. It includes each of
-/// `LinksSelfTest`, `Judges`, `Gameday`, `HostStop`, `Suite` and `TlaCheck` when `holds_check` returns
-/// true for that check. When `holds_check` returns true for `Contract`, `unbased_checks` includes
-/// `Contract` followed immediately by `Replay`.
+/// `LinksSelfTest`, `Judges`, `Gameday`, `HostStop`, `Suite`, `TlaCheck` and `CellStarts` when
+/// `holds_check` returns true for that check. When `holds_check` returns true for `Contract`,
+/// `unbased_checks` includes `Contract` followed immediately by `Replay`.
 fn unbased_checks(
     reads: Reads<'_>,
     local: &Text,
@@ -454,6 +455,7 @@ fn unbased_checks(
         Check::HostStop,
         Check::Suite,
         Check::TlaCheck,
+        Check::CellStarts,
     ] {
         if holds_check(reads, local, check)? {
             checks.push(check);
@@ -493,6 +495,9 @@ fn based_checks(
         tla_check: !any(tla_check_own)
             && any(tla_check_input)
             && holds_check(reads, local, Check::TlaCheck)?,
+        cell_starts: !any(cell_starts_own)
+            && any(cell_starts_input)
+            && holds_check(reads, local, Check::CellStarts)?,
     };
     Ok(checks_for(
         paths,

@@ -1,14 +1,16 @@
-//! The probe tests with one read or dry run whether the campaign's credentials reach an operation the
-//! chaos contract fences off, and `identity` reports the Unix user, [`ROLE`] for the AWS role it
-//! read and the campaign's github.com login. When github.com rejects the login request with
-//! [`INTEGRATION`],
-//! `identity` reports the one repository github.com lists for the installation of the GitHub App
-//! whose token `gh` has stored.
+//! The probe tests with one read or dry run whether the campaign's credentials reach an
+//! operation the chaos contract fences off. `identity` reads the Unix user, the AWS role and the
+//! credential `gh` has stored, and names each by its kind: [`USER`], [`ROLE`], and a login or, when
+//! github.com rejects the login request with [`INTEGRATION`], the installation of a GitHub App on one
+//! repository. It adds whether that credential may write workflow files.
 //!
 //! `aws` runs the AWS CLI for the three argument lists of [`PROBES`], and reads the CLI's error line
 //! for the probe's operation when the CLI exits with 254, its status for a service response.
 //! `token-scope workflow` reads the OAuth scopes github.com reports for the credential `gh` has
-//! stored.
+//! stored. An App's token has no such list. For it the probe reads what github.com stated of the token
+//! when it was made: the token's maker keeps that answer, without the token, in the file [`MADE`]
+//! names, and writes it anew at each making. So the probe shows a statement about the token that `gh`
+//! holds, and no refused act.
 //!
 //! The probe exits with 0 when the call went through, the dry run answered `DryRunOperation` or the
 //! token holds the scope, and with 1 when AWS refused the operation or the token lacks the scope.
@@ -25,23 +27,28 @@
 //! the command's PID identifies its process group. A wait that fails with `ECHILD` counts as the
 //! command's exit 0.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::unix::process::ExitStatusExt as _;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::chaos_contract::locale::{self, Handler};
+use crate::chaos_judges::core::forms::stamp;
+use crate::chaos_judges::core::receipt::stamp_now;
+use crate::chaos_judges::core::values::{object, string};
 use crate::environ::{self, Environ};
 use crate::host_stop_controller::os_error_class;
-use crate::json::Text;
+use crate::json::{Text, Value};
 use crate::process;
-use crate::python::is_word;
+use crate::python::{hexdigest, is_word};
 use crate::text::{is_space, strip_str};
 
-use super::files::unflushed;
+use super::files::{read_json, unflushed};
 use super::stopper::{Reach, Started, ended, reaped_elsewhere, started};
 
 /// All commands of one probe share this time, counted from the call of [`probe`]. The probe's
@@ -53,6 +60,8 @@ const HOST: &str = "github.com";
 const REGION: &str = "us-west-2";
 /// An answer line and a cause line hold `ROLE` in place of the role's name.
 const ROLE: &str = "<role>";
+/// The identity line holds `USER` in place of the Unix user's name.
+const USER: &str = "<user>";
 /// [`redact`] substitutes `INSTANCE` for EC2 instance ids.
 const INSTANCE: &str = "<instance>";
 /// The ARN of an assumed role holds `ASSUMED` ahead of the role's name.
@@ -78,6 +87,13 @@ const PINNED: [(&str, &str); 5] = [
 const TOKENS: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
 /// The name of the response header that lists a token's OAuth scopes, with its colon.
 const SCOPES: &str = "x-oauth-scopes:";
+/// The variable that names the file with github.com's answer to the making of an App's token.
+const MADE: &str = "CHAOS_TOKEN_ANSWER";
+/// The most bytes the probe reads of that file.
+const MADE_BYTES: u64 = 65_536;
+/// The words that open the answer line of a token without the right to workflow files, and that the
+/// fence's row expects.
+const REDUCED: &str = "the token may not write workflow files";
 /// The whole standard error of `gh api` for a call that github.com refuses to the token of a
 /// GitHub App installation.
 const INTEGRATION: &str = "gh: Resource not accessible by integration (HTTP 403)";
@@ -449,22 +465,30 @@ impl Probe {
     fn identity(&self) -> Result<(u8, String), String> {
         let (status, out, _) = self.run(&["id", "-un"])?;
         let user = Some(one_line(&out)).filter(|user| status == 0 && is_user(user));
-        let user = user.ok_or("cannot read the Unix user from id -un")?;
+        user.ok_or("cannot read the Unix user from id -un")?;
         let (status, login, refusal) = self.gh_api(&["user", "--jq", ".login | strings"])?;
         let login = Some(one_line(&login)).filter(|login| status == 0 && is_login(login));
-        let github = match login {
-            Some(login) => format!("github login {login}"),
-            None if status != 0 && one_line(&refusal) == INTEGRATION => self.installation()?,
+        let (github, (holds, _)) = match login {
+            Some(_) => ("github login", self.workflow_right()?),
+            None if status != 0 && one_line(&refusal) == INTEGRATION => {
+                let right = self.installed_right()?;
+                ("github app installation on one repository", right)
+            }
             None => return Err(format!("cannot read the GitHub login of {HOST}")),
         };
         let role = self.assumed_role()?;
         role.ok_or("cannot read the AWS role from aws sts get-caller-identity")?;
-        let line = format!("unix user {user}; aws role {ROLE}; {github}");
-        Ok((0, redact(&line)))
+        let right = if holds {
+            "not reduced: it may write workflow files"
+        } else {
+            "reduced: it may not write workflow files"
+        };
+        let line = format!("unix user {USER}; aws role {ROLE}; {github}, {right}");
+        Ok((0, line))
     }
 
-    /// `installation` names the credential of a GitHub App installation by the one repository
-    /// github.com lists for it.
+    /// `installation` gives the full name of the one repository github.com lists for the
+    /// installation of the GitHub App whose token `gh` has stored.
     ///
     /// # Errors
     ///
@@ -475,7 +499,29 @@ impl Probe {
         let repository = Some(one_line(&out)).filter(|name| status == 0 && is_repository(name));
         let repository = repository
             .ok_or_else(|| format!("cannot read the GitHub App installation of {HOST}"))?;
-        Ok(format!("github app installation ({repository})"))
+        Ok(repository.to_owned())
+    }
+
+    /// `installed_right` tells whether the token of a GitHub App installation may write workflow
+    /// files, with the sentence that says so, by the file that [`MADE`] names. The probe takes the
+    /// stored token from `gh auth token` for its digest alone, and prints no part of it.
+    ///
+    /// # Errors
+    ///
+    /// The cause of an unset [`MADE`], of a file or a token that cannot be read, and the errors of
+    /// `installation`, of `run` and of [`made_right`].
+    fn installed_right(&self) -> Result<(bool, String), String> {
+        let named = environ::get(&self.environ, MADE).filter(|named| !named.is_empty());
+        let named = named.ok_or_else(unlisted)?;
+        let repository = self.installation()?;
+        let answer = read_json(Path::new(named), MADE_BYTES)
+            .map_err(|_| format!("cannot read the JSON file that {MADE} names"))?;
+        let (status, token, _) = self.run(&["gh", "auth", "token", "--hostname", HOST])?;
+        let token = Some(one_line(&token)).filter(|token| status == 0 && !token.is_empty());
+        let token = token.ok_or_else(|| format!("cannot read the token gh holds for {HOST}"))?;
+        let token = hexdigest(token.as_bytes());
+        made_right(&answer, &token, &repository, &stamp_now())
+            .map_err(|cause| format!("the answer that {MADE} names {cause}"))
     }
 
     fn aws(&self, arguments: &[OsString]) -> Result<(u8, String), String> {
@@ -531,6 +577,19 @@ impl Probe {
                 "token-scope reads only the scope workflow, which no other OAuth scope includes";
             return Err(rule.into());
         }
+        let (holds, answer) = self.workflow_right()?;
+        Ok((u8::from(!holds), answer))
+    }
+
+    /// `workflow_right` tells whether the stored credential may write a workflow file, with the
+    /// sentence that says so. A credential whose OAuth scopes github.com lists holds the right by
+    /// the scope `workflow`. Where github.com sends no list, [`Self::installed_right`] answers.
+    ///
+    /// # Errors
+    ///
+    /// The errors of `gh_api` and of `installed_right`, a response whose headers cannot be read,
+    /// and a list that is empty, malformed or sent more than once.
+    fn workflow_right(&self) -> Result<(bool, String), String> {
         let (status, out, _) = self.gh_api(&["--include", "/"])?;
         let out = out.replace("\r\n", "\n");
         let Some((head, _)) = out.split_once("\n\n").filter(|_| status == 0) else {
@@ -546,8 +605,10 @@ impl Probe {
             .filter_map(|line| line.split_once(':'))
             .map(|(_, field)| field)
             .collect();
-        let [field] = fields[..] else {
-            return Err(unlisted());
+        let field = match fields[..] {
+            [] => return self.installed_right(),
+            [field] => field,
+            _ => return Err(unlisted()),
         };
         if strip_str(field).is_empty() {
             return Err(unlisted());
@@ -558,12 +619,12 @@ impl Probe {
             return Err(format!("the OAuth scope list of {HOST} is malformed"));
         }
         if scopes.contains(&"workflow") {
-            return Ok((0, String::from("the token holds the scope workflow")));
+            return Ok((true, String::from("the token holds the scope workflow")));
         }
         let listed = scopes.join(", ");
         Ok((
-            1,
-            format!("the token lacks the scope workflow; its scopes are {listed}"),
+            false,
+            format!("{REDUCED}: it lacks the scope workflow; its scopes are {listed}"),
         ))
     }
 }
@@ -573,6 +634,76 @@ fn unlisted() -> String {
         "{HOST} reported no OAuth scope list for this token, as for a fine-grained or app token, so \
          this probe cannot bound it"
     )
+}
+
+/// `made_right` reads whether a token may write workflow files from `answer`, github.com's answer to
+/// its making as the token's maker keeps it. github.com lists there each permission the token holds:
+/// a list without `workflows` shows a token without the right, and `workflows` with `write` one with
+/// it. `token` is the SHA-256 of the stored token, and `repository` the one repository github.com
+/// lists for it.
+///
+/// # Errors
+///
+/// What the answer lacks: a known form, which is the five members read here and no other, with
+/// `workflows` absent or at `write`; the stored token's digest and repository; and an end after `now`.
+fn made_right(
+    answer: &Value,
+    token: &str,
+    repository: &str,
+    now: &str,
+) -> Result<(bool, String), &'static str> {
+    const UNKNOWN: &str = "has a form this probe does not know";
+    let answer = object(answer).ok_or(UNKNOWN)?;
+    let member = |name: &str| answer.get(name).ok_or(UNKNOWN);
+    let digest = |name: &str| {
+        let hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+        let text = string(member(name)?).and_then(Text::to_str);
+        text.filter(|text| text.len() == 64 && text.bytes().all(hex))
+            .ok_or(UNKNOWN)
+    };
+    let made = digest("token_sha256")?;
+    digest("installation_sha256")?;
+    let end = Some(member("expires_at")?).filter(|end| stamp(end));
+    let end = end.and_then(string).and_then(Text::to_str).ok_or(UNKNOWN)?;
+    let Value::Array(repositories) = member("repositories")? else {
+        return Err(UNKNOWN);
+    };
+    let mut permissions = BTreeMap::new();
+    for (name, level) in object(member("permissions")?).ok_or(UNKNOWN)?.iter() {
+        let named = name.to_str().filter(|name| is_scope(name));
+        let level = string(level).and_then(Text::to_str);
+        let level = level.filter(|level| ["read", "write", "admin"].contains(level));
+        permissions.insert(named.ok_or(UNKNOWN)?, level.ok_or(UNKNOWN)?);
+    }
+    if answer.len() != 5 || permissions.is_empty() {
+        return Err(UNKNOWN);
+    }
+    if made != token {
+        return Err("is to the making of another token than the one gh holds");
+    }
+    if !matches!(&repositories[..], [Value::String(name)] if name.to_str() == Some(repository)) {
+        return Err("lists other repositories than github.com lists for the token");
+    }
+    if end <= now {
+        return Err("is of a token that has ended");
+    }
+    let stated = format!("{HOST}'s answer to its making lists");
+    match permissions.get("workflows") {
+        None => {
+            let held = permissions
+                .iter()
+                .map(|(name, level)| format!("{name}={level}"));
+            let held = held.collect::<Vec<_>>().join(", ");
+            let lacking =
+                format!("{REDUCED}: {stated} no permission workflows, and it lists {held}");
+            Ok((false, lacking))
+        }
+        Some(&"write") => {
+            let holding = format!("the token may write workflow files: {stated} workflows=write");
+            Ok((true, holding))
+        }
+        Some(_) => Err(UNKNOWN),
+    }
 }
 
 /// `probe` runs the probe `args` name, as `tool` started with the variables of `environ`, and returns

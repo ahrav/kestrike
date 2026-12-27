@@ -200,6 +200,7 @@ impl LossWord {
 /// - **I9.** Each value of the implementing type owns its command queue: a command accepted through one value is reported only through that value, and never through another value or a later borrow of the same device after the first is dropped. A handle type that shares a device, such as `&mut Driver`, cannot uphold this.
 /// - **I10.** A submit that unwinds leaves its command possibly accepted: the device may still access its memory and a later pick may report its token, and a `quiesce` that returns `Stopped` ends that access as I6 ends an accepted command's. The driver stays usable for later picks and quiesce calls.
 /// - **I11.** [`single_reach`](Self::single_reach) returns `Some` only from the value that owns the command queue its submits use (I9), at a call when one host alone reaches the device those submits address, and only for the pair its medium admission opens for.
+/// - **I12.** Each successful sink push counts as the token's sole report (I2), even if the pick later unwinds. On unwind, the driver retains device completions awaiting delivery for a later pick (I5). The driver stays usable for later picks and quiesce calls.
 ///
 /// A `quiesce` that returns `Stopped` proves that device access has ended (I6). A driver whose `Drop` frees device resources resets the controller first, or documents that outstanding commands may write the arena until the process exits.
 ///
@@ -343,6 +344,7 @@ pub unsafe trait Disk {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>);
 
     /// `drained` reports whether the latest [`pick_completions`](Self::pick_completions) call proved that the device held no further completion ready at that call.
+    /// A `false` result leaves open whether the device held another ready completion at the time of the pick.
     fn drained(&self) -> bool {
         false
     }
@@ -367,6 +369,7 @@ pub unsafe trait Disk {
     fn service(&mut self) {}
 
     /// `lost()` returns `true` while the driver runs with a latched device loss.
+    /// Implementations return the latched loss state using only a bounded, nonblocking, allocation-free read of driver-held state.
     fn lost(&self) -> bool {
         false
     }
@@ -374,6 +377,8 @@ pub unsafe trait Disk {
     /// Other threads use the handle to observe the device loss the driver latched.
     /// When the driver latches device loss, it sets the flag exposed by `loss_word`.
     /// When a driver exposes a loss flag, it latches loss with a release store of `true`, and the flag stays `true` for the driver's lifetime.
+    /// A driver with a loss latch overrides `loss_word`.
+    /// An implementation reads only data it owns and stays callable after a proven stop.
     fn loss_word(&self) -> Option<LossWord> {
         None
     }

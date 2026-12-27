@@ -5,7 +5,7 @@ use crate::hook::guard::CHAOS_RECORD;
 use crate::hook::members::{Members, link_inputs, verus_sources};
 use crate::hook::reads::spans;
 use crate::hook::table::{Check, Held, LAUNCHER, ORDER, checks_for};
-use crate::hook::{Plan, account_number, ignored_tests, record_values, shown};
+use crate::hook::{Plan, account_number, host_value, ignored_tests, record_values, shown};
 use crate::restart::{Start, started_again};
 use crate::rust_text::FUNCTION;
 use crate::text::Text;
@@ -79,12 +79,11 @@ fn each_chaos_digest_input_selects_the_contract_and_judges_individually() {
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
-/// The run order holds the twelve checks of the hook, each at the index of its `Check`, with the argument
-/// vectors the hook runs.
+/// Each `Check` indexes its `ORDER` row, whose `argv` holds the arguments the hook runs.
 #[test]
 fn the_rows_hold_the_hooks_checks_in_run_order() {
     let argvs: Vec<&[&str]> = ORDER.iter().map(|row| row.argv).collect();
-    let expected: [&[&str]; 12] = [
+    let expected: [&[&str]; 13] = [
         &["bash", "scripts/tool.sh", "select-tests", "check"],
         &["bash", "scripts/tool.sh", "verify-receipts", "admit"],
         &["bash", "scripts/tool.sh", "judge-verus", "reconcile"],
@@ -178,6 +177,17 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "tla_check::",
             "judge_tlc::",
             "verify_tlc::",
+        ],
+        &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "cell_start_scan::",
         ],
     ];
     assert_eq!(argvs, expected);
@@ -450,6 +460,98 @@ fn a_chaos_record_with_an_account_number_under_a_repeated_key_is_refused() {
     assert!(values.iter().any(account_number));
 }
 
+#[test]
+fn a_record_with_an_absolute_path_or_a_user_s_number_in_any_field_holds_a_value_of_the_host() {
+    for text in [
+        r#"{"root": "/data/worker/roots/run-1"}"#,
+        r#"{"commands": {"sweep": ["campaign", "--root", "/mnt/roots/run-1"]}}"#,
+        r#"{"commands": [{"sweep": "campaign --root /mnt/roots/run-1"}]}"#,
+        r#"{"commands": ["--root=/mnt/roots/run-1"]}"#,
+        r#"{"error": "cannot read '/mnt/archive/build': it does not exist"}"#,
+        r#"{"error": "a line\n/mnt/archive"}"#,
+        r#"{"error": "at:/mnt/archive"}"#,
+        r#"{"link": "file:///mnt/archive"}"#,
+        r#"{"root": "//mnt/archive"}"#,
+        r#"{"root": "\u002fmnt"}"#,
+        r#"{"root": "/"}"#,
+        r#"{"/mnt/archive": 1}"#,
+        r#"{"root": "/mnt", "root": "roots"}"#,
+        r#"{"cgroup_root": "user.slice/user-1001.slice/campaign"}"#,
+        r#"{"cgroup_root": "user@1001.service/campaign"}"#,
+        r#"{"identity": {"output": "uid=1001(worker) gid=1001(worker)"}}"#,
+        r#"{"identity": {"uid": 1001}}"#,
+        r#"{"identity": {"name": "a", "gid": 1001}}"#,
+        r#"["/mnt/archive"]"#,
+        r#"{"root": "/@worker/run"}"#,
+        r#"{"commands": {"sweep": {"root": "/@worker/run"}}}"#,
+        r#"{"commands": [["campaign", "/@worker/run"]]}"#,
+        r#"{"root": "/+run"}"#,
+        r#"{"root": "/<run>"}"#,
+        r#"{"root": "/ run"}"#,
+        r#"{"root": "/\u00e9/run"}"#,
+        r#"{"error": "cannot read '/@worker/run'"}"#,
+        r#"{"commands": ["--root=/@worker/run"]}"#,
+        r#"{"error": "at:/@worker/run"}"#,
+        r#"{"uid": "1000"}"#,
+        r#"{"identity": {"name": "a", "uid": "1000"}}"#,
+        r#"{"identity": [1, [{"uid": "1000"}]]}"#,
+        r#"{"identity": {"gid": " 1000\n"}}"#,
+    ] {
+        assert!(host_value(text), "{text}");
+    }
+}
+
+#[test]
+fn unhosted_names_each_path_and_user_s_number_by_a_word_and_keeps_the_words_around_them() {
+    for (text, cleared) in [
+        (
+            "exceeds the limit of /sys/fs/cgroup/user.slice/user-1000.slice",
+            "exceeds the limit of <path>",
+        ),
+        (
+            "/mnt/campaigns is no root\nat:/x and '/y z' end",
+            "<path> is no root\nat:<path> and '<path> z' end",
+        ),
+        (
+            "uid=1000 gid=1000 of user-1000 and EUID@7",
+            "uid=<user> gid=<user> of user-<user> and EUID@<user>",
+        ),
+        (
+            "see https://example.com/a/b, roots/run-1 and 2 of 3 / 4",
+            "see https://example.com/a/b, roots/run-1 and 2 of 3 / 4",
+        ),
+    ] {
+        let got = crate::hook::unhosted(text);
+        assert_eq!(got, cleared, "{text}");
+        let record = crate::json::dump(&crate::json::Value::String(got.as_str().into()));
+        assert!(!host_value(&format!("[{record}]")), "{record}");
+    }
+}
+
+#[test]
+fn a_record_with_a_number_or_a_slash_of_another_kind_holds_no_value_of_the_host() {
+    for text in [
+        r#"{"root": "roots/run-1", "archive": "archive", "cgroup_root": "campaign"}"#,
+        r#"{"commands": {"sweep": ["roots/run-1.harness/campaign", "--root", "roots/run-1"]}}"#,
+        r#"{"runs": {"upload": {"first": 0, "next": 1001}}, "workers": 28, "seconds": 124.567}"#,
+        r#"{"detail": "upload 1001 pass of 64 required, 75 replays; 2 of 3 / 4"}"#,
+        r#"{"environment": ["HOME", "USER", "XDG_RUNTIME_DIR"], "user": "<user>"}"#,
+        r#"{"output": "arn:aws:sts::<account>:assumed-role/<role>/<instance> on volume/*"}"#,
+        r#"{"output": "Go to https://console.example.com/iam/home?region=r#/details/a1 for more"}"#,
+        r#"{"output": "names an earlier run: chaos/receipts/fences exists"}"#,
+        r#"{"output": "superuser-12 and multi-user/1"}"#,
+        r#"{"started": "2026-12-17T21:28:41Z", "run_id": "reach-live-1217b"}"#,
+        r#"{"root": "/mnt/archive""#,
+        r#"{"link": "https://example.com/@worker/run"}"#,
+        r#"{"links": [{"link": "http://[::1]:80/@worker/run"}]}"#,
+        r#"{"next": "1000", "counts": {"runs": ["1000", 1000]}}"#,
+        r#"{"kind": "user", "1000": 1}"#,
+        r#"{"user": "", "uid": "1000 runs", "gid": null}"#,
+    ] {
+        assert!(!host_value(text), "{text}");
+    }
+}
+
 /// `selected` is `checks_for` of `paths` with `sources`, `links` and the default `Held`.
 fn selected(paths: &[&str], sources: Option<&Members>, links: Option<&Members>) -> Vec<Check> {
     checks_for(paths, sources, links, false, false, Held::default())
@@ -488,7 +590,7 @@ fn each_held_path_names_a_regular_file_of_the_checkout() {
     let regular =
         |path: &str| std::fs::symlink_metadata(top.join(path)).is_ok_and(|found| found.is_file());
     let held: Vec<&str> = ORDER.iter().filter_map(|row| row.held).collect();
-    assert_eq!(held.len(), 11, "{held:?}");
+    assert_eq!(held.len(), 12, "{held:?}");
     for path in held {
         assert!(regular(path), "{path}");
     }
@@ -537,6 +639,10 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
             (
                 Check::TlaCheck,
                 Some("crates/kestrike-tools/src/tla_check/mod.rs")
+            ),
+            (
+                Check::CellStarts,
+                Some("crates/kestrike-tools/tests/cell_start_scan/mod.rs")
             ),
         ]
     );
@@ -900,9 +1006,7 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
         "crates/kestrike-tools/tests/restart",
         "crates/kestrike-tools/tests/restart/token.rs",
         "crates/kestrike-tools/tests/restart/ran.rs",
-        "crates/kestrike-tools/tests/stand_in",
-        "crates/kestrike-tools/tests/stand_in/mod.rs",
-        "crates/kestrike-tools/tests/stand_in/stage.rs",
+        "crates/kestrike-tools/tests/restart/sigchld.rs.orig",
         "crates/kestrike/src/restart",
         "crates/kestrike/src/restart/own.rs",
         "crates/kestrike/src/restart/token.rs",
@@ -924,6 +1028,36 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
                 Check::LinksSelfTest,
                 Check::Judges,
                 Check::HostStop,
+                Check::TlaCheck
+            ],
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/tests/stand_in",
+        "crates/kestrike-tools/tests/stand_in/mod.rs",
+        "crates/kestrike-tools/tests/stand_in/stage.rs",
+        "crates/kestrike-tools/tests/restart/sigchld.rs",
+    ] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&none)),
+            [
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::Gameday,
+                Check::HostStop,
+                Check::Suite,
+                Check::TlaCheck
+            ],
+            "{path}"
+        );
+        assert_eq!(
+            checks_for(&[path], Some(&none), Some(&none), false, false, unheld),
+            [
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::HostStop,
+                Check::Suite,
                 Check::TlaCheck
             ],
             "{path}"

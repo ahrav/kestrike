@@ -148,4 +148,11 @@ pub trait Record: sealed::Sealed + Serialize + DeserializeOwned {
     {
         super::codec::encode(self).len()
     }
+
+    fn encoded_digest(&self) -> super::Digest
+    where
+        Self: Sized,
+    {
+        super::Digest::of(&super::codec::encode(self))
+    }
 }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-rows-no-judged-scenario-expects-fifth",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-alarm-rows-no-judged-scenario-expects in verification/obligations.json names the written list UNJUDGED of fleet/alarm_tests.rs and the case that holds the computed rows equal to it, the_catalog_rows_no_judged_scenario_expects_are_the_written_list, where it also copied each row id of that list and counted the list against the catalog's rows. The copied ids and the two counts leave the invariant. Every other clause keeps its wording, and the record's tests, controls and reference are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-alarm-rows-no-judged-scenario-expects",
+    "reason": "Its invariant states the equality between the catalog rows that no stated expected set holds and UNJUDGED, and names the listed case that holds it. UNJUDGED is the one written list of those rows, so the invariant follows a catalog row that enters or leaves the list with no edit of its own text. The change weakens no assertion and drops no case: the listed case compares the list it computes from the shipped catalog and every scenario's stated set with UNJUDGED in catalog order as before, and its control, the list that gains exactly no-standby-past-target with the standby-target scenario left out, stands."
+  }
+}

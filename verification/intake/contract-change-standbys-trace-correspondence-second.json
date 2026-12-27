@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standbys-trace-correspondence-second",
+  "kind": "contract-change",
+  "changed": "The invariant of standbys-trace-correspondence states record_standby's and enroll_standby's last request as a shard write-back. The record had both read the shard record again after their volume write and refuse where that read failed STANDBY-TENURE, so a flip that committed between the reread and the attach request met a binding it never read. Both steps now write the shard record back unchanged by an exact-version write at the version of their first shard read (failover/reconcile.rs), which any move of that version refuses; quint/standbys.qnt states the step as its back request, the committed traces of failover/standbys_replay_fixtures/ are regenerated over it, and failover/standbys_replay_tests.rs takes the request in its order and matches the write by its key.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standbys-trace-correspondence",
+    "reason": "The invariant states the change in the clause \"record_standby and enroll_standby read the volume record and the shard record, write the volume record and write the shard record back\" and in the page 0 read \"right after the shard write-back\". failover::reconcile_tests::standbys_replay::committed_standbys_traces_replay_and_reach_every_step_choice replays the regenerated traces with the write-back answered at the model's back step, and failover::reconcile_tests::standbys_replay::each_standby_request_falls_on_its_model_step_and_page_zero_reads_pass_through holds run_enrollOne's record and enrollment to a shard write at states 8 and 13 where the earlier record held a shard read."
+  }
+}

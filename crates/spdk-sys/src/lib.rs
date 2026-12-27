@@ -24,7 +24,11 @@
 //! differ. The pinned install is SPDK tag `v25.05.1` (commit
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
 //! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
-//! `crates/spdk-sys/native/install.sh build PREFIX`. For a manual build,
+//! `crates/spdk-sys/native/install.sh build PREFIX`.
+//! `build` runs `native-install` through `scripts/tool.sh`, so it needs
+//! `rustup` with the pinned stable toolchain.
+//! `docs/agents/tools.md` specifies the `PREFIX` requirements for `build`. For
+//! a manual build,
 //! check out the `dpdk`, `isa-l` and `isa-l-crypto` submodules of the SPDK
 //! tree (`git submodule update --init dpdk isa-l isa-l-crypto`), apply each
 //! patch of `crates/spdk-sys/native/patches/` in name order from the root of
@@ -39,20 +43,29 @@
 //!   --without-ublk --without-aio-fsdev --without-fc --without-vtune
 //! make DPDKBUILD_FLAGS=-Denable_driver_sdk=true DPDK_DRIVERS="bus bus/pci bus/vdev mempool/ring \
 //!   net/ena power/acpi power/amd_pstate power/cppc power/intel_pstate power/intel_uncore power/kvm_vm"
-//! sudo make install
+//! sudo make install setup_cmd=true
 //! ```
+//!
+//! With `setup_cmd=true` the install step of SPDK's `python/Makefile` runs
+//! `true`, so `make install` starts no pip and installs no Python package.
 //!
 //! `DPDK_DRIVERS` adds the ENA PMD to SPDK's default DPDK driver set, and the
 //! driver SDK installs `bus_pci_driver.h`, which the registry query reads.
+//! Install a manual build into a prefix that no controlled build wrote, or
+//! remove that build's `share/spdk-sys` ahead of the install: a manual
+//! install leaves a build record that stands there in place. Where that
+//! record holds `Archive: ` lines, they withhold the patch set where a
+//! linked archive's copy is not the one its row states, under the
+//! conditions that `INSTALL_PATCHES` states; a record with no such line is
+//! read as the install's where the build's starter states no measure of
+//! the archives, and gives no patch set where it states one.
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! Of the patches the build checks the first alone: it refuses an install
-//! whose NVMe archive still names the PCI uevent listener. The ENA patch
-//! changes no symbol and no header, so the build tells an install made
-//! without it only by the archive digests of a record that carries a
-//! lineage. A change of the patch set reaches a host only behind a new build
-//! of its install and a new link of each binary.
+//! The build checks the install for three patches of `native/patches`: the
+//! NVMe archive's symbols for `0001`, the ENA driver's code for the
+//! null-queue release branch of `0002`, and the environment archive's
+//! symbols for `0003`.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of
@@ -89,26 +102,72 @@
 //! the header check, although a fixed path changed. None of the six records
 //! was taken at such a prefix.
 //!
-//! On a Graviton5 host (Neoverse V3, Arm part `0xd84`) `install.sh build`
-//! appends `-Dplatform=v2`, DPDK's Neoverse V2 platform, to
+//! Where cpu0's `MIDR_EL1` reads implementer `0x41` and part `0xd84`
+//! (Neoverse V3, Graviton5), `install.sh build` appends `-Dplatform=v2`,
+//! DPDK's Neoverse V2 platform, to
 //! `DPDKBUILD_FLAGS`. A manual build on Graviton5 passes make
 //! `DPDKBUILD_FLAGS="-Denable_driver_sdk=true -Dplatform=v2"`. DPDK then
 //! compiles for `-mcpu=neoverse-v2` and the install's flags name that core, as
 //! on Graviton4. SPDK's own sources compile for `-march=native`.
+//! On Graviton5, `install.sh build` uses the pinned `DPDKBUILD_FLAGS` when the
+//! open and the no-follow lookup of cpu0's `MIDR_EL1` path each fail with
+//! `ENOENT` or `ENOTDIR`.
 //!
 //! The portable x86_64 install targets x86-64-v2 (`-march=x86-64-v2`, with
 //! the `-mrtm` DPDK adds for x86_64 builds). It is configured
 //! with `--prefix=/opt/spdk-v25.05.1-x86-64-v2 --target-arch=x86-64-v2` in
-//! place of `--prefix=/usr/local`, installed with `make install`, and
+//! place of `--prefix=/usr/local`, installed with `make install setup_cmd=true`, and
 //! selected through
 //! `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`. Its
 //! flags name `-march=x86-64-v2`, so it selects its own install record; the
 //! include prefix is normalized away during selection.
 //!
+//! # CPU check
+//!
+//! For an AArch64 Linux target the build compiles `native/cpu.c` for the base
+//! architecture and links its object whole into each executable and shared
+//! library that links the archives. The object's entry is in
+//! `.init_array.00100`. The archives' constructor priorities start at 101, so
+//! the entry runs first. It compares the kernel's `AT_HWCAP` word with the
+//! features the install requires:
+//!
+//! - the features DPDK lists for its core, `RTE_COMPILE_TIME_CPUFLAGS` of the
+//!   installed `rte_build_config.h`;
+//! - FEAT_LSE (`atomics`) for all three supported cores;
+//! - FEAT_LRCPC2 (`ilrcpc`) for `neoverse-v1` and `neoverse-v2`.
+//!
+//! `native/cpu.c` supports the cores `neoverse-n1`, `neoverse-v1` and
+//! `neoverse-v2`, which it reads from `RTE_MACHINE` of the installed header,
+//! and a static assertion fails its compile for any other value. DPDK's
+//! `generic` platform sets `RTE_MACHINE` to `armv8a`. The static assertion
+//! rejects `armv8a` when compiling `native/cpu.c`. For `neoverse-v1` and
+//! `neoverse-v2`, the cores of the two AArch64 install records, the required
+//! features are `asimd`, `crc32`, `atomics`, `sve` and `ilrcpc`, in the
+//! kernel's `/proc/cpuinfo` names. For `neoverse-n1`, the core of Graviton2,
+//! the required features are `asimd`, `crc32` and `atomics`.
+//!
+//! The check compares these features alone. SPDK's own sources compile for
+//! `-march=native`, so an install built on a newer core than its flags name,
+//! or by a later compiler, can hold instructions of another feature.
+//! Executing an instruction that requires an unavailable feature raises
+//! `SIGILL`.
+//!
+//! On a CPU that lacks a required feature the process writes one
+//! line to standard error and calls `_exit` with status 126, before `main` or
+//! inside the `dlopen` that loads the library:
+//!
+//! ```text
+//! <program>: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU
+//! ```
+//!
+//! Graviton2's `Features` line holds neither `sve` nor `ilrcpc`, so the check
+//! refuses a build for `neoverse-v1` or `neoverse-v2` there. The check treats
+//! a feature as unavailable when the kernel omits its `AT_HWCAP` bit.
+//!
 //! # Address-sanitized install
 //!
 //! An install configured with `--enable-asan --prefix=/opt/spdk-v25.05.1-asan`
-//! beside the other options above, installed with `make install` and
+//! beside the other options above, installed with `make install setup_cmd=true` and
 //! selected through `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
 //! records `-lasan` in its DPDK link metadata. Configured with
 //! `--target-arch=x86-64-v2` as well, it is the portable sanitized install:
@@ -137,7 +196,11 @@
 //! an ASan install compiles with `cfg(spdk_sys_asan)`, as its own build
 //! does. The variable is refused for the build host's own target and for a
 //! record of another target, and the build names a library that does not
-//! exist, so a build that links the crate fails.
+//! exist, so a build that links the crate fails. It still takes the digest of
+//! the commit's patch set from `native/patches`, which has no absent form:
+//! like every build, it fails where that directory or a patch in it cannot
+//! be read, where a selected entry is no regular file, and where a selected
+//! name is no UTF-8 or holds a carriage return.
 //!
 //! # Generated bindings
 //!
@@ -148,7 +211,8 @@
 //! the `-mcpu` or `-march` value of the install's compile flags, with `-asan`
 //! appended for an address-sanitized install. An aarch64 install's flags name
 //! the core DPDK compiled for, so Graviton3 (`neoverse-v1`) installs have one
-//! record and Graviton4 and Graviton5 (`neoverse-v2`) installs share another.
+//! record, and Graviton4 and Graviton5 builds with `-mcpu=neoverse-v2` share
+//! another.
 //! The native and portable (`x86-64-v2`) x86_64 variants each have separate
 //! records for sanitized and unsanitized installs. A record
 //! holds the install's target, sanitizer and flags, the digest of its installed
@@ -185,6 +249,15 @@ mod bindings {
 
 pub use bindings::*;
 
+unsafe extern "C" {
+    pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
+
+    /// # Safety
+    ///
+    /// The caller must keep `dev` valid for the duration of the call.
+    pub fn spdk_pci_device_is_removed(dev: *mut spdk_pci_device) -> bool;
+}
+
 /// The native build this crate links: the SPDK and bundled DPDK versions
 /// and commits, the digest of the installed headers and the digest of the
 /// generator files, each under its own label. The build checked the header
@@ -196,19 +269,90 @@ pub use bindings::*;
 /// bindings-only build names the record it read in their place.
 pub const PINS: &str = env!("SPDK_SYS_PINS");
 
+/// The patch set of the install this build linked: the digest on the
+/// `Patches` line of the install's build record, `share/spdk-sys/build.txt`
+/// under its prefix, which `native/install.sh build` writes with the digest
+/// of the patches it applied, 64 lowercase hexadecimal digits. `None` where
+/// the build found no usable record: no record under the install's prefix,
+/// as a manual build into a new prefix leaves it; a record whose file
+/// resolves, through a link at `share`, at `share/spdk-sys` or at
+/// `build.txt`, outside the resolved prefix; a record or a linked archive
+/// that does not open beneath the resolved prefix with no link followed, as
+/// where a name of its resolved path was exchanged for a link behind the
+/// resolution or the build host's `/proc` is not mounted; a build on a host
+/// other than Linux on AArch64 or x86-64, or on one whose C library is
+/// musl, which opens no file beneath a
+/// directory; a record of more than
+/// 1 MiB or without the one line of that form; a record whose `Archive: `
+/// lines are other than the ones the lane that started the build measured
+/// of the linked archives; an install whose printed
+/// prefix is empty or relative, or whose library directory is another than
+/// that prefix and `/lib`; a library directory, a linked archive or an
+/// entry in that directory under the archive name of a library the link
+/// takes by a bare name that resolves, through links, outside the `lib` of
+/// the resolved prefix; such an entry that is no regular file, whose copy
+/// is not made or opens
+/// with another magic than `!<arch>`, as a thin archive's does, or whose
+/// lookup fails other than as not found; an entry `lib<name>.so` of such a
+/// library in that directory; a library that the install's metadata names
+/// both by its archive's path and bare; a record that holds `Archive: ` lines and
+/// states, for a linked archive or such an archive, no line of the
+/// archive's name with the SHA-256 of the build's copy, whatever the lane
+/// states, or whose copy the build could not read, or that holds such a
+/// line for a bare name's archive that does not stand, or two such lines
+/// of one name, whatever archive the name is;
+/// and a bindings-only
+/// build, which reads no install. A record states the build that wrote it:
+/// a manual install over a prefix that a controlled build made keeps that
+/// build's record, and the constant states that build's patch set there
+/// unless a clause above withholds it, as the record's rows of the
+/// replaced archives do. The build
+/// compared the digest with nothing.
+pub const INSTALL_PATCHES: Option<&str> = {
+    let stated = env!("SPDK_SYS_INSTALL_PATCHES");
+    if stated.is_empty() {
+        None
+    } else {
+        Some(stated)
+    }
+};
+
+/// The patch set this build read: the digest the build took of the
+/// `native/patches` of the checkout it ran in, by the rule that gives an
+/// install's `Patches` line, the one `native-install patches` prints for
+/// the crate's `native` directory, 64 lowercase hexadecimal digits. The
+/// build reads files and no commit: the digest is the patch set of the
+/// checkout's commit only where the checkout held that commit's patches and
+/// no other. An executable that linked an install whose build record states
+/// this patch set holds this value in [`INSTALL_PATCHES`] as well, unless a
+/// clause of that constant's text withholds the install's value.
+pub const COMMIT_PATCHES: &str = env!("SPDK_SYS_COMMIT_PATCHES");
+
 #[cfg(test)]
 extern crate std;
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "linux"))]
+mod cpu_tests;
 
 #[cfg(test)]
 mod layout_table {
     include!(concat!(env!("SPDK_SYS_GENERATED"), "/layout_table.rs"));
 }
 
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod doorbell_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod kept_tests;
+
 #[cfg(test)]
 mod generated_tests;
 
 #[cfg(test)]
 mod generators_tests;
+
+#[cfg(test)]
+mod heap;
 
 #[cfg(test)]
 #[path = "../native/layout_table.rs"]
@@ -243,3 +387,6 @@ mod select_tests;
 
 #[cfg(test)]
 mod shim_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod sigbus_tests;

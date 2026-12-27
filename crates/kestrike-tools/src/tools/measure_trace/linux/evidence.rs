@@ -121,10 +121,15 @@ pub(super) fn write(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
 
 pub(super) fn text(path: &Path) -> Result<String, Fault> {
     const LIMIT: u64 = 64 << 20;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(format!("{path:?} must be a regular file").into());
+    }
     let mut text = String::new();
-    File::open(path)?
-        .take(LIMIT + 1)
-        .read_to_string(&mut text)?;
+    file.take(LIMIT + 1).read_to_string(&mut text)?;
     if text.len() as u64 > LIMIT {
         return Err(format!("{path:?} exceeds {LIMIT} bytes").into());
     }

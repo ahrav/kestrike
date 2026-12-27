@@ -1,4 +1,5 @@
-//! The completion record of one admin command the driver submits: the payload SPDK copies the result into and the
+//! The completion record of one admin command the driver submits: the payload SPDK copies the result into, or
+//! takes a Set Features value from, and the
 //! raw status word the completion callback records. The callback argument is null or points to the command's live
 //! record.
 

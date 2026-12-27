@@ -11,10 +11,12 @@ use crate::oracle::{
 };
 use crate::storage::PoolKind;
 use crate::storage::SlotState;
+use crate::storage::Storage;
+use crate::storage::lenses::{Binding, SlotFact};
 use crate::storage::owner_fixture::{
-    clear_abandoned, forge, hold_extent_of, invalidate, last_sample, leak_unit, reseal, set_refs,
-    set_state, shadow_resident, swap_ident, with_duplicate_binding, with_pool_held,
-    with_shadow_binding,
+    SimControl, TestPlatform, clear_abandoned, forge, hold_extent_of, invalidate, last_sample,
+    leak_unit, reseal, set_refs, set_state, shadow_resident, swap_ident, with_duplicate_binding,
+    with_pool_held, with_shadow_binding,
 };
 
 use super::adapters::{Attempt, bound, get, tenures};
@@ -73,20 +75,26 @@ fn a_registry_matches_a_keys_content_bodies_and_their_prefixes() {
     assert!(!registry.serves(&key(7), &[]) && !registry.starts(&key(7), &[]));
 }
 
-/// The device range of the scene's first bound slot.
-fn bound_media(scene: &Scene<'_, '_>) -> Range<usize> {
+/// The occupied index pairs of `storage`, each with the facts of the slot it names.
+pub(super) fn bound_slots(storage: &Storage<TestPlatform>) -> Vec<(Binding, SlotFact)> {
     let (mut bindings, mut facts) = (Vec::new(), Vec::new());
-    scene.storage.bindings_into(&mut bindings).unwrap();
-    scene.storage.slot_facts_into(&mut facts).unwrap();
-    let slot = bindings[0].identity.slot as usize;
-    facts[slot].media().unwrap()
+    storage.bindings_into(&mut bindings).unwrap();
+    storage.slot_facts_into(&mut facts).unwrap();
+    (bindings.into_iter())
+        .map(|binding| (binding, facts[binding.identity.slot as usize]))
+        .collect()
 }
 
-/// Flips byte `at` of the scene's first bound record on the device.
-pub(super) fn flip(scene: &Scene<'_, '_>, at: usize) {
-    let media = bound_media(scene);
-    let byte = scene.control.device(media.start + at, 1)[0];
-    scene.control.write_device(media.start + at, &[byte ^ 0x5a]);
+/// The device range of `storage`'s first bound slot.
+pub(super) fn bound_media(storage: &Storage<TestPlatform>) -> Range<usize> {
+    bound_slots(storage)[0].1.media().unwrap()
+}
+
+/// Flips byte `at` of `storage`'s first bound record on the device behind `control`.
+pub(super) fn flip(storage: &Storage<TestPlatform>, control: &SimControl, at: usize) {
+    let media = bound_media(storage);
+    let byte = control.device(media.start + at, 1)[0];
+    control.write_device(media.start + at, &[byte ^ 0x5a]);
 }
 
 /// Publishes a fresh object under key `name` through a live upload,
@@ -127,7 +135,7 @@ fn an_unexpected_binding_and_a_raw_corruption_fail_their_obligations() {
     // The magic, the version, the header crc, the key, the allocation, the session, a length, the chunk table and the payload.
     for at in [0, 8, 12, 16, 48, 56, 64, 80, 300] {
         scene(&PRINCIPALS, |scene| {
-            flip(&scene, at);
+            flip(scene.storage, &scene.control, at);
             assert_eq!(checked(&scene, &registry()), Err(RECORD), "byte {at}");
         });
     }
@@ -680,10 +688,10 @@ fn a_teardown_only_case_runs_the_checker() {
             if expected.is_none() {
                 registry = self::registry();
             } else if let Some(at) = planted {
-                flip(&scene, at);
+                flip(scene.storage, &scene.control, at);
             }
             let first = FirstFailure::default();
-            let media = bound_media(&scene);
+            let media = bound_media(scene.storage);
             let before = scene.control.device(media.start, media.len());
             let rows = Rc::new(RefCell::new(Vec::new()));
             let observer = Observer::new(

@@ -38,11 +38,12 @@ impl Fault {
     }
 
     /// `unread` is the fault of a read of `path` that the bounded reader ended: `ValueError` for a
-    /// file it refuses and `OSError` for a failed call, with the path ahead of the reader's text.
+    /// file it refuses and `OSError` for a failed call and for a read buffer that finds no room,
+    /// with the path ahead of the reader's text.
     pub fn unread(path: &Path, unread: &Unread) -> Self {
         let class = match unread {
             Unread::Refused(_) => "ValueError",
-            Unread::System(_) => "OSError",
+            Unread::System(_) | Unread::NoRoom(_) => "OSError",
         };
         Self::new(class, text!(*path, ": ", unread.to_string()))
     }

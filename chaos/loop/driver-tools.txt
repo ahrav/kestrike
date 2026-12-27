@@ -65,7 +65,7 @@ How things are done:
   probe of each fence whose `probe.identity` and `probe.command` equal the freeze's row
   and start `python3 -I chaos/harness/reach.py`, while `git diff --quiet <freeze id> --
   chaos/harness/` exits 0, is recorded again with `python3
-  /home/tsw/.claude/plugins/marketplaces/ahrav-claude-plugins/chaos-testing/skills/chaos-enrollment/scripts/probe_fence.py
+  <the installed chaos-testing plugin of the marketplace ahrav-claude-plugins>/skills/chaos-enrollment/scripts/probe_fence.py
   chaos/ledger.json <fence-id>`, run from the checkout as the same user, which writes
   `chaos/receipts/fences/<fence-id>.json`. The harness fence `ks-run-keeps-earlier-runs`
   keeps its receipt. No run starts until each of those probes exits 0 and the contract

@@ -20,15 +20,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use kestrike_tools::classify_atomics::SURFACES;
 use kestrike_tools::json::{self, Value};
-use kestrike_tools::temp_dir::make_temp_dir;
 use sha2::{Digest, Sha256};
 
+use crate::paths::tests::Scratch;
 use crate::restart::waitable;
 use crate::scratch_support::scratch_root;
 
@@ -327,24 +327,6 @@ fn standing(corpus: &Corpus) -> Result<(), String> {
     }
 }
 
-/// `Scratch` owns a directory made under the scratch root and removes its tree on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("census-replay-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// `held` is each regular file under `top` by its path from `top`, with its bytes. It takes each
 /// entry by its own type, which follows no link, descends into directories alone and reads regular
 /// files alone.
@@ -459,7 +441,7 @@ fn replayed_then(
     row: &Row,
     after: impl FnOnce(&Path),
 ) -> Result<(), String> {
-    let scratch = Scratch::new();
+    let scratch = Scratch::within(scratch_root(), "census-replay");
     let top = scratch.0.join("tree");
     let written = planted(&top, base, &row.files);
     let (exit, stdout, stderr) = ran(&top, &scratch.0);

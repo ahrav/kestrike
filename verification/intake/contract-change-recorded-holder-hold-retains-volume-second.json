@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-recorded-holder-hold-retains-volume-second",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of recorded-holder-hold-retains-volume: the restart's lineage arm preempts a recorded holder of another host whose attach is live or whose ended entry the takeover fence marked (VolumeRecord::deposed), where it preempted every recorded holder of another host; and RecordedHolder with no flip and the record target as a recovery observation also holds for a recorded holder of another host whose attach ended with no fence mark behind its entry. The hold keeps the takeover fence's order on the restart path: no preempt of a predecessor the fence has not marked.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "recorded-holder-hold-retains-volume",
+    "reason": "The restart's cases a_holder_recorded_for_an_ended_attach_holds_the_lineage_arm and an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart assert the hold with no bump, no Register, no preempt and no flip; each fails with the hold taken out."
+  }
+}

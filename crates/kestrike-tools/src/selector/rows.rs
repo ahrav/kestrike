@@ -37,16 +37,20 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
+use toml::Spanned;
+use toml::de::{DeTable, DeValue};
 
 use super::fleet_scenarios::{
     closing_line, counts_of, digits, judge_fleet_scenarios, member, member_of, unreadable,
 };
+use super::input::{read_verbatim, refused};
 use super::summaries::{FINISHED, OUTCOME, STARTED, Summary, target_of};
-use super::{Error, Group, Match, Pattern, members_of, read};
+use super::{Error, Group, Match, Pattern, members_of};
 use crate::classes::compiled;
 use crate::json::{self, Object, Value};
 use crate::python;
-use crate::text::{Text, strip_str};
+use crate::research_artifacts::on_stack;
+use crate::text::{LONE_RETURN, Text, lone_return, strip_str, text};
 
 /// The host rounds for which the drawn cycles' link delay holds a pair of hosts delayed. A root line
 /// of the delay set lists the rounds each of its delays held, each at least this many.
@@ -114,10 +118,6 @@ static FLEET_CYCLE_TOTALS: LazyLock<Regex> = LazyLock::new(|| {
 
 /// The line a harness prints before a target's first case.
 static BANNER: LazyLock<Regex> = LazyLock::new(|| compiled(r"\Arunning [0-9]+ tests?\z"));
-
-static TABLE_START: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^\["));
-static TARGET_NAME: LazyLock<Regex> = LazyLock::new(|| compiled(r#"(?m)^name = "([^"]+)"$"#));
-static CUSTOM_HARNESS: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^harness = false$"));
 
 /// One set of the drawn cycles that runs under one change, with the forms of its lines.
 struct CycleSet {
@@ -533,14 +533,16 @@ fn closing_reasons(
     }
 }
 
-/// `custom_harnesses` returns the names of the `[[test]]` targets that declare `harness = false` in
-/// `crates/<krate>/Cargo.toml` under `top`, read through [`read`]. A target's table runs from a
-/// line that starts with `[[test]]` to the next line that starts with `[`, and its name is the first
-/// `name = "..."` that starts a line of the table and ends one.
+/// `custom_harnesses` parses `crates/<krate>/Cargo.toml` under `top` as TOML and returns the
+/// `name` of each `[[test]]` table whose `harness` member is the boolean `false`.
 ///
 /// # Errors
 ///
-/// `custom_harnesses` propagates manifest errors from [`read`]. It returns [`Error::Fault`] when
+/// `custom_harnesses` propagates errors from [`read_verbatim`]. A lone carriage return
+/// produces a line-numbered [`Error::Refused`]; invalid TOML produces the parser's message,
+/// and a table validation error produces the diagnostic from [`harnessed`]. Each diagnostic
+/// carries the prefix `unreadable input <path>: `. It returns [`Error::Fault`] when the
+/// parser's thread fails to start and when
 /// `krate` contains a surrogate outside U+DC80 through U+DCFF, the surrogate range for undecodable
 /// path bytes.
 pub fn custom_harnesses(top: &Path, krate: &Text) -> Result<BTreeSet<Text>, Error> {
@@ -550,20 +552,62 @@ pub fn custom_harnesses(top: &Path, krate: &Text) -> Result<BTreeSet<Text>, Erro
             krate.repr()
         )))
     })?;
-    let manifest = read(&top.join("crates").join(name).join("Cargo.toml"))?;
-    let manifest = manifest
-        .to_str()
-        .expect("`read` decodes its text from UTF-8");
+    let path = top.join("crates").join(name).join("Cargo.toml");
+    let manifest = read_verbatim(&path)?;
+    if let Some(line) = lone_return(&manifest) {
+        return Err(refused(&path, format!("line {line}: {LONE_RETURN}")));
+    }
+    let found = on_stack(|| harnessed(&manifest)).map_err(|error| {
+        let words = format!(": the manifest's reader thread does not start: {error}");
+        Error::Fault(text!("unreadable input ", path, words))
+    })?;
+    found.map_err(|words| refused(&path, words))
+}
+
+/// `harnessed` returns the `name` of each `[[test]]` table of the TOML text `manifest` whose
+/// `harness` member is the boolean `false`.
+///
+/// # Errors
+///
+/// `harnessed` returns the parser's message for invalid TOML. It reports violations of these
+/// type requirements: `test` is an array of tables, a table's `name` is a string, and a
+/// table's `harness` is a boolean.
+fn harnessed(manifest: &str) -> Result<BTreeSet<Text>, String> {
+    let document = DeTable::parse(manifest).map_err(|error| error.message().to_owned())?;
+    let unread = || "test is no array of tables".to_owned();
+    let tables = match document.get_ref().get("test").map(Spanned::get_ref) {
+        None => return Ok(BTreeSet::new()),
+        Some(DeValue::Array(tables)) => tables,
+        Some(_) => return Err(unread()),
+    };
     let mut found = BTreeSet::new();
-    for table in TABLE_START.split(manifest) {
-        if table.starts_with("[test]]")
-            && CUSTOM_HARNESS.is_match(table)
-            && let Some(name) = TARGET_NAME.captures(table)
-        {
-            found.insert(Text::from(&name[1]));
+    for table in tables {
+        let DeValue::Table(table) = table.get_ref() else {
+            return Err(unread());
+        };
+        let Some(DeValue::String(name)) = table.get("name").map(Spanned::get_ref) else {
+            return Err("a [[test]] table holds no name that is a string".to_owned());
+        };
+        match table.get("harness").map(Spanned::get_ref) {
+            None | Some(DeValue::Boolean(true)) => {}
+            Some(DeValue::Boolean(false)) => {
+                found.insert(Text::from(name.as_ref()));
+            }
+            Some(_) => {
+                return Err(format!(
+                    "the [[test]] table {name} holds a harness that is no boolean"
+                ));
+            }
         }
     }
     Ok(found)
+}
+
+pub fn runs_custom_harness(custom: &BTreeSet<Text>, target: &Text) -> bool {
+    let (hyphen, underscore) = (Text::from("-"), Text::from("_"));
+    let key = |name: &Text| name.replace(&hyphen, &underscore);
+    let wanted = key(target);
+    custom.iter().any(|name| key(name) == wanted)
 }
 
 /// `libtest_lane` tells whether the target of the qualified lane `declared` runs libtest's harness.
@@ -585,7 +629,7 @@ pub fn libtest_lane(top: &Path, declared: &Value) -> Result<bool, Error> {
     };
     let custom = custom_harnesses(top, krate)?;
     match target {
-        Value::String(target) => Ok(!custom.contains(target)),
+        Value::String(target) => Ok(!runs_custom_harness(&custom, target)),
         Value::Array(_) | Value::Object(_) => Err(unreadable("`target` of the lane", Some(target))),
         _ => Ok(true),
     }

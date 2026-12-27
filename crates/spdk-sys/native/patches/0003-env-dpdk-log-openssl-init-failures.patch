@@ -1,0 +1,41 @@
+diff --git a/lib/env_dpdk/init.c b/lib/env_dpdk/init.c
+--- a/lib/env_dpdk/init.c
++++ b/lib/env_dpdk/init.c
+@@ -624,6 +624,15 @@ env_copy_opts(struct spdk_env_opts *opts, const struct spdk_env_opts *opts_user,
+ #undef SET_FIELD
+ }
+ 
++/* Each line of OpenSSL's error queue reaches SPDK's log as one error line. */
++static int
++openssl_error_logged(const char *line, size_t len, void *ctx)
++{
++	(void)ctx;
++	SPDK_ERRLOG("%.*s", len > INT_MAX ? INT_MAX : (int)len, line);
++	return 1;
++}
++
+ int
+ spdk_env_init(const struct spdk_env_opts *opts_user)
+ {
+@@ -669,8 +678,8 @@ spdk_env_init(const struct spdk_env_opts *opts_user)
+ 
+ 	settings = OPENSSL_INIT_new();
+ 	if (!settings) {
+-		fprintf(stderr, "Failed to create openssl settings object\n");
+-		ERR_print_errors_fp(stderr);
++		SPDK_ERRLOG("Failed to create openssl settings object\n");
++		ERR_print_errors_cb(openssl_error_logged, NULL);
+ 		return -ENOMEM;
+ 	}
+ 
+@@ -679,8 +688,8 @@ spdk_env_init(const struct spdk_env_opts *opts_user)
+ #endif
+ 	rc = OPENSSL_init_ssl(OPENSSL_INIT_LOAD_CONFIG, settings);
+ 	if (rc != 1) {
+-		fprintf(stderr, "Failed to initialize OpenSSL\n");
+-		ERR_print_errors_fp(stderr);
++		SPDK_ERRLOG("Failed to initialize OpenSSL\n");
++		ERR_print_errors_cb(openssl_error_logged, NULL);
+ 		return -EINVAL;
+ 	}
+ 	OPENSSL_INIT_free(settings);

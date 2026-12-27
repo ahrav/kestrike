@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, bind_driver, script_controller};
-use super::connect::{ConnectError, Unready, connect_fresh, connect_restart, stop, stop_table};
+use super::connect::{
+    ConnectError, HELD, Unready, connect_fresh, connect_restart, hold, stop, stop_table,
+};
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, SCRIPT, Scripted, ready_masks};
 use crate::bind::authority_tests::{Placement, Setup, owner_records, owner_setup_observing};
@@ -35,7 +37,8 @@ const PARKED_FOR: Duration = Duration::from_secs(1);
 const DEADLINE: Duration = Duration::from_secs(120);
 
 /// The supervising test owns this directory and removes it on drop. It holds the child's fixtures, which a parked
-/// thread or a child killed at its deadline leaves on disk.
+/// thread or a child killed at its deadline leaves on disk. This `Scratch` stays apart from the tools crate's
+/// checked helper: that helper is test-build code of the tools crate, and this crate has no dependency edge to it.
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -85,7 +88,7 @@ pub(crate) fn isolated(id: &str, body: fn()) {
         "the test on this thread declares another ID"
     );
     let scratch = Scratch::new();
-    let root = scratch.0.to_str().expect("the scratch path is UTF-8");
+    let root = scratch.0.as_os_str();
     let outcome = ExactChild::spawn(id, &[("HOME", root), ("TMPDIR", root)])
         .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
         .finish(Instant::now() + DEADLINE);
@@ -227,7 +230,7 @@ fn fresh_acquisition() {
 
 /// The scripted controller's next register read reports CC.EN and CSTS.RDY set, so a connect over the setup
 /// observes a ready controller.
-fn bound(bdf: &str) -> Setup {
+pub(super) fn bound(bdf: &str) -> Setup {
     bound_observing(bdf, Some(false))
 }
 
@@ -235,7 +238,7 @@ fn bound_observing(bdf: &str, delete_on_termination: Option<bool>) -> Setup {
     bound_as(bdf, delete_on_termination, None)
 }
 
-fn bound_as(
+pub(super) fn bound_as(
     bdf: &str,
     delete_on_termination: Option<bool>,
     identity: Option<(crate::bind::DeviceKind, (u16, u16))>,
@@ -263,7 +266,7 @@ fn script_disabled_controller() {
     SCRIPT.with_borrow_mut(|script| script.registers.clear());
 }
 
-fn script_holder(own: Pair) {
+pub(super) fn script_holder(own: Pair) {
     SCRIPT.with_borrow_mut(|script| {
         script.feature_host_id = own.exhid.bytes();
         script.report_bytes = encode_report(
@@ -277,7 +280,7 @@ fn script_holder(own: Pair) {
     });
 }
 
-fn reservation_calls() -> Vec<(Call, u32)> {
+pub(super) fn reservation_calls() -> Vec<(Call, u32)> {
     SCRIPT.with_borrow(|script| {
         script
             .reservation_calls
@@ -363,6 +366,85 @@ fn readiness_failure(bdf: &str, disabled: bool) {
     };
     assert!(stop(disk, registration, Duration::from_secs(5)).is_ok());
     assert!(!super::disk::attached().contains(bdf));
+}
+
+/// One standing fresh connect over a registered, unmapped registration, with `fault` run over the script behind
+/// the fixture's own: whether it ended as `ConnectError::Controller`, the reservation commands it submitted, and
+/// the count of reads of the library's failure flag ahead of its readiness sample's read of the registers. The
+/// driver the connect returned or handed back is stopped.
+fn sampled(bdf: &str, fault: impl FnOnce()) -> (bool, Vec<(Call, u32)>, usize) {
+    let setup = bound(bdf);
+    let (env, arena) = (
+        Environment::detached(),
+        crate::storage::gate_fixture::arena(),
+    );
+    let mut registration = registration_tests::registered(&env, &arena);
+    fault();
+    let connected = connect_fresh::<Scripted>(
+        setup.host(),
+        &setup.lock,
+        &Placement,
+        &mut registration,
+        CONFIG,
+        limits(),
+    );
+    let log = super::disk_tests::calls();
+    let sample = (log.iter().position(|call| *call == Call::Registers))
+        .unwrap_or_else(|| panic!("{bdf}: the connect read no registers: {connected:?}"));
+    let ahead = (log[..sample].iter())
+        .filter(|call| **call == Call::Failed)
+        .count();
+    let submitted = reservation_calls();
+    let (controller, disk) = match connected {
+        Ok((disk, _)) => (false, disk),
+        Err(ConnectError::Controller(disk)) => (true, *disk),
+        Err(ConnectError::Unready(disk, _)) => (false, *disk),
+        Err(ConnectError::Attach(refused)) => panic!("{bdf}: the attach refused: {refused:?}"),
+    };
+    assert!(stop(disk, registration, Duration::from_secs(5)).is_ok());
+    (controller, submitted, ahead)
+}
+
+/// The standing connect's readiness sample is the one the install on a withheld attachment takes: beside CC.EN
+/// and CSTS.RDY it reads CSTS.CFS and the library's failure flag. With enable and ready read set, a fatal status
+/// and a set failure flag each end the connect as `Controller`, with the attached driver handed back and no
+/// reservation command submitted; a sample that read enable and ready alone would take either controller and go
+/// on to its first reservation command. The failure flag reads set at the sample alone: its reads ahead of the
+/// sample, which a connect on a healthy controller counts, read clear. The healthy connect is the control: it
+/// does not end as `Controller`.
+#[test]
+fn a_fatal_status_or_a_set_failure_flag_at_the_readiness_sample_ends_the_connect_as_controller() {
+    in_child(
+        "a_fatal_status_or_a_set_failure_flag_at_the_readiness_sample_ends_the_connect_as_controller",
+        || {
+            const CSTS_CFS: u32 = 1 << 1;
+            let (controller, _, ahead) = sampled("0000:ab:12.0", || {});
+            assert!(!controller, "a healthy controller passes the sample");
+            let fatal = || {
+                let (en, rdy) = ready_masks();
+                SCRIPT.with_borrow_mut(|script| {
+                    script.registers.clear();
+                    script.registers.push_back((en, rdy | CSTS_CFS));
+                });
+            };
+            let flagged = move || {
+                SCRIPT.with_borrow_mut(|script| {
+                    script.failed.extend(std::iter::repeat_n(false, ahead));
+                    script.failed.push_back(true);
+                });
+            };
+            let rows: [(&str, &str, &dyn Fn()); 2] = [
+                ("0000:ab:13.0", "a fatal status", &fatal),
+                ("0000:ab:14.0", "a set failure flag", &flagged),
+            ];
+            for (bdf, what, fault) in rows {
+                let (controller, submitted, read) = sampled(bdf, fault);
+                assert!(controller, "{what}: the connect ends as Controller");
+                assert_eq!(submitted, [], "{what}: no reservation command");
+                assert_eq!(read, ahead, "{what}: the flag's reads ahead of the sample");
+            }
+        },
+    );
 }
 
 /// A restart through `connect_restart` reaches the fencing boundary, and a readiness failure holds with no flip.
@@ -852,6 +934,67 @@ fn an_attach_refusal_that_keeps_its_controller_parks_the_connect() {
     );
 }
 
+/// The three signals a parked thread holds blocked.
+const WRITE_SIGNALS: [libc::c_int; 3] = [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU];
+
+/// Which of [`WRITE_SIGNALS`] the thread `task` of this process blocks, as the kernel records it: the `SigBlk`
+/// line of the thread's `status` under `/proc`, in which bit `n - 1` stands for the signal of number `n`.
+fn blocked(task: &std::ffi::OsStr) -> [bool; 3] {
+    let status = std::path::Path::new("/proc/self/task").join(task);
+    let status = std::fs::read_to_string(status.join("status")).unwrap();
+    let set = status.lines().find_map(|line| line.strip_prefix("SigBlk:"));
+    let set = u64::from_str_radix(set.unwrap().trim(), 16).unwrap();
+    WRITE_SIGNALS.map(|signal| set & (1 << (signal - 1)) != 0)
+}
+
+/// A parked thread holds `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` blocked. A thread that opens the three on itself parks
+/// through [`hold`], whose hook answers on that thread behind the notice's attempt, and the supervising thread
+/// then reads the parked thread's mask from the kernel's record of it: the three are blocked. The read comes
+/// behind the notice, so the case shows the mask the park leaves; that the block stands ahead of the notice rests
+/// on the one mask call of [`hold`], which stands ahead of its write. A park that blocks `SIGXFSZ` and `SIGPIPE`
+/// alone reads `SIGTTOU` open there: its notice, written from the background of a terminal that has `TOSTOP` set,
+/// would stop the process with the custody held.
+#[test]
+fn a_parked_thread_holds_the_three_write_signals_blocked() {
+    in_child(
+        "a_parked_thread_holds_the_three_write_signals_blocked",
+        || {
+            const WHY: &str = "a case parked its thread";
+            let (parking, parked) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut open = crate::net::serving::only(libc::SIGXFSZ);
+                // SAFETY: `open` is an initialized set, and `SIGPIPE` and `SIGTTOU` are signals' numbers; a null
+                // old mask is valid, and `pthread_sigmask` changes the mask of this thread alone.
+                let opened = unsafe {
+                    libc::sigaddset(&mut open, libc::SIGPIPE) == 0
+                        && libc::sigaddset(&mut open, libc::SIGTTOU) == 0
+                        && libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut())
+                            == 0
+                };
+                assert!(opened, "the thread opens the three signals on itself");
+                let me = std::fs::read_link("/proc/thread-self").unwrap();
+                let me = me.file_name().unwrap().to_owned();
+                let before = blocked(&me);
+                HELD.set(Some(Box::new(move |why: &str| {
+                    parking.send((me, before, why.to_owned())).unwrap();
+                })));
+                hold(WHY);
+            });
+            let (task, before, why) = parked.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert_eq!(why, WHY, "the park's hook answered for the case's park");
+            assert_eq!(
+                before, [false; 3],
+                "premise: the thread entered its park with the three signals open"
+            );
+            assert_eq!(
+                blocked(&task),
+                [true; 3],
+                "SIGXFSZ, SIGPIPE and SIGTTOU in the parked thread's mask"
+            );
+        },
+    );
+}
+
 /// Instance metadata that rewrites the mappings file to `other` when asked for the availability zone, which the
 /// admission reads after it took the mapped volume from the file.
 struct Remapping {
@@ -1069,6 +1212,7 @@ fn a_mappings_file_remapped_to_another_reach_after_the_admission_refuses_binding
     in_child(
         "a_mappings_file_remapped_to_another_reach_after_the_admission_refuses_binding_before_the_connect",
         || {
+            let _selected = crate::storage::device::assume_label(crate::bind::DeviceKind::Nvme);
             let reaches: [Rewrite; 4] = [
                 ("ebs on 1d0f:8061", |nvme| {
                     (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Ebs, (0x1d0f, 0x8061));
@@ -1095,6 +1239,7 @@ fn a_mappings_file_remapped_to_another_device_of_the_same_reach_refuses_binding_
     in_child(
         "a_mappings_file_remapped_to_another_device_of_the_same_reach_refuses_binding_before_the_connect",
         || {
+            let _selected = crate::storage::device::assume_label(crate::bind::DeviceKind::Nvme);
             for rewrite in [VOLUME_ALONE, INSTANCE_PAIR].into_iter().chain(FIELDS) {
                 for locks in [Locks::Held, Locks::Free] {
                     let setup = instance_bound("0000:ab:10.1");
@@ -1112,6 +1257,7 @@ fn a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_c
     in_child(
         "a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_connect",
         || {
+            let _selected = crate::storage::device::assume_label(crate::bind::DeviceKind::Nvme);
             let entry: [Rewrite; 2] = [
                 VOLUME,
                 ("nvme on 1d0f:cd01", |nvme| {

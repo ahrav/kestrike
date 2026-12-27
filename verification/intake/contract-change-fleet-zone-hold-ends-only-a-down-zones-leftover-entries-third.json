@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-zone-hold-ends-only-a-down-zones-leftover-entries-third",
+  "kind": "contract-change",
+  "changed": "The transition and the invariant of the obligation record fleet-zone-hold-ends-only-a-down-zones-leftover-entries. The takeover fence ends the paused owner's attaches at its standbys' nominations, so the scenario's own run holds no leftover entry, and the leftover claims now run on a standby's loss where no fence runs: H5, the standby of s3 and s5 that owns no shard, is lost, its loss nominates no standby, and its attaches of s3 and s5 are the outage's leftover entries. The case plays the standby-loss script: the outage's ends are exactly H5's two leftover live entries, the returning owners drop both ended pairs, the loop detaches both instances and marks both entries gone (reclaimed 2 in place of 3), the witness leftover-entries-ended holds the leftover set to H5's seeded placements in a run with no nomination, and the copies of the case's report count fourteen altered in one field of the zone log. The three zone-rule controls still play the scenario's own run. No other member of the record changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-zone-hold-ends-only-a-down-zones-leftover-entries",
+    "reason": "Its invariant states what its case net::takeover_history_tests::fleet::zone_tests::a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries asserts on the standby-loss run: credit pass, no nomination and no takeover, the leftover set and the down-zone ends H5's entries on s3 and s5, counts of two leftover entries, two drops, two detaches and two gone marks, six owners returned warm, and the altered copies of each_zone_paused_judgment_refuses_a_report_altered_to_miss_it with three altered tick logs. The witness block of hosts::outcome for the zone-paused scenario judges a run with no nomination by the leftover witnesses over the seeded placements of zones::STANDBY_LOST, and a run with nominations by the witnesses withdrawn and paused-owner-attaches-fenced."
+  }
+}

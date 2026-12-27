@@ -6,6 +6,7 @@
 //! Model era `e` is production era `BASE + e`, with zero kept as zero, so the model's terminal era 3 is the production [`ERA_TERMINAL`] and `Sequential` runs with its own band. The model's absent pin, `NOPIN`, is the cursor's `u64::MAX`.
 //!
 //! `bash scripts/tool.sh grace_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: seven directed recipes and six traces of sixteen steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
+//! So does a trace whose state count is not its recorded steps plus one. A trace whose first state is another action than `init` fails at that state, a state whose pin rows name other readers than 0 and then 1, or whose pass records a negative smallest pin, fails at its index, and so does a release whose state records a negative stamp.
 //! The replay is evidence for exactly the schedules these traces record.
 
 use std::collections::BTreeSet;
@@ -116,26 +117,44 @@ impl Words {
     }
 }
 
-/// What the model's state holds, as [`Words::held`] reads the words.
-fn modelled(model: &Value) -> Result<Held, String> {
+/// What the model's state `i` holds, as [`Words::held`] reads the words.
+///
+/// # Errors
+///
+/// A state whose pin rows name other readers than 0 and then 1 or whose pass records a negative smallest pin; a state with no array of pin rows, a pin row whose era is no integer, or a pass with no flag.
+///
+/// # Panics
+///
+/// If the state's era, certified era or smallest pin, or in a pass its start or next record, is missing or is not an integer; or, under overflow checks, if the production era of a recorded era passes `u64::MAX`.
+fn modelled(model: &Value, i: usize) -> Result<Held, String> {
+    let rows = model["pins"]["#map"].as_array().ok_or("model pins")?;
+    let readers: Vec<Option<u64>> = rows.iter().map(|row| row[0].as_u64()).collect();
+    if readers != [Some(0), Some(1)] {
+        return Err(format!("pins at {i}: the model names {readers:?}"));
+    }
     let mut pins = [0; RECORDS];
-    for row in model["pins"]["#map"].as_array().ok_or("model pins")? {
-        let at = row[0].as_u64().ok_or("pin record")? as usize;
+    for (at, row) in rows.iter().enumerate() {
         pins[at] = era(row[1].as_i64().ok_or("pin era")?);
     }
     let pass = &model["pass"];
     let low = n(pass, "low");
+    let smallest = if low == NOPIN {
+        u64::MAX
+    } else if u64::try_from(low).is_ok() {
+        era(low)
+    } else {
+        return Err(format!(
+            "pass at {i}: smallest pin {low} does not fit a u64"
+        ));
+    };
     Ok((
         era(n(model, "era")),
         era(n(model, "certified")),
         pins,
-        pass["on"].as_bool().ok_or("pass flag")?.then(|| {
-            (
-                era(n(pass, "start")),
-                if low == NOPIN { u64::MAX } else { era(low) },
-                n(pass, "next") as usize,
-            )
-        }),
+        pass["on"]
+            .as_bool()
+            .ok_or("pass flag")?
+            .then(|| (era(n(pass, "start")), smallest, n(pass, "next") as usize)),
     ))
 }
 
@@ -143,11 +162,11 @@ fn modelled(model: &Value) -> Result<Held, String> {
 ///
 /// # Errors
 ///
-/// A trace that fails to parse or whose model digest or length is wrong; a step whose field the replay cannot read, that names an unknown action, or that visits or completes outside a pass; otherwise the first step whose action name, production return or words differ from the model's event and state, or whose caller's act changed the words, named with its index.
+/// A trace that fails to parse or whose model digest or length is wrong, its length being one state for `init` and one for each recorded step; a trace whose first state is another action than `init`; a state whose pin rows name other readers than 0 and then 1 or whose pass records a negative smallest pin; a state with no array of pin rows, a pin row whose era is no integer, or a pass with no flag; a release whose state records a negative stamp; a step whose event's action or outcome, or whose `mbt::actionTaken`, is missing or is not text, whose closing flag is missing or is not a boolean, that names an unknown action, or that visits or completes outside a pass; otherwise the first step whose action name, production return or words differ from the model's event and state, or whose caller's act changed the words, named with its index. The numbers the replay reads through [`n`] return no error: a missing one, or one that is not an integer, panics, and the next paragraph lists them.
 ///
 /// # Panics
 ///
-/// If a number the trace records is missing or is not an integer, or a recorded reader or record lies outside `0..=1`.
+/// If a `#bigint` of the trace holds no text of an `i64`; if a number the replay reads is missing or is not an integer: at every step the event's reader and value and the state's era, certified era and smallest pin, in a pass its start and next record, and at a release the stamp; if a pin or an unpin names a reader outside `0..=1`, or a pass visits a third record; under debug assertions, if a pass completes before it visited both records; or, under overflow checks, if the production era of a recorded era passes `u64::MAX`.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)
@@ -159,7 +178,8 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     }
     plain(&mut trace);
     let states = trace["states"].as_array().ok_or("fixture states")?;
-    if states.len() as i64 != n(&trace["#meta"]["grace"], "steps") + 1 {
+    let steps = states.len().checked_sub(1).map(|steps| steps as u64);
+    if steps.is_none() || steps != trace["#meta"]["grace"]["steps"].as_u64() {
         return Err("fixture length".into());
     }
     let mut words = Words {
@@ -176,6 +196,9 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             ev["act"].as_str().ok_or("event action")?,
             ev["res"].as_str().ok_or("event outcome")?,
         );
+        if i == 0 && act != "init" {
+            return Err(format!("action 0: the trace starts at {act}, not at init"));
+        }
         // A trace of the model's `step` names the action or the wrapper that draws its reader.
         let wrapper = match act {
             "pin" => "somePin",
@@ -236,7 +259,11 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 (outcome, certified, false)
             }
             "release" => {
-                let (stamp, certified) = (era(n(model, "stamp")), before.1);
+                let stamp = n(model, "stamp");
+                if u64::try_from(stamp).is_err() {
+                    return Err(format!("release at {i}: stamp {stamp} does not fit a u64"));
+                }
+                let (stamp, certified) = (era(stamp), before.1);
                 let released = if driver == Driver::ReleaseAtEqual {
                     stamp <= certified
                 } else {
@@ -253,7 +280,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             ));
         }
         let held = words.held();
-        if held != modelled(model)? {
+        if held != modelled(model, i)? {
             return Err(format!("words at {i}: {held:?}"));
         }
         if matches!(act, "observe" | "remove" | "reuse" | "release") && held != before {
@@ -271,9 +298,29 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     Ok(reached)
 }
 
-/// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes.
+/// The line of the model's `step`: the eleven choices that `committed_grace_traces_replay_against_the_grace_words` lists with their outcomes. The line names the actions and no outcome.
+const STEP: &str = "  action step = any {somePin, someObserve, someUnpin, remove, retire, elsewhere, begin, visit, complete, release, reuse}";
+
+/// Requires the model's `step` line to match the choices the replay drives.
+///
+/// The `actionstep` count ignores whitespace and includes comments, so a copy of [`STEP`] in a block comment counts as a second match beside a live `action step` declaration. The count reads no comment as one: a live declaration whose two words a comment parts is not counted, so a text that holds such a declaration beside a copy of [`STEP`] on a comment's line of its own passes.
+///
+/// # Errors
+///
+/// Returns `Err` unless a line equals [`STEP`] exactly and the model contains exactly one `actionstep` after whitespace removal. Comments count toward both checks.
+fn step_line(model: &str) -> Result<(), &'static str> {
+    let dense: String = model.split_whitespace().collect();
+    if model.lines().any(|line| line == STEP) && dense.matches("actionstep").count() == 1 {
+        Ok(())
+    } else {
+        Err("the model's step chooses among other actions than the replay drives")
+    }
+}
+
+/// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes; the model's text holds the `step` line the list is written for.
 #[test]
 fn committed_grace_traces_replay_against_the_grace_words() {
+    assert_eq!(step_line(std::str::from_utf8(MODEL).unwrap()), Ok(()));
     let mut reached = BTreeSet::new();
     for (name, json) in FIXTURES {
         let steps =
@@ -335,6 +382,76 @@ fn a_perturbed_grace_trace_fails_the_replay_at_the_changed_state() {
     assert!(error.starts_with("words at 8: "), "{error}");
 }
 
+/// A trace altered in one member of one step's recorded event fails the replay at that step, through the comparison of the call's return with the event: the outcome of a pin, and the value and the closing flag of a retirement's bump. No member of an event enters the comparison of the words with the model's state, so each of these traces replays where the return is not compared with the event.
+#[test]
+fn negative_control_a_trace_altered_in_a_recorded_event_fails_at_its_step() {
+    let number = |value: i64| serde_json::json!({ "#bigint": value.to_string() });
+    let first = era(1);
+    // In readerBeforePass the pin at state 1 returns era 1, and the retirement at state 4 is stamped era 1 and leaves admission open.
+    for (at, member, committed, altered, refused) in [
+        (
+            1,
+            "res",
+            Value::from("Ok"),
+            Value::from("Active"),
+            format!("pin at 1: Ok {first} false, recorded Active 1 false"),
+        ),
+        (
+            4,
+            "value",
+            number(1),
+            number(2),
+            format!("retire at 4: Ok {first} false, recorded Ok 2 false"),
+        ),
+        (
+            4,
+            "closes",
+            Value::from(false),
+            Value::from(true),
+            format!("retire at 4: Ok {first} false, recorded Ok 1 true"),
+        ),
+    ] {
+        let replayed = edited("readerBeforePass", |trace| {
+            let recorded = &mut trace["states"][at][STATE]["ev"][member];
+            assert_eq!(*recorded, committed, "premise: state {at}'s {member}");
+            *recorded = altered;
+        });
+        assert_eq!(replayed, Err(refused), "state {at}'s {member}");
+    }
+}
+
+/// A state altered in one of the members the replay compares fails the replay at that state, through the comparison of the words with the model's state: the era, a pin, the pass's flag and an active pass's recorded start, smallest pin and next record. Each row changes what one member of that comparison reads and no other, and the flag is cleared beside a start, a smallest pin and a next record left as recorded; `a_perturbed_grace_trace_fails_the_replay_at_the_changed_state` alters the certified era.
+#[test]
+fn negative_control_a_state_altered_in_one_compared_member_fails_at_that_state() {
+    let number = |value: i64| serde_json::json!({ "#bigint": value.to_string() });
+    // State 6 of readerBeforePass is a pass's visit of reader 0's record: era 2, reader 0 pinned at era 1 and reader 1 inactive, and a pass that started at era 2, has seen the pin at era 1 and visits record 1 next.
+    for (member, at, committed, altered) in [
+        ("the era", "/era", 2, 3),
+        ("a pin", "/pins/#map/1/1", 0, 1),
+        ("the pass's start", "/pass/start", 2, 1),
+        ("the pass's smallest pin", "/pass/low", 1, 2),
+        ("the pass's next record", "/pass/next", 1, 2),
+    ] {
+        let replayed = edited("readerBeforePass", |trace| {
+            let recorded = trace["states"][6][STATE].pointer_mut(at).unwrap();
+            assert_eq!(*recorded, number(committed), "premise: state 6's {at}");
+            *recorded = number(altered);
+        });
+        let error = replayed.expect_err(member);
+        assert!(error.starts_with("words at 6: "), "{member}: {error}");
+    }
+    let replayed = edited("readerBeforePass", |trace| {
+        let on = &mut trace["states"][6][STATE]["pass"]["on"];
+        assert_eq!(*on, Value::from(true), "premise: state 6's pass flag");
+        *on = Value::from(false);
+    });
+    let error = replayed.expect_err("the pass's flag");
+    assert!(
+        error.starts_with("words at 6: "),
+        "the pass's flag: {error}"
+    );
+}
+
 /// The grace replay requires `mbt::actionTaken` to match the model's action label exactly, including case and wrapper. A mismatch fails the replay at that state's index.
 #[test]
 fn negative_control_a_relabelled_grace_state_fails_the_replay_at_its_state() {
@@ -366,4 +483,187 @@ fn a_grace_trace_of_another_model_text_is_refused() {
         replay(&trace.to_string(), Driver::Faithful).unwrap_err(),
         "fixture model digest"
     );
+}
+
+/// Replays the committed trace `name` after `edit`, with the faithful driver.
+fn edited(name: &str, edit: impl FnOnce(&mut Value)) -> Result<Vec<(String, String)>, String> {
+    let json = FIXTURES.iter().find(|(n, _)| *n == name).unwrap().1;
+    let mut trace: Value = serde_json::from_str(json).unwrap();
+    edit(&mut trace);
+    replay(&trace.to_string(), Driver::Faithful)
+}
+
+/// A trace cut ahead of its first state, with its recorded steps lowered to match, is refused at state 0. Its first step, a pin from the words the replay starts with, would otherwise replay as the model records it.
+#[test]
+fn negative_control_a_trace_that_starts_past_init_fails_at_its_first_state() {
+    let cut = edited("readerBeforePass", |trace| {
+        let states = trace["states"].as_array_mut().unwrap();
+        states.remove(0);
+        let steps = states.len() - 1;
+        trace["#meta"]["grace"]["steps"] = steps.into();
+    });
+    assert_eq!(
+        cut,
+        Err("action 0: the trace starts at pin, not at init".into())
+    );
+}
+
+/// A trace whose state count is not its recorded steps plus one is refused before any state replays: one state short of its steps at its end, one short at its start, whose first state is then another action than `init` and is not what the refusal names, and steps of -1, of 0, of null and of no member, each with every state kept, with the `init` state alone and with none. Steps of 0 with no state is the one row of an empty trace whose count is a count, so the empty trace alone is what it refuses. The `init` state alone fits steps of 0 and replays; beside it, steps of -1, of null and of no member are refused for the count alone, which is no count.
+#[test]
+fn negative_control_a_trace_of_another_length_than_its_steps_fails_before_any_state() {
+    let short = edited("readerBeforePass", |trace| {
+        trace["states"].as_array_mut().unwrap().pop();
+    });
+    assert_eq!(short, Err("fixture length".into()));
+    let headless = edited("readerBeforePass", |trace| {
+        let states = trace["states"].as_array_mut().unwrap();
+        states.remove(0);
+        assert_eq!(
+            states[0][STATE]["ev"]["act"], "pin",
+            "premise: the first state left is no `init`"
+        );
+    });
+    assert_eq!(headless, Err("fixture length".into()));
+    let zero = Value::from(0);
+    for steps in [
+        Some((-1).into()),
+        Some(zero.clone()),
+        Some(Value::Null),
+        None,
+    ] {
+        for kept in [None, Some(1), Some(0)] {
+            let replayed = edited("readerBeforePass", |trace| {
+                if let Some(kept) = kept {
+                    trace["states"].as_array_mut().unwrap().truncate(kept);
+                }
+                let meta = trace["#meta"]["grace"].as_object_mut().unwrap();
+                match steps.clone() {
+                    Some(steps) => meta.insert("steps".into(), steps),
+                    None => meta.remove("steps"),
+                };
+            });
+            let expected = if steps.as_ref() == Some(&zero) && kept == Some(1) {
+                Ok(vec![("init".to_owned(), String::new())])
+            } else {
+                Err("fixture length".into())
+            };
+            assert_eq!(replayed, expected, "{steps:?}, states kept: {kept:?}");
+        }
+    }
+}
+
+/// A state whose pin rows are not reader 0's and then reader 1's is refused at that state. The first three tables decode by reader to the words the module holds: a missing row is an inactive reader's, and of a doubled row the true era stands last. The fourth holds the committed pins by position and names the readers in the other order. The fifth holds the committed rows and a further row of reader 1 behind them, which decodes by reader to the same words and which a check of the first two rows passes. The sixth holds the committed pins by position and names reader 2 in reader 1's place, which a check of the rows' count and of their order passes.
+#[test]
+fn negative_control_a_pin_table_that_names_other_readers_than_0_then_1_fails_at_its_state() {
+    let row = |reader: i64, era: i64| {
+        let number = |value: i64| serde_json::json!({ "#bigint": value.to_string() });
+        serde_json::json!([number(reader), number(era)])
+    };
+    // State 1 of readerBeforePass is pin(0): reader 0 holds era 1 and reader 1 is inactive.
+    let committed = serde_json::json!([row(0, 1), row(1, 0)]);
+    for (rows, named) in [
+        (vec![row(0, 1)], "[Some(0)]"),
+        (
+            vec![row(0, 2), row(0, 1), row(1, 0)],
+            "[Some(0), Some(0), Some(1)]",
+        ),
+        (vec![row(0, 2), row(0, 1)], "[Some(0), Some(0)]"),
+        (vec![row(1, 1), row(0, 0)], "[Some(1), Some(0)]"),
+        (
+            vec![row(0, 1), row(1, 0), row(1, 0)],
+            "[Some(0), Some(1), Some(1)]",
+        ),
+        (vec![row(0, 1), row(2, 0)], "[Some(0), Some(2)]"),
+    ] {
+        let altered = edited("readerBeforePass", |trace| {
+            let table = &mut trace["states"][1][STATE]["pins"]["#map"];
+            assert_eq!(*table, committed, "premise: state 1's pin rows");
+            *table = rows.into();
+        });
+        assert_eq!(altered, Err(format!("pins at 1: the model names {named}")));
+    }
+}
+
+/// A pass's smallest pin recorded as `i64::MIN + 2` is refused at its state, outside a pass and inside one. Its production era is `BASE` plus the value as a `u64`, exactly `u64::MAX`, which the cursor reports while its pass has seen no pin and for which the model records `NOPIN`.
+#[test]
+fn negative_control_a_negative_smallest_pin_fails_at_its_state() {
+    let low = i64::MIN + 2;
+    assert_eq!(BASE + low as u64, u64::MAX, "premise: the alias");
+    // State 4 of readerBeforePass is a retirement outside a pass; state 5 begins a pass, which has seen no pin.
+    for (at, on) in [(4, false), (5, true)] {
+        let negative = edited("readerBeforePass", |trace| {
+            let pass = &mut trace["states"][at][STATE]["pass"];
+            assert_eq!(pass["on"], on, "premise: state {at}'s pass");
+            assert_eq!(pass["low"]["#bigint"], NOPIN.to_string());
+            pass["low"]["#bigint"] = low.to_string().into();
+        });
+        assert_eq!(
+            negative,
+            Err(format!(
+                "pass at {at}: smallest pin {low} does not fit a u64"
+            ))
+        );
+    }
+}
+
+/// A release whose state records a negative stamp is refused at its step. The production era of `i64::MIN`, and of the two values above it, is `BASE` plus the value as a `u64` with no overflow, an era above every certified one, so the release answers the recorded `Held`. The model answers `Released` for a stamp below the certified era and records no such state.
+#[test]
+fn negative_control_a_negative_release_stamp_fails_at_its_step() {
+    for stamp in [i64::MIN, i64::MIN + 2] {
+        assert!(
+            BASE.checked_add(stamp as u64).is_some(),
+            "premise: the production era of {stamp} does not overflow"
+        );
+        // State 9 of readerBeforePass is a release at stamp 1, which the certified era 1 holds.
+        let negative = edited("readerBeforePass", |trace| {
+            let state = &mut trace["states"][9][STATE];
+            assert_eq!(state["ev"]["act"], "release", "premise: state 9's action");
+            assert_eq!(state["ev"]["res"], "Held", "premise: state 9's outcome");
+            assert_eq!(state["stamp"]["#bigint"], "1", "premise: state 9's stamp");
+            state["stamp"]["#bigint"] = stamp.to_string().into();
+        });
+        assert_eq!(
+            negative,
+            Err(format!("release at 9: stamp {stamp} does not fit a u64"))
+        );
+    }
+}
+
+/// A text of the model whose `step` holds one more choice, the model's own `init` ahead of its first or behind its last, is refused by the function that holds the committed text to its `step` line. So is a text that keeps the committed line, byte for byte, in a line comment or in a block comment above that grown `step`.
+#[test]
+fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
+    let model = std::str::from_utf8(MODEL).unwrap();
+    let refused = Err("the model's step chooses among other actions than the replay drives");
+    assert!(
+        model.contains("\n  action init = ") && !STEP.contains("init"),
+        "premise: the model defines `init`, which its step does not choose"
+    );
+    for (at, grown) in [("any {", "any {init, "), ("}", ", init}")] {
+        let grown = STEP.replacen(at, grown, 1);
+        let text = model.replacen(STEP, &grown, 1);
+        assert_ne!(text, model, "premise: the text holds the step line");
+        assert_eq!(step_line(&text), refused);
+        for kept in [
+            format!("//{STEP}\n{grown}"),
+            format!("/*\n{STEP}\n*/\n{grown}"),
+        ] {
+            let text = model.replacen(STEP, &kept, 1);
+            assert!(text.contains(STEP), "premise: the committed line stays");
+            assert_eq!(step_line(&text), refused, "{kept}");
+        }
+        let verdicts = ["  ", "\t", "\n  "].map(|between| {
+            let parted = grown.replacen("action step", &format!("action{between}step"), 1);
+            assert_ne!(parted, grown, "premise: the grown step names both words");
+            let text = model.replacen(STEP, &format!("/*\n{STEP}\n*/\n{parted}"), 1);
+            assert!(
+                text.lines().any(|line| line == STEP),
+                "premise: the committed line stays whole"
+            );
+            step_line(&text)
+        });
+        assert_eq!(
+            verdicts, [refused; 3],
+            "the grown step parted by two spaces, by a tab, by a line's end"
+        );
+    }
 }

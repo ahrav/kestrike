@@ -99,6 +99,8 @@ pub(crate) mod assignment_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod attach_event_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod earlier_volume_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fence_search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fence_search_tests;
@@ -109,17 +111,23 @@ mod flip_for_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod flip_tenure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod late_ended_preempt_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod poll_no_observation_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod poll_own_ended_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod poll_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod reconcile_deposition_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod reconcile_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reconcile_witness_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod record_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod request_shard_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod restart_local_fault_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -140,6 +148,8 @@ mod tenure_replay_tests;
 mod tenure_search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tenure_search_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod unfenced_exit_tests;
 
 #[cfg(test)]
 mod attachment_key_tests;
@@ -164,6 +174,8 @@ mod admission_rerun_tests;
 mod arbiter_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod census_live_attach_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod create_first_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod create_shard_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

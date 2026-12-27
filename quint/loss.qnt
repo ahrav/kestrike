@@ -8,12 +8,12 @@
 /// refuse for good or never arrive, and its reply may be lost; the provider keeps each token's outcome. Either
 /// reconciler or the operator may crash before any pending request of its step, the first one included; a request
 /// already sent stays committed. A volume record names the shard it belongs to, or none: the create under a receipt
-/// names the receipt's shard, a flip names its shard on the volume it activates and on the volume it displaces, and
-/// the retirement, the spare naming and the flip judge that name before they write. The record of a shard's first
-/// volume names none until a flip of its shard displaces it: shard 1's starts provisioned, the unused record
-/// `Reconciler::provision` leaves until the volume's first use, and shard 2's starts active. The operator also runs
-/// a step whose caller names the shard by hand (`typed`), the step that puts those judgments to another shard's
-/// volume.
+/// names the receipt's shard, a flip activates a spare only where the spare's record names its shard and names its
+/// shard on the volume it displaces, and the retirement, the spare naming and the flip judge that name before they
+/// write. The record of a shard's first volume names none until a flip of its shard displaces it: shard 1's starts
+/// provisioned, the unused record `Reconciler::provision` leaves until the volume's first use, and shard 2's starts
+/// active. The operator also runs a step whose caller names the shard by hand (`typed`), the step that puts those
+/// judgments to another shard's volume.
 module loss {
   const BOUND: int
   /// A shard's replacement receipt for the generation after the first: the attempt, its phase (`open`, `issued`,
@@ -106,9 +106,13 @@ module loss {
   /// (RETIRE-UNDER-NAMED-SHARD) and of a spare naming (NAME-UNDER-NAMED-SHARD), which refuse a record that names
   /// another shard and a record that names none.
   pure def belongs(named: int, shard: int): bool = named == shard
-  /// Whether a flip of `shard` may name its shard on a volume record that names `named` (NAME-UNDER-NAMED-SHARD):
-  /// it refuses a record that names another shard, and a record that names none passes.
+  /// Whether a flip of `shard` may name its shard on the record of the volume it displaces, which names `named`
+  /// (NAME-UNDER-NAMED-SHARD): it refuses a record that names another shard, and a record that names none passes.
   pure def nameable(named: int, shard: int): bool = named == 0 or named == shard
+  /// Whether a flip of `shard` may activate a spare whose record names `named` (NAME-UNDER-NAMED-SHARD): the record
+  /// names a shard, and that shard is the one the flip may name, its own. The flip therefore refuses a spare whose
+  /// record names another shard or none, as `belongs` judges for the spare naming, and names its shard on no spare.
+  pure def activates(named: int, shard: int): bool = named != 0 and nameable(named, shard)
   /// Whether `r` holds `vol` as the volume its create returned: the receipt check before a spare write or a flip.
   pure def heldAt(r: Receipt, vol: int): bool = r.held and r.phase == "created" and r.vol == vol
   /// The history record of a spare write or flip by `p` that commits over the shard record `rec`, judged on the
@@ -152,9 +156,9 @@ module loss {
     else s.shards.get(p.shard).ver == p.sver
   /// The store after the process's write commits. A flip write stores generation 2, the one after the generation 1
   /// its step's shard reread admits, whatever the stored record holds when the write commits. The create's volume
-  /// record names the shard of its receipt; the flip's `fence` write names the flip's shard on the spare it
-  /// activates, and its `displace` write names it on the first volume it displaces and leaves that record at or past
-  /// active; a retired-state write keeps the name.
+  /// record names the shard of its receipt; the flip's `fence` write raises the version of the record of the spare
+  /// it activates and changes no field of it, and its `displace` write names the flip's shard on the first volume
+  /// it displaces and leaves that record at or past active; a retired-state write keeps the name.
   pure def committed(s: State, p: Proc): State =
     if (RWRITES.contains(p.pc)) {
       val r = receiptWrite(p)
@@ -168,7 +172,7 @@ module loss {
       vrecs: s.vrecs.set(p.vol, {...s.vrecs.get(p.vol), state: RETIRED, ver: p.vver + 1}),
       retires: s.retires.union(Set({shard: p.shard, vol: p.vol}))}
     else if (p.pc == "fence") {...s,
-      vrecs: s.vrecs.set(p.vol, {...s.vrecs.get(p.vol), shard: p.shard, ver: p.vver + 1})}
+      vrecs: s.vrecs.set(p.vol, {...s.vrecs.get(p.vol), ver: p.vver + 1})}
     else if (p.pc == "displace") {...s,
       vrecs: s.vrecs.set(first(p.shard), {state: displacedState(s.vrecs.get(first(p.shard)).state), shard: p.shard,
         ver: p.dver + 1})}
@@ -259,7 +263,7 @@ module loss {
       else go({...p, sver: rec.ver, rc: NONE, spare: 0}, "unused")
     else if (p.op == "flip" and p.pc == "unused")
       if (vrec.state != PROVISIONED) done("conflict")
-      else if (not(nameable(vrec.shard, p.shard))) done("foreign")
+      else if (not(activates(vrec.shard, p.shard))) done("foreign")
       else go({...p, vver: vrec.ver}, "displaced")
     else if (p.op == "flip" and p.pc == "displaced")
       if (not(nameable(displaced.shard, p.shard))) done("foreign")

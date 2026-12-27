@@ -450,6 +450,73 @@ fn a_withdrawn_client_refuses_the_drop_before_its_rule_and_before_any_request() 
 }
 
 #[test]
+fn the_drop_of_a_spent_record_is_refused_before_any_request_and_a_record_with_one_lsn_left_clears()
+{
+    use crate::failover::retire::Stale;
+    use crate::storage::LSN_LIMIT;
+    let end = LSN_LIMIT + 1;
+    let predecessor = |end| Suffix {
+        session: NAMED.session,
+        start: end - 2,
+        certified: end,
+        end,
+    };
+    let rows = [
+        (
+            "a predecessor's suffix that ends at LSN_LIMIT + 1",
+            end - 2,
+            Some(predecessor(end)),
+            true,
+        ),
+        ("a cut at LSN_LIMIT + 1 and no suffix", end, None, true),
+        (
+            "a predecessor's suffix that ends at LSN_LIMIT",
+            end - 3,
+            Some(predecessor(end - 1)),
+            false,
+        ),
+    ];
+    for (row, cut, suffix, spent) in rows {
+        let store = seeded();
+        let ancestry = suffix.map_or(Ancestry::default(), |suffix| {
+            Ancestry::new(&[suffix]).unwrap()
+        });
+        put(
+            &store,
+            ShardRecord {
+                cut,
+                ancestry,
+                ..named_record()
+            },
+        );
+        let (mut owner, committed, session) = restarted(&store);
+        let requests = store.0.borrow().requests(&key());
+        let cleared = owner.drop_checkpoint(&committed, &session, NAMED);
+        let sent = store.0.borrow().requests(&key()) - requests;
+        if spent {
+            assert_eq!(
+                cleared.map(drop),
+                Err(StoreError::Stale(Stale::Target)),
+                "{row}"
+            );
+            assert_eq!(
+                (sent, stored(&store)),
+                (0, *committed.value()),
+                "{row}: no request, and the record as the tenure's bump left it"
+            );
+        } else {
+            let cleared = cleared.map(|read| *read.value());
+            assert_eq!(cleared, Ok(cleared_of(committed.value())), "{row}");
+            assert_eq!(
+                (sent, stored(&store)),
+                (1, cleared_of(committed.value())),
+                "{row}: one write"
+            );
+        }
+    }
+}
+
+#[test]
 fn each_client_that_adopted_the_checkpoint_admits_the_clear_and_keeps_it_as_its_floor() {
     assert_eq!(floor_holds(), Ok(()));
 }
@@ -2073,17 +2140,10 @@ fn a_create_names_only_an_activated_session_of_the_generation_up_to_the_current_
             refused,
             "{what}, through create: {checkpoint:?}"
         );
-        let mut admitting = client(&store);
-        admitting.admit_single_reach_creates();
         assert_eq!(
-            admitting.create_shard(record).map(drop),
+            creator.create_shard(single_reach(record)).map(drop),
             refused,
-            "{what}, from a client that admits single-reach creates: {checkpoint:?}"
-        );
-        assert_eq!(
-            admitting.create_shard(single_reach(record)).map(drop),
-            refused,
-            "{what}, a single-reach record from that client: {checkpoint:?}"
+            "{what}, a single-reach record: {checkpoint:?}"
         );
         assert_eq!(
             store.0.borrow().keys().count(),
@@ -2100,15 +2160,18 @@ fn a_create_names_only_an_activated_session_of_the_generation_up_to_the_current_
     assert_eq!(
         client(&store).create_shard(single_reach(named)).map(drop),
         Err(StoreError::Codec(CodecError::Version)),
-        "control: a client that admits no single-reach create refuses the single-reach record for its format"
+        "control: a single-reach record at generation 3 is refused for its generation, behind the check of its name"
     );
-    let mut admitting = client(&store);
-    admitting.admit_single_reach_creates();
-    let created = admitting.create_shard(single_reach(named)).unwrap();
+    let first = ShardRecord {
+        generation: ShardGeneration::new(1).unwrap(),
+        checkpoint: Some(of_session((1 << 32) | 2)),
+        ..single_reach(named)
+    };
+    let created = client(&store).create_shard(first).unwrap();
     assert_eq!(
         (created.value().reach, created.value().checkpoint),
-        (crate::failover::records::Reach::Instance, Some(NAMED)),
-        "control: the admitting client creates the single-reach record that names its current session's capture"
+        (crate::failover::records::Reach::Instance, first.checkpoint),
+        "control: a single-reach record at generation 1 that names its current session's capture is created"
     );
 
     let store = Shared::new();
@@ -2148,8 +2211,7 @@ fn a_create_names_only_an_activated_session_of_the_generation_up_to_the_current_
 
 #[test]
 fn a_changed_name_within_an_earlier_generation_the_record_already_names_is_refused() {
-    use crate::failover::records::{Record, SuccessorRule};
-    use crate::storage::store::{Outcome, Store, Write};
+    use crate::failover::records::SuccessorRule;
     let earlier = |epoch: u64| NamedCheckpoint {
         session: (2 << 32) | epoch,
         ..NAMED
@@ -2160,15 +2222,7 @@ fn a_changed_name_within_an_earlier_generation_the_record_already_names_is_refus
         checkpoint: Some(earlier(2)),
         ..record()
     };
-    let version = crate::storage::store_tests::stored(&store).0;
-    let written = store.clone().write(
-        &key(),
-        &Write::Exact {
-            expect: version,
-            value: stale.encode(),
-        },
-    );
-    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    put(&store, stale);
     let mut writer = client(&store);
     let read = writer.read::<ShardRecord>(key()).unwrap();
     assert_eq!(

@@ -5,6 +5,7 @@
 //! connect takes.
 
 use std::ffi::c_void;
+use std::ptr::NonNull;
 
 use spdk_sys as sys;
 
@@ -40,7 +41,9 @@ pub unsafe trait Native {
     /// `trid` and `opts` are valid, fully sized structures, `opts` filled by
     /// [`connect_options`](Self::connect_options). The SPDK environment is initialized, the caller does not
     /// connect concurrently from another thread, and no other driver of this process holds the controller at
-    /// `trid`. When this implementation's admin poll runs SPDK's notice handler, the caller must set
+    /// `trid`. When [`one_controller`](Self::one_controller) returns `true`, the caller must release every other
+    /// controller address of this layer before calling `connect`. When this implementation's admin poll runs
+    /// SPDK's notice handler, the caller must set
     /// `opts.disable_read_changed_ns_list_log_page` to 1 after `connect_options`: SPDK
     /// then skips the Changed Namespace List read when an admin poll processes a Namespace Attribute Changed notice,
     /// a read whose late completion can write into a freed list.
@@ -48,6 +51,12 @@ pub unsafe trait Native {
         trid: &sys::spdk_nvme_transport_id,
         opts: &sys::spdk_nvme_ctrlr_opts,
     ) -> *mut sys::spdk_nvme_ctrlr;
+
+    /// `spdk_nvme_kept_ctrlr_count`.
+    fn kept_controllers() -> u64;
+
+    /// A `true` result limits the process to one controller address of this layer at a time.
+    fn one_controller() -> bool;
 
     /// `spdk_nvme_ns_cmd_reservation_register` checks the current key (`ignore_key` false) and preserves PTPL (`cptpl` 0).
     ///
@@ -103,13 +112,22 @@ pub unsafe trait Native {
     unsafe fn controller_data(ctrlr: *mut sys::spdk_nvme_ctrlr)
     -> *const sys::spdk_nvme_ctrlr_data;
 
-    /// The PCI vendor and device IDs of `spdk_nvme_ctrlr_get_pci_device`'s
-    /// device, or `None` when the controller reports no PCI device.
+    /// The device of `spdk_nvme_ctrlr_get_pci_device` with its PCI vendor and device IDs, or `None` when the
+    /// controller reports no PCI device.
     ///
     /// # Safety
     ///
     /// The caller meets the named SPDK functions' requirements.
-    unsafe fn pci_ids(ctrlr: *mut sys::spdk_nvme_ctrlr) -> Option<(u16, u16)>;
+    unsafe fn pci_device(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+    ) -> Option<(NonNull<sys::spdk_pci_device>, (u16, u16))>;
+
+    /// `spdk_pci_device_is_removed`.
+    ///
+    /// # Safety
+    ///
+    /// `device` is the device [`pci_device`](Self::pci_device) returned for a controller that has not detached.
+    unsafe fn release_requested(device: *mut sys::spdk_pci_device) -> bool;
 
     /// `spdk_nvme_ctrlr_get_first_active_ns`.
     ///
@@ -285,6 +303,26 @@ pub unsafe trait Native {
         arg: *mut c_void,
     ) -> i32;
 
+    /// `spdk_nvme_ctrlr_cmd_set_feature`: Set Features for `feature` with `cdw11` and a zero `cdw12`, sending `len`
+    /// bytes of `payload` to the controller.
+    ///
+    /// # Safety
+    ///
+    /// The caller meets the named SPDK function's requirements. `callback` is `Some`, `payload` is readable for
+    /// `len` bytes through the call, and `arg` stays alive until the callback ran or the controller detached. SPDK
+    /// copies the payload into a buffer of its own inside the submit and reads the caller's bytes no later. A nonzero
+    /// submit result ends SPDK's access to the callback argument. The callback runs under the trait-level rules,
+    /// which include a qpair free and a detach.
+    unsafe fn set_feature(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        feature: u8,
+        cdw11: u32,
+        payload: *mut c_void,
+        len: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+    ) -> i32;
+
     /// `spdk_nvme_ctrlr_cmd_get_log_page` at offset 0.
     ///
     /// # Safety
@@ -330,6 +368,14 @@ unsafe impl Native for Spdk {
     ) -> *mut sys::spdk_nvme_ctrlr {
         // SAFETY: the caller supplies valid, fully sized structures.
         unsafe { sys::spdk_nvme_connect(trid, opts, size_of_val(opts)) }
+    }
+
+    fn kept_controllers() -> u64 {
+        sys::spdk_nvme_kept_ctrlr_count()
+    }
+
+    fn one_controller() -> bool {
+        true
     }
 
     unsafe fn reservation_register(
@@ -385,17 +431,24 @@ unsafe impl Native for Spdk {
         unsafe { sys::spdk_nvme_ctrlr_get_data(ctrlr) }
     }
 
-    unsafe fn pci_ids(ctrlr: *mut sys::spdk_nvme_ctrlr) -> Option<(u16, u16)> {
+    unsafe fn pci_device(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+    ) -> Option<(NonNull<sys::spdk_pci_device>, (u16, u16))> {
         // SAFETY: the caller meets the SPDK functions' requirements, and the device is read only when SPDK returned one.
         unsafe {
-            let device = sys::spdk_nvme_ctrlr_get_pci_device(ctrlr);
-            (!device.is_null()).then(|| {
-                (
-                    sys::spdk_pci_device_get_vendor_id(device),
-                    sys::spdk_pci_device_get_device_id(device),
-                )
-            })
+            let device = NonNull::new(sys::spdk_nvme_ctrlr_get_pci_device(ctrlr))?;
+            let ids = (
+                sys::spdk_pci_device_get_vendor_id(device.as_ptr()),
+                sys::spdk_pci_device_get_device_id(device.as_ptr()),
+            );
+            Some((device, ids))
         }
+    }
+
+    #[inline(always)]
+    unsafe fn release_requested(device: *mut sys::spdk_pci_device) -> bool {
+        // SAFETY: the caller supplies the `device` that `pci_device` returned for a still-attached controller.
+        unsafe { sys::spdk_pci_device_is_removed(device) }
     }
 
     unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32 {
@@ -560,6 +613,23 @@ unsafe impl Native for Spdk {
         // SAFETY: the caller meets the SPDK function's requirements.
         unsafe {
             sys::spdk_nvme_ctrlr_cmd_get_feature(ctrlr, feature, cdw11, payload, len, callback, arg)
+        }
+    }
+
+    unsafe fn set_feature(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        feature: u8,
+        cdw11: u32,
+        payload: *mut c_void,
+        len: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+    ) -> i32 {
+        // SAFETY: the caller meets the SPDK function's requirements.
+        unsafe {
+            sys::spdk_nvme_ctrlr_cmd_set_feature(
+                ctrlr, feature, cdw11, 0, payload, len, callback, arg,
+            )
         }
     }
 

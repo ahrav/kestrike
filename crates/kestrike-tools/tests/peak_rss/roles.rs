@@ -138,6 +138,10 @@ fn memory() {
             println!("{}", resident.len());
             0
         }
+        [arg] if arg == "own" => {
+            super::leave_own();
+            0
+        }
         [arg] if arg == "wait" => {
             fs::write(place.join("ready"), b"ready").unwrap();
             use std::io::Read;

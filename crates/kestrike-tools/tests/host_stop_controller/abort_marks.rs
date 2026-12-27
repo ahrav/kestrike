@@ -7,7 +7,7 @@ use kestrike_tools::json::{Text, Value};
 
 use super::plane::{Action, STATUS};
 use super::steps::{Step, errno, links, syncs};
-use super::{COPY, Case, guardrails, member, set, tail};
+use super::{Case, guardrails, member, restore_line, set, tail};
 
 const ALL: [&str; 4] = ["roles", "stop", "stopped", "abort"];
 
@@ -21,7 +21,7 @@ fn guardrail_after_stop(case: &Case) {
     );
 }
 
-fn unsynced(case: &Case, name: &'static str) {
+pub(crate) fn unsynced(case: &Case, name: &'static str) {
     let mut linked = false;
     case.plant(Box::new(move |_, step| {
         if links(step, name) {
@@ -73,15 +73,16 @@ fn a_panic_at_the_abort_marks_link_leaves_it_unwritten_and_the_steps_printed() {
         "{stderr}"
     );
     let stdout = case.stdout();
-    let last: Vec<&str> = stdout.lines().rev().take(2).collect();
+    let last: Vec<&str> = stdout.lines().rev().take(3).collect();
     assert!(
-        last[1].starts_with("host-stop-controller: the target reads {"),
+        last[2].starts_with("host-stop-controller: the target reads {"),
         "{stdout}"
     );
     assert!(
-        last[0].starts_with("GD-2's restoration steps: "),
+        last[1].starts_with("GD-2's restoration steps: "),
         "{stdout}"
     );
+    assert_eq!(last[0], restore_line(true, false), "{stdout}");
     assert_eq!(case.after_fault(), [STATUS]);
 }
 
@@ -128,10 +129,10 @@ fn a_panic_in_the_abort_status_read_or_its_line_says_the_state_is_unknown() {
 fn a_final_stopped_mark_removed_under_a_path_with_no_utf8_form_is_named_in_the_abort_mark() {
     let mut case = Case::new("bytes-path");
     let mut name = case.scratch.0.clone().into_os_string().into_vec();
-    name.extend_from_slice(b"/ev\xff");
-    let evidence = std::path::PathBuf::from(std::ffi::OsString::from_vec(name));
-    std::fs::create_dir(&evidence).expect("the evidence directory is made");
-    std::fs::copy(case.evidence.join(COPY), evidence.join(COPY)).expect("the copy is made");
+    name.extend_from_slice(b"/p\xff");
+    let alias = std::path::PathBuf::from(std::ffi::OsString::from_vec(name));
+    std::os::unix::fs::symlink(&case.scratch.0, &alias).expect("the alias is made");
+    let evidence = alias.join("evidence");
     case.evidence.clone_from(&evidence);
     case.plane.borrow_mut().evidence = evidence;
     unsynced(&case, "stopped.json");
@@ -139,9 +140,9 @@ fn a_final_stopped_mark_removed_under_a_path_with_no_utf8_form_is_named_in_the_a
         "exception",
         &["roles", "stop", "abort"],
         None,
-        Some("ev\\udcff/injection/stopped.json cannot be synced, so the mark is removed"),
+        Some("p\\udcff/evidence/injection/stopped.json cannot be synced, so the mark is removed"),
     );
-    assert!(detail_of(&found).contains("ev\\udcff/injection/stopped.json"));
+    assert!(detail_of(&found).contains("p\\udcff/evidence/injection/stopped.json"));
     let stderr = case.stderr();
     assert!(
         stderr.starts_with("host-stop-controller: stopped.json is unwritten: Unwritten: "),

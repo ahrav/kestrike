@@ -17,8 +17,8 @@ use super::config::config_of;
 use super::directory::instance;
 use super::observe::{error, in_use};
 use super::replace::{
-    attached, fail_next_write_to, flipped, issued_at, lost_zone, named, open_with, peer, receipt,
-    record_of, recorded,
+    FENCE_TICKS, FLIP_TICKS, attached, fail_next_write_to, flipped, issued_at, lost_zone, named,
+    open_with, peer, receipt, record_of, recorded,
 };
 use super::spend::{foreign_instance, third_replacement_recorded};
 use super::turns::{recorded_third, replace_of, sent, two_attaches_requesting};
@@ -106,7 +106,7 @@ fn a_failing_retirement_of_a_kept_rejection_yields_its_write_while_its_row_alter
         let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
         cell.run_until(400, Cell::designated);
         let before = [cell.shard(1), cell.shard(2)];
-        let layout = cell.bounds.config().replacement;
+        let layout = crate::failover::sim::layout();
         open_with(&mut cell, &before[0], layout, true);
         cell.fixture.world.volume(before[0].active, error());
         let replacement = attached(&mut cell);
@@ -115,7 +115,11 @@ fn a_failing_retirement_of_a_kept_rejection_yields_its_write_while_its_row_alter
         let failing = Key::Volume(replacement);
         cell.faults.borrow_mut().unwritten.push(failing);
         let mut advanced = 0;
-        for tick in 0..12 {
+        let flipped = before[1].generation.get() + 1;
+        for tick in 0..12 + FENCE_TICKS {
+            if cell.shard(2).generation.get() == flipped {
+                break;
+            }
             let even = tick % 2 == 0;
             let world = &mut cell.fixture.world;
             world.detach(replacement, foreign_instance());
@@ -135,7 +139,6 @@ fn a_failing_retirement_of_a_kept_rejection_yields_its_write_while_its_row_alter
             );
         }
         assert!(advanced >= 5, "{alternates:?}: {advanced} advances");
-        let flipped = before[1].generation.get() + 1;
         assert_eq!(cell.shard(2).generation.get(), flipped, "{alternates:?}");
         let held = record_of(&cell, replacement);
         assert!(held.state < VolumeState::Retired, "{alternates:?}");
@@ -154,16 +157,18 @@ fn a_displaced_volume_s_retirement_takes_its_write_ahead_of_a_settling_read_due_
     let first = before[0].active;
     cell.fixture.world.volume(first, error());
     named(&mut cell);
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     issued_at(&mut cell, &before[1], layout, true);
     let provider = &mut cell.fixture.world.provider;
     provider.volume_units = Some(layout.units + 1);
     provider.refuses = Some(SettleError::Ambiguous);
-    for _ in 0..20 {
+    for _ in 0..FLIP_TICKS {
         if flipped(&cell, &before[0]) {
             break;
         }
-        fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        }
         cell.tick();
     }
     assert!(flipped(&cell, &before[0]));
@@ -249,7 +254,7 @@ fn a_retired_replacement_s_foreign_row_keeps_no_rejection_and_takes_no_write() {
 fn a_held_receipt_s_step_over_a_retiring_row_waits_for_the_budget_on_a_spent_tick() {
     let (mut cell, before, _) = two_attaches_requesting();
     cell.fixture.world.volume(before.active, error());
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     let request = open_with(&mut cell, &before, layout, false).request;
     let replacement = recorded_third(&mut cell);
     cell.fixture.world.attach(replacement, foreign_instance());
@@ -318,7 +323,7 @@ fn a_kept_rejection_that_a_peer_s_retirement_settled_ends_with_no_volume_write()
     assert!(cell.zone.rejected.contains_key(&replacement));
     let target = Target::of(&cell.shard(3));
     let trigger = Trigger::VolumeState;
-    let request = Retirement::new(replacement, Role::Spare, target, trigger).unwrap();
+    let request = Retirement::new(shard(3), replacement, Role::Spare, target, trigger).unwrap();
     assert!(peer(&cell).retire_spare(shard(3), &request).is_ok());
     assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
     cell.faults.borrow_mut().unwritten.clear();
@@ -380,17 +385,19 @@ fn a_displaced_retirement_and_a_settling_read_that_both_fail_take_the_tick_s_wri
     let issued: Vec<u64> = (0..4).map(|_| cell.survey().status().tick).collect();
     assert_eq!(cell.zone.ticks, surveyed + 1);
     assert_eq!(issued[3], issued[0] + 3);
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     issued_at(&mut cell, &before[1], layout, true);
     let provider = &mut cell.fixture.world.provider;
     provider.volume_units = Some(layout.units + 1);
     provider.refuses = Some(SettleError::Ambiguous);
     let key = Key::Volume(first);
-    for _ in 0..20 {
+    for _ in 0..FLIP_TICKS {
         if flipped(&cell, &before[0]) {
             break;
         }
-        fail_next_write_to(&cell, key, Some(Key::Shard(shard(1))));
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            fail_next_write_to(&cell, key, Some(Key::Shard(shard(1))));
+        }
         cell.tick();
     }
     assert!(flipped(&cell, &before[0]));

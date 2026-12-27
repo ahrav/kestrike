@@ -12,7 +12,8 @@ use std::time::Duration;
 use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, IovaMode};
 use super::env::{Environment, Finalizer, Unfinished};
 use super::registration::{
-    ArenaRegistration, CHECK_CHUNK, DeviceLease, RegistrationError, RegistrationStep, Unregistered,
+    ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, Memlock, RegistrationError,
+    RegistrationStep, Unregistered,
 };
 use super::watchdog::{Shared, Supervisor, Timer, Watchdog};
 use crate::storage::device::Pools;
@@ -64,7 +65,7 @@ pub(crate) fn new_arena() -> BufferArena<TestPlatform> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Call {
+pub(super) enum Call {
     ExtmemRegister { pages: usize },
     ExtmemUnregister,
     SpdkRegister,
@@ -178,19 +179,22 @@ impl Fake {
 
     fn no_iommu() -> Self {
         let fake = Self::iommu();
-        {
-            let mut s = fake.0.borrow_mut();
-            (s.iova, s.guest_iommu, s.no_iommu, s.physical) = (
-                IovaMode::Pa,
-                Some(false),
-                Some(true),
-                Some(64 * PAGE as u64),
-            );
-        }
+        fake.physical();
         fake
     }
 
-    fn fail(&self, call: Call, code: i32) -> &Self {
+    /// Puts this fake in the physical-address posture: no IOMMU, physical addresses as I/O addresses, and a physical address for every page.
+    pub(super) fn physical(&self) {
+        let mut s = self.0.borrow_mut();
+        (s.iova, s.guest_iommu, s.no_iommu, s.physical) = (
+            IovaMode::Pa,
+            Some(false),
+            Some(true),
+            Some(64 * PAGE as u64),
+        );
+    }
+
+    pub(super) fn fail(&self, call: Call, code: i32) -> &Self {
         self.0.borrow_mut().fail.push((call, code));
         self
     }
@@ -234,17 +238,8 @@ impl Fake {
             let expired = super::watchdog::expired(&expiry.shared);
             self.0.borrow_mut().stalled = Some((contained, expired));
         }
-        let inside = {
-            let mut s = self.0.borrow_mut();
-            match s.inside.take() {
-                Some((at, inside)) if at == call => Some(inside),
-                other => {
-                    s.inside = other;
-                    None
-                }
-            }
-        };
-        if let Some(inside) = inside {
+        let inside = self.0.borrow_mut().inside.take_if(|(at, _)| *at == call);
+        if let Some((_, inside)) = inside {
             inside();
         }
         let s = self.0.borrow();
@@ -463,6 +458,17 @@ pub(crate) fn registered<'a>(
     register(env, arena, &Fake::iommu(), IOMMU).unwrap()
 }
 
+/// `memlock` sets the fake's locked-memory limit in bytes.
+pub(crate) fn registered_within<'a>(
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    memlock: u64,
+) -> Result<ArenaRegistration<'a>, RegistrationStep> {
+    let fake = Fake::iommu();
+    fake.0.borrow_mut().memlock = memlock;
+    register(env, arena, &fake, IOMMU).map_err(|refused| refused.step)
+}
+
 pub(crate) fn registered_counted<'a>(
     env: &'a Environment,
     arena: &'a BufferArena<TestPlatform>,
@@ -524,14 +530,41 @@ pub(crate) fn unregister_refused_behind<'a>(
     register(env, arena, &fake, IOMMU).unwrap()
 }
 
-pub(crate) fn unregistering_behind<'a>(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UndoStep {
+    Spdk,
+    Unmap,
+    Extmem,
+}
+
+impl UndoStep {
+    fn call(self) -> Call {
+        match self {
+            Self::Spdk => Call::SpdkUnregister,
+            Self::Unmap => Call::Unmap,
+            Self::Extmem => Call::ExtmemUnregister,
+        }
+    }
+}
+
+pub(crate) fn undoing_behind<'a>(
     env: &'a Environment,
     arena: &'a BufferArena<TestPlatform>,
-    inside: Box<dyn FnOnce()>,
-) -> ArenaRegistration<'a> {
+    mapped: bool,
+    (at, inside): (UndoStep, Box<dyn FnOnce()>),
+) -> (ArenaRegistration<'a>, impl Fn() -> Vec<UndoStep> + 'static) {
     let fake = Fake::iommu();
-    fake.0.borrow_mut().inside = Some((Call::SpdkUnregister, inside));
-    register(env, arena, &fake, IOMMU).unwrap()
+    fake.0.borrow_mut().inside = Some((at.call(), inside));
+    let mut registration = register(env, arena, &fake, IOMMU).unwrap();
+    if mapped {
+        registration.map().unwrap();
+    }
+    let undone = move || {
+        let steps = [UndoStep::Spdk, UndoStep::Unmap, UndoStep::Extmem];
+        let ran = |call: &Call| steps.into_iter().find(|step| step.call() == *call);
+        fake.calls().iter().filter_map(ran).collect()
+    };
+    (registration, undone)
 }
 
 /// The arena's release outcome: `Ok` when it unmapped, else the outstanding registration holds.
@@ -824,11 +857,18 @@ fn unsupported_postures_and_exhausted_capacity_refuse_before_any_registration() 
             ALLOWLISTED,
             RegistrationStep::Mode,
         ),
-        (|s| s.free_lists = 0, IOMMU, RegistrationStep::Capacity),
+        (
+            |s| s.free_lists = 0,
+            IOMMU,
+            RegistrationStep::Capacity(Capacity::NoFreeList),
+        ),
         (
             |s| s.memlock = (PAGES * PAGE) as u64 - 1,
             IOMMU,
-            RegistrationStep::Capacity,
+            RegistrationStep::Capacity(Capacity::Memlock(Memlock {
+                limit: (PAGES * PAGE) as u64 - 1,
+                extent: PAGES * PAGE,
+            })),
         ),
     ];
     for (edit, policy, step) in cases {
@@ -840,6 +880,50 @@ fn unsupported_postures_and_exhausted_capacity_refuse_before_any_registration() 
         assert!(fake.calls().is_empty());
         assert_eq!(release(arena), Ok(Released::Complete));
     }
+}
+
+#[test]
+fn a_capacity_refusal_names_each_cause_that_holds_and_its_act() {
+    let extent = PAGES * PAGE;
+    let short = extent as u64 - 1;
+    let memlock = Memlock {
+        limit: short,
+        extent,
+    };
+    let list = "DPDK holds no free external memseg list for the arena; no input of this run frees one, so escalate";
+    let raise = format!(
+        "in IOMMU mode the memlock limit of {short} bytes is below the arena's extent of {extent} bytes; raise the limit to at least {extent} bytes"
+    );
+    let room = "with room beside it for the memory DPDK itself locks for the device, which no run has measured";
+    let alone = format!("{raise} and run again, {room}");
+    let both = format!("{list}; and {raise}, {room}, and do not run again while no list is free");
+    for (free_lists, limit, policy, cause, line) in [
+        (0, extent as u64, IOMMU, Capacity::NoFreeList, list),
+        (1, short, IOMMU, Capacity::Memlock(memlock), alone.as_str()),
+        (0, short, IOMMU, Capacity::Both(memlock), both.as_str()),
+        (0, extent as u64, ALLOWLISTED, Capacity::NoFreeList, list),
+        (0, short, ALLOWLISTED, Capacity::NoFreeList, list),
+    ] {
+        let fake = if policy == IOMMU {
+            Fake::iommu()
+        } else {
+            Fake::no_iommu()
+        };
+        let (env, arena) = (Environment::detached(), new_arena());
+        (fake.0.borrow_mut().free_lists, fake.0.borrow_mut().memlock) = (free_lists, limit);
+        let refused = register(&env, &arena, &fake, policy).unwrap_err();
+        assert_eq!(refused.step, RegistrationStep::Capacity(cause));
+        assert_eq!(refused.refusal(), format!("Capacity: {line}"));
+        assert!(fake.calls().is_empty());
+        assert_eq!(release(arena), Ok(Released::Complete));
+    }
+    let (env, arena) = (Environment::detached(), new_arena());
+    let fake = Fake::no_iommu();
+    fake.0.borrow_mut().memlock = short;
+    let registration = register(&env, &arena, &fake, ALLOWLISTED)
+        .expect("outside IOMMU mode a memlock limit below the extent refuses nothing");
+    registration.unregister(&watchdog()).unwrap();
+    assert_eq!(release(arena), Ok(Released::Complete));
 }
 
 /// The posture is observed, never inferred: an IOMMU class that cannot be
@@ -1418,33 +1502,48 @@ fn watchdog_expiry_requests_containment_and_retains_mapped_custody() {
 
 #[test]
 fn an_undo_step_that_returns_at_the_deadline_stops_the_undo_before_its_next_step() {
-    let (env, arena) = (Environment::detached(), new_arena());
-    let fake = Fake::iommu();
-    let mut registration = register(&env, &arena, &fake, IOMMU).unwrap();
-    registration.map().unwrap();
-    registration.verify().unwrap();
-    let supervisor = Arc::new(Recorder::new());
-    let (watchdog, deadline) = super::watchdog_tests::scripted(supervisor.clone());
-    let shared = watchdog.shared();
-    let crossing = Box::new(move || {
-        deadline.cross();
-        assert!(
-            !super::watchdog::expired(&shared),
-            "the worker published no expiry"
+    let undo = [Call::SpdkUnregister, Call::Unmap, Call::ExtmemUnregister];
+    for (crossed, ran, mappings) in [
+        (None, 0, 1),
+        (Some(Call::SpdkUnregister), 1, 1),
+        (Some(Call::Unmap), 2, 0),
+        (Some(Call::ExtmemUnregister), 3, 0),
+    ] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let fake = Fake::iommu();
+        let mut registration = register(&env, &arena, &fake, IOMMU).unwrap();
+        registration.map().unwrap();
+        registration.verify().unwrap();
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = super::watchdog_tests::scripted(supervisor.clone());
+        let crossing = Box::new(move || deadline.cross());
+        match crossed {
+            Some(call) => fake.0.borrow_mut().inside = Some((call, crossing)),
+            None => crossing(),
+        }
+        let retained = registration.unregister(&watchdog).unwrap_err();
+        assert_eq!(
+            retained.error.step,
+            RegistrationStep::Watchdog,
+            "{crossed:?}"
         );
-    });
-    fake.0.borrow_mut().inside = Some((Call::SpdkUnregister, crossing));
-    let retained = registration.unregister(&watchdog).unwrap_err();
-    assert_eq!(retained.error.step, RegistrationStep::Watchdog);
-    assert_eq!(retained.report().mappings, 1, "the unmap stayed unrun");
-    assert_eq!(
-        fake.calls(),
-        [FULL[0], FULL[1], Call::Map, Call::SpdkUnregister]
-    );
-    drop(watchdog);
-    assert_eq!(supervisor.requests(), 1);
-    drop(retained);
-    assert_eq!(release(arena), Err(1));
+        assert_eq!(
+            retained.report().mappings,
+            mappings,
+            "{crossed:?}: the mappings the undo left"
+        );
+        let mut calls = vec![FULL[0], FULL[1], Call::Map];
+        calls.extend_from_slice(&undo[..ran]);
+        assert_eq!(
+            fake.calls(),
+            calls,
+            "{crossed:?}: the undo's steps behind the crossing stayed unrun"
+        );
+        drop(watchdog);
+        assert_eq!(supervisor.requests(), 1, "{crossed:?}");
+        drop(retained);
+        assert_eq!(release(arena), Err(1), "{crossed:?}");
+    }
 }
 
 /// The posture truth table: VA with a guest IOMMU and VFIO's IOMMU mode, or,

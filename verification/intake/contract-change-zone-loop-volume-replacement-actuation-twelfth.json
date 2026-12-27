@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-twelfth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation binds the owner's looked-up instance in the loss flip's mark and states that the retirement's ends append no Detach. The record had the mark keep the owner's entry as it stood, so an owner's live attach that bound no instance, which the fence bound by lookup, stayed unbound behind the mark, and the retirement's RETIRE-ENDS, which ends only live attaches that bind an instance, left it live with no bound entry for the leftover detach of a relisted owner. The mark (failover/reconcile.rs, marked) now binds the owner's live unbound entry to the instance the fence looked up and keeps it live, refusing the flip where another entry binds that instance, so the retirement ends it bound; the retirement's ends keep no Detach behind them, and the leftover detach serves the owner's instance where it lists again. Each step that writes the flip takes the test-only StandbyGate, so the change reaches the zone-loop and fleet worlds and no step of the shipped reconciler.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in the clause that begins \"where the owner's live entry binds no instance and the fence looked one up for it\" and in the clause \"appends no Detach behind those ends\". failover::zone_loop::tests::replace::barrier::the_mark_binds_the_owner_s_looked_up_instance_and_the_retirement_ends_that_entry unbinds the owner's live entry, parks the flip's shard commit and asserts the owner's entry live and bound to its looked-up instance behind the mark, then Ended with that instance behind the retirement; it fails at the mark that kept the owner's entry unbound, where the entry reads Attach with no instance behind the mark and stays live behind the retirement."
+  }
+}

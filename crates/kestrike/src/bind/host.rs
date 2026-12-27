@@ -5,8 +5,9 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -32,6 +33,15 @@ type Listing = Vec<(OsString, Option<String>)>;
 /// acceptance, runs the host's network tools, solicits neighbors, opens
 /// and queries VFIO group files, and opens a namespace's block device,
 /// reads and sets its soft block size and syncs it.
+///
+/// The route read and the route commands of a replay of an ENI's network
+/// state, in a release and in a failed bind's rollback, run under the
+/// host's route-step lock (`RouteStepLock` in `lock.rs`), which the replay
+/// holds to its return, and so do the runs of a bind's last capture of an
+/// ENI and the driver writes of that ENI's move. An implementation starts
+/// and waits for no other replay of that host, and for no other bind of
+/// an ENI on it, from the runs and the writes it is asked for: that
+/// replay or bind would wait for the lock its caller holds.
 pub trait Kernel {
     /// # Errors
     ///
@@ -77,6 +87,42 @@ pub trait Kernel {
         self.run(program, args, input)
     }
 
+    /// Runs `program` as [`run`](Self::run) does, with the open file `held`
+    /// kept open in the program for as long as the program lives, where the
+    /// implementation starts a process: a lock taken on that file then
+    /// stands until the program has exited, also where the caller's own
+    /// descriptor closes first. The route commands of a replay run through
+    /// this method with the file of the host's route-step lock, so no other
+    /// replay of the host makes its route read while one of them still
+    /// writes.
+    ///
+    /// An implementation says in a body of its own what its run does with
+    /// `held`. One that starts a process starts the program holding `held`,
+    /// as [`SysfsKernel`] does. One that starts its programs through
+    /// another kernel hands the call to that kernel's `run_holding`, with
+    /// `held`. One that starts no process calls its own `run`. The provided
+    /// body is what an implementation that says nothing gets: it starts no
+    /// program and refuses the call, so an implementation that says nothing
+    /// starts no program without `held`.
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run); from the provided body `Unsupported`, in a
+    /// line that names this method.
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        held: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        let _ = (program, args, input, held);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Kernel::run_holding: this implementation does not say how a started program holds the file",
+        ))
+    }
+
     /// Runs `program` as [`run`](Self::run) does, with `input` reaching it
     /// no earlier than `at`, so a program that acts on its input, such as
     /// `ip -batch -`, acts at or after `at`. The program starts before the
@@ -96,7 +142,8 @@ pub trait Kernel {
     /// a run of `ip` whose standard output the caller judges as a listing
     /// of the kernel's state. Where the implementation captures a run's
     /// standard error, a listing run that ends with status 0 fails where
-    /// `ip` wrote there that the kernel flagged the listing as interrupted.
+    /// `ip` wrote anything there, as it does for a listing the kernel
+    /// flagged as interrupted.
     /// A listing run of `SysfsKernel` also fails where its standard output
     /// is no valid UTF-8, since its caller compares the listing's words.
     /// A run of `ip` that writes is no listing run. `stdout` is the most
@@ -136,7 +183,7 @@ pub trait Kernel {
     /// # Errors
     ///
     /// As [`run`](Self::run), and the implementation's refusal of a
-    /// listing `ip` flagged.
+    /// listing beside which `ip` wrote to its standard error.
     fn list(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         self.start_listing(program, args, None)?
             .feed(input)
@@ -324,7 +371,8 @@ pub trait Fed {
     /// `Other` for a nonzero exit, the error of a write that left the
     /// input short, the implementation's refusal of a run past its
     /// bounds, after which the program's effect on the host is unknown,
-    /// or its refusal of a listing `ip` flagged, for a program started as
+    /// or its refusal of a listing beside which `ip` wrote to its standard
+    /// error, for a program started as
     /// a listing run ([`Kernel::start_listing`]).
     fn finish(self: Box<Self>) -> io::Result<String>;
 }
@@ -407,9 +455,9 @@ impl Fed for Running {
     /// procedure; or a `pidfd_open`, `poll`, `fcntl`, wait or signal error,
     /// or the error of a failed read of the tool's output; or, for a
     /// listing run that ends with status 0, `InvalidData` where its
-    /// standard error holds the sentence `ip` prints for a listing the
-    /// kernel flagged as interrupted, and where its standard output is no
-    /// valid UTF-8, and the error of a failed read of
+    /// standard error holds any byte, as the sentence `ip` prints for a
+    /// listing the kernel flagged as interrupted, and where its standard
+    /// output is no valid UTF-8, and the error of a failed read of
     /// its standard error.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         self.run()
@@ -425,6 +473,51 @@ impl SysfsKernel {
     /// `NotFound` for a program no directory of the path holds as an
     /// executable file, or the spawn error.
     fn spawn(program: &str, args: &[&str]) -> io::Result<Running> {
+        Ok(Running::new(Self::command(program, args)?.spawn()?))
+    }
+
+    /// Starts `program` as [`spawn`](Self::spawn) does, with the open file
+    /// `held` kept open in the program: the program's process holds a
+    /// descriptor of that file from its start to its exit, at the number
+    /// the caller's descriptor has. No other process the caller starts
+    /// takes one: the caller's own descriptor keeps its close-on-exec
+    /// flag, which the forked child clears in its own table alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`spawn`](Self::spawn); the spawn error carries the error of the
+    /// child's `fcntl` where that call fails.
+    pub(super) fn spawn_holding(
+        program: &str,
+        args: &[&str],
+        held: BorrowedFd<'_>,
+    ) -> io::Result<Running> {
+        let mut command = Self::command(program, args)?;
+        let held = held.as_raw_fd();
+        // SAFETY: the closure runs in the forked child, between its fork and its exec, and makes one
+        // `fcntl` call, which is async-signal-safe, allocates nothing and takes no lock. `held` is a
+        // descriptor the caller's borrow keeps open for this whole call, so the fork copied it and
+        // the child's table holds it at that number; `F_SETFD` with 0 clears its close-on-exec flag
+        // in the child's table and touches no memory. `last_os_error` reads `errno` and builds its
+        // value on the stack.
+        unsafe {
+            command.pre_exec(move || match libc::fcntl(held, libc::F_SETFD, 0) {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        Ok(Running::new(command.spawn()?))
+    }
+
+    /// The command that starts `program`, found on [`TOOL_PATH`], with
+    /// `args`, that path as its whole environment and a pipe at each of its
+    /// three standard streams.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a program no directory of the path holds as an
+    /// executable file.
+    fn command(program: &str, args: &[&str]) -> io::Result<Command> {
         let path = TOOL_PATH
             .split(':')
             .map(|directory| Path::new(directory).join(program))
@@ -432,15 +525,15 @@ impl SysfsKernel {
                 fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
             })
             .ok_or(io::ErrorKind::NotFound)?;
-        let child = Command::new(path)
+        let mut command = Command::new(path);
+        command
             .args(args)
             .env_clear()
             .env("PATH", TOOL_PATH)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        Ok(Running::new(child))
+            .stderr(Stdio::piped());
+        Ok(command)
     }
 }
 
@@ -463,6 +556,20 @@ impl Kernel for SysfsKernel {
         stdout: usize,
     ) -> io::Result<String> {
         let mut running = Self::spawn(program, args)?.within(stdout);
+        running.feed(input);
+        running.run()
+    }
+
+    /// The program is started by [`spawn_holding`](Self::spawn_holding), so
+    /// it keeps `held` open until it exits.
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        held: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        let mut running = Self::spawn_holding(program, args, held)?;
         running.feed(input);
         running.run()
     }
@@ -563,6 +670,23 @@ pub(crate) const MOUNT_TABLE_BYTES: u64 = 64 << 20;
 
 pub(crate) const STATUS_BYTES: u64 = 1 << 20;
 
+/// The mark of one kernel device object: what a bind records of the instance it bound, and what a host shows of
+/// the function that stands at an address. It is opaque: two marks are equal or they are not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstanceMark(u64);
+
+#[cfg(test)]
+impl InstanceMark {
+    /// The mark a case gives its entry and its host.
+    pub(crate) const fn of(mark: u64) -> Self {
+        Self(mark)
+    }
+}
+
+/// The file of a test host's function directory that holds the function's mark.
+#[cfg(test)]
+pub(crate) const INSTANCE_MARK: &str = "instance_mark";
+
 /// Where the host's kernel state is read: the sysfs, procfs and device roots.
 #[derive(Debug, Clone)]
 pub struct Host {
@@ -581,6 +705,8 @@ pub struct Host {
     /// namespace's sysfs `dev`.
     #[cfg(test)]
     pub(crate) file_nodes: bool,
+    #[cfg(test)]
+    pub(crate) unwatched: bool,
 }
 
 impl Host {
@@ -595,6 +721,8 @@ impl Host {
             controller: ControllerIdentity::EBS,
             #[cfg(test)]
             file_nodes: false,
+            #[cfg(test)]
+            unwatched: false,
         }
     }
 
@@ -631,8 +759,15 @@ impl Host {
     /// piece of at most [`CHUNK`] bytes in file order and retrying a read the
     /// kernel interrupts; `None` when opening or a read fails, after `sink`
     /// has seen every earlier piece.
-    pub(crate) fn stream(path: &Path, mut sink: impl FnMut(&[u8])) -> Option<()> {
-        let mut file = File::open(path).ok()?;
+    pub(crate) fn stream(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
+        Self::drain(File::open(path).ok()?, sink)
+    }
+
+    pub(crate) fn stream_regular(path: &Path, sink: impl FnMut(&[u8])) -> Option<()> {
+        Self::drain(Self::regular(path).ok()?, sink)
+    }
+
+    fn drain(mut file: File, mut sink: impl FnMut(&[u8])) -> Option<()> {
         let mut buffer = [0u8; CHUNK];
         loop {
             match file.read(&mut buffer) {
@@ -754,24 +889,76 @@ impl Host {
     /// The instance ID and boot ID of the running host. `instance_and_boot` returns `None` if either ID file exceeds
     /// `ID_BYTES` bytes.
     pub fn instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(|entry| Self::read_within(entry, ID_BYTES))
+        self.instance_and_boot_by(|entry| Self::read_within(entry, ID_BYTES).ok_or(()))
+            .ok()
     }
 
     /// The instance ID and boot ID a bind or a release stamps and compares
-    /// its record by: each is the kernel's text only where no mount
-    /// [covers](Self::kernel) it.
-    pub(crate) fn shown_instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(|entry| Self::read_within(self.kernel(entry).ok()?, ID_BYTES))
+    /// its record by, and a start compares the record with: each is the
+    /// kernel's text only where no mount covers it, by the calling thread's
+    /// mount table. `None` where either file cannot be read, exceeds
+    /// `ID_BYTES` bytes or stands under a mount, and where the mount table
+    /// cannot be read.
+    pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
+        self.read_instance_and_boot().ok()
     }
 
-    fn instance_and_boot_by(
+    pub(crate) fn read_instance_and_boot(&self) -> Result<(String, String), String> {
+        self.instance_and_boot_by(|entry| {
+            (self.shown_text(entry, ID_BYTES))
+                .map_err(|error| format!("{}: {error}", entry.display()))
+        })
+    }
+
+    pub fn shown_instance(&self) -> Option<String> {
+        let entry = self.sys.join("devices/virtual/dmi/id/board_asset_tag");
+        self.shown_text(&entry, ID_BYTES).ok()
+    }
+
+    fn instance_and_boot_by<E>(
         &self,
-        read: impl Fn(&Path) -> Option<String>,
-    ) -> Option<(String, String)> {
-        Some((
+        read: impl Fn(&Path) -> Result<String, E>,
+    ) -> Result<(String, String), E> {
+        Ok((
             read(&self.sys.join("devices/virtual/dmi/id/board_asset_tag"))?,
             read(&self.proc.join("sys/kernel/random/boot_id"))?,
         ))
+    }
+
+    /// `meminfo_bytes` returns the value of the `name` field of a procfs `meminfo` text, in bytes. The kernel
+    /// writes a field as `<name>:`, spaces, a decimal count of kibibytes and ` kB`. `meminfo_bytes` returns
+    /// `None` when zero or several lines carry the name, when the line has another form, and when the bytes
+    /// exceed `u64`.
+    pub(crate) fn meminfo_bytes(meminfo: &str, name: &str) -> Option<u64> {
+        let mut values = meminfo
+            .lines()
+            .filter_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
+        let (value, None) = (values.next()?, values.next()) else {
+            return None;
+        };
+        let count = value.strip_suffix(" kB")?.trim_start_matches(' ');
+        if count.is_empty() || !count.bytes().all(|digit| digit.is_ascii_digit()) {
+            return None;
+        }
+        count.parse::<u64>().ok()?.checked_mul(1024)
+    }
+
+    /// `available_memory` returns `MemAvailable` in bytes from a procfs `meminfo` entry of at most
+    /// [`STATUS_BYTES`] bytes. Each call reports an estimate at the time of the read; available memory can
+    /// change before allocation.
+    ///
+    /// # Errors
+    ///
+    /// `available_memory` propagates open and read errors. `available_memory` returns `InvalidData` when the
+    /// text exceeds the bound or causes [`meminfo_bytes`](Self::meminfo_bytes) to return `None` for
+    /// `MemAvailable`.
+    pub fn available_memory(&self) -> io::Result<u64> {
+        let unread = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
+        let text = Self::fitting(Self::regular(&self.proc.join("meminfo"))?, STATUS_BYTES)?
+            .ok_or_else(|| unread(format!("meminfo holds more than {STATUS_BYTES} bytes")))?;
+        Self::meminfo_bytes(&text, "MemAvailable").ok_or_else(|| {
+            unread("meminfo holds no single well-formed MemAvailable line".to_owned())
+        })
     }
 
     /// The host path of `absolute` under [`root`](Self::root).
@@ -832,6 +1019,23 @@ impl Host {
             .ok()
         };
         Some((hex("vendor")?, hex("device")?))
+    }
+
+    /// The mark of the kernel's device object that stands at `bdf`, for an attach that must hold the function to
+    /// the instance its bind bound, read with no access to the function. No host reads one: the mark's source is
+    /// the bind's unit, which settles what a mark is and what proves it across a hot replacement of the function.
+    #[cfg(not(test))]
+    pub fn instance_mark(&self, _bdf: &str) -> Option<InstanceMark> {
+        None
+    }
+
+    /// The mark of the function at `bdf` as a test's host shows it: the number its fixture wrote into the file
+    /// [`INSTANCE_MARK`] beside the function's sysfs files, and none where no such file stands. A case scripts a
+    /// function that holds the recorded mark, another one or none.
+    #[cfg(test)]
+    pub fn instance_mark(&self, bdf: &str) -> Option<InstanceMark> {
+        let mark = self.kernel_text(&self.pci(bdf).join(INSTANCE_MARK))?;
+        mark.parse().ok().map(InstanceMark)
     }
 
     /// The network devices whose MAC is `mac`, from a listing of the class
@@ -1133,8 +1337,10 @@ pub(super) fn device_number(text: &str) -> Option<(u32, u32)> {
 }
 
 /// The serial EBS reports for `volume`: `vol-0123` and `vol0123` both name
-/// the controller whose serial reads `vol0123`.
-pub(crate) fn serial_of(volume: &str) -> Option<String> {
+/// the controller whose serial reads `vol0123`. `serial_of` returns `Some`
+/// for `vol-` or `vol` followed by one or more ASCII hexadecimal digits, and
+/// `None` for all other inputs.
+pub fn serial_of(volume: &str) -> Option<String> {
     let digits = volume
         .strip_prefix("vol-")
         .or_else(|| volume.strip_prefix("vol"))?;

@@ -16,9 +16,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::Set;
 use super::judgment::read_json;
 use super::reads::{Reads, exists, listing, os_words};
-use super::{EXPECTED, LITMUS};
 use crate::classes::SPACE;
 use crate::environ::Environ;
 use crate::genmc::is_file;
@@ -37,6 +37,9 @@ static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r#"(?m)^{SPACE}*include{SPACE}+"([^"]+)""#)).expect("a valid pattern")
 });
 
+static INCLUDE_WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:\b|[01])include\b").expect("a valid pattern"));
+
 /// `identity` reads the declaration under `top`, starts `<herd7> -version` with `environ`, digests the
 /// executable at `herd7` as given, the closure under `libdir` and the litmus files under `top`, makes
 /// the directory `evidence`, writes `identity.json` and then `pins.txt` there, and returns the line
@@ -45,18 +48,21 @@ static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
 /// # Errors
 ///
 /// `identity` refuses a nonempty `HERDLIB` in `environ` before any start, and a closure file that
-/// stands in the working directory before any write. It returns [`Error::Os`] for a failed start,
+/// stands in the working directory before any write. Before it reads the closure, `identity` returns
+/// the tool failure of [`model_options`] where the declared options differ from `-model`, the
+/// declared model, `-speedcheck` and `false`. It returns [`Error::Os`] for a failed start,
 /// read or directory creation, [`Error::Value`] for a child's stream outside UTF-8, a tool failure for
 /// a closure name that is no regular file and for a refused write, and the errors of [`read_json`]
 /// and of [`member`] for the declaration.
 pub fn identity(
     top: &Path,
+    set: &Set,
     herd7: &OsStr,
     libdir: &OsStr,
     evidence: &OsStr,
     environ: &Environ,
 ) -> Result<Vec<u8>, Error> {
-    let expected = read_json(&mut Reads::new(), &top.join(EXPECTED))?;
+    let expected = read_json(&mut Reads::new(), &top.join(set.expected))?;
     if crate::environ::get(environ, "HERDLIB").is_some_and(|set| !set.is_empty()) {
         return Err(tool_failure(
             "HERDLIB is set, so herd7 could load a model file outside its library directory"
@@ -66,8 +72,9 @@ pub fn identity(
     let version = version(herd7, environ)?;
     let binary = Reads::new().digest(Path::new(herd7)).map_err(Error::Os)?;
     let model = text(member(&expected, "model")?, "the declared model")?;
+    model_options(&expected)?;
     let closure = closure(Path::new(libdir), model)?;
-    let tests = litmus_digests(top, &mut Reads::new())?;
+    let tests = litmus_digests(top, set, &mut Reads::new())?;
     let mut shadowing: Vec<Value> = Vec::new();
     for (name, _) in closure.iter() {
         let Some(os) = name.to_os() else {
@@ -175,6 +182,8 @@ fn version(herd7: &OsStr, environ: &Environ) -> Result<Text, Error> {
 ///
 /// `closure` returns a tool failure for a name that is no regular file under `libdir`, links followed,
 /// and [`Error::Os`] for a failed lookup or read.
+/// The word `include` outside an `include "<name>"` at a line's start is a tool failure with the
+/// file's name and the word's line.
 pub fn closure(libdir: &Path, model: &Text) -> Result<Object, Error> {
     let mut found: Vec<(Text, String)> = Vec::new();
     let mut pending = vec![model.clone(), Text::from("stdlib.cat")];
@@ -199,11 +208,21 @@ pub fn closure(libdir: &Path, model: &Text) -> Result<Object, Error> {
         let bytes = reads.bytes(&path).map_err(Error::Os)?;
         let text = newlines(String::from_utf8_lossy(bytes).into_owned());
         let digest = crate::python::hexdigest(bytes);
-        pending.extend(
-            INCLUDE
-                .captures_iter(&text)
-                .map(|found| Text::from(&found[1])),
-        );
+        let mut read = Vec::new();
+        for line in INCLUDE.captures_iter(&text) {
+            read.push(line.get(0).expect("a match holds its own text").range());
+            pending.push(Text::from(&line[1]));
+        }
+        let unread = INCLUDE_WORD
+            .find_iter(&text)
+            .find(|word| !read.iter().any(|line| line.contains(&word.start())));
+        if let Some(word) = unread {
+            return Err(tool_failure(format!(
+                "the closure file {name} holds the word include at line {} outside an \
+                 `include \"NAME\"` at a line's start",
+                1 + text[..word.start()].matches('\n').count()
+            )));
+        }
         found.push((name, digest));
     }
     found.sort_by(|left, right| left.0.cmp(&right.0));
@@ -221,8 +240,8 @@ pub fn closure(libdir: &Path, model: &Text) -> Result<Object, Error> {
 ///
 /// `litmus_digests` returns [`Error::Os`] for a failed listing or read, a directory of that name
 /// included.
-pub fn litmus_digests(top: &Path, reads: &mut Reads) -> Result<Object, Error> {
-    let directory = top.join(LITMUS);
+pub fn litmus_digests(top: &Path, set: &Set, reads: &mut Reads) -> Result<Object, Error> {
+    let directory = top.join(set.litmus);
     let mut digests = Object::new();
     for name in litmus_names(&directory)? {
         let stem = name.as_bytes().strip_suffix(b".litmus").unwrap_or_default();
@@ -332,7 +351,14 @@ pub fn check_identity(
             str_of(options)
         )));
     }
+    model_options(expected)?;
     let declared = member(expected, "closure")?;
+    if let Some(lack) = closure_lack(declared, member(expected, "model")?) {
+        return Err(tool_failure(format!(
+            "the declared closure {} {lack}",
+            str_of(declared)
+        )));
+    }
     let closure = recorded("closure")?.unwrap_or(&Value::Null);
     if !equal(closure, declared) {
         return Err(tool_failure(format!(
@@ -378,4 +404,61 @@ fn text_of<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Error> {
         Value::String(text) => Ok(text),
         _ => Err(Error::Type(format!("{what} is no string"))),
     }
+}
+
+fn closure_lack(declared: &Value, model: &Value) -> Option<String> {
+    let (Value::Object(pinned), Value::String(model)) = (declared, model) else {
+        return Some("holds no digest of the declared model".to_owned());
+    };
+    if pinned.get_text(model).is_none() {
+        return Some("holds no digest of the declared model".to_owned());
+    }
+    if pinned.get("stdlib.cat").is_none() {
+        return Some("holds no digest of stdlib.cat".to_owned());
+    }
+    let digest = |value: &Value| match value {
+        Value::String(text) => {
+            text.len() == 64
+                && text
+                    .code_points()
+                    .all(|code| matches!(code, 0x30..=0x39 | 0x61..=0x66))
+        }
+        _ => false,
+    };
+    pinned
+        .iter()
+        .find(|(_, value)| !digest(value))
+        .map(|(name, _)| {
+            format!(
+                "holds no SHA-256 digest under {}",
+                repr(&Value::String(name.clone()))
+            )
+        })
+}
+
+/// `model_options` holds the declared options to `-model`, the declared model, `-speedcheck` and
+/// `false`, so herd7 runs the model whose closure the declaration pins.
+///
+/// # Errors
+///
+/// `model_options` returns a tool failure for any other options, and [`Error::Key`] for a
+/// declaration without `options` or without `model`.
+pub fn model_options(expected: &Value) -> Result<(), Error> {
+    let options = member(expected, "options")?;
+    let model = member(expected, "model")?;
+    let held = ["-model", "", "-speedcheck", "false"].map(|word| Value::String(word.into()));
+    let named = match iterated(options) {
+        Some(listed) if matches!(options, Value::Array(_)) && listed.len() == held.len() => {
+            (0..held.len()).all(|at| listed[at] == *if at == 1 { model } else { &held[at] })
+        }
+        _ => false,
+    };
+    if !named || !matches!(model, Value::String(_)) {
+        return Err(tool_failure(format!(
+            "the declared options {} are not -model, the declared model {}, -speedcheck and false",
+            str_of(options),
+            repr(model)
+        )));
+    }
+    Ok(())
 }

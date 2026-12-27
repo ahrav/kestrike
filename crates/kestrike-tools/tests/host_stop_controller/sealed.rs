@@ -26,7 +26,7 @@ use super::sealing::{
 use super::steps::{Held, Step, errno, links};
 use super::stop_run::time;
 use super::{CHILD, Case, child, killed_run, listing, member, set, started_again};
-use crate::host_stop_support::{Scratch, TARGET, bounded, free_lock, lock_within, remove, value};
+use crate::host_stop_support::{TARGET, bounded, free_lock, lock_within, remove, scratch, value};
 
 const SKEW: f64 = 5.0;
 
@@ -40,7 +40,7 @@ fn sealed_with(names: &[&str]) -> Vec<String> {
 
 /// The SHA-256 of `collected.json` for this fixture's clean run, restored after the run window and
 /// sealed at 430.0 under the fake clock: a known answer taken from outside this crate.
-const CLEAN_SEAL: &str = "ca116abda338449ddce105e4f5835c77ca7566bfef5bc0542468d17aea0968dc";
+const CLEAN_SEAL: &str = "77c81c016a632a896227e1def9dce51a4ba5a36b991d89825f06129e6544a701";
 
 /// A clean run restored after the run window loads, and its restoration ends no observation. The
 /// seal's bytes hash to [`CLEAN_SEAL`].
@@ -912,7 +912,7 @@ fn a_seal_held_by_a_restore_is_refused_and_one_unwritten_or_left_standing_ends_w
     case.contended.set(true);
     case.assert_seal_refused(
         &root,
-        "is held by a run, restore or seal that has not ended",
+        "is held by a run, watch, restore or seal that has not ended",
     );
     case.contended.set(false);
     drop(held);
@@ -1113,7 +1113,7 @@ const EMPTY: &str =
 #[test]
 fn an_empty_evidence_path_seals_and_restores_nothing_in_the_working_directory() {
     if started_again(CHILD).is_none() {
-        let place = Scratch::new("seal-empty-child");
+        let place = scratch("seal-empty-child");
         let (status, shown) = child(EMPTY, &place.0, &[]);
         assert!(status.success(), "{shown}");
         assert!(shown.contains("1 passed"), "{shown}");

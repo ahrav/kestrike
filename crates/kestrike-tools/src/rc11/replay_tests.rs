@@ -395,14 +395,16 @@ const SCRIPT_USAGE: &str = "usage: judge-rc11.py [-h] [--herd7 HERD7] [--libdir 
      {options,identity,judge}\njudge-rc11.py: error: ";
 
 /// The usage block and the program's name as the tool prints them ahead of an argument fault.
-const TOOL_USAGE: &str = "usage: judge-rc11 [-h] [--herd7 HERD7] [--libdir LIBDIR]\n                  \
-     [--evidence EVIDENCE] [--revision REVISION]\n                  \
+const TOOL_USAGE: &str = "usage: judge-rc11 [-h] [--set {rc11,aarch64}] [--herd7 HERD7]\n                  \
+     [--libdir LIBDIR] [--evidence EVIDENCE]\n                  \
+     [--revision REVISION]\n                  \
      {options,identity,judge,derive}\njudge-rc11: error: ";
 
 /// `number` identifies the difference category: 1 the usage block and the program's name, 2 the
 /// text behind `malformed evidence: `, 3 the decoder's words for bytes outside UTF-8, 4 the writer's
 /// display of a path, 8 the reader's words for a text that is no JSON.
-const DIFFERENCES: [Difference; 10] = [
+/// 9 is the tool's relation defect diagnostic for a litmus condition mismatch.
+const DIFFERENCES: [Difference; 12] = [
     Difference {
         row: "judge-12",
         number: 4,
@@ -427,6 +429,22 @@ const DIFFERENCES: [Difference; 10] = [
         script: "RecursionError('maximum recursion depth exceeded while decoding a JSON array from \
                  a unicode string')",
         tool: "RecursionError('nesting deeper than the reader takes at byte 1000')",
+    },
+    Difference {
+        row: "relation-083",
+        number: 9,
+        script: "relation defect: G15-composite-pin-fence-dropped is not",
+        tool: "relation defect: G15-composite-pin-fence-dropped declares another condition than its \
+               litmus file states; G15-composite-pin-fence-dropped is not",
+    },
+    Difference {
+        row: "relation-087",
+        number: 9,
+        script: "relation defect: G15-composite-pin-fence-dropped declares another condition than its \
+                 base",
+        tool: "relation defect: G15-composite-pin-fence-dropped declares another condition than its \
+               litmus file states; G15-composite-pin-fence-dropped declares another condition than \
+               its base",
     },
     Difference {
         row: "relation-096",
@@ -876,7 +894,7 @@ fn each_stated_difference_stands_in_its_row_s_recorded_standard_error() {
         assert!(stderr.contains(difference.script), "{}", difference.row);
         assert!(!stderr.contains(difference.tool), "{}", difference.row);
         assert!(
-            [1, 2, 3, 4, 8].contains(&difference.number),
+            [1, 2, 3, 4, 8, 9].contains(&difference.number),
             "{}",
             difference.row
         );

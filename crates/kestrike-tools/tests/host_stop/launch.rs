@@ -16,7 +16,9 @@ use kestrike_tools::host_stop::{
     output,
 };
 
-use super::{Scratch, first_start, gone, no_marker, passed, start_window, starts, window};
+use super::{
+    Scratch, dir_in, first_start, gone, no_marker, passed, scratch, start_window, starts, window,
+};
 
 /// The stand-in `aws`: it appends its process id to `$HOST_STOP_PID` and exits 99 where that write
 /// fails. A successful write precedes the `case` dispatch on `$HOST_STOP_MODE`; `hang` installs its
@@ -76,8 +78,8 @@ pub(super) struct Standin {
 
 impl Standin {
     pub(super) fn new(label: &str) -> Self {
-        let scratch = Scratch::new(label);
-        let bin = scratch.dir("bin");
+        let scratch = scratch(label);
+        let bin = dir_in(&scratch, "bin");
         assert!(
             !bin.as_os_str().as_encoded_bytes().contains(&b':'),
             "the stand-in's directory is one PATH entry"
@@ -474,14 +476,14 @@ fn no_aws_on_the_path_starts_no_process() {
     let standin = Standin::new("launch-path");
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
-    let empty = standin.scratch.dir("empty");
-    let plain = standin.scratch.dir("plain");
+    let empty = dir_in(&standin.scratch, "empty");
+    let plain = dir_in(&standin.scratch, "plain");
     fs::write(plain.join(AWS), STANDIN).expect("written");
     fs::set_permissions(plain.join(AWS), fs::Permissions::from_mode(0o600))
         .expect("the mode is set");
-    let named = standin.scratch.dir("named");
+    let named = dir_in(&standin.scratch, "named");
     fs::create_dir(named.join(AWS)).expect("a directory named aws");
-    let linked = standin.scratch.dir("linked");
+    let linked = dir_in(&standin.scratch, "linked");
     symlink(standin.bin.join(AWS), linked.join(AWS)).expect("the link is made");
     let joined = |dirs: &[&Path]| {
         OsString::from(
@@ -556,7 +558,7 @@ fn an_aws_the_kernel_refuses_is_a_failed_start() {
             "No such file or directory (os error 2)",
         ),
     ] {
-        let bin = standin.scratch.dir(dir);
+        let bin = dir_in(&standin.scratch, dir);
         executable(&bin.join(AWS), text);
         let mut env = standin.env("echo");
         env.retain(|(name, _)| name != "PATH");
@@ -849,7 +851,7 @@ fn a_writer_to_a_child_that_never_reads_sees_its_pipe_broken_at_the_limit() {
         .expect("the writer's end closes once the child is reaped");
     assert_eq!(ended.kind(), io::ErrorKind::BrokenPipe);
 
-    let scratch = Scratch::new("launch-gate");
+    let scratch = scratch("launch-gate");
     let gate = scratch.0.join("gate");
     let (reader, mut sender) = io::pipe().expect("the pipe is made");
     sender
@@ -944,14 +946,14 @@ fn output_refuses_an_ignored_sigchld_before_it_starts_the_command() {
         );
         return;
     }
-    let control = Scratch::new("launch-output-default");
+    let control = scratch("launch-output-default");
     let (ended, made) = marked(&control.0);
     assert_eq!(ended, Ok(String::new()));
     assert!(
         made,
         "under the default disposition the command makes its marker"
     );
-    let scratch = Scratch::new("launch-output-chld");
+    let scratch = scratch("launch-output-chld");
     let output = super::start_window_with(
         OUTPUT_CHLD_CASE,
         "output-chld",
@@ -1009,7 +1011,7 @@ fn a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either
         return;
     }
     for window in ["nocldwait", "waitable"] {
-        let scratch = Scratch::new("launch-nocldwait");
+        let scratch = scratch("launch-nocldwait");
         let output = super::start_window_with(
             NOCLDWAIT_CASE,
             window,
@@ -1095,7 +1097,7 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
     use crate::process_support::{Pinned, records};
     let Some((role, place)) = window() else {
         for window in ["cut", "raised", "inherited"] {
-            let scratch = Scratch::new("launch-readers");
+            let scratch = scratch("launch-readers");
             let mut command = start_window(READERS_CASE, window, &scratch.0, "");
             let pipe = (window == "inherited").then(|| io::pipe().expect("a pipe opens"));
             if let Some((inherited, _)) = &pipe {
@@ -1235,7 +1237,7 @@ const CLOSED_CASE: &str = "host_stop::launch::a_cut_behind_two_closed_streams_re
 fn a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action() {
     use crate::process_support::{Pinned, records};
     let Some((_, place)) = window() else {
-        let scratch = Scratch::new("launch-closed");
+        let scratch = scratch("launch-closed");
         let command = start_window(CLOSED_CASE, "closed", &scratch.0, "");
         passed("closed", &crate::restart::bounded(command, READERS_LIMIT));
         return;
@@ -1307,7 +1309,7 @@ const SPAWN_CASE: &str =
 #[test]
 fn a_command_starts_at_the_lowest_descriptor_limit_its_spawn_alone_needs() {
     if window().is_none() {
-        let scratch = Scratch::new("launch-spawn");
+        let scratch = scratch("launch-spawn");
         let command = start_window(SPAWN_CASE, "spawn", &scratch.0, "");
         passed("spawn", &crate::restart::bounded(command, READERS_LIMIT));
         return;

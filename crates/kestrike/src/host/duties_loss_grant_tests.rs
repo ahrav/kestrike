@@ -376,6 +376,13 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                 let record = named_by_the_store(&store);
                 if completion != Completion::Polled {
                     let adopted = duties.turn(owner, now);
+                    // The turn that adopts a committed Publish submits a suffix step, which carries the set; the turn
+                    // that adopts the step's completion returns the set to the owner thread.
+                    let stepping = duties.stepping && duties.lane.inline_mut().release_deferred();
+                    let adopted = match stepping {
+                        true => adopted.or(duties.turn(owner, now)),
+                        false => adopted,
+                    };
                     let capture = duties.capture.as_ref()?;
                     let unsettled = (duties.unsettled.as_ref())
                         .map(|unsettled| (unsettled.prior, unsettled.submitted.clone()));
@@ -550,6 +557,7 @@ fn staging_and_a_queued_publish_refuse_behind_a_latched_device_loss_and_proceed_
     assert!(departures.is_empty(), "{departures:#?}");
 }
 
+/// The simulated device's reset stop latches the queued Publish's `LossWord`, so the Publish returns `WriteRefused::Lost` and commits nothing.
 #[test]
 fn a_publish_queued_before_a_proven_reset_stop_of_the_simulated_device_refuses_lost() {
     assert_eq!(lane(Fault::ResetStop, Completion::Polled), Ok(false));

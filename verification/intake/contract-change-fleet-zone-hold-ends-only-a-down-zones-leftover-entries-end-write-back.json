@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-zone-hold-ends-only-a-down-zones-leftover-entries-end-write-back",
+  "kind": "contract-change",
+  "changed": "Reconciler::end reads the shard record, writes the volume record and now writes the shard record back unchanged at the version of that first read (SHARD-BARRIER in failover::reconcile); it returns its witness behind that commit alone, and Conflict where another write moved the record. It had read the shard record a second time and written nothing. The loop's ends in a down zone so commit a write of the shard record each, which the rule had counted as a violation. It now counts a commit that changes the record's value, and unchanged commits beyond one for each end.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-zone-hold-ends-only-a-down-zones-leftover-entries",
+    "reason": "The invariant states the change in \"no shard-record commit but write-backs that leave the record unchanged, at most one for each end in this history, in which no reply is lost\". Fleet::zone_returned compares each pair of successive versions of the shard record; control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule reads three such writes for the planted end of an owner's entry."
+  }
+}

@@ -13,7 +13,8 @@ use regex::Regex;
 use super::lane_shape::{BDF, approved_envelope, mappings_format};
 use super::role::{FAILED, plant};
 use super::role_aws::{get, object, string};
-use super::{Scratch, VOLUME, hardware_manifest, operator, value};
+use super::{Folder, VOLUME, hardware_manifest, operator, value};
+use crate::process_support::report;
 
 pub(crate) const LIMIT: Duration = Duration::from_secs(120);
 
@@ -142,22 +143,6 @@ pub(crate) struct Running {
     shown: String,
 }
 
-/// `report` calls `waitid` for `id` with `options | WNOHANG` and returns the report's code and
-/// status, or `None` while the child has nothing to report.
-pub(crate) fn report(id: u32, options: libc::c_int) -> std::io::Result<Option<(i32, i32)>> {
-    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
-    // `WNOHANG` it leaves the process id 0 there while the child has nothing to report.
-    let (found, pid, code, status) = unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        let found = libc::waitid(libc::P_PID, id, &mut info, options | libc::WNOHANG);
-        (found, info.si_pid(), info.si_code, info.si_status())
-    };
-    if found != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok((pid != 0).then_some((code, status)))
-}
-
 /// `terminal` returns `Some(ExitStatus)` for `CLD_EXITED`, `CLD_KILLED`, or `CLD_DUMPED`. A stop
 /// or a trap gives `None`.
 fn terminal(code: i32, status: i32) -> Option<ExitStatus> {
@@ -203,6 +188,7 @@ impl Running {
     }
 
     /// `reaped_within` sleeps for 10 ms between polls. A poll can reap the child after `bound`.
+    /// Each poll consumes the report it returns, including reports of trace stops.
     /// If a poll yields no terminal status and elapsed time exceeds `bound`, `reaped_within`
     /// returns `Ok(None)` and retains the child. A failed poll gives up the child and returns the
     /// error.
@@ -364,7 +350,7 @@ fn spawn_with(
 }
 
 pub(crate) struct Fixture {
-    pub(crate) scratch: Scratch,
+    pub(crate) scratch: Folder,
     pub(crate) state: PathBuf,
     pub(crate) starts: PathBuf,
     pub(crate) bin: PathBuf,
@@ -399,7 +385,7 @@ pub(crate) fn mappings_text() -> String {
 
 impl Fixture {
     pub(crate) fn new(label: &str) -> Self {
-        let scratch = Scratch::new(label);
+        let scratch = Folder::new(label);
         let state = scratch.path().to_path_buf();
         let starts = state.join("roles");
         let bin = state.join("bin");

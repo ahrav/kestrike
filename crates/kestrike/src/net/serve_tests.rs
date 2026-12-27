@@ -36,7 +36,8 @@ impl<C: Retaining> Core<C> {
     ) -> Result<Self, EngineBudgetExceeded> {
         assert_eq!(table.peers(), peers);
         let requests = Requests::new(table, config.slots, budget)?;
-        let serve = ServeCore::new(config, &requests, batch, now_us, windows, 0, budget)?;
+        let reads = (windows, 0, requests.table().slots());
+        let serve = ServeCore::new(config, &requests, batch, now_us, reads, budget)?;
         Ok(Self { serve, requests })
     }
 
@@ -45,7 +46,7 @@ impl<C: Retaining> Core<C> {
         let mut budget = EngineBudget::new(1 << 20);
         let requests = Requests::new(RequestTable::new(4, 2, 2), CONFIG.slots, &mut budget)
             .expect("the budget holds the namespace");
-        let serve = ServeCore::new(CONFIG, &requests, 128, 0, 4, ahead, &mut budget)
+        let serve = ServeCore::new(CONFIG, &requests, 128, 0, (4, ahead, 4), &mut budget)
             .expect("the budget holds the core");
         Self { serve, requests }
     }
@@ -2520,7 +2521,7 @@ fn a_debug_build_stops_a_sent_reply_that_names_an_active_put() {
     let mut budget = EngineBudget::new(1 << 20);
     let table = RequestTable::<Request<Chunk, ()>>::new(4, 2, 2);
     let mut requests = Requests::new(table, CONFIG.slots, &mut budget).unwrap();
-    let mut serve = ServeCore::new(CONFIG, &requests, 128, 0, 4, 0, &mut budget).unwrap();
+    let mut serve = ServeCore::new(CONFIG, &requests, 128, 0, (4, 0, 4), &mut budget).unwrap();
     let (peer, wire) = (PeerId(0), RequestId::from_wire(1 << 48 | 1));
     let id = requests.admit(peer, wire, || Request::Put(())).unwrap();
     let error = PutReply {
@@ -2856,6 +2857,7 @@ fn retiring_a_session_ends_work_and_forgets_cached_terminals() {
     let live = started(&mut core, &running, 2);
     core.retire_peer(PeerId(0), 10);
     assert!(core.is_ended(live));
+    assert_eq!(core.requests.slot(PeerId(0), 2).unwrap().active, None);
     assert_eq!(core.requests().census().draining, 1);
     let next = Admitted {
         epoch: 5,
@@ -2885,6 +2887,12 @@ fn retiring_a_session_ends_work_and_forgets_cached_terminals() {
             20
         ),
         GetOutcome::Refused(Status::RequestPressure)
+    );
+    let refused = core.report().refused_pressure;
+    assert_eq!(
+        (refused.busy, refused.peer),
+        (0, 1),
+        "the freed slot refuses for the peer's share, which the draining record fills"
     );
     core.release_drained(|id| id == live);
     // The refusal settled the new session's generation 0 on the slot, so the
@@ -3584,6 +3592,16 @@ fn an_empty_object_and_a_late_read_end_complete_in_order() {
     assert!(poll(&mut core, 0).is_empty(), "the read has not ended");
     core.read_done(id, ReadEnd::Complete(manifest), 0);
     assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Complete, 1)]);
+}
+
+/// A copy of a core keeps its count of live GET records, so a twin history the copy runs is admitted against the same count. With one GET live the copy reads a count of one and passes the index check, which holds the count to the table's GET records.
+#[test]
+fn a_copy_of_a_core_with_a_live_get_keeps_its_count_of_live_gets() {
+    let mut core = core();
+    started(&mut core, &get(2, 4, 2), 2);
+    let copy = core.clone();
+    assert_eq!(copy.serve.live_gets(), 1);
+    copy.check_indexes();
 }
 
 /// A new GET at the last generation is refused CounterExhausted; a lower generation after a higher one was admitted drops.
@@ -4698,7 +4716,7 @@ fn a_refused_terminal_keeps_its_binding_and_a_sent_terminal_frees_it() {
 }
 
 #[test]
-fn only_a_sent_terminal_replay_frees_a_silently_cancelled_binding() {
+fn a_matching_cancel_frees_the_binding_of_the_request_it_ends() {
     let mut core = core();
     let request = get(0, 1, 2);
     let old = started(&mut core, &request, 2);
@@ -4711,7 +4729,8 @@ fn only_a_sent_terminal_replay_frees_a_silently_cancelled_binding() {
         0,
     );
     assert!(poll(&mut core, 0).is_empty());
-    assert_eq!(core.requests.slot(PeerId(0), 0).unwrap().active, Some(old));
+    assert_eq!(core.requests.slot(PeerId(0), 0).unwrap().active, None);
+    assert_eq!(held_slot(&core, old), DRAINING);
     assert_eq!(
         core.get(
             session(2),
@@ -4727,15 +4746,66 @@ fn only_a_sent_terminal_replay_frees_a_silently_cancelled_binding() {
         poll(&mut core, 0)[0].header.status,
         Status::ConflictingRequest as u16
     );
-    assert_eq!(core.requests.slot(PeerId(0), 0).unwrap().active, Some(old));
     assert_eq!(core.get(session(2), &request, 0), GetOutcome::Replayed);
-    assert_eq!(core.poll(0, 128, |_| 0), 0);
-    assert_eq!(core.requests.slot(PeerId(0), 0).unwrap().active, Some(old));
-    assert_eq!(poll(&mut core, 0)[0].header.kind, Kind::Error);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 0)),
+        [(Kind::Error, Status::Cancelled as u16)]
+    );
     assert_eq!(core.requests.slot(PeerId(0), 0).unwrap().active, None);
     assert_eq!(core.requests().census().draining, 1);
     let next = started(&mut core, &get(0, 2, 2), 2);
     assert_ne!(old.slot(), next.slot());
+    assert_eq!(core.release_drained(|id| id == old), 1);
+    assert_eq!(core.requests.slot(PeerId(0), 0).unwrap().active, Some(next));
+}
+
+#[test]
+fn late_frames_and_read_events_of_a_cancelled_request_change_nothing_of_its_successor() {
+    let mut core = core();
+    let request = get(0, 1, 2);
+    let old = started(&mut core, &request, 2);
+    let cancel = Header {
+        kind: Kind::Cancel,
+        ..request
+    };
+    core.cancel(session(2), &cancel, 0);
+    let successor = get(0, 2, 2);
+    let GetOutcome::Read { id: next, .. } = core.get(session(2), &successor, 0) else {
+        panic!("the cancelled request's wire slot admits its successor while the record drains");
+    };
+    core.read_started(next);
+    let record = |core: &Core<Chunk>| format!("{:?}", core.requests.serve(next));
+    let (before, census) = (record(&core), core.requests().census());
+    let report = core.report();
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 8192,
+    };
+    assert!(!core.chunk(old, manifest, 0..8192, payload(8192).into(), &[], 0));
+    core.read_done(old, ReadEnd::Complete(manifest), 0);
+    assert_eq!(core.get(session(2), &request, 0), GetOutcome::Dropped);
+    core.ack(session(2), &ack(&request, &manifest, 0, 2), 0);
+    core.cancel(session(2), &cancel, 0);
+    assert_eq!(
+        (record(&core), core.requests().census()),
+        (before, census),
+        "the successor's record and the census stand as they were"
+    );
+    assert_eq!(core.report().stale_acks, report.stale_acks + 1);
+    assert_eq!(core.report().requests, report.requests);
+    assert!(
+        poll(&mut core, 0).is_empty(),
+        "the cancelled request sends no START for its late chunk"
+    );
+    assert!(core.chunk(next, manifest, 0..8192, payload(8192).into(), &[], 0));
+    let sent = poll(&mut core, 0);
+    assert_eq!(kinds(&sent), [(Kind::Start, 0), (Kind::Data, 0)]);
+    assert!(
+        sent.iter()
+            .all(|frame| frame.header.request == successor.request),
+        "the successor's frames carry its own wire identity"
+    );
     assert_eq!(core.release_drained(|id| id == old), 1);
     assert_eq!(core.requests.slot(PeerId(0), 0).unwrap().active, Some(next));
 }

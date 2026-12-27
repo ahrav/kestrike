@@ -18,6 +18,7 @@
 //!   value's type.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
@@ -27,9 +28,15 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
-use crate::bind::{Mappings, named_volatile, overflow_uid, private_state_dir};
+use crate::bind::{
+    HeldDirectory, Mappings, named_volatile, opened_path, overflow_uid, private_state_dir,
+};
 use crate::failover::attachments::InstanceId;
+#[cfg(kestrike_lab)]
+use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::bounds::{Bounds, BoundsError};
+#[cfg(kestrike_lab)]
+use crate::failover::records::VolumeId;
 use crate::storage::{ReservationLimits, ReservationLimitsError};
 
 /// The most bytes a configuration file or a principal key file holds.
@@ -53,8 +60,9 @@ pub const RESERVATION_COMMANDS: u32 = 2;
 pub enum FileError {
     /// The path is not absolute.
     Relative,
-    /// Another user than root and the caller's can write a directory above the file, or retarget an entry the
-    /// path's resolution reads: the first such path, as [`private_state_dir`] returns it for the file's parent.
+    /// A directory above the file, or an entry that the resolution of its path reads, fails the rule of
+    /// [`private_state_dir`]: another user than root and the caller's can write or retarget it, it stands on a
+    /// file system of another type than the rule accepts, or it cannot be read. The path is the entry that failed.
     Above(PathBuf),
     /// The path's last component is a symbolic link, which the loader does not follow.
     Link,
@@ -94,11 +102,22 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     private_state_dir(above, user).map_err(FileError::Above)?;
     // An `O_PATH` open holds the name's file and runs no open of it, a device's driver least of all; on a final
     // link it holds the link itself.
-    let named = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(path)
+    let named =
+        opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(|_| FileError::Open)?;
+    read_named(&named, user)
+}
+
+/// `read_in` reads the entry `name` of `directory` under the file rules of [`read`]. The caller has already
+/// checked `directory` and its ancestors, so `read_in` resolves `name` relative to the checked `directory`.
+pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Vec<u8>, FileError> {
+    let user = user()?;
+    let named = directory
+        .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
         .map_err(|_| FileError::Open)?;
+    read_named(&named, user)
+}
+
+fn read_named(named: &fs::File, user: u32) -> Result<Vec<u8>, FileError> {
     let look = named.metadata().map_err(|_| FileError::Open)?;
     let kind = look.file_type();
     if kind.is_symlink() {
@@ -123,7 +142,7 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
         .custom_flags(libc::O_NONBLOCK)
         .open(held);
     let read = opened.and_then(|file| {
-        Mappings::read_opened(file, FILE_BYTES, |meta| {
+        Mappings::read_opened(&file, FILE_BYTES, |meta| {
             admitted = admit(meta.uid(), meta.mode(), meta.len(), user);
             admitted.is_ok()
         })
@@ -138,7 +157,7 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
 /// The calling thread's effective user, which procfs reports as the owner of `/proc/thread-self`: `/proc/self`
 /// names the thread-group leader, whose credentials can differ. `Owner` where that owner or the kernel's
 /// overflow user ID cannot be read, and where [`mapped`] refuses the two.
-fn user() -> Result<u32, FileError> {
+pub(super) fn user() -> Result<u32, FileError> {
     let user = fs::metadata("/proc/thread-self")
         .map_err(|_| FileError::Owner)?
         .uid();
@@ -232,8 +251,9 @@ pub struct Client {
 pub struct Config {
     /// The absolute state directory, by its text outside `/run` and `/var/run` and with no `..` component. A
     /// link into either root, and a second mount of a root itself, is the owner lock's directory check to
-    /// refuse. A bind mount of a directory below a root passes that check, as its doc states, so that the
-    /// state directory stands on storage that outlasts a boot is the operator's to hold.
+    /// refuse. A bind mount of a directory below a root passes the path and identity rules; the tmpfs check
+    /// rejects state directories on tmpfs, including bind mounts of subdirectories of a tmpfs-backed `/run`.
+    /// On other file systems, the operator must ensure the state directory survives a reboot.
     pub state: PathBuf,
     /// The absolute path of the principal key file. The key source holds the file, and the directories above
     /// it, to the file rules. A writer gives each revision of the keys a file name of its own and never
@@ -260,8 +280,8 @@ pub struct Config {
     /// The clock error the bounds were checked under, which they do not keep.
     pub clock_error_us: u64,
     pub periods: Periods,
-    /// The three sizing values are held to their type alone: their ranges are the storage constructors' to
-    /// refuse.
+    /// The loader accepts any `u64` for `volume_bytes`, `keys_max`, and `object_bytes`. The plan and storage
+    /// constructors enforce sizing limits.
     pub volume_bytes: u64,
     pub keys_max: u64,
     pub object_bytes: u64,
@@ -570,6 +590,43 @@ impl Config {
             object_bytes,
             attachment,
         })
+    }
+
+    /// The configured listing of `volume`: the listing a lab owner reads in place of a control plane's, which
+    /// names the `attachment` of the configuration it is called on and no other record. That this value is the
+    /// loaded configuration, and not one built around another instance, the host's verified one among them,
+    /// is the caller's to hold: the listing's check compares the two.
+    #[cfg(kestrike_lab)]
+    pub fn listing(&self, volume: VolumeId) -> LabListing {
+        LabListing {
+            volume,
+            attachment: self.attachment,
+        }
+    }
+}
+
+/// The configured listing: the attachment records of one volume as the owner's configuration states them, one
+/// record of the configured instance ([`Config::attachment`]). It stands in for the listing a control plane
+/// gives, makes no call and never changes, so it reports no attachment the configuration does not name and no
+/// loss of the one it names: a run under it is no evidence that a control plane reports the loss of an
+/// attachment. Its check against the host's verified instance is the listing's check, where the listing is
+/// read.
+#[cfg(kestrike_lab)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LabListing {
+    volume: VolumeId,
+    attachment: InstanceId,
+}
+
+#[cfg(kestrike_lab)]
+impl ControlPlane for LabListing {
+    /// The configured instance, as the one attachment record of the listing's own volume. A listing of another
+    /// volume is [`Unlisted`]: the configuration states nothing of it.
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        if *volume != self.volume {
+            return Err(Unlisted);
+        }
+        Ok(vec![self.attachment.as_str().to_owned()])
     }
 }
 

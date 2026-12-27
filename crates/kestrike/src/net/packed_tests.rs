@@ -252,9 +252,14 @@ fn a_chunk_of_another_kind_inside_a_datagram_of_get_frames_is_one_malformed_drop
 /// tag byte is flipped, so it parses, fails its tag and counts under `Unauthenticated`. The datagram keeps both GET
 /// kind bytes, so it is handled. Under a capacity of eight the flipped frame meets the tag its window computed, and
 /// under a capacity of one the tag its own handling computes.
+/// The version case preserves the tag computed over the original header.
 #[test]
 fn a_refused_first_frame_is_dropped_alone_and_the_frame_after_it_is_served() {
-    for reason in [DropReason::Malformed, DropReason::Unauthenticated] {
+    for reason in [
+        DropReason::Malformed,
+        DropReason::Version,
+        DropReason::Unauthenticated,
+    ] {
         for capacity in [8, 1] {
             windowed(8, capacity, |mut scene| {
                 let (before, reads) = (scene.owner.report(), submitted(&scene.control));
@@ -265,6 +270,9 @@ fn a_refused_first_frame_is_dropped_alone_and_the_frame_after_it_is_served() {
                     }
                 });
                 let mut head = head;
+                if reason == DropReason::Version {
+                    head[8..10].copy_from_slice(&3u16.to_be_bytes());
+                }
                 if reason == DropReason::Unauthenticated {
                     head[TAG_AT] ^= 1;
                 }
@@ -474,7 +482,7 @@ fn every_hit_of_a_packed_datagram_submits_its_first_command_in_the_receiving_pol
 /// datagrams of the listed frame counts from the listed peers. Under a capacity of eight one window holds all four;
 /// under a capacity of two the second window starts where the first ended, inside a packed datagram or at the next
 /// datagram; under a capacity of three one window holds three frames, whose chains hash as one group, and the
-/// fourth takes the scalar path; under a capacity of one no window forms and every frame takes the scalar path. The
+/// fourth is prepared alone; under a capacity of one each frame is prepared alone. The
 /// last two layouts put frames of both peers in one tag group. In each case every frame is tagged once, under its
 /// own peer's key, and starts its read in the receiving poll, and the receive pool holds no lease after it.
 #[test]
@@ -1371,6 +1379,7 @@ fn a_reply_ring_smaller_than_the_datagram_drops_the_excess_replies_in_every_part
             replies: 2,
             ..config(8).serve
         },
+        follow: super::parked::FollowConfig::OFF,
         ..config(8)
     };
     let (lone, count) = equal_in_every_partition(ring, &|scene| {

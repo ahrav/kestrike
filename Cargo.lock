@@ -1032,6 +1032,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kestrike-c"
+version = "0.1.0"
+dependencies = [
+ "kestrike",
+]
+
+[[package]]
 name = "kestrike-reconciler"
 version = "0.1.0"
 dependencies = [

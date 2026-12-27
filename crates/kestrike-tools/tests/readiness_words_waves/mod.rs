@@ -21,7 +21,7 @@ use kestrike_tools::readiness::{self, Effect};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::{self, Text};
 
-use crate::readiness_words::{Region, cut, document, hand, hand_rows, table, top, written};
+use crate::readiness_words::{Region, cut, document, flat, hand, hand_rows, table, top, written};
 use crate::scratch_support::scratch_root;
 
 const TABLES: [&str; 7] = [
@@ -41,7 +41,7 @@ const SCHEMA: &str = "a_committed_activation_blocks_on_the_rollout_of_a_report_s
 const STORE: &str =
     "a_committed_store_hold_names_a_source_outside_the_report_for_a_denied_write_alone";
 const FAMILIES: &str =
-    "a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed_status";
+    "a_committed_runbook_names_every_format_family_and_reads_a_sealed_field_in_status_json";
 const CLOCK: &str = "a_committed_rollback_proves_the_authorization_past_the_actuation_clock_of_the_tick_that_takes_it";
 const DOCS: &str = "a_committed_wave_and_the_gates_docs_end_a_halt_by_a_rollback_the_gate_installs";
 const ROLL: &str =
@@ -59,10 +59,14 @@ const DEPLOY: &str =
 const RECOVERY: &str = "a_committed_recovery_guide_gives_no_roll_and_no_publication_to_an_owner_with_no_capture_policy";
 const NAMED: &str =
     "a_committed_deploy_guide_reads_the_named_standby_behind_a_protected_row_from_a_waiting_entry";
+const BLOCKED: &str =
+    "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks";
+const PARAMETERS: &str =
+    "every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other";
 
 /// `READ` lists `(table, case, label, keys)` for each hand row read by [`words`], with `keys` the
 /// key set of the row's `words`.
-const READ: [(&str, &str, &str, &[&str]); 27] = [
+const READ: [(&str, &str, &str, &[&str]); 29] = [
     (
         "RB-activation",
         RETIRE,
@@ -144,6 +148,12 @@ const READ: [(&str, &str, &str, &[&str]); 27] = [
         &["document", "steps", "last", "title", "step"],
     ),
     (
+        "RB-activation",
+        BLOCKED,
+        "marks",
+        &["document", "mark", "head", "others"],
+    ),
+    (
         "RB-blocker",
         STORE,
         "store route",
@@ -162,7 +172,14 @@ const READ: [(&str, &str, &str, &[&str]); 27] = [
         "RB-rollback",
         FAMILIES,
         "families",
-        &["source", "pattern", "document", "region", "separator"],
+        &[
+            "source",
+            "pattern",
+            "all",
+            "document",
+            "region",
+            "separator",
+        ],
     ),
     (
         "RB-rollback",
@@ -241,6 +258,12 @@ const READ: [(&str, &str, &str, &[&str]); 27] = [
     ),
     ("runbooks", RECOVERY, "anchor", &["document", "anchor"]),
     ("runbooks", NAMED, "written", &["document", "in"]),
+    (
+        "runbooks",
+        PARAMETERS,
+        "parameters",
+        &["directory", "prefix", "suffix", "table", "region"],
+    ),
 ];
 
 /// `words` is the `words` of the hand row `label` of `case` in `tables/<name>.json`.
@@ -720,6 +743,109 @@ fn a_committed_runbook_cites_a_source_by_its_symbol_and_never_by_a_line_number()
     assert!(cited.is_empty(), "line citations: {cited:?}");
 }
 
+/// `parameters` returns, in the order of `text`, each match of `\{[a-z][a-z0-9_]*\}`, braces
+/// included. It skips a match whose opening brace stands directly behind `$` or `%`.
+fn parameters(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    for (open, _) in text.match_indices('{') {
+        let name = &bytes[open + 1..];
+        let length = name
+            .iter()
+            .take_while(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || **byte == b'_')
+            .count();
+        let expanded = open > 0 && matches!(bytes[open - 1], b'$' | b'%');
+        if !expanded
+            && name.first().is_some_and(u8::is_ascii_lowercase)
+            && name.get(length) == Some(&b'}')
+        {
+            found.push(&text[open..open + length + 2]);
+        }
+    }
+    found
+}
+
+fn first_cells(table: &str) -> (BTreeSet<&str>, Vec<String>) {
+    let (mut tabled, mut faults) = (BTreeSet::new(), Vec::new());
+    let rows = table.lines().filter_map(|line| line.strip_prefix('|'));
+    for (index, row) in rows.enumerate() {
+        let cell = row.split('|').next().unwrap_or_default().trim();
+        let names = parameters(cell);
+        let delimiter = index == 0
+            && cell.contains('-')
+            && cell.bytes().all(|byte| matches!(byte, b'-' | b':'));
+        if names.is_empty() && !delimiter {
+            faults.push(format!("a row's first cell holds no parameter: |{row}"));
+        }
+        for name in names {
+            if !tabled.insert(name) {
+                faults.push(format!("two first cells of the table hold {name}"));
+            }
+        }
+    }
+    (tabled, faults)
+}
+
+#[test]
+fn every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other() {
+    assert_eq!(
+        parameters(
+            "`{a_1}` ${ctrl} %{http_code} {Not} {9x} { slot } {\"k\":1} {escalation_*} {open {b}{a_1}"
+        ),
+        ["{a_1}", "{b}", "{a_1}"]
+    );
+    let (names, lines) = first_cells(
+        "| :-- | --- |\n| `{a}`, `{b}` | of {c} | site |\n| plain words | of {d} | site |\n\
+         |  | empty | site |\n| --- | a later rule | site |\n| `{a}` | twice | run |\n\n{e} in no row\n",
+    );
+    assert_eq!(Vec::from_iter(names), ["{a}", "{b}"]);
+    assert_eq!(
+        lines,
+        [
+            "a row's first cell holds no parameter: | plain words | of {d} | site |",
+            "a row's first cell holds no parameter: |  | empty | site |",
+            "a row's first cell holds no parameter: | --- | a later rule | site |",
+            "two first cells of the table hold {a}",
+        ]
+    );
+    let row = words("runbooks", PARAMETERS, "parameters");
+    let directory = string(at(&row, "directory"));
+    let (prefix, suffix) = (mark(at(&row, "prefix")), mark(at(&row, "suffix")));
+    let mut named = BTreeMap::new();
+    for name in listed(directory, suffix).unwrap_or_else(|failure| panic!("{failure}")) {
+        if name.starts_with(prefix) {
+            let text = read(&format!("{directory}/{name}"));
+            for parameter in parameters(&text) {
+                named
+                    .entry(parameter.to_owned())
+                    .or_insert_with(|| name.clone());
+            }
+        }
+    }
+    assert!(
+        !named.is_empty(),
+        "{directory}: no parameter is read from a runbook {prefix}*{suffix}"
+    );
+    let path = string(at(&row, "table"));
+    let table = region_text(&read(path), at(&row, "region"), path);
+    let (tabled, mut faults) = first_cells(&table);
+    for (name, runbook) in &named {
+        if !tabled.contains(name.as_str()) {
+            faults.push(format!(
+                "no first cell of the table holds {name}, which {runbook} names"
+            ));
+        }
+    }
+    for name in &tabled {
+        if !named.contains_key(*name) {
+            faults.push(format!(
+                "a first cell of the table holds {name}, which no runbook names"
+            ));
+        }
+    }
+    assert!(faults.is_empty(), "{path}:\n{}", faults.join("\n"));
+}
+
 #[test]
 fn a_committed_control_plane_runbook_names_both_persons_of_each_two_person_step() {
     let row = words("runbooks", PERSONS, "two persons");
@@ -750,8 +876,37 @@ fn a_committed_control_plane_runbook_names_both_persons_of_each_two_person_step(
     );
 }
 
+fn label(variant: &str) -> String {
+    let mut label = String::new();
+    for letter in variant.chars() {
+        if letter.is_ascii_uppercase() && !label.is_empty() {
+            label.push(' ');
+        }
+        label.push(letter.to_ascii_lowercase());
+    }
+    label
+}
+
+fn family_differences(variants: &[&str], listed: &str, separator: &str) -> Vec<String> {
+    let labels: Vec<String> = variants.iter().map(|variant| label(variant)).collect();
+    let names: Vec<&str> = listed.split(separator).collect();
+    let mut differences = Vec::new();
+    for label in &labels {
+        let times = names.iter().filter(|name| **name == label).count();
+        if times != 1 {
+            differences.push(format!("{label} stands {times} times"));
+        }
+    }
+    for name in &names {
+        if !labels.iter().any(|label| label == name) {
+            differences.push(format!("{name} names no family"));
+        }
+    }
+    differences
+}
+
 #[test]
-fn a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed_status() {
+fn a_committed_runbook_names_every_format_family_and_reads_a_sealed_field_in_status_json() {
     let row = words("RB-rollback", FAMILIES, "families");
     let source = string(at(&row, "source"));
     let code = read(source);
@@ -764,10 +919,43 @@ fn a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed
         .unwrap_or_else(|| panic!("{source}: the pattern {pattern} holds no group 1"));
     let count =
         python::decimal(digits.as_str()).unwrap_or_else(|error| panic!("{source}: {error}"));
+    let all = region_text(&code, at(&row, "all"), source);
+    let variants: Vec<&str> = (all.split(','))
+        .map(str::trim)
+        .filter(|variant| !variant.is_empty())
+        .map(|variant| {
+            variant
+                .strip_prefix("Self::")
+                .unwrap_or_else(|| panic!("{source}: {variant} is no variant of the list"))
+        })
+        .collect();
+    assert_eq!(Integer::from(variants.len()), count, "{source}: {all}");
     let path = string(at(&row, "document"));
     let families = region_text(&read(path), at(&row, "region"), path);
-    let names = families.split(mark(at(&row, "separator"))).count();
-    assert_eq!(Integer::from(names), count, "{path}: {families}");
+    let separator = mark(at(&row, "separator"));
+    assert_eq!(
+        family_differences(&variants, &families, separator),
+        [""; 0],
+        "{path}: {families}"
+    );
+    let (first, last) = (label(variants[0]), label(variants[variants.len() - 1]));
+    let retired = families.replace(&last, "status");
+    assert_ne!(retired, families);
+    assert_eq!(
+        family_differences(&variants, &retired, separator),
+        [
+            format!("{last} stands 0 times"),
+            "status names no family".to_owned()
+        ]
+    );
+    let doubled = families.replace(&last, &first);
+    assert_eq!(
+        family_differences(&variants, &doubled, separator),
+        [
+            format!("{first} stands 2 times"),
+            format!("{last} stands 0 times")
+        ]
+    );
 }
 
 #[test]
@@ -1105,32 +1293,32 @@ fn retire_sweep() {
 fn retire_codes() {
     let code = words("RB-activation", RETIRE, "code");
     let marker = mark(at(&code, "marker"));
-    counted(at(&code, "counts"), &|source| joined(&read(source)));
+    counted(at(&code, "counts"), &|source| {
+        let code = flat(source).unwrap_or_else(|failure| panic!("{source}: {failure}"));
+        Box::new(move |mark| code.count(mark))
+    });
     counted(at(&code, "docs"), &|source| {
         let text = written(source).unwrap_or_else(|failure| panic!("{source}: {failure}"));
-        joined(&text.replace(marker, " "))
+        let text = joined(&text.replace(marker, " "));
+        Box::new(move |mark| text.matches(mark).count())
     });
 }
 
-/// `counted` holds each count of `sources`, an object of a source's path to an object of marks and
-/// their counts, against the text `flat` gives for the path.
-fn counted(sources: &Value, flat: &dyn Fn(&str) -> String) {
+type Places = Box<dyn Fn(&str) -> usize>;
+
+fn counted(sources: &Value, places: &dyn Fn(&str) -> Places) {
     let Value::Object(sources) = sources else {
         panic!("the counts are no object");
     };
     assert!(!sources.is_empty(), "the counts name no source");
     for (source, codes) in sources.iter() {
         let source = key(source);
-        let flat = flat(source);
+        let places = places(source);
         let asked = counts(codes);
         assert!(!asked.is_empty(), "{source}: no code is counted");
         for (code, asked) in asked {
             assert!(!code.is_empty(), "{source}: an empty code");
-            assert_eq!(
-                flat.matches(code.as_str()).count(),
-                asked,
-                "{source}: {code:?}"
-            );
+            assert_eq!(places(code.as_str()), asked, "{source}: {code:?}");
         }
     }
 }
@@ -1393,4 +1581,100 @@ fn a_committed_deploy_guide_reads_the_named_standby_behind_a_protected_row_from_
     for mark in marks(at(&written, "in")) {
         assert!(line.contains(mark), "{path}: the document lacks {mark:?}");
     }
+}
+
+/// Each blocked-read row in RB-activation cites a marked line within the named step or header row, and within the
+/// named check where the row names one check; the cited lines and the hand row's `others` together account for each
+/// mark exactly once.
+#[test]
+fn a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks() {
+    let words = words("RB-activation", BLOCKED, "marks");
+    let path = string(at(&words, "document"));
+    let text = read(path);
+    let (mark, head) = (string(at(&words, "mark")), string(at(&words, "head")));
+    let lines: Vec<&str> = text.split('\n').collect();
+    let start = lines
+        .iter()
+        .position(|line| *line == head)
+        .unwrap_or_else(|| panic!("{path} holds no line {head:?}"));
+    let first_step = lines
+        .iter()
+        .position(|line| line.starts_with("### Step 1: "))
+        .unwrap_or_else(|| panic!("{path} holds no step 1"));
+    let marked = |held: usize, place: &str, row: &str| {
+        let line = held
+            .checked_sub(1)
+            .and_then(|at| lines.get(at))
+            .unwrap_or_else(|| panic!("{path}: {row} names a line the file lacks"));
+        assert!(
+            line.contains(mark),
+            "{path}: line {held} holds no mark, as {row} says"
+        );
+        let within = match place.strip_prefix("Step ") {
+            Some(number) => lines[..held]
+                .iter()
+                .rev()
+                .find(|line| line.starts_with('#'))
+                .is_some_and(|heading| heading.starts_with(&format!("### Step {number}: "))),
+            None if place == "Ahead of step 1" => held <= first_step && !line.starts_with('|'),
+            None => line.starts_with(&format!("| {place} | ")),
+        };
+        assert!(
+            within,
+            "{path}: line {held} stands outside {place}, as {row} says"
+        );
+    };
+    let mut cited = Vec::new();
+    for row in lines[start + 2..]
+        .iter()
+        .take_while(|line| line.starts_with("| "))
+    {
+        let cells: Vec<&str> = row.trim_matches('|').split(" | ").map(str::trim).collect();
+        let [_, step, at_line, read] = cells[..] else {
+            panic!("{path}: the row {row:?} holds no four cells");
+        };
+        let held: usize = at_line
+            .parse()
+            .unwrap_or_else(|_| panic!("{path}: the row {row:?} names no line"));
+        marked(held, step, &format!("the row {row:?}"));
+        if let Some(check) = read
+            .strip_suffix(')')
+            .and_then(|read| read.rsplit_once("(check "))
+            .map(|(_, check)| check)
+        {
+            let opening = format!("  - {check} ");
+            let item = lines[..held]
+                .iter()
+                .rev()
+                .find(|line| line.starts_with("  - 12.") || line.starts_with("- **"))
+                .is_some_and(|line| line.starts_with(&opening));
+            assert!(
+                item,
+                "{path}: line {held} stands outside check {check}, as the row {row:?} says"
+            );
+        }
+        cited.push(held);
+    }
+    for other in items(at(&words, "others")) {
+        let [place, held] = items(other) else {
+            panic!("{path}: {} is no place and line", json::line(other));
+        };
+        let held = number(held);
+        marked(
+            held,
+            string(place),
+            &format!("the hand row's other {}", json::line(other)),
+        );
+        cited.push(held);
+    }
+    cited.sort_unstable();
+    let every: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .flat_map(|(at, line)| std::iter::repeat_n(at + 1, line.matches(mark).count()))
+        .collect();
+    assert_eq!(
+        cited, every,
+        "{path}: the lines the table and the hand row name against the lines of every mark"
+    );
 }

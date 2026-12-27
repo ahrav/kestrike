@@ -4,16 +4,17 @@
 //! that no staged or outstanding metadata command claims, less the commands the writes hold. A metadata
 //! cell claims its slot from staging to its command's end, so the room falls as soon as a command is
 //! staged. A command submitted with no `write_room` refuses `TableFull` before its right is installed.
+//! When reads and metadata cells are idle, the room also counts the free read slots beyond the first.
 //!
 //! The volume has a command table of eight slots: two for reads, one for the metadata command, and a write
 //! share of five. Every write is held at the simulated device, so it keeps its slot.
 //!
-//! `writes_holding_the_write_share_leave_no_room_while_a_metadata_command_claims_its_slot`: a unit read is
-//! staged first, and the room falls from six to five before any poll. Five writes are admitted and the
-//! room is zero. A sixth `write_at`, on a set of its own, returns its buffer with `TableFull`, the set
+//! `writes_holding_the_write_share_leave_no_room_while_a_metadata_command_claims_its_slot`:
+//! Staging the unit read reduces write room from `SHARE + METADATA + READS - 1` to `SHARE` before the first poll. The volume then admits `SHARE` writes.
+//! With zero write room, a sixth `write_at` on its own set returns its buffer with `TableFull`, the set
 //! unchanged and three table slots free: the command is staged and not yet at the device. One poll
 //! submits the command, which is held at the device; the same `write_at` is refused the same way with
-//! the read share's two slots free. Once the command ended the room is one and the write is admitted.
+//! the read share's two slots free. When the command ends, write room returns to `METADATA + READS - 1` and the volume admits the write.
 //!
 //! With nothing staged the writes take the metadata slot too:
 //! `volume_tests::a_full_write_room_refuses_a_write_with_its_buffer_back` holds that case.
@@ -33,7 +34,8 @@ use super::WriteSet;
 use super::checkpoint::UnitDone;
 use super::placement_tests::default_prefix_layout;
 use super::volume_tests::{
-    BUFFER, DEPTH, TICK, TestVolume, arena_with, attach, last_submitted, storage, write, write_set,
+    BUFFER, DEPTH, TICK, TestVolume, arena_with, attach_laid_out, last_submitted, storage, write,
+    write_set,
 };
 
 /// Table slots of the read share: the storage's read commands.
@@ -162,7 +164,7 @@ struct Staged {
 fn staged_history() -> Staged {
     let storage = storage(READS);
     let arena = arena_with(2, 9);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (mut volume, control) = attach_laid_out(&storage, &arena, TICK);
     let idle = (volume.write_share(), volume.write_room());
     let at_idle = volume.report().metadata_submitted;
     let possible = PossiblyNamed::new(
@@ -220,8 +222,8 @@ fn writes_holding_the_write_share_leave_no_room_while_a_metadata_command_claims_
     let seen = staged_history();
     assert_eq!(
         seen.idle,
-        (SHARE, SHARE + METADATA),
-        "the idle volume admits the write share and the unclaimed metadata slot: {seen:?}"
+        (SHARE, SHARE + METADATA + READS - 1),
+        "the idle volume admits the write share, the unclaimed metadata slot and the read slots it lends: {seen:?}"
     );
     assert!(seen.staged, "the unit read stages: {seen:?}");
     assert_eq!(
@@ -257,14 +259,14 @@ fn writes_holding_the_write_share_leave_no_room_while_a_metadata_command_claims_
         Some((
             Some(UnitDone::Read { slot: 0, unit: 0 }),
             Attempt {
-                room: METADATA,
+                room: METADATA + READS - 1,
                 outcome: Ok(IO_UNIT as u32),
                 set_unchanged: false,
                 in_hand: 0,
                 free_slots: READS,
             },
-            0
+            READS - 1
         )),
-        "the ended command returns its slot to the writes and the write is admitted: {seen:?}"
+        "the ended command returns its slot to the writes, the read share lends again and the write is admitted: {seen:?}"
     );
 }

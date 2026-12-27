@@ -13,7 +13,7 @@ use super::evidence::{Decision, DurableFact, Evidence, Hypothesis, abstract_fact
 use super::history::{Admitted, History, admit, judge};
 use super::ids::{
     ClockSample, CutId, Episode, Incarnation, KeyId, Label, OpId, Ordinal, ResourceId,
-    ResourceKind, SessionId, Subject, Tenure,
+    ResourceKind, SessionId, Subject, Tenure, UntrustedReading,
 };
 use super::obligation::Obligation;
 use super::outcome::{Failure, LoadCause, NoInformation, Outcome, OutcomeFamily, VisibilityCause};
@@ -95,6 +95,7 @@ fn fill_field(row: &mut Row, field: Field, history: &mut History) {
         Field::CapturedUnits => row.captured_units = Some((0, 1)),
         Field::DamagedUnit => row.damaged_unit = Some(0),
         Field::LoadCause => row.load_cause = Some(LoadCause::Saved),
+        Field::Provider => row.provider = Some(UntrustedReading),
     }
 }
 
@@ -134,6 +135,7 @@ fn clear_field(row: &mut Row, field: Field) {
         Field::CapturedUnits => row.captured_units = None,
         Field::DamagedUnit => row.damaged_unit = None,
         Field::LoadCause => row.load_cause = None,
+        Field::Provider => row.provider = None,
     }
 }
 
@@ -482,15 +484,23 @@ fn abstract_persistence_rows_are_the_only_abstract_facts() {
     }
 }
 
-/// A cut record is recovery evidence: a complete row of the kind is
-/// admitted, and the same row as live evidence is malformed by its
+/// Rows of a cut and of damage are recovery evidence: a complete row of each
+/// kind is admitted, and the same row as live evidence is malformed by its
 /// evidence.
 #[test]
-fn a_live_cut_record_is_malformed_by_its_evidence() {
-    let mut record = complete(1, ActionKind::CutRecorded, &mut History::new());
-    assert_eq!(record.malformed_field(), None);
-    record.evidence = Evidence::Live;
-    assert_eq!(record.malformed_field(), Some(Field::Evidence));
+fn a_live_row_of_a_cut_or_of_damage_is_malformed_by_its_evidence() {
+    let kinds = [
+        ActionKind::CutRecorded,
+        ActionKind::Damaged,
+        ActionKind::Dropped,
+        ActionKind::LoadRefused,
+    ];
+    for kind in kinds {
+        let mut record = complete(1, kind, &mut History::new());
+        assert_eq!(record.malformed_field(), None, "{kind:?}");
+        record.evidence = Evidence::Live;
+        assert_eq!(record.malformed_field(), Some(Field::Evidence), "{kind:?}");
+    }
 }
 
 #[test]
@@ -768,7 +778,7 @@ fn required_fields_match_the_vocabulary_table() {
     let label = Field::Label;
     let outcome = Field::Outcome;
     let subject = Field::Subject;
-    let expected: [(ActionKind, &[Field]); 37] = [
+    let expected: [(ActionKind, &[Field]); 38] = [
         (
             ActionKind::Fill,
             &[
@@ -950,6 +960,16 @@ fn required_fields_match_the_vocabulary_table() {
                 Episode,
             ],
         ),
+        (
+            ActionKind::LoadRefused,
+            &[
+                Field::Cut,
+                Field::Tenure,
+                Field::DamagedUnit,
+                Response,
+                Episode,
+            ],
+        ),
     ];
     for (kind, fields) in expected {
         assert_eq!(kind.required(), fields, "{kind:?}");
@@ -1003,6 +1023,7 @@ fn every_all_array_lists_each_variant_once() {
         ActionKind::Damaged => 34,
         ActionKind::CutRecorded => 35,
         ActionKind::Dropped => 36,
+        ActionKind::LoadRefused => 37,
     });
     distinct(&NoInformation::ALL, |n| match n {
         NoInformation::Contended => 0,
@@ -1883,7 +1904,8 @@ mod remote_put {
     }
 }
 
-/// Each tenure-order field sits only on the kinds that carry it, a client's
+/// Each tenure-order field sits only on the kinds that carry it, a provider
+/// witness sits only on a publication or a replacement, a client's
 /// answer carries its tenure tag and its acceptance, an acceptance names a
 /// client and a recorded tag and belongs only to an answer, an interval is
 /// ordered, and activations rise
@@ -1908,10 +1930,11 @@ fn tenure_order_fields_admit_only_where_they_carry_meaning() {
         row
     };
     type Edit = fn(&mut Row);
-    let cases: [(Edit, Field); 7] = [
+    let cases: [(Edit, Field); 8] = [
         (|row| row.tenure = None, Field::Tenure),
         (|row| row.acceptance = None, Field::Acceptance),
         (|row| row.version = Some(1), Field::Version),
+        (|row| row.provider = Some(UntrustedReading), Field::Provider),
         (|row| row.covers = Some(Cover::All), Field::Covers),
         (|row| row.cut = Some(CutId(1)), Field::Cut),
         (|row| row.damaged_unit = Some(0), Field::DamagedUnit),

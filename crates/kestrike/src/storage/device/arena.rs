@@ -30,7 +30,7 @@ use std::rc::Rc;
 use super::super::init::{InitError, InitPhase, os};
 use super::super::ledger::EngineBudget;
 use super::super::mapping::{Mapping, Region, RetainedMapping};
-use super::super::os::{HugepageSize, Platform};
+use super::super::os::{HugepageSize, OsCode, Platform};
 use super::super::owner::PlacementReport;
 use super::super::placement::{check_nodes, verify_chunk};
 use super::area::DmaArea;
@@ -124,6 +124,83 @@ pub struct ArenaFailure {
     pub retained: Option<RetainedMapping>,
 }
 
+impl ArenaFailure {
+    /// Pass the `config` used for the failed initialization so the `ENOMEM` diagnostic reports the requested
+    /// allocation.
+    pub fn refusal(&self, config: &ValidatedBufferConfig) -> String {
+        let size = match config.hugepage() {
+            HugepageSize::TwoMiB => "2 MiB",
+            HugepageSize::OneGiB => "1 GiB",
+        };
+        let pages = config.backing_len() / config.hugepage().bytes();
+        let nodes: Vec<String> = config
+            .nodes()
+            .nodes()
+            .map(|node| node.to_string())
+            .collect();
+        let nodes = match nodes.as_slice() {
+            [node] => format!("node {node}"),
+            nodes => format!("nodes {}", nodes.join(", ")),
+        };
+        let words = |code: OsCode| std::io::Error::from_raw_os_error(code.0).to_string();
+        let page = if pages == 1 { "page" } else { "pages" };
+        let (asked, free) = (
+            format!("{pages} huge{page} of {size} on {nodes}"),
+            format!(
+                "{pages} free {size} {page} on {nodes} beyond the native environment's draw from the same pool"
+            ),
+        );
+        let (failed, act) = match self.error {
+            InitError::Os {
+                phase: InitPhase::Map,
+                code: code @ OsCode(libc::ENOMEM),
+                ..
+            } => {
+                let limit = match config.hugepage() {
+                    HugepageSize::TwoMiB => "hugetlb.2MB.rsvd.max",
+                    HugepageSize::OneGiB => "hugetlb.1GB.rsvd.max",
+                };
+                (
+                    format!(
+                        "the Map of {asked} failed: {}, as it does where the pages run short there or this process's hugetlb control group is at its reservation limit ({limit})",
+                        words(code)
+                    ),
+                    Some(format!(
+                        "reserve {free}, or raise that limit, and run again"
+                    )),
+                )
+            }
+            InitError::Os {
+                phase: InitPhase::Populate,
+                code: code @ OsCode(libc::EFAULT),
+                ..
+            } => (
+                format!(
+                    "the Populate of {asked} failed: {}, as it does where the pages run short there or this process's hugetlb control group is at its limit",
+                    words(code)
+                ),
+                Some(format!(
+                    "reserve {free}, or raise that limit, and run again"
+                )),
+            ),
+            InitError::Os {
+                phase,
+                region,
+                code,
+            } => (
+                format!("the {phase:?} of {region:?} failed: {}", words(code)),
+                None,
+            ),
+            error => (format!("{error:?}"), None),
+        };
+        match (self.retained, act) {
+            (Some(mapping), _) => format!("{failed}; arena rollback retained {mapping:?}"),
+            (None, Some(act)) => format!("{failed}; {act}"),
+            (None, None) => failed,
+        }
+    }
+}
+
 /// A release refused while buffers, device mempools or device registrations hold the arena; the arena comes back unchanged with its backing mapped.
 pub struct ReleaseBlocked<P: Platform> {
     pub arena: BufferArena<P>,
@@ -212,6 +289,43 @@ impl ArenaBacking<'_> {
     }
 }
 
+/// `charged` returns a copy of `budget` that holds the backing's charge, then a copy that also holds the pool
+/// metadata's charge.
+///
+/// # Errors
+///
+/// `charged` returns `InitError::Envelope` on the first failed charge.
+fn charged(
+    config: &ValidatedBufferConfig,
+    budget: &EngineBudget,
+) -> Result<[EngineBudget; 2], InitError> {
+    let [backing, metadata] = config.charges();
+    let mut charged = *budget;
+    charged.charge(backing).map_err(InitError::Envelope)?;
+    let backing_charged = charged;
+    charged.charge(metadata).map_err(InitError::Envelope)?;
+    Ok([backing_charged, charged])
+}
+
+/// # Errors
+///
+/// `admitted` returns the first error in this order: `PageSizeUnavailable`, `TopologyUnavailable`, `Placement` for
+/// `Region::Buffers`, or the error from `charged`.
+pub(crate) fn admitted<P: Platform>(
+    config: &ValidatedBufferConfig,
+    platform: &P,
+    budget: &EngineBudget,
+) -> Result<(usize, [EngineBudget; 2]), InitError> {
+    let page_size = platform
+        .page_size()
+        .map_err(InitError::PageSizeUnavailable)?;
+    let topology = platform
+        .topology()
+        .map_err(InitError::TopologyUnavailable)?;
+    check_nodes(Region::Buffers, config.nodes(), &topology).map_err(InitError::Placement)?;
+    Ok((page_size, charged(config, budget)?))
+}
+
 impl<P: Platform> BufferArena<P> {
     /// Maps, binds, populates and verifies the backing of `config`, charging it to `budget`.
     ///
@@ -239,23 +353,8 @@ impl<P: Platform> BufferArena<P> {
             error,
             retained: None,
         };
-        let page_size = platform
-            .page_size()
-            .map_err(|code| refused(InitError::PageSizeUnavailable(code)))?;
-        let topology = platform
-            .topology()
-            .map_err(|code| refused(InitError::TopologyUnavailable(code)))?;
-        check_nodes(Region::Buffers, config.nodes(), &topology)
-            .map_err(|error| refused(InitError::Placement(error)))?;
-        let [backing, metadata] = config.charges();
-        let mut charged = *budget;
-        charged
-            .charge(backing)
-            .map_err(|exceeded| refused(InitError::Envelope(exceeded)))?;
-        let backing_charged = charged;
-        charged
-            .charge(metadata)
-            .map_err(|exceeded| refused(InitError::Envelope(exceeded)))?;
+        let (page_size, [backing_charged, charged]) =
+            admitted(config, &platform, budget).map_err(refused)?;
         let pools = Pools::with_capacity(config);
         let base = platform
             .map_hugepages(config.backing_len(), config.hugepage())
@@ -469,6 +568,10 @@ impl<P: Platform> BufferArena<P> {
 
     pub fn config(&self) -> &ValidatedBufferConfig {
         &self.config
+    }
+
+    pub(crate) fn platform(&self) -> &P {
+        &self.platform
     }
 }
 

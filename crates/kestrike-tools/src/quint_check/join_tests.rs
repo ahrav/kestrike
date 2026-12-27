@@ -1,11 +1,12 @@
 use std::sync::LazyLock;
 
 use super::super::case_tests::{array, fields, object, text};
-use super::super::coverage::declared;
 use super::super::coverage::tests::{
     Recorded, command_failure, command_row, holds_recording, probes, recorded,
     recorded_commands_give_the_scripts_argv_or_refuse, recorded_from, source,
 };
+use super::super::forms::declaration;
+use super::super::names_tests;
 use super::super::{CaseFields, DISPATCH, Depth};
 use super::*;
 use crate::json::Value;
@@ -43,8 +44,69 @@ fn holds(name: &str) -> bool {
 fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_recorded() {
     let mut cases = vec![forms::typecheck("join").unwrap()];
     cases.extend((FAMILY.module.cases)(None).unwrap());
+    assert_eq!(cases.len(), 27);
+    cases.retain(|case| !names_tests::added(&case.fields().name));
     assert_eq!(cases.len(), 26);
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
+}
+
+const ADDED: &str = "join-coverage-preserve-mutant-acknowledged-entry-stays-live";
+const SIBLING: &str = "join-coverage-preserve-mutant-fallback-before-page-fence";
+/// The frozen `quint/join_check.py` renders the `case.qnt` of `ADDED` with this SHA-256 from
+/// the recorded `joins.qnt`.
+const ADDED_INSTANCE: &str = "abefa9fccd362494e1d7958fc225278d8b4e77b7bf80e5f5e8ca3620ca3394bd";
+
+#[test]
+fn the_added_mutant_holds_the_recorded_search_of_its_projection_under_its_own_replacement() {
+    let named = |row: &&Value| fields(object(row).get("fields").unwrap()).name == SIBLING;
+    let recorded = object(RECORDED.cases.iter().find(named).unwrap());
+    let listed = |row: &Value| fields(object(row).get("fields").unwrap()).name == ADDED;
+    assert!(!RECORDED.cases.iter().any(listed));
+    let mut wanted = fields(recorded.get("fields").unwrap());
+    wanted.name = ADDED.into();
+    wanted.invariant = Some("InvalidationNotReinstated".into());
+    wanted.mutations = vec![(
+        "P::drop(r.k - 1, \"invalidate\")".into(),
+        concat!(
+            "P::issuing, P::tick(\"invalidate\"), ",
+            "P::st' = { ...P::st, acked: P::st.acked.union(Set(P::st.live.get(r.k - 1))) }"
+        )
+        .into(),
+    )];
+    let cases = (FAMILY.module.cases)(None).unwrap();
+    let case = cases.iter().find(|c| c.fields().name == ADDED).unwrap();
+    assert_eq!(case.fields(), &wanted);
+
+    let mut argv: Vec<&str> = array(recorded.get("argv").unwrap())
+        .iter()
+        .map(text)
+        .collect();
+    let at = argv.iter().position(|word| *word == "--invariant").unwrap();
+    assert_eq!(argv[at + 1], "DropCovered");
+    argv[at + 1] = "InvalidationNotReinstated";
+    let (quint, evidence) = (OsStr::new("quint"), Path::new("/evidence"));
+    let got = DISPATCH
+        .command(case, quint, evidence, Some(1), None)
+        .unwrap();
+    assert_eq!(got, argv.iter().map(OsString::from).collect::<Vec<_>>());
+
+    let texts = DISPATCH.inputs(case, &source()).unwrap();
+    let rows = array(recorded.get("texts").unwrap());
+    assert_eq!(texts.len(), rows.len());
+    for ((name, body), row) in texts.iter().zip(rows) {
+        let [file, digest] = array(row) else {
+            panic!("a text row is a name and a digest")
+        };
+        assert_eq!(name, text(file));
+        let digest = if name == "case.qnt" {
+            ADDED_INSTANCE
+        } else {
+            text(digest)
+        };
+        if holds(name) {
+            assert_eq!(hex(body.as_bytes()), digest, "{name}");
+        }
+    }
 }
 
 fn join_probes() -> Vec<CaseFields> {
@@ -52,7 +114,7 @@ fn join_probes() -> Vec<CaseFields> {
     probes.push(CaseFields {
         invariant: Some("safety".into()),
         step: Some(String::new()),
-        ..declared("join", "stray".into())
+        ..declaration("join", "stray".into())
     });
     probes
 }
@@ -82,7 +144,7 @@ fn a_command_row_repeated_in_the_place_of_another_fails_the_command_comparison()
 fn a_tree_model_that_equals_a_reduced_copy_is_passed_over() {
     let root = Scratch::new("join-reduced-copy");
     for name in MODELS {
-        std::fs::copy(source().join(name), root.0.join(name)).unwrap();
+        crate::quint_check::sweep_tests::staged(&source(), name, &root.0).unwrap();
     }
     let reduced = "module capture {\n  pure val CAP = 1\n}\n";
     std::fs::write(root.0.join("capture.qnt"), reduced).unwrap();
@@ -198,7 +260,7 @@ fn a_module_name_is_literal_text_and_a_module_whose_braces_a_mutation_removes_re
     let case = Case::try_from(CaseFields {
         invariant: Some("safety".into()),
         mutations: vec![("}".into(), String::new())],
-        ..declared("join", "join-prefix-saturation-braces".into())
+        ..declaration("join", "join-prefix-saturation-braces".into())
     })
     .unwrap();
     let made = |name: &str| {
@@ -355,7 +417,7 @@ fn made_read(name: &str) -> Result<String, Refusal> {
 }
 
 fn made_case(name: &str, mutations: &[(&str, &str)]) -> Case {
-    let mut f = declared("join", name.into());
+    let mut f = declaration("join", name.into());
     f.invariant = Some("safety".into());
     f.settings.insert("BOUND".into(), "7".into());
     f.extra = "  val x = 1\n".into();
@@ -457,7 +519,7 @@ fn no_join_mutant_repeats_a_registered_mutant() {
             .filter(|c| !c.fields().mutations.is_empty())
             .count()
     };
-    assert_eq!(mutated(&join), 7);
+    assert_eq!(mutated(&join), 8);
     assert!(mutated(&others) > 0);
     assert_eq!(repeats(&join, &others), None);
     let twin = join
@@ -479,7 +541,7 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
         })
         .unwrap()
     };
-    let mut unknown = declared("join", String::new());
+    let mut unknown = declaration("join", String::new());
     unknown.invariant = Some("safety".into());
     unknown.settings.insert("BOUNDS".into(), "9".into());
     assert_eq!(
@@ -489,7 +551,7 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
             .to_string(),
         "join-capture-suffix-stray: settings ['BOUNDS'] name no join constant"
     );
-    let mut typecheck = declared("join", String::new());
+    let mut typecheck = declaration("join", String::new());
     typecheck.command = Command::Typecheck;
     typecheck.settings.insert("BOUND".into(), "9".into());
     assert_eq!(
@@ -499,7 +561,7 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
             .to_string(),
         "join-capture-suffix-stray: a typecheck applies no settings"
     );
-    let mut replay = declared("join", String::new());
+    let mut replay = declaration("join", String::new());
     replay.command = Command::Replay;
     let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
     let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
@@ -513,7 +575,7 @@ fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_re
         (None, Some("live")),
         (Some(""), Some("live")),
     ] {
-        let mut recipe = declared("join", String::new());
+        let mut recipe = declaration("join", String::new());
         recipe.invariant = invariant.map(Into::into);
         recipe.temporal = temporal.map(Into::into);
         recipe.recipe = vec!["seal".into()];

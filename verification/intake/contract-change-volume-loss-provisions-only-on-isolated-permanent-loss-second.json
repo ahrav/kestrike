@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-volume-loss-provisions-only-on-isolated-permanent-loss-second",
+  "kind": "contract-change",
+  "changed": "The invariant of volume-loss-provisions-only-on-isolated-permanent-loss adds the receipt's fence mark (FenceMark in failover/loss.rs): a receipt that carries it encodes format 2, format 1's fields followed by the mark's volume field, its run of complete views and its settle origin; the codec decodes a mark exactly in the created phase over a volume other than the created one, and Receipt::succeeds refuses a mark outside the created phase or over the created volume and keeps a written mark for the rest of its attempt. The rollout's format table reads and writes receipt formats 1 and 2. The record had one receipt format.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "volume-loss-provisions-only-on-isolated-permanent-loss",
+    "reason": "The invariant states the change in the clause that begins \"a receipt that carries the loss fence's mark encodes format 2\" and ends \"which a later attempt opens without\". failover::loss::tests::a_fence_marked_receipt_encodes_format_two_and_keeps_its_mark_for_its_attempt round-trips a marked receipt held and unheld at RECEIPT_FENCE_LEN, refuses a version byte that disagrees with the length, a truncated encoding, a zero or created mark volume and a mark on an open or issued phase, admits a mark written over an unmarked created receipt, a hold over a marked one and an attempt raise that drops it, and refuses a dropped or changed mark within its attempt."
+  }
+}

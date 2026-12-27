@@ -147,10 +147,10 @@ fn release(arena: BufferArena<TestPlatform>) -> String {
 
 /// The port's stop clears bus mastering, stalls before reading the clear back until the expired watchdog's request arrives, and withholds its proof.
 fn port_child(mut registration: ArenaRegistration<'_>) {
-    let dir = pci_tests::Dir::new(0x0406, None);
+    let dir = pci_tests::Dir::new(0x0406, Some(false));
     let lease = registration.device_attached();
     let mut port = EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
         true,

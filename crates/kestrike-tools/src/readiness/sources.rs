@@ -10,9 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
-
-use regex::Regex;
+use std::sync::Arc;
 
 use super::reads::Walk;
 use super::record::{self, refused_index};
@@ -20,116 +18,11 @@ use super::{
     INPUT_LIMIT, README, Reached, SECTION_KEYS, SOURCE_KEYS, Source, filled, lines, need_index,
     open_beneath, section_spans, sectioned, source_readings,
 };
-use crate::classes;
 use crate::hit_gate::{Form, Refusal, read_open};
 use crate::json::{Object, Value};
 use crate::measurement_frame::{Sources, below, digest, repository_path, resolve};
 use crate::python;
 use crate::text::{Text, text};
-
-const MARK: &[u8] = b"\xef\xbb\xbf";
-
-static CODING: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(r"\A[ \t\x0c]*#.*?coding[:=][ \t]*([-A-Za-z0-9_.]+)"));
-
-/// The result of [`source_text`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Decoding {
-    Decodes,
-    Undecodable,
-    Codec(Text),
-}
-
-/// Where `path` does not end in `.py`, the bytes decode where they are UTF-8.
-///
-/// For a `.py` path, `source_text` skips a leading UTF-8 byte-order mark and reads a coding name as
-/// the tokenizer does: from the first line, or from the second where the first holds only spaces, tabs
-/// and form feeds before a `#`, a carriage return, a line feed or its end. A line read for the name
-/// that is no UTF-8 gives [`Decoding::Undecodable`]. The tokenizer's rule reads a name as UTF-8 where
-/// its first twelve characters, lower-cased with each `_` as `-`, are `utf-8` or start with `utf-8-`.
-/// The lookup rule reads it as UTF-8 where the name, lower-cased, with each run of `-` and `_` as one
-/// `_` and such runs cut at both ends, is `utf_8`, `utf8`, `u8`, `utf`, `cp65001`, `utf8_ucs2` or
-/// `utf8_ucs4`, or is one of the last six once each `.` is `_`. With no mark, a name under either rule
-/// decodes where `data` is UTF-8 and any other name gives [`Decoding::Codec`]. With a mark, a name
-/// under the tokenizer's rule decodes where `data` is UTF-8 and any other name gives
-/// [`Decoding::Undecodable`]. With no name, `data` decodes where it is UTF-8.
-pub fn source_text(path: &Text, data: &[u8]) -> Decoding {
-    let utf8 = || match std::str::from_utf8(data) {
-        Ok(_) => Decoding::Decodes,
-        Err(_) => Decoding::Undecodable,
-    };
-    if !path.ends_with(&Text::from(".py")) {
-        return utf8();
-    }
-    let (marked, body) = match data.strip_prefix(MARK) {
-        Some(body) => (true, body),
-        None => (false, data),
-    };
-    let mut read = body.split_inclusive(|&byte| byte == b'\n');
-    let first = read.next().unwrap_or_default();
-    let mut name = match coding(first) {
-        Err(()) => return Decoding::Undecodable,
-        Ok(name) => name,
-    };
-    if name.is_none() && blank(first) {
-        name = match read.next().map(coding) {
-            Some(Err(())) => return Decoding::Undecodable,
-            Some(Ok(name)) => name,
-            None => None,
-        };
-    }
-    match name {
-        None => utf8(),
-        Some(name) if tokenized(name) => utf8(),
-        Some(_) if marked => Decoding::Undecodable,
-        Some(name) if looked_up(name) => utf8(),
-        Some(name) => Decoding::Codec(Text::from(name)),
-    }
-}
-
-fn coding(line: &[u8]) -> Result<Option<&str>, ()> {
-    let line = std::str::from_utf8(line).map_err(|_| ())?;
-    Ok(CODING
-        .captures(line)
-        .and_then(|found| found.get(1))
-        .map(|name| name.as_str()))
-}
-
-fn blank(line: &[u8]) -> bool {
-    let mut rest = line.iter().skip_while(|byte| b" \t\x0c".contains(byte));
-    rest.next().is_none_or(|byte| b"#\r\n".contains(byte))
-}
-
-fn tokenized(name: &str) -> bool {
-    let read: String = name
-        .chars()
-        .take(12)
-        .map(|code| match code.to_ascii_lowercase() {
-            '_' => '-',
-            lower => lower,
-        })
-        .collect();
-    read == "utf-8" || read.starts_with("utf-8-")
-}
-
-fn looked_up(name: &str) -> bool {
-    const ALIASES: [&str; 6] = ["utf8", "u8", "utf", "cp65001", "utf8_ucs2", "utf8_ucs4"];
-    let (mut form, mut run) = (String::new(), false);
-    for code in name.chars() {
-        if matches!(code, '-' | '_') {
-            run = true;
-            continue;
-        }
-        if run && !form.is_empty() {
-            form.push('_');
-        }
-        run = false;
-        form.push(code.to_ascii_lowercase());
-    }
-    form == "utf_8"
-        || ALIASES.contains(&form.as_str())
-        || ALIASES.contains(&form.replace('.', "_").as_str())
-}
 
 /// The reads and resolved anchors of one check. By path, `reads` holds the resolved target and the
 /// bytes of the one read of that source; by path and symbol, `anchors` holds the bytes each anchor
@@ -178,7 +71,7 @@ const STEPS: Steps<'static> = Steps {
 /// unresolved path, it passes empty bytes and `None` to [`resolve`]. For a resolved path, it passes
 /// the supplied bytes and the target's text, which [`below`] joins from the root of `sources` and
 /// `path`, and [`resolve`] reads parent module files to place a Rust source. Judging
-/// an anchor can start Git, Cargo, the lister and the Python command of `sources` on the conditions
+/// an anchor can start Git, Cargo and the lister of `sources` on the conditions
 /// [`resolve`] states. The caller gives `sources` an absolute, resolved root, which
 /// [`repository_path`] requires.
 ///
@@ -186,9 +79,9 @@ const STEPS: Steps<'static> = Steps {
 ///
 /// `anchored_source` reports the following conditions in order with [`Refusal::refused`] under the
 /// runbook index: the resolved target's root-relative path differs from `path`; [`open_beneath`]
-/// gives [`Reached::Absent`] or [`Reached::Other`]; [`resolve`] gives a problem; [`source_text`] gives
-/// [`Decoding::Undecodable`], or [`Decoding::Codec`] with the sentence `<owner> is STALE: its <kind>
-/// source <path> declares the encoding <name>, which this check does not decode`. The read's refusal
+/// gives [`Reached::Absent`] or [`Reached::Other`]; [`resolve`] gives a problem; the source's bytes
+/// are no UTF-8, with the sentence `<owner> is STALE: its <kind> source <path> does not decode as
+/// its language reads it`. The read's refusal
 /// and the faults of the walk, the read and [`resolve`] pass to the caller as they stand.
 pub fn anchored_source(
     owner: &Text,
@@ -255,23 +148,14 @@ fn anchored(
             why
         )));
     }
-    let tail = match source_text(&shown, &data) {
-        Decoding::Decodes => None,
-        Decoding::Undecodable => Some(Text::from(" does not decode as its language reads it")),
-        Decoding::Codec(name) => Some(text!(
-            " declares the encoding ",
-            name,
-            ", which this check does not decode"
-        )),
-    };
-    if let Some(tail) = tail {
+    if std::str::from_utf8(&data).is_err() {
         return Err(refused_index(text!(
             owner,
             " is STALE: its ",
             kind,
             " source ",
             &shown,
-            tail
+            " does not decode as its language reads it"
         )));
     }
     if let Some(key) = key {
@@ -457,7 +341,7 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
 /// extent there as well, and the sections returned keep the whole README as their span. `sources`
 /// needs the root
 /// that [`anchored_source`] requires; the anchors and the citation scan of [`source_readings`] can
-/// start Git, Cargo, the lister and the Python command on the conditions [`resolve`] states.
+/// start Git, Cargo and the lister on the conditions [`resolve`] states.
 ///
 /// # Errors
 ///

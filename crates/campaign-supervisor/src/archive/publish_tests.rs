@@ -1469,7 +1469,8 @@ fn a_refused_output_stays_in_place_and_the_error_names_it() {
                 let (result, trace) = scripted([], || publish(&output, &built()).map(drop));
                 let refused = result.expect("script returns").expect_err("refused");
                 assert_eq!(refused.exit(), crate::exit::Sim::Rejected);
-                assert!(refused.to_string().contains("Mode(320)"), "{refused}");
+                let sentence = "its permission bits are 0500, and the store takes 0700";
+                assert!(refused.to_string().ends_with(sentence), "{refused}");
                 assert!(
                     output.is_dir(),
                     "the publication removed the output the store refused"

@@ -4,6 +4,7 @@
 //!
 //! - Bitmap truth: one bit per [`IO_UNIT`](super::IO_UNIT), set while the unit is free; bits past the volume stay clear, and the set bits count the ledger's free units.
 //!   Held extents are clear runs, pairwise disjoint and inside the volume; a return sets its extent's bits, so the extent and its free neighbours form one run.
+//!   [`ExtentAllocator::hold`] leaves the extent's bits clear.
 //! - Summary agreement: after every call each summary node holds the free run at its start, its longest free run and the free run at its end, over the bitmap below it.
 //! - Index: every entry is a maximal free run keyed `(len.min(2^24 - 1), start)`, and the index holds at most [`index_capacity`] entries.
 //!   While it has dropped none it holds every maximal free run; an offer to a full index keeps the larger key of the offered run and the smallest entry, and a dropped run stays free in the bitmap.
@@ -57,9 +58,11 @@ mod unfunded_reserve_tests;
 mod work_limit_tests;
 
 pub(crate) use allocator::{
-    ExtentAllocator, ExtentRefusal, ExtentRoot, empty_placeable, index_capacity, index_table_nodes,
-    space_words, work_bound,
+    ExtentAllocator, ExtentRefusal, ExtentRoot, HOLD_LIMIT, HoldFloor, empty_placeable,
+    index_capacity, index_table_nodes, space_words, work_bound,
 };
+#[cfg(test)]
+pub(crate) use allocator::{HeldRun, hold_unit_limit};
 pub(crate) use index::RunNode;
 pub use locator::{ExtentLocator, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT, LocatorError};
 pub(crate) use partition::HeldPhase;

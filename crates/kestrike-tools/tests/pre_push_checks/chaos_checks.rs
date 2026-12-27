@@ -6,8 +6,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
-use super::push::directory;
-use super::push::{ADMIT, Fixture, STUB, ZERO};
+use super::file_size::{ROOM, started};
+use super::push::{ADMIT, Fixture, ZERO};
+#[cfg(target_os = "linux")]
+use super::push::{directory, finished, masked, spawn_with_input};
 use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
@@ -22,7 +24,7 @@ pub fn paired_lines(head: &str, base: &str, argv: &[&str]) -> String {
     let base = &base[..12];
     let pair = format!("{command}: refs/heads/x: remote base {base}");
     format!(
-        "pre-push: {head}: {command}\npre-push: {head}: {pair}\npre-push: {pair}: findings: tip 0, base 0\n"
+        "pre-push: {head}: {command}\npre-push: {head}: {command}: N s\npre-push: {head}: {pair}\npre-push: {pair}: N s\npre-push: {pair}: findings: tip 0, base 0\n"
     )
 }
 
@@ -408,6 +410,12 @@ const TLA_CHECK_CASES: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
 const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::";
 
 #[cfg(target_os = "linux")]
+fn ended(stderr: &str, tip: &str) -> usize {
+    let line = format!("pre-push: {}: {TLA_CHECK_RUN}: N s\n", &tip[..12]);
+    masked(stderr).matches(&line).count()
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_recording() {
     let fx = Fixture::new();
@@ -433,10 +441,12 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     let held = fx.commit(&[(TLA_CHECK_CASES, "")]);
     let tip = fx.commit(&[(script, "# b\n")]);
     fx.git(&["checkout", "-q", "--detach", &head]);
-    let failed = format!(
-        "pre-push: failed: {TLA_CHECK_RUN}: check the TLC registry, model inputs and recorded answers against the runner and judge"
-    );
-    for remote in [held.as_str(), ZERO] {
+    let advice =
+        "check the TLC registry, model inputs and recorded answers against the runner and judge";
+    for (remote, selected) in [
+        (held.as_str(), "selected by tla/Lifecycle.cfg"),
+        (ZERO, "selected with no comparison base"),
+    ] {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
@@ -447,7 +457,11 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
         assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
         assert_eq!(fx.targets(), [target.as_str()]);
         let last = run.stderr.lines().last().unwrap_or_default();
+        let failed = format!(
+            "pre-push: failed: {TLA_CHECK_RUN}: {selected}; its output holds no test summary: {advice}"
+        );
         assert_eq!(last, failed, "{}", run.stderr);
+        assert_eq!(ended(&run.stderr, &tip), 1, "{}", run.stderr);
         assert_eq!(
             run.stderr.contains("no comparison base"),
             remote == ZERO,
@@ -460,6 +474,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
+    assert_eq!(ended(&run.stderr, &tip), 1, "{}", run.stderr);
     fx.git(&["checkout", "-q", "--detach", &tip]);
     let mut parent = tip;
     for input in [
@@ -492,11 +507,236 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     assert_eq!(cargo_runs(&fx), Vec::<String>::new());
 }
 
-/// `root_reads` pushes `tip` over `base` under a Git trace, asserts the exit `code`, and returns the
-/// count of the Git commands in the trace that name the module's root, with the lines the stand-in
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_row_counts_each_selecting_path_once_across_two_bases() {
+    let fx = Fixture::new();
+    let first = fx.commit(&[
+        (TLA_CHECK_CASES, ""),
+        ("tla/Device.cfg", "a\n"),
+        ("tla/Lifecycle.cfg", "a\n"),
+    ]);
+    let second = fx.commit(&[("tla/Device.cfg", "b\n")]);
+    let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
+    for (bases, first_path) in [
+        ([&first, &second], "tla/Device.cfg"),
+        ([&second, &first], "tla/Lifecycle.cfg"),
+    ] {
+        fx.clear();
+        let pairs = bases.map(|base| (tip.as_str(), base.as_str()));
+        let run = fx.push_with(&pairs, &[("cargo", 1)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        let failed = format!(
+            "{TLA_CHECK_RUN}: selected by {first_path} and 1 more; its output holds no test summary: check the TLC registry, model inputs and recorded answers against the runner and judge"
+        );
+        assert_eq!(run.failures(), [failed], "{}", run.stderr);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cargo_row_s_report_reaches_standard_output_and_its_refusal_names_the_failed_cases() {
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
+    let report = |failed: &[&str]| {
+        let lines: String = failed
+            .iter()
+            .map(|name| format!("test {name} ... FAILED\n"))
+            .collect();
+        let count = failed.len();
+        format!(
+            "\nrunning {} tests\ntest tla_check::passes ... ok\n{lines}\ntest result: FAILED. 1 passed; {count} failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.02s\n\n",
+            count + 1
+        )
+    };
+    let two = report(&["tla_check::a", "judge_tlc::b"]);
+    let five = report(&["a", "b", "c", "d", "e"]);
+    let passed = "running 1 test\ntest tla_check::passes ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.02s\n";
+    let cut = "running 2 tests\ntest tla_check::passes ... ok\n";
+    for (output, code, cases) in [
+        (
+            two.as_str(),
+            101,
+            Some("failed: tla_check::a, judge_tlc::b"),
+        ),
+        (five.as_str(), 101, Some("failed: a, b, c and 2 more")),
+        (cut, 101, Some("its output holds no test summary")),
+        (passed, 101, Some("its output names no failed case")),
+        (passed, 0, None),
+    ] {
+        let tip = fx.commit(&[("row-output", output), ("mark", cases.unwrap_or("passes"))]);
+        fx.clear();
+        let run = fx.push_with(&[(&tip, &held)], &[("cargo", code)]);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        assert_eq!(run.stdout, output, "{}", run.stderr);
+        let failed: Vec<String> = cases
+            .iter()
+            .map(|cases| {
+                format!(
+                    "{TLA_CHECK_RUN}: selected by tla/Lifecycle.cfg; {cases}: check the TLC registry, model inputs and recorded answers against the runner and judge"
+                )
+            })
+            .collect();
+        assert_eq!(run.failures(), failed, "{}", run.stderr);
+        assert_eq!(run.code, Some(i32::from(cases.is_some())), "{}", run.stderr);
+    }
+}
+
+/// The paired rows capture into `.pre-push-output` of their worktree. The TLC row runs at a tip
+/// whose tree holds that name, and its own exit decides the push.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_row_runs_at_a_tip_that_tracks_the_paired_rows_capture_name() {
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let output = "running 1 test\ntest tla_check::passes ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.02s\n";
+    let tracked = fx.commit(&[
+        ("tla/Lifecycle.cfg", "b\n"),
+        (".pre-push-output", "the tip's own file\n"),
+        ("row-output", output),
+    ]);
+    for code in [0, 101] {
+        fx.clear();
+        let run = fx.push_with(&[(&tracked, &held)], &[("cargo", code)]);
+        assert_eq!(run.code, Some(i32::from(code != 0)), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        assert_eq!(run.stdout, output, "{}", run.stderr);
+        assert_eq!(
+            run.failures().len(),
+            usize::from(code != 0),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(ended(&run.stderr, &tracked), 1, "{}", run.stderr);
+    }
+}
+
+/// Each check inherits the tool's soft file size limit of `ROOM` bytes. The TLC row prints more
+/// than that and exits 0: the push passes and standard output holds every byte.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_row_that_prints_past_the_soft_file_size_limit_passes() {
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let line = "test tla_check::passes ... ok\n";
+    let limit = usize::try_from(ROOM).expect("the limit fits usize");
+    let part = line.repeat(limit / 2 / line.len() + 1);
+    let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n"), ("row-output", &part)]);
+    let mut command = fx.tool();
+    command.env("STUB_PRINTS", "2");
+    started(&mut command, libc::SIG_DFL, Some(ROOM));
+    let input = Fixture::input(&[(&tip, &held)]);
+    let run = finished(spawn_with_input(&mut command, input));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+    assert!(part.len() < limit && 2 * part.len() > limit);
+    assert!(run.stdout == part.repeat(2), "{} bytes", run.stdout.len());
+    assert_eq!(run.failures(), Vec::<&str>::new(), "{}", run.stderr);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_row_s_part_of_carriage_returns_is_read_within_a_memory_bound() {
+    use std::os::unix::process::CommandExt;
+
+    const LINES: usize = 1 << 25;
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let owned = LINES * std::mem::size_of::<Vec<u8>>();
+    let bound = libc::rlim_t::try_from(owned).expect("the bound fits the limit's type");
+    let mut inherited = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `inherited` is writable for one `rlimit`, which `getrlimit` fills.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut inherited) },
+        0
+    );
+    let limit = libc::rlimit {
+        rlim_cur: inherited.rlim_cur.min(bound),
+        rlim_max: inherited.rlim_max,
+    };
+    let failed = format!(
+        "{TLA_CHECK_RUN}: selected by tla/Lifecycle.cfg; failed: tla_check::fails: check the TLC registry, model inputs and recorded answers against the runner and judge"
+    );
+    for (first, code, failures) in [
+        ("", 0, vec![]),
+        (
+            "test tla_check::fails ... FAILED",
+            101,
+            vec![failed.as_str()],
+        ),
+    ] {
+        fx.clear();
+        let part = format!("{first}{}\n", "\r".repeat(LINES));
+        let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n"), ("row-output", &part)]);
+        let mut command = fx.tool();
+        command.env("STUB_CARGO", code.to_string());
+        // SAFETY: The closure runs in the child before `execve`, so it relies on the target libc's
+        // `setrlimit` implementation being async-signal-safe. The error path reads `errno` into a
+        // value that needs no allocation.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::setrlimit(libc::RLIMIT_AS, &limit) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+        let input = Fixture::input(&[(&tip, &held)]);
+        let run = finished(spawn_with_input(&mut command, input));
+        assert_eq!(run.code, Some(i32::from(code != 0)), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        assert!(run.stdout == part, "{} bytes", run.stdout.len());
+        assert_eq!(run.failures(), failures, "{}", run.stderr);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_row_s_output_to_a_standard_output_opened_for_reading_exits_120() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let fx = Fixture::new();
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let passed = "running 1 test\ntest tla_check::passes ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.02s\n";
+    let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n"), ("row-output", passed)]);
+    let mut child = fx
+        .tool()
+        .stdin(Stdio::piped())
+        .stdout(fs::File::open("/dev/null").expect("the null device opens for reading"))
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the tool starts");
+    child
+        .stdin
+        .take()
+        .expect("standard input is piped")
+        .write_all(Fixture::input(&[(&tip, &held)]).as_bytes())
+        .expect("the ref lines are written");
+    let run = finished(child.into());
+    assert_eq!(run.code, Some(120), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+    assert_eq!(run.failures(), Vec::<&str>::new(), "{}", run.stderr);
+    assert_eq!(ended(&run.stderr, &tip), 0, "{}", run.stderr);
+}
+
+/// `root_reads` pushes `tip` over `base` and checks the exit status against `code`. It returns the
+/// number of built-in Git trace lines that contain `root` and the lines the stand-in
 /// `cargo` logged. The trace holds the tool's other Git commands, which the helper asserts.
 #[cfg(target_os = "linux")]
-fn root_reads(fx: &mut Fixture, tip: &str, base: &str, code: i32) -> (usize, Vec<String>) {
+fn root_reads(
+    fx: &mut Fixture,
+    root: &str,
+    tip: &str,
+    base: &str,
+    code: i32,
+) -> (usize, Vec<String>) {
     let trace = fx.temp.join("trace.log");
     let _ = fs::remove_file(&trace);
     fx.clear();
@@ -513,10 +753,7 @@ fn root_reads(fx: &mut Fixture, tip: &str, base: &str, code: i32) -> (usize, Vec
         !lookups.is_empty(),
         "the trace records the tool's other lookups"
     );
-    let reads = lookups
-        .iter()
-        .filter(|line| line.contains(TLA_CHECK_CASES))
-        .count();
+    let reads = lookups.iter().filter(|line| line.contains(root)).count();
     (reads, cargo_runs(fx))
 }
 
@@ -527,11 +764,14 @@ fn a_push_asks_git_for_the_library_s_root_only_where_a_file_its_cases_read_chang
     let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
     let script = fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
     assert_eq!(
-        root_reads(&mut fx, &script, &held, 0),
+        root_reads(&mut fx, TLA_CHECK_CASES, &script, &held, 0),
         (1, vec![TLA_CHECK_RUN.to_owned()])
     );
     let unrelated = fx.commit(&[("docs/notes.md", "n\n")]);
-    assert_eq!(root_reads(&mut fx, &unrelated, &script, 0), (0, Vec::new()));
+    assert_eq!(
+        root_reads(&mut fx, TLA_CHECK_CASES, &unrelated, &script, 0),
+        (0, Vec::new())
+    );
     let both = fx.commit(&[
         ("tla/Lifecycle.cfg", "c\n"),
         (
@@ -540,8 +780,116 @@ fn a_push_asks_git_for_the_library_s_root_only_where_a_file_its_cases_read_chang
         ),
     ]);
     assert_eq!(
-        root_reads(&mut fx, &both, &unrelated, 1),
+        root_reads(&mut fx, TLA_CHECK_CASES, &both, &unrelated, 1),
         (0, vec![TLA_CHECK_RUN.to_owned()])
+    );
+}
+
+#[cfg(target_os = "linux")]
+const CELL_STARTS_CASES: &str = "crates/kestrike-tools/tests/cell_start_scan/mod.rs";
+
+#[cfg(target_os = "linux")]
+const CELL_STARTS_RUN: &str =
+    "cargo test --locked --package kestrike-tools --test tools -- cell_start_scan::";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cell_source_push_runs_the_cell_start_scan_s_cases_and_their_failure_blocks() {
+    let fx = Fixture::new();
+    let input = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tools.rs";
+    let target = fs::canonicalize(&fx.top)
+        .expect("the checkout's top resolves")
+        .join("target/tools")
+        .to_string_lossy()
+        .into_owned();
+    let head = fx.commit(&[(input, "fn ran() {}\n")]);
+    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
+    assert_eq!(cargo_runs(&fx), Vec::<String>::new());
+    let held = fx.commit(&[(CELL_STARTS_CASES, "")]);
+    let tip = fx.commit(&[(input, "fn ran() {}\n\n")]);
+    for remote in [held.as_str(), ZERO] {
+        fx.clear();
+        if remote == ZERO {
+            fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
+        }
+        let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [CELL_STARTS_RUN]);
+        assert_eq!(fx.targets(), [target.as_str()]);
+        assert!(
+            run.stderr.contains(&format!("failed: {CELL_STARTS_RUN}")),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(
+            run.stderr.contains("no comparison base"),
+            remote == ZERO,
+            "{}",
+            run.stderr
+        );
+    }
+    fx.git(&["rm", "-q", "--", CELL_STARTS_CASES]);
+    fx.git(&["commit", "-q", "-m", "remove"]);
+    let removed = fx.git(&["rev-parse", "HEAD"]);
+    fx.clear();
+    let run = fx.push(&[(&removed, &tip)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [CELL_STARTS_RUN]);
+    assert_eq!(fx.targets(), [target.as_str()]);
+    assert!(
+        run.stderr
+            .contains("blocks case-removed:crates/kestrike-tools/tests/cell_start_scan"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        !run.stderr.contains(&format!("failed: {CELL_STARTS_RUN}")),
+        "{}",
+        run.stderr
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_push_with_no_base_runs_no_cell_start_scan_at_a_tip_that_lacks_its_cases() {
+    let fx = Fixture::new();
+    let input = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tools.rs";
+    let head = fx.commit(&[(input, "fn ran() {}\n")]);
+    fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
+    let run = fx.push(&[(&head, ZERO)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stderr.contains("no comparison base"), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), Vec::<String>::new());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_push_asks_git_for_the_cell_start_scan_s_cases_only_where_a_source_they_read_changed_alone() {
+    let mut fx = Fixture::new();
+    let input = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tools.rs";
+    let held = fx.commit(&[(CELL_STARTS_CASES, ""), (input, "fn a() {}\n")]);
+    let source = fx.commit(&[(input, "fn b() {}\n")]);
+    assert_eq!(
+        root_reads(&mut fx, CELL_STARTS_CASES, &source, &held, 0),
+        (1, vec![CELL_STARTS_RUN.to_owned()])
+    );
+    let unrelated = fx.commit(&[("docs/notes.md", "n\n")]);
+    assert_eq!(
+        root_reads(&mut fx, CELL_STARTS_CASES, &unrelated, &source, 0),
+        (0, Vec::new())
+    );
+    let both = fx.commit(&[
+        (input, "fn c() {}\n"),
+        (
+            "crates/kestrike-tools/tests/cell_start_scan/notes.md",
+            "n\n",
+        ),
+    ]);
+    assert_eq!(
+        root_reads(&mut fx, CELL_STARTS_CASES, &both, &unrelated, 0),
+        (0, vec![CELL_STARTS_RUN.to_owned()])
     );
 }
 
@@ -612,9 +960,11 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
 
 /// The host stop controller's cases run for a fixture they read only at a tip that holds them, with a base
 /// or with none, in the launcher's target directory under the checkout's top, and their failure fails the
-/// push. A tip that holds the Python self-test alone runs nothing for the row; a change to the Rust module
-/// runs the row at a tip that lacks the cases, where its filter matches no case, and the weakened-test
-/// scan blocks the removal.
+/// push. A tip that holds another file of the cases' directory and not their root file runs nothing for the
+/// row; that file enters in the commit that is its pair's base, outside the pair's changed paths, since a
+/// change under the cases' directory runs the row at any tip. A change to the Rust module runs the row at
+/// a tip that lacks the cases, where its filter matches no case, and the weakened-test scan blocks the
+/// removal.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
@@ -628,9 +978,12 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     let head = fx.commit(&[(fixture, "{}\n")]);
     assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
     assert!(!fx.ran().iter().any(|line| line.starts_with("cargo")));
-    let python = fx.commit(&[("scripts/test-host-stop-controller.py", STUB)]);
+    let sibling = fx.commit(&[(
+        "crates/kestrike-tools/tests/host_stop_controller/started.rs",
+        "",
+    )]);
     let head = fx.commit(&[(fixture, "{\"y\": 1}\n")]);
-    assert_eq!(fx.push(&[(&head, &python)]).code, Some(0));
+    assert_eq!(fx.push(&[(&head, &sibling)]).code, Some(0));
     assert_eq!(fx.ran(), Vec::<String>::new());
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     fx.clear();

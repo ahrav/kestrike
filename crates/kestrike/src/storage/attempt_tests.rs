@@ -83,10 +83,19 @@ pub(super) fn service(storage: &Storage<TestPlatform>) -> super::FillServiceRepo
     storage.service_fills(SHARD, TRIES, &mut budget()).unwrap()
 }
 
+/// Shard zero's fill table, of a live storage. A drained storage has released the root mapping the table's words
+/// lie in, so this refuses it ahead of any slice a reader forms into that mapping.
+fn table(storage: &Storage<TestPlatform>) -> &super::image::FillImage {
+    storage
+        .fill_table(SHARD)
+        .expect("a live storage whose shard has a fill table")
+}
+
 /// Every record of shard zero's table, decoded against its next serial.
 pub(super) fn records(storage: &Storage<TestPlatform>) -> Vec<Record> {
-    let table = storage.root_image.fills[0].as_ref().unwrap();
-    // SAFETY: the root mapping is live and only atomics are read.
+    let table = table(storage);
+    // SAFETY: `table` returned, so the storage is live and its root mapping is owned and initialized; the shared
+    // borrow of the storage keeps it so, and only atomics are read.
     let (states, control) = unsafe {
         (
             table.states.as_slice(&storage.root),
@@ -101,7 +110,7 @@ pub(super) fn records(storage: &Storage<TestPlatform>) -> Vec<Record> {
 }
 
 pub(super) fn next_serial(storage: &Storage<TestPlatform>) -> u64 {
-    let table = storage.root_image.fills[0].as_ref().unwrap();
+    let table = table(storage);
     // SAFETY: as for `records`.
     unsafe { &table.control.as_slice(&storage.root)[0] }
         .next_serial
@@ -109,7 +118,7 @@ pub(super) fn next_serial(storage: &Storage<TestPlatform>) -> u64 {
 }
 
 pub(super) fn cursor(storage: &Storage<TestPlatform>) -> usize {
-    let table = storage.root_image.fills[0].as_ref().unwrap();
+    let table = table(storage);
     // SAFETY: as for `records`.
     unsafe { &table.control.as_slice(&storage.root)[0] }
         .cursor
@@ -117,19 +126,58 @@ pub(super) fn cursor(storage: &Storage<TestPlatform>) -> usize {
 }
 
 pub(super) fn plant_serial(storage: &Storage<TestPlatform>, value: u64) {
-    let table = storage.root_image.fills[0].as_ref().unwrap();
-    // SAFETY: as for `records`; no writer runs.
+    let table = table(storage);
+    // SAFETY: `table` returned, so the storage is live and its root mapping is owned and initialized; the shared
+    // borrow of the storage keeps it so. Every holder reaches `next_serial` through shared references; the
+    // atomic permits the store through a shared reference.
     unsafe { &table.control.as_slice(&storage.root)[0] }
         .next_serial
         .set_for_test(value);
 }
 
 fn plant_custody(storage: &Storage<TestPlatform>, record: usize) {
-    let table = storage.root_image.fills[0].as_ref().unwrap();
-    // SAFETY: as for `records`; no writer runs.
+    let table = table(storage);
+    // SAFETY: `table` returned, so the storage is live and its root mapping is owned and initialized; the shared
+    // borrow of the storage keeps it so. Every holder reaches the custody's `record` through shared references;
+    // the atomic permits the store through a shared reference.
     unsafe { &table.custody.as_slice(&storage.root)[0] }
         .record
         .store(record, Ordering::Relaxed);
+}
+
+/// One shard with `fills` free records, finalized to drained: the storage has released its root mapping and its
+/// index mapping. `fills` is one or more: the live premise reads the shard's fill table, and a storage of no fill
+/// record has none.
+pub(super) fn drained(fills: usize) -> Storage<TestPlatform> {
+    assert!(
+        fills > 0,
+        "premise: the fixture's live reading needs a fill table, so one fill record at least"
+    );
+    let mut storage = ready(fills);
+    assert_eq!(
+        records(&storage),
+        vec![Record::Free; fills],
+        "premise: the live storage's fill table reads every record free"
+    );
+    assert_eq!(
+        finalize(&mut storage),
+        Ok(Finalization::Drained),
+        "premise: the storage drains, which releases its root mapping and its index mapping"
+    );
+    storage
+}
+
+/// Returns the text of `read`'s panic. Panics if `read` returns or the payload is other than a `&str` or a
+/// `String`.
+pub(super) fn refusal<R>(read: impl FnOnce() -> R) -> String {
+    let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)) else {
+        panic!("the read returned where a refusal was expected");
+    };
+    panic
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .expect("a panic whose payload is text")
 }
 
 /// A serial within the representable range of a fill record.
@@ -163,14 +211,16 @@ pub(super) fn revoked(serial: u64) -> Record {
 
 /// The shard gate of shard zero, for tests that hold or poison it.
 pub(super) fn gate(storage: &Storage<TestPlatform>) -> &super::gate::Gate {
-    let index = storage.index.as_ref().unwrap();
-    // SAFETY: the index mapping is live.
+    let index = storage.index().expect("a live storage with an index");
+    // SAFETY: `index` returned, so the storage is live and its index mapping is owned and initialized; the shared
+    // borrow of the storage keeps it so.
     unsafe { index.image.shard(SHARD).unwrap().gate(&index.mapping) }
 }
 
 pub(super) fn shard_control(storage: &Storage<TestPlatform>) -> &super::shards::ShardControl {
-    let index = storage.index.as_ref().unwrap();
-    // SAFETY: the index mapping is live.
+    let index = storage.index().expect("a live storage with an index");
+    // SAFETY: `index` returned, so the storage is live and its index mapping is owned and initialized; the shared
+    // borrow of the storage keeps it so.
     unsafe { index.image.shard(SHARD).unwrap().control(&index.mapping) }
 }
 
@@ -759,9 +809,7 @@ fn late_closed_commits_a_fresh_even_and_terminal_shards_keep_their_argument() {
 /// `size_of`. The descriptor's alignment comes from `align_of`; every other
 /// control's alignment is its `repr(align)` value, 128 bytes for the lease
 /// controls, parked words and gate and 64 for the other control lines. Each
-/// flag is one byte, and each fill-table record holds an 8-byte state, a
-/// 32-byte key at alignment 1, an 8-byte fingerprint, an 8-byte place word
-/// and a 32-byte row at alignment 8. One parked word
+/// flag is one byte. One parked word
 /// covers 64 readers. `omit` drops the named field to model a layout that
 /// lacks it. Returns each field's name, offset and count, and the unrounded
 /// end.
@@ -813,6 +861,7 @@ fn root_fields(
         place("fill keys", 32, 1, records);
         place("fill fingerprints", 8, 8, records);
         place("fill places", 8, 8, records);
+        place("fill versions", 8, 8, records);
         place("fill rows", 32, 8, records);
     }
     (fields, end)
@@ -877,6 +926,7 @@ fn laid_out(image: &super::image::RootImage) -> (Vec<(&'static str, usize, usize
         keys,
         fingerprints,
         places,
+        versions,
         rows,
     } in fills.iter().flatten()
     {
@@ -887,6 +937,7 @@ fn laid_out(image: &super::image::RootImage) -> (Vec<(&'static str, usize, usize
             at("fill keys", keys),
             at("fill fingerprints", fingerprints),
             at("fill places", places),
+            at("fill versions", versions),
             at("fill rows", rows),
         ]);
         end = rows.offset() + rows.len() * size_of::<super::row::FillRow>();
@@ -1043,6 +1094,41 @@ fn the_charge_query_names_what_a_multi_shard_initialization_charges() {
         charges.root + charges.control + charges.index
     );
     assert_eq!(charges.total(), Some(storage.init_peak()));
+}
+
+/// `records`, `next_serial`, `cursor`, `plant_serial` and `plant_custody` each refuse a drained storage by the
+/// table's checked accessor, ahead of any slice into the root mapping the finalization released.
+#[test]
+fn a_fill_table_reader_refuses_a_drained_storage_ahead_of_its_root_mapping() {
+    const REFUSAL: &str = "a live storage whose shard has a fill table";
+    let storage = drained(2);
+    assert_eq!(refusal(|| records(&storage)), REFUSAL, "records");
+    assert_eq!(refusal(|| next_serial(&storage)), REFUSAL, "next_serial");
+    assert_eq!(refusal(|| cursor(&storage)), REFUSAL, "cursor");
+    assert_eq!(
+        refusal(|| plant_serial(&storage, 1)),
+        REFUSAL,
+        "plant_serial"
+    );
+    assert_eq!(
+        refusal(|| plant_custody(&storage, 0)),
+        REFUSAL,
+        "plant_custody"
+    );
+}
+
+/// `gate` and `shard_control` each refuse a drained storage by the index's checked accessor, ahead of any
+/// reference into the index mapping the finalization released.
+#[test]
+fn the_shard_gate_and_control_readers_refuse_a_drained_storage_ahead_of_its_index_mapping() {
+    const REFUSAL: &str = "a live storage with an index";
+    let storage = drained(2);
+    assert_eq!(refusal(|| gate(&storage)), REFUSAL, "gate");
+    assert_eq!(
+        refusal(|| shard_control(&storage)),
+        REFUSAL,
+        "shard_control"
+    );
 }
 
 #[test]

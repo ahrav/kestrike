@@ -89,6 +89,8 @@ use crate::storage::store_tests::{OWNER, SPARE, record, shard as sid};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/creation.qnt");
 const STATE: &str = "creationCase::creation::st";
+/// The traces the `creation_fixtures` tool writes: ten directed recipes, then sixteen seeded runs of twenty-four
+/// steps of the model's `step`. Each seeded run's name consists of `step_` followed by its hexadecimal seed.
 const FIXTURES: [(&str, &str); 26] = [
     (
         "create_then_replay",
@@ -220,7 +222,7 @@ pub(super) fn provisioning(volume: VolumeId, layout: Layout) -> VolumeRecord {
         fence: 0,
         pairs: Vec::new(),
         events: Vec::new(),
-        shard: None,
+        shard: Some(sid()),
     }
 }
 
@@ -420,11 +422,11 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String, Str
                     match op.as_str() {
                         "attach" if driver == Driver::EndsAtBegin => "recorded".into(),
                         "createShard" => {
-                            outcome(reconciler.create_shard(creation(arg)), "ok", |read| {
+                            outcome(reconciler.create_shard_witnessed(creation(arg)), "ok", |read| {
                                 *read.value() == creation(arg)
                             })
                         }
-                        "provision" => outcome(reconciler.provision(volume, asked), "ok", |read| {
+                        "provision" => outcome(reconciler.provision(sid(), volume, asked, crate::failover::records::Reach::Shared), "ok", |read| {
                             *read.value() == provisioning(volume, layout())
                         }),
                         "attach" => outcome(

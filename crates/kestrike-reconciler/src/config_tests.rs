@@ -1,18 +1,18 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use kestrike::failover::arbiter::Partition;
 use kestrike::failover::records::Host;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
-    ConfigRefusal, Controller, DEBT_MAX_US, Field, TICK_US,
+    ConfigRefusal, Controller, DEBT_MAX_US, FENCE_PERIODS, Field, TICK_US,
 };
 use kestrike::failover::zone_loop::directory::{
     Color, DirectoryRefusal, DirectoryState, Placement,
 };
 use serde_json::json;
 
-use super::{ConfigError, load};
+use super::{ConfigError, load, target};
 use crate::directory::DirectoryError;
 use crate::file::FileError;
 use crate::fixture::Scratch;
@@ -35,7 +35,7 @@ fn a_configuration_without_limits_takes_the_owner_defaults_and_the_directory_sha
     assert_eq!(config.tick_us, TICK_US);
     assert_eq!(config.debt_max_us, 3 * config.detach_settle_us);
     assert_eq!(config.population_cap, 2);
-    assert_eq!(config.name, "us-east-1a");
+    assert_eq!(config.name, "zz-fixture-1a");
     assert_eq!(service.writer.get(), 900);
     assert_eq!(service.state, scratch.path().join("state"));
 }
@@ -68,7 +68,7 @@ fn an_absent_debt_bound_is_the_larger_of_its_default_and_three_settle_times() {
         (Some(DEBT_MAX_US / 3 - 1), DEBT_MAX_US),
         (Some(DEBT_MAX_US / 3 + 1), DEBT_MAX_US + 3),
         (Some(DEBT_MAX_US), 3 * DEBT_MAX_US),
-        (Some(u64::MAX - 1), u64::MAX),
+        (Some(u64::MAX / FENCE_PERIODS), u64::MAX),
     ] {
         let path = scratch.config(|config| {
             if let Some(settle_us) = settle_us {
@@ -85,6 +85,17 @@ fn an_absent_debt_bound_is_the_larger_of_its_default_and_three_settle_times() {
             "{settle_us:?}"
         );
     }
+    let past = scratch.config(|config| {
+        config["detach_settle_us"] = json!(u64::MAX / FENCE_PERIODS + 1);
+    });
+    assert!(
+        matches!(
+            load(&past),
+            Err(ConfigError::Zone(ConfigRefusal::FenceBound))
+        ),
+        "{:?}",
+        load(&past).err()
+    );
 }
 
 #[test]
@@ -99,9 +110,18 @@ fn a_debt_bound_the_file_gives_is_validated_as_given() {
     let service = load(&given(DEBT_MAX_US + 1)).unwrap();
     assert_eq!(service.bounds.config().debt_max_us, DEBT_MAX_US + 1);
     for (bound_us, refusal) in [
-        (DEBT_MAX_US, "zone configuration refused: DebtMax"),
-        (DEBT_MAX_US - 1, "zone configuration refused: DebtMax"),
-        (0, "zone configuration refused: Zero(DebtMaxUs)"),
+        (
+            DEBT_MAX_US,
+            "zone configuration refused: DebtMax: `debt_max_us` must be above `detach_settle_us`",
+        ),
+        (
+            DEBT_MAX_US - 1,
+            "zone configuration refused: DebtMax: `debt_max_us` must be above `detach_settle_us`",
+        ),
+        (
+            0,
+            "zone configuration refused: Zero(DebtMaxUs): `debt_max_us` must be above 0",
+        ),
     ] {
         let error = load(&given(bound_us)).err().map(|error| error.to_string());
         assert_eq!(error.as_deref(), Some(refusal), "{bound_us}");
@@ -143,12 +163,29 @@ fn the_service_s_configuration_names_no_deploy_controller_and_refuses_a_field_fo
 }
 
 #[test]
+fn the_service_s_configuration_holds_no_release_of_the_unfenced_exit_and_refuses_a_field_for_one() {
+    let scratch = Scratch::new("unfenced-exit");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    assert_eq!(service.bounds.config().unfenced_exit, None);
+    for value in [json!(true), json!("released"), json!({})] {
+        let error = refusal(&scratch, |config| config["unfenced_exit"] = value);
+        let ConfigError::Syntax(message) = &error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            message.contains("unknown field `unfenced_exit`"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn an_unknown_directory_field_is_refused_by_its_position() {
     let scratch = Scratch::new("unknown-directory");
     let path = scratch.config(|_| {});
     scratch.directory(|directory| directory["hosts"][0]["role"] = json!("owner"));
     let error = load(&path).err().unwrap();
-    let ConfigError::Directory(DirectoryError::Syntax(message)) = &error else {
+    let ConfigError::Directory(_, DirectoryError::Syntax(message)) = &error else {
         panic!("{error:?}");
     };
     assert!(
@@ -192,7 +229,7 @@ fn a_directory_error_quotes_no_text_of_the_file() {
         assert!(
             matches!(
                 error,
-                ConfigError::Directory(DirectoryError::Syntax(_) | DirectoryError::Value(_))
+                ConfigError::Directory(_, DirectoryError::Syntax(_) | DirectoryError::Value(_))
             ),
             "{place}: {error:?}"
         );
@@ -355,7 +392,7 @@ fn a_directory_record_written_as_an_array_is_refused() {
 #[test]
 fn a_configuration_record_written_as_an_array_is_refused() {
     let scratch = Scratch::new("array-config-records");
-    let records: [(&str, &[&str]); 3] = [
+    let records: [(&str, &[&str]); 2] = [
         (
             "owner",
             &[
@@ -367,7 +404,6 @@ fn a_configuration_record_written_as_an_array_is_refused() {
                 "clock_error",
             ],
         ),
-        ("replacement", &["units", "slots", "slot_units", "entries"]),
         ("host_hold", &["numerator", "denominator"]),
     ];
     let named = |config: &mut serde_json::Value| {
@@ -383,7 +419,7 @@ fn a_configuration_record_written_as_an_array_is_refused() {
             config[record] = serde_json::Value::Array(values.collect());
         });
         assert!(
-            matches!(&error, ConfigError::Syntax(message) if message.contains("expected a JSON object")),
+            matches!(&error, ConfigError::Syntax(message) if message.starts_with("a value of the wrong type at line 1 column ")),
             "{record}: {error:?}"
         );
     }
@@ -409,9 +445,65 @@ fn a_zero_number_or_a_malformed_instance_is_refused_by_its_field() {
         scratch.directory(|directory| edit(directory));
         let error = load(&path).err().unwrap();
         assert!(
-            matches!(&error, ConfigError::Directory(DirectoryError::Value(text)) if text == named),
+            matches!(&error, ConfigError::Directory(_, DirectoryError::Value(text)) if text == named),
             "{named}: {error:?}"
         );
+    }
+}
+
+/// A parse error of the configuration file prints no value of the file: a marker string in the place of
+/// `format`, of a number, of a number outside its field's range and of a record reads as the error's kind with
+/// its line and column, through `load` and through `target`, the loader of `check`. An unknown field keeps
+/// the name the file gives it.
+#[test]
+fn a_parse_error_of_the_configuration_prints_no_value_of_the_file() {
+    const MARKER: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    let scratch = Scratch::new("no-value");
+    let wrong = "configuration file: a value of the wrong type at line 1 column ";
+    let range = "configuration file: a value its field does not take at line 1 column ";
+    for (field, value, kind) in [
+        ("format", json!(MARKER), wrong),
+        ("zone", json!(MARKER), wrong),
+        ("owner", json!(MARKER), wrong),
+        ("pages", json!(0), range),
+        ("zone", json!(70_000), range),
+    ] {
+        let path = scratch.config(|config| config[field] = value.clone());
+        let loaded = load(&path).err().expect("the configuration is refused");
+        let targeted = target(&path).expect_err("the configuration is refused");
+        for text in [loaded.to_string(), targeted.to_string()] {
+            assert!(text.starts_with(kind), "{field}: {text}");
+            let place = text.strip_prefix(kind).unwrap();
+            assert!(
+                place.bytes().all(|byte| byte.is_ascii_digit()),
+                "{field}: {text}"
+            );
+            assert!(!text.contains(MARKER), "{field}: {text}");
+        }
+    }
+    let unknown = refusal(&scratch, |config| config[MARKER] = json!(1));
+    assert!(
+        unknown.to_string().starts_with(&format!(
+            "configuration file: unknown field `{MARKER}`, expected one of "
+        )),
+        "{unknown}"
+    );
+    let forged = format!("x\ntick=1 zone=1 {MARKER}");
+    let long = "x".repeat(8192);
+    for name in [forged.as_str(), "x\u{1b}[2K", long.as_str()] {
+        let top = |config: &mut serde_json::Value| config[name] = json!(1);
+        let nested = |config: &mut serde_json::Value| config["owner"][name] = json!(1);
+        for path in [scratch.config(top), scratch.config(nested)] {
+            let loaded = load(&path).err().expect("the configuration is refused");
+            let targeted = target(&path).expect_err("the configuration is refused");
+            for text in [loaded.to_string(), targeted.to_string()] {
+                let place = "configuration file: an unknown field at line 1 column ";
+                assert!(text.starts_with(place), "{text:?}");
+                assert!(!text.chars().any(char::is_control), "{text:?}");
+                let forges = text.lines().any(|line| line.starts_with("tick="));
+                assert!(!forges, "{text:?}");
+            }
+        }
     }
 }
 
@@ -421,7 +513,7 @@ fn a_null_optional_limit_is_refused() {
     for field in ["population_cap", "host_hold", "tick_us"] {
         let error = refusal(&scratch, |config| config[field] = serde_json::Value::Null);
         assert!(
-            matches!(&error, ConfigError::Syntax(message) if message.contains("invalid type: null")),
+            matches!(&error, ConfigError::Syntax(message) if message.starts_with("a value of the wrong type at line 1 column ")),
             "{field}: {error:?}"
         );
     }
@@ -441,7 +533,12 @@ fn the_first_failed_zone_check_is_the_one_named() {
     );
     assert_eq!(
         error.to_string(),
-        "zone configuration refused: Zero(TickUs)"
+        "zone configuration refused: Zero(TickUs): `tick_us` must be above 0"
+    );
+    let floor = refusal(&scratch, |config| config["tick_us"] = json!(10));
+    assert_eq!(
+        floor.to_string(),
+        "zone configuration refused: TickFloor: `tick_us` must be at least 1000"
     );
     let loss = refusal(&scratch, |config| config["loss_ticks"] = json!(1));
     assert!(
@@ -464,13 +561,31 @@ fn service_values_outside_their_types_are_refused_by_field() {
         ("region", json!("US_EAST_1")),
         ("table", json!("t")),
         ("state", json!("relative/state")),
+        ("state", json!("/var/lib/kestrike\nreconciler")),
+        ("state", json!("/var/lib/kestrike\u{1b}[2K")),
         ("writer", json!(0)),
+        (
+            "directory",
+            json!("/etc/kestrike\nreconciler/directory.json"),
+        ),
+        ("directory", json!("/etc/kestrike\u{1b}[2K/directory.json")),
+        ("status_key", json!("/etc/kestrike\nreconciler/status.key")),
+        ("status_key", json!("/etc/kestrike\u{1b}[2K/status.key")),
     ] {
-        let error = refusal(&scratch, |config| config[field] = value);
+        let split = value
+            .as_str()
+            .is_some_and(|path| path.contains(char::is_control));
+        let path = scratch.config(|config| config[field] = value);
+        let error = load(&path).err().expect("the configuration is refused");
         assert!(
             matches!(error, ConfigError::Value(named) if named == field),
             "{field}: {error:?}"
         );
+        if split && matches!(field, "state" | "directory") {
+            let targeted = target(&path).expect_err("the configuration is refused");
+            let named = matches!(targeted, ConfigError::Value(named) if named == field);
+            assert!(named, "{field}: {targeted:?}");
+        }
     }
     let name = refusal(&scratch, |config| config["name"] = json!("eu-west-1a"));
     assert!(matches!(name, ConfigError::Value("name")), "{name:?}");
@@ -481,18 +596,23 @@ fn service_values_outside_their_types_are_refused_by_field() {
 fn a_file_of_another_format_is_refused_by_its_format() {
     let scratch = Scratch::new("format");
     let format = refusal(&scratch, |config| {
-        config["format"] = json!(2);
-        config["tick_seconds"] = json!(10);
+        config["format"] = json!(1);
+        config["replacement"] = json!({"units": 64, "slots": 3, "slot_units": 3, "entries": 64});
     });
-    assert!(matches!(format, ConfigError::Format(2)), "{format:?}");
+    assert!(matches!(format, ConfigError::Format(1)), "{format:?}");
+    let stated = refusal(&scratch, |config| {
+        config["replacement"] = json!({"units": 64, "slots": 3, "slot_units": 3, "entries": 64});
+    });
+    let named = "configuration file: unknown field `replacement`";
+    assert!(stated.to_string().starts_with(named), "{stated}");
     let path = scratch.config(|_| {});
     scratch.directory(|directory| {
-        directory["format"] = json!(3);
+        directory["format"] = json!(4);
         directory["hosts"][0]["role"] = json!("owner");
     });
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::Directory(DirectoryError::Format(3))),
+        matches!(error, ConfigError::Directory(_, DirectoryError::Format(4))),
         "{error:?}"
     );
 }
@@ -520,7 +640,7 @@ fn a_directory_readable_by_others_is_refused() {
     assert!(
         matches!(
             error,
-            ConfigError::Directory(DirectoryError::File(FileError::Shared))
+            ConfigError::Directory(_, DirectoryError::File(FileError::Shared))
         ),
         "{error:?}"
     );
@@ -535,7 +655,7 @@ fn a_directory_refusal_names_the_listing_check() {
     assert!(
         matches!(
             error,
-            ConfigError::Directory(DirectoryError::Refused(DirectoryRefusal::DuplicateHost(host)))
+            ConfigError::Directory(_, DirectoryError::Refused(DirectoryRefusal::DuplicateHost(host)))
                 if host.get() == 11
         ),
         "{error:?}"
@@ -543,7 +663,7 @@ fn a_directory_refusal_names_the_listing_check() {
     scratch.directory(|directory| directory["report_keys"][1]["key"] = json!("12"));
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::Directory(DirectoryError::Value(_))),
+        matches!(error, ConfigError::Directory(_, DirectoryError::Value(_))),
         "{error:?}"
     );
 }
@@ -555,7 +675,7 @@ fn a_directory_of_another_zone_is_refused() {
     scratch.directory(|directory| directory["zone"] = json!(2));
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::DirectoryZone { config, directory } if config.0 == 1 && directory.0 == 2),
+        matches!(error, ConfigError::DirectoryZone { config, directory, .. } if config.0 == 1 && directory.0 == 2),
         "{error:?}"
     );
 }
@@ -567,17 +687,17 @@ fn a_status_key_other_than_64_hexadecimal_digits_is_refused() {
     scratch.write("status.key", "abcd\n");
     assert!(matches!(
         load(&path).err().unwrap(),
-        ConfigError::StatusKeyDigits
+        ConfigError::StatusKeyDigits(_)
     ));
     scratch.write("status.key", &"A".repeat(64));
     assert!(matches!(
         load(&path).err().unwrap(),
-        ConfigError::StatusKeyDigits
+        ConfigError::StatusKeyDigits(_)
     ));
     scratch.write("status.key", &format!("{}\n\n", "a".repeat(64)));
     assert!(matches!(
         load(&path).err().unwrap(),
-        ConfigError::StatusKey(FileError::TooLarge(65))
+        ConfigError::StatusKey(_, FileError::TooLarge(65))
     ));
     scratch.write("status.key", &"a".repeat(64));
     assert!(load(&path).is_ok());
@@ -585,6 +705,114 @@ fn a_status_key_other_than_64_hexadecimal_digits_is_refused() {
     fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
     assert!(matches!(
         load(&path).err().unwrap(),
-        ConfigError::StatusKey(FileError::Shared)
+        ConfigError::StatusKey(_, FileError::Shared)
     ));
+}
+
+/// The load's order, by the one check each load names: the configuration's own values, the directory file, the
+/// zone's values, the status key file, then the fit of the zone's name to the region. The case adds the faults
+/// from the last check toward the first, so each line shows its check ahead of every check an earlier line of
+/// this case names. The load holds
+/// the directory file to no directory admitted before it: a file relisted at one `version`, which a running loop
+/// refuses by succession, passes, and the load still names the status key file. Each mode is set through a handle
+/// on the file the fixture wrote, opened through no link.
+#[test]
+fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
+    let scratch = Scratch::new("order");
+    let widen = |name: &str, mode: u32| {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(scratch.path().join(name))
+            .unwrap();
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .unwrap();
+    };
+    let shared =
+        "a key file must belong to this process's user and grant no group or other permission";
+    let named = |path: &std::path::Path| load(path).err().unwrap().to_string();
+    let file = |name: &str| scratch.path().join(name).display().to_string();
+    let path = scratch.config(|config| config["name"] = json!("eu-west-1a"));
+    assert_eq!(named(&path), "configuration field \"name\": invalid value");
+    widen("status.key", 0o640);
+    let key_shared = format!("status key file: {}: {shared}", file("status.key"));
+    assert_eq!(named(&path), key_shared);
+    scratch.directory(|directory| directory["zone_hold"] = json!(true));
+    assert_eq!(named(&path), key_shared);
+    scratch.config(|config| {
+        config["name"] = json!("eu-west-1a");
+        config["tick_us"] = json!(0);
+    });
+    widen("status.key", 0o640);
+    assert_eq!(
+        named(&path),
+        "zone configuration refused: Zero(TickUs): `tick_us` must be above 0"
+    );
+    widen("directory.json", 0o640);
+    assert_eq!(
+        named(&path),
+        format!("directory file: {}: {shared}", file("directory.json"))
+    );
+    scratch.config(|config| {
+        config["name"] = json!("eu-west-1a");
+        config["tick_us"] = json!(0);
+        config["table"] = json!("x");
+    });
+    widen("status.key", 0o640);
+    widen("directory.json", 0o640);
+    assert_eq!(named(&path), "configuration field \"table\": invalid value");
+}
+
+#[test]
+fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_seconds() {
+    let scratch = Scratch::new("times-each");
+    let path = scratch.config(|config| {
+        config["report_period_us"] = json!(12_000);
+        config["tick_us"] = json!(7_000);
+        config["stopped_dwell_us"] = json!(310);
+        config["impaired_dwell_us"] = json!(190);
+        config["attach_settle_us"] = json!(31);
+        config["attach_stuck_us"] = json!(910);
+        config["detach_settle_us"] = json!(320_000_000);
+        config["debt_max_us"] = json!(1_000_000_000);
+        config["enroll_stuck_us"] = json!(330);
+        config["create_settle_us"] = json!(340);
+        config["standby_target_us"] = json!(650_000);
+        config["create_backoff_us"] = json!(61);
+        config["create_backoff_max_us"] = json!(620);
+        config["attach_window_us"] = json!(630);
+        config["enroll_inflight_max"] = json!(3);
+        config["attach_starts_per_window"] = json!(7);
+    });
+    assert_eq!(
+        load(&path).unwrap().times(),
+        "times in force, in microseconds and in seconds: report_period_us=12000 (0.012 s), \
+         tick_us=7000 (0.007 s), stopped_dwell_us=310 (0.00031 s), impaired_dwell_us=190 (0.00019 s), \
+         attach_settle_us=31 (0.000031 s), attach_stuck_us=910 (0.00091 s), detach_settle_us=320000000 (320 s), \
+         debt_max_us=1000000000 (1000 s), enroll_stuck_us=330 (0.00033 s), create_settle_us=340 (0.00034 s), \
+         standby_target_us=650000 (0.65 s), create_backoff_us=61 (0.000061 s), \
+         create_backoff_max_us=620 (0.00062 s), attach_window_us=630 (0.00063 s); windows: \
+         fresh=36000 (0.036 s), silent=72000 (0.072 s), fence=960000000 (960 s); limits: enroll_inflight_max=3, \
+         attach_starts_per_window=7; owner, in the owners' unit: \
+         window=36, report_deadline=10, report_period=20, clock_error=5"
+    );
+    assert_eq!(super::seconds(0), "0 s");
+    assert_eq!(super::seconds(u64::MAX), "18446744073709.551615 s");
+}
+
+/// The tick floor is 1,000 microseconds: a `tick_us` one below it is refused, and the floor itself loads.
+#[test]
+fn a_tick_of_999_microseconds_is_refused_and_one_of_1000_loads() {
+    let scratch = Scratch::new("tick-floor");
+    let loaded = |tick_us: u64| {
+        let path = scratch.config(|config| config["tick_us"] = json!(tick_us));
+        load(&path)
+            .map(|service| service.bounds.config().tick_us)
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(
+        loaded(999),
+        Err("zone configuration refused: TickFloor: `tick_us` must be at least 1000".to_owned())
+    );
+    assert_eq!(loaded(1_000), Ok(1_000));
 }

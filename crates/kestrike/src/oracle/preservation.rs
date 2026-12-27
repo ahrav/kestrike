@@ -2,12 +2,15 @@
 //! keeps a miss legal, so a recovery that restores its retained set and then
 //! answers every lookup with a miss passes it. [`preserved`] judges the
 //! stronger claim a retention witness needs: every member of an activation's
-//! retained set is served, or is accounted to recorded damage on one of its
-//! own units.
+//! retained set is served, or is accounted to recorded damage: on one of its
+//! own units, or on a journal block that a refusal of the activation's load
+//! of the whole cut names.
 //!
 //! The retained set is the one [`retention`](super::retention) judges: the
 //! entries the activation's cut captured, less those an acknowledged
-//! invalidation, a supersession or a recorded expiry or eviction removed.
+//! invalidation, a supersession or a recorded expiry or eviction removed,
+//! and less the live-only entries, which that module defines and which no
+//! account counts as a member.
 //! Retention removes an entry for an effect below the activated tenure, an
 //! expiry or eviction counting when recorded before the activation, and for
 //! an invalidation in the activated tenure before the entry's first restore
@@ -35,25 +38,40 @@
 //! hits its label, and that lookup's delivery completes, with the client
 //! accepting both wherever the history records its decision; `check` has
 //! judged the delivered bytes against the label's content. A member is
-//! excused when a damage row names its row unit or its payload unit, is
+//! excused when a damage row names its row unit or its payload unit, or the
+//! unit that a `LoadRefused` row of the activation names (the
+//! retention module states the rule, [`damages`]), is
 //! recorded after its capture, is tagged at or below the activated tenure,
 //! and precedes the first lookup of the member's key answered at or above
 //! that tenure after the activation, or the tenure's first such lookup when
 //! the key was never looked up. The bound is the member's own key's first
 //! lookup because damage recorded after that lookup cannot explain what it
 //! answered; retention's bound, the tenure's first lookup of any key, is a
-//! conservative tenure-wide choice. A damage row stops excusing a member once
-//! the unit it names was read whole after it, as the retention module
+//! conservative tenure-wide choice, and it bounds here as well a damage row
+//! that excuses by a `LoadRefused` row. A damage row stops excusing a member by
+//! the member's own unit once that unit was read whole after it, as the
+//! retention module
 //! states. A damage row that names
 //! no unit states the loss of the whole volume, which a cut-naming
 //! activation contradicts, so it excuses nothing. The caller records damage
 //! rows from the faults it injected, so recovery's own loss report excuses
-//! nothing.
+//! nothing: a `LoadRefused` row excuses no member without the damage row of
+//! the unit it names.
 //!
 //! A lookup counts as a lookup of the member's key when the lookup asks for
 //! that key, or acquires an entry of that key as a colliding candidate. Only
 //! live lookups count: a recovery-ledger lookup serves no member and sets no
 //! damage bound.
+//!
+//! An activation whose own tenure dropped its cut has an empty retained set
+//! (`retention`), so its account holds no member. The account's `dropped`
+//! is the number of entries that cut captured before the activation, an
+//! entry that an earlier effect had removed from the retained set
+//! included. An entry counts once, by its key and label, however many
+//! capture rows of the cut name it. A capture of the cut recorded after the
+//! activation does not count, though the retention rule reads the dropped
+//! cut's entries up to the drop when it judges a later hit. The count is 0
+//! for a cut the tenure did not drop, and the judgment reads it nowhere.
 
 use super::action::ActionKind;
 use super::checker::{check, implied_ends};
@@ -61,7 +79,9 @@ use super::history::History;
 use super::ids::{KeyId, Label, Tenure};
 use super::obligation::Obligation;
 use super::outcome::Outcome;
-use super::retention::{damaged_before, damages, excluded_by_unknown, retained_set};
+use super::retention::{
+    damaged_before, damages, dropped_count, excluded_by_unknown, refusals, retained_set,
+};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
 use super::verdict::{Inconclusive, Verdict, Violation};
@@ -70,7 +90,9 @@ use super::verdict::{Inconclusive, Verdict, Violation};
 pub(crate) const NEVER_SERVED: &str =
     "a retained entry outside every damage set was never served after host loss";
 
-/// One activation's retained set, split by what became of each member.
+/// One activation's account: its retained set, split by what became of each
+/// member, and the count of the entries that a cut its own tenure dropped
+/// captured before the activation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Preserved {
     pub(crate) tenure: Tenure,
@@ -82,6 +104,19 @@ pub(crate) struct Preserved {
     pub(crate) served_bytes: u64,
     /// The members never served whose loss recorded damage accounts for.
     pub(crate) excused: Vec<(KeyId, Label)>,
+    /// The entries the activation's cut captured before it, where the
+    /// activation's own tenure dropped that cut, and 0 otherwise. A dropped
+    /// cut has no member, so `members` alone reads it like a cut that
+    /// captured nothing; this count says what the drop gave up at the
+    /// activation. An entry counts once, by its key and label, however many
+    /// capture rows of the cut name it, where `members` counts each capture
+    /// row of the retained set. Every captured entry counts, one that an
+    /// effect below the tenure had removed from the retained set included,
+    /// so the count is at least the number of distinct entries the tenure
+    /// would have had to restore. A capture of the cut recorded after the
+    /// activation does not count, though the retention rule reads the
+    /// dropped cut's entries up to the drop when it judges a later hit.
+    pub(crate) dropped: u32,
 }
 
 /// Judges `history` with [`check`], then every activation that names a cut:
@@ -120,7 +155,9 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             served: 0,
             served_bytes: 0,
             excused: Vec::new(),
+            dropped: dropped_count(&rows, &log, activation),
         };
+        let refused = refusals(&rows, &log, activation);
         for entry in retained {
             account.members += 1;
             let named = entry.key().zip(entry.label);
@@ -128,7 +165,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             if let Some(delivery) = served_by(&rows, &log, activation, entry) {
                 account.served += 1;
                 account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
-            } else if on_damaged_unit(&rows, &log, activation, entry) {
+            } else if excused_by_damage(&rows, &log, activation, &refused, entry) {
                 account.excused.push(named);
             } else {
                 return Err(Verdict::Violation(Violation {
@@ -189,11 +226,13 @@ fn served_by<'r>(
     .next()
 }
 
-/// Whether a damage row excuses unserved `entry`, as the module states.
-fn on_damaged_unit(
+/// Whether a damage row excuses unserved `entry`, as the module states, where `refused` holds the activation's
+/// [`refusals`].
+fn excused_by_damage(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
+    refused: &[&Row],
     entry: &Row,
 ) -> bool {
     let of_entry = |row: &Row| row.key() == entry.key() || row.acquired_key() == entry.key();
@@ -209,6 +248,6 @@ fn on_damaged_unit(
     };
     let serving = first(true).or_else(|| first(false));
     damaged_before(rows, log, activation, entry.responded, serving, |row| {
-        damages(rows, log, activation, row, entry)
+        damages(rows, log, activation, refused, row, entry)
     })
 }

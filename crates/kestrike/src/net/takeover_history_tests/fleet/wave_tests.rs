@@ -111,7 +111,9 @@ pub(super) fn a_deploy_wave_restarts_each_owner_in_place_by_color_and_zone_one_s
             "shard {shard}"
         );
         // The planned exit published before it withdrew: a version of the record names a checkpoint of the boot
-        // tenure's own session, which a tenure that opened before its zone's wave started publishes only for its exit.
+        // tenure's own session, which a tenure that opened over a named checkpoint before its zone's wave started
+        // publishes only for its exit. A boot tenure that opened cold would publish one at its open as well
+        // (`Duties::settle`), and this check would not tell the two apart.
         let own = crate::net::ownership::session_of(boot.tenure.g as u32, boot.tenure.a as u32);
         let published = (history.iter())
             .any(|version| (version.checkpoint).is_some_and(|named| named.session == own));
@@ -473,7 +475,7 @@ pub(super) fn a_wave_waits_for_the_enrollment_of_a_shard_without_a_standby_on(ro
 /// A wave halted by a failed restart: s0's volume stalls once s0's boot tenure has ended its planned exit, so
 /// H0's restart of s0, the wave's first admitted action in zone 1, holds at its first Report and H0 reports the
 /// shard held. The deploy phase that reads that report halts zone 1's gate `RestartRefused`; the halt stays latched
-/// to the end of the run, through the takeovers of H0's three shards and the stalled shard's recovery, and zone 1
+/// to the end of the run, through the takeover of the stalled shard and its recovery, and zone 1
 /// admits nothing more. Zone 2's gate restarts H6's s6 and reads both colors done. The run replays its tape to an
 /// equal report.
 ///
@@ -517,8 +519,7 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
         "{log:?}"
     );
     assert!(log.unhalted.is_empty() && !log.restarted.iter().any(|&(zone, ..)| zone == 1));
-    // H0's restart and then its successor's takeover hold at the stalled device, and the standbys of H0's other
-    // shards take them over.
+    // H0's restart and then its successor's takeover hold at the stalled device.
     let held: Vec<(u64, u32)> = (report.hosts.held.iter())
         .map(|&(_, host, shard)| (host, shard))
         .collect();
@@ -530,32 +531,31 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
         "{:?} {log:?}",
         report.hosts.held
     );
-    let moved: Vec<(u32, u64)> = (report.hosts.takeovers.iter())
-        .map(|attempt| (attempt.shard, attempt.host))
+    let attempts: Vec<(u32, u64, Option<&str>, u64)> = (report.hosts.takeovers.iter())
+        .map(|attempt| {
+            (
+                attempt.shard,
+                attempt.host,
+                attempt.refused.as_deref(),
+                attempt.round,
+            )
+        })
         .collect();
-    assert_eq!(moved, [(1, H3), (2, H3), (3, H5)]);
-    // The takeovers of s1 and s2 load the seeded checkpoint, whose cut captured no FILL, so each sweep counts the
-    // seven seeded objects outside the INVALIDATE. The filled object returns from the suffix the boot tenure's
-    // duties certified, which the World's history does not record: the sweep serves it and does not count it.
-    for (shard, host) in [(2, H3), (3, H5)] {
-        let recoveries = &report.shards[shard - 1].recoveries;
-        let taken = recoveries.last().expect("a takeover");
-        assert_eq!(
-            (taken.host.get(), taken.sweep),
-            (host, Some((7, 7))),
-            "shard {shard}"
-        );
-        // The record's first version names the seeded checkpoint, and the takeover's bump, the first version that
-        // names the taking host, carries the checkpoint the takeover loads.
-        let (_, versions) = &report.evidence.histories[shard - 1];
-        let taking = Host::new(host).expect("a host identity");
-        let bump = versions.iter().find(|version| version.owner == taking);
-        let loaded = bump.expect("the takeover's bump").checkpoint;
-        assert!(loaded.is_some(), "shard {shard} names a checkpoint");
-        assert_eq!(
-            loaded, versions[0].checkpoint,
-            "shard {shard} loads the seeded checkpoint"
-        );
+    type Seen<'a> = (u32, u64, Option<&'a str>, u64);
+    let (waited, taken): (Vec<&Seen>, Vec<&Seen>) =
+        (attempts.iter()).partition(|attempt| attempt.2 == Some("Stopped"));
+    let moved: Vec<(u32, u64)> = taken.iter().map(|attempt| (attempt.0, attempt.1)).collect();
+    assert_eq!(moved, [(1, H3)], "{attempts:?}");
+    assert!(
+        waited
+            .iter()
+            .filter(|attempt| taken[0].3 >= attempt.3)
+            .all(|attempt| (attempt.0, attempt.1) == (1, H3)),
+        "each period that ended Stopped ahead of the takeover is H3's wait for s0, its step 1 refused Unfenced until the fence's mark of H0's entry stands: {attempts:?}"
+    );
+    for (shard, versions) in &report.evidence.histories[1..3] {
+        let owners: BTreeSet<u64> = versions.iter().map(|version| version.owner.get()).collect();
+        assert_eq!(owners, BTreeSet::from([H0]), "shard {shard:?}");
     }
     assert_eq!(placed(&admitted_in(log, 2)), [(H6, 7)]);
     let restarted =
@@ -1013,7 +1013,8 @@ fn differs(planted: &Report, unplanted: &Report) -> bool {
 /// the planned handoff read unplanted and the five other runs read planted; under `HealthyAtBump` each of the seven
 /// runs reads planted. In the apart case under `HealthyAtBump` the gate reads the first color done inside a bring-up
 /// of the cell that the case restarts outside the gate, and the controller sends that restart once that bring-up
-/// has ended (`Fleet::control_wave`). The refused wave under `UnrestartedHealthy` stalls and returns no report.
+/// and its recovery's sweep have ended (`Fleet::control_wave`). Under `UnrestartedHealthy`, the refused wave stalls
+/// before reporting.
 /// Under `UnrestartedHealthy` the sink withholds requests as well. In the wave, the wide wave and the apart and
 /// unenrolled cases under it the sink comes to withhold none, so they read planted from the changed grade alone. In
 /// the planned handoff the sink withholds a request, so that row reads planted with or without the grade branch's
@@ -1134,6 +1135,7 @@ fn served_configs() -> Vec<(String, Config)> {
             "planned-handoff-ended".to_string(),
             Config::planned_handoff_ended(1),
         ),
+        ("handoff-wave".to_string(), Config::handoff_wave(1, 20)),
     ];
     served.extend(cases.map(|case| (format!("{case:?}"), Config::wave_case(1, case))));
     let faults = super::handoff_faults::HandoffFault::all();
@@ -1153,7 +1155,7 @@ fn a_wave_or_planned_handoff_shape_of_two_reconcilers_is_refused_before_any_draw
     let served = served_configs();
     assert_eq!(
         served.len(),
-        8 + super::handoff_faults::HandoffFault::all().len()
+        9 + super::handoff_faults::HandoffFault::all().len()
     );
     for (name, config) in served {
         assert!(config.scenario.plans(), "{name}");
@@ -1174,36 +1176,335 @@ fn a_wave_or_planned_handoff_shape_of_two_reconcilers_is_refused_before_any_draw
     assert_eq!(unserved.scenario.admits(&unserved.shape), Ok(()));
 }
 
-/// A served zone holds one loop for the whole run. The controller's turn at a loop's start opens the zone's phase
-/// on the first loop, and a successor behind a dropped loop stops the run by name ahead of its first survey: the
-/// fleet's controller keeps no action log to rebuild it from. A zone no controller serves starts its successor.
+fn lost_at(config: &Config, lost: &[u64]) -> Report {
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.waves.lost = lost.to_vec();
+    let _guards = guards(config);
+    let played = fleet.play_script_with(draws, |fleet, live, slots| fleet.run_hosts(live, slots));
+    played.expect("a run inside the limits")
+}
+
+fn gate_of_zone_1(report: &Report) -> Vec<(u64, State, Option<&str>)> {
+    (report.waves.states.iter())
+        .filter(|(_, zone, ..)| *zone == 1)
+        .map(|(round, _, state, reason)| (*round, *state, reason.as_deref()))
+        .collect()
+}
+
+fn admitted_in_zone_1(report: &Report) -> Vec<(u64, u32)> {
+    (report.waves.admitted.iter())
+        .filter(|(_, zone, ..)| *zone == 1)
+        .map(|&(_, _, host, shard)| (host, shard))
+        .collect()
+}
+
 #[test]
-fn a_successor_loop_of_a_served_zone_stops_the_run_by_name_at_its_start() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    let successor = |config: &Config| {
-        let mut draws = Draws::record(config.root);
-        let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
-        fleet.start_hosts();
-        fleet.survey_turn(0);
-        let first = fleet.reconcilers[0].zone_loop.as_ref();
-        let opened = first.is_some_and(|zone_loop| zone_loop.gate().is_some());
-        fleet.drop_loop(0);
-        fleet.round += 1;
-        let started = catch_unwind(AssertUnwindSafe(|| {
-            fleet.survey_turn(0);
-        }));
-        let later = fleet.reconcilers[0].zone_loop.as_ref();
-        let surveyed = later.is_some_and(|zone_loop| zone_loop.deadline().is_some());
-        let stopped = started.err().map(|panic| {
-            let text = panic.downcast::<String>().expect("a formatted panic");
-            *text
-        });
-        (opened, stopped, surveyed)
-    };
-    let named = "a later loop of served zone 1: the fleet's controller keeps no action log to rebuild it from";
-    for config in [Config::wave(1), Config::planned_handoff(1)] {
-        let stopped = (true, Some(named.to_string()), false);
-        assert_eq!(successor(&config), stopped);
+fn a_successor_loop_of_a_served_zone_releases_the_handoff_whose_exit_its_predecessor_read() {
+    for root in 1..=3 {
+        for lost in (52..=84).step_by(2) {
+            let report = lost_at(&Config::planned_handoff(root), &[lost]);
+            let states = gate_of_zone_1(&report);
+            let halts = states
+                .iter()
+                .filter(|(_, state, _)| *state == State::Halted);
+            let released = match lost {
+                ..=80 => lost + 46,
+                _ => lost + 26,
+            };
+            assert_eq!(
+                (halts.count(), states.last(), report.recon.restarts),
+                (0, Some(&(released, State::Idle, Some("NoWave"))), 1),
+                "root {root}, the loop lost at round {lost}: its successor starts 6 rounds later and releases \
+                 the handoff where the row's window of 40 rounds from the rebuild ends; behind round 80 the \
+                 lost gate had released it, and the successor reads idle behind its warm-up of 20 rounds. A \
+                 successor that drops the row reads idle there for every loss: {states:?}"
+            );
+            assert_eq!(
+                report.credit(),
+                Verdict::Pass,
+                "root {root}, lost at {lost}"
+            );
+        }
     }
-    assert_eq!(successor(&Config::settle(1)), (false, None, true));
+}
+
+#[test]
+fn a_handoff_whose_exit_ended_while_no_loop_ran_releases_by_the_ended_exit_its_successor_reads() {
+    for root in 1..=3 {
+        for lost in (44..=50).step_by(2) {
+            let report = lost_at(&Config::planned_handoff(root), &[lost]);
+            let states = gate_of_zone_1(&report);
+            let halts = states
+                .iter()
+                .filter(|(_, state, _)| *state == State::Halted);
+            assert_eq!(
+                (halts.count(), states.last(), report.recon.restarts),
+                (0, Some(&(lost + 46, State::Idle, Some("NoWave"))), 1),
+                "root {root}, the loop lost at round {lost}: the owner is draining when the loop is lost, and \
+                 the report with its exit's last status is sealed while no loop runs. The owner's agent \
+                 seals that exit as the ended exit in the entry of the process behind it, so the successor \
+                 reads it and releases the handoff where the row's window of 40 rounds from the rebuild \
+                 ends. A gate that reads the present exit alone halts at the progress bound: {states:?}"
+            );
+            assert_eq!(
+                report.credit(),
+                Verdict::Pass,
+                "root {root}, lost at {lost}"
+            );
+        }
+    }
+}
+
+fn rounds_in_zone_1(report: &Report) -> (Vec<u64>, Option<u64>) {
+    let admitted = (report.waves.admitted.iter())
+        .filter(|(_, zone, ..)| *zone == 1)
+        .map(|&(round, ..)| round)
+        .collect();
+    let done = gate_of_zone_1(report).last().map(|&(round, ..)| round);
+    (admitted, done)
+}
+
+#[test]
+fn a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again() {
+    let whole = lost_at(&Config::wave(1), &[]);
+    let restarted = admitted_in_zone_1(&whole);
+    assert_eq!(restarted.len(), 5, "{restarted:?}");
+    let losses = [12, 30, 80, 234, 252, 320, 376, 392];
+    for (lost, logged) in losses.into_iter().zip([0, 1, 1, 3, 4, 5, 5, 0]) {
+        let report = lost_at(&Config::wave(1), &[lost]);
+        assert_eq!(
+            report.waves.replayed,
+            [logged],
+            "the loop lost at round {lost}: the log that the controller gives the successor's rebuild holds each \
+             restart admitted so far, at rounds {restarted:?}, until the last color reads `Done` at round 386, \
+             and none behind it; a log of the unreleased actions alone holds one row or none at each loss"
+        );
+        let states = gate_of_zone_1(&report);
+        let halts = states
+            .iter()
+            .filter(|(_, state, _)| *state == State::Halted);
+        let last = states.last().map(|&(_, state, _)| state);
+        assert_eq!(
+            (admitted_in_zone_1(&report), halts.count(), last),
+            (restarted.clone(), 0, Some(State::Done)),
+            "the loop lost at round {lost}: {states:?}"
+        );
+        assert_eq!((report.recon.restarts, report.credit()), (1, Verdict::Pass));
+        if lost == 252 {
+            assert_eq!(
+                rounds_in_zone_1(&report),
+                rounds_in_zone_1(&whole),
+                "the loop lost at round 252, between the fourth admission and the fifth: the successor holds \
+                 each verified restart by its record, so the wave admits and ends at the rounds of the run with \
+                 no loss; a successor that grades those restarts again from the log's rows holds the fifth \
+                 admission behind its canary: {states:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_restart_leaves_the_controller_s_log_at_the_admission_of_its_retry() {
+    use super::hosts::WaveCase;
+    let config = Config::wave_case(1, WaveCase::Retried);
+    let whole = lost_at(&config, &[]);
+    let restarted = admitted_in_zone_1(&whole);
+    assert_eq!(restarted[..2], [(1001, 1), (1001, 1)], "{restarted:?}");
+    assert_eq!(rounds_in_zone_1(&whole).0[..3], [20, 70, 154]);
+    for (lost, logged) in [(60, 1), (100, 1), (180, 2)] {
+        let report = lost_at(&config, &[lost]);
+        assert_eq!(
+            report.waves.replayed,
+            [logged],
+            "the loop lost at round {lost}: the canary's restart is admitted at round 20, its retry at round \
+             70 and the next restart at round 154, and the restart leaves the log at the admission of its \
+             retry; a log that keeps it beside the retry holds 2 rows at round 100 and 3 at round 180"
+        );
+        assert_eq!(
+            (admitted_in_zone_1(&report), report.credit()),
+            (restarted.clone(), Verdict::Pass),
+            "the loop lost at round {lost}"
+        );
+    }
+}
+
+#[test]
+fn a_successor_loop_of_a_zone_no_controller_serves_surveys_with_no_phase() {
+    let config = Config::settle(1);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+    fleet.start_hosts();
+    fleet.survey_turn(0);
+    fleet.drop_loop(0);
+    fleet.round += 1;
+    fleet.survey_turn(0);
+    let later = fleet.reconcilers[0]
+        .zone_loop
+        .as_ref()
+        .expect("a later loop");
+    assert!(later.gate().is_none() && later.deadline().is_some());
+}
+
+#[test]
+fn a_handoff_that_never_verifies_halts_one_progress_bound_behind_its_first_copy_under_each_loss_of_its_loop()
+ {
+    use super::handoff_faults::HandoffFault;
+    let every = |rounds: u64| (1..=4).map(|at| at * rounds).collect::<Vec<u64>>();
+    let cases = [
+        (Vec::new(), 0, 624),
+        (vec![100], 1, 632),
+        (every(300), 2, 646),
+        (every(500), 1, 632),
+        (every(700), 0, 624),
+    ];
+    for (lost, losses, halted) in cases {
+        let config = Config::handoff_fault(1, HandoffFault::TransferLost);
+        let report = lost_at(&config, &lost);
+        let states = gate_of_zone_1(&report);
+        let halt = states.iter().find(|(_, state, _)| *state == State::Halted);
+        let handed = report.waves.transfers.first().and_then(|sent| sent.handed);
+        assert_eq!(
+            (handed, report.credit()),
+            (Some(22), Verdict::Pass),
+            "the loop lost at rounds {lost:?}: the request is handed at round 22 and the cell's lost write is met"
+        );
+        assert_eq!(
+            (halt, report.recon.restarts),
+            (
+                Some(&(halted, State::Halted, Some("ProgressUnverified"))),
+                losses
+            ),
+            "the loop lost at rounds {lost:?}: the first copy leaves at round 22, the first tick more than 600 \
+             rounds behind it is round 624, each loss ahead of the halt adds the 8 rounds from the lost \
+             loop's last tick to its successor's start, and a successor that starts at round 606 halts no \
+             earlier than its window of 40 rounds lets it grade the row: {states:?}"
+        );
+    }
+}
+
+const LADDER_ROUNDS: u64 = 6_930;
+
+struct Swept {
+    report: Report,
+    answered: u64,
+    waited: u64,
+    cut: bool,
+}
+
+fn restarted_in_sweep(config: &Config) -> Swept {
+    use super::super::{Answer, Event};
+    use super::waves::APART;
+    refuse_armed_controls();
+    let gets = u64::from(config.shape.objects) + 1;
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+    fleet.restart_in_sweep = true;
+    let _guards = super::guards(config);
+    let mut reads = Vec::new();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.horizon = hosts::HORIZON_ROUNDS + gets * (LADDER_ROUNDS + 1);
+        let ran = fleet.run_hosts(live, slots);
+        for event in &fleet.cells[APART].world.events {
+            if let Event::Read { tenure, answer, .. } = event {
+                let waited = matches!(answer, Answer::Unanswered(Decider::Wait));
+                reads.push((*tenure, event.answered().is_some(), waited));
+            }
+        }
+        ran
+    });
+    let report = ran.expect(
+        "the run settles inside a horizon of one fetch ladder more for each GET of a sweep",
+    );
+    let shard = APART as u32 + 1;
+    let handed: Vec<_> = (report.waves.handed.iter())
+        .filter(|handed| handed.shard == shard)
+        .collect();
+    let [_, restart] = handed[..] else {
+        panic!("the wave's request and the controller's restart: {handed:?}");
+    };
+    let ended = restart.tenure;
+    let sweeps: Vec<_> = (report.hosts.sweeps.iter())
+        .filter(|(of, ..)| *of == shard)
+        .collect();
+    let [&(_, from, to), _] = sweeps[..] else {
+        panic!("the sweeps of the ended tenure and of the next: {sweeps:?}");
+    };
+    assert!(
+        (from..to).contains(&restart.round),
+        "premise: the restart is handed inside the sweep of the tenure it binds: {restart:?}, {sweeps:?}"
+    );
+    let of_ended = || reads.iter().filter(|(tenure, ..)| *tenure == ended);
+    let answered = of_ended().filter(|(_, answered, _)| *answered).count() as u64;
+    let waited = of_ended().filter(|(.., waited)| *waited).count() as u64;
+    let sent = of_ended().count() as u64;
+    let recoveries = &report.shards[APART].recoveries;
+    let [_, recovery, next] = recoveries[..] else {
+        panic!("the boot, the ended tenure and the next: {recoveries:?}");
+    };
+    assert_eq!(recovery.tenure, ended);
+    let cut = recovery.sweep.is_none();
+    assert_eq!(
+        answered + waited,
+        sent,
+        "the owner answers each GET the sweep sent or the client's own wait decides it: {reads:?}"
+    );
+    assert!(
+        sent == gets || (cut && sent < gets),
+        "a whole sweep sends a GET for each object, and a sweep the tenure's exit ended sends none behind that exit: {sent} of {gets}, {recovery:?}"
+    );
+    let settled = answered + u64::from(cut);
+    let bound = settled * super::degraded::SETTLE_ROUNDS + waited * (LADDER_ROUNDS + 1);
+    assert!(
+        to - from <= bound,
+        "an answered GET and the GET an exit interrupts settle in `SETTLE_ROUNDS`, and a GET the wait decides one ladder and the round of its collection after its send: {sweeps:?}, {answered} answered, {waited} waited, cut {cut}"
+    );
+    let torn = &report.duties.torn;
+    assert!(
+        torn.contains(&(shard, ended, true)),
+        "the ended tenure is torn down with its owner shut down: {torn:?}"
+    );
+    assert!(
+        matches!(next.sweep, Some((eligible, served)) if eligible > 0 && served == eligible),
+        "the next tenure's sweep serves every eligible object: {next:?}"
+    );
+    Swept {
+        report,
+        answered,
+        waited,
+        cut,
+    }
+}
+
+#[test]
+fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_its_tenure_down() {
+    let fetch = crate::net::owner_tests::client_config(0).fetch;
+    assert_eq!(
+        (fetch.retry_us, fetch.attempts, ROUND_US),
+        (3_000, 30, 100),
+        "`LADDER_ROUNDS`: 3,000 us x (1 + 2 + 4 + 28 x 8) = 693,000 us, which is 6,930 rounds of 100 us"
+    );
+    let legal = restarted_in_sweep(&Config::wave_case(1, WaveCase::Apart));
+    assert_eq!(
+        legal.report.credit(),
+        Verdict::Pass,
+        "{}",
+        legal.report.summary()
+    );
+    assert_eq!(
+        (legal.waited, legal.cut),
+        (0, false),
+        "under the unplanted gate the tenure withdraws behind its sweep, and its owner answers every GET"
+    );
+    let planted = [1, 2].map(|root| {
+        let config = Config::wave_case(root, WaveCase::Apart).hostile(Plant::HealthyAtBump, 0);
+        let run = restarted_in_sweep(&config);
+        assert!(run.report.planted, "root {root}: the plant fired");
+        (run.answered, run.waited, run.cut)
+    });
+    assert!(
+        planted.iter().any(|&(.., cut)| cut),
+        "premise: under `HealthyAtBump` a tenure names its exit inside its sweep on root 1 or on root 2, and the sweep ends at that exit: {planted:?}"
+    );
 }

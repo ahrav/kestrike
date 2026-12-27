@@ -143,6 +143,9 @@ pub(crate) enum Action {
     /// The stalled volume of the shard at this cell index completes commands again, and each process of the shard
     /// that ended `Exit::Held` runs its next incarnation at once, as its supervisor starts it.
     Rerun(usize),
+    /// The owner process of the tenure of the shard at this cell index is killed: the tenure drops with no quiesce
+    /// while its host runs on, and its supervisor starts the process's next incarnation (`Fleet::kill`).
+    Kill(usize),
     /// The device of the volume of the shard at this cell index keeps one command of the next recovery fencer that
     /// builds its table there: that fencer's release submits a Report first, so a sequence that succeeds ends
     /// `Exit::Held` with no refusal (DEVICE-FAILURE-HOLD in `host::recover`), and the table goes to the proven stop.
@@ -267,7 +270,7 @@ impl Hostile {
 impl Kind {
     pub(super) fn of(episode: &Episode) -> Self {
         match &episode.action {
-            Action::Crash => Self::Crash,
+            Action::Crash | Action::Kill(_) => Self::Crash,
             Action::Pause => Self::Pause,
             Action::Drop(_) => Self::LinkDrop,
             Action::Delay(..) => Self::Delay,
@@ -440,6 +443,7 @@ pub(crate) enum Effect {
     Release(usize),
     Retire(usize),
     Rerun(usize),
+    Kill(usize),
     KeepCommand(usize),
     /// The zone's control plane goes down when `true` and comes back when `false`.
     Plane(u16, bool),
@@ -921,6 +925,7 @@ impl Faults {
             Action::Release(at) if on => vec![Effect::Release(*at)],
             Action::Retire(at) if on => vec![Effect::Retire(*at)],
             Action::Rerun(at) if on => vec![Effect::Rerun(*at)],
+            Action::Kill(at) if on => vec![Effect::Kill(*at)],
             Action::ReconcilerCrash(r) if on => vec![Effect::ReconcilerCrash(*r)],
             Action::KeepCommand(at) if on => vec![Effect::KeepCommand(*at)],
             Action::Handoff { at, ended } if on => vec![Effect::Handoff(*at, *ended)],
@@ -937,6 +942,7 @@ impl Faults {
             | Action::Release(_)
             | Action::Retire(_)
             | Action::Rerun(_)
+            | Action::Kill(_)
             | Action::ReconcilerCrash(_)
             | Action::KeepCommand(_)
             | Action::Handoff { .. } => Vec::new(),

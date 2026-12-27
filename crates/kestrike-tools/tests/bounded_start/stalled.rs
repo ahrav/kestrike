@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::support::{PATIENCE, Scratch};
+use super::support::{PATIENCE, Stage};
 use crate::restart::{role_needs_its_token, shell_token, shell_word, started_by_shell};
 
 const PLACE: &str = "BOUNDED_START_STALL";
@@ -38,7 +38,7 @@ fn case(role: &str) -> String {
 /// `stand_in` writes the wrapper of `role`, one of [`ROLES`], into `scratch`: it names `scratch`
 /// in [`PLACE`], leaves the shell's token there and replaces the shell with the test executable's
 /// case of that role.
-pub(super) fn stand_in(scratch: &Scratch, role: &str) -> PathBuf {
+pub(super) fn stand_in(scratch: &Stage, role: &str) -> PathBuf {
     assert!(ROLES.contains(&role), "{role} is a role");
     let body = format!(
         "{PLACE}={}\nexport {PLACE}\n{}exec {} --exact {} --nocapture --test-threads 1\n",
@@ -139,7 +139,7 @@ fn only_a_claimed_wrapper_start_plays_a_stand_in() {
 /// the alarm by [`PATIENCE`] while it holds that child unreaped, and then fails.
 #[test]
 fn a_stand_in_started_with_sigalrm_blocked_ends_at_its_own_alarm() {
-    let scratch = Scratch::new();
+    let scratch = Stage::new();
     let (mut holders, _) = scratch.holders(HOLDERS);
     let mut command = Command::new(stand_in(&scratch, "pause"));
     command

@@ -7,7 +7,7 @@
 //! the active session's READY is then queued toward the client with `Net::inject`, and the client is
 //! polled once. The poll that takes the copy must leave the client as a poll without the copy leaves
 //! it: still `Opening`, the pending HELLO and the GET's frame both sent, nothing counted as dropped,
-//! and the active session's epoch unchanged.
+//! and the active session's epoch unchanged. The copy counts as the one datagram that poll accepted.
 //!
 //! From there every HELLO is taken off the link before the owner sees it, so the opening stays under
 //! way. The GET admitted before the copy completes with the published bytes under the active session,
@@ -15,7 +15,7 @@
 //! `Opening` with the same active epoch.
 //!
 //! The control runs the same steps without the copy and must see the same things, apart from the one
-//! datagram the copy's poll receives.
+//! datagram the copy's poll receives and accepts.
 //!
 //! Premises are judged apart from the property: the copied datagram is a READY that names the active
 //! session's epoch, the fresh session replaced the scene's first one, and no datagram was in flight
@@ -62,6 +62,8 @@ struct Premise {
 struct Seen {
     /// Datagrams the copy's poll received.
     received: u32,
+    /// Datagrams the copy's poll counted as accepted.
+    accepted: u32,
     /// Datagrams the copy's poll counted as dropped.
     dropped: u32,
     /// Whether the frames the copy's poll sent are exactly one GET and one HELLO.
@@ -184,6 +186,7 @@ fn run(replay: bool) -> (Premise, Seen) {
             },
             Seen {
                 received: report.received,
+                accepted: report.accepted,
                 dropped: report.dropped,
                 sent_get_and_hello,
                 state,
@@ -198,10 +201,11 @@ fn run(replay: bool) -> (Premise, Seen) {
     result.expect("the scene ran its body")
 }
 
-/// What the property says a poll leaves, whether or not it took the copy.
+/// What the property says a poll leaves, whether or not it took the copy: the copy is the one datagram it receives, and it counts as accepted.
 fn unchanged(received: u32) -> Seen {
     Seen {
         received,
+        accepted: received,
         dropped: 0,
         sent_get_and_hello: true,
         state: SessionState::Opening,

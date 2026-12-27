@@ -10,11 +10,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::batch_tests::{key, publish, ready};
 use super::budget::WorkBudget;
+use super::free::{WINDOW, window_of};
 use super::lookup::LookupError;
 use super::owner::Storage;
+use super::placed_claim_hint_tests::{Hinted, logged};
 use super::prefetch::READ_HINTS;
 use super::prepare::{DEPTH, PEEK, Preparation, SLOTS, STAGE};
-use super::publish_tests::{RETRIES, index_config, install_seam, spread, storage};
+use super::publish_tests::{RETRIES, index_config, install_seam, one_chain, spread, storage};
 use super::test_platform::TestPlatform;
 use crate::index::{
     Bucket, DERIVATIONS, Identity, Key, KeyHasher, LANES, Lanes, SCALAR_PASSES, VECTOR_PASSES,
@@ -278,6 +280,29 @@ fn a_window_wider_than_the_ring_keeps_every_entry_for_its_position() {
     }
 }
 
+#[test]
+fn a_reset_empties_the_ring_of_a_window_left_half_handled() {
+    let keys = window();
+    let mechanisms = Lanes::available();
+    for lanes in &mechanisms {
+        let storage = keyed(*lanes);
+        let mut preparation = Preparation::new(&storage);
+        for taken in [0, DEPTH / 2, DEPTH + 2] {
+            preparation.prime(&keys, 0);
+            for (i, key) in keys.iter().enumerate().take(taken) {
+                preparation.take(i, key);
+                preparation.advance(&keys, i);
+            }
+            assert!(!preparation.is_empty(), "premise: {lanes:?}, {taken} taken");
+            preparation.reset();
+            assert!(preparation.is_empty(), "{lanes:?}, {taken} taken");
+        }
+    }
+    if mechanisms.iter().all(|lanes| lanes.width() == 1) {
+        eprintln!("group path unreached: this CPU runs the scalar mechanism alone");
+    }
+}
+
 /// An entry's key and route come from the same bytes. With a lane width of
 /// eight, the second group of a sixteen-key window is hashed while position
 /// 8 is derived; the caller then rewrites position 9 before the call that
@@ -384,12 +409,19 @@ fn each_summary_is_hinted_depth_positions_ahead() {
 const WIDTH: usize = DEPTH + 4;
 
 /// Read hints one staged route takes when its summary admits its tag: both
-/// lines of its base bucket, then the generation line and the version line
-/// of each end of its placement window.
-const SEARCH_READS: usize = 2 + 2 + 2;
+/// lines of its base bucket.
+const SEARCH_READS: usize = 2;
+
+/// When a base-bucket pair matches the key's tag, lookahead hints three
+/// lines for the slot the pair names: its record, record generation and
+/// cache version lines.
+const PEEK_READS: usize = 3;
 
 /// `key`'s base bucket and chain summary in `storage`'s index.
-fn search_start<'s>(storage: &'s Storage<TestPlatform>, key: &Key) -> (&'s Bucket, &'s AtomicU64) {
+pub(super) fn search_start<'s>(
+    storage: &'s Storage<TestPlatform>,
+    key: &Key,
+) -> (&'s Bucket, &'s AtomicU64) {
     let route = storage.route(key).unwrap();
     let index = storage.index().unwrap();
     let shard = index.image.shard(route.shard()).unwrap();
@@ -448,30 +480,31 @@ fn lookahead_read_hints(storage: &Storage<TestPlatform>, keys: &[Key]) -> (usize
 /// the first `DEPTH` summaries and stages the first `STAGE` positions.
 /// Position `i`'s advance hints the summary of position `i + DEPTH`;
 /// position 1's stages positions `STAGE` and `STAGE + 1` and each later
-/// one's position `i + STAGE`; and from position 1 on, when `record` says
-/// the admitted position's base bucket names a record of the pool, the
-/// advance `PEEK` positions before it hints that record's line.
+/// one's position `i + STAGE`.
+/// `record` indicates whether a pair in the admitted position's base bucket
+/// matches the key's tag. When a pair matches, the priming takes
+/// [`PEEK_READS`] hints for position 0 and position `i`'s advance takes
+/// them for position `i + PEEK`.
 fn expected_read_hints(admitted: Option<usize>, record: bool) -> (usize, Vec<usize>) {
     let search = |staged: bool| if staged { SEARCH_READS } else { 0 };
-    let primed = DEPTH + search(admitted.is_some_and(|at| at < STAGE));
+    let peek = |peeked: bool| if peeked { PEEK_READS } else { 0 };
+    let primed =
+        DEPTH + search(admitted.is_some_and(|at| at < STAGE)) + peek(record && admitted == Some(0));
     let steps = (0..WIDTH)
         .map(|i| {
             let derived = i + DEPTH < WIDTH;
             let staged = admitted.is_some_and(|at| at >= STAGE && i == (at - STAGE).max(1));
-            let peeked = record && i >= 1 && admitted == Some(i + PEEK);
-            usize::from(derived) + search(staged) + usize::from(peeked)
+            usize::from(derived) + search(staged) + peek(record && admitted == Some(i + PEEK))
         })
         .collect();
     (primed, steps)
 }
 
-/// A published key's record line is hinted once, by the advance `PEEK`
+/// A published key's slot lines are hinted once, by the step `PEEK`
 /// positions before the key's own. One key is published and placed at each
 /// position of a window of absent keys in turn, and the read hints of the
 /// priming and of every advance are compared with the documented schedule,
-/// so the counts fix the one advance that issues the record hint. The first
-/// record hint is position `PEEK + 1`'s, issued by position 1's advance:
-/// position 0's advance derives one route and reads nothing else.
+/// so the counts fix the one step that issues the slot hints.
 #[test]
 fn a_published_keys_record_is_hinted_once_peek_positions_ahead() {
     let storage = ready();
@@ -488,13 +521,13 @@ fn a_published_keys_record_is_hinted_once_peek_positions_ahead() {
     }
 }
 
-/// The record hint goes to a key whose summary admits its tag and whose
+/// The slot hints go to a key whose summary admits its tag and whose
 /// base bucket holds a pair that carries the tag and names a slot below the
 /// pool's slot count. Each storage holds one forged base bucket, so each
 /// case is one state. Under an admitting summary, an empty bucket takes the
 /// staging's hints alone, a pair naming the pool's last slot adds the
-/// record hint, and a pair naming the slot count or the largest slot a pair
-/// can hold takes the staging's hints alone, so every record address the
+/// slot hints, and a pair naming the slot count or the largest slot a pair
+/// can hold takes the staging's hints alone, so every slot address the
 /// lookahead forms lies inside the pool. Under a summary that excludes the
 /// tag, a pair naming the last slot takes the summary hint alone. The
 /// lookahead is the only reader of the forged tables.
@@ -539,4 +572,159 @@ fn a_record_hint_needs_an_admitted_pair_naming_a_slot_of_the_pool() {
         hints_with(false, Some(last)),
         expected_read_hints(None, false)
     );
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Reach {
+    Lone,
+    At(usize),
+}
+
+const REACHES: [Reach; 3] = [Reach::Lone, Reach::At(0), Reach::At(1)];
+
+fn read_at<T>(place: &T) -> Hinted {
+    (std::ptr::from_ref(place).addr(), false)
+}
+
+pub(super) fn summary_line(storage: &Storage<TestPlatform>, key: &Key) -> Hinted {
+    read_at(search_start(storage, key).1)
+}
+
+pub(super) fn bucket_lines(storage: &Storage<TestPlatform>, key: &Key) -> [Hinted; 2] {
+    let (first, _) = read_at(search_start(storage, key).0);
+    [(first, false), (first + size_of::<Bucket>() / 2, false)]
+}
+
+pub(super) fn slot_lines(storage: &Storage<TestPlatform>, slot: usize) -> [Hinted; 3] {
+    let pool = storage.live_pool().unwrap();
+    [
+        read_at(&pool.records()[slot]),
+        read_at(&pool.generations()[slot]),
+        read_at(&pool.versions()[slot]),
+    ]
+}
+
+fn hinted_and_expected(
+    storage: &Storage<TestPlatform>,
+    asked: Key,
+    reach: Reach,
+    admitted: bool,
+    named: Option<usize>,
+) -> (Vec<Hinted>, Vec<Hinted>) {
+    let mut preparation = Preparation::new(storage);
+    let bucket = bucket_lines(storage, &asked);
+    let search = if admitted { &bucket[..] } else { &[] };
+    let slot = named.map(|slot| slot_lines(storage, slot));
+    let slot = slot.as_ref().map_or(&[][..], |lines| &lines[..]);
+    match reach {
+        Reach::Lone => {
+            let ((), hinted) = logged(|| {
+                preparation.derive_ahead(&[asked], 0);
+                preparation.hint_head();
+                preparation.stage_first();
+            });
+            let mut expected = vec![summary_line(storage, &asked)];
+            expected.extend(bucket);
+            expected.extend(search);
+            expected.extend(slot);
+            (hinted, expected)
+        }
+        Reach::At(at) => {
+            let excluded = |filler: &Key| {
+                let summary = search_start(storage, filler).1.load(Ordering::Relaxed);
+                excludes(summary, storage.route(filler).unwrap().tag())
+            };
+            let mut keys: Vec<Key> = (0x50..=0xFFu8).map(key).filter(excluded).collect();
+            assert!(keys.len() >= WIDTH, "premise: {WIDTH} excluded fillers");
+            keys.truncate(WIDTH);
+            keys[at] = asked;
+            let ((), hinted) = logged(|| {
+                preparation.prime(&keys, 0);
+                for (i, key) in keys.iter().enumerate().take(at) {
+                    preparation.take(i, key);
+                    preparation.advance(&keys, i);
+                }
+            });
+            let summary = |position: usize| summary_line(storage, &keys[position]);
+            let mut expected: Vec<Hinted> = (0..DEPTH).map(summary).collect();
+            expected.extend(search);
+            expected.extend((0..at).map(|i| summary(i + DEPTH)));
+            expected.extend(slot);
+            (hinted, expected)
+        }
+    }
+}
+
+#[test]
+fn the_slot_hints_name_the_pairs_slot_inside_or_outside_the_keys_window() {
+    let storage = ready();
+    storage.platform.ticks(&[Some(1)]);
+    let ids: Vec<_> = (0x41..=0x4Au8)
+        .map(|n| publish(&storage, key(n), DEADLINE, &[n; 24]))
+        .collect();
+    let count = storage.live_pool().unwrap().descriptor().slot_count;
+    for (n, id) in (0x41..=0x4Au8).zip(&ids) {
+        let window = window_of(storage.route(&key(n)).unwrap().fingerprint(), count);
+        assert_eq!(window, Some(0), "premise: key {n:#x}'s window");
+        assert_eq!(
+            id.slot_index() / WINDOW == 0,
+            n < 0x45,
+            "premise: key {n:#x}'s slot"
+        );
+    }
+    assert_eq!(ids[9].slot_index(), 9, "premise: the tenth key's slot");
+    for reach in REACHES {
+        for at in [0, 4, 9] {
+            let (hinted, expected) = hinted_and_expected(
+                &storage,
+                key(0x41 + at as u8),
+                reach,
+                true,
+                Some(ids[at].slot_index()),
+            );
+            assert_eq!(hinted, expected, "{reach:?}, key {at}");
+        }
+    }
+}
+
+#[test]
+fn an_absent_key_takes_its_summary_and_head_hints_alone() {
+    let storage = ready();
+    storage.platform.ticks(&[Some(1)]);
+    publish(&storage, key(0x41), DEADLINE, &[0x41; 24]);
+    for reach in REACHES {
+        let (hinted, expected) = hinted_and_expected(&storage, key(0x63), reach, false, None);
+        assert_eq!(hinted, expected, "{reach:?}");
+    }
+}
+
+#[test]
+fn a_key_in_an_overflow_bucket_takes_the_base_buckets_slot_hints() {
+    let mut storage = storage(16, &index_config(&[16usize], (1, 1), 1));
+    install_seam(&mut storage, one_chain);
+    storage.platform.ticks(&[Some(1)]);
+    let ids: Vec<_> = (0x20..0x2Fu8)
+        .map(|n| publish(&storage, key(n), DEADLINE, &[n; 24]))
+        .collect();
+    let last = key(0x2E);
+    let tag = storage.route(&last).unwrap().tag();
+    let base = search_start(&storage, &last).0;
+    assert_eq!(base.peek_slot(tag), Some(ids[0].slot_index()), "premise");
+    assert!(
+        base.identities()
+            .all(|pair| pair.slot as usize != ids[14].slot_index()),
+        "premise: the last key's pair stands outside the base bucket"
+    );
+    for reach in REACHES {
+        let named = Some(ids[0].slot_index());
+        let (hinted, expected) = hinted_and_expected(&storage, last, reach, true, named);
+        assert_eq!(hinted, expected, "{reach:?}");
+    }
+    let mut reader = storage.register().unwrap();
+    let mut preparation = Preparation::new(&storage);
+    preparation.prime(&[last], 0);
+    let found = reader
+        .lookup_prepared(&preparation.take(0, &last), RETRIES, &mut generous())
+        .map(|lease| lease.id());
+    assert_eq!(found, Ok(ids[14]));
 }

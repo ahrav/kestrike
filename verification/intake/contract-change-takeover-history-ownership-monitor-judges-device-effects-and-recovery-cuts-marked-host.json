@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-takeover-history-ownership-monitor-judges-device-effects-and-recovery-cuts-marked-host",
+  "kind": "contract-change",
+  "changed": "The control of the deposed-fill history. The takeover-history world's device now fails a medium command of a host whose latest entry the stored volume record holds gone or ended behind its mark, beside the harness's Reservation Conflict script. Each guard alone keeps the media. The control that lets the deposed write land switches both off, where it switched off the script alone. The monitor's rules and the passing history are unchanged. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: a shard record of Instance or Attached reach names no successor on the same volume, so no deposed tenure writes beside one (SINGLE-REACH-ONE-HOST in failover::reconcile).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "takeover-history-ownership-monitor-judges-device-effects-and-recovery-cuts",
+    "reason": "The invariant states the change in \"each guard alone keeps the media, and with both skipped the fill changes it\". net::takeover_history_tests::a_deposed_tenures_fill_after_the_successors_fence_writes_nothing_and_withdraws_it is the passing history; the control is net::takeover_history_tests::control_a_deposed_fill_with_no_fence_lands_and_fails_one_owner_at_a_time."
+  }
+}

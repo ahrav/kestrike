@@ -6,9 +6,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::citations::BLOCK;
 use super::{
-    CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, decoded, inset, is_slug, lines, unescape, unled,
-    unlinked, unspanned, visible,
+    CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, blocked, decoded, inset, is_slug, lines,
+    unescape, unled, unlinked, unspanned, visible,
 };
 use crate::classes;
 use crate::hit_gate::Refusal;
@@ -24,6 +25,7 @@ macro_rules! effect {
 pub const EFFECT: &str = effect!();
 
 pub const HEADER: [&str; 2] = ["| Row | Content |", "| --- | --- |"];
+const HEADER_CELLS: [&str; 2] = ["Row", "Content"];
 
 pub const HEADER_ROWS: [&str; 15] = [
     "Owner",
@@ -61,6 +63,21 @@ static INLINE: LazyLock<Regex> =
 static MARKUP: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!("<!--.*?-->|{TAGGED}")));
 static UNCLOSED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(TAGGED));
+/// `HTML_OPENS` matches, behind at most three spaces, a line that opens an HTML block: `<!--`,
+/// `<![CDATA[`, `<!` ahead of an ASCII letter, `<?`, a listed tag name behind `<` or `</` and ahead
+/// of a space, a tab, `>`, `/>` or the line's end, and a tag of any name with no attribute that
+/// stands alone on its line.
+static HTML_OPENS: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled(concat!(
+        r"(?i)\A {0,3}<(?:!(?:--|\[CDATA\[|[a-z])|\?",
+        r"|/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup",
+        r"|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset",
+        r"|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol",
+        r"|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td",
+        r"|textarea|tfoot|th|thead|title|tr|track|ul)(?:[ \t>]|/>|\z)",
+        r"|/?[a-z][a-z0-9-]*[ \t]*/?>[ \t]*\z)",
+    ))
+});
 
 /// `MARKUP` and `UNCLOSED` match a tag of one line or one of the marks `*`, `_`, `~` and the backtick
 /// through `TAGGED`.
@@ -150,17 +167,9 @@ pub fn stated_effect(content: &str) -> Result<Option<Effect>, Refusal> {
         return Ok(Some(Effect::Risky));
     }
     let lines = lines(content);
-    if !(lines[0].starts_with("# ")
-        && !lines[0].contains('<')
-        && lines.get(1..4) == Some(&["", HEADER[0], HEADER[1]][..]))
-    {
+    let Some(rows) = header_rows(&lines).filter(|_| !lines[0].contains('<')) else {
         return Ok(None);
-    }
-    let rows = &lines[4..];
-    let rows = &rows[..rows
-        .iter()
-        .position(|line| line.is_empty())
-        .unwrap_or(rows.len())];
+    };
     let held = rows.len() == HEADER_ROWS.len()
         && rows.iter().zip(HEADER_ROWS).all(|(row, name)| {
             HEADER_ROW
@@ -176,6 +185,76 @@ pub fn stated_effect(content: &str) -> Result<Option<Effect>, Refusal> {
     } else {
         Effect::Marked
     }))
+}
+
+/// `header_rows` returns the lines of `lines` from the fifth up to the next empty line where the
+/// first line starts with `# `, the second is empty and the third and fourth are [`HEADER`].
+fn header_rows<'l, 'c>(lines: &'l [&'c str]) -> Option<&'l [&'c str]> {
+    if !(lines[0].starts_with("# ") && lines.get(1..4) == Some(&["", HEADER[0], HEADER[1]][..])) {
+        return None;
+    }
+    let rows = &lines[4..];
+    Some(
+        &rows[..rows
+            .iter()
+            .position(|line| line.is_empty())
+            .unwrap_or(rows.len())],
+    )
+}
+
+fn row_cells(line: &str) -> Vec<&str> {
+    let pad = [' ', '\t', '\x0b', '\x0c'];
+    let line = line.trim_start_matches([' ', '\t']).trim_end_matches(pad);
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let mut cells = Vec::new();
+    let mut from = 0;
+    for (at, _) in line.match_indices('|') {
+        if !line[..at].ends_with('\\') {
+            cells.push(line[from..at].trim_matches(pad));
+            from = at + 1;
+        }
+    }
+    if from < line.len() || cells.is_empty() {
+        cells.push(line[from..].trim_matches(pad));
+    }
+    cells
+}
+
+/// `stated_status` returns the second cell of each header-table row whose first cell is `Status`, in
+/// row order. Blank lines contain only spaces or tabs. The table opens when the input has at least
+/// five lines, the first line starts with `# `, the second line is blank, the third line's cells are
+/// `Row` and `Content`, and the fourth line holds two delimiter cells: hyphens with an optional colon
+/// on either side. The table body ends before the first line that has an assigned block or matches
+/// `BLOCK`.
+pub fn stated_status(content: &str) -> Vec<&str> {
+    let empty = |line: &str| line.trim_matches([' ', '\t']).is_empty();
+    let tagged = |line: &str| {
+        let rest = line.trim_start_matches(' ');
+        line.len() - rest.len() <= 3 && rest.starts_with('<')
+    };
+    let ends = |line: &str| BLOCK.is_match(line) && (!tagged(line) || HTML_OPENS.is_match(line));
+    let ruled = |cell: &str| {
+        let cell = cell.strip_prefix(':').unwrap_or(cell);
+        let cell = cell.strip_suffix(':').unwrap_or(cell);
+        !cell.is_empty() && cell.bytes().all(|byte| byte == b'-')
+    };
+    let lines = blocked(content);
+    let opens = lines.len() > 4
+        && lines[0].1.starts_with("# ")
+        && empty(lines[1].1)
+        && row_cells(lines[2].1) == HEADER_CELLS
+        && matches!(row_cells(lines[3].1)[..], [left, right] if ruled(left) && ruled(right));
+    if !opens {
+        return Vec::new();
+    }
+    lines[4..]
+        .iter()
+        .take_while(|(_, line, block)| block.is_none() && !ends(line))
+        .filter_map(|(_, line, _)| match row_cells(line)[..] {
+            ["Status", cell, ..] => Some(cell),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `lines` holds the lines of `content` in order. `plainly` returns false when `content` holds a

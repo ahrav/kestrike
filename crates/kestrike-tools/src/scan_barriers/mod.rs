@@ -27,7 +27,9 @@ mod words;
 pub use artifact::{artifact, select};
 pub use children::{SUFFIXES, demangle, tool_version};
 pub use command::run;
-pub use declaration::{DECLARATION_REFUSAL, Site, declared, load_declaration};
+pub use declaration::{
+    DECLARATION_REFUSAL, Site, declared, declared_in, load_declaration, read_declaration,
+};
 pub use elf::{
     EM_AARCH64, ET_DYN, ET_EXEC, Function, Header, SHF_EXECINSTR, SHT_PROGBITS, SHT_SYMTAB,
     STT_FUNC, functions, sections,

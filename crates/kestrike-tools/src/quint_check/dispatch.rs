@@ -1,8 +1,13 @@
 //! Family lookup follows name order. Case generation follows module order and trusts the caller's source directory.
+//! A read of a model's text through [`read_opened`] or [`read_sized`] that is refused a
+//! reservation of its buffer leaves a note on its thread, which the listing takes through
+//! [`unreserved`].
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use super::case::property_repr;
@@ -49,6 +54,7 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["allowance"],
     &["report"],
     &["creation"],
+    &["endbind"],
     &["standbys"],
     &["parked"],
     &["register"],
@@ -59,6 +65,7 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["join"],
     &["binder"],
     &["overlap"],
+    &["starting"],
 ];
 
 pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
@@ -114,6 +121,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("creation", &super::creation::FAMILY),
     ("custody", &super::custody::FAMILY),
     ("detect", &super::detect_route::FAMILY),
+    ("endbind", &super::endbind::FAMILY),
     ("episode", &super::episode::FAMILY),
     ("escrow", &super::escrow::FAMILY),
     ("extent", &super::extent::FAMILY),
@@ -143,6 +151,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),
     ("standbys", &super::standbys::FAMILY),
+    ("starting", &super::starting::FAMILY),
     ("suffix", &super::suffix::SUFFIX),
     ("tenure", &super::tenure::FAMILY),
     ("visit", &super::visit::FAMILY),
@@ -222,9 +231,8 @@ impl Dispatch {
 
     /// Unknown settings take precedence over inapplicable settings, then trace binding, then file reads.
     /// When `replay_traces` returns `Ok(Some(declared))`, `inputs` verifies `declared.directory()`, joined
-    /// to the parent of `source` or to `source` where it has no parent, against the models under `source`
-    /// before the family reads its input texts.
-    /// A replay named [`DETECT_WITNESS_REPLAY`] requires committed traces in every family.
+    /// to the lexical parent of `source` and normalized by `paths::pure_bytes`, against the models under
+    /// `source`, before the family reads its input texts.
     pub fn inputs(&self, case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         let family = self.family_checks(case)?;
         let f = case.fields();
@@ -251,9 +259,9 @@ impl Dispatch {
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
         }
         if let Some(declared) = self.replay_traces(case)? {
-            let top = source.parent().unwrap_or(source);
+            let top = OsString::from_vec(crate::paths::parent_os(source.as_os_str().as_bytes()));
             verify_fixtures(
-                &top.join(declared.directory()),
+                &super::forms::pure_joined(Path::new(&top), declared.directory()),
                 source,
                 declared.key(),
                 declared.traces(),
@@ -274,6 +282,25 @@ impl Dispatch {
     ) -> Result<Vec<OsString>, Refusal> {
         let argv = (self.family_checks(case)?.argv)(case, quint, directory, port, model)?;
         checked_argv(case, argv)
+    }
+
+    /// A replay's command depends on its case alone, so `replay_test` passes empty tool arguments.
+    pub(super) fn replay_test(&self, case: &Case) -> Option<String> {
+        self.operand(case, Command::Replay, "--exact")
+    }
+
+    pub(super) fn main_module(&self, case: &Case) -> Option<String> {
+        self.operand(case, Command::Tlc, "--main")
+    }
+
+    fn operand(&self, case: &Case, command: Command, option: &str) -> Option<String> {
+        if case.fields().command != command {
+            return None;
+        }
+        let argv = self.command(case, OsStr::new(""), Path::new(""), None, None);
+        let argv = argv.ok()?;
+        let named = argv.iter().position(|argument| argument == option)?;
+        argv.get(named + 1)?.to_str().map(str::to_owned)
     }
 
     /// Lists the named family's cases from its own module using caller-supplied normalized text,
@@ -339,7 +366,7 @@ impl Dispatch {
         loop {
             for &at in &round {
                 let Some(model) = witness(at) else { continue };
-                let path = source.join(model.file);
+                let path = super::forms::pure_joined(source, model.file);
                 let failed = |e| Refusal(format!("{}: {e}", path.display()));
                 texts[at] = Some(read_model_closing(&path, &mut close).map_err(failed)?);
             }
@@ -470,6 +497,30 @@ pub(super) fn read_sized(
     read_between(file, size, size, close)
 }
 
+thread_local! {
+    /// Whether a read of a model's text on this thread was refused a reservation of its buffer
+    /// since the note was last taken. [`no_room`] sets the note on the calling
+    /// thread when a model read buffer reservation fails.
+    /// The listing
+    /// takes it through [`unreserved`] at its start and where it turns a [`Refusal`] into its
+    /// own error, so the note is read on the thread that made the read, inside the same call
+    /// of the listing's `run`. The kind does not travel in the `Refusal`: that is one
+    /// sentence, which each family's own reader words from the read's error.
+    static UNRESERVED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `unreserved` takes the thread's note: whether a read of a model's text on this thread was
+/// refused a reservation of its buffer since the last call. The call clears the note.
+#[cfg(target_os = "linux")]
+pub(super) fn unreserved() -> bool {
+    UNRESERVED.replace(false)
+}
+
+/// `no_room` records a failed reservation on the calling thread until [`unreserved`] clears the flag.
+pub(in crate::quint_check) fn no_room() {
+    UNRESERVED.set(true);
+}
+
 fn read_between(
     mut file: File,
     least: u64,
@@ -495,7 +546,10 @@ fn read_between(
                 let grown = "the file holds more bytes than its bound";
                 break Err(io::Error::new(io::ErrorKind::FileTooLarge, grown));
             }
-            Ok(n) if bytes.try_reserve(n).is_err() => break Err(io::ErrorKind::OutOfMemory.into()),
+            Ok(n) if bytes.try_reserve(n).is_err() => {
+                no_room();
+                break Err(io::ErrorKind::OutOfMemory.into());
+            }
             Ok(n) => bytes.extend_from_slice(&chunk[..n]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => break Err(e),

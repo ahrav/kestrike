@@ -15,7 +15,7 @@ use crate::loopback::{
     reply, serve, service,
 };
 use crate::sign::{Scope, canonical_request, signature, string_to_sign};
-use crate::wire::Https;
+use crate::wire::{Https, Step};
 
 fn fresh_metadata() -> Server {
     metadata(Arc::new(Mutex::new(Credentials::Serve {
@@ -56,8 +56,8 @@ fn every_scripted_fault_through_the_client_writes_at_most_one_request() {
             }
             (Expect::Lost(stage, kind), Err(got)) => {
                 assert_eq!(
-                    (got.action, got.stage, got.kind),
-                    ("GetItem", *stage, *kind),
+                    (got.action, got.stage, got.step, got.kind),
+                    ("GetItem", *stage, fault.step, *kind),
                     "{}",
                     fault.name
                 );
@@ -381,10 +381,77 @@ fn a_call_after_a_lost_send_returns_without_a_pause() {
 }
 
 #[test]
+fn only_a_call_that_ends_at_the_credential_wait_is_made_once_more() {
+    use ErrorKind::{
+        ConnectionRefused, InvalidData, NotFound, PermissionDenied, TimedOut, WouldBlock,
+    };
+    let fault = |stage, kind| super::Fault {
+        action: "DescribeTable",
+        stage,
+        step: None,
+        kind,
+        elapsed: Duration::ZERO,
+    };
+    let kinds = [
+        TimedOut,
+        WouldBlock,
+        PermissionDenied,
+        NotFound,
+        InvalidData,
+        ConnectionRefused,
+    ];
+    for stage in [Stage::Credentials, Stage::Connect, Stage::Exchange] {
+        for kind in kinds {
+            let mut calls = 0;
+            let lost = || {
+                calls += 1;
+                Err::<(), _>(fault(stage, kind))
+            };
+            let ended = super::once_more(lost, |fault| Some(*fault));
+            let expected = match (stage, kind) {
+                (Stage::Credentials, TimedOut) => 2,
+                _ => 1,
+            };
+            assert_eq!(calls, expected, "{stage:?} {kind:?}");
+            assert_eq!(ended, Err(fault(stage, kind)), "{stage:?} {kind:?}");
+        }
+    }
+    let mut calls = 0;
+    let answered = || {
+        calls += 1;
+        Ok::<_, super::Fault>(calls)
+    };
+    let ended = super::once_more(answered, |fault| Some(*fault));
+    assert_eq!((ended, calls), (Ok(1), 1), "an answered call");
+    let mut calls = 0;
+    let coded = || {
+        calls += 1;
+        Err::<(), _>("a coded reply")
+    };
+    let ended = super::once_more(coded, |_| None);
+    assert_eq!(
+        (ended, calls),
+        (Err("a coded reply"), 1),
+        "an error that holds no call fault"
+    );
+    let mut calls = 0;
+    let late_then_answered = || {
+        calls += 1;
+        match calls {
+            1 => Err(fault(Stage::Credentials, TimedOut)),
+            _ => Ok(calls),
+        }
+    };
+    let ended = super::once_more(late_then_answered, |fault| Some(*fault));
+    assert_eq!((ended, calls), (Ok(2), 2), "the second call's result");
+}
+
+#[test]
 fn a_fault_displays_its_action_stage_and_kind() {
     let fault = super::Fault {
         action: "GetItem",
         stage: Stage::Exchange,
+        step: None,
         kind: ErrorKind::TimedOut,
         elapsed: Duration::from_millis(5),
     };
@@ -392,6 +459,67 @@ fn a_fault_displays_its_action_stage_and_kind() {
     assert_eq!(
         boxed.to_string(),
         "GetItem failed at Exchange after 5ms: timed out"
+    );
+}
+
+#[test]
+fn a_fault_displays_its_step_behind_the_stage_where_it_holds_one() {
+    let fault = |step| super::Fault {
+        action: "DescribeInstanceStatus",
+        stage: Stage::Connect,
+        step,
+        kind: ErrorKind::TimedOut,
+        elapsed: Duration::from_millis(12),
+    };
+    for (step, word) in [
+        (Step::Lookup, "lookup"),
+        (Step::Connect, "connect"),
+        (Step::Handshake, "handshake"),
+        (Step::UnknownIssuer, "unknown-issuer"),
+    ] {
+        assert_eq!(
+            fault(Some(step)).to_string(),
+            format!(
+                "DescribeInstanceStatus failed at Connect (step: {word}) after 12ms: timed out"
+            )
+        );
+    }
+    assert_eq!(
+        fault(None).to_string(),
+        "DescribeInstanceStatus failed at Connect after 12ms: timed out"
+    );
+}
+
+#[test]
+fn a_fault_line_names_its_step_between_the_stage_and_the_kind() {
+    let fault = |stage, step| super::Fault {
+        action: "DescribeTable",
+        stage,
+        step,
+        kind: ErrorKind::TimedOut,
+        elapsed: Duration::from_secs(1),
+    };
+    for (step, word) in [
+        (Step::Lookup, "lookup"),
+        (Step::Connect, "connect"),
+        (Step::Handshake, "handshake"),
+        (Step::UnknownIssuer, "unknown-issuer"),
+        (Step::Expired, "expired"),
+        (Step::NotValidYet, "not-valid-yet"),
+        (Step::NotValidForName, "not-valid-for-name"),
+        (Step::BadCertificate, "bad-certificate"),
+        (Step::Alert(40), "alert-40"),
+    ] {
+        assert_eq!(
+            format!("{:?}", fault(Stage::Connect, Some(step))),
+            format!(
+                "Fault {{ action: \"DescribeTable\", stage: Connect, step: {word}, kind: TimedOut, elapsed: 1s }}"
+            )
+        );
+    }
+    assert_eq!(
+        format!("{:?}", fault(Stage::Exchange, None)),
+        "Fault { action: \"DescribeTable\", stage: Exchange, kind: TimedOut, elapsed: 1s }"
     );
 }
 
@@ -443,4 +571,39 @@ fn a_fault_measures_its_elapsed_time_from_the_given_start() {
         (Stage::Connect, ErrorKind::InvalidInput)
     );
     assert!(fault.elapsed >= ahead, "{:?} < {ahead:?}", fault.elapsed);
+}
+
+#[test]
+fn a_call_of_a_group_that_cannot_be_signed_is_not_sent_and_the_others_keep_their_positions() {
+    let metadata = fresh_metadata();
+    let service = serve(|_| Answer::Reply(reply("200 OK", b"{}")));
+    let mut client = client(
+        Https::plain(),
+        service.host(),
+        metadata.address,
+        Manual::at(origin()),
+        Duration::from_secs(1),
+    );
+    let colliding = Call {
+        action: "PutItem",
+        headers: &[("Authorization", "forged")],
+        body: b"{}",
+    };
+    let sent = client.send_all(&[call(), colliding, call()]);
+    let read: Vec<_> = sent
+        .iter()
+        .map(|sent| match sent {
+            Ok(reply) => Ok(reply.status),
+            Err(fault) => Err((fault.stage, fault.kind)),
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            Ok(200),
+            Err((Stage::Connect, ErrorKind::InvalidInput)),
+            Ok(200)
+        ]
+    );
+    assert_eq!(service.served.requests(), 2);
 }

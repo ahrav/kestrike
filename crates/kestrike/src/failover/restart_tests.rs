@@ -6,7 +6,7 @@ use crate::failover::poll_tests::volume as volume_of;
 use crate::failover::record::Binding;
 use crate::failover::records::{
     ATTEMPTS_MAX, AttachmentEvent, ERA, EventKind, Host, Layout, LayoutRefusal, Modification,
-    RecordedPair, VolumeId, VolumeState,
+    PastLimit, RecordedPair, VolumeId, VolumeState,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale};
 use crate::failover::takeover::tests::{b_host, b_pair, lineage};
@@ -31,8 +31,15 @@ pub(crate) enum Plant {
     NoBeside,
     /// Step 2 of the restart and of the takeover reads no instance of the live entry (INSTANCE-BOUND removed there).
     UnboundStep2,
-    /// The restart starts its device before step 1's record reads, and not again after them.
+    /// The restart starts its device before step 1's record reads, and again after steps 1 and 2 pass.
     StartBeforeRecords,
+    /// The lineage arm issues and judges a shard reread ahead of its volume reread; its two standing rereads follow.
+    ShardRereadBeforeVolume,
+    /// Step 1 accepts a shard record that names another owner or another active volume.
+    NoDeposition,
+    /// The restart skips its two checks of a record it could not complete on, of the named checkpoint against the
+    /// layout and of the page cap, at step 2 and on the lineage arm's last shard read.
+    NoPreflight,
 }
 
 thread_local! {
@@ -49,10 +56,29 @@ pub(crate) fn armed() -> bool {
 }
 
 pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            PLANTED.with(|cell| cell.set(None));
+        }
+    }
+    let _cleared = Cleared;
     PLANTED.with(|cell| cell.set(Some(plant)));
-    let out = f();
-    PLANTED.with(|cell| cell.set(None));
-    out
+    f()
+}
+
+#[test]
+fn a_plant_is_cleared_when_its_body_unwinds() {
+    let unwinding = || {
+        with_plant(Plant::NoDeposition, || -> () {
+            panic!("a body that unwinds")
+        })
+    };
+    assert!(!armed());
+    assert!(crate::sim::unwind::caught(unwinding).is_err());
+    assert!(!armed());
+    assert!(with_plant(Plant::NoDeposition, armed));
+    assert!(!armed());
 }
 
 pub(crate) fn volume_id() -> VolumeId {
@@ -113,6 +139,23 @@ pub(crate) fn seed(store: &Shared, shard: ShardRecord, volume: VolumeRecord) {
     seed.create(Key::Volume(volume.volume), volume).unwrap();
 }
 
+pub(crate) fn rename(store: &Shared, named: Option<Shard>) {
+    use crate::failover::records::Record;
+    use crate::storage::store::{Outcome, Write};
+    let key = Key::Volume(volume_id());
+    let held = store.0.borrow().current(&key).cloned().unwrap();
+    let renamed = VolumeRecord {
+        shard: named,
+        ..VolumeRecord::decode(&held.value).unwrap()
+    };
+    let write = Write::Exact {
+        expect: held.version,
+        value: renamed.encode(),
+    };
+    let written = store.clone().write(&key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+}
+
 pub(crate) fn restart() -> Restart<'static> {
     restart_of(shard(), restart_holder())
 }
@@ -137,6 +180,84 @@ pub(crate) fn shard_now_of(store: &Shared, shard: Shard) -> ShardRecord {
         .read::<ShardRecord>(Key::Shard(shard))
         .unwrap()
         .value()
+}
+
+/// The commits `store` holds over all its keys: a count that is equal before and after a run shows the run wrote
+/// no record and no coverage page.
+pub(crate) fn commits(store: &Shared) -> usize {
+    let held = store.0.borrow();
+    held.keys().map(|key| held.commit_count(key)).sum()
+}
+
+/// The write requests `store` has received over all its keys, a refused and a deferred one included: a count that
+/// is equal before and after a run shows the run sent no write.
+pub(crate) fn writes(store: &Shared) -> u64 {
+    store.0.borrow().received()
+}
+
+/// A page cap one byte below the encoded empty coverage page, the highest cap the fencing refuses.
+pub(crate) fn below_the_empty_page() -> std::num::NonZeroU32 {
+    let empty = crate::storage::page_coverage::page_len(0);
+    std::num::NonZeroU32::new(u32::try_from(empty).unwrap() - 1).unwrap()
+}
+
+/// A page cap at the encoded empty coverage page, the lowest cap the fencing admits.
+pub(crate) fn at_the_empty_page() -> std::num::NonZeroU32 {
+    below_the_empty_page().checked_add(1).unwrap()
+}
+
+/// `record` with its checkpoint named again under the next capture at `slot`: a later identity than the one `record`
+/// names, which a store client that last saw `record`'s checkpoint admits on its next read.
+pub(crate) fn named_later_at(record: ShardRecord, slot: u32) -> ShardRecord {
+    let named = record.checkpoint.expect("the record names a checkpoint");
+    ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            slot,
+            capture: named.capture + 1,
+            ..named
+        }),
+        ..record
+    }
+}
+
+/// [`named_later_at`] with the checkpoint's unit count set to `units`.
+pub(crate) fn named_later_of(record: ShardRecord, slot: u32, units: u32) -> ShardRecord {
+    let later = named_later_at(record, slot);
+    ShardRecord {
+        checkpoint: later
+            .checkpoint
+            .map(|named| NamedCheckpoint { units, ..named }),
+        ..later
+    }
+}
+
+pub(crate) fn ending_later_at(record: ShardRecord, slot: u32, end: u64) -> ShardRecord {
+    use crate::failover::records::{Ancestry, Suffix};
+    let later = named_later_at(record, slot);
+    let named = later.checkpoint.expect("the record names a checkpoint");
+    let start = end - 16;
+    let suffix = Suffix {
+        session: named.session,
+        start,
+        certified: end,
+        end,
+    };
+    ShardRecord {
+        cut: start,
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..later
+    }
+}
+
+/// The fence of each coverage page `store` holds for the fixture shard, in page order, read from the store's
+/// committed state with no request of a client, so a scheduled arm stays unspent: a run that leaves the fences of a
+/// freshly seeded store fenced no page.
+pub(crate) fn fences(store: &Shared) -> Vec<u64> {
+    use crate::storage::store_tests::{page, stored};
+    let (_, record) = stored(store);
+    (0..record.pages.get())
+        .map(|at| page(store, at).fence)
+        .collect()
 }
 
 pub(crate) fn holder(pair: Pair, cntlid: u16) -> Registrant {
@@ -471,6 +592,26 @@ fn step_one_rows() -> Vec<Case> {
                 ..volume_record()
             },
             ..case("records not active", 0, Check::Volume(Trigger::VolumeState))
+        },
+        // HOLD-UNDER-NAMED-SHARD: the record of the active volume names another shard and is active otherwise.
+        Case {
+            volume: VolumeRecord {
+                shard: Shard::new(shard().get() + 1),
+                ..volume_record()
+            },
+            ..case(
+                "the volume record names another shard",
+                0,
+                Check::Volume(Trigger::VolumeState),
+            )
+        },
+        Case {
+            volume: VolumeRecord {
+                shard: None,
+                ..volume_record()
+            },
+            flip: Flip::None,
+            ..case("the volume record names no shard", 0, Check::Deposed)
         },
         Case {
             shard: ShardRecord {
@@ -1182,9 +1323,10 @@ fn refuses_every_row(
             );
         }
         if let Some(target) = refused.flip {
-            let admitted = Retirement::new(volume_id(), Role::Active, target, Trigger::Events)
-                .unwrap()
-                .admit(&after);
+            let admitted =
+                Retirement::new(shard(), volume_id(), Role::Active, target, Trigger::Events)
+                    .unwrap()
+                    .admit(&after);
             let expected = if row.moved {
                 Err(Stale::Target)
             } else {
@@ -1240,15 +1382,22 @@ fn negative_control_a_restart_that_commands_the_device_after_its_refusal() {
 #[test]
 fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_device_command() {
     let store = store(shard_record(4), volume_record());
-    let mut restarting = client(&store);
+    let log = MemLog::default();
+    let mark = || log.held().shard_mark(shard()).map(|(_, value)| value);
+    let mut restarting = Client::open(store.clone(), log.clone()).unwrap();
     assert_eq!(
         crate::host::recover::role(&mut restarting, shard(), &restart_holder()),
         Ok(crate::host::Role::Restart),
         "premise: the role read of the owned record at E > 0 selects the restart"
     );
+    let generation = shard_record(4).generation.get();
+    assert_eq!(
+        mark(),
+        Some((generation, 4)),
+        "premise: the role read left its mark in the client's log"
+    );
     crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
-        generation: crate::net::ownership::ShardGeneration::new(record.generation.get() + 1)
-            .unwrap(),
+        generation: crate::net::ownership::ShardGeneration::new(generation + 1).unwrap(),
         attempts: 0,
         ..record
     });
@@ -1273,6 +1422,11 @@ fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_d
     assert!(
         !restarting.withdrawn(),
         "the raised record stands above the mark the role read left"
+    );
+    assert_eq!(
+        mark(),
+        Some((generation + 1, 0)),
+        "the restart's read raised the mark in the client's log to the raised record"
     );
     assert_eq!(shard_now(&store), raised, "no store write");
     assert_eq!(
@@ -1323,7 +1477,9 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::Unheld,
         Check::Fresh,
         Check::Reach(crate::failover::records::Reach::Instance),
+        Check::PastLimit(past_limit(2)),
         Check::SuffixOnly,
+        Check::Named,
         Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap)),
         Check::Coverage(FenceRefused::Fence(Withdraw::NewerFence {
             page: 0,
@@ -1340,6 +1496,7 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::Exhausted(SessionRefusal::GenerationExhausted),
         Check::Exhausted(SessionRefusal::AttemptsExhausted),
         Check::Unobserved,
+        Check::Unfenced,
         Check::Driver(Driver::LiveQueues),
         Check::Driver(Driver::KernelBinding),
         Check::Bump(StoreError::Unavailable),
@@ -1400,6 +1557,7 @@ fn a_restart_flips_only_on_observed_evidence() {
             Check::RecordedHolder
             | Check::Lineage(_)
             | Check::Unheld
+            | Check::Unfenced
             | Check::Unobserved
             | Check::Driver(_)
             | Check::Coverage(_)
@@ -1413,7 +1571,9 @@ fn a_restart_flips_only_on_observed_evidence() {
             | Check::Deposed
             | Check::Fresh
             | Check::Reach(_)
+            | Check::PastLimit(_)
             | Check::SuffixOnly
+            | Check::Named
             | Check::Local(_) => Class::Neither,
         };
         assert_eq!(disposition(&check), class, "{check:?}");
@@ -2411,7 +2571,8 @@ fn a_bound_standby_attach_before_its_enrollment_keeps_the_restart() {
     .unwrap();
     assert_eq!(card.log, FULL);
     assert_eq!(shard_now(&store).attempts, 5);
-    assert_eq!(restarted.into_parts().2, (vec![own()], 0));
+    let parts = restarted.into_parts();
+    assert_eq!((parts.recorded, parts.late), (vec![own()], 0));
     refuses_before_commands(
         restart_holder(),
         pending,
@@ -2421,14 +2582,91 @@ fn a_bound_standby_attach_before_its_enrollment_keeps_the_restart() {
     );
 }
 
-/// A standby whose attach the volume record ended keeps its recorded pair: when it holds at Report #1 the owner's
-/// restart takes the lineage arm, bumps `E` once, preempts that pair's key and reaches FB at the bumped tenure with
-/// no flip, so the loss of the holder's host retires no volume (ENDED-NEVER-RETIRES).
+/// A format-2 detach preserves the standby's recorded pair. When that pair holds at Report #1, the owner's restart
+/// holds with `RecordedHolder`, returns `None` for the flip, and preserves the shard record: the holder's host has no
+/// live attach and no fence mark.
 #[test]
-fn a_holder_recorded_for_an_ended_attach_is_preempted_by_the_lineage_arm() {
-    let mut detached = with_standby();
-    detached.push(EventKind::Detach, standby_host(), ERA);
-    preempts_the_standby_through_the_arm(detached);
+fn a_holder_recorded_for_an_ended_attach_holds_the_lineage_arm() {
+    for kind in [EventKind::Detach, EventKind::Force] {
+        let mut detached = with_standby();
+        detached.push(kind, standby_host(), ERA);
+        holds_the_lineage_arm_over(detached);
+    }
+}
+
+/// `standby_pair()` pins the standby host's ended entry; a different pair pins its later live attach. The owner's
+/// restart stops at Report #1 with `Check::RecordedHolder`, preserving the holder and the shard record.
+#[test]
+fn a_holder_whose_pair_pins_an_ended_entry_beside_its_host_s_live_attach_holds_the_lineage_arm() {
+    let two = attached_again(standby_attach_ended(None));
+    assert!(two.live(standby_host()).is_some());
+    holds_the_lineage_arm_over(two);
+}
+
+#[test]
+fn a_holder_whose_pair_pins_an_entry_ahead_of_its_host_s_marked_one_holds_the_lineage_arm() {
+    let first = instance_of(1);
+    let ended = standby_attach_ended(Some(first));
+    let at = ended.pinned_attach(standby_host(), standby_pair()).unwrap();
+    let mut marked = ended.clone();
+    marked.push(EventKind::Detach, standby_host(), ERA).unwrap();
+    assert_eq!(marked.deposed(standby_host()), Some((at, first)));
+    preempts_the_standby_through_the_arm(marked);
+
+    let mut later = attached_again(ended);
+    let again = later.live(standby_host()).unwrap();
+    let entry = later.events.iter_mut().find(|event| event.seq == again);
+    let entry = entry.unwrap();
+    (entry.kind, entry.instance) = (EventKind::Ended, Some(instance_of(2)));
+    later.push(EventKind::Detach, standby_host(), ERA).unwrap();
+    assert_eq!(later.deposed(standby_host()), Some((again, instance_of(2))));
+    holds_the_lineage_arm_over(later);
+}
+
+fn instance_of(number: u8) -> InstanceId {
+    InstanceId::new(&format!("i-0bbbbbbbbbbbbbbb{number}")).unwrap()
+}
+
+fn standby_attach_ended(instance: Option<InstanceId>) -> VolumeRecord {
+    let mut volume = with_standby();
+    let at = volume.live(standby_host()).unwrap();
+    let entry = volume.events.iter_mut().find(|event| event.seq == at);
+    let entry = entry.unwrap();
+    (entry.kind, entry.instance) = (EventKind::Ended, instance);
+    volume
+}
+
+fn attached_again(mut volume: VolumeRecord) -> VolumeRecord {
+    volume.push(EventKind::Attach, standby_host(), ERA);
+    let again = Pair {
+        exhid: Exhid::new([0x6b; 16]).unwrap(),
+        key: volume.attach_key(standby_host()).unwrap(),
+    };
+    let bounds = crate::storage::gate_fixture::bounds_of(limits());
+    let enrolled = volume.enroll(standby_host(), again, &bounds);
+    enrolled.unwrap().unwrap()
+}
+
+fn holds_the_lineage_arm_over(volume: VolumeRecord) {
+    let at = volume.pinned_attach(standby_host(), standby_pair());
+    assert_ne!(volume.live(standby_host()), at);
+    let store = self::store(shard_record(4), volume);
+    let before = crate::storage::store_tests::stored(&store);
+    let mut card = Card::new();
+    card.entries = vec![
+        Registrant {
+            holder: false,
+            ..holder(own(), 1)
+        },
+        holder(standby_pair(), 2),
+    ];
+    let held = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!((held.check, held.flip), (Check::RecordedHolder, None));
+    assert_eq!(card.log, FULL[..4]);
+    assert!(card.preempted.is_empty());
+    assert_eq!(crate::storage::store_tests::stored(&store), before);
 }
 
 /// Runs the owner's restart over `volume` with `standby_pair()` holding at Report #1, and asserts that it takes the
@@ -3195,9 +3433,11 @@ fn report_two_is_judged_under_the_bumped_tenure() {
 
 /// A restart fences every coverage page under its new session before its capability returns, and carries the warm
 /// source its record names: a record naming a checkpoint yields the source under the volume record's layout, a record
-/// naming none yields no source and the tenure starts cold. A record whose page cap holds no page refuses `Coverage`
-/// with no flip, and the record keeps its bumped tenure. A record naming certified suffixes and no checkpoint refuses
-/// `SuffixOnly` at step 1 with no flip, no bump and no device command.
+/// naming none yields no source and the tenure starts cold, and so does a record whose page cap is the encoded empty
+/// page, the lowest the fencing admits. A record whose page cap holds no page refuses `Coverage`
+/// behind the local record's read with no flip, no bump, no device command and no page write, and its recovery hint
+/// names the step-1 tenure. A record naming certified suffixes and no checkpoint refuses `SuffixOnly` at step 1 with
+/// no flip, no bump and no device command.
 #[test]
 fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
     use crate::failover::records::NamedCheckpoint;
@@ -3213,7 +3453,13 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
         cut: 5,
         ..shard_record(2)
     };
-    for (record, names) in [(warm, true), (shard_record(2), false)] {
+    // The passing sibling of the page cap's refusal: a cap at the encoded empty page, one byte above the refused
+    // one, passes the check and the fence.
+    let lowest = ShardRecord {
+        page_cap: at_the_empty_page(),
+        ..shard_record(2)
+    };
+    for (record, names) in [(warm, true), (shard_record(2), false), (lowest, false)] {
         let store = store(record, volume_record());
         let mut card = Card::new();
         let restarted = reach_fb(&store, &mut card, &sample());
@@ -3234,32 +3480,7 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
             assert_eq!(*source.layout(), volume_record().layout);
         }
     }
-    let narrow = ShardRecord {
-        page_cap: std::num::NonZeroU32::MIN,
-        ..shard_record(2)
-    };
-    let store = store(narrow, volume_record());
-    let mut card = Card::new();
-    let refused = restart()
-        .run(&mut client(&store), &sample(), &mut card)
-        .unwrap_err();
-    assert_eq!(
-        refused.check,
-        Check::Coverage(crate::storage::page_coverage::FenceRefused::Fencing(
-            crate::storage::page_coverage::FencingRefusal::PageCap
-        ))
-    );
-    assert_eq!(
-        refused.flip, None,
-        "a fencing refusal requests no replacement"
-    );
-    assert_eq!(
-        refused.recovery,
-        Some(Target::of(&shard_record(3))),
-        "a fencing refusal holds with the bumped target"
-    );
-    assert_eq!(card.log, FULL, "the device steps all ran");
-    assert_eq!(shard_now(&store).attempts, 3, "the bumped tenure stands");
+    a_page_cap_below_the_empty_page_refuses_before_any_command();
     // A record whose certified suffix carries the retained set with no checkpoint refuses at step 1, so the cold path
     // never overwrites the suffix: no bump, no device command, no flip.
     let suffix_only = ShardRecord {
@@ -3283,6 +3504,339 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
     );
     assert!(card.log.is_empty(), "no device command: {:?}", card.log);
     assert_eq!(shard_now(&held), suffix_only, "the record is unchanged");
+}
+
+/// The restart over a record whose page cap lies one byte below the encoded empty page refuses `Coverage` behind
+/// its read of the local record, by the judgment its fencing makes of the cap: no flip, the step-1 tenure as the
+/// recovery hint, no device command, no bump and no page write.
+fn a_page_cap_below_the_empty_page_refuses_before_any_command() {
+    let narrow = ShardRecord {
+        page_cap: below_the_empty_page(),
+        ..shard_record(2)
+    };
+    let store = store(narrow, volume_record());
+    let unwritten = writes(&store);
+    let mut card = Card::new();
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        refused.check,
+        Check::Coverage(crate::storage::page_coverage::FenceRefused::Fencing(
+            crate::storage::page_coverage::FencingRefusal::PageCap
+        ))
+    );
+    assert_eq!(
+        refused.flip, None,
+        "a fencing refusal requests no replacement"
+    );
+    assert_eq!(
+        refused.recovery,
+        Some(Target::of(&narrow)),
+        "the refusal holds at the step-1 tenure: no bump took an E"
+    );
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        writes(&store),
+        unwritten,
+        "no bump and no page write is sent"
+    );
+}
+
+pub(crate) fn past_limit(attempts: u32) -> PastLimit {
+    PastLimit {
+        shard: Shard::new(7).unwrap(),
+        generation: crate::net::ownership::ShardGeneration::new(3).unwrap(),
+        session: (3 << 32) | (2 * u64::from(attempts)),
+        version: 5,
+        limit: 0xFFFF_FFFE,
+    }
+}
+
+#[test]
+fn a_restart_over_a_chain_past_the_last_lsn_refuses_before_its_bump_and_any_device_command() {
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
+    let store = store(shard_record(2), volume_record());
+    let past = ending_at(shard_record(2), LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = writes(&store);
+    let mut card = Card::new();
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::PastLimit(past_limit(2)), None, None)
+    );
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        writes(&store),
+        unwritten,
+        "no bump and no page write is sent"
+    );
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+
+    let elsewhere = ShardRecord {
+        owner: crate::failover::sim::host(99),
+        ..past
+    };
+    plant_chain(&store, &elsewhere);
+    let unwritten = writes(&store);
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::Deposed, None, None),
+        "a chain past the last LSN under another owner refuses at the ownership check"
+    );
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(writes(&store), unwritten);
+
+    let at_the_bound = ending_at(shard_record(2), LSN_LIMIT + 1);
+    plant_chain(&store, &at_the_bound);
+    let restarted = reach_fb(&store, &mut card, &sample());
+    assert_eq!(
+        (
+            shard_now(&store).attempts,
+            restarted.session().target().attempts
+        ),
+        (3, 3),
+        "a chain that ends at the last LSN's successor bumps and reaches the fencing boundary"
+    );
+
+    drop(narrow);
+    let store = self::store(shard_record(2), volume_record());
+    plant_chain(&store, &past);
+    let restarted = reach_fb(&store, &mut Card::new(), &sample());
+    let bumped = shard_now(&store);
+    assert_eq!(
+        (bumped.attempts, restarted.session().target().attempts),
+        (3, 3),
+        "this build bumps the same chain and reaches the fencing boundary"
+    );
+    assert_eq!(
+        (bumped.version(), bumped.cut, bumped.ancestry),
+        (5, past.cut, past.ancestry),
+        "the bump stores the chain in the wide version of its length"
+    );
+}
+
+#[test]
+fn negative_control_a_restart_without_the_limit_check_sends_device_commands_and_holds_on_its_bump()
+{
+    use crate::failover::records::{CodecError, UNLIMITED};
+    use crate::storage::store::StoreError;
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let store = store(shard_record(2), volume_record());
+    let _narrow = narrow_writer();
+    plant_chain(&store, &ending_at(shard_record(2), LSN_LIMIT + 9));
+    let mut card = Card::new();
+    UNLIMITED.with(|plant| plant.set(true));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    UNLIMITED.with(|plant| plant.set(false));
+    assert_eq!(
+        (
+            refused.check,
+            refused.flip,
+            refused.recovery.map(|target| target.attempts)
+        ),
+        (
+            Check::Bump(StoreError::Codec(CodecError::Field)),
+            None,
+            Some(2)
+        ),
+        "the bump's codec names the state and the restart holds"
+    );
+    assert!(
+        !card.log.is_empty(),
+        "device commands precede the bump: {:?}",
+        card.log
+    );
+}
+
+/// A restart over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
+/// does not hold, refuses `Named` behind its read of the local record: no bump, no device command and no page write,
+/// with no flip and no recovery hint. The same checkpoint at slot 1 is the warm source of
+/// `a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source`. A record that also holds a page cap
+/// below the empty page refuses `Named` the same way: the checkpoint's check stands ahead of the page cap's.
+#[test]
+fn a_restart_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_its_bump() {
+    let narrow = ShardRecord {
+        page_cap: below_the_empty_page(),
+        ..named_at_the_slot_count()
+    };
+    for outside in [named_at_the_slot_count(), narrow] {
+        let store = store(outside, volume_record());
+        let unwritten = writes(&store);
+        let mut card = Card::new();
+        let result = restart().run(&mut client(&store), &sample(), &mut card);
+        assert!(
+            card.log.is_empty(),
+            "no device command over a checkpoint outside the layout: {:?}",
+            card.log
+        );
+        assert_eq!(
+            writes(&store),
+            unwritten,
+            "no bump and no page write is sent"
+        );
+        let refused = result.expect_err("the layout holds no slot of that number");
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (Check::Named, None, None)
+        );
+    }
+}
+
+/// The restart's record at `E = 2` with a named checkpoint at the volume layout's slot count, a slot the layout does
+/// not hold.
+pub(crate) fn named_at_the_slot_count() -> ShardRecord {
+    let session = crate::net::ownership::session_of(shard_of().generation.get() as u32, 4);
+    ShardRecord {
+        checkpoint: Some(crate::failover::records::NamedCheckpoint {
+            slot: volume_record().layout.slots,
+            session,
+            capture: 3,
+            units: 2,
+        }),
+        cut: 5,
+        ..shard_record(2)
+    }
+}
+
+/// A restart whose host-local record retains a refusal reissues that refusal's flip over a shard record that one of
+/// the two completion checks refuses, a named checkpoint at the layout's slot count or a page cap below the empty
+/// page: step 2 reads the marker ahead of the two checks, so the restart refuses `Local::Retained` with the flip of
+/// the read tenure, no device command and no write.
+#[test]
+fn a_restart_with_a_retained_refusal_reissues_its_flip_over_a_record_it_cannot_complete_on() {
+    let narrow = ShardRecord {
+        page_cap: below_the_empty_page(),
+        ..shard_record(2)
+    };
+    for record in [named_at_the_slot_count(), narrow] {
+        let store = store(record, volume_record());
+        let unwritten = writes(&store);
+        let mut card = Card::new();
+        let refused = restart()
+            .run(
+                &mut client(&store),
+                &Stored(Err(Local::Retained)),
+                &mut card,
+            )
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (
+                Check::Local(Local::Retained),
+                Some(Target::of(&record)),
+                None
+            )
+        );
+        assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+        assert_eq!(writes(&store), unwritten, "no write is sent");
+    }
+}
+
+/// A restart for whose host the volume record enrolls no pair refuses `Local::Unenrolled` over a shard record that
+/// one of the two completion checks would refuse, a named checkpoint at the layout's slot count or a page cap below
+/// the empty page: step 2 judges the local record ahead of the two checks, so the refusal carries no flip and no
+/// recovery hint, with no device command and no write.
+#[test]
+fn a_restart_with_an_unenrolled_local_record_refuses_it_ahead_of_a_record_it_cannot_complete_on() {
+    let narrow = ShardRecord {
+        page_cap: below_the_empty_page(),
+        ..shard_record(2)
+    };
+    let unenrolled = VolumeRecord {
+        pairs: Vec::new(),
+        ..volume_record()
+    };
+    for record in [named_at_the_slot_count(), narrow] {
+        let store = store(record, unenrolled.clone());
+        let unwritten = writes(&store);
+        let mut card = Card::new();
+        let refused = restart()
+            .run(&mut client(&store), &sample(), &mut card)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (Check::Local(Local::Unenrolled), None, None)
+        );
+        assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+        assert_eq!(writes(&store), unwritten, "no write is sent");
+    }
+}
+
+/// `layout_holds` bounds a named checkpoint's slot by the layout's slots and its unit count by one slot's units.
+/// Under a layout of four slots of three units the last slot at a slot's full unit count holds, a slot at the slot
+/// count refuses and a unit count one past a slot's units refuses. The two counts differ, so a function that read
+/// one for the other answers a row wrongly. A record that names no checkpoint holds.
+#[test]
+fn the_layout_holds_a_named_checkpoint_by_its_own_slot_count_and_slot_units() {
+    let fixture = volume_record().layout;
+    let layout = Layout {
+        slots: fixture.slot_units + 1,
+        ..fixture
+    };
+    assert_eq!(layout.check_floor(), Ok(()), "the layout passes the floor");
+    let (slots, slot_units) = (layout.slots, layout.slot_units);
+    assert_ne!(slots, slot_units);
+    let session = crate::net::ownership::session_of(shard_of().generation.get() as u32, 4);
+    let named = |slot, units| ShardRecord {
+        checkpoint: Some(crate::failover::records::NamedCheckpoint {
+            slot,
+            session,
+            capture: 3,
+            units,
+        }),
+        cut: 5,
+        ..shard_record(2)
+    };
+    for ((slot, units), holds) in [
+        ((slots - 1, slot_units), true),
+        ((slots, 1), false),
+        ((slots - 1, slot_units + 1), false),
+    ] {
+        assert_eq!(
+            layout_holds(&named(slot, units), &layout),
+            holds,
+            "slot {slot}, {units} units under {slots} slots of {slot_units} units"
+        );
+    }
+    assert!(layout_holds(&shard_record(2), &layout));
+}
+
+/// Control of step 2's two last checks, for the page cap: a restart that skips them (`Plant::NoPreflight`) bumps and
+/// runs every device step before its fencing refuses the cap, so the recovery hint names the bumped tenure and the
+/// case's assertion on the hint fails.
+#[test]
+#[should_panic(expected = "the refusal holds at the step-1 tenure: no bump took an E")]
+fn negative_control_a_restart_that_skips_its_preflights_bumps_before_it_refuses_the_page_cap() {
+    with_plant(
+        Plant::NoPreflight,
+        a_page_cap_below_the_empty_page_refuses_before_any_command,
+    );
+}
+
+/// Control of step 2's two last checks, for the named checkpoint: a restart that skips them (`Plant::NoPreflight`)
+/// runs every device step over a checkpoint at the layout's slot count and reaches FB, so the case's assertion of
+/// the empty device log fails.
+#[test]
+#[should_panic(expected = "no device command over a checkpoint outside the layout")]
+fn negative_control_a_restart_that_skips_its_preflights_takes_a_checkpoint_outside_the_layout() {
+    with_plant(
+        Plant::NoPreflight,
+        a_restart_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_its_bump,
+    );
 }
 
 /// ENDED-GRANTS-NOTHING at the restart: an ended or gone own entry under a shard record that names this host refuses
@@ -3359,8 +3913,8 @@ fn both_restart_reports_admit_a_registrant_under_an_ended_key() {
         .run(&mut client(&store), &sample(), &mut card)
         .unwrap();
     assert_eq!(card.log, FULL);
-    let (_, _, admitted, _, _, _) = restarted.into_parts();
-    assert_eq!(admitted, (vec![own(), late], 1));
+    let parts = restarted.into_parts();
+    assert_eq!((parts.recorded, parts.late), (vec![own(), late], 1));
     let stranger = Pair {
         key: crate::failover::records::attachment_key(3).unwrap(),
         ..late
@@ -3546,7 +4100,7 @@ fn the_restart_holds_admit_a_late_register_under_an_ended_key() {
                 assert_eq!(card.log, ARM, "{registrant:?}");
                 assert_eq!(card.preempted, [third.key], "{registrant:?}");
                 assert_eq!(shard_now(&store).attempts, 5, "{registrant:?}");
-                let (_, _, (admitted, _), _, _, _) = restarted.into_parts();
+                let admitted = restarted.into_parts().recorded;
                 assert!(admitted.contains(&registrant), "{admitted:?}");
                 continue;
             };
@@ -3662,9 +4216,8 @@ fn a_host_attached_again_after_its_entry_went_restarts() {
 
 /// A holder under a dropped ended key at Report #1 refuses `NotHolding(ForeignHolder)` with the flip, as an unrecorded
 /// holder does, and stops at Report #1 with no bump. A pair still recorded for a format-3 ended entry that holds is a
-/// recorded pair of another host, which the lineage arm preempts as the takeover preempts an ended predecessor's
-/// recorded pair (SUPERSEDED-TENURE-PREEMPT): after its own bump the restart preempts that entry's key and reaches the
-/// fencing boundary, and the pair stays among the ended pairs the tenure carries.
+/// recorded pair of another host with neither a live attach nor a fence mark, so the restart holds at Report #1 with
+/// `Unfenced`, returns `None` for the flip, and preserves the shard record.
 #[test]
 fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
     let (dropped, late) = with_ended_late();
@@ -3681,7 +4234,11 @@ fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
             crate::failover::records::Registration::Ended,
             Some((Check::NotHolding(NotSole::ForeignHolder), flip)),
         ),
-        (kept, crate::failover::records::Registration::Recorded, None),
+        (
+            kept,
+            crate::failover::records::Registration::Recorded,
+            Some((Check::Unfenced, None)),
+        ),
     ] {
         assert_eq!(record.registrant(&late), class);
         let store = store(shard_record(4), record);
@@ -3702,7 +4259,7 @@ fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
             assert_eq!(card.log, ARM, "{class:?}");
             assert_eq!(card.preempted, [late.key], "{class:?}");
             assert_eq!(shard_now(&store).attempts, 5, "{class:?}");
-            let (_, _, _, _, _, ended) = restarted.into_parts();
+            let ended = restarted.into_parts().ended;
             assert_eq!(&ended[..], [late], "{class:?}");
             continue;
         };
@@ -3711,6 +4268,78 @@ fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
         assert_eq!(card.log, FULL[..4], "{class:?}");
         assert_eq!(shard_now(&store).attempts, 4, "{class:?}");
     }
+}
+
+#[test]
+fn a_restart_refused_unfenced_preempts_its_holder_once_the_fence_has_marked_it() {
+    let (mut kept, late) = with_ended_late();
+    let holding = Host::new(host().get() + 7).unwrap();
+    kept.pairs.push(RecordedPair {
+        host: holding,
+        pair: late,
+        attach: 2,
+    });
+    let store = store(shard_record(4), kept);
+    let entries = vec![
+        Registrant {
+            cntlid: 1,
+            pair: own(),
+            holder: false,
+        },
+        holder(late, 2),
+    ];
+    let mut card = Card::new();
+    card.entries = entries.clone();
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    let read = Some(Target::of(&shard_record(4)));
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::Unfenced, None, read)
+    );
+    assert_eq!(card.log, FULL[..4]);
+    assert!(card.preempted.is_empty());
+    assert_eq!(shard_now(&store).attempts, 4);
+    crate::failover::takeover::tests::rewrite_volume(&store, |volume| {
+        volume.push(EventKind::Detach, holding, ERA).unwrap();
+    });
+    let mut card = Card::new();
+    card.entries = entries;
+    let restarted = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .expect("the lineage arm preempts the marked holder");
+    assert!(restarted.lineage());
+    assert_eq!(card.preempted, [late.key]);
+    assert_eq!(shard_now(&store).attempts, 5);
+}
+
+#[test]
+fn a_recorded_ended_holder_that_report_2_shows_refuses_recorded_holder_at_the_bumped_target() {
+    let (mut kept, late) = with_ended_late();
+    let holding = Host::new(host().get() + 7).unwrap();
+    kept.pairs.push(RecordedPair {
+        host: holding,
+        pair: late,
+        attach: 2,
+    });
+    let store = store(shard_record(4), kept);
+    let mut card = Card::new();
+    card.fault = Some(Fault::PreemptLeaves(|entries| {
+        let (_, late) = with_ended_late();
+        entries.iter_mut().for_each(|entry| entry.holder = false);
+        entries.push(holder(late, 2));
+    }));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    let bumped = Some(Target::of(&shard_now(&store)));
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::RecordedHolder, None, bumped)
+    );
+    assert_eq!(card.log, FULL);
+    assert_eq!(shard_now(&store).attempts, 5);
 }
 
 /// Under `N_reg` below the reservation limits, a Report #1 whose count the own pair and a late Register under an ended
@@ -4197,6 +4826,37 @@ fn a_restart_issues_the_same_requests_and_commands_whatever_the_tally_holds() {
     );
 }
 
+/// `Plant::StartBeforeRecords` adds one start and takes none away. On passing records the unarmed restart starts its
+/// device behind its volume read and its shard read, and the armed restart issues one start ahead of both reads
+/// and then every request and command of the unarmed restart in their order, its start behind the reads among
+/// them, with the unarmed restart's result, shard record and log writes.
+#[test]
+fn the_planted_early_start_precedes_the_record_reads_and_the_whole_unarmed_restart() {
+    use crate::storage::store::sim::Request;
+    let run = || restart_over_a_tally(shard_record(4), &[], false, false);
+    let unarmed = run();
+    let armed = with_plant(Plant::StartBeforeRecords, run);
+    assert!(unarmed.result.is_ok(), "{:?}", unarmed.result);
+    let start = Request::Device("start");
+    assert_eq!(
+        unarmed.requests[..3],
+        [
+            Request::Read(Key::Volume(volume_id())),
+            Request::Read(Key::Shard(shard())),
+            start.clone(),
+        ],
+        "the unarmed restart starts its device behind its volume read and its shard read"
+    );
+    assert_eq!(unarmed.commands, FULL);
+    let mut expected = unarmed;
+    expected.requests.insert(0, start);
+    expected.commands.insert(0, "start");
+    assert_eq!(
+        armed, expected,
+        "the armed restart is one start and then the unarmed restart"
+    );
+}
+
 /// The record `volume_record` becomes once the own entry 0 ended, its pair dropped, the entry went gone and another
 /// host attached at entry 1 with its instance bound, the history a successor's tenure writes; with `shed` the gone
 /// entry has also left the record. Each step is a successor of the one before.
@@ -4358,7 +5018,7 @@ fn served_poll(
         &restart_holder(),
         target,
         own(),
-        Err(NotSole::Unreadable),
+        Err(crate::storage::PolledRefusal::UNREADABLE),
         &reads,
         sent_at,
     )

@@ -1,11 +1,13 @@
 //! The zone loop reads sealed host reports, the zone's instance listing and its volume listing through these
-//! traits, requests attachments through [`Attacher`] and hands planned requests to owner hosts through
-//! [`RequestSink`]. The instance and volume sources return `Unlisted` when any page of a listing fails, so a listing
-//! is whole or absent.
+//! traits, requests attachments through [`Attacher`], hands planned requests to owner hosts through
+//! [`RequestSink`] and reads its clock through [`Elapsed`]. The instance and volume sources return `Unlisted` when
+//! any page of a listing fails, so a listing is whole or absent.
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::planned::REQUEST_LEN;
-use crate::failover::reconcile::{Detachable, Relisted};
+use crate::failover::reconcile::{
+    DeposedInstance, Detachable, DisplacedInstance, Leftover, Relisted,
+};
 use crate::failover::records::{Host, Layout, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, ListedVolumeState, VolumeCondition};
@@ -24,6 +26,8 @@ pub trait ReportSource {
     /// An implementation returns at most `report::MAX_LEN + 1` bytes, so the caller tells an oversized publication
     /// from one of exactly `report::MAX_LEN` bytes.
     ///
+    /// `ReportSource::latest` uses the host's publication order.
+    ///
     /// # Errors
     ///
     /// [`Unreachable`] when the medium gave no answer.
@@ -38,6 +42,13 @@ pub trait InstanceSource {
     /// [`Unlisted`] when the source gave no complete listing: a page failed or was unreadable, or the source refused
     /// `zone` before any request.
     fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted>;
+
+    /// `late` returns true if the caller's loop paused before the last [`InstanceSource::instances`] call returned
+    /// and the pause exceeded the source's bound. A late listing starts every dwell anew (LISTING-FRESH in
+    /// `zone_loop::evidence`).
+    fn late(&mut self) -> bool {
+        false
+    }
 }
 
 /// One volume row of a zone listing: its state and status, the instance ID of every attachment record, in
@@ -84,6 +95,23 @@ pub trait VolumeSource {
     /// [`Unlisted`] when the source gave no complete listing: a page failed or was unreadable, or the source refused
     /// `zone` before any request.
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted>;
+
+    /// The attachment sightings of the last [`VolumeSource::volumes`] call, where that call returned [`Unlisted`]:
+    /// for each row whose volume and attachment records it read before it refused the listing, the row's volume and
+    /// attachment entries, with a row that reads `in-use` and no attachment record as one empty entry, an attachment
+    /// whose instance cannot be read.
+    /// A sighting shows an attachment whatever the listing's completeness (SIGHTING-RESETS in `zone_loop::reclaim`).
+    /// The call takes the sightings, so a second call returns none, and a source that keeps none returns none.
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        Vec::new()
+    }
+
+    /// `late` returns true if the caller's loop paused before the last [`VolumeSource::volumes`] call returned and
+    /// the pause exceeded the source's bound. A late listing starts every error run anew (LISTING-FRESH in
+    /// `zone_loop::evidence`).
+    fn late(&mut self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,12 +147,16 @@ pub trait Attacher {
     fn detach(&mut self, witness: Witness<'_>) -> DetachReply;
 }
 
-/// The witness a detach request takes: an ended entry with no recorded pair ([`Detachable`]), or a gone entry whose
-/// instance no attach or ended entry of the volume record binds ([`Relisted`]).
+/// The witness a detach request takes: an ended entry the record leaves unpaired ([`Detachable`]), a gone entry whose
+/// instance falls outside the volume record's attach and ended bindings ([`Relisted`]), a displaced instance
+/// ([`DisplacedInstance`]), [`DeposedInstance`], or an instance that [`Leftover`] identifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Witness<'a> {
     Ended(&'a Detachable),
     Relisted(&'a Relisted),
+    Displaced(DisplacedInstance<'a>),
+    Deposed(DeposedInstance<'a>),
+    Leftover(&'a Leftover),
 }
 
 impl Witness<'_> {
@@ -132,6 +164,9 @@ impl Witness<'_> {
         match self {
             Self::Ended(witness) => witness.volume(),
             Self::Relisted(witness) => witness.volume(),
+            Self::Displaced(witness) => witness.volume(),
+            Self::Deposed(witness) => witness.volume(),
+            Self::Leftover(witness) => witness.volume(),
         }
     }
 
@@ -139,6 +174,9 @@ impl Witness<'_> {
         match self {
             Self::Ended(witness) => witness.instance(),
             Self::Relisted(witness) => witness.instance(),
+            Self::Displaced(witness) => witness.instance(),
+            Self::Deposed(witness) => witness.instance(),
+            Self::Leftover(witness) => witness.instance(),
         }
     }
 }
@@ -163,4 +201,25 @@ pub enum Delivery {
 /// `deliver` returns `Delivery::Unknown` on a transport error or timeout.
 pub trait RequestSink {
     fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery;
+}
+
+/// `ZoneLoop::actuate` reads the clock on entry and before each provider call.
+pub trait Elapsed {
+    /// Microseconds on the clock that supplies each survey's `now_us`. The clock belongs to one run of the
+    /// process, never steps back and counts suspended time, as `CLOCK_BOOTTIME` does. A failed read returns `None`.
+    fn elapsed_us(&mut self) -> Option<u64>;
+}
+
+impl<C: Elapsed + ?Sized> Elapsed for &mut C {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        (**self).elapsed_us()
+    }
+}
+
+/// A test world's clock stands at one reading through an actuation.
+#[cfg(test)]
+impl Elapsed for u64 {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        Some(*self)
+    }
 }

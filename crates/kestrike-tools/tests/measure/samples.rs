@@ -143,7 +143,7 @@ fn row(values: &[Value], line: usize) -> Result<Row, String> {
     };
     let outcome = text(&values[6], line, "the outcome")?;
     let outcomes: &[&str] = match get {
-        true => &["hit", "miss", "refused", "error"],
+        true => &["hit", "miss", "refused", "error", "mismatched"],
         false => &["acked", "refused", "error"],
     };
     if !outcomes.contains(&outcome) {
@@ -567,6 +567,7 @@ const FAULTS: &[(&[(&str, &str)], &str)] = &[
     (&[(REFILL_END, "{\"phase\":\"refill\",\"end_us\":12300000}\n")], "line 46: refill ends before it begins"),
     (&[(r#"5000890,"fill",0,1048576,"acked"]"#, r#"5000890,"fill",0,1048576]"#)], "line 3: a row holds 6 columns, not 7"),
     (&[(r#"[5000000,5000000,5000890,"fill",0,1048576,"acked"]"#, r#"[5000000,5000000,5000890,"fill",0,1048576,"hit"]"#)], r#"line 3: "hit" is no outcome of a fill"#),
+    (&[(r#"[5000000,5000000,5000890,"fill",0,1048576,"acked"]"#, r#"[5000000,5000000,5000890,"fill",0,1048576,"mismatched"]"#)], r#"line 3: "mismatched" is no outcome of a fill"#),
     (&[(r#"[5000000,5000000,5000890,"fill",0,1048576,"acked"]"#, r#"[5000000,5000000,5000890,"get",0,1048576,"miss"]"#)], "line 3: load holds a get"),
     (&[("[5000000,5000000,5000890,", "[5000000.5,5000001,5000890,")], r#"line 3: intended_us is Decimal("5000000.5"), no integer"#),
     (&[("[5000010,5000010,5000900,", "[5000009,5000010,5000900,")], "line 4: a closed loop issues a row at its intended time"),
@@ -631,6 +632,10 @@ fn each_fault_planted_in_the_golden_samples_file_fails_its_own_check() {
             "{fault}, where the plant is {expected}"
         );
     }
+    let error = r#"11200334,"get",4,1048576,"error"]"#;
+    assert_eq!(golden.matches(error).count(), 1);
+    let mismatched = golden.replacen(error, r#"11200334,"get",4,1048576,"mismatched"]"#, 1);
+    assert_eq!(checked(&mismatched), Ok(()), "a get may end mismatched");
     let still = retimed(&golden, "load", |_, _| [5_000_000; 3], None);
     let fault = "line 2: load holds 0 rows in flight at most, not the concurrency of 2".to_owned();
     assert_eq!(checked(&still), Err(fault));

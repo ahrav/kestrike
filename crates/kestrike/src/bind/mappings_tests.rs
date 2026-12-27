@@ -77,7 +77,17 @@ pub(crate) fn eni(next_hops: usize) -> EniBinding {
     }
 }
 
-/// Owner and client files round-trip: the controller with the ENI, the ENI alone with no or several next hops, and empty network lists.
+/// `text` with its one `from` replaced by `to`.
+pub(crate) fn replaced_once(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(
+        text.matches(from).count(),
+        1,
+        "premise: the record holds {from:?} once: {text}"
+    );
+    text.replace(from, to)
+}
+
+/// Owner and client files round-trip: the controller with the ENI, the ENI alone with no or several next hops, and an empty route list.
 #[test]
 fn owner_and_client_files_round_trip() {
     let dir = scratch("sections");
@@ -92,7 +102,7 @@ fn owner_and_client_files_round_trip() {
     quiet.net = NetState {
         mtu: NonZeroU32::new(1500).unwrap(),
         up: false,
-        addresses: Vec::new(),
+        addresses: vec!["10.0.1.5/24".into()],
         routes: Vec::new(),
     };
     quiet.next_hops.clear();
@@ -140,6 +150,10 @@ fn incomplete_sections_are_refused() {
             good.replace("eni.mac=0a:11:22:33:44:55", "eni.mac=0a:11"),
             "eni.mac",
         ),
+        (
+            good.replace("eni.ipv4=10.0.1.5", "eni.ipv4=10.0.1"),
+            "eni.ipv4",
+        ),
         (good.replace("@0a:00:00:00:01:00", "@zz"), "eni.next_hops"),
         (
             good.replace("eni.original_driver=ena", "eni.original_driver=e/na"),
@@ -158,12 +172,456 @@ fn incomplete_sections_are_refused() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// The next hops read from a valid owner file whose `eni.next_hops` value is `hops` in place of the two next
+/// hops the writer recorded, every other line as the writer left it.
+fn read_with_next_hops(
+    name: &str,
+    hops: &str,
+) -> Result<Vec<(std::net::Ipv4Addr, [u8; 6])>, MappingsError> {
+    let dir = scratch(name);
+    let path = dir.join("mappings");
+    let mut owner = sample(None);
+    owner.eni = Some(eni(2));
+    owner.write(&path).unwrap();
+    let good = fs::read_to_string(&path).unwrap();
+    let written = "eni.next_hops=10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:01";
+    assert!(
+        good.contains(written),
+        "premise: the valid text records its two next hops: {good}"
+    );
+    fs::write(
+        &path,
+        good.replace(written, &format!("eni.next_hops={hops}")),
+    )
+    .unwrap();
+    let read = Mappings::read(&path);
+    fs::remove_dir_all(dir).unwrap();
+    read.map(|read| read.eni.expect("the file records its ENI").next_hops)
+}
+
+/// The all-zero MAC names no station. A file that records it as a peer's next hop is refused naming the field:
+/// the start's stations would address every datagram to that peer to it.
+#[test]
+fn a_next_hop_under_the_all_zero_mac_is_refused_naming_the_field() {
+    let hops = "10.0.1.9@00:00:00:00:00:00;10.0.1.10@0a:00:00:00:01:01";
+    let read = read_with_next_hops("zero-mac", hops);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+}
+
+/// A group MAC names every station of its group. The second peer's `0b:00:00:00:01:01` differs from the valid
+/// text's `0a:00:00:00:01:01` in the group bit alone, the lowest bit of the first byte, and the file that
+/// records it is refused naming the field. The first entry stands as the writer left it, so a decode that
+/// holds the first entry alone to the rule admits the file.
+#[test]
+fn a_next_hop_under_a_group_mac_is_refused_naming_the_field() {
+    let hops = "10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0b:00:00:00:01:01";
+    let read = read_with_next_hops("group-mac", hops);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+}
+
+/// One peer address recorded under two MACs names two stations for one peer, and the start's stations would
+/// take the first in the file's order with no line said. The first peer's pair repeats as it stood, which the
+/// read admits; the second peer, `10.0.1.10`, then stands under the first peer's MAC, and the file is refused
+/// naming the field. The MAC is one the file already holds and the address is not the first, so a decode that
+/// asks whether it has seen the MAC at all, or that keeps the first address alone, admits the file.
+#[test]
+fn a_peer_address_under_two_macs_is_refused_naming_the_field() {
+    let hops = "10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:01;10.0.1.9@0a:00:00:00:01:00;\
+                10.0.1.10@0a:00:00:00:01:00";
+    let read = read_with_next_hops("two-macs", hops);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+}
+
+/// The binder resolves one MAC for each hop address: a peer's own address inside the ENI's subnet, the
+/// subnet's router for every peer outside it. `10.0.2.7` and `10.0.3.8` both lie outside `10.0.1.0/24` and
+/// leave through `10.0.1.1`, so a file that gives them two MACs names two stations for one hop, and it is
+/// refused naming the field. Each address stands once and each MAC names one station, so a decode that holds
+/// one MAC for each peer address admits the file.
+#[test]
+fn two_peers_behind_the_router_under_two_macs_are_refused_naming_the_field() {
+    let hops = "10.0.2.7@0a:00:00:00:01:00;10.0.3.8@0a:00:00:00:01:01";
+    let read = read_with_next_hops("router-two-macs", hops);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+}
+
+/// Two peers behind the router under the router's one MAC are read as written. A peer of the subnet beside a
+/// peer behind the router keeps a MAC of its own, since its hop is its own address: a decode that held every
+/// next hop of a file to one MAC, or to the router's, refuses the second text.
+#[test]
+fn peers_behind_the_router_share_its_mac_and_a_peer_of_the_subnet_keeps_its_own() {
+    let (router, own) = ([0x0a, 0, 0, 0, 1, 0], [0x0a, 0, 0, 0, 1, 1]);
+    let shared = "10.0.2.7@0a:00:00:00:01:00;10.0.3.8@0a:00:00:00:01:00";
+    assert_eq!(
+        read_with_next_hops("router-one-mac", shared).unwrap(),
+        [
+            ([10, 0, 2, 7].into(), router),
+            ([10, 0, 3, 8].into(), router)
+        ]
+    );
+    let beside = "10.0.1.9@0a:00:00:00:01:01;10.0.2.7@0a:00:00:00:01:00";
+    assert_eq!(
+        read_with_next_hops("router-and-subnet", beside).unwrap(),
+        [([10, 0, 1, 9].into(), own), ([10, 0, 2, 7].into(), router)]
+    );
+}
+
+/// The read admits what the writer returns: a pair that repeats with its MAC, as for a peer requested twice,
+/// and one MAC under two addresses, as for two peers behind one gateway. The entries are read in the file's
+/// order, each repeat as an entry of its own: the first pair twice side by side, and once more behind the
+/// second peer in another spelling of the same six bytes, `0:0:0:0:1:0`, since the read compares a peer's
+/// MACs as bytes. The gateway's MAC, `00:00:00:00:01:00`, names one station under a first byte of zero: it
+/// differs from the refused all-zero MAC in one byte.
+#[test]
+fn a_repeated_pair_and_one_mac_under_two_addresses_are_read_in_the_file_s_order() {
+    let hops = "10.0.1.9@00:00:00:00:01:00;10.0.1.9@00:00:00:00:01:00;10.0.1.10@00:00:00:00:01:00;\
+                10.0.1.9@0:0:0:0:1:0";
+    let read = read_with_next_hops("admitted-hops", hops).unwrap();
+    let gateway = [0, 0, 0, 0, 1, 0];
+    assert_eq!(
+        read,
+        [
+            ([10, 0, 1, 9].into(), gateway),
+            ([10, 0, 1, 9].into(), gateway),
+            ([10, 0, 1, 10].into(), gateway),
+            ([10, 0, 1, 9].into(), gateway),
+        ]
+    );
+}
+
+/// A peer at the address of the subnet's router, `10.0.1.1` in `10.0.1.0/24`, is its own hop, and that address
+/// is the hop of every peer outside the subnet. So a file that gives it one MAC and a peer behind the router
+/// another names two stations for one hop address and is refused naming the field, and a file that gives the
+/// two one MAC is read as written. A decode that holds the peers outside the subnet to one MAC, and each peer
+/// of the subnet to its own, admits the first text.
+#[test]
+fn a_peer_at_the_router_s_own_address_shares_the_hop_of_the_peers_behind_the_router() {
+    let two = "10.0.1.1@0a:00:00:00:01:00;10.0.2.7@0a:00:00:00:01:01";
+    let read = read_with_next_hops("router-address-two-macs", two);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+    let router = [0x0a, 0, 0, 0, 1, 0];
+    let one = "10.0.1.1@0a:00:00:00:01:00;10.0.2.7@0a:00:00:00:01:00";
+    assert_eq!(
+        read_with_next_hops("router-address-one-mac", one).unwrap(),
+        [
+            ([10, 0, 1, 1].into(), router),
+            ([10, 0, 2, 7].into(), router)
+        ]
+    );
+}
+
+/// A start addresses each peer to the MAC of the first next hop the record holds under the peer's address
+/// (`native::stations`), and over the next hops of a file the read admits that MAC is the address's
+/// only one. The text holds a peer of the subnet under a MAC of its own beside two peers behind the router, at
+/// two addresses, under the router's MAC, and then the peer of the subnet once more. The second routed peer's
+/// MAC and the repeat's are spelled in uppercase, which the read takes as the same bytes. The start is given
+/// the three peers in another order than the file's, so stations paired with the recorded MACs by position
+/// would address each peer to another's.
+#[test]
+fn a_start_s_stations_send_each_peer_to_the_one_mac_the_read_admits_for_its_address() {
+    let (own, router) = ([0x0a, 0, 0, 0, 1, 1], [0x0a, 0, 0, 0, 1, 0]);
+    let hops = "10.0.1.9@0a:00:00:00:01:01;10.0.2.7@0a:00:00:00:01:00;10.0.3.8@0A:00:00:00:01:00;\
+                10.0.1.9@0A:00:00:00:01:01";
+    let read = read_with_next_hops("stations", hops).unwrap();
+    assert_eq!(
+        read,
+        [
+            ([10, 0, 1, 9].into(), own),
+            ([10, 0, 2, 7].into(), router),
+            ([10, 0, 3, 8].into(), router),
+            ([10, 0, 1, 9].into(), own),
+        ]
+    );
+    let mut record = sample(None);
+    let mut binding = eni(0);
+    binding.next_hops = read;
+    record.eni = Some(binding);
+    let peers = [
+        ([10, 0, 3, 8].into(), 9100),
+        ([10, 0, 1, 9].into(), 9200),
+        ([10, 0, 2, 7].into(), 9300),
+    ];
+    let (_, sent) = crate::native::stations(&record, 7000, &peers).unwrap();
+    let addressed: Vec<_> = sent
+        .iter()
+        .map(|station| (station.ip, station.port, station.mac))
+        .collect();
+    assert_eq!(
+        addressed,
+        [
+            ([10, 0, 3, 8], 9100, router),
+            ([10, 0, 1, 9], 9200, own),
+            ([10, 0, 2, 7], 9300, router),
+        ]
+    );
+}
+
+/// A client's record, the ENI alone, and an owner's, the ENI beside a controller, each with one next hop. Under
+/// a second next hop, the sample's two peers would stand behind the router of a changed subnet under two MACs,
+/// and the next hops' rule would refuse a row ahead of the ENI's own fields.
+fn layouts() -> [(&'static str, Mappings); 2] {
+    let mut owner = sample(None);
+    owner.eni = Some(eni(1));
+    let mut client = owner.clone();
+    client.nvme = None;
+    [("a client's record", client), ("an owner's record", owner)]
+}
+
+/// The line of the one address the record fixture's ENI saves, as the encoder writes it.
+const SAVED: &str = "eni.addresses=10.0.1.5/24 brd 10.0.1.255 metric 1003 noprefixroute\n";
+
+/// The texts a row replaces in a record's text, each with its replacement.
+type Replaced<'a> = &'a [(&'a str, &'a str)];
+
+/// What `Mappings::read` and `OwnerLock::mappings` each make of one file: the encoder's text of `record` with
+/// each line of `edits` replaced by the text beside it. An answer is `as written` for a read equal to
+/// `written`, the field a `Format` refusal names, or what else the read returned.
+fn read_by_both(
+    record: &Mappings,
+    edits: &[(&str, String)],
+    written: &Mappings,
+) -> [(&'static str, String); 2] {
+    let _live = Live::enter();
+    let dir = scratch("both-reads");
+    let path = dir.join("mappings");
+    record.write(&path).unwrap();
+    let mut text = fs::read_to_string(&path).unwrap();
+    for (line, replacement) in edits {
+        text = replaced_once(&text, line, replacement);
+    }
+    fs::write(&path, &text).unwrap();
+    let answer = |read: Result<Mappings, MappingsError>| match read {
+        Ok(read) if read == *written => "as written".to_owned(),
+        Ok(read) => format!("admitted as {read:?}"),
+        Err(MappingsError::Format(field)) => field.to_owned(),
+        Err(other) => format!("{other:?}"),
+    };
+    let by_path = answer(Mappings::read(&path));
+    let held = OwnerLock::acquire(&dir).unwrap();
+    let locked = answer(held.mappings());
+    drop(held);
+    fs::remove_dir_all(dir).unwrap();
+    [("Mappings::read", by_path), ("OwnerLock::mappings", locked)]
+}
+
+/// A record's `eni.ipv4` is an address the ENI can hold in the subnet `eni.cidr` records: one inside that
+/// subnet that is none of the unspecified address, a loopback address, a multicast address and the limited
+/// broadcast address. Each row replaces those two lines, and
+/// the record's one saved address by the row's own so that the saved addresses hold it and the answer turns on
+/// the address in its subnet alone,
+/// in the encoder's text of a client's and of an owner's record, and the read by the file's path and the read
+/// under the owner lock answer alike over the same bytes. `0.0.0.0` lies in `0.0.0.0/24` and is unspecified,
+/// `233.252.0.1` lies in `233.252.0.0/24` and is multicast, `127.0.0.1` lies in `127.0.0.0/8` and is a
+/// loopback address, `255.255.255.255` lies in `255.255.255.0/24` and is the limited broadcast address, and
+/// `198.51.100.5` is of none of the four classes and lies outside `192.0.2.0/24`: each is refused naming the
+/// field. `192.0.2.5` in `192.0.2.0/24` is read as written, and so
+/// are that subnet's network address `192.0.2.0` and its broadcast address `192.0.2.255`, which the rule does
+/// not refuse for being one of the two. A decode that holds the address to its subnet alone admits the four
+/// rows of a refused class, one that holds it to the four classes alone admits the row outside its subnet, one
+/// that leaves out one class's test admits that class's row, and one that also refused a subnet's
+/// network or broadcast address refuses one of the last two.
+#[test]
+fn an_eni_address_that_is_unspecified_multicast_or_outside_its_recorded_subnet_is_refused_by_both_reads()
+ {
+    let rows = [
+        ("0.0.0.0", "0.0.0.0/24", None),
+        ("233.252.0.1", "233.252.0.0/24", None),
+        ("198.51.100.5", "192.0.2.0/24", None),
+        ("127.0.0.1", "127.0.0.0/8", None),
+        ("255.255.255.255", "255.255.255.0/24", None),
+        ("192.0.2.5", "192.0.2.0/24", Some([192, 0, 2, 5])),
+        ("192.0.2.0", "192.0.2.0/24", Some([192, 0, 2, 0])),
+        ("192.0.2.255", "192.0.2.0/24", Some([192, 0, 2, 255])),
+    ];
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        for (ipv4, cidr, admitted) in rows {
+            let mut written = record.clone();
+            let binding = written.eni.as_mut().unwrap();
+            let address = std::net::Ipv4Addr::from(admitted.unwrap_or([192, 0, 2, 5]));
+            binding.eni.ipv4 = address;
+            binding.eni.cidr = ([192, 0, 2, 0].into(), 24);
+            binding.net.addresses = vec![format!("{address}/24")];
+            let expected = match admitted {
+                Some(_) => "as written",
+                None => "eni.ipv4",
+            };
+            let edits = [
+                ("eni.ipv4=10.0.1.5\n", format!("eni.ipv4={ipv4}\n")),
+                ("eni.cidr=10.0.1.0/24\n", format!("eni.cidr={cidr}\n")),
+                (SAVED, format!("eni.addresses={ipv4}/24\n")),
+            ];
+            for (reader, answer) in read_by_both(&record, &edits, &written) {
+                if answer != expected {
+                    wrong.push(format!("{ipv4} in {cidr}, {layout}, {reader}: {answer}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the address in its CIDR, the layout, the reader: its answer) {wrong:#?}"
+    );
+}
+
+/// A record's `eni.ipv4` is one of the addresses its `eni.addresses` saves. A bind publishes its record only
+/// where the device's captured addresses hold the ENI's address, so a record whose saved list lacks it, an
+/// empty list among them, is one no bind wrote, and a start would send from an address the record does not
+/// show the ENI to hold. The encoder's text of a client's and of an owner's record holds `10.0.1.5` in
+/// `10.0.1.0/24` and saves that one address. With `eni.ipv4` alone replaced by `10.0.1.6`, inside the subnet
+/// and of no refused class, and with the saved list alone emptied, the read by the file's path and the read
+/// under the owner lock each refuse the record naming `eni.ipv4`. With the address and its saved address both
+/// replaced by `10.0.1.6` the record is read as written, so the address's change alone is no ground of the
+/// refusal. A decode that holds the address to its subnet and its classes alone admits the first two rows.
+#[test]
+fn an_eni_address_that_the_record_s_saved_addresses_lack_is_refused_by_both_reads() {
+    let address = ("eni.ipv4=10.0.1.5\n", "eni.ipv4=10.0.1.6\n");
+    let moved = "eni.addresses=10.0.1.6/24 brd 10.0.1.255 metric 1003 noprefixroute\n";
+    let rows: [(&str, Replaced<'_>, bool); 3] = [
+        (
+            "the address changed beside its saved address",
+            &[address],
+            false,
+        ),
+        (
+            "the saved list emptied",
+            &[(SAVED, "eni.addresses=\n")],
+            false,
+        ),
+        (
+            "the address and its saved address changed together",
+            &[address, (SAVED, moved)],
+            true,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let mut written = record.clone();
+        let binding = written.eni.as_mut().unwrap();
+        binding.eni.ipv4 = [10, 0, 1, 6].into();
+        binding.net.addresses = vec!["10.0.1.6/24 brd 10.0.1.255 metric 1003 noprefixroute".into()];
+        for (row, edits, admitted) in rows {
+            let expected = if admitted { "as written" } else { "eni.ipv4" };
+            let edits: Vec<(&str, String)> = (edits.iter())
+                .map(|(from, to)| (*from, (*to).to_owned()))
+                .collect();
+            for (reader, answer) in read_by_both(&record, &edits, &written) {
+                if answer != expected {
+                    wrong.push(format!("{row}, {layout}, {reader}: {answer}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the row, the layout, the reader: its answer) {wrong:#?}"
+    );
+}
+
+/// A record's `eni.mac` names one station: it is neither all zeros nor a group address, which covers
+/// broadcast. Each row replaces that line alone in the encoder's text of a client's and of an owner's record,
+/// and the read by the file's path and the read under the owner lock answer alike over the same bytes. The
+/// all-zero MAC, the group MAC `01:00:5e:90:10:01` and the broadcast MAC are each refused naming the field;
+/// `00:00:5e:00:53:01` is read as written. A decode that refuses the all-zero MAC alone admits the second and
+/// the third row.
+#[test]
+fn an_eni_mac_that_names_no_single_station_is_refused_by_both_reads() {
+    let rows = [
+        ("00:00:00:00:00:00", "eni.mac"),
+        ("01:00:5e:90:10:01", "eni.mac"),
+        ("ff:ff:ff:ff:ff:ff", "eni.mac"),
+        ("00:00:5e:00:53:01", "as written"),
+    ];
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let mut written = record.clone();
+        written.eni.as_mut().unwrap().eni.mac = [0x00, 0x00, 0x5e, 0x00, 0x53, 0x01];
+        for (mac, expected) in rows {
+            let edits = [("eni.mac=0a:11:22:33:44:55\n", format!("eni.mac={mac}\n"))];
+            for (reader, answer) in read_by_both(&record, &edits, &written) {
+                if answer != expected {
+                    wrong.push(format!("{mac}, {layout}, {reader}: {answer}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the MAC, the layout, the reader: its answer) {wrong:#?}"
+    );
+}
+
 fn scratch(name: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(
         &super::fixture::temp_base(),
         &format!("mappings-{name}"),
         0o700,
     )
+}
+
+/// Removes the default ACL of `dir`. A directory's default ACL sets each new entry's mode in the process's
+/// mask's place, and a scratch directory inherits one from the base it is made under, so a case that holds a
+/// create in `dir` to the mask removes it first.
+///
+/// # Panics
+///
+/// If `dir` holds a NUL byte, or if the removal fails otherwise than by finding none (`ENODATA`, or `ENOTSUP`
+/// on a file system with no ACLs).
+fn remove_default_acl(dir: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let at = std::ffi::CString::new(dir.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    let removed = unsafe { libc::lremovexattr(at.as_ptr(), c"system.posix_acl_default".as_ptr()) };
+    let error = std::io::Error::last_os_error();
+    let absent = matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP));
+    assert!(removed == 0 || absent, "{}: {error}", dir.display());
+}
+
+/// Takes the owner's write bit from the mode a create asks for, through the process's mask, and establishes
+/// that the mask narrows a create in `dir`. A directory's default ACL sets each new entry's mode in the mask's
+/// place, and a scratch directory inherits one from the base it is made under, so the default ACL of `dir` is
+/// removed first ([`remove_default_acl`]). A file then created in `dir` at mode 0600, with no change of mode
+/// behind its create, must read mode 0400. Returns the earlier mask. The caller runs in a child of its own,
+/// since the mask is the whole process's.
+///
+/// # Panics
+///
+/// If `dir` holds a NUL byte, if the removal of the default ACL fails otherwise than by finding none
+/// (`ENODATA`, or `ENOTSUP` on a file system with no ACLs), or if the file created under the mask does not
+/// read mode 0400.
+pub(crate) fn narrowing_mask(dir: &std::path::Path) -> libc::mode_t {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    remove_default_acl(dir);
+    // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees the changed mask.
+    let earlier = unsafe { libc::umask(0o200) };
+    let probe = dir.join("unadjusted");
+    let created = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&probe)
+        .unwrap();
+    let mode = created.metadata().unwrap().mode() & 0o7777;
+    fs::remove_file(&probe).unwrap();
+    assert_eq!(
+        mode, 0o400,
+        "a create at mode 0600 under the mask, with no change of mode behind it"
+    );
+    earlier
 }
 
 #[test]
@@ -330,8 +788,6 @@ fn a_bare_file_name_syncs_the_current_directory() {
     });
 }
 
-/// After name validation, a record write attempts to unlink `<name>.tmp` before creating its staging file there.
-/// A write to `backup` can therefore unlink a record named `backup.tmp`, or `backup.TMP` in a case-folding directory.
 /// Each writer refuses a name ending in the suffix, in any ASCII case, with `InvalidInput` ahead of its first step.
 #[test]
 fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
@@ -401,6 +857,43 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
          text, the inode) of the entries at the name and at its staging name)"
     );
 
+    fn undeviced() -> Mappings {
+        Mappings {
+            nvme: None,
+            ..sample(None)
+        }
+    }
+    fn counted(dir: &Path) -> usize {
+        let entries: Result<Vec<_>, _> = fs::read_dir(dir).unwrap().collect();
+        entries.unwrap().len()
+    }
+    let encoders: [(&str, Writer); 2] = [
+        ("write", |dir, name| undeviced().write(&dir.join(name))),
+        ("write_in", |dir, name| {
+            undeviced().write_in(&HeldDirectory::open(dir)?, OsStr::new(name))
+        }),
+    ];
+    let seen = encoders.map(|(writer, write)| {
+        let dir = scratch("staging-name-unencoded");
+        let refusals = ["backup.tmp", "backup"].map(|name| {
+            write(&dir, name)
+                .map_err(|error| (error.kind(), error.to_string().contains("\".tmp\"")))
+        });
+        let entries = counted(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        (writer, refusals, entries)
+    });
+    let refusals = [
+        Err((ErrorKind::InvalidInput, true)),
+        Err((ErrorKind::InvalidInput, false)),
+    ];
+    assert_eq!(
+        seen,
+        [("write", refusals, 0), ("write_in", refusals, 0)],
+        "(the writer, a record with no device at a staging name and at a record's name: the error's kind \
+         and whether it names the suffix, the directory's entries)"
+    );
+
     let mut seen = Vec::new();
     let mut expected = Vec::new();
     for (writer, write) in writers {
@@ -416,18 +909,16 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
         ] {
             let dir = scratch("record-name");
             let written = write(&dir, name).map_err(|error| error.kind());
-            let names: Vec<_> = fs::read_dir(&dir)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect();
+            let entries = counted(&dir);
+            let named = fs::symlink_metadata(dir.join(name)).is_ok_and(|entry| entry.is_file());
             fs::remove_dir_all(&dir).unwrap();
-            seen.push((writer, name, written, names));
-            expected.push((writer, name, Ok(()), vec![name.into()]));
+            seen.push((writer, name, written, entries, named));
+            expected.push((writer, name, Ok(()), 1, true));
         }
     }
     assert_eq!(
         seen, expected,
-        "(the writer, the name, the write, the directory's entries)"
+        "(the writer, the name, the write, the directory's entries, a regular file answers the name)"
     );
 
     let dir = scratch("absent-parent");
@@ -452,6 +943,119 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
     );
 }
 
+/// A record's displaced name is its name with `.displaced` behind it. Each writer, and the watermark log's
+/// constructor, refuses a name whose ASCII bytes end in that suffix, by the match of the staging suffix: in
+/// any ASCII case, with bytes outside ASCII passed over and trailing periods dropped. The refusal is
+/// `InvalidInput` ahead of the first step, with a text that holds the name and the suffix, and the entries at
+/// the name and at its staging name stand as they stood. No such name is a staging name: the staging reader
+/// maps none, so a staging sweep lists no entry under one. A name that holds the suffix's letters short of
+/// its end is a record's name and is written.
+#[test]
+fn a_record_name_ending_in_the_displaced_suffix_is_refused_ahead_of_every_step_and_is_no_staging_name()
+ {
+    use super::held_directory::HeldDirectory;
+    use super::mappings::staged_record;
+    use super::record_step::{SCRIPT, Script};
+    use crate::storage::store::FileLog;
+    use std::ffi::OsStr;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+    type Writer = fn(&Path, &str) -> std::io::Result<()>;
+    let writers: [(&str, Writer); 4] = [
+        ("write", |dir, name| sample(None).write(&dir.join(name))),
+        ("write_kept", |dir, name| {
+            Mappings::write_kept(&dir.join(name), b"written").map(drop)
+        }),
+        ("write_bytes_in", |dir, name| {
+            let held = HeldDirectory::open(dir)?;
+            Mappings::write_bytes_in(&held, OsStr::new(name), b"written")
+        }),
+        ("FileLog::new", |dir, name| {
+            FileLog::new(dir.join(name)).map(drop)
+        }),
+    ];
+    let kept = |entry: &Path| {
+        let inode = fs::symlink_metadata(entry).ok().map(|meta| meta.ino());
+        (fs::read_to_string(entry).ok(), inode)
+    };
+    let displaced = [
+        "backup.displaced",
+        "backup.DISPLACED",
+        "backup.diSplaced",
+        "backup.tmp.displaced",
+        ".displaced",
+        "backup.dis\u{ad}placed",
+        "backup.displaced\u{200b}",
+        "backup\u{e9}.DISPLACED",
+        "backup.displaced.",
+        "backup.DISPLACED..",
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (writer, write) in writers {
+        for name in displaced {
+            let dir = scratch("displaced-name");
+            let entries = [dir.join(name), dir.join(format!("{name}.tmp"))];
+            for entry in &entries {
+                fs::write(entry, b"kept").unwrap();
+            }
+            let before = entries.each_ref().map(|entry| kept(entry));
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(|_| {}),
+            }));
+            let written = write(&dir, name);
+            let reached = SCRIPT.take().unwrap().reached.len();
+            let after = entries.each_ref().map(|entry| kept(entry));
+            fs::remove_dir_all(&dir).unwrap();
+            let named = written.as_ref().err().is_some_and(|error| {
+                let text = error.to_string();
+                text.contains(&format!("{name:?}")) && text.contains("\".displaced\"")
+            });
+            let kind = written.map_err(|error| error.kind());
+            seen.push((writer, name, kind, named, reached, after));
+            expected.push((writer, name, Err(ErrorKind::InvalidInput), true, 0, before));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the writer, the name, the write, the error names the name and the suffix, the steps reached, (the \
+         text, the inode) of the entries at the name and at its staging name)"
+    );
+    let staged = displaced.map(|name| staged_record(name.as_bytes()).is_some());
+    assert_eq!(staged, [false; 10], "no displaced name is a staging name");
+
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (writer, write) in &writers[..3] {
+        for name in [
+            "backup.displace",
+            "backup.displaced.bak",
+            "backup.displacedx",
+            "backupdisplaced",
+            "displaced",
+            "backup\u{e9}.displace",
+            "backup.displace.",
+        ] {
+            let dir = scratch("record-name");
+            let written = write(&dir, name).map_err(|error| error.kind());
+            let names: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            fs::remove_dir_all(&dir).unwrap();
+            seen.push((*writer, name, written, names));
+            expected.push((*writer, name, Ok(()), vec![name.into()]));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the writer, the name, the write, the directory's entries)"
+    );
+}
+
 #[test]
 fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
     use super::held_directory::HeldDirectory;
@@ -459,7 +1063,7 @@ fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
     use std::ffi::OsStr;
     use std::io::ErrorKind;
     use std::os::unix::ffi::OsStrExt;
-    let staging = OsStr::from_bytes(b"backup\xff.tmp");
+    let staging = OsStr::from_bytes(b"backup.t\xffmp\xff");
     let record = OsStr::from_bytes(b"backup\xff.tm");
     let mut seen = Vec::new();
     for held in [true, false] {
@@ -486,7 +1090,7 @@ fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
         "(through a held directory, the writes of the staging name and of the record's name, the entries)"
     );
     let logs = [staging, record].map(|name| {
-        FileLog::new(std::path::Path::new("state").join(name))
+        FileLog::new(std::env::temp_dir().join(name))
             .map(drop)
             .map_err(|error| error.kind())
     });
@@ -494,8 +1098,6 @@ fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
 }
 
 /// Reserving `.tmp` in every ASCII case keeps record names distinct from staging names.
-/// Writing `backup` attempts to unlink `backup.tmp` even when the directory is empty.
-/// Reserving staging names protects published records from another write's staging unlink.
 #[test]
 fn serial_writes_of_a_staging_name_and_of_its_record_leave_every_published_record_standing() {
     use super::held_directory::HeldDirectory;
@@ -551,24 +1153,18 @@ fn a_write_whose_lookup_is_interrupted_past_its_retries_returns_eintr_with_the_n
  {
     use super::held_directory::{HeldDirectory, INTERRUPTED};
     use super::record_step::{RecordStep, SCRIPT, Script};
-    use super::{Unconfirmed, Unsynced};
+    use super::{LINKED, Unconfirmed, Unsynced};
     use std::ffi::OsStr;
     use std::io::ErrorKind;
     let (earlier, written) = ("the earlier record", "the written record");
     let rows = [
+        (RecordStep::Link, 9, Some(earlier), None, RecordStep::Link),
         (
-            RecordStep::FileSync,
-            9,
-            Some(earlier),
-            None,
-            RecordStep::FileSync,
-        ),
-        (
-            RecordStep::FileSync,
+            RecordStep::Link,
             18,
             Some(earlier),
             Some(written),
-            RecordStep::FileSync,
+            RecordStep::Link,
         ),
         (
             RecordStep::Rename,
@@ -584,11 +1180,14 @@ fn a_write_whose_lookup_is_interrupted_past_its_retries_returns_eintr_with_the_n
         let dir = scratch("interrupted-lookup");
         let held = HeldDirectory::open(&dir).unwrap();
         Mappings::write_bytes_in(&held, OsStr::new("record"), earlier.as_bytes()).unwrap();
+        if at == RecordStep::Link {
+            LINKED.set(Some(Box::new(move || INTERRUPTED.set(scripted))));
+        }
         SCRIPT.set(Some(Script {
             outcomes: Vec::new(),
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if step == at {
+                if step == at && step != RecordStep::Link {
                     INTERRUPTED.set(scripted);
                 }
             }),
@@ -642,7 +1241,7 @@ fn the_lock_reads_the_next_hops_of_the_longest_peer_list() {
             let octet = |place: usize| 100 + (at / place % 156) as u8;
             (
                 [octet(1), octet(156), octet(156 * 156), 255].into(),
-                [0xff; 6],
+                [0xfe; 6],
             )
         })
         .collect();
@@ -715,7 +1314,12 @@ fn ib_cidr_admission_every_mapping_prefix_reads_under_the_shared_rule() {
     let dir = scratch("cidr");
     let path = dir.join("mappings");
     let mut mappings = sample(None);
-    mappings.eni = Some(eni(1));
+    // `10.0.1.77` lies in `10.0.1.77/p` under every prefix, so the ENI's address stays inside each subnet a
+    // row records and the read's answer turns on the CIDR alone. The record saves that address.
+    let mut binding = eni(1);
+    binding.eni.ipv4 = [10, 0, 1, 77].into();
+    binding.net.addresses = vec!["10.0.1.77/24".into()];
+    mappings.eni = Some(binding);
     mappings.write(&path).unwrap();
     let good = fs::read_to_string(&path).unwrap();
     assert!(good.contains("eni.cidr=10.0.1.0/24\n"));
@@ -804,10 +1408,213 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Another file or a symbolic link takes the staging name behind the writer's last write, as its sync is reached.
-/// The writer matches the staging name to its own file between the sync and the rename, so the write refuses with
-/// `InvalidData` ahead of the rename step, the record keeps the bytes it held, and the entry at the staging name
-/// stays.
+/// A write of a record that holds a next hop the read refuses returns `InvalidInput` and leaves the record
+/// that stood at the path byte for byte: the encoder reads each record back through the read ahead of its
+/// install. Each refused record is the valid one changed in its next hops: the second hop under the all-zero
+/// MAC; that hop under its MAC with the group bit set; a third entry added, of the second hop's address under
+/// the first peer's MAC, with both entries left as they were; and both peers moved behind the router, each
+/// under the MAC it had.
+#[test]
+fn a_write_of_a_record_with_a_refused_next_hop_is_refused_and_the_standing_record_stays() {
+    let mut owner = sample(None);
+    owner.eni = Some(eni(2));
+    let change = |edit: fn(&mut Vec<(std::net::Ipv4Addr, [u8; 6])>)| {
+        let mut mappings = owner.clone();
+        edit(&mut mappings.eni.as_mut().unwrap().next_hops);
+        mappings
+    };
+    let refused = vec![
+        ("the all-zero MAC", change(|hops| hops[1].1 = [0; 6])),
+        ("a group MAC", change(|hops| hops[1].1[0] |= 1)),
+        (
+            "a peer address under two MACs",
+            change(|hops| hops.push((hops[1].0, hops[0].1))),
+        ),
+        (
+            "two peers behind the router under two MACs",
+            change(|hops| {
+                hops[0].0 = [10, 0, 2, 7].into();
+                hops[1].0 = [10, 0, 3, 8].into();
+            }),
+        ),
+    ];
+    let wrong = not_refused_over(&owner, refused);
+    assert!(
+        wrong.is_empty(),
+        "(the changed next hop, the write's answer, the standing record's bytes as they stood): {wrong:?}"
+    );
+}
+
+/// The rows of `refused` that `Mappings::write` does not refuse over `control` as it must: (the row, the write's
+/// answer, whether the standing record's bytes stayed) for each row whose answer is not `InvalidInput` or whose
+/// write changed the standing record. Ahead of each row `control` is written afresh and read back as itself,
+/// and its bytes are the standing record's, so a row's answer turns on no row before it.
+fn not_refused_over(
+    control: &Mappings,
+    refused: Vec<(&'static str, Mappings)>,
+) -> Vec<(&'static str, Result<(), std::io::ErrorKind>, bool)> {
+    let dir = scratch("refused-write");
+    let path = dir.join("mappings");
+    let mut wrong = Vec::new();
+    for (row, mappings) in refused {
+        control.write(&path).unwrap();
+        assert_eq!(
+            Mappings::read(&path).unwrap(),
+            *control,
+            "the control reads back as written"
+        );
+        let stood = fs::read(&path).unwrap();
+        let written = mappings.write(&path).map_err(|error| error.kind());
+        let kept = fs::read(&path).unwrap() == stood;
+        if written != Err(std::io::ErrorKind::InvalidInput) || !kept {
+            wrong.push((row, written, kept));
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+    wrong
+}
+
+/// A write of a record whose ENI address the read refuses returns `InvalidInput` and leaves the record that
+/// stood at the path byte for byte, a client's and an owner's alike: the encoder reads each record back
+/// through the read ahead of its install. The standing record holds `192.0.2.5` in `192.0.2.0/24`, which the
+/// writer admits and the read returns as written. Each refused record differs from it in the address, the one
+/// address it saves, which is that address, and its
+/// subnet alone: `0.0.0.0` in `0.0.0.0/24`, `233.252.0.1` in `233.252.0.0/24`, `198.51.100.5` beside
+/// `192.0.2.0/24`, `127.0.0.1` in `127.0.0.0/8`, and `255.255.255.255` in `255.255.255.0/24`.
+#[test]
+fn a_write_of_a_record_with_a_refused_eni_address_is_refused_and_the_standing_record_stays() {
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let addressed = |ipv4: [u8; 4], network: [u8; 4], prefix: u8| {
+            let mut mappings = record.clone();
+            let binding = mappings.eni.as_mut().unwrap();
+            binding.eni.ipv4 = ipv4.into();
+            binding.eni.cidr = (network.into(), prefix);
+            binding.net.addresses = vec![format!("{}/{prefix}", binding.eni.ipv4)];
+            mappings
+        };
+        let written = not_refused_over(
+            &addressed([192, 0, 2, 5], [192, 0, 2, 0], 24),
+            vec![
+                ("0.0.0.0 in 0.0.0.0/24", addressed([0; 4], [0; 4], 24)),
+                (
+                    "233.252.0.1 in 233.252.0.0/24",
+                    addressed([233, 252, 0, 1], [233, 252, 0, 0], 24),
+                ),
+                (
+                    "198.51.100.5 beside 192.0.2.0/24",
+                    addressed([198, 51, 100, 5], [192, 0, 2, 0], 24),
+                ),
+                (
+                    "127.0.0.1 in 127.0.0.0/8",
+                    addressed([127, 0, 0, 1], [127, 0, 0, 0], 8),
+                ),
+                (
+                    "255.255.255.255 in 255.255.255.0/24",
+                    addressed([255; 4], [255, 255, 255, 0], 24),
+                ),
+            ],
+        );
+        wrong.extend(written.into_iter().map(|row| (layout, row)));
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the layout, (the address in its CIDR, the write's answer, the standing record's bytes as they stood)): {wrong:?}"
+    );
+}
+
+/// A write of a record whose saved addresses lack the ENI's address returns `InvalidInput` and leaves the
+/// record that stood at the path byte for byte, a client's and an owner's alike. The standing record holds
+/// `10.0.1.5` and saves it. One refused record holds `10.0.1.6` beside that saved address; the other holds
+/// `10.0.1.5` and saves no address.
+#[test]
+fn a_write_of_a_record_whose_saved_addresses_lack_the_eni_s_address_is_refused_and_the_standing_record_stays()
+ {
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let changed = |edit: fn(&mut EniBinding)| {
+            let mut mappings = record.clone();
+            edit(mappings.eni.as_mut().unwrap());
+            mappings
+        };
+        let written = not_refused_over(
+            &record,
+            vec![
+                (
+                    "the address changed beside its saved address",
+                    changed(|binding| binding.eni.ipv4 = [10, 0, 1, 6].into()),
+                ),
+                (
+                    "the saved list emptied",
+                    changed(|binding| binding.net.addresses.clear()),
+                ),
+            ],
+        );
+        wrong.extend(written.into_iter().map(|row| (layout, row)));
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the layout, (the row, the write's answer, the standing record's bytes as they stood)): {wrong:?}"
+    );
+}
+
+/// A write of a record whose ENI MAC the read refuses returns `InvalidInput` and leaves the record that stood
+/// at the path byte for byte, a client's and an owner's alike. The standing record holds the MAC
+/// `00:00:5e:00:53:01`, which the writer admits and the read returns as written. Each refused record differs
+/// from it in the MAC alone: all zeros, the group MAC `01:00:5e:90:10:01`, and broadcast.
+#[test]
+fn a_write_of_a_record_with_a_refused_eni_mac_is_refused_and_the_standing_record_stays() {
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let under = |mac: [u8; 6]| {
+            let mut mappings = record.clone();
+            mappings.eni.as_mut().unwrap().eni.mac = mac;
+            mappings
+        };
+        let written = not_refused_over(
+            &under([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]),
+            vec![
+                ("00:00:00:00:00:00", under([0; 6])),
+                (
+                    "01:00:5e:90:10:01",
+                    under([0x01, 0x00, 0x5e, 0x90, 0x10, 0x01]),
+                ),
+                ("ff:ff:ff:ff:ff:ff", under([0xff; 6])),
+            ],
+        );
+        wrong.extend(written.into_iter().map(|row| (layout, row)));
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the layout, (the MAC, the write's answer, the standing record's bytes as they stood)): {wrong:?}"
+    );
+}
+
+#[test]
+fn a_staging_name_another_file_takes_behind_the_link_refuses_the_rename_and_both_files_stay() {
+    use super::Unconfirmed;
+    use super::mappings::LINKED;
+    let dir = scratch("taken-behind-link");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    Mappings::write_bytes(&path, b"the earlier record").unwrap();
+    let at = staging.clone();
+    LINKED.set(Some(Box::new(move || {
+        fs::remove_file(&at).unwrap();
+        fs::write(&at, b"another writer's file").unwrap();
+    })));
+    let written = Mappings::write_bytes(&path, b"the written record");
+    let left = (fs::read(&path).unwrap(), fs::read(&staging).unwrap());
+    fs::remove_dir_all(dir).unwrap();
+    let refused = written.map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+    let staged = Some(Unconfirmed::Staging);
+    assert_eq!(refused, Err((std::io::ErrorKind::InvalidData, staged)));
+    let kept = (
+        b"the earlier record".to_vec(),
+        b"another writer's file".to_vec(),
+    );
+    assert_eq!(left, kept, "(the record, the entry at the staging name)");
+}
+
 #[test]
 fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_its_bytes() {
     use super::record_step::{RecordStep, SCRIPT, Script};
@@ -834,8 +1641,7 @@ fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_
             outcomes: Vec::new(),
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if step == RecordStep::FileSync {
-                    fs::remove_file(&replace.0).unwrap();
+                if step == RecordStep::Link {
                     plant(&replace.0, &replace.1);
                 }
             }),
@@ -850,12 +1656,12 @@ fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_
         fs::remove_dir_all(dir).unwrap();
         assert_eq!(
             reached.last(),
-            Some(&(RecordStep::FileSync, None)),
+            Some(&(RecordStep::Link, None)),
             "{row}: the write synced its file and reached no rename"
         );
         assert_eq!(
-            written.map_err(|error| error.kind()),
-            Err(std::io::ErrorKind::InvalidData),
+            written.map_err(|error| (error.kind(), error.to_string().contains("\"record.tmp\""))),
+            Err((std::io::ErrorKind::AlreadyExists, true)),
             "{row}"
         );
         assert!(installed, "{row}: the record is a regular file");
@@ -1082,6 +1888,397 @@ fn a_directory_open_or_sync_that_fails_behind_the_install_gives_write_kept_the_u
     );
 }
 
+/// `write_kept_answered` composes the steps of `write_kept` in the same order and returns the written file
+/// beside the writer's answer. Over an untroubled write, a directory sync that fails, a look behind the
+/// rename that reads another file, and that look ahead of a directory sync that fails as well, the two reach
+/// the same steps with the same outcomes, return the same
+/// result by kind, cause, errno and text, and leave the same bytes at the record's name. The look that reads
+/// another file answers ahead of the failed sync in both. Behind an error that
+/// follows the rename, the file that `write_kept_answered` hands back is the one the write staged, by device
+/// and inode: the entry at the record's name where the sync failed, and the file that the planted entry
+/// displaced where the look read another file.
+#[test]
+fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_staged() {
+    use super::record_step::{RecordStep, Scripted, scripted_run};
+    use super::{Unconfirmed, Unsynced};
+    use std::os::unix::fs::MetadataExt;
+    type Cause = (Option<Unconfirmed>, bool);
+    let identity = |meta: fs::Metadata| (meta.dev(), meta.ino());
+    let read = |error: &std::io::Error| {
+        let cause: Cause = (Unconfirmed::of(error), Unsynced::of(error));
+        (error.kind(), cause, error.raw_os_error(), error.to_string())
+    };
+    // One write under a script. With `swapped`, another writer's file takes the staged file's place as the
+    // rename is reached, so the rename installs that file and the writer's look behind it reads another file.
+    let run = |answered: bool, outcomes: Vec<(RecordStep, Scripted)>, swapped: bool| {
+        let dir = scratch("answered");
+        let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        let staged = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (seen, replace) = (std::rc::Rc::clone(&staged), staging.clone());
+        let observe = move |step| {
+            if step == RecordStep::Rename {
+                seen.set(fs::symlink_metadata(&replace).ok().map(identity));
+                if swapped {
+                    fs::remove_file(&replace).unwrap();
+                    fs::write(&replace, b"another writer's file").unwrap();
+                }
+            }
+        };
+        let ((file, answer), reached) = scripted_run(&outcomes, observe, || match answered {
+            false => match Mappings::write_kept(&path, b"the written record") {
+                Ok(file) => (Some(file), Ok(())),
+                Err(error) => (None, Err(error)),
+            },
+            true => match Mappings::write_kept_answered(&path, b"the written record") {
+                Ok((file, answer)) => (Some(file), answer),
+                Err(error) => (None, Err(error)),
+            },
+        });
+        let named = fs::symlink_metadata(&path).map(identity).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        // The record is the one entry that the write leaves in the case's own directory.
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&dir).unwrap();
+        let handed = file.map(|file| identity(file.metadata().unwrap()));
+        let staged = staged.get().expect("the rename was reached");
+        let answer = answer.map_err(|error| read(&error));
+        (reached, answer, bytes, (handed, staged, named))
+    };
+    let full = (RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC));
+    type Row = (
+        &'static str,
+        Vec<(RecordStep, Scripted)>,
+        bool,
+        Option<Cause>,
+    );
+    let rows: [Row; 4] = [
+        ("an untroubled write", vec![], false, None),
+        (
+            "a directory sync that fails",
+            vec![full],
+            false,
+            Some((None, true)),
+        ),
+        (
+            "a look that reads another file",
+            vec![],
+            true,
+            Some((Some(Unconfirmed::Installed), false)),
+        ),
+        (
+            "a look that reads another file ahead of a directory sync that fails",
+            vec![full],
+            true,
+            Some((Some(Unconfirmed::Installed), false)),
+        ),
+    ];
+    for (row, outcomes, swapped, refusal) in rows {
+        let failed = !outcomes.is_empty();
+        let kept = run(false, outcomes.clone(), swapped);
+        let answered = run(true, outcomes, swapped);
+        assert_eq!(
+            answered.0.contains(&(full.0, Some(full.1))),
+            failed,
+            "{row}: the scripted failure of the directory sync was reached"
+        );
+        assert_eq!(
+            (&answered.0, &answered.1, &answered.2),
+            (&kept.0, &kept.1, &kept.2),
+            "{row}: (the steps reached, the result, the bytes at the record's name)"
+        );
+        let steps: Vec<_> = answered.0.iter().map(|reached| reached.0).collect();
+        assert_eq!(
+            steps,
+            [
+                RecordStep::Create,
+                RecordStep::Write,
+                RecordStep::FileSync,
+                RecordStep::Link,
+                RecordStep::Rename,
+                RecordStep::DirectoryOpen,
+                RecordStep::DirectorySync,
+            ],
+            "{row}: the write's steps in the writer's order"
+        );
+        let cause = answered.1.as_ref().err().map(|read| read.1);
+        assert_eq!(cause, refusal, "{row}: the cause the answer carries");
+        let (handed, staged, named) = answered.3;
+        assert_eq!(handed, Some(staged), "{row}: the file handed back");
+        assert_eq!(
+            named == staged,
+            !swapped,
+            "{row}: the entry at the record's name"
+        );
+        let (file, _, _) = kept.3;
+        assert_eq!(
+            file.is_some(),
+            refusal.is_none(),
+            "{row}: write_kept's file"
+        );
+    }
+}
+
+#[test]
+fn a_path_write_removes_an_empty_staging_file_of_its_user_and_refuses_naming_every_other_entry() {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    type Plant = fn(&std::path::Path);
+    let empty: Plant = |at| {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        drop(options.open(at).unwrap());
+    };
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let other = user.checked_add(1).unwrap();
+    let rows: [(&str, Plant, Option<u32>, Option<String>); 6] = [
+        ("an empty file of the writer's user", empty, None, None),
+        (
+            "an empty file whose mode withholds reading from its user",
+            |at| {
+                let mut options = fs::OpenOptions::new();
+                options.write(true).create_new(true).mode(0o200);
+                drop(options.open(at).unwrap());
+            },
+            None,
+            None,
+        ),
+        (
+            "a file that holds bytes",
+            |at| fs::write(at, b"a cut write").unwrap(),
+            None,
+            Some("a file of 11 bytes, where the write removes an empty file alone".to_owned()),
+        ),
+        (
+            "an empty file with a second name",
+            |at| {
+                fs::write(at, b"").unwrap();
+                fs::hard_link(at, at.with_file_name("second")).unwrap();
+            },
+            None,
+            Some("a file of 2 names".to_owned()),
+        ),
+        (
+            "a link",
+            |at| std::os::unix::fs::symlink("record", at).unwrap(),
+            None,
+            Some("a symbolic link".to_owned()),
+        ),
+        (
+            "an empty file of another user than the writer's",
+            empty,
+            Some(other),
+            Some(format!("a file of user {user}")),
+        ),
+    ];
+    for (case, plant, writer, kept) in rows {
+        let dir = scratch("leftover");
+        let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        plant(&staging);
+        let planted = fs::symlink_metadata(&staging).unwrap();
+        if let Some(writer) = writer {
+            super::mappings::PROCFS_USER.set(Some(("/proc/thread-self", writer)));
+        }
+        let written = Mappings::write_kept(&path, b"the next record").map(drop);
+        super::mappings::PROCFS_USER.set(None);
+        let stands = fs::symlink_metadata(&staging).ok();
+        let record = fs::read(&path).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        match kept {
+            None => {
+                assert_eq!(written.map_err(|error| error.to_string()), Ok(()), "{case}");
+                assert!(stands.is_none(), "{case}: the staging name links nothing");
+                assert_eq!(record, b"the next record", "{case}");
+            }
+            Some(cause) => {
+                let refused = written.expect_err(case);
+                let named = format!(
+                    "the staging name \"record.tmp\" in {} holds an entry this write did not make: {cause}; \
+                     the write leaves that entry and the record as they stand",
+                    dir.display()
+                );
+                assert_eq!(
+                    (refused.kind(), refused.to_string()),
+                    (std::io::ErrorKind::AlreadyExists, named),
+                    "{case}"
+                );
+                let same = stands.is_some_and(|entry| {
+                    (entry.dev(), entry.ino(), entry.len())
+                        == (planted.dev(), planted.ino(), planted.len())
+                });
+                assert!(same, "{case}: the entry stands as planted");
+                assert_eq!(record, b"the earlier record", "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_path_write_leaves_the_empty_stage_of_a_write_in_progress_and_that_write_publishes() {
+    use super::mappings::LINKED;
+    use super::record_step::{RecordStep, SCRIPT, Script};
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::{Arc, Mutex};
+    for at_rename in [false, true] {
+        let dir = scratch("live-stage");
+        let path = dir.join("record");
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        let second = Arc::new(Mutex::new(None));
+        let (at, answered) = (path.clone(), Arc::clone(&second));
+        let contend = move || {
+            let written = Mappings::write_kept(&at, b"the second writer's record").map(drop);
+            let written = written.map_err(|error| (error.kind(), error.to_string()));
+            *answered.lock().unwrap() = Some(written);
+        };
+        if at_rename {
+            let mut contend = Some(contend);
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(move |step| {
+                    if step == RecordStep::Rename
+                        && let Some(contend) = contend.take()
+                    {
+                        std::thread::spawn(contend).join().unwrap();
+                    }
+                }),
+            }));
+        } else {
+            LINKED.set(Some(Box::new(contend)));
+        }
+        let first = Mappings::write_kept(&path, b"");
+        SCRIPT.set(None);
+        let free = fs::File::open(&path).unwrap().try_lock().is_ok();
+        let named = fs::metadata(&path).unwrap().ino();
+        let first = first.map(|file| file.metadata().unwrap().ino() == named);
+        let left = (fs::read(&path).unwrap(), dir.join("record.tmp").exists());
+        fs::remove_dir_all(&dir).unwrap();
+        let refused = format!(
+            "the staging name \"record.tmp\" in {} holds an entry this write did not make: an empty file that \
+             a write in progress holds locked; the write leaves that entry and the record as they stand",
+            dir.display()
+        );
+        assert_eq!(
+            second.lock().unwrap().clone(),
+            Some(Err((std::io::ErrorKind::AlreadyExists, refused))),
+            "at the rename {at_rename}: the write that met the first write's linked stage"
+        );
+        assert_eq!(
+            first.map_err(|error| error.to_string()),
+            Ok(true),
+            "at the rename {at_rename}: the first write, with whether the record's name links its file"
+        );
+        assert_eq!(
+            (left, free),
+            ((Vec::new(), false), true),
+            "at the rename {at_rename}: ((the record, an entry at the staging name), the returned file holds \
+             no lock)"
+        );
+    }
+}
+
+#[test]
+fn a_renewal_returns_a_file_that_holds_no_lock() {
+    use super::held_directory::HeldDirectory;
+    let dir = scratch("renewed-lock");
+    let path = dir.join("record");
+    Mappings::write_bytes(&path, b"a record").unwrap();
+    let held = HeldDirectory::open(&dir).unwrap();
+    let read = fs::File::open(&path).unwrap();
+    let name = (std::ffi::OsStr::new("record"), super::STAGING_SUFFIX);
+    let renewed = Mappings::renewed_in(&held, name, b"a record", &read);
+    let free = fs::File::open(&path).unwrap().try_lock().is_ok();
+    let renewed = renewed.map(drop).map_err(|error| error.to_string());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        (renewed, free),
+        (Ok(()), true),
+        "(the renewal, a lock request on the record's name while the renewal's file is open)"
+    );
+}
+
+#[test]
+fn a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byte() {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byte",
+        std::time::Duration::from_secs(60),
+        || {
+            use std::io::Write;
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::OpenOptionsExt;
+            let dir = scratch("clear-stalled");
+            let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+            fs::write(&staging, b"").unwrap();
+            let (reader, writer) = std::io::pipe().unwrap();
+            let again = format!("/proc/self/fd/{}", writer.as_raw_fd());
+            let mut filler = fs::OpenOptions::new();
+            let filler = filler.write(true).custom_flags(libc::O_NONBLOCK);
+            let mut filler = filler.open(again).unwrap();
+            for piece in [&[b'.'; 4096][..], b"."] {
+                while filler.write(piece).is_ok() {}
+            }
+            // SAFETY: each call takes descriptors this process holds.
+            let saved = unsafe {
+                let saved = libc::dup(2);
+                assert!(saved > 2 && libc::dup2(writer.as_raw_fd(), 2) == 2);
+                saved
+            };
+            let written = Mappings::write_kept(&path, b"the written record").map(drop);
+            // SAFETY: `saved` is open.
+            unsafe { assert_eq!((libc::dup2(saved, 2), libc::close(saved)), (2, 0)) };
+            drop(reader);
+            let left = (fs::read(&path).unwrap(), staging.exists());
+            fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(written.map_err(|error| error.to_string()), Ok(()));
+            assert_eq!(
+                left,
+                (b"the written record".to_vec(), false),
+                "(the record, an entry at the staging name)"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_path_write_whose_clearing_fails_returns_the_unlink_s_error_and_the_next_write_clears() {
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let dir = scratch("clear-unlink");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    Mappings::write_bytes(&path, b"the earlier record").unwrap();
+    fs::write(&staging, b"").unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))],
+        reached: Vec::new(),
+        observe: Box::new(|_| ()),
+    }));
+    let failed = Mappings::write_kept(&path, b"the written record").map(drop);
+    SCRIPT.take();
+    let stands = (fs::read(&path).unwrap(), fs::read(&staging).ok());
+    let next = Mappings::write_kept(&path, b"the written record").map(drop);
+    let left = (fs::read(&path).unwrap(), staging.exists());
+    fs::remove_dir_all(&dir).unwrap();
+    let refused = format!(
+        "the entry at the staging name \"record.tmp\" in {} could not be judged, and the write made no step: \
+         Permission denied (os error 13)",
+        dir.display()
+    );
+    assert_eq!(
+        failed.map_err(|error| (error.kind(), error.to_string())),
+        Err((std::io::ErrorKind::PermissionDenied, refused)),
+        "the write whose clearing's unlink failed"
+    );
+    assert_eq!(
+        stands,
+        (b"the earlier record".to_vec(), Some(Vec::new())),
+        "(the record, the staging entry) behind the failed write"
+    );
+    assert_eq!(
+        (next.map_err(|error| error.to_string()), left),
+        (Ok(()), (b"the written record".to_vec(), false)),
+        "the next write, with (the record, an entry at the staging name) behind it"
+    );
+}
+
 #[test]
 fn a_failed_write_removes_the_staging_file_it_created_and_leaves_another_entry_at_that_name() {
     use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
@@ -1092,10 +2289,10 @@ fn a_failed_write_removes_the_staging_file_it_created_and_leaves_another_entry_a
         Mappings::write_bytes(&path, b"the earlier record").unwrap();
         let at = staging.clone();
         SCRIPT.set(Some(Script {
-            outcomes: vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))],
+            outcomes: vec![(RecordStep::Rename, Scripted::Errno(libc::EIO))],
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if replaced && step == RecordStep::FileSync {
+                if replaced && step == RecordStep::Rename {
                     fs::remove_file(&at).unwrap();
                     fs::write(&at, b"another writer's file").unwrap();
                 }
@@ -1144,4 +2341,829 @@ fn a_read_that_ends_ahead_of_the_length_it_observed_is_refused() {
         (shortened.map_err(|error| error.kind()), left),
         (Err(std::io::ErrorKind::InvalidData), Some(10))
     );
+}
+
+#[test]
+fn a_read_of_an_opened_file_takes_the_file_from_offset_zero_and_refuses_a_later_offset() {
+    use std::io::{Seek, SeekFrom};
+    let dir = scratch("read-offset");
+    let path = dir.join("record");
+    fs::write(&path, b"0123456789").unwrap();
+    let mut file = fs::File::open(&path).unwrap();
+    let read = |file: &mut fs::File, offset: Option<u64>| {
+        if let Some(offset) = offset {
+            file.seek(SeekFrom::Start(offset)).unwrap();
+        }
+        Mappings::read_opened(file, 64, |_| true).map_err(|error| error.kind())
+    };
+    let seen = [
+        read(&mut file, None),
+        read(&mut file, None),
+        read(&mut file, Some(1)),
+        read(&mut file, Some(0)),
+    ];
+    fs::remove_dir_all(dir).unwrap();
+    let whole = || Ok(b"0123456789".to_vec());
+    let refused = || Err(std::io::ErrorKind::InvalidData);
+    assert_eq!(
+        seen,
+        [whole(), refused(), refused(), whole()],
+        "the read of a ten-byte file through one descriptor [as opened, behind that read with the offset at \
+         the file's end, from offset 1, from offset 0 again]: a reader that took what stands behind a later \
+         offset for the file would answer no bytes and then nine"
+    );
+}
+
+/// The create-only write takes a record's name only where it links nothing, by its path and in a held
+/// directory alike. Over an absent name it takes the steps of the replacing write and leaves the written
+/// bytes closed to group and others, with no staging file. Over a name that links an entry, a file, a link or
+/// a directory that stood before the call, or a file that took the name behind the writer's match as the
+/// rename is reached, it refuses with the cause `Taken` at its rename: the entry stands as it stood, the
+/// staging file is gone and no directory sync follows. A rename the file system refuses ends the write with
+/// that error and no second rename, the name linking nothing.
+#[test]
+fn a_create_only_write_takes_an_absent_name_and_leaves_a_standing_entry_as_it_stood() {
+    use super::Taken;
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{Reached, RecordStep, Scripted, scripted_run};
+    use std::ffi::OsString;
+    use std::io;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::path::Path;
+    type Write = fn(&Path) -> io::Result<()>;
+    const WRITTEN: &[u8] = b"the written record";
+    const OTHER: &[u8] = b"another writer's file";
+    fn held(dir: &Path) -> HeldDirectory {
+        HeldDirectory::open(dir).unwrap()
+    }
+    // Each form with the replacing write of the same shape, whose steps it takes.
+    let forms: [(&str, Write, Write); 2] = [
+        (
+            "by its path",
+            |dir| Mappings::create_bytes(&dir.join("record"), WRITTEN),
+            |dir| Mappings::write_bytes(&dir.join("record"), WRITTEN),
+        ),
+        (
+            "in the held directory",
+            |dir| Mappings::create_bytes_in(&held(dir), "record".as_ref(), WRITTEN),
+            |dir| Mappings::write_bytes_in(&held(dir), "record".as_ref(), WRITTEN),
+        ),
+    ];
+    let steps =
+        |reached: &Reached| -> Vec<RecordStep> { reached.iter().map(|(step, _)| *step).collect() };
+    let names = |dir: &Path| -> Vec<OsString> {
+        let listed = fs::read_dir(dir).unwrap();
+        let mut names: Vec<OsString> = listed.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    // An entry by its kind and what it holds: a file's bytes, a link's text, and nothing for a directory.
+    let entry = |path: &Path| -> (&'static str, Option<Vec<u8>>) {
+        let kind = fs::symlink_metadata(path).unwrap().file_type();
+        match (kind.is_file(), kind.is_symlink()) {
+            (true, _) => ("file", fs::read(path).ok()),
+            (_, true) => {
+                let text = fs::read_link(path).unwrap();
+                ("link", Some(text.into_os_string().into_vec()))
+            }
+            _ => ("directory", None),
+        }
+    };
+    type Plant = fn(&Path);
+    // What stands under the record's name: its kind and what it holds.
+    type Stands = (&'static str, Option<&'static [u8]>);
+    // Each row: the entry under the record's name, whether it takes the name only as the rename is reached,
+    // and what stands there behind the refused write.
+    type Row = (&'static str, bool, Plant, Stands);
+    let rows: [Row; 4] = [
+        (
+            "a file that stood",
+            false,
+            |record| fs::write(record, OTHER).unwrap(),
+            ("file", Some(OTHER)),
+        ),
+        (
+            "a link that stood",
+            false,
+            |record| symlink("nowhere", record).unwrap(),
+            ("link", Some(b"nowhere".as_slice())),
+        ),
+        (
+            "a directory that stood",
+            false,
+            |record| fs::create_dir(record).unwrap(),
+            ("directory", None),
+        ),
+        (
+            "a file that took the name behind the match",
+            true,
+            |record| fs::write(record, OTHER).unwrap(),
+            ("file", Some(OTHER)),
+        ),
+    ];
+    for (form, create, replace) in forms {
+        let dir = scratch("create-absent");
+        let (created, reached) = scripted_run(&[], |_| {}, || create(&dir));
+        let beside = scratch("create-replacing");
+        let (_, replacing) = scripted_run(&[], |_| {}, || replace(&beside));
+        let record = dir.join("record");
+        let mode = fs::metadata(&record).map(|record| record.mode() & 0o7777);
+        let left = (fs::read(&record).ok(), names(&dir));
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(beside).unwrap();
+        assert_eq!(created.map_err(|error| error.kind()), Ok(()), "{form}");
+        assert_eq!(mode.ok(), Some(0o600), "{form}");
+        assert_eq!(
+            left,
+            (Some(WRITTEN.to_vec()), vec![OsString::from("record")]),
+            "{form}: the written bytes and no staging file"
+        );
+        assert_eq!(steps(&reached), steps(&replacing), "{form}");
+        assert!(steps(&reached).contains(&RecordStep::Rename), "{form}");
+
+        for (row, late, plant, stands) in rows {
+            let dir = scratch("create-taken");
+            let record = dir.join("record");
+            if !late {
+                plant(&record);
+            }
+            let taken = record.clone();
+            let observe = move |step| {
+                if late && step == RecordStep::Rename {
+                    plant(&taken);
+                }
+            };
+            let (created, reached) = scripted_run(&[], observe, || create(&dir));
+            let left = (entry(&record), names(&dir));
+            fs::remove_dir_all(dir).unwrap();
+            let refusal = created.err().map(|error| (Taken::of(&error), error.kind()));
+            assert_eq!(
+                refusal,
+                Some((true, io::ErrorKind::AlreadyExists)),
+                "{form}, {row}"
+            );
+            let stands = (stands.0, stands.1.map(<[u8]>::to_vec));
+            assert_eq!(
+                left,
+                (stands, vec![OsString::from("record")]),
+                "{form}, {row}: the entry as it stood and no staging file"
+            );
+            assert_eq!(
+                reached.last(),
+                Some(&(RecordStep::Rename, None)),
+                "{form}, {row}: the write ends at its rename"
+            );
+        }
+
+        let dir = scratch("create-unsupported");
+        let refused = (RecordStep::Rename, Scripted::Errno(libc::EINVAL));
+        let (created, reached) = scripted_run(&[refused], |_| {}, || create(&dir));
+        let left = names(&dir);
+        fs::remove_dir_all(dir).unwrap();
+        let refusal = created
+            .err()
+            .map(|error| (Taken::of(&error), error.raw_os_error()));
+        assert_eq!(refusal, Some((false, Some(libc::EINVAL))), "{form}");
+        assert_eq!(left, Vec::<OsString>::new(), "{form}: nothing stands");
+        let renames = steps(&reached);
+        let renames = renames.iter().filter(|step| **step == RecordStep::Rename);
+        assert_eq!(renames.count(), 1, "{form}: no second rename");
+        assert_eq!(
+            reached.last(),
+            Some(&(refused.0, Some(refused.1))),
+            "{form}"
+        );
+    }
+}
+
+/// The create-only write publishes a file of mode 0600 whatever the process's mask took from the staging
+/// file at its creation: the form sets the staging file's mode through a descriptor of it and reads it back
+/// ahead of its rename. Under a mask that takes the owner's write bit, and under one that takes the owner's
+/// read bit, each form's published file reads 0600 with the written bytes and no staging file stays, while
+/// a plain create at mode 0600 beside them, with no change of mode behind it, reads the mode the mask
+/// left, which shows that the mask took the bit. Under a mask that removes both owner read and write
+/// permissions, each form publishes a file with mode 0600. The body runs in a child of its own,
+/// since the mask is the whole process's.
+#[test]
+fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_at_creation() {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_at_creation",
+        std::time::Duration::from_secs(60),
+        || {
+            use super::held_directory::HeldDirectory;
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            const WRITTEN: &[u8] = b"the written record";
+            let names = |dir: &std::path::Path| -> Vec<std::ffi::OsString> {
+                let listed = fs::read_dir(dir).unwrap();
+                let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+                names.sort();
+                names
+            };
+            for mask in [0o200, 0o400, 0o600] {
+                let dir = scratch(&format!("create-mode-{mask:o}"));
+                remove_default_acl(&dir);
+                let held = HeldDirectory::open(&dir).unwrap();
+                // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
+                // the changed mask.
+                let earlier = unsafe { libc::umask(mask) };
+                let created = [
+                    Mappings::create_bytes(&dir.join("by-path"), WRITTEN),
+                    Mappings::create_bytes_in(&held, "in-held".as_ref(), WRITTEN),
+                ];
+                let plain = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(dir.join("plain"));
+                // SAFETY: as above.
+                unsafe { libc::umask(earlier) };
+                let mode = |name: &str| {
+                    let found = fs::metadata(dir.join(name)).ok();
+                    found.map(|found| format!("{:o}", found.mode() & 0o7777))
+                };
+                plain.expect("the plain create");
+                let left = format!("{:o}", 0o600 & !mask);
+                assert_eq!(
+                    mode("plain"),
+                    Some(left),
+                    "mask {mask:o}: the mask takes its bits at a file's creation"
+                );
+                for (name, created) in ["by-path", "in-held"].into_iter().zip(created) {
+                    created.unwrap_or_else(|refused| panic!("mask {mask:o}, {name}: {refused}"));
+                    assert_eq!(
+                        mode(name),
+                        Some("600".to_owned()),
+                        "mask {mask:o}, {name}: the published file's mode"
+                    );
+                    assert_eq!(fs::read(dir.join(name)).unwrap(), WRITTEN);
+                }
+                let left = names(&dir);
+                let staged = |name: &std::ffi::OsString| name.to_string_lossy().ends_with(".tmp");
+                assert!(
+                    !left.iter().any(staged),
+                    "mask {mask:o}: no staging file stays: {left:?}"
+                );
+                drop(held);
+                fs::remove_dir_all(dir).unwrap();
+            }
+        },
+    );
+}
+
+#[test]
+fn a_create_only_write_links_its_staged_file_at_mode_0600_and_sets_a_mode_changed_behind_the_link_back()
+ {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_create_only_write_links_its_staged_file_at_mode_0600_and_sets_a_mode_changed_behind_the_link_back",
+        std::time::Duration::from_secs(60),
+        || {
+            use super::held_directory::HeldDirectory;
+            use super::mappings::LINKED;
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            const WRITTEN: &[u8] = b"the written record";
+            let mode = |path: &std::path::Path| {
+                let found = fs::symlink_metadata(path).ok();
+                found.map(|found| found.mode() & 0o7777)
+            };
+            let rows = [
+                ("by-path", false),
+                ("in-held", false),
+                ("by-path", true),
+                ("in-held", true),
+            ];
+            let dirs = rows.map(|(form, _)| scratch(&format!("staged-mode-{form}")));
+            let mut seen = Vec::new();
+            for ((form, widened), dir) in rows.into_iter().zip(dirs) {
+                narrowing_mask(&dir);
+                let held = HeldDirectory::open(&dir).unwrap();
+                let (record, staging) = (dir.join("record"), dir.join("record.tmp"));
+                let at_link = std::rc::Rc::new(std::cell::Cell::new(None));
+                let (staged, looked) = (staging.clone(), std::rc::Rc::clone(&at_link));
+                LINKED.set(Some(Box::new(move || {
+                    looked.set(mode(&staged));
+                    if widened {
+                        fs::set_permissions(&staged, fs::Permissions::from_mode(0o644)).unwrap();
+                    }
+                })));
+                let created = match form {
+                    "by-path" => Mappings::create_bytes(&record, WRITTEN),
+                    _ => Mappings::create_bytes_in(&held, "record".as_ref(), WRITTEN),
+                };
+                created.unwrap_or_else(|refused| panic!("{form}, widened {widened}: {refused}"));
+                seen.push((form, widened, at_link.get(), mode(&record), mode(&staging)));
+                drop(held);
+                fs::remove_dir_all(dir).unwrap();
+            }
+            assert_eq!(
+                seen,
+                [
+                    ("by-path", false, Some(0o600), Some(0o600), None),
+                    ("in-held", false, Some(0o600), Some(0o600), None),
+                    ("by-path", true, Some(0o600), Some(0o600), None),
+                    ("in-held", true, Some(0o600), Some(0o600), None),
+                ],
+                "(the form, a mode widened behind the link, the staged file's mode behind its link, the \
+                 published file's mode, the staging name behind the write)"
+            );
+        },
+    );
+}
+
+/// The private forms of the record write set the staging file's mode on its unnamed descriptor and read it back
+/// there, ahead of the write and the link. Under a mask that takes the owner's write bit from the mode the
+/// create asks for, which each round establishes on its own directory (`narrowing_mask`), a change of mode
+/// that returns success and changes nothing (`MODE_KEPT`) refuses
+/// `write_private` and `write_kept_over` with `PermissionDenied` and no cause of the writer's: the record keeps
+/// its bytes and its inode, and no staging entry stands. Under the same mask and without the seam each form
+/// publishes a file of mode 0600. The body runs in a child of its own, since the mask is the whole process's.
+#[test]
+fn a_private_write_whose_change_of_mode_does_not_take_is_refused_with_nothing_staged() {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_private_write_whose_change_of_mode_does_not_take_is_refused_with_nothing_staged",
+        std::time::Duration::from_secs(60),
+        || {
+            use super::Unconfirmed;
+            use super::mappings::MODE_KEPT;
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            const EARLIER: &[u8] = b"the earlier record";
+            const WRITTEN: &[u8] = b"the written record";
+            type Write = fn(&std::path::Path, &fs::File) -> std::io::Result<fs::File>;
+            let forms: [(&str, Write); 2] = [
+                ("write_private", |path, _| {
+                    Mappings::write_private(path, WRITTEN)
+                }),
+                ("write_kept_over", |path, read| {
+                    let (directory, name) = super::HeldDirectory::containing(path)?;
+                    Mappings::write_kept_over(&directory, name, WRITTEN, read)
+                }),
+            ];
+            for (form, write) in forms {
+                for kept in [true, false] {
+                    let dir = scratch("mode-kept");
+                    let path = dir.join("record");
+                    fs::write(&path, EARLIER).unwrap();
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                    let read = fs::File::open(&path).unwrap();
+                    let stood = read.metadata().unwrap().ino();
+                    let earlier = narrowing_mask(&dir);
+                    MODE_KEPT.set(kept);
+                    let written = write(&path, &read);
+                    // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
+                    // the changed mask.
+                    unsafe { libc::umask(earlier) };
+                    assert!(
+                        !MODE_KEPT.take(),
+                        "{form}: the write reached its change of mode"
+                    );
+                    let meta = fs::metadata(&path).unwrap();
+                    let left = (
+                        fs::read(&path).unwrap(),
+                        meta.ino() == stood,
+                        format!("{:o}", meta.mode() & 0o7777),
+                    );
+                    let listed = fs::read_dir(&dir).unwrap();
+                    let names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+                    fs::remove_dir_all(dir).unwrap();
+                    let written = written
+                        .map(drop)
+                        .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+                    let (answer, stands) = match kept {
+                        true => (
+                            Err((std::io::ErrorKind::PermissionDenied, None)),
+                            (EARLIER.to_vec(), true, "600".to_owned()),
+                        ),
+                        false => (Ok(()), (WRITTEN.to_vec(), false, "600".to_owned())),
+                    };
+                    assert_eq!(written, answer, "{form}, the seam {kept}");
+                    assert_eq!(
+                        left, stands,
+                        "{form}, the seam {kept}: the record's bytes, whether it is the file that stood, its mode"
+                    );
+                    assert_eq!(names, ["record"], "{form}, the seam {kept}: nothing staged");
+                }
+            }
+        },
+    );
+}
+
+/// The replacing write publishes a file of mode 0600 whatever the process's mask took from the staging file
+/// at its creation: the shared body sets the staging file's mode through its unnamed descriptor, ahead of the
+/// write and of the link. Under a mask that takes the owner's write bit, and under one that takes the owner's
+/// read bit, a plain create at mode 0600 reads the mode the mask left, which shows that the mask took the bit.
+/// Each replacing entry, by a path and in a held directory, stages a file that reads 0600 as its staging name
+/// links it and publishes it at mode 0600, and the authority's reader of a private record returns the written
+/// bytes. The body runs in a child of its own, since the mask is the whole process's.
+#[test]
+fn a_replacing_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_at_creation() {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_replacing_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_at_creation",
+        std::time::Duration::from_secs(60),
+        || {
+            use super::held_directory::HeldDirectory;
+            use super::mappings::LINKED;
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            const WRITTEN: &[u8] = b"the written record";
+            type Write = fn(&std::path::Path, &HeldDirectory) -> std::io::Result<()>;
+            let forms: [(&str, Write); 2] = [
+                ("by-path", |dir, _| {
+                    Mappings::write_bytes(&dir.join("by-path"), WRITTEN)
+                }),
+                ("in-held", |_, held| {
+                    Mappings::write_bytes_in(held, "in-held".as_ref(), WRITTEN)
+                }),
+            ];
+            let octal = |mode: u32| format!("{:o}", mode & 0o7777);
+            let mut seen = Vec::new();
+            let mut expected = Vec::new();
+            for mask in [0o277, 0o400] {
+                let dir = scratch(&format!("replace-mode-{mask:o}"));
+                remove_default_acl(&dir);
+                let held = HeldDirectory::open(&dir).unwrap();
+                // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
+                // the changed mask.
+                let earlier = unsafe { libc::umask(mask) };
+                let plain = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(dir.join("plain"))
+                    .and_then(|file| file.metadata())
+                    .map(|meta| octal(meta.mode()));
+                let written = forms.map(|(name, write)| {
+                    let staged = std::rc::Rc::new(std::cell::Cell::new(None));
+                    let (at, linked) = (dir.join(format!("{name}.tmp")), staged.clone());
+                    LINKED.set(Some(Box::new(move || {
+                        linked.set(fs::metadata(&at).ok().map(|meta| meta.mode()));
+                    })));
+                    (name, write(&dir, &held), staged.take())
+                });
+                // SAFETY: as above.
+                unsafe { libc::umask(earlier) };
+                assert_eq!(
+                    plain.ok(),
+                    Some(octal(0o600 & !mask)),
+                    "mask {mask:o}: premise: a plain create at mode 0600 takes its mode from the mask"
+                );
+                for (name, written, staged) in written {
+                    let path = dir.join(name);
+                    let published = fs::metadata(&path).ok().map(|meta| octal(meta.mode()));
+                    let read = super::private_read(&path, WRITTEN.len(), super::fixture::euid());
+                    seen.push((
+                        (mask, name),
+                        written.map_err(|error| error.kind()),
+                        (staged.map(octal), published),
+                        read.ok(),
+                    ));
+                    let private = Some("600".to_owned());
+                    expected.push((
+                        (mask, name),
+                        Ok(()),
+                        (private.clone(), private),
+                        Some(WRITTEN.to_vec()),
+                    ));
+                }
+                drop(held);
+                fs::remove_dir_all(dir).unwrap();
+            }
+            assert_eq!(
+                seen, expected,
+                "((the mask, the entry), the write, (the staging file's mode as its name links it, the published \
+                 file's mode), the bytes the private reader returns)"
+            );
+        },
+    );
+}
+
+/// A write for a caller that replaces the file it read refuses `NotFound` where the record's name links another
+/// file than the one read, or none, and tells a confirmed cleanup from one that failed. With no seam the
+/// refusal carries `Displaced` and nothing is staged. With the cleanup's look at the staging name failing, and
+/// with its unlink failing, the refusal carries `DisplacedUncleared` with the kind of that failure: the record's
+/// name stands as it stood, another file with its bytes and its inode or still none, and the staging file
+/// stands with the written bytes. A look or an unlink that finds no entry leaves nothing staged, so the refusal
+/// stays `Displaced`; the seam returns its errno ahead of the call, so in those two rows the file that no
+/// unlink reached still stands. Every other refusal that passes through the same cleanup returns as it did,
+/// behind a cleanup that failed as well: a rename's error, a staging name that links another file, and the
+/// create-only form's taken name.
+#[test]
+fn a_displaced_write_whose_cleanup_fails_says_that_its_staging_file_may_stand() {
+    use super::mappings::{CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED};
+    use super::record_step::{RecordStep, Scripted, scripted_run};
+    use super::{Taken, Unconfirmed};
+    use std::io::ErrorKind::{InvalidData, NotFound};
+    use std::os::unix::fs::MetadataExt;
+    const STOOD: &[u8] = b"another writer's record";
+    const WRITTEN: &[u8] = b"the written record";
+    #[derive(Debug, Clone, Copy)]
+    enum Seam {
+        No,
+        Look(i32),
+        Unlink(i32),
+    }
+    let set = |seam: Seam| match seam {
+        Seam::No => {}
+        Seam::Look(errno) => CLEANUP_LOOK_ERRNO.set(Some(errno)),
+        Seam::Unlink(errno) => CLEANUP_UNLINK_ERRNO.set(Some(errno)),
+    };
+    let taken = || (CLEANUP_LOOK_ERRNO.take(), CLEANUP_UNLINK_ERRNO.take());
+    let uncleared =
+        |errno| Unconfirmed::DisplacedUncleared(std::io::Error::from_raw_os_error(errno).kind());
+    // Each row: whether the record's name links a file at the write, the cleanup's call that fails, the cause
+    // the refusal carries, and whether the staging file stands behind it.
+    let rows = [
+        (true, Seam::No, Unconfirmed::Displaced, false),
+        (false, Seam::No, Unconfirmed::Displaced, false),
+        (
+            true,
+            Seam::Look(libc::EACCES),
+            uncleared(libc::EACCES),
+            true,
+        ),
+        (
+            false,
+            Seam::Look(libc::EACCES),
+            uncleared(libc::EACCES),
+            true,
+        ),
+        (
+            true,
+            Seam::Unlink(libc::EROFS),
+            uncleared(libc::EROFS),
+            true,
+        ),
+        (
+            false,
+            Seam::Unlink(libc::EROFS),
+            uncleared(libc::EROFS),
+            true,
+        ),
+        (true, Seam::Look(libc::ENOENT), Unconfirmed::Displaced, true),
+        (
+            false,
+            Seam::Unlink(libc::ENOENT),
+            Unconfirmed::Displaced,
+            true,
+        ),
+    ];
+    for (named, seam, cause, staged) in rows {
+        let dir = scratch("displaced-cleanup");
+        let [path, staging, other] = ["record", "record.tmp", "read"].map(|name| dir.join(name));
+        fs::write(&other, b"the file the caller read").unwrap();
+        if named {
+            fs::write(&path, STOOD).unwrap();
+        }
+        let stood = named.then(|| fs::metadata(&path).unwrap().ino());
+        let read = fs::File::open(&other).unwrap();
+        set(seam);
+        let written = super::HeldDirectory::containing(&path).and_then(|(directory, name)| {
+            Mappings::write_kept_over(&directory, name, WRITTEN, &read)
+        });
+        let unreached = taken();
+        let left = (
+            fs::read(&path).ok(),
+            fs::metadata(&path).ok().map(|meta| meta.ino()),
+            fs::read(&staging).ok(),
+        );
+        fs::remove_dir_all(dir).unwrap();
+        let row = format!("a file at the name {named}, {seam:?}");
+        assert_eq!(
+            unreached,
+            (None, None),
+            "{row}: the cleanup reached the call"
+        );
+        let refused = written
+            .map(drop)
+            .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+        assert_eq!(refused, Err((NotFound, Some(cause))), "{row}");
+        let stands = (
+            named.then(|| STOOD.to_vec()),
+            stood,
+            staged.then(|| WRITTEN.to_vec()),
+        );
+        assert_eq!(
+            left, stands,
+            "{row}: the record's bytes and its inode as they stood, and the staging file"
+        );
+    }
+
+    let dir = scratch("refused-cleanup");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    fs::write(&path, STOOD).unwrap();
+    let cause = |error: &std::io::Error| {
+        (
+            error.raw_os_error(),
+            Unconfirmed::of(error),
+            Taken::of(error),
+        )
+    };
+    let failed = (RecordStep::Rename, Scripted::Errno(libc::EIO));
+    set(Seam::Unlink(libc::EROFS));
+    let (renamed, _) = scripted_run(
+        &[failed],
+        |_| {},
+        || Mappings::write_private(&path, WRITTEN),
+    );
+    assert_eq!(taken(), (None, None), "a rename's error: the unlink");
+    let renamed = renamed.map(drop).map_err(|error| cause(&error));
+    assert_eq!(renamed, Err((Some(libc::EIO), None, false)));
+    assert_eq!(fs::read(&staging).ok().as_deref(), Some(WRITTEN));
+    fs::remove_file(&staging).unwrap();
+
+    set(Seam::Unlink(libc::EROFS));
+    let created = Mappings::create_bytes(&path, WRITTEN);
+    assert_eq!(taken(), (None, None), "a taken name: the unlink");
+    let created = created.map_err(|error| cause(&error));
+    assert_eq!(created, Err((None, None, true)));
+    assert_eq!(fs::read(&staging).ok().as_deref(), Some(WRITTEN));
+    fs::remove_file(&staging).unwrap();
+
+    let at = staging.clone();
+    LINKED.set(Some(Box::new(move || {
+        fs::remove_file(&at).unwrap();
+        fs::write(&at, b"another writer's file").unwrap();
+    })));
+    set(Seam::Look(libc::EACCES));
+    let foreign = Mappings::write_private(&path, WRITTEN);
+    assert_eq!(
+        taken(),
+        (None, None),
+        "another file at the staging name: the look"
+    );
+    let foreign = foreign
+        .map(drop)
+        .map_err(|error| (error.kind(), cause(&error)));
+    let staged = (None, Some(Unconfirmed::Staging), false);
+    assert_eq!(foreign, Err((InvalidData, staged)));
+    let left = (fs::read(&path).unwrap(), fs::read(&staging).unwrap());
+    fs::remove_dir_all(dir).unwrap();
+    let kept = (STOOD.to_vec(), b"another writer's file".to_vec());
+    assert_eq!(left, kept, "(the record, the entry at the staging name)");
+}
+
+/// On vfat, `record.tmp` can resolve to a record with the short name `RECORD.TMP` or the name `record.tmp.`.
+/// The case plants that record at `record.tmp`, the entry the writer's link meets on any file system.
+fn aliased(other: &[u8]) -> (std::io::Result<()>, Option<Vec<u8>>, bool) {
+    use super::held_directory::HeldDirectory;
+    let dir = scratch("aliased");
+    fs::write(dir.join("record.tmp"), other).unwrap();
+    let held = HeldDirectory::open(&dir).unwrap();
+    let written = Mappings::write_bytes_in(&held, "record".as_ref(), b"the written record");
+    let left = (
+        fs::read(dir.join("record.tmp")).ok(),
+        dir.join("record").exists(),
+    );
+    fs::remove_dir_all(dir).unwrap();
+    (written, left.0, left.1)
+}
+
+#[test]
+fn a_write_whose_staging_name_is_another_record_s_short_alias_refuses_and_keeps_that_record() {
+    let other = b"the record an earlier build wrote under a long name";
+    let (written, left, record) = aliased(other);
+    let refused =
+        written.map_err(|error| (error.kind(), error.to_string().contains("\"record.tmp\"")));
+    assert_eq!(refused, Err((std::io::ErrorKind::AlreadyExists, true)));
+    assert_eq!((left.as_deref(), record), (Some(&other[..]), false));
+}
+
+#[test]
+fn a_write_whose_staging_name_is_a_record_with_a_trailing_period_refuses_and_keeps_that_record() {
+    let other = b"the record an earlier build wrote as record.tmp.";
+    let (written, left, record) = aliased(other);
+    let refused =
+        written.map_err(|error| (error.kind(), error.to_string().contains("\"record.tmp\"")));
+    assert_eq!(refused, Err((std::io::ErrorKind::AlreadyExists, true)));
+    assert_eq!((left.as_deref(), record), (Some(&other[..]), false));
+}
+
+#[test]
+fn a_link_that_answers_enoent_names_procfs_and_the_record_s_directory_and_keeps_the_record() {
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let dir = scratch("link-enoent");
+    let path = dir.join("record");
+    Mappings::write_bytes(&path, b"the earlier record").unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Link, Scripted::Errno(libc::ENOENT))],
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let written = Mappings::write_bytes(&path, b"the written record");
+    SCRIPT.take();
+    let left = (fs::read(&path).unwrap(), dir.join("record.tmp").exists());
+    fs::remove_dir_all(dir).unwrap();
+    let error = written.unwrap_err();
+    let text = error.to_string();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(
+        text.contains("/proc") && text.contains("directory was removed"),
+        "{text}"
+    );
+    assert_eq!(left, (b"the earlier record".to_vec(), false));
+}
+
+/// After `EINTR` at `RecordStep::Link`, the write proceeds to rename if `record.tmp` names the write's unnamed file.
+#[test]
+fn a_link_whose_report_is_cut_behind_its_own_link_goes_on_and_installs_the_record() {
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let dir = scratch("cut-link-report");
+    let held = fs::canonicalize(&dir).unwrap();
+    let prefix = format!("{}/#", held.display());
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Link, Scripted::Errno(libc::EINTR))],
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step != RecordStep::Link {
+                return;
+            }
+            let own = fs::read_dir("/proc/self/fd").unwrap().find_map(|entry| {
+                let link = entry.ok()?.path();
+                let target = fs::read_link(&link).ok()?;
+                target.to_str()?.starts_with(&prefix).then_some(link)
+            });
+            let file = fs::File::open(own.expect("the write's unnamed file")).unwrap();
+            let directory = HeldDirectory::open(&held).unwrap();
+            directory.link(&file, "record.tmp".as_ref()).unwrap();
+        }),
+    }));
+    let written = Mappings::write_bytes(&dir.join("record"), b"the written record");
+    let reached = SCRIPT.take().unwrap().reached;
+    let left = (
+        fs::read(dir.join("record")).ok(),
+        dir.join("record.tmp").exists(),
+    );
+    fs::remove_dir_all(&dir).unwrap();
+    written.unwrap();
+    assert!(reached.contains(&(RecordStep::Rename, None)), "{reached:?}");
+    assert_eq!(left, (Some(b"the written record".to_vec()), false));
+}
+
+#[test]
+fn a_number_field_reads_in_its_one_decimal_spelling_and_a_value_holds_no_equals_sign() {
+    const U32: (&str, &str) = ("4294967295", "4294967296");
+    const U64: (&str, &str) = ("18446744073709551615", "18446744073709551616");
+    let dir = scratch("one-form");
+    let path = dir.join("mappings");
+    let mut owner = sample(Some("nvme"));
+    owner.eni = Some(eni(1));
+    owner.write(&path).unwrap();
+    let good = fs::read_to_string(&path).unwrap();
+    let read = |text: String| {
+        fs::write(&path, text).unwrap();
+        Mappings::read(&path)
+    };
+    let number = |record: &Mappings, key: &str| {
+        let (nvme, eni) = (record.nvme.as_ref().unwrap(), record.eni.as_ref().unwrap());
+        match key {
+            "nvme.nsid" => u64::from(nvme.nsid),
+            "nvme.sector_size" => u64::from(nvme.sector_size),
+            "nvme.capacity" => nvme.capacity,
+            "eni.device_number" => u64::from(eni.eni.device_number),
+            "eni.network_card" => u64::from(eni.eni.network_card),
+            _ => u64::from(eni.net.mtu.get()),
+        }
+    };
+    let rows = [
+        ("nvme.nsid", "1", U32),
+        ("nvme.sector_size", "512", U32),
+        ("nvme.capacity", "68719476736", U64),
+        ("eni.device_number", "1", U32),
+        ("eni.network_card", "0", U32),
+        ("eni.mtu", "9001", U32),
+    ];
+    for (key, written, (greatest, above)) in rows {
+        let line = format!("{key}={written}\n");
+        let with = |value: &str| read(replaced_once(&good, &line, &format!("{key}={value}\n")));
+        let plus = format!("+{written}");
+        let padded = format!("00{written}");
+        for value in [plus.as_str(), padded.as_str(), above] {
+            assert!(
+                matches!(with(value), Err(MappingsError::Format(field)) if field == key),
+                "{key}={value}"
+            );
+        }
+        let taken = with(greatest).map(|record| number(&record, key));
+        assert_eq!(taken.ok(), greatest.parse().ok(), "{key}={greatest}");
+        let zero = with("0").map(|record| number(&record, key));
+        match key {
+            "eni.mtu" => assert!(
+                matches!(zero, Err(MappingsError::Format("eni.mtu"))),
+                "{zero:?}"
+            ),
+            _ => assert_eq!(zero.ok(), Some(0), "{key}=0"),
+        }
+    }
+    for line in good.lines() {
+        let (key, _) = line.split_once('=').unwrap();
+        if key == "format" {
+            continue;
+        }
+        let text = replaced_once(&good, &format!("{line}\n"), &format!("{line}=1\n"));
+        assert!(
+            matches!(read(text), Err(MappingsError::Format(field)) if field == key),
+            "{line}=1"
+        );
+    }
+    assert_eq!(read(good).ok(), Some(owner), "the written record");
+    fs::remove_dir_all(dir).unwrap();
 }
