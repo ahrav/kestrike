@@ -7,7 +7,7 @@ use super::owner::INVALIDATIONS;
 use super::owner_drain_tests::{
     Plant, commits, fenced, invalidated_toward, wire_invalidate_over, with_plant,
 };
-use super::owner_tests::{PRINCIPALS, key};
+use super::owner_tests::{PRINCIPALS, key, wide_key};
 use super::put_tests::{request, scene, versions};
 use crate::storage::page_coverage::{Cover, ENTRY_LEN, page_len, page_of};
 use crate::storage::store::sim::Arm;
@@ -134,6 +134,7 @@ fn a_repeat_inside_the_acknowledged_interval_is_answered_and_a_wider_one_takes_a
 
 #[test]
 fn a_repeat_is_answered_at_a_full_held_list_where_a_new_entry_is_declined() {
+    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(409_600));
     scene(&PRINCIPALS, |mut scene| {
         let (_store, mut client) = fenced(&mut scene);
         wire_invalidate_over(&mut scene, 1, 2, 1, (3, 5));
@@ -143,10 +144,10 @@ fn a_repeat_is_answered_at_a_full_held_list_where_a_new_entry_is_declined() {
             .unwrap();
         scene.turns(4);
         let _ = invalidated_toward(&mut scene, 1);
-        for name in 100..100 + INVALIDATIONS as u8 {
+        for name in 100..100 + INVALIDATIONS as u16 {
             let mut budget = WorkBudget::new(1 << 12);
             (scene.owner)
-                .invalidate_interval(&key(name), versions(3, 5), 4, &mut budget)
+                .invalidate_interval(&wide_key(name), versions(3, 5), 4, &mut budget)
                 .unwrap();
         }
         assert_eq!(scene.owner.held_invalidations(), INVALIDATIONS);
@@ -267,7 +268,7 @@ fn a_repeat_on_a_page_saturated_in_memory_is_answered_while_the_store_is_away() 
         assert_eq!(invalidated_toward(&mut scene, 1), [first.request]);
         let mut filled = 1;
         while filled < fits {
-            let batch = (fits - filled).min(INVALIDATIONS);
+            let batch = (fits - filled).min(64);
             for name in names.by_ref().take(batch) {
                 let mut budget = WorkBudget::new(1 << 12);
                 (scene.owner)
