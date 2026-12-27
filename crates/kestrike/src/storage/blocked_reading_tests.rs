@@ -52,6 +52,9 @@ fn watermarked() -> Storage<TestPlatform> {
         low_units: LOW_UNITS,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     });
     volume.block_roots = 0;
     let config = StorageConfig {

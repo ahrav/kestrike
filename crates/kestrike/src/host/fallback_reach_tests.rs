@@ -15,6 +15,7 @@ use crate::host::serve::tests::{
     warm_volume_with,
 };
 use crate::host::serve::{BringUp, Custody, bring_up};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::owner_tests::Mux;
 use crate::storage::device::sim::{Fault, Media, SimControl, Stage};
@@ -44,6 +45,7 @@ pub(crate) struct Host<'w> {
     failing: Option<u32>,
     physical: Box<dyn PhysicalClock>,
     change: fn(&Control),
+    owner: Option<crate::net::OwnerConfig>,
 }
 
 impl<'w> Host<'w> {
@@ -60,6 +62,7 @@ impl<'w> Host<'w> {
             failing: None,
             physical: ScriptedClock::trusted(),
             change: |_| {},
+            owner: None,
         }
     }
 
@@ -85,6 +88,14 @@ impl<'w> Host<'w> {
 
     fn changing(self, change: fn(&Control)) -> Self {
         Self { change, ..self }
+    }
+
+    /// `putless` sets the host owner's PUT cap to zero.
+    fn putless(self) -> Self {
+        Self {
+            owner: Some(crate::net::put_tests::PUTLESS),
+            ..self
+        }
     }
 
     pub(crate) fn run<R>(
@@ -128,15 +139,19 @@ impl<'w> Host<'w> {
             }
             ticks()
         };
+        let mut serving = endpoint(&wire, &receive);
+        if let Some(owner) = self.owner {
+            serving.config = owner;
+        }
         let mut brought = inline(|| {
             bring_up(
-                &HostGate::qualified(),
+                (&HostGate::qualified(), &Source::INITIAL),
                 tenure,
                 crate::host::Attachment {
                     clock: self.physical,
                     ..attachment(self.storage)
                 },
-                endpoint(&wire, &receive),
+                serving,
                 &mut budget,
                 None,
                 now_us,
@@ -177,7 +192,7 @@ impl<'w> Host<'w> {
     ) -> (u64, MetadataOutcome, Option<LoadCause>, Fallback) {
         let registry = own_holds();
         let host = Host::over((store, &registry, media), storage).clocked(clock);
-        host.run(|brought, _, _, given| {
+        host.putless().run(|brought, _, _, given| {
             let Err(unbrought) = brought else {
                 panic!("the load reached Live");
             };
@@ -205,7 +220,7 @@ impl<'w> Host<'w> {
     ) -> (bool, Readiness, u64, Vec<bool>, R) {
         let registry = own_holds();
         let host = Host::over((store, &registry, media), storage).clocked(clock);
-        host.run(|brought, _, _, given| {
+        host.putless().run(|brought, _, _, given| {
             let Ok(owner) = brought else {
                 panic!("the start ended short of an owner");
             };

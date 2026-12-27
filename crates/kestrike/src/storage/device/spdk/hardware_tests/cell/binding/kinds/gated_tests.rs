@@ -22,8 +22,9 @@ use super::super::super::state;
 use super::super::super::units::{Live, Stopped, Units, system_tool, unit_name};
 use super::super::{Binder, Host, spawn_quiet};
 use super::gated::{
-    ByRecord, Lined, Mained, Noted, OWNER_CASE, PROCESS, Process, by_kill, main_of, prepare_by,
-    recording, started_at, wait_status,
+    ByRecord, Lined, Mained, Noted, OTHER_CAUSE, OWNER_CASE, PROCESS, Process, UNREAD_STATUS,
+    by_kill, exit_of, kind_stated, main_of, prepare_by, recording, started, started_at,
+    wait_status,
 };
 use super::{KIND, Local, SERIAL, VOLUME};
 
@@ -517,6 +518,17 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
     assert_eq!(source.matches("SYS_pidfd_send_signal").count(), 1);
     assert_eq!(source.matches("SYS_pidfd_open").count(), 1);
     assert_eq!(source.matches("libc::kill").count(), 0);
+    let (_, prepare) = source.split_once("\npub(super) fn prepare_by(").unwrap();
+    let (prepare, _) = prepare.split_once("\n}\n").unwrap();
+    let first = "    let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {";
+    assert_eq!(prepare.matches(first).count(), 1, "{prepare}");
+    let (_, start) = source.split_once("\npub(super) fn started(").unwrap();
+    let (start, _) = start.split_once("\n}\n").unwrap();
+    let first = ") -> Result<Box<dyn Owner>, String> {\n    kind_stated(var)?;\n";
+    assert_eq!(start.matches(first).count(), 1, "{start}");
+    let command =
+        "pub(super) fn start_command(var: Var<'_>) -> i32 {\n    start_with(var, &started)\n}";
+    assert_eq!(source.matches(command).count(), 1);
 }
 
 /// `prepare` lays the cycle's record for a local NVMe disk and for an `st1` volume, under the volume the kind
@@ -531,10 +543,17 @@ fn prepare_lays_no_record_for_a_directly_attached_rotating_disk() {
     let unlaid = |_: Var<'_>| -> i32 { panic!("a record is laid for a directly attached disk") };
     assert_eq!(prepare_by(&direct, &host, unlaid), 2);
     let st1 = (VOLUME, "vol-0123456789abcdef0");
-    let rows: [(&[(&str, &str)], &str); 4] = [
-        (&[cache, serial], cache.1),
+    for unstated in [&[cache, serial][..], &[st1][..]] {
+        let unlaid = |_: Var<'_>| -> i32 { panic!("a record is laid with no stated kind") };
+        assert_eq!(prepare_by(&var(unstated), &host, unlaid), 2, "{unstated:?}");
+        let refused = kind_stated(&var(unstated)).unwrap_err();
+        assert!(
+            refused.starts_with("KESTRIKE_CELL_KIND: nvme or hdd"),
+            "{refused}"
+        );
+    }
+    let rows: [(&[(&str, &str)], &str); 2] = [
         (&[cache, serial, (KIND, "nvme")], cache.1),
-        (&[st1], st1.1),
         (&[st1, (KIND, "hdd")], st1.1),
     ];
     for (pairs, volume) in rows {
@@ -545,4 +564,115 @@ fn prepare_lays_no_record_for_a_directly_attached_rotating_disk() {
         };
         assert_eq!(prepare_by(&var(pairs), &host, laid), 7, "{pairs:?}");
     }
+}
+
+/// A process whose wait status was collected ahead of the kill's read ends the kill with `PROCESS`, no
+/// counted kill and an exit of its own, so that a cell runs the cycle again. A kill that takes an absent
+/// status for its own signal's returns `Ok` here and exits 0.
+#[test]
+fn a_wait_status_collected_ahead_of_the_read_counts_no_kill_and_exits_with_its_own_code() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let mut owner = Sleeper::started();
+    let process = owner.process(&base, 3);
+    assert_eq!(process.lodged(&base.state), Ok(()));
+    // The `stat` file this kill reads states a running process of the record's start time, ahead of the
+    // signal and behind the process's end: the read behind the end finds no ended process to report.
+    let proc = scratch.path().join("proc");
+    let pid = owner.0.id();
+    let entry = proc.join(pid.to_string());
+    std::fs::create_dir_all(&entry).expect("the process's directory");
+    let zeros = |count: usize| vec!["0"; count].join(" ");
+    let running = format!(
+        "{pid} (sleep) S {} {} {} 0\n",
+        zeros(18),
+        process.started,
+        zeros(29)
+    );
+    std::fs::write(entry.join("stat"), running).expect("the stat file");
+    let noted = RefCell::new(Noted::default());
+    let mut units = ByRecord {
+        units: NoUnits(Some(pid)),
+        base: base.clone(),
+        boot: Some(BOOT.to_owned()),
+        proc: &proc,
+        noted: &noted,
+    };
+    let limit = clock_us().expect("the clock") + 10_000_000;
+    let uncounted = units.kill(&unit_name(&base, 3), limit);
+    let uncounted = uncounted.expect_err("a status that was collected");
+    assert!(
+        uncounted.contains("collected ahead of the read"),
+        "{uncounted}"
+    );
+    let status = owner.0.wait().expect("the owner's exit");
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "the signal was sent");
+    let noted = noted.into_inner();
+    assert_eq!(
+        (noted.unsignalled, noted.other, noted.collected),
+        (false, false, true)
+    );
+    let text = String::from_utf8(noted.lines.clone()).expect("the line");
+    let stated = text
+        .strip_prefix("\nPROCESS ")
+        .and_then(|line| line.strip_suffix('\n'));
+    let stated: Value = serde_json::from_str(stated.expect("one PROCESS line")).unwrap();
+    assert_eq!(stated["pid"], pid);
+    assert_eq!(stated["wait_status"], Value::Null);
+    assert_eq!([exit_of(&noted, 0), exit_of(&noted, 1)], [UNREAD_STATUS; 2]);
+    assert_eq!(UNREAD_STATUS, 4);
+    let exits = [
+        (Noted::default(), 0, 0),
+        (Noted::default(), 1, 1),
+        (
+            Noted {
+                unsignalled: true,
+                collected: true,
+                ..Noted::default()
+            },
+            0,
+            2,
+        ),
+        (
+            Noted {
+                other: true,
+                collected: true,
+                ..Noted::default()
+            },
+            0,
+            OTHER_CAUSE,
+        ),
+    ];
+    for (noted, exit, read) in exits {
+        assert_eq!(exit_of(&noted, exit), read);
+    }
+}
+
+/// `start` builds its owner for a cycle that states its kind, and refuses one that states none with the
+/// variable's name. A `start` that takes the kind's default builds an owner for the second row.
+#[test]
+fn a_start_builds_its_owner_for_a_stated_kind_alone() {
+    let scratch = Scratch::new();
+    let binder = || Binder::new(Host::system(), scratch.path().to_owned());
+    let crash = ("INSTANT", "payload-write-outstanding");
+    let stated = [
+        NVME[0],
+        NVME[1],
+        (KIND, "nvme"),
+        crash,
+        ("RUN", "run-1"),
+        ("CYCLE", "7"),
+    ];
+    let given = |words: &[(&str, &str)]| Given::read(&var(words)).expect("a crash's word");
+    let owner = started(&var(&stated), binder(), Some("nvme"), given(&stated));
+    assert_eq!(owner.map(|owner| owner.case()), Ok(OWNER_CASE));
+    let unstated = [NVME[0], NVME[1], crash, ("RUN", "run-1"), ("CYCLE", "7")];
+    let refused = started(&var(&unstated), binder(), Some("nvme"), given(&unstated));
+    let Err(refused) = refused else {
+        panic!("a start with no stated kind built an owner");
+    };
+    assert!(
+        refused.starts_with("KESTRIKE_CELL_KIND: nvme or hdd"),
+        "{refused}"
+    );
 }

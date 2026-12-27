@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-an-enrolled-slot-host-s-clock-runs-through-the-backoff-of-its-attach-request",
+  "kind": "contract-change",
+  "changed": "One invariant of verification/obligations.json, with Slots::stepped in crates/kestrike/src/failover/zone_loop/slot.rs. The plan requests the attach of an enrolled census slot host whose instance the listing omits, and between two requests that step answers Wait with Settling. Each such answer stood the slot's clock, so a waiting host whose instance stayed out of the listing kept its slot for hours: with every request refused the clock passed attach_stuck_us of 900 s only after several thousand ticks. Slots::stepped now stands the clock on Settling only for a host whose pair is not enrolled, so the clock of an enrolled host runs on every survey whose listing omits its instance. zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry read \"or answered Wait with Settling or Budget,\" and reads \"or answered Wait with Budget, or with Settling while the host's pair is not enrolled,\". Every other clause stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry",
+    "reason": "The case failover::zone_loop::tests::successor::a_waiting_successor_whose_instance_the_listing_omits_yields_its_slot_at_the_attach_bound joins its list: in the actuated zone of nine hosts a successor that waits, with its instance detached and each attach request refused, keeps its attach step on ninety-one ticks of 10 s and loses its slot on the ninety-second, and the record then names another host. Ahead of the change the successor kept its attach step through the hundred ticks the case runs, one run on an aarch64 host. LIMITS: the case runs the loop over the zone double with a provider that refuses every request; no fleet history holds an enrolled host whose instance leaves the listing."
+  }
+}
