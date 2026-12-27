@@ -34,7 +34,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::changes::{Changes, Pass};
-use super::held_directory::Place;
+use super::held_directory::{Place, retried};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::canonical_bdf;
@@ -3803,9 +3803,28 @@ struct OpenHow {
 }
 
 /// Opens `at` through `openat2` with `flags`, resolved by the rules of
-/// `resolve`: from the directory `from` holds, or from the working directory
-/// and, for an absolute path, the root where `from` is `None`. An answer of
-/// 0 reads as a refused open.
+/// `resolve`. A relative path starts at the directory `from` holds, or at
+/// the working directory where `from` is `None`. An absolute path starts at
+/// the root whatever `from` holds, and `RESOLVE_BENEATH` refuses it. A call
+/// that
+/// `EINTR` ends is made again, up to [`OPEN_RETRIES`](super::held_directory::OPEN_RETRIES) times, as the bind
+/// module's other opens are.
+///
+/// An answer of 0 reads as a refused open and is owned by nobody: a system
+/// call filter's error answer can return 0, and owning that value would
+/// close the process's standard input. Two limits follow from what the
+/// answer alone can show. In a process whose descriptor 0 is closed the
+/// kernel's own answer can be 0: the open is refused there as well, and
+/// that descriptor stays open and unowned. And a positive answer is owned
+/// on the premise that the kernel gave it: where another party answers the
+/// call in the kernel's place with a number the process already holds, the
+/// returned file owns that number and closes it.
+///
+/// # Errors
+///
+/// The error of the call for a result of -1, `Interrupted` where `EINTR`
+/// ended the first call and each retry, and an error with no OS code for
+/// an answer of 0 and for a negative result other than -1.
 fn opened(from: Option<&File>, at: &Path, flags: libc::c_int, resolve: u64) -> io::Result<File> {
     let path = CString::new(at.as_os_str().as_bytes())?;
     let how = OpenHow {
@@ -3820,27 +3839,27 @@ fn opened(from: Option<&File>, at: &Path, flags: libc::c_int, resolve: u64) -> i
     );
     let size = size_of::<OpenHow>() as Word;
     let from = from.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
-    // SAFETY: `openat2` takes the directory by value, `AT_FDCWD` or the
-    // descriptor of `from`, which that borrow keeps open, and the size by
-    // value. It reads the NUL-terminated string at the path's address and
-    // `size` bytes at the address of `how`, one `open_how` record. Both
-    // stay alive and unchanged across the call, and `openat2` treats both
-    // buffers as read-only.
     let words = [Word::from(from), path, how, size, 0, 0];
-    let opened = unsafe { raw(libc::SYS_openat2, words) };
-    if opened < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // A system call filter's error answer can return 0. Owning that value
-    // would close the process's standard input, so it reads as a refused
-    // open and stays as it is.
-    if opened == 0 {
-        return Err(io::Error::other("openat2 answered descriptor 0"));
-    }
-    let opened = RawFd::try_from(opened).map_err(io::Error::other)?;
-    // SAFETY: a positive result is a descriptor the kernel opened for this
-    // call, which nothing else owns.
-    Ok(unsafe { File::from_raw_fd(opened) })
+    retried(|| {
+        // SAFETY: `openat2` takes the directory by value, `AT_FDCWD` or the
+        // descriptor of `from`, which that borrow keeps open, and the size
+        // by value. It reads the NUL-terminated string at the path's
+        // address and `size` bytes at the address of `how`, one `open_how`
+        // record. Both stay alive and unchanged across every call of this
+        // loop, and `openat2` treats both buffers as read-only.
+        let opened = unsafe { raw(libc::SYS_openat2, words) };
+        match opened {
+            -1 => Err(io::Error::last_os_error()),
+            0 => Err(io::Error::other("openat2 answered descriptor 0")),
+            1.. => {
+                let opened = RawFd::try_from(opened).map_err(io::Error::other)?;
+                // SAFETY: a positive result is taken as a descriptor the
+                // kernel opened for this call, which nothing else owns.
+                Ok(unsafe { File::from_raw_fd(opened) })
+            }
+            _ => Err(io::Error::other(format!("openat2 returned {opened}"))),
+        }
+    })
 }
 
 /// The directory `at` below `root`, opened as a path alone, with no link

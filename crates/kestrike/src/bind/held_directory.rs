@@ -835,7 +835,10 @@ fn opened_at(
     retried(|| attempt(directory, name, flags, mode))
 }
 
-fn retried(mut open: impl FnMut() -> io::Result<File>) -> io::Result<File> {
+/// Runs `open` and, where `EINTR` ends it, runs it again, up to
+/// [`OPEN_RETRIES`] times. Every other result is returned as it stands, and
+/// the last `Interrupted` error where each call was interrupted.
+pub(super) fn retried(mut open: impl FnMut() -> io::Result<File>) -> io::Result<File> {
     let mut retries = OPEN_RETRIES;
     loop {
         match open() {
