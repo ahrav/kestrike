@@ -1650,7 +1650,7 @@
    "region": [{"section": "## Editing the directory file"}],
    "in": ["The **baseline** is the first document read under the lock, and in part 5 behind the rename, whose `run.invocation` equals the `InvocationID` of the `active` reply.",
           "A document's `tick` is the loop's count of its ticks in one run, so it orders two documents of one run on no clock.",
-          "An earlier run's document is none, and neither is one below format 8, which an upgrade leaves until the new run's first publish. Where the match prints no line or the document is none, try again, for at most three tick periods, and then escalate.",
+          "An earlier run's document is none, and neither is one below format 8, which an upgrade leaves until the new run's first publish. Where the reading prints no `published` or the document is none, try again, for at most three tick periods, and then escalate.",
           "Record the count that `date` prints in part 5 and each document's whole seconds with their time in UTC, as evidence: they are readings of a wall clock that can step, and they order nothing.",
           "The **deadline** is three tick periods of elapsed time behind the read of the baseline."]},
   {"case": "the_committed_retirement_runbook_takes_a_record_as_admitted_only_on_a_row_the_tick_formed_from_it",

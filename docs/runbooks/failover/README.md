@@ -1228,7 +1228,7 @@ names of the persons who acted. Never copy key material: for a key in the
 directory file, record its host and the SHA-256 of the key's 32 bytes, the
 value that `check` prints for it. A step that takes a
 proof of [editing the directory file](#editing-the-directory-file) records
-its readings as read: each reply of the unit, for each document its `tick`, its `run` and `directory_read`
+its readings as read: each reply of the unit, the uptime that the reading prints beside `published`, for each document its `tick`, its `run` and `directory_read`
 members and its whole seconds with their time in UTC, which of them was a baseline, and the count of seconds that
 part 5 prints with its time in UTC
 ([the recipe](#reading-the-reconciler-status)).
@@ -1253,13 +1253,13 @@ shell-quoted word:
 # 1. The names and the lock. Go on only where this prints "reset" and then "locked".
 unset -n kept new && unset -v kept new && [ -z "${kept+set}${new+set}" ] && echo reset
 exec 9>>{directory_lock} && flock --nonblock 9 && echo locked
-# 2. The file's zone and version, then the reading: the time of the read, the reply, the word "published", the document's lines, the reply. Go on only where the target proof holds.
+# 2. The file's zone and version, then the reading: the reply, the word "published" with the time of the read, the document's lines, the reply. Go on only where the target proof holds.
 sudo -u {reconciler_user} jq -r 'def shown: if type == "number" and . < 9007199254740992 then . else "no number this edit takes" end; "file zone \(.zone | shown)", "file version \(.version | shown)"' -- {directory_file}
-echo "read at $(cut -d ' ' -f 1 /proc/uptime) s of uptime" &&
-  first=$(systemctl show -p ActiveState -p InvocationID kestrike-reconciler) && printf '%s\n' "$first" &&
-  unit=$(systemctl show -p InvocationID --value kestrike-reconciler) &&
-  journalctl -o cat _SYSTEMD_INVOCATION_ID="$unit" | grep -q -m 1 '^tick=[0-9][0-9]* zone=' && echo published &&
-  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r --arg unit "$unit" --arg file {directory_file} '"format \(.format)", "zone \(.zone)", "tick \(.tick)", "run.invocation \(.run.invocation | tojson) \(if .run.invocation == $unit then "equals" else "DIFFERS from" end) the InvocationID of the reply", "run.directory \(.run.directory | tojson) \(if .run.directory == $file then "equals" else "DIFFERS from" end) the file of this edit", "directory_read \(.directory_read | tojson)", "observed_at \(.observed_at_us / 1000000 | floor, todate)"' &&
+first=$(systemctl show -p ActiveState -p InvocationID kestrike-reconciler) && printf '%s\n' "$first" &&
+  invocation=$(systemctl show -p InvocationID --value kestrike-reconciler) &&
+  journalctl -o cat _SYSTEMD_INVOCATION_ID="$invocation" | grep -q -m 1 '^tick=[0-9][0-9]* zone=' &&
+  echo "published, read at $(cut -d ' ' -f 1 /proc/uptime) s of uptime" &&
+  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -er --arg invocation "$invocation" --arg file {directory_file} '"format \(.format)", "zone \(.zone)", "tick \(.tick)", "run \(.run | tojson)", "run.invocation \(if .run.invocation == $invocation then "equals" else "DIFFERS from" end) the InvocationID of the reply", "run.directory \(if .run.directory == $file then "equals" else "DIFFERS from" end) the file of this edit", "directory_read \(.directory_read | tojson)", "observed_at \(.observed_at_us / 1000000 | floor, todate)"' &&
   last=$(systemctl show -p ActiveState -p InvocationID kestrike-reconciler) && printf '%s\n' "$last" &&
   [ "$first" = "$last" ] && echo "the two replies are equal"
 # 3. The executable's usage, then the candidate, a new name of mode 0600. Go on only where this prints 1 and then "prepared".
@@ -1279,11 +1279,11 @@ refusal=$(mktemp) &&
 ended=$?; echo "exit $ended candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 [ "$ended" = 0 ] || [ "$ended" = 10 ] && date -u +%s
-[ "$ended" = 0 ] || [ "$ended" = 10 ] && echo "read at $(cut -d ' ' -f 1 /proc/uptime) s of uptime" &&
-  first=$(systemctl show -p ActiveState -p InvocationID kestrike-reconciler) && printf '%s\n' "$first" &&
-  unit=$(systemctl show -p InvocationID --value kestrike-reconciler) &&
-  journalctl -o cat _SYSTEMD_INVOCATION_ID="$unit" | grep -q -m 1 '^tick=[0-9][0-9]* zone=' && echo published &&
-  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r --arg unit "$unit" --arg file {directory_file} '"format \(.format)", "zone \(.zone)", "tick \(.tick)", "run.invocation \(.run.invocation | tojson) \(if .run.invocation == $unit then "equals" else "DIFFERS from" end) the InvocationID of the reply", "run.directory \(.run.directory | tojson) \(if .run.directory == $file then "equals" else "DIFFERS from" end) the file of this edit", "directory_read \(.directory_read | tojson)", "observed_at \(.observed_at_us / 1000000 | floor, todate)"' &&
+[ "$ended" = 0 ] || [ "$ended" = 10 ] && first=$(systemctl show -p ActiveState -p InvocationID kestrike-reconciler) && printf '%s\n' "$first" &&
+  invocation=$(systemctl show -p InvocationID --value kestrike-reconciler) &&
+  journalctl -o cat _SYSTEMD_INVOCATION_ID="$invocation" | grep -q -m 1 '^tick=[0-9][0-9]* zone=' &&
+  echo "published, read at $(cut -d ' ' -f 1 /proc/uptime) s of uptime" &&
+  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -er --arg invocation "$invocation" --arg file {directory_file} '"format \(.format)", "zone \(.zone)", "tick \(.tick)", "run \(.run | tojson)", "run.invocation \(if .run.invocation == $invocation then "equals" else "DIFFERS from" end) the InvocationID of the reply", "run.directory \(if .run.directory == $file then "equals" else "DIFFERS from" end) the file of this edit", "directory_read \(.directory_read | tojson)", "observed_at \(.observed_at_us / 1000000 | floor, todate)"' &&
   last=$(systemctl show -p ActiveState -p InvocationID kestrike-reconciler) && printf '%s\n' "$last" &&
   [ "$first" = "$last" ] && echo "the two replies are equal"
 # 6. The release, behind the edit's end or a stop.
@@ -1315,11 +1315,11 @@ the policy hands descriptor 9 through.
 
 ### The reading, its baseline and its deadline
 
-The last command of parts 2 and 5 is one reading: the time of its read, the unit's reply, the word `published`, the
+The last command of parts 2 and 5 is one reading: the unit's reply, the word `published` with the time of the read, the
 document's lines and the reply again. The word stands behind the match on the invocation's status line, the one that
 [reading the reconciler status](#reading-the-reconciler-status) gives. The match lets `dd` read the document only
 behind the proof that the invocation of the reply has published: where the reading prints no `published`, the command
-ends ahead of `dd`. Each line of the document opens with the name of the member it prints. Take
+ends ahead of `dd`. Each line of the document opens with the name of the member it prints, and `run` prints whole. Take
 every value from one reading, since a second can meet a later tick's document. A document **counts** where its `format`
 reads 8 or above, both replies read `ActiveState=active` and print one `InvocationID`, its `run.invocation` equals
 that ID ([RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)), and its
@@ -1327,8 +1327,8 @@ that ID ([RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-fro
 each in words. Its last line reads `the two replies are equal`. The lines of `run.invocation` and of `run.directory`
 read `equals` where the member is the `InvocationID` that the reading asked the unit for and the path written for
 `{directory_file}`, and `DIFFERS from` where it is another value or `null`. Go by those words, by
-`ActiveState=active` and by the `format`. Where a reading ends without its last line, a command of it failed or the
-two replies differ, and its document does not count. Each tick rereads the path that
+`ActiveState=active` and by the `format`. Where a reading ends without its last line, a command of it failed, `dd`
+handed over no document or the two replies differ, and nothing of it counts. Each tick rereads the path that
 `run.directory` prints
 ([Parameters](#parameters) states where the file stands so that the unit sees it). Where the running unit's own
 document prints another path or `null` there, escalate at once: the unit rereads another file.
@@ -1339,15 +1339,16 @@ which an upgrade leaves until the new run's first publish. Where the reading pri
 none, try again, for at most three tick periods, and then escalate. A unit whose build writes a format below 8 gives no
 baseline, so no edit has a proof under it: escalate for the upgrade.
 
-The **deadline** is three tick periods of elapsed time behind the read of the baseline. A reading opens with the time
-of its read: the host's uptime in seconds, a count on the boot clock, which does not step. The deadline has passed for
-a reading whose figure is more than three tick periods above the figure of the baseline's reading. No later document,
-reply or
-restart starts it again, and it holds in the place of the calling step's timeout. A document's `tick` is the loop's
+The **deadline** is three tick periods of elapsed time behind the read of the baseline. No later document, reply or
+restart starts it again, and it holds in the place of the calling step's timeout. A reading prints the time of its
+read beside `published`, ahead of `dd`: the host's uptime in seconds, a count on the boot clock, which does not step.
+The deadline has passed for a reading whose figure is more than three tick periods above the figure of the baseline's
+reading. A document's `tick` is the loop's
 count of its ticks in one run, so it orders two documents of one run on no clock. The tick one above the baseline can
 have read the file ahead of the lock or of the rename; a tick two or more above it, in the same run, read the file as
-it stands. Record each reading's uptime, the count that `date` prints in part 5 and each document's whole seconds with
-their time in UTC, as evidence: the last two are readings of a wall clock that can step, and they order nothing.
+it stands. Record the uptime that each reading prints. Record the count that `date` prints in part 5 and each
+document's whole seconds with their time in UTC, as evidence: they are readings of a wall clock that can step, and they
+order nothing.
 
 ### The target proof
 
