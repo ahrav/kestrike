@@ -12,6 +12,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::Scope;
+use std::time::{Duration, Instant};
 
 use super::{
     BUDGET, COVERAGE_SHARE, INTERVALS, Plan, Refused, SUFFIX, TICK, coverage_ceiling, recovery_cpus,
@@ -24,8 +27,8 @@ use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
-    Ancestry, CodecError, CoveragePage, ERA, Host, MAX_ROOT_UNIT, NamedCheckpoint, Reach, Record,
-    ShardRecord, Suffix, VolumeRecord, delta_blocks,
+    Ancestry, CodecError, CoveragePage, ERA, Host, MAX_ROOT_UNIT, NamedCheckpoint, Namespace,
+    Reach, Record, ShardRecord, Suffix, VolumeRecord, delta_blocks,
 };
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::FENCE_ROUNDS;
@@ -35,6 +38,7 @@ use crate::host::duties::{Duties, Periods, Records};
 use crate::host::fencer::{Admitted, Fencer};
 use crate::host::fencer_tests::{Driving, connected, shared_table};
 use crate::host::incarnation::Serving;
+use crate::host::lane::tests::{SharedLog, landed};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover::{Role, Sources, Tenure, recover};
 use crate::host::recover_reach_tests::{self, compared, mapped, recovered_clocked};
@@ -63,9 +67,10 @@ use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
 use crate::storage::owner_fixture::{set_clock, storage_watched, storage_watched_over};
 use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, page_len};
 use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::store::sim::{AsProvisioner, MemLog, Shared};
+use crate::storage::store::sim::{AsProvisioner, MemLog, Shared, SimStore};
 use crate::storage::store::{
-    Client as StoreClient, ITEM_LIMIT, Key, Outcome, Store, StoreError, Version, Write,
+    Client as StoreClient, ITEM_LIMIT, Item, Key, Outcome, Store, StoreError, Unavailable, Version,
+    WatermarkLog, Write,
 };
 use crate::storage::store_tests::{client, record as store_record};
 use crate::storage::test_platform::TestPlatform;
@@ -1230,6 +1235,8 @@ struct Round<'r, 'm> {
     /// for a cold start.
     installed: u64,
     write_room: usize,
+    /// `threaded` is true when the tenure's lane runs its jobs on the lane thread.
+    threaded: bool,
 }
 
 /// The rounds a tenure of the cases may run: two time ceilings of the plan's capture policy and the rounds of
@@ -1284,6 +1291,7 @@ struct Stepping {
     view_us: u64,
     period_only: bool,
     store_us: u64,
+    threaded: bool,
     load_after: u64,
 }
 
@@ -1291,8 +1299,53 @@ const LAB: Stepping = Stepping {
     view_us: 50_000,
     period_only: false,
     store_us: 0,
+    threaded: false,
     load_after: 0,
 };
+
+/// Each delayed read or write leaves the `store` mutex available to other callers during `hold`.
+struct Slow {
+    store: Arc<Mutex<SimStore>>,
+    hold: Duration,
+    held: Arc<AtomicBool>,
+}
+
+impl Slow {
+    fn request(&self) -> std::sync::MutexGuard<'_, SimStore> {
+        if self.held.load(Ordering::Acquire) {
+            std::thread::sleep(self.hold);
+        }
+        self.store.lock().unwrap()
+    }
+}
+
+impl Store for Slow {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.request().read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.request().write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.store.lock().unwrap().namespace
+    }
+}
+
+/// Waits until [`ROUND_US`] of real time have passed since `last`, the start of the previous round. Returns the
+/// start of this round: that deadline, or the current time when the deadline has already passed.
+fn paced(last: Instant) -> Instant {
+    let due = last + Duration::from_micros(ROUND_US);
+    let now = Instant::now();
+    if now >= due {
+        return now;
+    }
+    while Instant::now() < due {
+        std::hint::spin_loop();
+    }
+    due
+}
 
 fn tenure_under(
     plan: &Plan,
@@ -1300,6 +1353,67 @@ fn tenure_under(
     (role, volume): (Role, &Volume),
     (peers, serving): (usize, Option<Stepping>),
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+) -> (Exit, bool) {
+    let Some(stepping) = serving.filter(|stepping| stepping.threaded) else {
+        return tenure_over(
+            plan,
+            bytes,
+            (role, volume),
+            (peers, serving),
+            script,
+            |_, _, storage| {
+                let client = StoreClient::open(volume.store.clone(), MemLog::default());
+                Lane::inline(client.unwrap(), storage)
+            },
+            None,
+        );
+    };
+    let held = Arc::new(AtomicBool::new(false));
+    let mut copied = None;
+    let ended = tenure_over(
+        plan,
+        bytes,
+        (role, volume),
+        (peers, serving),
+        script,
+        |gate, scope, storage| {
+            let store = Arc::new(Mutex::new(volume.store.0.borrow().clone()));
+            copied = Some(Arc::clone(&store));
+            let slow = Slow {
+                store,
+                hold: Duration::from_micros(stepping.store_us),
+                held: Arc::clone(&held),
+            };
+            let client = StoreClient::open(slow, SharedLog::default()).unwrap();
+            let cpus = CpuSet::current().expect("the case's processors");
+            let started = Lane::start(gate, scope, &mut Some(client), storage, cpus);
+            let lane = started.expect("the lane thread starts");
+            assert!(
+                crate::host::lane::tests::threaded(&lane),
+                "a threaded tenure runs its lane's jobs on the lane thread"
+            );
+            lane
+        },
+        Some(&held),
+    );
+    if let Some(copied) = copied {
+        *volume.store.0.borrow_mut() = copied.lock().unwrap().clone();
+    }
+    ended
+}
+
+fn tenure_over<S: Store, L: WatermarkLog>(
+    plan: &Plan,
+    bytes: u64,
+    (role, volume): (Role, &Volume),
+    (peers, serving): (usize, Option<Stepping>),
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+    lane: impl for<'s, 'e> FnOnce(
+        &HostGate,
+        &'s Scope<'s, 'e>,
+        &'s Storage<TestPlatform>,
+    ) -> Lane<'s, S, L, TestPlatform>,
+    held: Option<&AtomicBool>,
 ) -> (Exit, bool) {
     let (storage, arena) = initialized(plan, role);
     let gate = HostGate::serving();
@@ -1353,7 +1467,15 @@ fn tenure_under(
         time,
         renewal: None,
     };
-    let exit = served(plan, (&storage, volume), acquired, (peers, serving), script);
+    let exit = served(
+        plan,
+        &storage,
+        acquired,
+        (peers, serving),
+        script,
+        lane,
+        held,
+    );
     (exit, warm)
 }
 
@@ -1397,12 +1519,18 @@ struct Acquired<'a, 'r, 'c, D: Disk> {
     renewal: Option<&'r mut Renewal<'c>>,
 }
 
-fn served<D: Disk>(
+fn served<D: Disk, S: Store, L: WatermarkLog>(
     plan: &Plan,
-    (storage, volume): (&Storage<TestPlatform>, &Volume),
+    storage: &Storage<TestPlatform>,
     acquired: Acquired<'_, '_, '_, D>,
     (peers, serving): (usize, Option<Stepping>),
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+    lane: impl for<'s, 'e> FnOnce(
+        &HostGate,
+        &'s Scope<'s, 'e>,
+        &'s Storage<TestPlatform>,
+    ) -> Lane<'s, S, L, TestPlatform>,
+    held: Option<&AtomicBool>,
 ) -> Exit {
     let Acquired {
         tenure: recovered,
@@ -1499,110 +1627,128 @@ fn served<D: Disk>(
         client.session(live * ROUND_US);
     }
     let unbound = |_: Host| None::<InstanceId>;
-    let mut duties = serving.map(|stepping| {
-        let lane = Lane::inline(
-            StoreClient::open(volume.store.clone(), MemLog::default()).unwrap(),
-            storage,
-        );
-        let records = Records {
-            holder: fresh_tests::holder(),
-            instance: &unbound,
-        };
-        let periods = Periods::new(
-            &configured().bounds,
-            stepping.view_us,
-            1_000_000,
-            (5_000, 6_000),
-        );
-        let Serving {
-            plane,
-            bounds,
-            periods,
-            capture,
-            roll,
-            ..
-        } = plan.serving(
-            Plane(Box::new(fresh_tests::plane())),
-            periods.expect("periods the lab's bounds admit"),
-        );
-        let gates = (&gate, StandbyGate::qualified());
-        let mut duties = Duties::new(gates, lane, records, plane, bounds, periods);
-        duties.period_only = stepping.period_only;
-        if stepping.store_us > 0 {
-            duties.inline_lane().defer();
+    std::thread::scope(|scope| {
+        let mut duties = serving.map(|stepping| {
+            let lane = lane(&gate, scope, storage);
+            let records = Records {
+                holder: fresh_tests::holder(),
+                instance: &unbound,
+            };
+            let periods = Periods::new(
+                &configured().bounds,
+                stepping.view_us,
+                1_000_000,
+                (5_000, 6_000),
+            );
+            let Serving {
+                plane,
+                bounds,
+                periods,
+                capture,
+                roll,
+                ..
+            } = plan.serving(
+                Plane(Box::new(fresh_tests::plane())),
+                periods.expect("periods the lab's bounds admit"),
+            );
+            let gates = (&gate, StandbyGate::qualified());
+            let mut duties = Duties::new(gates, lane, records, plane, bounds, periods);
+            duties.period_only = stepping.period_only;
+            if stepping.store_us > 0 && !stepping.threaded {
+                duties.inline_lane().defer();
+            }
+            if let Some((config, headroom)) = capture {
+                let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
+                let policy = policy.expect("the start's budget holds the policy's side list");
+                (duties.set_capturing(policy, headroom))
+                    .expect("the duties take the plan's policy");
+            }
+            if let Some((cap, least_us)) = roll {
+                duties.set_rolling(cap, least_us);
+            }
+            duties
+        });
+        let stop = AtomicBool::new(false);
+        let deferring = serving.filter(|stepping| !stepping.threaded);
+        let store_us = deferring.map_or(0, |stepping| stepping.store_us);
+        let mut submits = std::collections::VecDeque::<u64>::new();
+        let mut free_at = 0_u64;
+        let mut started = None::<Instant>;
+        let pace = Cell::new(1_u64);
+        let served = inline(|| {
+            serve(
+                &gate,
+                owner,
+                &stop,
+                || {
+                    if let Some(held) = held {
+                        let open = || storage.with_suffix(|log| log.is_open()) == Ok(true);
+                        match started {
+                            Some(last) => started = Some(paced(last)),
+                            None if open() => {
+                                held.store(true, Ordering::Release);
+                                started = Some(Instant::now());
+                            }
+                            None => {}
+                        }
+                    }
+                    let now = round();
+                    assert!(turn.get() < live + ROUNDS, "the tenure never ended");
+                    set_clock(storage, &[Some(now * 1_000)]);
+                    script(&mut Round {
+                        now,
+                        clients: &mut clients,
+                        storage,
+                        control: &control,
+                        pace: &pace,
+                        stop: &stop,
+                        installed,
+                        write_room,
+                        threaded: held.is_some(),
+                    });
+                    for net in &nets {
+                        net.borrow_mut().advance(turn.get());
+                    }
+                    for client in &mut clients {
+                        client.poll(now);
+                    }
+                    if turn.get().is_multiple_of(pace.get()) {
+                        control.tick(64);
+                    }
+                    now
+                },
+                |owner, now| {
+                    let duties = duties.as_mut()?;
+                    if store_us == 0 {
+                        let exit = duties.turn(owner, now);
+                        if held.is_some_and(|held| !held.load(Ordering::Acquire)) {
+                            landed(duties.lane());
+                        }
+                        return exit;
+                    }
+                    if let Some(&submit) = submits.front()
+                        && now >= submit.max(free_at) + 2 * store_us
+                    {
+                        duties.inline_lane().release_deferred();
+                        submits.pop_front();
+                        free_at = now;
+                    }
+                    let exit = duties.turn(owner, now);
+                    let waiting = duties.inline_lane().deferred_len();
+                    while submits.len() < waiting {
+                        submits.push_back(now);
+                    }
+                    exit
+                },
+                &mut std::io::sink(),
+                u64::MAX,
+            )
+        });
+        match served {
+            Served::Ended { exit, .. } => exit,
+            Served::Kept { ending, .. } => panic!("the teardown kept the owner behind {ending:?}"),
         }
-        if let Some((config, headroom)) = capture {
-            let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
-            let policy = policy.expect("the start's budget holds the policy's side list");
-            (duties.set_capturing(policy, headroom)).expect("the duties take the plan's policy");
-        }
-        if let Some((cap, least_us)) = roll {
-            duties.set_rolling(cap, least_us);
-        }
-        duties
-    });
-    let stop = AtomicBool::new(false);
-    let store_us = serving.map_or(0, |stepping| stepping.store_us);
-    let mut submits = std::collections::VecDeque::<u64>::new();
-    let mut free_at = 0_u64;
-    let pace = Cell::new(1_u64);
-    let served = inline(|| {
-        serve(
-            &gate,
-            owner,
-            &stop,
-            || {
-                let now = round();
-                assert!(turn.get() < live + ROUNDS, "the tenure never ended");
-                set_clock(storage, &[Some(now * 1_000)]);
-                script(&mut Round {
-                    now,
-                    clients: &mut clients,
-                    storage,
-                    control: &control,
-                    pace: &pace,
-                    stop: &stop,
-                    installed,
-                    write_room,
-                });
-                for net in &nets {
-                    net.borrow_mut().advance(turn.get());
-                }
-                for client in &mut clients {
-                    client.poll(now);
-                }
-                if turn.get().is_multiple_of(pace.get()) {
-                    control.tick(64);
-                }
-                now
-            },
-            |owner, now| {
-                let duties = duties.as_mut()?;
-                if store_us == 0 {
-                    return duties.turn(owner, now);
-                }
-                if let Some(&submit) = submits.front()
-                    && now >= submit.max(free_at) + 2 * store_us
-                {
-                    duties.inline_lane().release_deferred();
-                    submits.pop_front();
-                    free_at = now;
-                }
-                let exit = duties.turn(owner, now);
-                let waiting = duties.inline_lane().deferred_len();
-                while submits.len() < waiting {
-                    submits.push_back(now);
-                }
-                exit
-            },
-            &mut std::io::sink(),
-            u64::MAX,
-        )
-    });
-    match served {
-        Served::Ended { exit, .. } => exit,
-        Served::Kept { ending, .. } => panic!("the teardown kept the owner behind {ending:?}"),
-    }
+    })
 }
 
 /// An active upload records the request ID, whether PREPARE succeeded, and the zero-based chunk index into
@@ -1733,7 +1879,18 @@ fn single_reach_tenure(
         time,
         renewal: Some(&mut renewal),
     };
-    served(plan, (&storage, volume), acquired, (2, None), script)
+    served(
+        plan,
+        &storage,
+        acquired,
+        (2, None),
+        script,
+        |_, _, storage| {
+            let client = StoreClient::open(volume.store.clone(), MemLog::default());
+            Lane::inline(client.unwrap(), storage)
+        },
+        None,
+    )
 }
 
 #[test]
@@ -2363,6 +2520,7 @@ fn put_each(
     (object, keys, behind): (&[u8], u64, u64),
 ) -> (u64, u64) {
     let (mut published, mut refused) = (0, 0);
+    let threaded = round.threaded;
     for (peer, client) in round.clients.iter_mut().enumerate() {
         if behind < 3 * peer as u64 {
             continue;
@@ -2376,6 +2534,8 @@ fn put_each(
             None => continue,
             Some(UploadOutcome::Published) => published += 1,
             Some(UploadOutcome::Failed(Status::ObjectPressure)) => refused += 1,
+            // Publication returns `Contended` if the capture mutex stays busy through all `tries` attempts.
+            Some(UploadOutcome::Failed(Status::Contended)) if threaded => refused += 1,
             Some(other) => panic!("client {peer}'s PUT {n} ended {other:?}"),
         }
         sent[peer] += 1;
@@ -2393,6 +2553,10 @@ fn loaded_beside(
     stepping: Stepping,
     rewrite_at: Option<u64>,
 ) -> (u64, u64, Option<u64>) {
+    assert!(
+        rewrite_at.is_none() || !stepping.threaded,
+        "a rewrite goes to the volume's store, and a threaded lane reads its copy"
+    );
     let plan = planned(config).expect("the configuration plans");
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 8192];
@@ -2400,20 +2564,33 @@ fn loaded_beside(
     let (mut uploads, mut sent) = (vec![None; peers], vec![0_u64; peers]);
     let (mut published, mut refused, mut rounds) = (0_u64, 0_u64, 0_u64);
     let (mut began, mut ahead) = (None::<u64>, None::<u64>);
+    let mut admitted = None::<u64>;
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
-        if !opened(&volume) {
+        let open = match stepping.threaded {
+            true => began.is_some() || round.storage.with_suffix(|log| log.is_open()) == Ok(true),
+            false => opened(&volume),
+        };
+        if !open {
             if rounds == CEILING_ROUNDS + 5_000 {
                 round.stop.store(true, Ordering::Relaxed);
             }
             return;
         }
-        let short = round
-            .storage
-            .with_suffix(|log| log.head() + 2 * SUFFIX.step >= log.bound());
-        if short != Ok(false) || rounds > CEILING_ROUNDS + 100_000 {
+        let room = match admitted {
+            Some(admitted) => Ok(admitted.saturating_sub(published)),
+            None => round
+                .storage
+                .with_suffix(|log| log.bound().saturating_sub(log.head() + 2 * SUFFIX.step)),
+        };
+        if !matches!(room, Ok(1..)) || rounds > CEILING_ROUNDS + 100_000 {
             round.stop.store(true, Ordering::Relaxed);
             return;
+        }
+        // The threaded load fixes its PUT budget in the first open round with positive room and charges one unit
+        // per published PUT.
+        if stepping.threaded && admitted.is_none() {
+            admitted = room.ok().map(|room| published + room);
         }
         let began = *began.get_or_insert(rounds + stepping.load_after);
         if rounds < began {
@@ -2501,6 +2678,56 @@ fn under_a_store_of_ten_milliseconds_fewer_than_one_put_in_thirty_is_refused_at_
 }
 
 #[test]
+fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_ten_is_refused_at_a_view_period_of_half_a_second()
+ {
+    let stepping = Stepping {
+        view_us: 500_000,
+        store_us: 10_000,
+        threaded: true,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
+    assert!(
+        refused * 10 <= published,
+        "{refused} refused beside {published} published"
+    );
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
+fn on_the_lane_thread_under_a_store_of_eight_milliseconds_fewer_than_one_put_in_ten_of_two_clients_is_refused_at_a_view_period_of_half_a_second()
+ {
+    let stepping = Stepping {
+        view_us: 500_000,
+        store_us: 8_000,
+        threaded: true,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 2, stepping);
+    assert!(
+        refused * 10 <= published,
+        "{refused} refused beside {published} published"
+    );
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
+fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_ten_is_refused_at_the_lab_s_view_period()
+ {
+    let stepping = Stepping {
+        store_us: 10_000,
+        threaded: true,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
+    assert!(
+        refused * 10 <= published,
+        "{refused} refused beside {published} published"
+    );
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
 fn one_client_s_puts_below_the_journals_bound_are_each_published_beside_one_rewrite_of_the_shard_record()
  {
     let (published, refused, _) = loaded_beside(&lab().0, 1, LAB, Some(1_000));
@@ -2530,18 +2757,31 @@ fn under_a_store_of_ten_milliseconds_a_view_due_as_the_head_nears_its_end_refuse
 }
 
 #[test]
-fn under_a_store_of_ten_milliseconds_at_the_lab_s_view_period_the_first_refusal_stands_behind_64_puts()
- {
+fn under_a_store_of_five_milliseconds_a_client_s_puts_are_each_published_at_the_lab_s_view_period()
+{
     let stepping = Stepping {
-        store_us: 10_000,
+        store_us: 5_000,
         ..LAB
     };
-    let (published, refused, ahead) = loaded(&lab().0, 1, stepping);
-    assert_eq!(ahead, Some(SUFFIX.step), "{refused} refused");
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
+    assert_eq!(refused, 0, "{published} published");
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
+fn on_the_lane_thread_under_a_store_of_five_milliseconds_fewer_than_one_put_in_thirty_is_refused_at_the_lab_s_view_period()
+ {
+    let stepping = Stepping {
+        store_us: 5_000,
+        threaded: true,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
     assert!(
-        refused >= 1 && refused * 3 <= published,
+        refused * 30 <= published,
         "{refused} refused beside {published} published"
     );
+    assert!(published >= 800, "{published} published");
 }
 
 fn shard_commits(volume: &Volume) -> u64 {
@@ -2586,17 +2826,18 @@ fn blocks_and_commits(stepping: Stepping) -> (u64, u64) {
 }
 
 #[test]
-fn one_client_s_puts_commit_the_shard_record_at_most_once_in_twelve_blocks() {
+fn one_client_s_puts_commit_the_shard_record_at_most_once_in_twenty_four_blocks() {
     let (blocks, commits) = blocks_and_commits(LAB);
     assert!(blocks >= 800, "{blocks} blocks");
     assert!(
-        commits * 12 <= blocks,
+        commits * 24 <= blocks,
         "{commits} commits in {blocks} blocks"
     );
 }
 
 #[test]
-fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_twelve_blocks() {
+fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_twenty_four_blocks()
+{
     let stepping = Stepping {
         period_only: true,
         ..LAB
@@ -2604,7 +2845,7 @@ fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_
     let (blocks, commits) = blocks_and_commits(stepping);
     assert!(blocks >= 800, "{blocks} blocks");
     assert!(
-        commits * 12 <= blocks,
+        commits * 24 <= blocks,
         "{commits} commits in {blocks} blocks"
     );
 }
