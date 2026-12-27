@@ -5135,6 +5135,7 @@ mod tests {
                     "give the --kind whose rows name that model",
                     "ebs \"Amazon Elastic Block Store\"",
                     "nvme \"Amazon EC2 NVMe Instance Storage\"",
+                    "or the --serial of the controller meant",
                 ],
             ),
             (
