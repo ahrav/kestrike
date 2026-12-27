@@ -3274,10 +3274,52 @@ fn a_request_the_transport_left_uncertain_is_followed_by_the_transport_s_turn() 
 
 /// A request offered behind a post the transport left uncertain, in the same turn, is not taken: the transport
 /// answers that its recovery is due, its own turn follows at once, and the request opens no row and takes no
-/// sequence. The part's first request meets the uncertain post and counts as taken, the turn's second start
-/// meets the answer, that request starts on a later turn and no row is lost.
+/// sequence. The first request meets the uncertain post and counts as taken. The second start of the turn meets
+/// the answer and returns `false`, with the sequence, the rows, the lowest free slot and the exchanges in flight
+/// as the first start left them, and the start's own reclaim has settled the post ahead of any receive. In a
+/// part the request so declined starts on a later turn and no row is lost. The case rejects a start that runs
+/// the transport's turn on that answer and returns `true` with no row opened: a closed part starts the same row
+/// again at once, and an open part steps past it, so a row of the tape is never sent.
 #[test]
 fn a_request_offered_behind_an_uncertain_post_starts_on_a_later_turn() {
+    {
+        let ((mut near, _far), probes) = ends();
+        let clock = stepped(|_| ());
+        let mut pinger = Pinger::new(&mut near, vec![241_059], storage(64));
+        probes[0].uncertain.set(1);
+        assert!(
+            pinger.start(true, 0, &clock),
+            "the request of the uncertain post counts as taken"
+        );
+        let stood = (
+            pinger.sequence,
+            pinger.rows.len(),
+            pinger.free.peek().map(|slot| slot.0),
+            pinger.live,
+        );
+        let second = pinger.start(true, 0, &clock);
+        let stands = (
+            pinger.sequence,
+            pinger.rows.len(),
+            pinger.free.peek().map(|slot| slot.0),
+            pinger.live,
+        );
+        assert_eq!(
+            (second, stands),
+            (false, stood),
+            "the second start declines: its sequence, rows, lowest free slot and exchanges in flight stand"
+        );
+        assert_eq!(
+            stood,
+            (1, 1, Some(1), 1),
+            "the first start alone opened a row"
+        );
+        assert_eq!(
+            (probes[0].due.get(), probes[0].uncertain.get()),
+            (1, 0),
+            "the start met a transport whose recovery was due, and its own reclaim settled the post"
+        );
+    }
     let ((mut near, far), probes) = ends();
     let far = RefCell::new(far);
     let clock = stepped(|_| far.borrow_mut().answer());
