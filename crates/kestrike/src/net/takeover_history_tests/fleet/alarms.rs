@@ -587,8 +587,8 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | ColdFallback(_) => {
             return Expected::NotJudged;
         }
-        Restarts | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause | StoreUnknown(_)
-        | PageRegressed => &[],
+        Restarts | Reaches | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause
+        | StoreUnknown(_) | PageRegressed => &[],
         OwnerIsolation => &["producer-missing", "self-suspect-host"],
         PartitionLossAt => &["self-suspect-host"],
         RecordRegressed => &["store-regression"],
