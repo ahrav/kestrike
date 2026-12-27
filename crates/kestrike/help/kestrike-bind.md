@@ -248,8 +248,10 @@ wrote, prints that line word for word: it stands on the loopback
 device, is no route of an ENI, and a bind asks nothing for it. A
 namespace with no IPv6 address that
 holds an IPv6 route and none outside the main table binds no ENI. In a
-namespace with no IPv6 address and no IPv6 route, and on a host without
-IPv6, a bind asks nothing of its IPv6 listings.
+namespace with no IPv6 address whose kernel listing reads as root lines
+alone, or as empty, and on a host without IPv6, a bind asks no route
+that lists a `table` of its IPv6 listings; its other checks of them
+stand.
 
 What a release reads and cannot check stays with the host and the
 deployment. Each line states what a release does where it does not

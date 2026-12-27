@@ -87,8 +87,9 @@
 //! on the state of no one device. Where that listing holds a route, or
 //! cannot be read, the capture refuses with `"tables"`, as beside an
 //! address; where it holds nothing but the entry the kernel keeps at each
-//! table's root (see `null_entry6`), no listing left an IPv6 route out,
-//! and the IPv6 listings refuse nothing. A namespace with no IPv6 address
+//! table's root (see `null_entry6`), the namespace holds no IPv6 route for
+//! a listing to have left out, and the capture asks no witness of the
+//! IPv6 listings. A namespace with no IPv6 address
 //! that holds an IPv6 route and none outside the main table therefore
 //! refuses beside listings of every table, as a namespace does whose only
 //! IPv6 addresses hold no local-table entry and whose listings hold no
@@ -1727,8 +1728,8 @@ impl Host {
         // listing of the routes of every IPv6 table takes no table's name, so on a host with IPv6, where
         // no witness stands and the namespace holds no address, that listing decides, read here, behind
         // both programs' end: with a route in it, or unread, the witness is asked; with nothing but the
-        // entries the kernel keeps at its tables' roots, no listing left a route out, and the IPv6
-        // listings refuse nothing.
+        // entries the kernel keeps at its tables' roots, the namespace holds no IPv6 route for a listing
+        // to have left out, and no witness is asked of the IPv6 listings.
         let routed6 = || {
             ipv6 && match self.shown_table("ipv6_route") {
                 Ok(table) => table.lines().any(|line| !null_entry6(line)),
