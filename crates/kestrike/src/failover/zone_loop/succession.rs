@@ -211,7 +211,7 @@ pub(crate) fn crossing(
     }
 }
 
-struct Listed(VolumeId);
+pub(super) struct Listed(pub(super) VolumeId);
 
 impl Provider for Listed {
     fn create(&mut self, _token: &str, _layout: Layout) -> Result<VolumeId, CreateError> {
@@ -380,7 +380,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 recorded.map(|_| Replaced::Recorded)
             }
-            _ if !budget.spend_write() => return (Verdict::Wait(Reason::Budget), None),
+            Crossing::Supersede(_) | Crossing::Abandon if !budget.spend_write() => {
+                return (Verdict::Wait(Reason::Budget), None);
+            }
             Crossing::Supersede(_) => {
                 let displaced = records.record.active;
                 self.displaced.entry((shard, displaced)).or_insert(None);

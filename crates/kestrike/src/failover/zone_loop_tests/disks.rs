@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::loss::tests::receipt;
-use crate::failover::loss::{CreateError, Phase, Provider, Receipt, Request};
+use crate::failover::loss::{Phase, Receipt, Request};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     CreationSource, ERA, EventKind, Layout, Lineage, MIN_ERA, Reach, ShardRecord, VolumeId,
@@ -17,6 +17,7 @@ use crate::failover::zone_loop::observe::{ShardView, Source, ZoneView};
 use crate::failover::zone_loop::plan::{Context, Debts, Moves, Survey, Zone};
 use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::status::Exposure;
+use crate::failover::zone_loop::succession::Listed;
 use crate::net::ownership::ShardGeneration;
 use crate::storage::store::{Key, StoreError};
 use crate::storage::store_tests::OWNER;
@@ -431,14 +432,6 @@ fn the_loop_reads_the_record_of_each_listed_disk_past_a_failed_read() {
     assert_eq!(read.len(), 4);
 }
 
-struct Takes(VolumeId);
-
-impl Provider for Takes {
-    fn create(&mut self, _token: &str, _layout: Layout) -> Result<VolumeId, CreateError> {
-        Ok(self.0)
-    }
-}
-
 #[test]
 fn the_create_takes_the_disk_picked_for_an_attached_shard_and_the_next_pick_gives_it_again() {
     let attached = |number, volume| DiskEntry {
@@ -470,7 +463,7 @@ fn the_create_takes_the_disk_picked_for_an_attached_shard_and_the_next_pick_give
     let first = picked(&mut cell, &survey, (record, receipt.clone()));
     assert_eq!(first, [Ok(free)]);
     let (request, attempt) = (receipt.request, receipt.attempt);
-    let mut takes = Takes(free.volume);
+    let mut takes = Listed(free.volume);
     let steps = &mut cell.zone.reconciler;
     let made = steps.create_attempt(&gate, (request, attempt), 0, &mut takes);
     let expected = created("vol-0b1", 1);

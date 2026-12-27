@@ -8,7 +8,7 @@ use crate::failover::records::{
 use crate::failover::report::{Ended, Metadata, Phase as OwnerPhase, VolumeEntry};
 use crate::failover::sim::{host, layout};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
-use crate::failover::zone_loop::config::ZoneConfig;
+use crate::failover::zone_loop::config::{ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::directory::DiskEntry;
 use crate::failover::zone_loop::disks::NoDisk;
 use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
@@ -26,6 +26,7 @@ use super::config::config_of;
 use super::directory::instance;
 use super::disks::{NEEDED, list, named};
 use super::observe::{S, entry, error, id, in_use, owner_of, reconciler, volume};
+use super::replace::receipt;
 use super::world::Event;
 
 const HOSTS: u64 = 6;
@@ -37,17 +38,17 @@ fn cell_of(reaches: &[Reach]) -> Cell {
 }
 
 fn cell_with(reaches: &[Reach], replacements: u32) -> Cell {
-    cell_over(reaches, |config| {
-        config.replacements_inflight_max = replacements
+    cell_over(reaches, |mut config| {
+        config.replacements_inflight_max = replacements;
+        config.validate().unwrap()
     })
 }
 
-fn cell_over(reaches: &[Reach], set: impl Fn(&mut ZoneConfig)) -> Cell {
+fn cell_over(reaches: &[Reach], bounds: impl Fn(ZoneConfig) -> ZoneBounds) -> Cell {
     let mut config = config_of(8);
     config.loss_ticks = 3;
-    set(&mut config);
     let shards = u32::try_from(reaches.len()).unwrap();
-    let mut cell = Cell::with(HOSTS, shards, true, config.validate().unwrap());
+    let mut cell = Cell::with(HOSTS, shards, true, bounds(config));
     for (number, &reach) in (1..).zip(reaches) {
         if reach == Reach::Shared {
             continue;
@@ -115,12 +116,6 @@ fn end_owner(cell: &mut Cell, number: u32) {
     if cell.shard(number).reach == Reach::Attached {
         cell.fixture.world.volume(volume(number), error());
     }
-}
-
-fn receipt(cell: &Cell, number: u32) -> Option<Receipt> {
-    let key = Key::Replacement(id(number));
-    let held = cell.store().0.borrow().current(&key).is_some();
-    held.then(|| stored(cell.store(), key))
 }
 
 fn record_of(cell: &Cell, volume: VolumeId) -> Option<VolumeRecord> {
@@ -701,13 +696,7 @@ fn a_loss_beside_an_impaired_neighbor_holds_until_the_release_and_keeps_its_mark
     offer(&mut cell, &[own, free]);
     ticks(&mut cell, 4);
     end_owner(&mut cell, 1);
-    cell.fixture.world.volume(
-        volume(2),
-        super::observe::condition(
-            crate::failover::zone_loop::evidence::ListedVolumeState::InUse,
-            crate::failover::zone_loop::evidence::VolumeStatus::Impaired,
-        ),
-    );
+    impair_neighbor(&mut cell);
     let run = ticks(&mut cell, 10);
     let held = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
     assert_eq!(row(&run.last().unwrap().0, 1), held);
@@ -1738,17 +1727,44 @@ fn a_shard_that_picks_no_disk_reads_no_listed_disk_s_record_past_the_sweep() {
 }
 
 #[test]
-fn every_correlated_hold_latches_on_the_tick_that_reads_it_under_a_budget_of_one_write() {
+fn a_correlated_hold_latches_on_a_tick_whose_writes_and_calls_another_shard_spends() {
     let reach = Reach::Attached;
-    let mut cell = cell_over(&[reach, reach], |config| config.writes_per_tick = 1);
-    offer(&mut cell, &[own_disk(1, reach), own_disk(2, reach)]);
+    let mut cell = cell_over(&[Reach::Shared, reach], |mut config| {
+        config.replacements_inflight_max = 2;
+        config.writes_per_tick = 1;
+        config.validate().unwrap().with_calls(1)
+    });
+    offer(&mut cell, &[own_disk(2, reach)]);
     ticks(&mut cell, 4);
-    end_owner(&mut cell, 1);
+    cell.fixture.world.volume(volume(1), error());
+    impair_neighbor(&mut cell);
+    cell.run_until(20, |cell| {
+        receipt(cell, 1).is_some_and(|receipt| receipt.held)
+    });
+    cell.tick();
+    let gate = crate::failover::reconcile::OperatorRelease::diagnosed();
+    let request = receipt(&cell, 1).unwrap().request;
+    let released = reconciler(cell.store()).release_hold(&gate, request);
+    assert!(released.unwrap().value().released, "premise");
     end_owner(&mut cell, 2);
-    let written = |cell: &Cell| [1, 2].map(|number| receipt(cell, number));
-    cell.run_until(12, |cell| written(cell).iter().any(Option::is_some));
-    let held = written(&cell).map(|receipt| receipt.is_some_and(|receipt| receipt.held));
-    assert_eq!(held, [true; 2]);
+    let holds = |survey: &Survey| {
+        let zone = survey.observation().zone.as_ref().unwrap();
+        matches!(zone.proved.get(&id(2)), Some(Decision::Hold(Some(_))))
+    };
+    let mut survey = cell.survey();
+    for _ in 0..20 {
+        if holds(&survey) {
+            break;
+        }
+        cell.now_us += 10 * S;
+        survey = cell.survey();
+    }
+    assert!(holds(&survey), "premise: a correlated loss");
+    let outcomes = cell.actuate(&survey);
+    let made = [(Verdict::Advance, Some(Replaced::Created(Ok(()))))];
+    assert_eq!(steps_of(&outcomes, 1), made, "premise: the budget is spent");
+    assert!(receipt(&cell, 2).is_some_and(|receipt| receipt.held));
+    cell.clean();
 }
 
 #[test]
