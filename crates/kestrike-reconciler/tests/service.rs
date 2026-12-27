@@ -91,6 +91,10 @@ const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
 const PAUSED_TICK: usize = 3;
 const FAULTED_TICK: usize = 2;
 const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
+/// The second line of a run names the fixture's table, the endpoint of the fixture's region and `NAMESPACE` as a
+/// DynamoDB `TableId`.
+const OPENED: &str = "kestrike-reconciler: store table \"kestrike-store\" at dynamodb.zz-fixture-1.amazonaws.com: \
+                      opened, TableId 07070707-0707-0707-0707-070707070707";
 /// The largest backward step of the wall clock during a run that the cases accept, in microseconds.
 const WALL_STEP_US: u64 = 60_000_000;
 /// The format 2 fixture contains a watermark with marks.
@@ -1191,6 +1195,7 @@ mod init {
     const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       \
         kestrike-reconciler run --config <file>\n       \
         kestrike-reconciler verdict --config <file>\n       \
+        kestrike-reconciler marks <file>\n       \
         kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] \
         [--retire <host>]... [--uncompared]\n       \
         kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
@@ -1307,6 +1312,153 @@ mod init {
     }
 }
 
+mod marks {
+    use super::*;
+
+    const WIDE: &[u8] =
+        include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v3.marks");
+
+    const LISTED: &str = "shard 1: version 7, (g, E) = (5, 2), adopted checkpoint of generation 5: slot 1 \
+                          session 21474836482 capture 1 units 4\n\
+                          shard 2: version 3, (g, E) = (4, 6)\n\
+                          shard 3: version 4, (g, E) = (2, 0)\n\
+                          page 1#4: version 9, fence 6\n";
+
+    fn marks(file: &Path) -> Output {
+        binary(&["marks".as_ref(), file.as_os_str()])
+    }
+
+    fn written(scratch: &Scratch, name: &str, bytes: &[u8]) -> PathBuf {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let path = scratch.path().join(name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        file.write_all(bytes).unwrap();
+        path
+    }
+
+    fn listed(scratch: &Scratch, name: &str, bytes: &[u8]) -> (Option<i32>, String, String, bool) {
+        let file = written(scratch, name, bytes);
+        let output = marks(&file);
+        let opening = format!("kestrike-reconciler: file {}: ", file.display());
+        let said = stderr(&output);
+        let refusal = match said.is_empty() {
+            true => String::new(),
+            false => said.strip_prefix(&opening).unwrap_or(&said).to_owned(),
+        };
+        let stands = fs::read(&file).unwrap() == bytes;
+        let printed = String::from_utf8(output.stdout).unwrap();
+        (output.status.code(), printed, refusal, stands)
+    }
+
+    #[test]
+    fn marks_prints_the_format_and_each_mark_of_a_file_of_either_format_and_writes_nothing() {
+        let scratch = Scratch::new("marks");
+        let empty = Watermark::default().encode().unwrap();
+        let rows: [(&str, &[u8], String); 3] = [
+            ("format 2", MARKED, format!("format 2, marks: 4\n{LISTED}")),
+            ("format 3", WIDE, format!("format 3, marks: 4\n{LISTED}")),
+            ("no mark", &empty, "format 2, marks: 0\n".to_owned()),
+        ];
+        for (case, bytes, text) in rows {
+            assert_eq!(
+                listed(&scratch, "watermark.displaced", bytes),
+                (Some(0), text, String::new(), true),
+                "(the exit, standard output, standard error, the file holds its bytes): {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn marks_exits_2_with_no_line_on_standard_output_for_a_file_it_does_not_read_whole() {
+        let scratch = Scratch::new("marks-refused");
+        let mut torn = MARKED.to_vec();
+        torn[258] ^= 1;
+        let (version, digest) = runs::UNREAD_HEADERS[1];
+        let undecoded = "does not decode as a watermark\n".to_owned();
+        let rows: [(&str, Vec<u8>, String); 4] = [
+            ("a changed byte in the last mark's slot", torn, undecoded.clone()),
+            ("seventeen bytes of text", b"not a watermark.\n".to_vec(), undecoded.clone()),
+            ("a file cut inside its last slot", MARKED[..4159].to_vec(), undecoded),
+            (
+                "a header of version 4",
+                under_header(version, digest),
+                "format version 4, this build reads versions 2 and 3; run the binary that wrote it\n".to_owned(),
+            ),
+        ];
+        for (case, bytes, line) in rows {
+            assert_eq!(
+                listed(&scratch, "watermark", &bytes),
+                (Some(2), String::new(), line, true),
+                "(the exit, standard output, standard error, the file holds its bytes): {case}"
+            );
+        }
+        let absent = marks(&scratch.path().join("absent"));
+        assert_eq!(absent.status.code(), Some(2), "{absent:?}");
+        assert!(absent.stdout.is_empty(), "{absent:?}");
+        let directory = marks(scratch.path());
+        assert_eq!(
+            (directory.status.code(), directory.stdout.is_empty()),
+            (Some(2), true),
+            "{directory:?}"
+        );
+        let relative = binary(&["marks".as_ref(), "watermark".as_ref()]);
+        assert_eq!(
+            (relative.status.code(), stderr(&relative).as_str()),
+            (
+                Some(2),
+                "kestrike-reconciler: file watermark: the path is not absolute\n"
+            )
+        );
+        for words in [&["marks"][..], &["marks", "/a", "/b"]] {
+            let args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
+            let refused = binary(&args);
+            assert_eq!(refused.status.code(), Some(2), "{words:?}");
+            assert!(refused.stdout.is_empty(), "{words:?}");
+            assert!(
+                stderr(&refused)
+                    .starts_with("kestrike-reconciler: expected `<file>` after marks\n"),
+                "{words:?}: {}",
+                stderr(&refused)
+            );
+        }
+    }
+
+    #[test]
+    fn marks_exits_1_and_names_the_marks_where_standard_output_refuses_them() {
+        let scratch = Scratch::new("marks-full");
+        let file = written(&scratch, "watermark", MARKED);
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+            .arg("marks")
+            .arg(&file)
+            .stdout(full)
+            .output()
+            .unwrap();
+        assert_eq!(
+            (refused.status.code(), stderr(&refused)),
+            (
+                Some(1),
+                format!(
+                    "kestrike-reconciler: file {}: the marks: No space left on device (os error 28)\n",
+                    file.display()
+                )
+            )
+        );
+    }
+}
+
 /// `format-set` through the binary.
 mod format_set {
     use super::*;
@@ -1344,6 +1496,7 @@ mod format_set {
              usage: kestrike-reconciler init --config <file>\n       \
              kestrike-reconciler run --config <file>\n       \
              kestrike-reconciler verdict --config <file>\n       \
+             kestrike-reconciler marks <file>\n       \
              kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 \
              <digest>] [--retire <host>]... [--uncompared]\n       \
              kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
@@ -1564,6 +1717,7 @@ mod check {
                      usage: kestrike-reconciler init --config <file>\n       \
                      kestrike-reconciler run --config <file>\n       \
                      kestrike-reconciler verdict --config <file>\n       \
+                     kestrike-reconciler marks <file>\n       \
                      kestrike-reconciler check --config <file> --candidate <file> [--prior <file> \
                      --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
                      kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
@@ -2845,14 +2999,15 @@ mod runs {
         for chunk in [4096, 1] {
             while full.write(&vec![0; chunk]).is_ok() {}
         }
-        // One page read from the head of the full pipe frees one buffer. The filler leaves exactly `times.len()`
-        // bytes free in that buffer.
+        // One page read from the head of the full pipe frees one buffer. The filler leaves exactly `room` bytes
+        // free in that buffer, the two lines a run prints ahead of its first tick.
+        let room = times.len() + OPENED.len() + 1;
         // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
-        assert!(times.len() < page, "{} bytes", times.len());
+        assert!(room < page, "{room} bytes");
         held.read_exact(&mut vec![0; page]).unwrap();
-        full.write_all(&vec![0; page - times.len()]).unwrap();
-        assert!(full.write(&vec![0; times.len() + 1]).is_err());
+        full.write_all(&vec![0; page - room]).unwrap();
+        assert!(full.write(&vec![0; room + 1]).is_err());
         flags(0);
         let mut child = start_with(&scratch, "unlisted", Stdio::from(full));
         let state = scratch.path().join("state");
@@ -2901,6 +3056,8 @@ mod runs {
                          report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
+            assert_eq!(log.lines().nth(1), Some(OPENED), "{name}: {log}");
+            assert_eq!(log.matches("opened, TableId").count(), 1, "{name}: {log}");
 
             let (exit, calls) = calls(&scratch);
             assert_eq!(exit, json!("Stopped"));
@@ -2964,7 +3121,7 @@ mod runs {
         assert_eq!(exit_code(&mut child), Some(0));
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
         let named: Vec<&str> = (log.lines())
-            .filter(|line| line.contains(": store"))
+            .filter(|line| line.contains(": store:"))
             .collect();
         let failed = |tick: usize| {
             let shard = 2 - tick % 2;

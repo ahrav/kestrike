@@ -1080,20 +1080,16 @@ fn a_wave_onto_a_build_one_link_version_ahead_and_its_rollback_verify_where_the_
  {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
-    let (report, _) = current.versions(Family::Report).reads;
+    let report = current.versions(Family::Report);
     let ahead = |low: u32| Versions {
         reads: (low, low + 1),
         writes: (low + 1, low + 1),
     };
-    let sealing = with_row(
-        with_row(current, Family::Link, ahead(link)),
-        Family::Report,
-        ahead(report),
-    );
+    let sealing = with_row(current, Family::Link, ahead(link));
     let apart = with_row(current, Family::Link, Versions::one(link + 1));
     let earlier = Versions {
-        reads: (report, report + 1),
-        writes: (report, report),
+        reads: report.reads,
+        writes: (report.writes.0 - 1, report.writes.0 - 1),
     };
     let readers = with_row(
         with_row(current, Family::Link, Versions::one(link - 1)),

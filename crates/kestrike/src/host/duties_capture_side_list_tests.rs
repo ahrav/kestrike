@@ -12,7 +12,7 @@ use crate::host::duties::tests::{Filling, fill_bytes_until};
 use crate::host::serve::loop_tests::{Stage, staged_fresh};
 use crate::host::serve::tests::content;
 use crate::storage::checkpoint::Cut;
-use crate::storage::owner_fixture::{residents, set_clock, try_reserve_at};
+use crate::storage::owner_fixture::{ask_sweep, residents, set_clock, try_reserve_at};
 use crate::storage::warm_sim::object_key;
 use crate::storage::{CaptureError, EngineBudget, FillPublishError, WorkBudget};
 
@@ -105,6 +105,7 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                     let _ = storage.service_fills(crate::index::ShardIndex(shard), 2, &mut budget);
                 }
                 if sweeping {
+                    ask_sweep(storage);
                     let _ = storage.expire_step(&mut WorkBudget::new(1 << 20));
                 }
                 let exit = duties.turn(owner, now);

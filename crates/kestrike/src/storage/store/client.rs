@@ -887,6 +887,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.alarm != Alarm::Clear
     }
 
+    pub fn pause(&mut self, us: u64) -> Option<u64> {
+        self.store.pause(us)
+    }
+
     #[cfg(test)]
     pub fn watermark(&self) -> &Watermark {
         &self.mark
