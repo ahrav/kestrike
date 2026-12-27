@@ -238,46 +238,45 @@ fn a_member_past_the_join_s_bytes_and_members_opens_a_second_run() {
 #[test]
 fn a_segment_past_the_join_at_a_run_s_front_or_at_an_older_run_s_end_opens_its_own_run_whole() {
     let unit = u64::from(UNIT);
-    let rows: [(&[u32], &[usize], &[(u64, u32)]); 2] = [
-        (&[2, 1], &[1, 0], &[(2 * unit, UNIT), (0, 2 * UNIT)]),
-        (
-            &[1, 2, 1, 1],
-            &[0, 3, 1],
-            &[(0, UNIT), (4 * unit, UNIT), (unit, 2 * UNIT)],
-        ),
-    ];
-    for (units, order, writes) in rows {
-        let storage = joined_storage(2 * UNIT);
-        let arena = arena_with(4, 8);
-        let (mut volume, control) = attach(&storage, &arena, TICK);
-        let sets = adjacent(&storage, &mut volume, units);
-        control.clear_capture();
-        for &index in order {
-            assert_eq!(
-                segment(&mut volume, &arena, sets[index].1, index, units[index]),
-                Ok(())
-            );
-        }
+    opens_its_own_run_whole(&[2, 1], &[1, 0], &[(2 * unit, UNIT), (0, 2 * UNIT)]);
+    opens_its_own_run_whole(
+        &[1, 2, 1, 1],
+        &[0, 3, 1],
+        &[(0, UNIT), (4 * unit, UNIT), (unit, 2 * UNIT)],
+    );
+}
+
+fn opens_its_own_run_whole(units: &[u32], order: &[usize], writes: &[(u64, u32)]) {
+    let storage = joined_storage(2 * UNIT);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, units);
+    control.clear_capture();
+    for &index in order {
         assert_eq!(
-            volume.open_runs.len(),
-            order.len(),
-            "{units:?}: the two-unit segment opens a run of its own"
+            segment(&mut volume, &arena, sets[index].1, index, units[index]),
+            Ok(())
         );
-        let mut out = Vec::with_capacity(8);
-        poll(&mut volume, &mut out);
-        let first = device_byte(&storage, sets[0].0.locator()) as u64;
-        assert_eq!(
-            accepted_writes(&control),
-            Vec::from_iter(writes.iter().map(|&(at, len)| (first + at, len))),
-            "{units:?}: each run goes out as it was opened, and the two-unit segment whole"
-        );
-        super::super::volume_fixture::settle(&mut volume, &control);
-        for &index in order {
-            let progress = volume.write_progress(sets[index].1).expect("live");
-            assert!(progress.is_ready(), "{units:?}: set {index}: {progress:?}");
-        }
-        held_matches_census(&volume, "the terminals");
     }
+    assert_eq!(
+        volume.open_runs.len(),
+        order.len(),
+        "{units:?}: the two-unit segment opens a run of its own"
+    );
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    let first = device_byte(&storage, sets[0].0.locator()) as u64;
+    assert_eq!(
+        accepted_writes(&control),
+        Vec::from_iter(writes.iter().map(|&(at, len)| (first + at, len))),
+        "{units:?}: each run goes out as it was opened, and the two-unit segment whole"
+    );
+    super::super::volume_fixture::settle(&mut volume, &control);
+    for &index in order {
+        let progress = volume.write_progress(sets[index].1).expect("live");
+        assert!(progress.is_ready(), "{units:?}: set {index}: {progress:?}");
+    }
+    held_matches_census(&volume, "the terminals");
 }
 
 #[test]

@@ -377,7 +377,7 @@ fn a_fill_that_ends_or_is_revoked_beside_its_held_run_leaves_what_it_leaves_besi
             let storage = deep_storage(JOIN);
             let arena = deep_arena();
             let (mut volume, control) = deep(&storage, &arena, JOIN);
-            let sets = adjacent(&storage, &mut volume, &vec![1; CASE + 1]);
+            let sets = adjacent(&storage, &mut volume, &[1; CASE + 1]);
             let (reservation, set) = (&sets[CASE].0, sets[CASE].1);
             let record = volume.writes.get_mut(set.slot, set.generation);
             record.expect("live").attempt = &WORD;
@@ -496,8 +496,8 @@ fn a_read_takes_the_kept_slot_beside_a_held_run_and_a_second_read_waits_for_one_
     units.extend(vec![2; beside + 1]);
     let sets = adjacent(&storage, &mut volume, &units);
     occupy(&mut volume, &arena, &control, &sets, HOLD);
-    for index in CASE..=CASE + beside {
-        assert_eq!(last_unit(&mut volume, &arena, sets[index].1, 1, 1), Ok(()));
+    for (_, set) in &sets[CASE..=CASE + beside] {
+        assert_eq!(last_unit(&mut volume, &arena, *set, 1, 1), Ok(()));
     }
     volume.flush_writes();
     assert_eq!(

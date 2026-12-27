@@ -164,11 +164,8 @@ fn a_cut_whose_tail_can_open_no_run_is_refused_table_full_with_nothing_changed()
         if short == Short::Claim {
             volume.begin_write_turn(1);
         }
-        for index in 0..runs {
-            assert_eq!(
-                last_unit(&mut volume, &arena, sets[index].1, index, 1),
-                Ok(())
-            );
+        for (index, (_, set)) in sets.iter().enumerate().take(runs) {
+            assert_eq!(last_unit(&mut volume, &arena, *set, index, 1), Ok(()));
         }
         let parked: Vec<u32> = match short {
             Short::Room => Vec::new(),
@@ -176,7 +173,7 @@ fn a_cut_whose_tail_can_open_no_run_is_refused_table_full_with_nothing_changed()
                 volume.opening_claim = Some(sets[runs + 1].1);
                 Vec::new()
             }
-            Short::Records => volume.idle_runs.drain(..).collect(),
+            Short::Records => std::mem::take(&mut volume.idle_runs),
         };
         assert_eq!(
             (
