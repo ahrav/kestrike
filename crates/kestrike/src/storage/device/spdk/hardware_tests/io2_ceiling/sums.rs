@@ -6,6 +6,7 @@ use super::super::cell::inputs::Workload;
 const RAW_BLOCK: u64 = 4096;
 
 /// Over a kind's classes at their weights, the bytes of the bodies and of their whole blocks. A row of the cache counts the first and fio counts the second.
+#[derive(Clone, Copy)]
 pub(super) struct Sums {
     bodies: u64,
     /// Above 0, so that a rate divides by it.
@@ -14,7 +15,7 @@ pub(super) struct Sums {
 
 impl Sums {
     /// The sums over `classes`, each a body's bytes with its weight. `None` where a sum passes `u64`, where no body above 0 bytes has a weight, or where the classes of one whole-block length hold no whole percent of the weights: the tools take each length's share in whole percents, so at other weights the raw jobs draw another mix.
-    fn of(classes: &[(u64, u64)]) -> Option<Self> {
+    pub(super) fn of(classes: &[(u64, u64)]) -> Option<Self> {
         let (mut bodies, mut blocks, mut weights) = (0u64, 0u64, 0u64);
         let mut lengths: Vec<(u64, u64)> = Vec::new();
         for &(body, weight) in classes {
@@ -41,5 +42,16 @@ impl Sums {
             .map(|(class, &weight)| (class.body as u64, weight))
             .collect();
         Self::of(&classes)
+    }
+
+    /// The bodies, and then the blocks.
+    pub(super) fn both(&self) -> (u64, u64) {
+        (self.bodies, self.blocks)
+    }
+
+    /// `rate`, whole-block bytes a second, in body bytes a second, rounded down.
+    pub(super) fn in_body_bytes(&self, rate: u64) -> u64 {
+        let bodies = u128::from(rate) * u128::from(self.bodies) / u128::from(self.blocks);
+        u64::try_from(bodies).unwrap_or(u64::MAX)
     }
 }

@@ -1,4 +1,6 @@
-//! The admission of the raw driver of the class `characterization`, which runs fio on the kernel node of a Multi-Attach io2 volume. The driver of the kind `io2` is private to the module `io2`. This module writes it again for the cases of its siblings, whose lines stand under ids of their own.
+//! The raw driver of the class `characterization`, which runs fio on the kernel node of a Multi-Attach io2 volume and prints the volume's figures under the ids of a table that its caller hands in. The driver of the kind `io2` is private to the module `io2`. This module writes it again for the cases of its siblings: such a case calls `driver::characterized` with a `conversion::Table` of its own measure's ids.
+//!
+//! `stand_in` stands for the two tools, and a sibling's case runs the driver over it with no device. It is visible in the hardware tests and no further.
 //!
 //! The module calls the cell and the module `io2` through what they show their siblings, and no other sibling. Its files build in this tree and, beside the module `io2`, in the tree of the io2 kind's start commit, so they call items that both trees hold with one signature. `cell_form` holds the calls that differ, in this tree's form, and `cell_form.start.rs`, which no `mod` line names, holds the same functions in that commit's form and is laid over it there.
 //!
@@ -7,9 +9,17 @@
 mod admission;
 mod admission_tests;
 mod cell_form;
+pub(super) mod conversion;
+pub(super) mod driver;
+mod end;
 mod fio;
 mod forms_tests;
 mod held;
 mod node;
+mod notes;
+mod raw;
+mod receipt;
 mod reserved;
+mod run_tests;
+pub(super) mod stand_in;
 mod sums;

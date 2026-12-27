@@ -73,35 +73,38 @@ fn limit_admitted(limit_s: u64, spans: (u64, u64)) -> Result<(), String> {
 }
 
 /// The member `key` of a JSON object's `members`, as the cell's reader kept them.
-fn member<'m>(members: &'m [(String, json::Value)], key: &str) -> Option<&'m json::Value> {
+pub(super) fn member<'m>(
+    members: &'m [(String, json::Value)],
+    key: &str,
+) -> Option<&'m json::Value> {
     (members.iter().find(|(name, _)| name == key)).map(|(_, value)| value)
 }
 
 /// What an admitted run holds. The guard and the owner lock are held for as long as this value lives.
 pub(super) struct Admission {
-    inputs: Inputs,
-    kind: String,
+    pub(super) inputs: Inputs,
+    pub(super) kind: String,
     /// The workload's open-loop rate.
-    rate: u64,
-    limit_us: u64,
+    pub(super) rate: u64,
+    pub(super) limit_us: u64,
     /// The microseconds of the raw run's timed sections.
-    timed_us: u64,
-    sums: Sums,
+    pub(super) timed_us: u64,
+    pub(super) sums: Sums,
     /// The sealed copy of the workload file's bytes that the input check admitted.
-    workload: Pinned,
-    executable_sha256: String,
+    pub(super) workload: Pinned,
+    pub(super) executable_sha256: String,
     /// `Err` names the step at which the sealed image was refused. The admission passes it on, and the run then starts no tool.
-    tools: Result<Tools, String>,
-    fio: PathBuf,
-    fio_sha256: String,
-    serial: String,
-    namespace: String,
-    host: Host,
-    boot: String,
+    pub(super) tools: Result<Tools, String>,
+    pub(super) fio: PathBuf,
+    pub(super) fio_sha256: String,
+    pub(super) serial: String,
+    pub(super) namespace: String,
+    pub(super) host: Host,
+    pub(super) boot: String,
     /// The device number of the volume's kernel node.
-    rdev: u64,
+    pub(super) rdev: u64,
     _guard: AdmittedDir,
-    lock: OwnerLock,
+    pub(super) lock: OwnerLock,
 }
 
 /// The admission of a characterization over the variables `var`. It sets the process's dispositions of `SIGXFSZ` and `SIGCHLD` first. The refusals of a variable's form and of the workload stand ahead of the state directory's creation, the read of fio's program behind it, and the volume's behind the guard and the owner lock.

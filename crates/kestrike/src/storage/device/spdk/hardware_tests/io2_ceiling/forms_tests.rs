@@ -19,13 +19,26 @@ const CALLS: [(&str, &str); 5] = [
     ("super::measure::held_apart", "held_apart"),
 ];
 
+/// What the caller's table adds to the functions that hand it on, each with the kind's text in its place.
+const TABLED: [(&str, &str); 3] = [
+    ("table: Table, var", "var"),
+    (
+        "table, inputs: &admission.inputs",
+        "inputs: &admission.inputs",
+    ),
+    (
+        "=> under_targets(self.table, &collected.lines, self.kind, self.sums, self.install_run,),",
+        "=> { under_targets(&collected.lines, self.kind, self.sums, self.install_run) }",
+    ),
+];
+
 /// `text` with one spacing of its tokens and no comment.
 fn tokens(text: &str) -> String {
     let tokens: proc_macro2::TokenStream = text.parse().expect("the text tokenizes");
     tokens.to_string()
 }
 
-/// Each function of `source` with the tokens of its signature and its body, and each constant with those of its type and its value. A function of an inherent impl stands under its type's name and its own. An attribute and a visibility are left out.
+/// Each function of `source` with the tokens of its signature and its body, each constant with those of its type and its value, and each macro with those of its rules. A function of an inherent impl stands under its type's name and its own. An attribute and a visibility are left out.
 fn items(source: &str) -> Vec<(String, String)> {
     use syn::spanned::Spanned;
     let file = syn::parse_file(source).expect("the source parses");
@@ -45,6 +58,10 @@ fn items(source: &str) -> Vec<(String, String)> {
                 let (of, value) = (text(item.ty.span()), text(item.expr.span()));
                 found.push((item.ident.to_string(), format!("{of} = {value}")));
             }
+            syn::Item::Macro(item) => {
+                let name = item.ident.as_ref().expect("a macro's rules");
+                found.push((name.to_string(), item.mac.tokens.to_string()));
+            }
             syn::Item::Impl(item) if item.trait_.is_none() => {
                 let of = text(item.self_ty.span());
                 for item in &item.items {
@@ -60,19 +77,21 @@ fn items(source: &str) -> Vec<(String, String)> {
     found
 }
 
-/// The names of `own`'s functions and constants that no one item of `sealed` equals by name and tokens, but for [`CALLS`].
+/// The names of `own`'s items that no one item of `sealed` equals by name and tokens, but for [`CALLS`] and [`TABLED`].
 fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
-    let mut sealed: Vec<_> = sealed.iter().flat_map(|source| items(source)).collect();
-    for (_, text) in &mut sealed {
-        for (from, to) in CALLS {
-            *text = text.replace(&tokens(from), &tokens(to));
-        }
-    }
+    let rewritten = |text: &str, pairs: &[(&str, &str)]| {
+        let replaced =
+            |text: String, (from, to): &(&str, &str)| text.replace(&tokens(from), &tokens(to));
+        pairs.iter().fold(text.to_owned(), replaced)
+    };
+    let sealed: Vec<_> = (sealed.iter().flat_map(|source| items(source)))
+        .map(|(name, text)| (name, rewritten(&text, &CALLS)))
+        .collect();
     let own = items(own);
-    assert!(!own.is_empty(), "premise: the file holds a function");
+    assert!(!own.is_empty(), "premise: the file holds an item");
     let departed = |(name, text): &(String, String)| {
         let named: Vec<_> = sealed.iter().filter(|(held, _)| held == name).collect();
-        !matches!(named[..], [(_, held)] if held == text)
+        !matches!(named[..], [(_, held)] if *held == rewritten(text, &TABLED))
     };
     own.into_iter()
         .filter(departed)
@@ -80,15 +99,19 @@ fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Each function and constant of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure, but for the listed calls: the copy refuses what that driver refuses, in its order and its words. As controls, a parameter of another type, a function of another name and a changed comparison are each found.
+/// Each function, constant and macro of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure, but for the listed calls and the caller's table: the copy refuses what that driver refuses, in its order and its words. As controls, a parameter of another type, a function of another name and a changed comparison are each found.
 #[test]
 fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     let (admission, held) = (include_str!("admission.rs"), include_str!("held.rs"));
     for (file, own, sealed) in [
         ("admission.rs", admission, &[DRIVER][..]),
+        ("driver.rs", include_str!("driver.rs"), &[DRIVER]),
+        ("end.rs", include_str!("end.rs"), &[DRIVER]),
         ("fio.rs", include_str!("fio.rs"), &[DRIVER]),
         ("held.rs", held, &[DRIVER, MEASURE]),
         ("node.rs", include_str!("node.rs"), &[DRIVER]),
+        ("raw.rs", include_str!("raw.rs"), &[DRIVER]),
+        ("receipt.rs", include_str!("receipt.rs"), &[DRIVER]),
         (
             "reserved.rs",
             include_str!("reserved.rs"),
@@ -98,6 +121,18 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     ] {
         assert_eq!(departures(own, sealed), Vec::<String>::new(), "{file}");
     }
+    // The note names no case and no ids of its own. The conversion reads the caller's table and makes no line from another, so it holds the signature alone, but for that table.
+    assert_eq!(departures(include_str!("notes.rs"), &[DRIVER]), ["NOTE"]);
+    let conversion = include_str!("conversion.rs");
+    assert_eq!(departures(conversion, &[DRIVER]), ["under_targets"]);
+    let signature = |source: &str| {
+        let mut found = items(source).into_iter();
+        let (_, text) = found.find(|(name, _)| name == "under_targets").unwrap();
+        text.split(" {").next().unwrap().to_owned()
+    };
+    let tabled = tokens("table: Table, raw");
+    let untabled = signature(conversion).replace(&tabled, "raw");
+    assert_eq!(untabled, signature(DRIVER));
     for (own, sealed, from, to, name) in [
         (
             held,

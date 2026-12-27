@@ -11,6 +11,7 @@ use super::super::cell::tools::children_awaited;
 use super::super::io2::measure::{AdmittedDir, HELD_BY_A_RUN};
 use super::super::io2::tenure_tests::{Dir, names};
 use super::admission::admission;
+use super::driver::characterized;
 use super::held::guarded_lock_beside;
 use super::node::{node_of, node_opened, volume_admitted};
 use crate::storage::CpuSet;
@@ -23,7 +24,7 @@ const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
 "durations":{"steady_s":2,"saturation_s":1,"restart_span_s":3,"refill_cap_s":60},"seeds":[6,5]}"#;
 
 /// The variables of a run of the class `class` whose state directory, `state` below `dir`, does not stand, with no variable of fio's program.
-fn variables(dir: &Path, class: &str) -> HashMap<String, OsString> {
+pub(super) fn variables(dir: &Path, class: &str) -> HashMap<String, OsString> {
     use std::os::unix::fs::PermissionsExt;
     let (workload, tools) = (dir.join("workload.json"), dir.join("tools"));
     std::fs::write(&workload, WORKLOAD).unwrap();
@@ -68,7 +69,7 @@ fn on_low_cpus(run: impl FnOnce() + Send) {
     });
 }
 
-/// The admission refuses each class of the cache that takes no targets file, by the class's variable. Under the class `characterization` the same variables pass that check and are refused at the next variable the admission reads, fio's, so no other variable gave the refusal. The state directory is made at neither end. The admission sets the process's dispositions of two signals, so the case runs in a child of its own.
+/// The admission refuses each class of the cache that takes no targets file, by the class's variable. Under the class `characterization` the same variables pass that check and are refused at the next variable the admission reads, fio's, so no other variable gave the refusal. The driver's entry gives such a refusal the exit 2. The state directory is made at neither end. The admission sets the process's dispositions of two signals, so the case runs in a child of its own.
 #[test]
 fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory() {
     let id = concat!(
@@ -88,9 +89,10 @@ fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory
         ] {
             let dir = Dir::new();
             let variables = variables(dir.path(), given);
-            let refused = admission(&|name| variables.get(name).cloned()).map(drop);
-            let refused = refused.expect_err(given);
+            let var = |name: &str| variables.get(name).cloned();
+            let refused = admission(&var).map(drop).expect_err(given);
             assert!(refused.starts_with(refusal), "{given}: {refused}");
+            assert_eq!(characterized(&[], &var), 2, "{given}");
             assert_eq!(names(dir.path()), ["tools", "workload.json"], "{given}");
         }
     };
