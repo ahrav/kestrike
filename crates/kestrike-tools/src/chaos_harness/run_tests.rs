@@ -1150,6 +1150,23 @@ fn the_usage_and_the_help_wrap_at_the_width_columns_names_as_the_script_wraps_th
 }
 
 #[test]
+fn a_fault_of_a_run_stands_in_its_record_with_a_user_s_number_redacted() {
+    let name = "a_fault_of_a_run_stands_in_its_record_with_a_user_s_number_redacted";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let bench = Bench::new();
+    let unlisted = r#"/usr/bin/mkdir "$3" "$CAMPAIGN_CGROUP_ROOT/uid=1000""#;
+    bench.set("act.sweep", unlisted);
+    let (_, _, err) = bench.run(&[]);
+    let error = recorded(&bench, "error");
+    assert!(err.contains("uid=1000"), "{err}");
+    assert!(error.contains("uid=<user>"), "{error}");
+    assert!(!error.contains("1000"), "{error}");
+    assert_eq!(recorded(&bench, "complete"), "false");
+}
+
+#[test]
 fn a_fault_s_text_in_the_record_is_placed_and_redacted_whole_and_cut_last() {
     let places = [(Text::from("/mnt/campaigns/place/"), Text::new())];
     let fault = |words: String| Fault::from(crate::chaos_harness::files::RunError::new(words));

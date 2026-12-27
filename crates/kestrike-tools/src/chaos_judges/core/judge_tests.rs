@@ -367,6 +367,24 @@ fn a_start_that_is_no_judgement_exits_2_with_its_lines_and_decides_nothing() {
         receipt.exists(),
         "a directory with no record keeps its receipt"
     );
+    let file = tree.run.beside("a-file");
+    fs::write(&file, b"").expect("a file stands at the evidence path");
+    let filed = tree.receipt("a-file.json");
+    let named: Vec<OsString> = vec![
+        "i-one".into(),
+        "--evidence".into(),
+        file.into(),
+        "--receipt".into(),
+        filed.clone().into(),
+    ];
+    let (exit, out, err) = tree.started(&mut family, &named);
+    let line = "i-one: invalid: the evidence directory is no directory of its own, or is a link: \
+                NotADirectoryError\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (2, line, ""));
+    assert!(
+        filed.exists(),
+        "a path that names a file keeps its verdict's receipt"
+    );
     let exit = judge(
         &tree.start(),
         &args,
