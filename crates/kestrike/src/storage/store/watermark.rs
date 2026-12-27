@@ -646,6 +646,47 @@ impl Watermark {
         Self::decode_slots(bytes).map(|(mark, ..)| mark)
     }
 
+    /// `FILE_MAX` exposes the watermark load limit in bytes.
+    pub const FILE_MAX: u64 = LOAD_LIMIT;
+
+    /// `listed` returns a format-version and mark-count header followed by one line per mark.
+    ///
+    /// # Errors
+    ///
+    /// `listed` accepts the same inputs as [`Watermark::decode`].
+    pub fn listed(bytes: &[u8]) -> io::Result<Vec<String>> {
+        let (Self { marks, .. }, _, _, format) =
+            Self::decode_slots(bytes).map_err(|_| undecoded(bytes))?;
+        let head = format!("format {format}, marks: {}", marks.len());
+        let lines = marks.iter().map(|(entry, mark)| {
+            let (version, (first, second)) = (mark.version.get(), mark.value);
+            let adopted = mark.adopted.map_or_else(String::new, |(generation, named)| {
+                let NamedCheckpoint {
+                    slot,
+                    session,
+                    capture,
+                    units,
+                } = named;
+                format!(
+                    ", adopted checkpoint of generation {}: slot {slot} session {session} capture {capture} \
+                     units {units}",
+                    generation.get()
+                )
+            });
+            match *entry {
+                Entry::Shard(shard) => format!(
+                    "shard {}: version {version}, (g, E) = ({first}, {second}){adopted}",
+                    shard.get()
+                ),
+                Entry::Page(shard, page) => format!(
+                    "page {}#{page}: version {version}, fence {first}",
+                    shard.get()
+                ),
+            }
+        });
+        Ok(std::iter::once(head).chain(lines).collect())
+    }
+
     /// Decodes as [`Watermark::decode`] does, and also returns the slot count, the file's format version and, for a
     /// file of [`FORMAT`], the format this build writes in place, each mark's slot index; for a file of another
     /// version it returns no index. A [`FileLog`] reload of a [`FORMAT`] file keeps the indices and the slot count

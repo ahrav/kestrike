@@ -30,6 +30,10 @@ pub(crate) fn landed<S, L, P: crate::storage::Platform>(lane: &Lane<'_, S, L, P>
     landed_or(lane, || false);
 }
 
+pub(crate) fn threaded<S, L, P: crate::storage::Platform>(lane: &Lane<'_, S, L, P>) -> bool {
+    matches!(lane.mode, Mode::Thread { .. })
+}
+
 /// [`landed`], which also returns once `held` reads true: for a test whose store holds a job's request until the
 /// test releases it.
 ///

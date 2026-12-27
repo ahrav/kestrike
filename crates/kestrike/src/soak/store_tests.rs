@@ -9159,10 +9159,10 @@ fn the_store_s_open_keeps_a_staging_record_that_holds_more_than_one_first_versio
     let first_replacement = slot(0, &at(Version::FIRST, receipt.encode()));
     let named = format!("replacement-{}", receipt.request.shard.get());
     assert!(
-        STORE_RECORDS[0].bound >= whole.len() as u64
+        KEYED_RECORD.bound >= whole.len() as u64
             && names_key(&key_of(b"standbys-1").unwrap(), &census.encode())
             && names_key(&key_of(named.as_bytes()).unwrap(), &receipt.encode())
-            && first_replacement.len() as u64 <= STORE_RECORDS[0].bound,
+            && first_replacement.len() as u64 <= KEYED_RECORD.bound,
         "premise: each refused row's value is one its key's proof accepts at the first version and its own length"
     );
     let (dir, owner) = store_dir(&lock).unwrap();

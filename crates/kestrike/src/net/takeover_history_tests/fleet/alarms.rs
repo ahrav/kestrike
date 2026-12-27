@@ -582,7 +582,8 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | StandbyAcrossFlip
         | SupervisedKill
         | ImpairedReread
-        | ColdFallback(_) => {
+        | ColdFallback(_)
+        | SingleLoss(_) => {
             return Expected::NotJudged;
         }
         Restarts | Reaches | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause
@@ -746,6 +747,7 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
     use super::handoff_faults::{Boundary, HandoffFault};
     match fault {
         HandoffFault::Refused => &["wave-halted"],
+        HandoffFault::StoreDown => &["store-unavailable-rate"],
         fault if fault.before() => &[],
         HandoffFault::TargetDies => &[
             "host-silent",

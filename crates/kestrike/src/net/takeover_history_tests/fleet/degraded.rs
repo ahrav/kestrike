@@ -846,13 +846,12 @@ impl ServingLog {
     }
 }
 
-/// The member whose store the stuck-enrollment scenario faults: H4, the host the loop of `small` reserves as the
-/// standby of [`STUCK_CELL`]'s shard once H5 is lost.
-pub(crate) const STUCK_HOST: usize = 4;
-/// H4 of `small`, the host of member [`STUCK_HOST`].
-pub(crate) const STUCK_HOST_ID: u64 = 1005;
-/// The cell whose replacement standby the stuck-enrollment scenario holds unenrolled: s4, owned by H2.
-pub(crate) const STUCK_CELL: usize = 4;
+/// After H5 fails, the loop reserves H2 as standby for [`STUCK_CELL`]'s shard.
+/// The stuck-enrollment scenario then faults H2's store.
+pub(crate) const STUCK_HOST: usize = 2;
+pub(crate) const STUCK_HOST_ID: u64 = 1003;
+/// The cell whose replacement standby the stuck-enrollment scenario holds unenrolled.
+pub(crate) const STUCK_CELL: usize = 2;
 /// [`STUCK_HOST`]'s store outage outlasts the scenario's enrollment deadline, [`STUCK_ENROLL_ROUNDS`] rounds from the
 /// first listing of its instance, and the detach request that follows the attach's end.
 pub(crate) const STUCK_ROUNDS: u64 = 140;
