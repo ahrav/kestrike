@@ -1460,6 +1460,20 @@ impl Kernel for Ordered<'_> {
         }))
     }
 
+    /// A settled listing run goes to the fake kernel's same start, and its
+    /// feed and its finish are noted as a plain start's are.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> std::io::Result<Box<dyn Started + 'k>> {
+        Ok(Box::new(Noted {
+            tool: self.kernel.start_settled_listing(program, args)?,
+            family: args[0].to_owned(),
+            events: &self.events,
+        }))
+    }
+
     fn solicit(&self, _: &str, _: Ipv4Addr) -> std::io::Result<()> {
         unreachable!("a capture solicits no neighbor")
     }
@@ -1579,14 +1593,24 @@ impl Kernel for Relayed<'_> {
         unreachable!("a capture writes nothing")
     }
 
-    fn start<'k>(&'k self, program: &str, args: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
+    fn start<'k>(&'k self, _: &str, _: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
+        unreachable!("a capture starts each of its programs as a settled listing run")
+    }
+
+    /// A settled listing run is the fake kernel's same start, which prints
+    /// the listing, with one live tool that relays it.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> std::io::Result<Box<dyn Started + 'k>> {
         let script = if self.failing == Some(args[0]) {
             "cat >/dev/null; exit 1"
         } else {
             "exec cat"
         };
         Ok(Box::new(Relay {
-            listed: self.kernel.start(program, args)?,
+            listed: self.kernel.start_settled_listing(program, args)?,
             tool: Box::new(Running::new(spawn_sh(script))),
         }))
     }
@@ -2330,6 +2354,16 @@ impl Kernel for SharedClock {
         _: &[&str],
     ) -> std::io::Result<Box<dyn super::host::Started + 'k>> {
         unreachable!("resolution starts no tool")
+    }
+
+    fn start_settled_listing<'k>(
+        &'k self,
+        _: &str,
+        _: &[&str],
+    ) -> std::io::Result<Box<dyn super::host::Started + 'k>> {
+        unreachable!(
+            "Kernel::start_settled_listing: resolution starts no tool, so it reads no listing"
+        )
     }
 
     fn solicit(&self, _: &str, _: Ipv4Addr) -> std::io::Result<()> {

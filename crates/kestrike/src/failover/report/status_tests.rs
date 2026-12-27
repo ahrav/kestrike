@@ -512,6 +512,7 @@ fn a_sealed_status_of_each_earlier_schema_refuses_by_schema() {
         (7, 627),
         (8, 631),
         (9, 639),
+        (10, 640),
     ] {
         let fixture = &contract["refusals"][format!("schema-{found}")];
         let bytes = unhex(fixture["bytes"].as_str().unwrap());
@@ -550,7 +551,7 @@ fn a_sealed_status_of_each_earlier_schema_refuses_by_schema() {
 }
 
 #[test]
-fn a_schema_9_reader_refuses_the_hold_alarm_by_schema_and_a_schema_10_reader_reads_it() {
+fn a_schema_10_reader_refuses_the_status_by_schema_and_a_schema_11_reader_reads_the_hold_alarm() {
     use crate::failover::rollout::{Reason, State};
     let mut part = sample(1, 3);
     part.events.alarms = [7, 9, 11];
@@ -559,9 +560,9 @@ fn a_schema_9_reader_refuses_the_hold_alarm_by_schema_and_a_schema_10_reader_rea
     part.gate_hold_alarm = HoldAlarm::Raised;
     let bytes = sealed(core::slice::from_ref(&part));
     let calls = std::cell::Cell::new(0);
-    let nine = crate::failover::report::authenticated(
+    let ten = crate::failover::report::authenticated(
         &bytes,
-        (b"RSTS", (9, 9), b"ebs-recon-status"),
+        (b"RSTS", (10, 10), b"ebs-recon-status"),
         |_| Ok(()),
         |host| {
             calls.set(calls.get() + 1);
@@ -569,8 +570,8 @@ fn a_schema_9_reader_refuses_the_hold_alarm_by_schema_and_a_schema_10_reader_rea
         },
     );
     assert_eq!(
-        (nine.err(), calls.get()),
-        (Some(ReportError::Schema { found: 10 }), 0)
+        (ten.err(), calls.get()),
+        (Some(ReportError::Schema { found: 11 }), 0)
     );
     let read = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(read.zones, [part]);
@@ -915,7 +916,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 3, 4, 5, 6, 7, 8, 9, 11] {
+    for found in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();
@@ -1777,8 +1778,8 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
 }
 
 const TABLES: (u16, &str) = (
-    10,
-    "e8be08e0b15d15b6717f8348d2fdb67adb4ac063b84cd3cba50eb3d6486822a9",
+    11,
+    "0be4f67d7b2df60a77f507b601c045370581a4eb6778a7b66ee3cc054220b99f",
 );
 
 #[test]

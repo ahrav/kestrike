@@ -150,6 +150,8 @@
 {"family": "coverage", "name": "coverage-run-repeatBesideSuccessorsFences", "after": "coverage-run-repeatRestsOnAcknowledgedWrite"},
 {"family": "coverage", "name": "coverage-mutant-repeat-without-acknowledged-write", "after": "coverage-mutant-repeat-on-committed-timeout"},
 {"family": "suffix", "name": "suffix-replay", "after": "suffix-fallback-reach-witnessColdAgain"},
+{"family": "coverage", "name": "coverage-run-repeatRestsOnSuccessorsFenceWrite", "after": "coverage-run-repeatBesideSuccessorsFences"},
+{"family": "coverage", "name": "coverage-mutant-repeat-before-fenced", "after": "coverage-mutant-repeat-without-acknowledged-write"},
 {"family": "tenure", "name": "tenure-reach-witnessResumeFb", "after": "tenure-replay"},
 {"family": "tenure", "name": "tenure-reach-witnessResumeWrite", "after": "tenure-reach-witnessResumeFb"},
 {"family": "tenure", "name": "tenure-reach-witnessResumeRefusedFenced", "after": "tenure-reach-witnessResumeWrite"},
@@ -208,7 +210,7 @@
 {"family": "detect", "name": "detect-mutant-untrusted-clock-nominates", "after": "detect-mutant-suspecting-observer-nominates"},
 {"family": "detect", "name": "detect-mutant-one-vote-nominates", "after": "detect-mutant-untrusted-clock-nominates"},
 {"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"},
-{"family": "coverage", "name": "coverage-replay", "after": "coverage-mutant-repeat-without-acknowledged-write"},
+{"family": "coverage", "name": "coverage-replay", "after": "coverage-mutant-repeat-before-fenced"},
 {"family": "prefix", "name": "prefix-replay", "after": "prefix-mutant-timeout-frees-slot"}
 ]
 }

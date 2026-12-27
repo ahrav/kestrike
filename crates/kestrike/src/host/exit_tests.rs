@@ -6,7 +6,7 @@ use crate::storage::store_tests::record;
 
 /// Every kind of rerun, kept by hand: a new kind enters the list by its author's hand. The case below and the
 /// gated owner's case of a rerun's code walk it.
-pub(crate) const RERUNS: [Rerun; 13] = [
+pub(crate) const RERUNS: [Rerun; 15] = [
     Rerun::ControllerEvent,
     Rerun::Metadata,
     Rerun::PortClosed,
@@ -15,11 +15,13 @@ pub(crate) const RERUNS: [Rerun; 13] = [
     Rerun::Unwound,
     Rerun::Takeover,
     Rerun::RoleChanged,
+    Rerun::RoleUnsettled,
     Rerun::Records,
     Rerun::Unactivated,
     Rerun::Withdrawn,
     Rerun::Planned,
     Rerun::TimeNamespace,
+    Rerun::Cleared,
 ];
 
 /// HOST-LOSS-KEEPS-VOLUME: a retirement request, a refusal and a retired volume park the process, so its supervisor
@@ -57,12 +59,24 @@ fn each_exit_kind_either_parks_or_ends_the_process() {
 }
 
 #[test]
-fn every_kind_of_rerun_reports_the_one_label() {
+fn each_kind_of_rerun_reports_its_label() {
     for cause in RERUNS {
         let label = match cause {
             Rerun::RoleChanged => Ended::RoleChanged,
             Rerun::Takeover => Ended::Takeover,
-            _ => Ended::Rerun,
+            Rerun::ControllerEvent
+            | Rerun::Metadata
+            | Rerun::PortClosed
+            | Rerun::RecordedHolder
+            | Rerun::Poisoned
+            | Rerun::Unwound
+            | Rerun::RoleUnsettled
+            | Rerun::Records
+            | Rerun::Unactivated
+            | Rerun::Withdrawn
+            | Rerun::Planned
+            | Rerun::TimeNamespace
+            | Rerun::Cleared => Ended::Rerun,
         };
         assert_eq!(Ended::from(&Exit::Rerun(cause)), label, "{cause:?}");
     }

@@ -2794,6 +2794,14 @@ struct Serving<'w> {
     renewal: Option<crate::host::Renewal<'static>>,
 }
 
+fn format_fill(target: crate::failover::retire::Target) -> [u8; 16] {
+    let mut fill = [0; 16];
+    fill[..8].copy_from_slice(&target.owner.get().to_le_bytes());
+    fill[8..12].copy_from_slice(&(target.generation.get() as u32).to_le_bytes());
+    fill[12..].copy_from_slice(&target.attempts.to_le_bytes());
+    fill
+}
+
 impl<'w> Serving<'w> {
     /// The shard's records as they stand now, for `exit_seen`: the stored shard record's `(g, 2 * attempts)`, read with
     /// no store request, whether a pair other than the tenure's own holds the shared reservation, and the stored
@@ -2873,7 +2881,9 @@ impl<'w> Serving<'w> {
                 let gate = crate::host::HostGate::qualified();
                 let now = self.time();
                 let records = self.renewal.as_mut();
-                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, records, || now);
+                let fill = format_fill(self.owner.tenure().target());
+                let turn = || crate::host::serve::turn_up(&gate, &mut self.owner, records, || now);
+                let (risen, _) = crate::entropy::syscall_tests::counted(fill, turn);
                 if risen != crate::host::serve::Rising::Initializing {
                     (self.rising, self.risen, self.renewal) = (None, Some(risen), None);
                 }
@@ -3351,7 +3361,21 @@ impl<'w> Serving<'w> {
         let Ok(fill) = reserved else {
             return false;
         };
-        self.stream(world, n, fill, step)
+        self.stream(world, n, (fill, u64::MAX), step)
+    }
+
+    fn fill_ending(
+        &mut self,
+        world: &mut World,
+        n: u8,
+        expires_at_ticks: u64,
+        step: impl FnMut(&mut Self, &mut World),
+    ) -> bool {
+        let (metadata, body) = (METADATA as usize, BODY as usize);
+        let (key, version) = (object_key(n), crate::storage::CacheVersion(0));
+        let reserved =
+            crate::storage::owner_fixture::reserve_at(self.storage, &key, version, metadata, body);
+        reserved.is_ok_and(|fill| self.stream(world, n, (fill, expires_at_ticks), step))
     }
 
     /// [`Serving::fill`] that publishes nothing and returns `false` when the storage refuses the fill's begin, such
@@ -3366,7 +3390,7 @@ impl<'w> Serving<'w> {
         let key = object_key(n);
         let reserved =
             crate::storage::owner_fixture::try_reserve_at(self.storage, &key, metadata, body);
-        reserved.is_some_and(|fill| self.stream(world, n, fill, step))
+        reserved.is_some_and(|fill| self.stream(world, n, (fill, u64::MAX), step))
     }
 
     /// Streams the reserved `fill` of object `n` under its first label through the owner, with `step` as the round
@@ -3376,7 +3400,10 @@ impl<'w> Serving<'w> {
         &mut self,
         world: &mut World,
         n: u8,
-        mut fill: crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
+        (mut fill, expires_at_ticks): (
+            crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
+            u64,
+        ),
         mut step: impl FnMut(&mut Self, &mut World),
     ) -> bool {
         let label = first(n);
@@ -3399,7 +3426,10 @@ impl<'w> Serving<'w> {
             return false;
         }
         let mut budget = crate::storage::WorkBudget::new(1024);
-        if (self.owner.publish_fill(fill, u64::MAX, 2, &mut budget)).is_err() {
+        let published = self
+            .owner
+            .publish_fill(fill, expires_at_ticks, 2, &mut budget);
+        if published.is_err() {
             return false;
         }
         let tenure = Some(self.tenure);
@@ -4094,7 +4124,18 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
             "an attach with no warm source opened before it wrote its roots"
         ),
     }
-    let cut = (serving.restores.filter(|_| warm)).map(|named| world.cut_of(named));
+    let held = matches!(
+        serving.risen,
+        Some(crate::host::serve::Rising::Short(
+            crate::host::Exit::Held { .. }
+        ))
+    );
+    let inactive = match outcome {
+        MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice => true,
+        MetadataOutcome::Unformatted => held,
+        _ => false,
+    };
+    let cut = (serving.restores.filter(|_| warm && !inactive)).map(|named| world.cut_of(named));
     // No slot the load installed is retired ahead of the look at the resident slots below. An INVALIDATE reaches
     // the owner through a client's session, which the tenure's client asks for only behind this call, or by a
     // history's own call of the owner, and between a tenure's open and this call a history gives it turns alone.
@@ -4103,14 +4144,18 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
     let seeded = serving.restores == Some(world.a.named);
     let note = report_match::Load::noted(serving, cut, rows, retired, seeded);
-    world.events.push(Event::Activate { tenure, cut });
+    if !inactive {
+        world.events.push(Event::Activate { tenure, cut });
+    }
     (world.events).extend(lied.into_iter().map(|unit| Event::Damaged { unit }));
     if let Some(cut) = cut {
         let refused = note.refused_on(&world.events, outcome).into_iter();
         (world.events).extend(refused.map(|unit| Event::LoadRefused { tenure, cut, unit }));
     }
     world.loads.push(note);
-    (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
+    if !inactive {
+        (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
+    }
     if outcome == MetadataOutcome::Open {
         let mut entries = BTreeSet::new();
         if let Some(cut) = cut {
@@ -7562,10 +7607,12 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
         first_damage: None,
         installed: Some(0),
         omitted: Some(0),
-        expired: None,
+        expired: Some(0),
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
+        disputed_units: Some(0),
+        disputed_blocks: Some(0),
         suffix_damage: 0,
         suffix_tails: 0,
         suffix_dropped: 0,

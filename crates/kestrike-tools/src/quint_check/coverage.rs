@@ -221,6 +221,14 @@ const MUTANTS: &[Planted] = &[
             "live(t), fenced.get(t) == PAGES, answers, tick,",
         )],
     ),
+    (
+        "repeat-before-fenced",
+        "NoAckBeforeAuthoritative",
+        &[(
+            "live(t), fenced.get(t) == PAGES, wrote != Set(), answers, tick,",
+            "live(t), wrote != Set(), answers, tick,",
+        )],
+    ),
 ];
 const MUTANT_SETTINGS: &[&str] = &["fence-unconditional", "invalidate-before-fenced"];
 
@@ -480,7 +488,7 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
         (
             "repeatBesideSuccessorsFences",
             [
-                first,
+                first.clone(),
                 steps(&[
                     "invalidate(1, 3, 1)",
                     "rejectId(3)",
@@ -497,6 +505,21 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
             concat!(
                 "acks == Set({ t: 1, k: 3, v: 1, id: 4 }, { t: 1, k: 1, v: 1, id: 4 }) ",
                 "and fenced.get(2) == PAGES and refused == Set((2, 1, 1)) and nextId == 7"
+            ),
+        ),
+        (
+            "repeatRestsOnSuccessorsFenceWrite",
+            [
+                first,
+                steps(&["invalidate(1, 1, 1)", "applyId(3)", "timeoutId(3)"]),
+                fence(2, 0, 4),
+                fence(2, 1, 5),
+                steps(&["repeat(2, 1, 1)", "fill(2, 1, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "acks == Set({ t: 2, k: 1, v: 1, id: 4 }) and timedOut == Set(3) ",
+                "and refused == Set((2, 1, 1)) and nextId == 6"
             ),
         ),
     ]

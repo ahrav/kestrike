@@ -103,7 +103,19 @@ const ALONE: Duration = Duration::from_secs(60);
 
 /// The regular files of the fixture's state directory and device lock
 /// directory that hold a lock, each as its directory and its name, sorted.
-/// A file holds one where a second open file of it is refused the lock.
+/// A file holds one where a second open file of it is refused the lock
+/// because the lock is held, and none where that file takes the lock. An
+/// entry that is no regular file holds none. Each probe runs on the thread
+/// of the bind or the release it looks into, so no entry changes between
+/// its listing and its open.
+///
+/// # Panics
+///
+/// Where a directory cannot be listed, with the error and the directory's
+/// path. Where an entry's type cannot be read, where its open fails, and
+/// where its lock attempt fails for a cause other than a held lock, with
+/// the error and the entry's path. So each entry the result leaves out
+/// was looked at: its lock was free, or it is no regular file.
 fn locked(fixture: &Fixture) -> Vec<String> {
     let mut locked = Vec::new();
     let dirs = [
@@ -111,14 +123,28 @@ fn locked(fixture: &Fixture) -> Vec<String> {
         (DEVICE_LOCKS, fixture.device_locks()),
     ];
     for (of, dir) in dirs {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-            let refused =
-                |file: fs::File| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock));
-            if entry.file_type().is_ok_and(|kind| kind.is_file())
-                && fs::File::open(entry.path()).is_ok_and(refused)
-            {
-                let name = entry.file_name().into_string();
-                locked.extend(name.map(|name| format!("{of}: {name}")));
+        let listed = fs::read_dir(&dir)
+            .and_then(Iterator::collect::<io::Result<Vec<_>>>)
+            .unwrap_or_else(|error| {
+                panic!("premise: the lock probe lists {}: {error}", dir.display())
+            });
+        for entry in listed {
+            let path = entry.path();
+            let file = match entry.file_type() {
+                Ok(kind) if kind.is_file() => fs::File::open(&path),
+                Ok(_) => continue,
+                Err(error) => Err(error),
+            };
+            let held = match file.map(|file| file.try_lock()) {
+                Ok(Ok(())) => false,
+                Ok(Err(fs::TryLockError::WouldBlock)) => true,
+                Ok(Err(fs::TryLockError::Error(error))) | Err(error) => panic!(
+                    "premise: the lock probe tells whether {} holds a lock: {error}",
+                    path.display()
+                ),
+            };
+            if held {
+                locked.push(format!("{of}: {}", entry.file_name().to_string_lossy()));
             }
         }
     }
@@ -967,6 +993,20 @@ impl Kernel for Withholding {
         });
         self.programs.borrow_mut().push((program.id(), tracer));
         Ok(Box::new(Running::new(program).listing()))
+    }
+
+    /// A settled listing run is this kernel's listing run. The fake answers
+    /// a listing from its one scripted table, which nothing writes between
+    /// two answers, so its one answer is whole; and a withheld program is
+    /// dropped ahead of its feed as the first run of the system kernel's
+    /// settled listing run is, a listing run that no further run has
+    /// followed.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.start_listing(program, args, None)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

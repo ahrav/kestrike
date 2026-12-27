@@ -80,7 +80,7 @@
 //!   the name the link listing of the same read gives the device at its
 //!   index, and writes over no
 //!   route it read as another device's; a route gained behind the read, one
-//!   the kernel's listing left out while the route table changed, and the
+//!   that every run of the read left out, and the
 //!   route of a device that took the ENI's vacated name inside the read are
 //!   not seen as such, and a route's command can still fail on one or write
 //!   over it (`HostRoutes` in `eni.rs` lists what the read does not see). A
@@ -580,7 +580,7 @@ pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
-pub(crate) use tool::{Word, raw};
+pub(crate) use tool::{Word, idle, raw};
 pub use wc::{
     KernelFault, MANIFEST_BYTES, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest,
     WcModule,
