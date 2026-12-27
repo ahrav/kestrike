@@ -15065,7 +15065,8 @@ fn a_hold_of_several_incarnations_publishes_its_age_and_its_attempt_count() {
         .recovery;
     assert_eq!(
         (published.attempts, published.age_us),
-        (Some(2), Some(15 * ROUND_US))
+        (Some(2), Some(0)),
+        "the final status keeps the age of the hold's round"
     );
     fleet.held(S3, h0, super::volumes::Held::of_restart(Some(refusal)));
     let (_, other) = fleet.holds(&live, h0).next().expect("H0's hold");
@@ -15207,7 +15208,8 @@ fn each_kind_of_hold_publishes_the_status_the_product_builds_for_it_and_none_whe
         let holder =
             crate::failover::takeover::tests::holder_on(placement.volume, of.host, of.instance);
         let key = (&holder, placement.shard, fleet.run_or_start(h3, S3));
-        let built = crate::host::held_status(key, &Exit::Held { recovery: target }, &marked, now);
+        let built =
+            crate::host::held_status(key, &Exit::Held { recovery: target }, &marked, started);
         let entry = built.and_then(|status| status.entry);
         assert_eq!(entry.and_then(|entry| entry.held_shape()), shape, "{name}");
         assert_eq!(built.is_some(), shape.is_some(), "{name}");

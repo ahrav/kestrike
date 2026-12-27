@@ -4878,7 +4878,12 @@ impl<'c> Fleet<'c> {
                 recovery: held.target.expect("the target `Fleet::held` records"),
             };
             let key = (&holder, shard, self.run_or_start(member, at));
-            statuses.extend(crate::host::held_status(key, &exit, &recovery, t));
+            statuses.extend(crate::host::held_status(
+                key,
+                &exit,
+                &recovery,
+                held.started_us,
+            ));
         }
         // A retired serving tenure's parked process publishes its last status as parked, with its entry and flip flag.
         for parked in self.parks.iter().filter(|parked| parked.member == member) {
@@ -5018,18 +5023,6 @@ impl<'c> Fleet<'c> {
             statuses.push(status);
         }
         let announced = self.announced(member);
-        let last_word = |status: &LinkStatus| {
-            status.phase == OwnerPhase::Held
-                && status.tenure.is_none()
-                && status.ended == Some(report::Ended::Held)
-        };
-        statuses.retain(|built| {
-            let own = |published: &LinkStatus| {
-                last_word(published)
-                    && (published.volume, published.run()) == (built.volume, built.run())
-            };
-            !(last_word(built) && announced.iter().any(own))
-        });
         let stopped = statuses.len();
         let since = self.round - self.host_start;
         let restarts =

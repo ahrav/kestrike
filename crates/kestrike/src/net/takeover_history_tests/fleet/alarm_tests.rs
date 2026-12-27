@@ -752,6 +752,18 @@ fn planted_set(config: Config, plant: Plant, at: usize) -> String {
 /// The production `Reader` determines which `Held` entries the test observes for `host` and `shard`. Rows are
 /// distinct by `(entry, health, producer_missing)`.
 fn sealed_holds(report: &Report, host: u64, shard: u32) -> Vec<SealedHold> {
+    let mut held: Vec<SealedHold> = Vec::new();
+    for row in sealed_rows(report, host, shard) {
+        if !held.contains(&row) {
+            held.push(row);
+        }
+    }
+    held
+}
+
+/// `sealed_rows` preserves seal order and returns one row per matching `Held` entry, including duplicates across
+/// reports.
+fn sealed_rows(report: &Report, host: u64, shard: u32) -> Vec<SealedHold> {
     use crate::failover::report::{Phase, Reader, ReportKey};
     let mut reader = Reader::default();
     let mut held: Vec<SealedHold> = Vec::new();
@@ -763,13 +775,27 @@ fn sealed_holds(report: &Report, host: u64, shard: u32) -> Vec<SealedHold> {
         let holds =
             |entry: &&VolumeEntry| entry.shard.get() == shard && entry.phase == Some(Phase::Held);
         for entry in read.entries.iter().filter(holds) {
-            let row = (*entry, read.host.health, read.host.producer_missing);
-            if read.writer.host.get() == host && !held.contains(&row) {
-                held.push(row);
+            if read.writer.host.get() == host {
+                held.push((*entry, read.host.health, read.host.producer_missing));
             }
         }
     }
     held
+}
+
+#[test]
+fn a_held_entry_keeps_its_sealed_recovery_age_across_its_host_s_reports() {
+    let report = run_shared(&Config::lost_alone(1)).expect("a run that ends");
+    let rows = sealed_rows(&report, HOLDER, hosts::FAULTED as u32 + 1);
+    let mut ages: Vec<(Option<u32>, Option<u64>)> = (rows.iter())
+        .map(|(entry, ..)| (entry.recovery.attempts, entry.recovery.age_us))
+        .collect();
+    assert!(ages.len() >= 3, "three reports or more: {ages:?}");
+    assert!(ages.iter().all(|(_, age)| age.is_some()), "{ages:?}");
+    let attempts: BTreeSet<Option<u32>> = ages.iter().map(|&(attempt, _)| attempt).collect();
+    ages.sort_unstable();
+    ages.dedup();
+    assert_eq!(ages.len(), attempts.len(), "one age an attempt: {ages:?}");
 }
 
 type SealedHold = (
