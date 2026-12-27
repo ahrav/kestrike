@@ -96,7 +96,7 @@ fn rooted(root: &Path) -> Result<String, i32> {
 
 /// The exit code of `layout`, run in the first process of user, process
 /// and mount namespaces of its own with the root directory [`rooted`]
-/// makes in a scratch directory. `layout` takes the boot ID `rooted`
+/// makes of a scratch directory. `layout` takes the boot ID `rooted`
 /// returns. A fresh `proc` shows the processes of the namespace its
 /// mounter is in, so the copy that unshares forks the process that mounts.
 /// The scratch directory serves as a mount point alone, so it stands on
@@ -109,18 +109,16 @@ fn rooted(root: &Path) -> Result<String, i32> {
 /// the case fails. The scratch directory is removed where the wait returns
 /// and where it panics.
 fn outcome_of(started: Instant, layout: impl FnOnce(&str) -> i32) -> i32 {
-    let dir = Scratch(own_dir(
+    let root = Scratch(own_dir(
         &crate::scratch::temp_base(euid()),
         "bind-real-mounts",
         0o700,
     ));
-    let root = dir.0.join("root");
-    fs::create_dir(&root).unwrap();
     in_a_copy_by(started + COPY_CUTOFF, || {
         if own_user_namespace(libc::CLONE_NEWPID | libc::CLONE_NEWNS).is_err() {
             return NO_NAMESPACE;
         }
-        in_a_copy_by(started + LAYOUT_CUTOFF, || match rooted(&root) {
+        in_a_copy_by(started + LAYOUT_CUTOFF, || match rooted(&root.0) {
             Ok(boot) => layout(&boot),
             Err(code) => code,
         })
@@ -128,12 +126,15 @@ fn outcome_of(started: Instant, layout: impl FnOnce(&str) -> i32) -> i32 {
 }
 
 /// A layout's scratch directory in the parent's mount namespace, removed
-/// at the drop: behind the wait for the copies, and at a panic of it.
+/// at the drop: behind the wait for the copies, and at a panic of it. The
+/// directory stays empty there, since a copy makes every file of its
+/// layout behind the mount it makes on the directory in a mount namespace
+/// of its own, so the removal is that of an empty directory.
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir(&self.0);
     }
 }
 
