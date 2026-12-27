@@ -755,7 +755,9 @@ time up to the listing's answer ahead of the loop's judgment, and the
 dwells or runs of that listing start anew at it, so it joins no listing
 before the standstill. The loop records a listing at its tick's start, which
 lies ahead of the standstill, so the listing behind a late instance listing
-adds no time to a dwell, and a dwell grows again from that listing on. A listing that answers 9.9 s behind its request
+adds no time to a dwell, and a dwell grows again from that listing on. For the run of error views that the
+evidence of a lost `Attached` tenure needs, a late listing of volumes counts no view
+(`VolumeMemory::late`), so that run starts at the next listing that comes in time. A listing that answers 9.9 s behind its request
 continues them. A standstill at or under the bound reads as the tick's own time: a
 dwell gains at most two tick periods across such a tick and a count one
 listing.
@@ -955,8 +957,8 @@ owner's parked entry on another or a blank device counts as evidence that the
 tenure is lost (`ZoneLoop::evidence` in
 `crates/kestrike/src/failover/zone_loop/plan.rs`). That time is the loop's own
 clock since the first survey that read the tenure, a raised attempt and a new
-loop start it again, and it reads no listing. It is the time a person has to
-undo a wrong bind.
+loop start it again, and it reads no listing. A person who undoes a wrong bind
+has what is left of it when the entry first shows, which can be nothing.
 
 The loop seals one status a tick, so ticks that run over stretch every
 alarm window that counts statuses: a window of six reports

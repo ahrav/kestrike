@@ -116,18 +116,6 @@ fn records(survey: &Survey, number: u32) -> &ShardRecords {
     view.unwrap().records.as_ref().unwrap().as_ref().unwrap()
 }
 
-fn tick_with_neighbor_unread(cell: &mut Cell) -> Survey {
-    cell.faults.borrow_mut().unread = Some(Key::Shard(id(2)));
-    let survey = cell.tick().0;
-    cell.faults.borrow_mut().unread = None;
-    let zone = survey.observation().zone.as_ref().unwrap();
-    let read: Vec<bool> = (zone.shards.iter())
-        .map(|view| view.records.is_ok())
-        .collect();
-    assert_eq!(read, [true, false], "premise: shard 2 alone is unread");
-    survey
-}
-
 pub(super) fn attached_pair(loss_ticks: u32) -> Cell {
     let mut config = config_of(8);
     config.loss_ticks = loss_ticks;
@@ -144,11 +132,6 @@ pub(super) fn attached_pair(loss_ticks: u32) -> Cell {
     }
     cell.fixture.world.volume(volume(1), error());
     cell
-}
-
-fn view_of(survey: &Survey) -> (Option<Health>, bool, u32) {
-    let judged = judgement(survey);
-    (judged.health, judged.complete, judged.streak)
 }
 
 const SETTLED: u64 = 300 * S;
@@ -469,6 +452,62 @@ fn an_ended_instance_at_attempt_0_is_evidence_where_the_first_attach_event_names
 
 fn unvalued() -> VolumeCondition {
     condition(ListedVolumeState::Error, VolumeStatus::InsufficientData)
+}
+
+#[test]
+fn a_late_listing_of_volumes_is_no_view_of_an_attached_volume_s_error_run() {
+    let mut cell = single_cell(Reach::Attached, labeled(LabelState::Committed));
+    none_over(&mut cell, None, 4, "the volume whole");
+    listed(&mut cell, owner_host(), InstanceState::Terminated);
+    cell.fixture.world.volume(volume(1), error());
+    cell.fixture.world.faults.late.1 = true;
+    none_over(&mut cell, None, 4, "late listings that show the error");
+    cell.fixture.world.faults.late.1 = false;
+    none_over(&mut cell, None, 2, "two views in time behind them");
+    let evidence = next(&mut cell, None);
+    provisions(&cell, evidence, "the third view in time");
+    cell.clean();
+}
+
+#[test]
+fn a_parked_entry_counts_on_attached_reach_only_where_the_listing_shows_the_volume() {
+    type Fault = fn(&mut Cell);
+    let faults: [(&str, Fault); 3] = [
+        ("a late listing of volumes", |cell| {
+            cell.fixture.world.faults.late.1 = true;
+        }),
+        ("a whole listing without the volume", |cell| {
+            let volumes = &mut cell.fixture.world.volumes;
+            volumes.retain(|listed| listed.volume != volume(1));
+        }),
+        ("a failed listing of volumes", |cell| {
+            cell.fixture.world.faults.volumes = true;
+        }),
+    ];
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = single_cell(reach, labeled(LabelState::Pending));
+        let own = Some(parked(&cell, Metadata::OtherDevice));
+        assert!(next(&mut cell, own).is_none(), "{reach:?}: a first report");
+        for (row, fault) in faults {
+            let row = format!("{reach:?}: {row}");
+            let evidence = next(&mut cell, own);
+            provisions(&cell, evidence, &format!("{row}: ahead of it"));
+            let whole = cell.fixture.world.volumes.clone();
+            fault(&mut cell);
+            let evidence = next(&mut cell, own);
+            assert_eq!(evidence.is_some(), reach == Reach::Instance, "{row}");
+            cell.fixture.world.volumes = whole;
+            cell.fixture.world.faults.volumes = false;
+            cell.fixture.world.faults.late.1 = false;
+        }
+        cell.fixture.world.faults.late.0 = true;
+        let row = format!("{reach:?}: a late listing of instances");
+        none_over(&mut cell, own, 1, &row);
+        cell.fixture.world.faults.late.0 = false;
+        let evidence = next(&mut cell, own);
+        provisions(&cell, evidence, &format!("{row}: behind it"));
+        cell.clean();
+    }
 }
 
 #[test]
@@ -1589,7 +1628,19 @@ fn an_issued_receipt_beside_a_single_reach_shard_leaves_a_lost_shared_neighbor_i
         assert!(seen.contains(&open), "{context}: {seen:?}");
         assert!(cell.fixture.world.provider.calls > 0, "{context}");
         for (tick, survey) in surveys.iter().enumerate() {
-            assert_no_plan(survey, &format!("{context} tick {tick}"));
+            match committed {
+                Some(false) => {
+                    let row = survey.plan().shards.iter().find(|plan| plan.shard == id(1));
+                    let row = row.map(|row| (row.state, row.blocker));
+                    let state = ShardState::Replacing {
+                        phase: Phase::Issued,
+                    };
+                    let picks = !survey.plan().holds.warm_up;
+                    let waits = Some((state, picks.then_some(Blocker::NoEligibleHost)));
+                    assert_eq!(row, waits, "no disk is listed: {context} tick {tick}");
+                }
+                _ => assert_no_plan(survey, &format!("{context} tick {tick}")),
+            }
             let read = records(survey, 1).receipt.as_ref();
             assert_eq!(read, Some(&seeded), "{context} tick {tick}");
         }

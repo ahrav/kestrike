@@ -784,7 +784,6 @@ fn refused_under(
         Refused::Parks => 1 + in_sequence + PARK_CALLS / 2,
         Refused::Leaves => 1,
     };
-    let role_reads = role_reads + usize::from(matches!(drive, Drive::Window(_)));
     assert_eq!(
         ran.requests,
         vec![role_read; role_reads].concat(),

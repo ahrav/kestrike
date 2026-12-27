@@ -215,18 +215,22 @@ impl Evidence {
     pub(crate) fn opened(rows: &Rows<'_>) -> Option<Self> {
         let record = &rows.records.record;
         let tenure = Some(held_tenure(Target::of(record))?);
+        let committed = JudgedTenure::of(record).committed;
         let parked = rows.records.entries.iter().any(|(host, entry)| {
             *host == record.owner
                 && (entry.shard, entry.volume) == (record.shard, record.active)
                 && entry.role == Some(RecordedRole::Owner)
                 && entry.tenure == tenure
                 && (entry.phase, entry.ended) == (Some(OwnerPhase::Parked), Some(Ended::Refused))
-                && matches!(
-                    entry.metadata,
-                    Some(Metadata::OtherDevice | Metadata::BlankDevice)
-                )
+                && entry.serving.is_none()
+                && entry.readiness.is_none()
+                && match entry.metadata {
+                    Some(Metadata::OtherDevice) => true,
+                    Some(Metadata::BlankDevice) => committed,
+                    _ => false,
+                }
         });
-        let settled = !JudgedTenure::of(record).committed || rows.known_us >= rows.dwell_us;
+        let settled = !committed || rows.known_us >= rows.dwell_us;
         let live = rows.owner == Some(HostEvidence::Live);
         let admitted = match record.reach {
             Reach::Shared => false,

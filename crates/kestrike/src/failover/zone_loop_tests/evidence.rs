@@ -1455,7 +1455,7 @@ fn a_failed_listing_and_a_gap_each_start_the_run_of_error_views_again_whatever_t
         observe(&mut memory, &[], far + 1);
         assert_eq!(
             memory.error_views(volume(1), far + 1),
-            Some(0),
+            None,
             "{status:?}: a whole listing without the volume"
         );
     }

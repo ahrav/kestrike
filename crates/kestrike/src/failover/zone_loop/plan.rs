@@ -4953,7 +4953,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let record = &records.record;
         let shard = record.shard;
         let since_us = (self.survey.exposure).owned_us(shard, Target::of(record), now_us);
-        let host = (zone.hosts.iter()).find(|view| view.entry.host == record.owner);
+        let host = (zone.hosts.iter())
+            .find(|view| view.entry.host == record.owner && !zone.late_instances);
         let config = self.bounds.config();
         let rows = Rows {
             records,
@@ -4961,7 +4962,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             known_us: now_us.saturating_sub(since_us),
             dwell_us: config.stopped_dwell_us,
             terminated: &zone.terminated,
-            error_views: self.volumes.error_views(record.active, self.ticks),
+            error_views: match zone.late_volumes {
+                true => None,
+                false => self.volumes.error_views(record.active, self.ticks),
+            },
             loss_ticks: config.loss_ticks,
         };
         Evidence::opened(&rows).or_else(|| Evidence::instance(&rows))
