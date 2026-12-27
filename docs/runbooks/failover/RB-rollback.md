@@ -830,10 +830,7 @@ free of a `0x8005` root.
   for the command about to be sent, under the last deployment check rule of RB-activation step 11's
   per-release entry. Where the controller's evidence that the checked deployment holds through the tick that
   decides the command cannot be shown, withhold the send and take this step's end. Queue a command only once
-  every check of this Action has passed. The send: `TBD - BLOCKS EXECUTION`. The rollback is
-  `Command::Rollback { release, authorization }` through `ZoneLoop::command`, and the renewal that the
-  Precondition gives to a `Start` is `Command::Start { release, authorization }` with the held release and the
-  held color. The controller writes a `Rollback` into its record of the
+  every check of this Action has passed. The send: `TBD - BLOCKS EXECUTION`. The rollback is `Command::Rollback { release, authorization, order }` through `ZoneLoop::command`, and the renewal that the Precondition gives to a `Start` is `Command::Start { release, authorization, order }` with the held release and the held color. Each goes out under a new order ([RB-wave](RB-wave.md), ORDERED). The controller writes a `Rollback` into its record of the
   loop's calls ahead of that call, and a gap in that record's sends reads as
   an unknown cause of a lost gate ([RB-wave](RB-wave.md) step 3). The record writes no `Start` ahead of its call,
   the renewing `Start` included, so a renewal with no decision read counts as queued.
