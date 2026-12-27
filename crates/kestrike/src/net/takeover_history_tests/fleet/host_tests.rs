@@ -1330,11 +1330,12 @@ fn a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period() {
         cell.placement.shard,
         standby
     ));
+    let mut plane = fleet.takeover_plane(0, member);
     let _ = owners::stand_by(
         (cell, fleet.topology.members[member], pair),
         ((fleet.round, fleet.run_or_start(member, 0)), &fleet.store),
         &grounds,
-        (&mut client, &local),
+        (&mut client, &mut plane, &local),
         (Some((witness, 0)), false, Some(&acked)),
         persist,
     );
@@ -8678,11 +8679,18 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
         let booted = scripted(&whole, Vec::new());
         let within = &booted.verdicts.within_share;
         assert_eq!(within, &Verdict::Pass, "root {root}");
+        let retained = &booted.verdicts.retained;
+        assert_eq!(retained, &Verdict::Pass, "root {root}: the boot run");
         for (at, host) in [(4, H2), (5, H4)] {
             let boot = booted.shards[at].recoveries[0];
             let alone = (boot.host.get(), boot.share.bytes, boot.share.owners);
             assert_eq!(alone, (host, BOOT_SHARE, 1), "root {root} s{at}");
             assert!(boot.saturated > 0, "root {root} s{at}: {boot:?}");
+            assert!(
+                boot.sweep
+                    .is_some_and(|(of, served)| of > 0 && of == served),
+                "root {root} s{at}: {boot:?}"
+            );
         }
     }
 }
@@ -15619,12 +15627,16 @@ fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_
                 store.schedule(Arm::Reorder);
             }
         });
+        let settles: Box<dyn FnOnce()> = Box::new({
+            let effects = effects.clone();
+            move || effects.borrow_mut().before = Some((volume, marks))
+        });
         let ends: Box<dyn FnOnce()> = Box::new({
             let effects = effects.clone();
             move || {
                 store.schedule(Arm::Pass);
                 store.schedule(Arm::Timeout { commit: false });
-                effects.borrow_mut().before = Some((volume, marks));
+                effects.borrow_mut().before = Some((volume, settles));
             }
         });
         effects.borrow_mut().before = Some((volume, ends));

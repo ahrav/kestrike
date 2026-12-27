@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
     Announce, Begun, Composition, Device, Ending, Fell, Held, OPEN, OpenLine, Opening, Point,
-    Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Waiting, begin, dutied,
-    incarnate, settle, unserved, written,
+    Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Unbegun, Waiting, begin,
+    dutied, incarnate, settle, unserved, written,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
@@ -54,15 +54,18 @@ use crate::host::recover_tests::{
 };
 use crate::host::serve::clock_line_tests::Dropping;
 use crate::host::serve::tests::{
-    Wire, attachment, earlier_format, endpoint, host_over, inline, turns, warm_volume_with,
+    Wire, attachment, earlier_format, endpoint, endpoint_on, host_over, inline, turns,
+    warm_volume_with,
 };
 use crate::host::serve::{
-    Attachment, Handover, Rising, bring_up, ended_short, start_up, teardown, turn_up,
+    Attachment, Endpoint, Handover, Rising, bring_up, ended_short, start_up, teardown, turn_up,
 };
+use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
-use crate::net::Owner;
-use crate::net::owner_tests::Mux;
+use crate::net::link::{Faults, network};
+use crate::net::owner_tests::{Mux, collect, keyed_client};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
+use crate::net::{KEY_LEN, Keys, Outcome as Fetched, Owner, Releases, SessionState};
 use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Media, SimControl, Unwind};
 use crate::storage::gate_fixture::{
@@ -74,7 +77,7 @@ use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Recorder, Request, S
 use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::storage;
+use crate::storage::warm_sim::{object_key, storage};
 use crate::storage::{
     AttachError, CaptureConfig, EngineBudget, LoadCause, LoadRefusal, OpenReason, QuiesceProgress,
     ServingClock, SpdkAttachError, Storage, WarmSource,
@@ -95,11 +98,11 @@ mod unheld_park;
 #[path = "incarnation_drop_record_tests.rs"]
 mod drop_record;
 
-#[path = "incarnation_held_sequence_tests.rs"]
-mod held_sequence;
-
 #[path = "incarnation_single_reach_tests.rs"]
 mod single_reach;
+
+#[path = "incarnation_held_sequence_tests.rs"]
+mod held_sequence;
 
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
@@ -420,6 +423,7 @@ struct Drive<'d> {
     /// The step that persists the local record of a standby role's enrollment ([`Composition::persist`]).
     persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
     storage: fn() -> Storage<TestPlatform>,
+    keyed: Option<(Keys<'d>, [u8; KEY_LEN])>,
     attached: Box<dyn FnMut() -> bool>,
 }
 
@@ -498,6 +502,7 @@ impl Drive<'_> {
             window_us: 2 * STATUS_US,
             persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
             storage: || storage(1),
+            keyed: None,
             attached: Box::new(|| true),
         }
     }
@@ -544,6 +549,7 @@ struct Ran {
     /// For each serving turn whose duties returned an exit, the events that stood at the point of that exit.
     duty_ends: Vec<usize>,
     charged: usize,
+    client: Option<(SessionState, Option<Fetched>)>,
 }
 
 /// The custody a caller's stop was handed.
@@ -763,6 +769,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         window_us,
         mut persist,
         storage: stored,
+        keyed,
         mut attached,
     } = drive;
     let (disk, control) = world.driver();
@@ -774,7 +781,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let recorder = Recorder::new(&world.store);
     let client = Client::open(recorder.clone(), log).unwrap();
-    let (mut local, mut plane) = (world.local(), fresh_tests::plane());
+    let (mut local, mut plane) = (world.local(), fresh_tests::plane_of(&holder));
     let (mut refusals, mut status) = (Refusals::default(), recovery);
     let recorded = (world.store.0.borrow())
         .current(&Key::Volume(holder.volume))
@@ -804,6 +811,22 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let wire = Wire::new();
     let receive = wire.pool();
+    let client_wire = Wire::new();
+    let client_pool = client_wire.pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("the release board");
+    let (endpoint, outside) = match keyed {
+        None => (endpoint(&wire, &receive), None),
+        Some((keys, held)) => {
+            let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+            let client = keyed_client(0, &held, &client_pool, &releases, client_end);
+            let endpoint = Endpoint {
+                keys,
+                ..endpoint_on(&wire, &receive, owner_end)
+            };
+            (endpoint, Some((RefCell::new(client), net)))
+        }
+    };
+    let (asked, fetched, client_end) = (Cell::new(None), RefCell::new(Vec::new()), Cell::new(None));
     let mut budget = EngineBudget::new(budget);
     let stop = AtomicBool::new(false);
     let events = Rc::new(RefCell::new(Vec::new()));
@@ -870,7 +893,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             clock: physical,
             ..attachment(&volume)
         },
-        endpoint: endpoint(&wire, &receive),
+        endpoint,
         budget: &mut budget,
         serving,
         stop: &stop,
@@ -882,6 +905,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         sink: &mut sink,
         opens: &mut opens,
         patience_us,
+        time: &Source::INITIAL,
     };
     let opened = RefCell::new(None);
     let opening = RefCell::new(Vec::new());
@@ -1021,6 +1045,30 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             turned.set(turned.get() + 1);
             let ran_on = turned.get() == 100_000;
             let never = ran_on.then(|| Exit::Fault("the tenure never ended".to_owned()));
+            if let Some((client, _)) = &outside {
+                let mut client = client.borrow_mut();
+                let get = match (client.state(), asked.get()) {
+                    (SessionState::Idle, _) => {
+                        client.session(now);
+                        return never;
+                    }
+                    (SessionState::Opening, _) => return never,
+                    (SessionState::Active, None) => {
+                        let get = client.get(object_key(1), 1 << 16, 1 << 20, now, 30_000_000);
+                        asked.set(Some(get.expect("an admitted GET")));
+                        return never;
+                    }
+                    (SessionState::Active | SessionState::Failed, get) => get,
+                };
+                if let Some(get) = get {
+                    collect(&mut client, get, &mut fetched.borrow_mut());
+                }
+                let outcome = get.map(|get| client.outcome(get));
+                if outcome == Some(None) {
+                    return never;
+                }
+                client_end.set(Some((client.state(), outcome.flatten())));
+            }
             if entered && owner.report_entry(now, &duties.observed()).is_none() {
                 return never;
             }
@@ -1065,7 +1113,12 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 drained.set(drained.get() + 1);
                 drain(&control, drained.get());
             }
-            ticks()
+            let at = ticks();
+            if let Some((client, net)) = &outside {
+                net.borrow_mut().advance(at / 100);
+                client.borrow_mut().poll(at);
+            }
+            at
         };
         incarnate(
             gates,
@@ -1120,6 +1173,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         soured: soured.load(Ordering::SeqCst),
         duty_ends: duty_ends.take(),
         charged: budget.used(),
+        client: client_end.take(),
     };
     if !twice {
         assert_eq!(one_line(&ran), Ok(()), "{:?}", ran.order);
@@ -1708,6 +1762,8 @@ fn locked(link: &'static Link) -> impl Fn() -> Option<Phase> + Clone {
     move || link.status.hold().map(|status| status.phase)
 }
 
+type Noted = Vec<(&'static str, Option<Phase>)>;
+
 /// `begun` runs [`begin`] for a restart on a warm volume and calls `phase` at the first store read and at connect.
 /// `drive` runs caller code on the incarnation's client before [`begin`].
 fn begun(
@@ -1715,7 +1771,18 @@ fn begun(
     tries: u32,
     phase: impl Fn() -> Option<Phase> + Clone + 'static,
     drive: impl FnOnce(&mut Client<Watched, MemLog>),
-) -> (Vec<(&'static str, Option<Phase>)>, Option<Exit>) {
+) -> (Noted, Option<Exit>) {
+    let (seen, ended, _) = begun_under(&Source::INITIAL, link, tries, phase, drive);
+    (seen, ended.map(|(exit, _)| exit))
+}
+
+fn begun_under(
+    time: &Source<'_>,
+    link: &'static Link,
+    tries: u32,
+    phase: impl Fn() -> Option<Phase> + Clone + 'static,
+    drive: impl FnOnce(&mut Client<Watched, MemLog>),
+) -> (Noted, Option<(Exit, Cause)>, u32) {
     let world = World::warm(false);
     let seen = Seen::default();
     let (read, at_read) = (Rc::clone(&seen), phase.clone());
@@ -1745,7 +1812,7 @@ fn begun(
     let unbound = |_| None;
     let reads = Cell::new(0_u32);
     let begun = begin(
-        (&HostGate::qualified(), &StandbyGate::qualified()),
+        (&HostGate::qualified(), &StandbyGate::qualified(), time),
         &announce,
         (
             &inputs(),
@@ -1778,9 +1845,12 @@ fn begun(
             assert_eq!(reads.get(), 1, "a wait of zero reads the turn clock once");
             None
         }
-        Begun::Ended(ended) => Some(ended.exit),
+        Begun::Ended(ended) => {
+            let Unbegun { exit, cause, .. } = *ended;
+            Some((exit, cause))
+        }
     };
-    (seen.take(), exit)
+    (seen.take(), exit, reads.get())
 }
 
 /// STARTING-ORDER: the incarnation's `Starting` status, with its run, stands in the cell at its first store read
@@ -1923,7 +1993,11 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
         };
         let unbound = |_| None;
         let begun = begin(
-            (&HostGate::qualified(), &StandbyGate::qualified()),
+            (
+                &HostGate::qualified(),
+                &StandbyGate::qualified(),
+                &Source::INITIAL,
+            ),
             &announce,
             (
                 &inputs(),
@@ -2506,7 +2580,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
     let mut ticks = turns(&control);
     let (settled, turned) = inline(|| {
         let begun = begin(
-            (&gate, &StandbyGate::qualified()),
+            (&gate, &StandbyGate::qualified(), &Source::INITIAL),
             &announce,
             (&inputs, &unbound, Execution::new([0; EXECUTION]), admitted),
             Sources {
@@ -2662,7 +2736,8 @@ fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to
             &ending.open,
             Opening::Refused(Cause::Open(OpenReason::Clocked(
                 LoadRefusal::Unrestorable,
-                _
+                _,
+                None
             )))
         ),
         "the load refused on the clock: {:?}",
@@ -2784,7 +2859,7 @@ fn control_a_held_bring_up_with_no_fall_back_fails_the_pairing_rule() {
     let brought = inline(|| {
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
         bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             *tenure,
             attached,
             ended,
@@ -2843,7 +2918,7 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
         let given = tenure.warm().map(WarmSource::named);
         let brought = bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             *tenure,
             attached,
             ended,
@@ -2937,7 +3012,7 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
         let (settled, record, at) = inline(|| {
             let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
             let brought = bring_up(
-                &gate,
+                (&gate, &Source::INITIAL),
                 *tenure,
                 attached,
                 ended,
@@ -3242,7 +3317,7 @@ fn the_duties_keep_whether_their_host_gate_requires_the_granted_shape() {
 fn a_request_intake_with_no_composition_of_the_next_start_is_refused_from_the_serving_inputs() {
     let judged = |serving: &Serving| {
         let unlimited = EngineBudget::unlimited();
-        unserved(serving, &inputs().bounds(), unlimited, false)
+        unserved(serving, &inputs().bounds(), unlimited, (false, true))
     };
     for mask in [[false, false, true, false], [true; 4]] {
         let uncomposed = Serving {
@@ -5758,7 +5833,11 @@ fn started_under<R: HoldSource + HoldRecords>(
     };
     let mut client = Client::open(store, MemLog::default()).unwrap();
     let begun = begin(
-        (&HostGate::qualified(), &StandbyGate::qualified()),
+        (
+            &HostGate::qualified(),
+            &StandbyGate::qualified(),
+            &Source::INITIAL,
+        ),
         &announce,
         (
             &inputs(),
@@ -5918,7 +5997,11 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
         };
         let mut client = Client::open(store, MemLog::default()).unwrap();
         let begun = begin(
-            (&HostGate::qualified(), &StandbyGate::qualified()),
+            (
+                &HostGate::qualified(),
+                &StandbyGate::qualified(),
+                &Source::INITIAL,
+            ),
             &announce,
             (
                 &inputs(),
@@ -6147,7 +6230,11 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
         };
         let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
         let begun = begin(
-            (&HostGate::qualified(), &StandbyGate::qualified()),
+            (
+                &HostGate::qualified(),
+                &StandbyGate::qualified(),
+                &Source::INITIAL,
+            ),
             &announce,
             (&fixed, &unbound, Execution::new([0; EXECUTION]), vet),
             Sources {
@@ -6800,7 +6887,7 @@ fn agent_at(own: Host) -> (Agent, [(Host, Partition); 4]) {
 fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
     let peers = [peer, host(21), host(22)];
     let agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (own, boot_of(own), 1_000),
         watch_bounds(),
         keys(own, &peers),
@@ -9037,4 +9124,39 @@ fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_unde
         [kept, released],
         "the report as sealed, then with the planned cause"
     );
+}
+
+#[test]
+fn an_incarnation_in_the_initial_time_namespace_publishes_starting_and_runs_its_sequence() {
+    for time in [Source::INITIAL, Source::SINGLE] {
+        let link: &'static Link = Box::leak(Box::default());
+        let (seen, ended, reads) = begun_under(&time, link, 1, locked(link), |_| {});
+        assert_eq!((starting_precedes(&seen), ended), (Ok(()), None));
+        assert_eq!(reads, 1);
+        let starting = link.status.take().expect("the Starting status");
+        assert_eq!(starting.phase, Phase::Starting);
+    }
+}
+
+#[test]
+fn an_incarnation_in_another_time_namespace_ends_ahead_of_its_starting_status() {
+    let other = PROC_TIME_INIT_INO + 1;
+    let link: &'static Link = Box::leak(Box::default());
+    let (seen, ended, reads) = begun_under(&Source::reading(other), link, 1, locked(link), |_| {});
+    let cause = Cause::TimeNamespace(Refused::Other { inode: other });
+    assert_eq!(ended, Some((Exit::Rerun(Rerun::TimeNamespace), cause)));
+    assert_eq!((seen, reads), (Vec::new(), 0));
+    assert_eq!(link.status.take(), None);
+}
+
+#[test]
+fn an_incarnation_whose_time_namespace_is_unread_ends_the_same_way() {
+    let kind = std::io::ErrorKind::NotFound;
+    let link: &'static Link = Box::leak(Box::default());
+    let (seen, ended, reads) =
+        begun_under(&Source::unreadable(kind), link, 1, locked(link), |_| {});
+    let cause = Cause::TimeNamespace(Refused::Unverified { kind });
+    assert_eq!(ended, Some((Exit::Rerun(Rerun::TimeNamespace), cause)));
+    assert_eq!((seen, reads), (Vec::new(), 0));
+    assert_eq!(link.status.take(), None);
 }

@@ -156,7 +156,7 @@ impl Control {
 
 /// The address of the entry `socket` in the fixture tree open as `tree`. A
 /// socket address holds a path shorter than 108 bytes, and the tree lies
-/// under the temporary directory, whose path alone can be longer. The
+/// under the scratch base, whose path alone can be longer. The
 /// supervisor and its child therefore each name the tree through a
 /// descriptor of their own, and the address's length follows from the
 /// descriptor's digits and `socket` wherever the tree lies.

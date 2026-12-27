@@ -1682,8 +1682,11 @@ the store, which is the soak store of the state directory.
 
 **What a start states.** The record of a start, `cell-gated.<ordinal>`, keeps its twelve members and
 states under `played` what the harness played in the cache's place. An adapter whose restart took its
-driver from the rig's own bind adds `restart-attach` there. On a device the restart connects through the
-cache, so its record states `attachment-listing` alone.
+driver from the rig's own bind adds `restart-attach` there, at the write behind its accepted open. On a
+device the restart connects through the cache, so the record of a restart whose open was accepted states
+`attachment-listing` alone. The record of a restart whose open was refused, or whose owner ended ahead of
+that write, states nothing of the attach. A record written ahead of this word states none either: its
+restart took the rig's bind.
 
 Ahead of its tenure the owner of such a disk writes one line to its unit's error stream, `cell: CONNECT`
 and a JSON object: the run, the cycle, the ordinal, `"connector":"product"`, the kind, the PCI pair and the
@@ -1700,9 +1703,11 @@ fill of that class takes two commands, and all ten points hold.
 
 One switch that only a test build sets stands under the attach of these cases. Supply row S4 is selected
 for both kinds in every build, and `serves_kind` answers for a single-reach kind only in the crate's
-tests, on a thread that holds the kind's label (`assume_label`): a shipped build attaches neither kind.
-A second one stands under the store: `admit_single_reach_creates` opens the create of a single-reach
-shard record, which a shipped client refuses.
+tests, on a thread that holds the kind's label (`assume_label`): a shipped build's serving admission
+accepts neither kind, and of the shipped programs the soak run alone attaches one of the two under an
+authority, `nvme`, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
+switch: the store client's create writes such a record at generation 1 in every build
+(`ShardRecord::creatable`).
 
 **The process record.** `owner` writes `cell-process.<ordinal>` at its entry, ahead of its tenure: one
 line with the form, the run, the cycle, the ordinal, the boot ID, its process ID and its start time, the
@@ -1719,7 +1724,8 @@ signal to a unit, to a group or by a bare process ID. It then prints, in order:
   `null` once the service manager collected it. A `null` status proves no signal: it says that the process
   ended and that its status was collected ahead of the read, as it is where the owner was ending by
   itself as the signal went out. A cycle that counts a kill takes the status 9;
-- `KILL` and `RELEASE`, as the crash exercise's `kill` prints them, behind a status of 9 alone;
+- `KILL`, as the crash exercise's `kill` prints it, behind a status of 9 alone;
+- `RELEASE`, as the same `kill` prints it, behind every status, once the device's release has run;
 - `CUSTODY` as its last line where the device stays bound under this boot's stop mark, with
   `"next_bind":"the host's next boot"`.
 
@@ -1748,11 +1754,12 @@ serial is the identity record's, and the kind, the cache's name or volume ID, th
 are those of the mappings record that the cycle's `start` wrote. An identity record or a mappings record
 that does not read refuses the command. Where no mappings record stands, the three hold the kind and the
 identity record's serial, and go on where the last start gave the device back: its open record reads
-refused, or its end record stands. The command then judges that start by its own rules, so `check`
-reads `check:open` behind a refused recovery and `reuse` exits 1. A cycle with no mappings record whose
-last start still holds the device, and an open or an end record that does not read, exit 2. The three
-also exit 2 where the record of the last start states `restart-attach` among its plays: a restart of
-these cases attaches through the cache.
+refused, or its end record stands. The command then judges that start by its own rules. Behind a refused
+recovery `reuse` exits 1, and `check` reads `check:open` in a cycle with no kill at a point; behind a kill
+at a point it withholds its result, exits 1 and names the reason. Behind an accepted open whose owner has
+ended, `check` exits 1 and names that end. A cycle with no mappings record whose last start still holds the
+device, and an open or an end record that does not read, exit 2. The three also exit 2 where the record of
+the last start states `restart-attach` among its plays: a restart of these cases attaches through the cache.
 
 A pass shows that a process was killed while the device kept its power. It shows no torn command, no lost
 device cache and no power cut.

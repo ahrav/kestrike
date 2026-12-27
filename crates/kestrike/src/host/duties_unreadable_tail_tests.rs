@@ -82,7 +82,7 @@ fn holds_unreadable(inc: &Inc, what: &str) {
         inc.end().fell
     );
     let fired = firing(&inc.end().entries);
-    assert!(fired.contains(&("load-refused", 1)), "{what}: {fired:?}");
+    assert_eq!(fired, held_rows(inc.end()), "{what}");
     assert!(inc.before.checkpoint.is_some(), "{what}");
     assert_eq!(inc.after.checkpoint, inc.before.checkpoint, "{what}");
 }
@@ -425,10 +425,7 @@ fn a_unit_two_reads_fail_alike_drops_the_checkpoint_beside_a_block_at_a_closed_e
         assert_eq!(inc.after.checkpoint, inc.before.checkpoint, "start {start}");
         assert_ne!(end.fell, "Dropped", "start {start}");
         let fired = firing(&end.entries);
-        assert!(
-            fired.contains(&("load-refused", 1)),
-            "start {start}: {fired:?}"
-        );
+        assert_eq!(fired, held_rows(end), "start {start}");
     }
 }
 
