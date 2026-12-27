@@ -481,7 +481,8 @@ impl ShardPlan {
                 | Blocker::OwnerNotReady
                 | Blocker::Placement
                 | Blocker::PerHostCap
-                | Blocker::StandbySilent,
+                | Blocker::StandbySilent
+                | Blocker::StandbyStalled,
             ) => true,
             Some(
                 Blocker::ControlPlaneUnavailable
@@ -496,8 +497,7 @@ impl ShardPlan {
                 | Blocker::ReplacementExhausted
                 | Blocker::QuorumUnreachable
                 | Blocker::RestartHeld
-                | Blocker::ForeignVolume
-                | Blocker::StandbyStalled,
+                | Blocker::ForeignVolume,
             ) => false,
         };
         if named && foreign(&records.active, records.record.shard) {
@@ -1583,7 +1583,16 @@ impl<'a> Zone<'a> {
     fn timed_out(&self, records: &ShardRecords, host: Host) -> bool {
         let record = &records.record;
         let named = record.standby == Some(host) && records.active.enrolled(host).is_some();
-        !named && self.slots.failed(record.shard, host)
+        // LISTED-STANDBY: beside a live owner, the slot's clock fails an enrolled named standby that a whole
+        // listing omits. Behind a lost owner, and while its report holds the entry of a takeover that waits
+        // for its fence, that standby keeps its attach requests and the fence.
+        let live = self.verdict(record.owner) == HostEvidence::Live;
+        let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
+        let fencing =
+            |report: &Arc<HostReport>| report.entries.iter().any(|entry| nominates(entry, record));
+        let unlisted =
+            live && !report.is_some_and(fencing) && self.listed(records, host) == Some(false);
+        (!named || unlisted) && self.slots.failed(record.shard, host)
     }
 
     fn unhealthy(&self, host: Host) -> bool {
@@ -2536,7 +2545,13 @@ impl<'a> Zone<'a> {
     fn need(&self, records: &ShardRecords) -> Option<Need> {
         let displaced = || self.displaced(records).is_some() && self.resumes(records);
         let replaced = || displaced() || self.silent(records).is_some();
-        need_of(records, |host| self.lost(host)).or_else(|| replaced().then_some(Need::Standby))
+        let (record, volume) = (&records.record, &records.active);
+        let unlisted = |host: Host| {
+            let enrolled = record.standby == Some(host) && volume.enrolled(host).is_some();
+            enrolled && self.timed_out(records, host)
+        };
+        let lost = |host: Host| self.lost(host) || unlisted(host);
+        need_of(records, lost).or_else(|| replaced().then_some(Need::Standby))
     }
 
     /// The capacity end: the host whose live attach the plan ends to free a place on a full volume, `None` when it

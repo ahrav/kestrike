@@ -573,14 +573,14 @@ fn a_confirming_empty_read_whose_raise_loses_its_reply_counts_for_the_next_backo
 }
 
 /// CALL-ROTATION at one call a tick keeps no call for an open receipt whose layout the provider refuses, from the
-/// first tick that plans its step over an admitted loss: the loop opens the receipt itself under the configured
-/// layout, which the provider refuses. One of the fixture's two attach steps sends its request on each tick, the
-/// step raises the refusal on the tick after the receipt's start, and the provider gets no create.
+/// first tick that plans its step over an admitted loss. One of the fixture's two attach steps sends its request
+/// on each tick. The replacement step reports `LayoutRefusal::TooWide`.
 #[test]
 fn an_open_receipt_the_provider_refuses_keeps_no_call_from_the_attach_steps() {
     let (mut cell, before, _) = two_attaches_requesting();
     let held = crate::failover::sim::layout();
     cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let open = open_with(&mut cell, &before, held, false);
     cell.fixture.world.volume(before.active, error());
     one_call_a_tick(&mut cell);
     let clause = LayoutRefusal::TooWide {
@@ -588,14 +588,11 @@ fn an_open_receipt_the_provider_refuses_keeps_no_call_from_the_attach_steps() {
         max: held.units - 1,
     };
     let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
-    let (mut decided, mut alarms) = (None, Vec::new());
+    let mut alarms = Vec::new();
     for tick in 1..=40 {
         let (_, outcomes) = cell.tick();
         assert_eq!(sent(&outcomes, 1) + sent(&outcomes, 2), 1, "tick {tick}");
         let step = replace_of(&outcomes, 3);
-        if step.is_some_and(|step| matches!(step.replaced, Some(Replaced::Decided(_)))) {
-            decided = Some(tick);
-        }
         if step.map(|step| step.verdict) == Some(alarm) {
             alarms.push(tick);
         }
@@ -603,11 +600,12 @@ fn an_open_receipt_the_provider_refuses_keeps_no_call_from_the_attach_steps() {
             break;
         }
     }
-    let decided = decided.expect("the loop opens shard 3's receipt");
-    assert_eq!(alarms, [decided + 1, decided + 2]);
+    let [first, second] = alarms[..] else {
+        panic!("{alarms:?}")
+    };
+    assert_eq!(second, first + 1);
     assert_eq!(cell.fixture.world.provider.calls, 0);
-    let opened = receipt(&cell, 3).unwrap();
-    assert_eq!((opened.layout, opened.phase), (held, Phase::Open));
+    assert_eq!(receipt(&cell, 3), Some(open));
 }
 
 /// CALL-ROTATION at one call a tick keeps no call for an issued receipt whose layout `Layout::check_floor`

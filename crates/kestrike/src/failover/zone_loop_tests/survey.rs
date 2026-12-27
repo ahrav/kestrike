@@ -2091,6 +2091,24 @@ fn a_lost_owner_beside_a_standby_with_an_untrusted_clock_reads_standby_stalled()
 }
 
 #[test]
+fn a_volume_record_that_names_another_shard_outranks_a_stalled_standby() {
+    use crate::failover::report::ClockTrust;
+    let stated = |named: Option<u32>| {
+        let mut active = volume_record();
+        active.shard = named.map(shard);
+        let mut scene = Scene::new(vec![records(1, OWNER, Some(12), active)]);
+        scene.verdicts.insert(OWNER, HostEvidence::Lost);
+        let detector = &mut scene.reports.get_mut(&12).unwrap().host.detector;
+        detector.clock = Some(ClockTrust::Untrusted);
+        state_of(&scene.plan(), 1)
+    };
+    let at = |blocker| (ShardState::Protected, Some(blocker));
+    assert_eq!(stated(Some(9)), at(Blocker::ForeignVolume));
+    assert_eq!(stated(Some(1)), at(Blocker::StandbyStalled));
+    assert_eq!(stated(None), at(Blocker::StandbyStalled));
+}
+
+#[test]
 fn a_flip_request_at_the_current_tenure_plans_no_step() {
     use crate::failover::records::Reach;
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {

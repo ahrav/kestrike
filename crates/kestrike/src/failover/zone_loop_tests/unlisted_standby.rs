@@ -286,3 +286,40 @@ fn a_named_standby_s_enrolled_entry_that_binds_another_instance_alarms_and_takes
     assert_eq!(cell.attach_calls().len(), calls);
     assert!(cell.volume(1).enrolled(standby).is_some());
 }
+
+#[test]
+fn a_named_standby_the_listing_omits_past_the_stuck_bound_yields_its_slot_beside_a_live_owner() {
+    for gone in [false, true] {
+        let (mut cell, standby) = protected(6);
+        cell.fixture
+            .world
+            .faults
+            .attach
+            .extend([AttachFault::Refuse; 512]);
+        unlist(&mut cell, standby);
+        let record = cell.shard(1);
+        if gone {
+            cell.lose(record.owner.get());
+        }
+        let bound = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+        let mut reserved = None;
+        for tick in 0..bound + 12 {
+            let (survey, _) = cell.tick();
+            let steps = &survey.plan().steps;
+            if tick <= bound || gone {
+                assert_eq!(*steps, [attach_of(&cell, standby)], "{gone}: tick {tick}");
+            } else if let [Step::Reserve { host, .. }] = steps[..] {
+                reserved.get_or_insert((tick, host, survey.status().shards[0].state));
+            }
+        }
+        assert_eq!(cell.shard(1).standby, Some(standby), "{gone}");
+        let Some((at, host, state)) = reserved else {
+            assert!(gone, "a reservation behind the stuck bound");
+            continue;
+        };
+        assert_eq!(at, bound + 1);
+        assert!(host != standby && host != record.owner, "{host:?}");
+        let (need, phase) = (Need::Standby, EnrollPhase::Unreserved);
+        assert_eq!(state, ShardState::Enrolling { need, phase, host });
+    }
+}
