@@ -1562,7 +1562,21 @@ fn a_hello_of_another_version_counts_under_version_and_changes_no_session() {
             "the version 4 HELLO's CHALLENGE is queued"
         );
         assert_ne!(scene.owner.sessions.view(peer).pending, view.pending);
+        assert_eq!(scene.owner.report().other_version_frames(), 3);
     });
+}
+
+#[test]
+fn the_frames_of_another_version_sum_the_lone_and_the_packed_drops_under_version() {
+    let mut report = OwnerReport {
+        dropped_by: [10, 20, 30, 3, 40, 50, 60, 70, 80, 90],
+        packed_dropped_by: [0, 0, 0, 4, 5, 6, 7, 0, 0, 0],
+        ..OwnerReport::default()
+    };
+    assert_eq!(crate::net::DropReason::Version as usize, 3);
+    assert_eq!(report.other_version_frames(), 7);
+    report.dropped_by[3] = u64::MAX;
+    assert_eq!(report.other_version_frames(), u64::MAX);
 }
 
 /// For an authentic Heartbeat recast to version 2, 3, or 5, the client drops the frame at parse. Only the receiving poll reports `OtherVersion`, with the received version and the expected version 4. The shard route stays `Bound` to the session's tenure, and the session stays active. The version 4 Heartbeat moves the route to `Candidate` at the higher tenure.

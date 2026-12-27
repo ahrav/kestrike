@@ -342,6 +342,7 @@ struct Baseline {
     tenure: (ShardGeneration, ActivatedEpoch),
     io: u64,
     completions: u64,
+    other_version_frames: u64,
 }
 
 /// A serving process's volume, incarnation and tenure.
@@ -443,6 +444,10 @@ pub struct Agent {
     /// status's increase over the last one of the same incarnation and tenure, and the first status of an
     /// incarnation and tenure adds its whole count, what ended before this agent started among it.
     progress: (u64, u64),
+    /// The host counts frames its processes dropped for another wire version. For each volume, incarnation and
+    /// tenure, the first accepted status adds its full count, and a later status adds its increase above the
+    /// highest accepted count.
+    other_version_frames: u64,
     /// One baseline per volume whose process reported to this agent, replaced by a later incarnation or tenure of
     /// the volume and kept while the agent runs.
     baselines: Vec<Baseline>,
@@ -553,6 +558,7 @@ impl Agent {
             beat_at: 0,
             kept: Vec::new(),
             progress: (0, 0),
+            other_version_frames: 0,
             baselines: Vec::new(),
             peer_read_at: None,
             placed_read_at: None,
@@ -941,6 +947,7 @@ impl Agent {
             recovery_io: inputs.host.recovery_io,
             instance: self.instance,
             entries_refused: Some(refused),
+            other_version_frames: Some(self.other_version_frames),
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => out.report = Some(report),
@@ -1156,12 +1163,17 @@ impl Agent {
                         self.progress.0 = (self.progress.0).saturating_add(status.io - io);
                         self.progress.1 =
                             (self.progress.1).saturating_add(status.completions - completions);
+                        let frames = same.map_or(0, |last| last.other_version_frames);
+                        let gained = status.other_version_frames.saturating_sub(frames);
+                        self.other_version_frames =
+                            self.other_version_frames.saturating_add(gained);
                         let next = Baseline {
                             volume: status.volume,
                             incarnation: status.incarnation,
                             tenure,
                             io: status.io,
                             completions: status.completions,
+                            other_version_frames: status.other_version_frames.max(frames),
                         };
                         match baseline {
                             Some(at) => self.baselines[at] = next,

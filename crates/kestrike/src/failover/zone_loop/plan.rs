@@ -43,9 +43,8 @@
 //!   `plan` emits `Release` for a slot at a stale target when the record names no standby and the slot's host is
 //!   the record's owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume. A live non-owner
 //!   host with no retained `Ended`, `Detach` or `Force` entry keeps the slot. One host keeps it though it reads
-//!   `Lost` or its entry reads ended: the host whose entry of an active volume under another shard's name is on
-//!   the exit of the shard's own candidate, from the plan that ends the entry until it reads gone
-//!   (HOLD-UNDER-NAMED-SHARD, `Zone::releasing`).
+//!   `Lost` or its entry reads ended: the host for which `reconcile::exit_awaits` returns `true`
+//!   (HOLD-UNDER-NAMED-SHARD), and behind the gone mark while `Zone::relists` returns `true` for it.
 //! - DRAIN-YIELDS: the plan gives a draining host no new standby role. `Zone::choose` passes an active host, or the
 //!   draining named standby as the fixed host, which keeps its role and its census entry while it holds a live
 //!   attach. A census slot's host that the directory drains or retires and the record names neither owner nor
@@ -84,7 +83,8 @@
 //!   entry as the census holds it, and `Reconciler::release` drops it for a `Shared` shard where `Census::released` does
 //!   (CENSUS-COVERS in `failover::standbys`). The census keeps the entry while the shard's record names a standby
 //!   or holds the entry's `(g, owner, E)`, or while the entry's host, another host than the owner, holds a live
-//!   attach of the active volume and does not read `Lost`. A census holds one entry per shard, so the kept entries
+//!   attach of the active volume and does not read `Lost`, or `reconcile::exit_awaits` returns `true` for that host.
+//!   A census holds one entry per shard, so the kept entries
 //!   number at most the shards the directory leaves out. The entries take turns in shard order by the survey's
 //!   tick number, so every entry gets its turn whichever entries the census keeps. `ZoneLoop::actuate` runs the
 //!   release after the steps of the listed shards and after RETIRE-DISPLACED, on a write they leave (ONE-ATTEMPT
@@ -130,8 +130,8 @@
 //!   reservation of up to `n + e - r` shards, by shard, whose `Need::Standby` start the tick reserves on an entry
 //!   that `Zone::releasing` identifies for release. `Census::releases` matches a parsed entry for `record.shard` when
 //!   `record.standby` is `None`, `entry.target` differs from `Target::of(record)`, and the entry's host is the
-//!   record's owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume, and is not held
-//!   on the exit of the shard's own candidate under another shard's name (`Zone::releasing`).
+//!   record's owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume, and
+//!   `reconcile::exit_awaits` and `Zone::relists` return `false` for that host.
 //!   Each withheld shard keeps its state, takes `Blocker::CensusFull`, and
 //!   takes its release in place of its reservation; ordinary admission admits the fresh need on a later tick. A
 //!   `Need::Standby` start whose entry the tick releases reads `CensusFull` the same way when the start window
@@ -335,8 +335,8 @@ use crate::failover::loss::{
 use crate::failover::reconcile::{
     self, Binding, PageZero, ReconcileError, bind_listed, bind_misstated, bind_stated,
     bindings_hold, bound, detach_ready, end_binds, end_misstated, end_ready, end_refused,
-    exit_slot, exit_unnamed, flip_pends, foreign, relist_ready, replaced, reservable, shed_of,
-    sheds,
+    exit_awaits, exit_entry, exit_slot, exit_unnamed, flip_pends, foreign, relist_ready, replaced,
+    reservable, shed_of, sheds,
 };
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair,
@@ -818,7 +818,8 @@ fn withdrawn(withdrawal: Option<Withdrawal>) -> Withdrawn {
             | W::NewerFence
             | W::LaterTenure
             | W::Regression
-            | W::HolderVolume,
+            | W::HolderVolume
+            | W::Suspend,
         ) => Withdrawn::Other,
     }
 }
@@ -2600,10 +2601,8 @@ impl<'a> Zone<'a> {
         let Some(named) = volume.shard.filter(|&named| named != record.shard) else {
             return Some(false);
         };
-        let paired = volume.pairs.iter().any(|recorded| recorded.host == host);
-        let binds = |(_, entry): (u32, &AttachmentEvent)| entry.instance.is_some();
         let slotted = exit_slot(self.census, record.shard, named, host);
-        if paired || !slotted || !volume.latest_entry(host).is_some_and(binds) {
+        if !slotted || exit_entry(volume, host).is_none() {
             return Some(false);
         }
         let Ok(found) = self.ordered.binary_search_by_key(&named, |held| held.shard) else {
@@ -2884,7 +2883,8 @@ impl<'a> Zone<'a> {
         let succeeded = self.silent.contains(&shard) && !stays;
         let acts = live && !succeeded;
         let deposes = |host| acts && self.nominated(records, standby, host);
-        if volume.live(owner).is_some() && !deposes(owner) {
+        if volume.live(owner).is_some() && (!deposes(owner) || self.newly_serves(records, standby))
+        {
             return Vec::new();
         }
         let others: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
@@ -2900,6 +2900,18 @@ impl<'a> Zone<'a> {
             .into_iter()
             .filter_map(|(host, deposes)| self.fence(records, (standby, host), deposes))
             .collect()
+    }
+
+    /// `newly_serves` is `true` while the owner's entry reads serving and the last advance of the standby's report
+    /// lies at or before [`Exposure::served_us`](super::status::Exposure::served_us).
+    fn newly_serves(&self, records: &ShardRecords, standby: Host) -> bool {
+        let record = &records.record;
+        let (shard, target) = (record.shard, Target::of(record));
+        let advanced = |host: Host| self.hosts.get(&host).and_then(|view| view.advanced_us);
+        let read_us = advanced(record.owner).unwrap_or(self.now_us);
+        let since_us = self.exposure.served_us(shard, target, read_us);
+        Self::owner_entry(records).is_some_and(serving)
+            && advanced(standby).is_some_and(|at_us| at_us <= since_us)
     }
 
     fn awaits(&mut self, records: &ShardRecords) {
@@ -3782,29 +3794,15 @@ impl<'a> Zone<'a> {
     /// Whether the plan releases the census entry of `records`' shard: [`Census::releases`] under the survey's loss
     /// evidence and each host's entries of the active volume. A host that reads `Lost` or meets
     /// [`standbys::own_entry_closed`] releases the entry; every other host keeps it.
-    ///
-    /// HOLD-UNDER-NAMED-SHARD: a host whose entry is on the exit of `Zone::exits` keeps the census entry from the
-    /// plan that ends the attach entry until that entry reads gone. The exit's detach and its gone mark prove
-    /// the entry by the shard's slot on the host, so a slot released behind the end would leave the ended entry
-    /// and its attachment with no step. The exit takes an entry that binds its instance alone, so the hold stands
-    /// for such an entry alone, live or ended: an entry that binds no instance takes no step of the exit, and the
-    /// ordinary rule decides its host's census entry. The hold stands wherever the survey does not refute the
-    /// exit: a survey whose read of the named shard failed shows no exit and plans no step of the entry, and it
-    /// keeps the slot for the survey that reads that shard again. Behind the gone mark the ordinary rule decides,
-    /// under which a host that does not read `Lost` and holds no ended entry keeps its census entry: that entry is
-    /// what proves the detach of an instance that lists again behind the gone entry (`Zone::unwinds`).
     fn releasing(&self, records: &ShardRecords) -> bool {
-        let active = &records.active;
-        let exiting = |host| {
-            let ended = |(_, entry): (u32, &AttachmentEvent)| entry.kind == EventKind::Ended;
-            let ends = || active.live(host).is_some() && reclaimable(&records.record, host);
-            let held = active.latest_entry(host).is_some_and(ended)
-                || ends()
-                || self.relists(records, host);
-            held && self.exits(records, host) != Some(false)
+        let (active, shard) = (&records.active, records.record.shard);
+        let relisted =
+            |host| self.relists(records, host) && self.exits(records, host) != Some(false);
+        let stays = |host| {
+            exit_awaits(active, shard, host)
+                || relisted(host)
+                || (!self.lost(host) && !standbys::own_entry_closed(active, host))
         };
-        let stays =
-            |host| exiting(host) || (!self.lost(host) && !standbys::own_entry_closed(active, host));
         records.record.reach == Reach::Shared
             && records.record.storable()
             && self.census.releases(&records.record, stays)
@@ -5198,12 +5196,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             plan.holds.operator = held.zone_hold();
         }
         if let Ok(view) = &observation.zone {
+            let advanced = |host: Host| {
+                let at = (view.hosts).binary_search_by_key(&host, |view| view.entry.host);
+                view.hosts[at.ok()?].advanced_us
+            };
             let read =
                 (view.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
-            for ShardRecords { record, .. } in read {
-                memory
-                    .exposure
-                    .own(record.shard, Target::of(record), now_us);
+            for records in read {
+                let record = &records.record;
+                let (shard, target) = (record.shard, Target::of(record));
+                memory.exposure.own(shard, target, now_us);
+                let serves = Zone::owner_entry(records).is_some_and(serving);
+                let read_us = advanced(record.owner).unwrap_or(now_us);
+                let serving = serves.then_some((target, read_us));
+                (memory.exposure).serve(shard, serving, record.standby.and_then(advanced));
             }
         }
         for (&shard, &withheld) in &plan.withholds {

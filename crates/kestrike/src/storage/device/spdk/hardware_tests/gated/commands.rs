@@ -35,7 +35,8 @@ use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
 use super::owner::{
-    BOUNDS, Direct, Gated, Inside, TIME_CEILING_NS, Tenured, boot_ticks, fills_held, limits,
+    BOUNDS, Direct, Gated, Inside, TIME_CEILING_NS, Tenured, boot_clock, boot_ticks, fills_held,
+    limits,
 };
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern, Wide};
@@ -1293,6 +1294,7 @@ fn tenure(
         opened: &opened,
         intake: &intake,
         ticks_ns: &ticks,
+        serving_clock: &boot_clock,
         clock_us: &clock_us,
         timed: &timed,
         time: &time,

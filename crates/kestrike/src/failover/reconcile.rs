@@ -2742,9 +2742,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let Some(named) = held.shard.filter(|&named| named != shard) else {
             return Ok(());
         };
-        let paired = held.pairs.iter().any(|recorded| recorded.host == host);
-        let binds = |(_, entry): (u32, &AttachmentEvent)| entry.instance.is_some();
-        if paired || !held.latest_entry(host).is_some_and(binds) {
+        if exit_entry(held, host).is_none() {
             return Err(ReconcileError::ForeignVolume);
         }
         let census = match self.client.read_census(Key::Standbys(zone), &self.census) {
@@ -2866,7 +2864,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// and holds another `(g, owner, E)` than the entry's, and the entry's host is the owner, is shown lost by
     /// `lost`, the caller's evidence that a host is gone or that its attach failed for good, or holds no live attach
     /// in the record of the active volume read after the shard record (CENSUS-COVERS), and returns whether the census
-    /// lists the shard afterwards.
+    /// lists the shard afterwards. While [`exit_awaits`] returns `true` for the entry's host, `release` keeps the
+    /// entry for every `lost`.
     /// The entry is eligible for release only while it matches `held`, the entry the caller evaluated. A census that
     /// lists another entry for the shard keeps it, and the call returns after its census read.
     ///
@@ -2897,7 +2896,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(record.value().active))?;
         let live = |host| {
-            !lost(record.value(), volume.value(), host) && volume.value().live(host).is_some()
+            exit_awaits(volume.value(), shard, host)
+                || (!lost(record.value(), volume.value(), host)
+                    && volume.value().live(host).is_some())
         };
         let (kept, listed) = match census.value().released(record.value(), live) {
             Some(next) => (self.client.replace(&census, next)?, false),
@@ -5436,6 +5437,18 @@ fn names(record: &ShardRecord, host: Host) -> bool {
 pub(crate) fn exit_slot(census: &Census, shard: Shard, named: Shard, host: Host) -> bool {
     let slot = |of: Shard| census.slot(of).map(|slot| slot.host);
     slot(shard) == Some(host) && slot(named) != Some(host)
+}
+
+pub(crate) fn exit_entry(held: &VolumeRecord, host: Host) -> Option<&AttachmentEvent> {
+    let paired = held.pairs.iter().any(|recorded| recorded.host == host);
+    let (_, entry) = held.latest_entry(host).filter(|_| !paired)?;
+    entry.instance.is_some().then_some(entry)
+}
+
+pub(crate) fn exit_awaits(held: &VolumeRecord, shard: Shard, host: Host) -> bool {
+    let ahead =
+        |entry: &AttachmentEvent| matches!(entry.kind, EventKind::Attach | EventKind::Ended);
+    foreign(held, shard) && exit_entry(held, host).is_some_and(ahead)
 }
 
 /// The record test of that exit: `other`, the record of the shard the volume's record names, names `host` in no

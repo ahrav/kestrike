@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -199,8 +199,9 @@ shard record's `pages:`.
   creation sets both numbers (`Reconciler::create_shard` in `failover/reconcile.rs`), every later write of the
   shard record through the store client keeps them, and the record prints them as `pages:` and `page_cap:`
   ([reading a store record](README.md#reading-a-store-record)). While the entry fits, an acknowledged INVALIDATE
-  of a key that its page does not hold adds 48 bytes to that page, and so does a disjoint interval of a key it
-  holds, up to the host's bound of four intervals a key; every later tenure that fences the page keeps the
+  of a key that its page does not hold adds 48 bytes to that page, and so does an interval of a key it holds
+  that leaves a version between itself and each of that key's intervals on the page, up to the host's bound of
+  four intervals a key; every later tenure that fences the page keeps the
   key's coverage. The room is spent once for the shard's life: a restart, a takeover and a
   replacement volume each start from the pages as the store holds them.
 - **A saturated page.** A coverage write that would take a page past its capacity, or that the store rejects

@@ -43,7 +43,7 @@ pub(super) fn waiting(world: &World, ended: Option<EndedExit>) -> VolumeEntry {
 pub(super) fn leave(world: &mut World, entry: VolumeEntry) {
     assert_eq!(
         entry
-            .encode_as::<{ crate::failover::report::ENTRY_10 }>()
+            .encode_as::<{ crate::failover::report::ENTRY_LEN }>()
             .err(),
         None
     );

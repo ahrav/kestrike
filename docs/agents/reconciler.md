@@ -8,7 +8,8 @@ call.
 
 ## Commands
 
-Each command takes the absolute path of the configuration file. `check`
+`marks` takes the absolute path of one watermark file. Each other command
+takes the absolute path of the configuration file. `check`
 and `install` also take the absolute path of a candidate directory file
 and, where given, of a kept copy to compare it with, and `install` takes
 the candidate's digest and the absolute path of the directory lock file:
@@ -17,6 +18,7 @@ the candidate's digest and the absolute path of the directory lock file:
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
+kestrike-reconciler marks /var/lib/kestrike-reconciler/watermark
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new --prior /etc/kestrike-reconciler/directory/directory.json.kept.1646ccdc --prior-sha256 <the digest recorded for the kept copy>
 kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new --sha256 <the digest check printed> --lock /run/lock/kestrike-directory.lock --directory /etc/kestrike-reconciler/directory/directory.json
@@ -132,19 +134,30 @@ configuration, and no command ends by that signal.
   A crash inside a start's reload of the `watermark`, or a file another party
   put at `watermark` while the reload ran, can leave an entry at
   `watermark.displaced`. The next start removes the entry where it is a
-  watermark of the service's user with one link, holds no mark ahead of the
-  `watermark`'s and none that conflicts with them. Over any other entry there
-  the start refuses with exit 4 and a line that names it, whichever format the
-  `watermark` has. The entry can be the newer of the two: a watermark restored
+  watermark of the service's user with mode 0600 and one link, holds no mark
+  ahead of the `watermark`'s and none that conflicts with them. Over any other
+  entry there the start refuses with exit 4, once the table is open, and a
+  line that names it, whichever format the `watermark` has. The line is the
+  record writer's own and opens
+  `the displaced name "watermark.displaced" holds an entry, and this write changed nothing`:
+  its `record` is the `watermark`, and its `owner` is the process that
+  writes it, here the service. The entry can be the newer of the two: a
+  watermark restored
   while a start ran ends there. Where the operator's own restore put it there,
   the operator keeps the service stopped, moves `watermark` out of the
   directory and renames the entry to `watermark`. For any other entry, with the
-  service stopped, the operator compares it with `watermark` and moves it
+  service stopped, the operator compares it with `watermark`, by the lines
+  `marks` prints for each of the two, and moves it
   aside by hand only where `watermark` is the file the service last wrote
   and holds every mark the service raised. Where that is not shown, since a
   file another party put at `watermark` can stand there with the
   reload's file beside it, the operator keeps both files, leaves the
-  service stopped and escalates. Step W1 of
+  service stopped and escalates.
+  [RB-control-plane](../runbooks/failover/RB-control-plane.md) step 3 holds
+  over both acts and over the act the line gives: it keeps the service
+  stopped, moves nothing, reads the marks of both files and escalates with
+  the line and the readings, and the entry moves on the escalation's word
+  alone. Step W1 of
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md), under
   "A lost watermark file", applies only where it is established apart from
   this entry that the service did not last write `watermark`: that the file
@@ -225,6 +238,37 @@ configuration, and no command ends by that signal.
   process of its own: it loads the configuration file as it stands and
   holds no credentials at its start, where a running service keeps what it
   loaded and holds ([Verdict output](#verdict-output)).
+- `marks` reads the one watermark file at the absolute path it is given and
+  prints its marks on standard output: the line
+  `format <version>, marks: <count>`, then one line for each mark, the shard
+  records' marks by shard ahead of the pages' by shard and page. A shard
+  record's line reads `shard <shard>: version <version>, (g, E) = (<g>, <E>)`
+  and, where the mark holds an adopted checkpoint, ends
+  `, adopted checkpoint of generation <g>: slot <slot> session <session> capture <capture> units <units>`.
+  A page's line reads `page <shard>#<page>: version <version>, fence <fence>`.
+  It writes nothing, opens neither the state directory nor the store table
+  and takes no lock, so it reads `watermark`, an entry at
+  `watermark.displaced` and a kept copy alike. Run it as the service's user
+  with the service stopped
+  (`sudo -u kestrike-reconciler kestrike-reconciler marks /var/lib/kestrike-reconciler/watermark`):
+  it reads a file as it reads an input file, a regular file of root or of its
+  own user that neither the group nor others may write, through whatever
+  the path resolves to, and a raise that runs beside the read can change
+  the file under it. A file it refuses, one longer than a watermark file
+  can be, one that does not decode as a watermark and one whose header
+  states a format version that the build does not read each end at exit 2
+  with one line `file <path>: <cause>` on standard error and no line on
+  standard output; the last reads
+  `format version <found>, this build reads versions 2 and 3; run the binary that wrote it`.
+  A file meets every mark of another, by the rule a start holds an entry at
+  `watermark.displaced` to, where it prints a line for each key the other
+  prints, with a version no lower, the same `(g, E)` or fence at an equal
+  version and none lower at a higher one, `g` compared ahead of `E`, and an
+  adopted checkpoint whose generation, session and capture, compared in
+  that order, are no lower than the other's, with the same slot and units
+  where the three are equal; a line with no adopted checkpoint stands below
+  every line with one. The lines show nothing of which file the service
+  last wrote.
 - `check` reads the candidate file by the checks a tick applies to the
   directory file, its owner and mode included, and compares it by the
   loop's rule, `Directory::follows`, the function the loop's admission
@@ -1320,21 +1364,120 @@ A table in the provisioned mode therefore takes a read capacity at or above
 `2 / view_us` for each owner and each waiting host, with this service's rate
 beside it, and a write capacity at or above the owners' writes. The store
 class sends each request once, so a read the table throttles is a failed
-read and a write it throttles ends with an unknown outcome
+read and a write it throttles is counted as one of unknown outcome
 (`crates/kestrike/src/storage/store/dynamo.rs`). A start whose role read
 fails ends `Rerun::Records` and comes up no sooner than its supervisor's
 next run (`crates/kestrike/src/host/incarnation.rs`), so a table below the
 owners' rate costs starts, the planned restarts among them.
 
+An owner writes a throttled coverage page again, and it sizes its page jobs
+by what the table answered. Where the table throttled at least half of a
+job's writes, the writes of pages tried again behind a throttle left out,
+the next job carries as many pages as that job had answered. Where it
+throttled none of those writes, or no write of the job, the next job
+carries twice as many, up to sixteen
+(`Done::Page` in `crates/kestrike/src/host/duties.rs`). So a table at its
+write limit acknowledges an owner's invalidates at the rate it admits their
+pages. DynamoDB counts a write unit for each KB of the item, so a page of
+400 KB takes 400, and a table of 40,000 write units a second admits 100
+such pages a second.
+
+A start asks the table for more than service does. A restart, a takeover
+and a fresh activation each write every coverage page of the shard once,
+under the new session, before the owner serves (`Fencing::fenced` in
+`crates/kestrike/src/storage/cache/coverage.rs`). That is the shard's page
+count times a page's KB in write units. Behind a pass with a throttled
+write the fence waits 100 ms. Where the table throttled at least half of
+that pass's writes, the next pass carries at most as many pages as that
+one had answered, and one where it had answered none; where the table
+throttled fewer, the limit stays as it was. Behind a pass with a throttled
+write the fence starts no further pass once 30 s have passed since its
+first (`FENCE_SPAN_US`). A pass with no throttled write is followed by the
+next whatever the time, within the fence's count of store calls, the
+calls of four passes over every page. The
+next start fences under its own session and writes every page again, so a
+start that ended this way leaves the next one nothing.
+
+The fence reads every page it writes. Each pass reads the pages it
+carries, each with a strongly consistent read, and then writes them, so a
+page whose write was throttled is read again in the next pass. DynamoDB
+counts a read unit for each 4 KB of such a read: a full page of 400 KB
+takes 100 read units a pass, one pass over 1,024 such pages 102,400 and
+one over 2,400 pages 240,000. A read the table throttles is a failed
+read. The fence writes that page in a later pass, takes no wait for it
+and spends its count of store calls on it, so a table short of read
+capacity alone ends a start the same way.
+
+A table therefore takes, for its largest shard, a write capacity at or
+above the page count times the KB of a page, divided by 30, with a tenth
+more, and a read capacity at or above six tenths of that write capacity
+beside the views' reads; and it takes the sum of both over the shards
+that may start at once. A shard of fewer than 256 pages takes the read
+capacity of 256 pages, 2,253 units a second for pages of 400 KB, and a
+write capacity at or above the KB of one page. A page holds 48 bytes an
+entry up to the shard's `page_cap`, so size the table by the full page. A
+takeover under full pages of 400 KB asks 409,600 write units for 1,024
+pages, 15,020 a second with the tenth, and 960,000 for 2,400 pages,
+35,200 a second. The read capacities beside them are 9,012 and 21,120
+units a second.
+
+A start that the fence ended shows as a row: the host's entry reads
+`entries.recovery.check` `coverage`, or `unresolved-page` for a fresh
+activation, with no store class, on each start. The row names no cause:
+unavailable reads and writes of unknown outcome end a fence the same way.
+An owner that serves on the same table counts its throttled page writes in
+`entries.store.unknown`. No check refuses such a start ahead of its first
+write: the owner holds no figure of its table, and the shard record holds
+the page's cap and not what the pages hold, so a check would refuse starts
+that end in a second. The act begins at that row: read the shard record's
+`pages` and `page_cap`, work out the two capacities above, and have the
+table's write capacity and read capacity raised to them
+([RB-store-degraded step 3](../runbooks/failover/RB-store-degraded.md#step-3-verify-the-backlog-drains)).
+
+A model of the table gives the figures their margin. It holds one second
+of the table's write units in reserve, admits a write while the reserve
+covers its units and charges a throttled write nothing; a store call takes
+10 ms. At the page count times the KB of a page, divided by 30, with no
+tenth more, the first start fences 1,024 pages of 400 KB in 29.7 s, at
+13,654 units a second, and 2,400 pages end no start at 32,000: a start
+fences 2,351 of them. With the tenth, 15,020 units a second fence the
+1,024 pages in 27.0 s and 35,200 fence the 2,400 in 27.9 s. Those two
+starts send 2,358 and 5,478 page writes, 2.3 a page, and read a page
+ahead of each: 235,800 and 547,800 read units, 8,727 and 19,634 a second,
+under the six tenths. At 40,000 units a second the first start fences
+1,024 pages of 400 KB in 9.9 s and 2,400 in 24.6 s. A slower store asks
+more. At 30 ms a call the 2,400 pages end no start at 35,200 units and
+take two tenths over the formula, 38,400, for 28.7 s. At 100 ms a call
+one pass over them takes the 30 s by its calls alone, so the start ends
+only where the table throttles no write of that pass, at 60,800 units a
+second in the model, and 1,024 pages take 20,481 units for 28.5 s. At
+4,000 units a second three shapes
+end no start: 1,024 pages of 400 KB, of which a start fences 303, 2,400
+pages of 400 KB, 294, and 1,024 pages of 205 KB, 591. At 4,000 units a
+shard ends its first start where its pages take 102,400 units or fewer, as
+256 pages of 400 KB do in 24.8 s. With the reads limited the same way, one
+second of the read units in reserve and a throttled read charged nothing,
+the two starts with the tenth end at six tenths of their write units in
+26.9 s and 27.8 s. A small shard ends no start there, since a pass with a
+failed read takes no wait and spends the fence's count of store calls: of
+the page counts from 1 to 299 at 400 KB, none up to 203 ends a start, and
+192 pages fence 63 in 8.2 s; each from 232 ends its first. At the read
+units of 256 pages, each shard of 28 to 300 pages of 400 KB, of 205 KB and
+of 100 KB ends its first start, in 27.5 s at most. Below 28 pages the
+formula gives fewer write units a second than one page takes, and the
+model's reserve admits no write of that page; at the KB of one page in
+write units, each shard of 1 to 40 pages of 400 KB and of 205 KB ends its
+first start, in 28.6 s at most. The model is no measurement of a table.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `--version` printed a recorded revision, or `--help` or `-h` printed the usage. For `init`, `verdict`, `check` and `install`, standard output took the report. |
-| 1 | `--version` of a build that recorded no revision, a version text or a help text that standard output refused, or a report of `init`, `check`, `install` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
-| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `marks` printed the marks of a watermark file, `--version` printed a recorded revision, or `--help` or `-h` printed the usage. For `init`, `verdict`, `check` and `install`, standard output took the report. |
+| 1 | `--version` of a build that recorded no revision, a version text, a help text or the lines of `marks` that standard output refused, or a report of `init`, `check`, `install` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
+| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. For `marks`: the file is refused as an input file is, is longer than a watermark file can be, does not decode as a watermark, or states a format version that the build does not read ([Commands](#commands)). |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. A watermark write that fails prints its error once on standard error, ahead of the tick's status line, as `the watermark did not record: Input/output error (os error 5)`. The error is the failed write's own. It ends with the operating system's words where a system call failed, as for a failing disk, a full disk (`No space left on device (os error 28)`), a read-only file system (`Read-only file system (os error 30)`), the descriptor limit (`Too many open files (os error 24)`) or a name `watermark` that is gone (`No such file or directory (os error 2)`), and it reads `the watermark file has more than one hard link` for a second name, `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` for a cover, and `entity not found` where the name holds another file than the one the run wrote. |
-| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
+| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). An entry at `watermark.displaced` that the reload does not remove reads `the displaced name "watermark.displaced" holds an entry, and this write changed nothing: ...`, the record writer's line, once the table is open ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
 | 6 | `install` found the `flock` of the lock file, or of the directory that holds the configured file, held by another process; the line names which. The configured name holds what it held. |
 | 7 | `install` read candidate bytes whose SHA-256 is not the one `--sha256` names. The configured name holds what it held. |
@@ -1537,6 +1680,25 @@ milliseconds reads there as a thousandth of the time meant,
 neither does a run that ends at its state directory, its watermark or its
 store table.
 
+Behind that line `run` prints the table its store client opened: the
+`table` word, the endpoint of the `region` word and the `TableId` of the
+`DescribeTable` reply, which is the client's namespace for the run:
+
+```text
+kestrike-reconciler: store table "kestrike-store" at dynamodb.zz-fixture-1.amazonaws.com: opened, TableId 07070707-0707-0707-0707-070707070707
+```
+
+A run that opened its table names it in this line alone: the status
+lines, `status.json` and the `watermark` hold neither the `table` word nor
+the `TableId`. A run that ends ahead of the line of the times in force
+prints no such line, and a start whose table failed to open names the
+`table` word and the endpoint in its exit 1 line. Hold the line against
+the line of the run before it in the journal. Another `table` word or
+another endpoint is a change of the configuration file. Another `TableId`
+under the same word and endpoint is another table under that name, one
+made again ([State directory](#state-directory)) or restored
+([Deployment](#deployment)).
+
 ## Directory file
 
 One JSON object, `"format": 2` or `"format": 3`, private to the service's
@@ -1573,9 +1735,7 @@ the layout can be created. A layout can be created where its delta region,
 `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more,
 the fewest over which any suffix bounds are admitted, and its prefix fits a
 volume. The load reads no owner's suffix bounds either: an owner's bounds need
-a region at or above their step and above their margin, so size `units` for
-the widest bounds an owner of the shard runs, within the prefix and the
-payload the volume holds. A shard whose layout passes the floor and cannot be
+a region at or above their step and above their margin. A shard whose layout passes the floor and cannot be
 created starts and serves. Where its active volume is then lost, the loop
 makes no replacement: its replace step ends each tick with the alarm
 `Step(Layout(TooFewDeltaBlocks { units, least }))`, or the layout's other
@@ -1597,6 +1757,20 @@ is not 64 lowercase hexadecimal digits reads
 `the request key` so. A listing refusal reads `refused: `, the check's
 name and the condition it refuses, as
 `refused: MissingKey(Host(12)): host 12 lacks a report key or a request key`.
+
+A shard's `layout` is the layout of the shard's volumes: the `units`,
+`slots`, `slot_units` and `entries` of its owner's plan, which
+`kestrike-inspect plan` prints on its line `layout` for the owner's
+`volume_bytes`, `keys_max` and `object_bytes`.
+
+`host_roles_max` is the most roles one host holds, its owned shards and its
+standby entries together. Each role is a process with a dataplane network
+interface and a polling CPU of its own, an attachment of its shard's volume
+and its own memory, and the loop counts roles and reads none of the four.
+Set the value no higher than each of them allows on the host: the network
+interfaces of the instance type less the one the host keeps for itself, its
+CPUs less one for the roles' helpers, its volume attachments and its memory
+([Sizing a zone](../sizing.md#what-each-owner-and-each-standby-takes)).
 
 `shards` lists this zone's shards alone. A row holds a shard's number and
 its layout and names no zone, so the load holds no row to the zone: a file
@@ -2307,8 +2481,11 @@ first table marks. A later run that reads a marked record absent
 withdraws and exits 3 under `Regression`, the status that ends the
 run reads `ClientWithdrawn`, which `store-regression-reconciler` pages on,
 and `init` refuses the state directory, which holds a watermark. A run
-that keeps going has read no such record, and shows nothing of which
-table its watermark was made over. A new
+that keeps going has read no such record. The `watermark` holds no table:
+the line `store table ...: opened, TableId ...` that each run prints
+([Configuration file](#configuration-file)) names the table that run read,
+and a run over the table made again prints another `TableId` under the
+same word and endpoint than a run over the first table printed. A new
 state directory with an `init` of its own starts the service again, and it
 is sound only for a zone in which no tenure was ever taken, since a run
 over an empty watermark accepts a store at any version: for a zone that
@@ -2321,6 +2498,23 @@ removal; `status.json` holds the last tick alone, and `kestrike-record`
 reads the table that stands. This guide therefore gives no act for a table
 made again: keep the unit stopped and take the zone to the escalation that
 step W1 names.
+
+Nothing binds the watermark's marks to a table. The client holds a shard
+record to the opened table's `TableId` and each marked record to its mark.
+A `table` or `region` word that names another fleet's table, whose shard
+records name that table, passes the `Namespace` check. Where those records
+pass the watermark's checks of version, `(g, E)` and checkpoint, as every
+record does for a state directory's first run, the run goes on with its
+store client admitted and raises the marks to that table's records. A run
+that withdraws at one record keeps the marks that the records it read
+ahead of that one raised. With the words set right again, a start over
+the zone's own table exits 3 under `Regression` at the first record that
+reads below such a mark, and so does each start behind it. The `opened`
+line of each run ([Configuration file](#configuration-file)) tells this
+from a store that went back: a run whose line names another table than the
+zone's raised the marks.
+[RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+holds that read.
 
 The mount is one of two premises under the bytes a crash leaves, and the
 disk under the mount is the other. A raise rewrites the 64-byte slots of its
@@ -2377,7 +2571,8 @@ second, and the next open of the directory, by `init` or by `run`, removes
 the third or refuses the directory with exit 4, as [Commands](#commands)
 states for every open. A start reads neither of the first two.
 A run that ends inside the reload of the `watermark` can leave
-`watermark.displaced`. The next start removes that entry where the `watermark`
+`watermark.displaced`. The next start removes that entry where it is a file
+of the service's user with mode 0600 and one name and the `watermark`
 meets its every mark, and refuses with exit 4 over any other entry there. The
 paragraph under [Commands](#commands) states when the operator may move it
 aside.
@@ -3326,13 +3521,15 @@ nothing and names its failed sources, and behind them a refusal by
 succession, ahead of the run's exit. Every other
 line whose fact the run holds ahead of the tick's
 survey, or that names no read of the survey, is written where the run finds
-the fact, ahead of that publish. There are three: the line of the times in
-force, once, behind the table's open and ahead of the first tick;
+the fact, ahead of that publish. There are four: the line of the times in
+force and the line of the opened table
+([Configuration file](#configuration-file)), each once, behind the table's
+open and ahead of the first tick;
 the gap line, at the tick's start; and
 `the tick's status did not seal: <error>`, behind the tick's reads and
 ahead of its publish. The run writes each line in the loop's thread
 ([Tick timing](#tick-timing)), so a standard error that nothing drains
-holds the loop at the line it writes: at one of those three the tick's
+holds the loop at the line it writes: at one of those four the tick's
 status is not yet published, and at a line behind the publish the tick's
 files are in place. Under the unit the journal drains the stream.
 

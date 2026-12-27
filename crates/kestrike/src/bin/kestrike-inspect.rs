@@ -7,6 +7,7 @@
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect format-set
 //! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
+//! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
 //! kestrike-inspect --version
 //! ```
 //!
@@ -14,6 +15,7 @@
 //! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
+//! `plan` prints the start plan's figures for three sizing values, and exits 1 with the plan's refusal.
 //! The image scan runs for every other command line.
 //!
 //! The scan covers the whole image by default. Each candidate verifies under
@@ -948,7 +950,7 @@ mod format_words {
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
   exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
 
-    fn put(word: &str, text: &str, status: u8) -> ExitCode {
+    pub(super) fn put(word: &str, text: &str, status: u8) -> ExitCode {
         let written = (io::stdout().as_fd().try_clone_to_owned())
             .map(File::from)
             .and_then(|mut out| out.write_all(text.as_bytes()));
@@ -1029,8 +1031,87 @@ mod format_words {
     }
 }
 
+mod plan_word {
+    use std::ffi::OsString;
+    use std::process::ExitCode;
+
+    use kestrike::failover::records::Layout;
+    use kestrike::host::plan::sizing::Sizing;
+
+    use super::bind_words::{options, refused, text};
+    use super::format_words::put;
+
+    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
+  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max and object_bytes
+  builds the start plan of the three values with no device, store or port, and prints a first line, sizing, with the values
+  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges the three values alone
+  for a sizing the plan admits, three lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
+  for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
+  exit 0: the plan's figures are printed
+  exit 1: the plan refuses the sizing
+  exit 2: an argument, or an answer that cannot be written";
+
+    fn count(name: &str, value: &OsString) -> Result<u64, String> {
+        let given = text(name, value)?;
+        let parsed = given.parse::<u64>().ok();
+        parsed
+            .filter(|count| count.to_string() == given)
+            .ok_or_else(|| format!("{name} needs a decimal count from 0 to {}", u64::MAX))
+    }
+
+    fn figures(sizing: &Sizing) -> String {
+        let Layout {
+            units,
+            slots,
+            slot_units,
+            entries,
+        } = sizing.layout;
+        let Sizing {
+            delta_blocks,
+            engine_bytes,
+            engine_budget,
+            placed_bytes,
+            rest,
+            ..
+        } = *sizing;
+        format!(
+            "layout units={units} slots={slots} slot_units={slot_units} entries={entries} delta_blocks={delta_blocks}\n\
+             engine charge_bytes={engine_bytes} budget_bytes={engine_budget}\n\
+             rest objects={rest} placed_bytes={placed_bytes}\n"
+        )
+    }
+
+    pub(super) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        let refused = |sentence: String| refused("plan", &sentence);
+        let names = ["--volume-bytes", "--keys-max", "--object-bytes"];
+        let values = match options(names, args) {
+            Ok(values) => values,
+            Err(message) => return refused(format!("{message}; {PLAN}")),
+        };
+        let [Some(volume), Some(keys), Some(object)] = values else {
+            return refused(format!(
+                "--volume-bytes, --keys-max and --object-bytes are required; {PLAN}"
+            ));
+        };
+        let counts = count(names[0], &volume)
+            .and_then(|volume| Ok((volume, count(names[1], &keys)?, count(names[2], &object)?)));
+        let (volume, keys, object) = match counts {
+            Ok(counts) => counts,
+            Err(message) => return refused(format!("{message}; {PLAN}")),
+        };
+        let asked = format!("sizing volume_bytes={volume} keys_max={keys} object_bytes={object}\n");
+        match Sizing::of(volume, keys, object) {
+            Ok(sizing) => put("plan", &format!("{asked}{}", figures(&sizing)), 0),
+            Err(refusal) => put("plan", &format!("{asked}{refusal}\n"), 1),
+        }
+    }
+}
+
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
-  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set or format-compare runs that command in place of the scan
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare or plan runs that command in place of the scan
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
@@ -1064,6 +1145,7 @@ fn main() -> ExitCode {
                 | "clock-writer"
                 | "format-compare"
                 | "format-set"
+                | "plan"
         )
     );
     let image = match scanning.then(|| images(&words)).transpose() {
@@ -1099,6 +1181,10 @@ fn main() -> ExitCode {
         Some("clock-writer") => {
             args.next();
             clock_writer::run(args)
+        }
+        Some("plan") => {
+            args.next();
+            plan_word::run(args)
         }
         _ => scan(args, image),
     }

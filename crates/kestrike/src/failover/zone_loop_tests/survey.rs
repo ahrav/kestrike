@@ -12676,7 +12676,8 @@ fn a_standby_read_silent_deposes_its_owner_only_where_no_successor_comes() {
     let mut observed = scene.observation();
     let views = &mut observed.zone.as_mut().unwrap().hosts;
     let standby = views.iter_mut().find(|view| view.entry.host == host(12));
-    standby.unwrap().gap_us = Some(0);
+    let standby = standby.unwrap();
+    (standby.gap_us, standby.advanced_us) = (Some(0), standby.advanced_us.map(|at_us| at_us + 1));
     let starts = BTreeMap::new();
     let ends = |silent: &BTreeSet<Shard>, slots: &Slots| {
         let marks = (silent, slots);

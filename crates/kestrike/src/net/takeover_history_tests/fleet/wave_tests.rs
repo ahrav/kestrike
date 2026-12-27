@@ -1508,3 +1508,77 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
         "premise: under `HealthyAtBump` a tenure names its exit inside its sweep on root 1 or on root 2, and the sweep ends at that exit: {planted:?}"
     );
 }
+
+const SECOND_NS: u64 = 1_000_000_000;
+
+pub(super) struct PastAnEndedMember {
+    pub(super) report: Report,
+    pub(super) standing: Option<usize>,
+    pub(super) load: (u64, u64, u64),
+}
+
+pub(super) fn played_past_an_ended_member(config: &Config, at: usize) -> PastAnEndedMember {
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let _agent = AgentPlant::set(config);
+    let _inline = Inline::set();
+    let (mut standing, mut load) = (None, None);
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        let member = fleet.config.shape.objects + 2;
+        let serving = live[at].as_mut().expect("the boot tenure");
+        let world = &mut fleet.cells[at].world;
+        let published = serving.fill_ending(world, member, SECOND_NS, |serving, _| {
+            serving.step();
+        });
+        assert!(published, "the member's publication");
+        fleet.clock_ahead_ns = SECOND_NS;
+        fleet.turn(live);
+        let boot = live[at].as_ref().expect("the boot tenure");
+        standing = boot.storage.expired_in_place();
+        let ran = fleet.run_hosts(live, slots);
+        load = live[at].as_ref().map(|serving| {
+            let warm = serving.owner.recovery_report().warm;
+            (warm.installed, warm.omitted, warm.expired)
+        });
+        ran
+    });
+    PastAnEndedMember {
+        report: ran.expect("a run inside the limits"),
+        standing,
+        load: load.expect("a tenure that holds the cell at the run's end"),
+    }
+}
+
+#[test]
+fn a_deploy_wave_restarts_its_canary_past_an_ended_resident_and_goes_on() {
+    let past = played_past_an_ended_member(&Config::wave(1), super::waves::RETRIED);
+    assert_eq!(past.standing, Some(1), "the member ended in place");
+    let (installed, omitted, expired) = past.load;
+    assert!(installed > 0, "the restart installed its living members");
+    assert_eq!((omitted, expired), (0, 1), "the restart's load");
+    let log = &past.report.waves;
+    let halted: Vec<_> = (log.states.iter())
+        .filter(|(_, _, state, _)| *state == State::Halted)
+        .collect();
+    assert!(halted.is_empty(), "{halted:?}");
+    let mut admitted: Vec<(u16, u64, u32)> = (log.admitted.iter())
+        .map(|&(_, zone, host, shard)| (zone, host, shard))
+        .collect();
+    admitted.sort_unstable();
+    assert_eq!(
+        admitted,
+        [
+            (1, H0, 1),
+            (1, H0, 2),
+            (1, H0, 3),
+            (1, H2, 5),
+            (1, H3, 4),
+            (2, H6, 7)
+        ]
+    );
+    assert_eq!(log.restarted.len(), admitted.len(), "{log:?}");
+    for zone in [1, 2] {
+        let last = log.states.iter().rev().find(|(_, of, ..)| *of == zone);
+        assert_eq!(last.map(|&(_, _, state, _)| state), Some(State::Done));
+    }
+}
