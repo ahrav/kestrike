@@ -757,6 +757,306 @@ fn an_admitted_restart_runs_on_through_a_bring_up_under_its_own_composition_to_h
     }
 }
 
+const SERVING_CAPS: (usize, usize) = (16, 3 * crate::storage::IO_UNIT);
+
+fn under_serving_caps<T>(body: impl FnOnce() -> T) -> T {
+    with_cell(&crate::storage::warm_sim::CAPS, Some(SERVING_CAPS), body)
+}
+
+fn lowered_caps() -> Composition {
+    hosted().changed(|composition| {
+        crate::storage::next_start_fixture::capped(&mut composition.storage, 16, 200);
+    })
+}
+
+const LOWERED: Make = || lowered_caps().storage_built();
+
+const UNCOUNTED: StartRefusal = StartRefusal::Uncounted { next_units: 1 };
+
+const ONE_ABOVE: StartRefusal = StartRefusal::Record(crate::storage::RecordShort {
+    members: 1,
+    largest_units: 2,
+    largest_bytes: Some(5004),
+    next_units: 1,
+    next_bytes: 216,
+});
+
+fn opened(duties: &TestDuties<'_>) -> bool {
+    duties.open() == super::super::Open::Opened
+}
+
+fn awaiting(duties: &TestDuties<'_>) -> bool {
+    matches!(
+        duties.start_refused(),
+        Some(StartRefusal::Clock { waits: true, .. })
+    )
+}
+
+fn large_filled(_: bool) -> bool {
+    super::LARGE_FILLED.get() == Some(true)
+}
+
+use super::Due;
+
+#[test]
+fn a_requested_restart_under_a_cap_that_every_member_fits_counts_ahead_of_any_drain_and_loads_warm()
+{
+    use crate::host::serve::loop_tests::staged_over_on;
+    let counting = Rc::new(Cell::new((0_u32, false)));
+    let seen = Rc::clone(&counting);
+    let (left, kept) = under_serving_caps(|| {
+        composed(
+            restart_request,
+            vec![lowered_caps()],
+            &Rc::default(),
+            move |slot| {
+                let duties = slot.as_ref().expect("the harness keeps its duties");
+                if duties.start_refused() == Some(UNCOUNTED) {
+                    let (turns, drained) = seen.get();
+                    let begun = crate::net::owner_drain_tests::drains_begun() > 0;
+                    seen.set((turns + 1, drained || begun));
+                }
+            },
+        )
+    });
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert_eq!(counting.get(), (3, false), "turns under the count");
+    assert_eq!(kept.refused.get(), Some(UNCOUNTED));
+    assert_eq!(UNCOUNTED.stage(), "record");
+    assert_eq!(left.resumed, None);
+    assert_eq!(left.started, Some(ExitKind::Restart));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    let volume = left.volume.clone();
+    let served = staged_over_on(volume, left.registry.clone(), LOWERED, served);
+    let all = Served {
+        warm: true,
+        hits: 4,
+        others: 0,
+    };
+    assert_eq!(served, all);
+}
+
+#[test]
+fn a_requested_restart_under_a_cap_below_a_member_is_refused_before_any_drain_with_the_count_and_the_tenure_serves_on()
+ {
+    let control = under_serving_caps(unrequested);
+    let (left, kept) = under_serving_caps(|| {
+        with_cell(&super::LARGE_FILL, Some((opened as Due, 5000)), || {
+            with_cell(&FILL_AFTER_RESUME, true, || {
+                composed_with(
+                    (restart_request, large_filled),
+                    vec![lowered_caps()],
+                    &Rc::default(),
+                    |_| {},
+                    |_| {},
+                )
+            })
+        })
+    });
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert_eq!(kept.refused.get(), Some(ONE_ABOVE));
+    assert_eq!(ONE_ABOVE.stage(), "record");
+    assert_eq!(left.resumed, Some(Resume::Store));
+    assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Store)));
+    assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert_eq!(kept.begun.get(), Some(0), "a drain begun inside a turn");
+    assert!(left.admission_open && left.session_kept);
+    assert_eq!(left.filled, Some(true));
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!((left.commands_after, left.medium_after), (None, None));
+    assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+    assert_eq!(left.record.checkpoint, control.record.checkpoint);
+}
+
+#[test]
+fn a_member_admitted_between_the_check_and_the_stop_resumes_the_restart_at_the_withdrawal_with_its_count()
+ {
+    let control = under_serving_caps(unrequested);
+    let at = Rc::new(Cell::new(0));
+    let switch = Rc::clone(&at);
+    let (left, kept) = under_serving_caps(|| {
+        with_cell(&super::LARGE_FILL, Some((awaiting as Due, 5000)), || {
+            with_cell(&FILL_AFTER_RESUME, true, || {
+                let waits = lowered_caps().changed(|composition| {
+                    composition.reading = StartReading {
+                        reading: UNSYNCHRONIZED,
+                        waits: true,
+                        ..READY
+                    };
+                });
+                composed(
+                    restart_request,
+                    vec![waits, lowered_caps()],
+                    &at,
+                    move |_| {
+                        if super::LARGE_FILLED.get() == Some(true) {
+                            switch.set(1);
+                        }
+                    },
+                )
+            })
+        })
+    });
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert_eq!(at.get(), 1, "the member published under the awaited check");
+    assert_eq!(left.started, Some(ExitKind::Restart));
+    assert!(left.drained, "the check passed and the restart drained");
+    assert_eq!(kept.refused.get(), Some(ONE_ABOVE));
+    assert_eq!(left.resumed, Some(Resume::Store));
+    assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Store)));
+    assert_eq!(left.exit, Exit::Stopped);
+    assert!(left.admission_open && left.session_kept);
+    assert_eq!(left.filled, Some(true), "a FILL behind the resume");
+    assert_eq!((left.commands_after, left.medium_after), (None, None));
+    assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+}
+
+#[test]
+fn a_withdrawal_waits_for_a_count_that_a_held_pool_gate_delays_and_the_restart_runs_on() {
+    const HELD: u32 = 12;
+    let waited = Rc::new(Cell::new(0_u32));
+    let seen = Rc::clone(&waited);
+    let (left, kept) = under_serving_caps(|| {
+        with_cell(&super::GATE_SEALED, HELD, || {
+            composed(
+                restart_request,
+                vec![lowered_caps()],
+                &Rc::default(),
+                move |slot| {
+                    let duties = slot.as_ref().expect("the harness keeps its duties");
+                    if duties.roll_certify_held() {
+                        seen.set(seen.get() + 1);
+                    }
+                },
+            )
+        })
+    });
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert_eq!(super::GATED_TURNS.get(), HELD, "turns under the pool gate");
+    assert!(waited.get() > 0, "the acknowledged certify waited");
+    assert_eq!(kept.refused.get(), Some(UNCOUNTED));
+    assert_eq!(left.resumed, None);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+}
+
+#[test]
+fn a_count_on_a_serving_owner_issues_no_command_and_no_store_request() {
+    use crate::storage::{Counted, MemberCount};
+    let checked = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&checked);
+    let left = under_serving_caps(|| {
+        let lowered = lowered_caps();
+        probed(
+            move |turn: Turn<'_, '_>| {
+                let Some(record) = turn.duties.read.as_ref().map(|read| *read.value()) else {
+                    return;
+                };
+                if turn.duties.open() != super::super::Open::Opened {
+                    return;
+                }
+                let read = |turn: &Turn<'_, '_>| {
+                    (
+                        turn.device.driver_calls(),
+                        turn.device.logged(),
+                        crate::host::fencer_tests::commands(turn.registry).len(),
+                        turn.registry.borrow().medium,
+                        turn.store.0.borrow().asked(),
+                        turn.owner.storage().engine_used(),
+                    )
+                };
+                let before = read(&turn);
+                let uncounted = turn.owner.admit_restart(&lowered.start(), &record);
+                assert_eq!(uncounted, Err(UNCOUNTED));
+                let mut count = MemberCount::over(1);
+                let mut calls = 1;
+                while turn.owner.count_members(&mut count) == Counted::More {
+                    calls += 1;
+                }
+                assert_eq!(calls, 4, "calls of 16 slots over 64");
+                let start = NextStart {
+                    counted: Some(count),
+                    ..lowered.start()
+                };
+                assert_eq!(turn.owner.admit_restart(&start, &record), Ok(()));
+                assert_eq!(read(&turn), before);
+                counted.set(counted.get() + 1);
+            },
+            unrequested,
+        )
+    });
+    assert!(checked.get() > 100, "{} counts ran", checked.get());
+    assert_eq!(left.exit, Exit::Stopped);
+}
+
+/// A count visits 16 of the harness's 64 slots a turn and ends three turns after its first call.
+const WALK_US: u64 = (64 / 16 - 1) * crate::host::serve::loop_tests::ROUND_US;
+
+fn rolled_under_lowered_caps(large: bool) -> (Requested, Vec<u64>, Option<bool>) {
+    CHECKS.with(|checks| checks.borrow_mut().clear());
+    let removed = Rc::new(Cell::new(None::<bool>));
+    let removal = Rc::clone(&removed);
+    let probe = move |turn: Turn<'_, '_>| {
+        NOW.set(turn.now);
+        if turn.duties.start_refused() == Some(ONE_ABOVE) && removal.get().is_none() {
+            let mut budget = crate::storage::WorkBudget::new(1 << 20);
+            let key = crate::storage::warm_sim::object_key(super::LARGE);
+            removal.set(Some(turn.owner.invalidate(&key, 4, &mut budget).is_ok()));
+        }
+    };
+    let tenure = || {
+        requested_with(
+            (warm(), restart_request, never),
+            Answer::Commit,
+            Built::BOTH,
+            super::super::roll_tests::deadline(),
+            |slot| {
+                let duties = slot.as_mut().expect("the harness keeps its duties");
+                duties.set_composing(Box::new(Next {
+                    all: vec![lowered_caps()],
+                    at: Rc::default(),
+                }));
+            },
+            move |slot| {
+                let duties = slot.as_mut().expect("the harness keeps its duties");
+                duties.roll_due |= !large || super::LARGE_FILLED.get() == Some(true);
+            },
+        )
+    };
+    let fill = large.then_some((opened as Due, 5000));
+    let left = under_serving_caps(|| {
+        with_cell(&super::LARGE_FILL, fill, || {
+            with_cell(&STOP_AT, Some(4_000), || probed(probe, tenure))
+        })
+    });
+    let checks = CHECKS.with(|checks| checks.borrow().clone());
+    (left, checks, removed.get())
+}
+
+#[test]
+fn a_bound_roll_under_a_lowered_cap_starts_within_the_count_s_turns_and_one_refused_for_a_member_starts_a_view_period_behind_its_removal()
+ {
+    let view = super::super::tests::TEST_VIEW_US;
+    let (left, checks, removed) = rolled_under_lowered_caps(false);
+    assert_eq!(removed, None, "a check that named a member");
+    let [uncounted, admitted, _withdrawal] = checks[..] else {
+        panic!("the uncounted check, the admitted one and the withdrawal's: {checks:?}");
+    };
+    assert_eq!(admitted - uncounted, WALK_US, "{checks:?}");
+    assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+
+    let (left, checks, removed) = rolled_under_lowered_caps(true);
+    assert_eq!(removed, Some(true), "the member's removal");
+    let [uncounted, refused, again, admitted, _withdrawal] = checks[..] else {
+        panic!("two checks ahead of the removal, two behind it and the withdrawal's: {checks:?}");
+    };
+    assert_eq!(refused - uncounted, WALK_US, "{checks:?}");
+    assert_eq!(again - refused, view, "{checks:?}");
+    assert_eq!(admitted - again, WALK_US, "{checks:?}");
+    assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+}
+
 #[test]
 fn a_next_clock_bound_below_the_width_of_the_next_start_s_reading_is_refused_where_its_own_start_holds_on_the_clock()
  {

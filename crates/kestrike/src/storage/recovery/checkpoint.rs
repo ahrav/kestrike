@@ -1316,6 +1316,7 @@ pub struct SlotLoad {
     pub damage: Option<Damage>,
     /// The replay's report, whose `superseded` names the suffix's superseded entries.
     pub suffix: SuffixReport,
+    pub lost: Vec<u32>,
     /// The slot's entries a suffix entry superseded.
     pub slot_superseded: u64,
     /// The slot's entries withheld because the reader does not admit their session.
@@ -1342,6 +1343,7 @@ impl SlotLoad {
             shards,
             damage: None,
             suffix: SuffixReport::default(),
+            lost: Vec::new(),
             slot_superseded: 0,
             slot_withheld: 0,
             slot_found: 0,
@@ -1960,6 +1962,7 @@ pub struct Window {
     /// `confirms` supplies first-read unit numbers and `Seen` records for comparison on the second read.
     confirms: Option<Arc<[(u32, Seen)]>>,
     undecoded: Vec<u32>,
+    lost: Vec<u32>,
 }
 
 /// `Failed` pairs a unit's failed check with the checksum of the full unit.
@@ -1976,6 +1979,7 @@ pub struct WindowOut {
     first: u32,
     count: u32,
     damage: Vec<(u32, Option<Failed>)>,
+    lost: Vec<u32>,
     /// `opened` pairs each unit opened on the first read with its full-unit checksum.
     opened: Vec<(u32, u32)>,
     regroup: Regroup,
@@ -2435,6 +2439,7 @@ impl Window {
             refused,
             confirms: self.confirms.is_some(),
             disputed,
+            lost: self.lost,
             bytes,
             rest,
             room: self.room,
@@ -2461,6 +2466,7 @@ pub struct SlotDecode {
     damage: Option<UnitDamage>,
     failed: Vec<u32>,
     unread: Vec<u32>,
+    lost: Vec<u32>,
     confirming: BTreeMap<u32, Arc<[(u32, Seen)]>>,
     rereads: VecDeque<Reread>,
     reissued: u32,
@@ -2488,9 +2494,7 @@ pub struct SlotDecode {
     settled: bool,
     pair: Option<KeyPair>,
     routing: bool,
-    /// `waiting` stores `(first, count, bytes)` for windows that [`window`](Self::window) defers when `first > 0`
-    /// and both `settled` and `helper_failed` are `false`.
-    waiting: Vec<(u32, u32, Vec<u8>)>,
+    waiting: Vec<Waiting>,
     /// Emptied read buffers of landed windows, at most [`SPARES`], which [`spare`](Self::spare) hands out for the
     /// owner's copy of a later read.
     spares: Vec<Vec<u8>>,
@@ -2499,6 +2503,16 @@ pub struct SlotDecode {
     stitched: usize,
     /// The stitched windows that left a [`Rest`].
     splits: usize,
+}
+
+type Classes = (Vec<u32>, Vec<u32>);
+
+#[derive(Debug)]
+struct Waiting {
+    first: u32,
+    count: u32,
+    bytes: Vec<u8>,
+    classes: Option<Classes>,
 }
 
 /// `Rest` represents the rows beyond a stitched window's `room`.
@@ -2589,6 +2603,7 @@ impl SlotDecode {
             damage: None,
             failed: Vec::new(),
             unread: Vec::new(),
+            lost: Vec::new(),
             confirming: BTreeMap::new(),
             rereads: VecDeque::new(),
             reissued: 0,
@@ -2621,8 +2636,11 @@ impl SlotDecode {
     /// destination, four chunk handles, four pending places and two masks of the least capacity, four words.
     /// `guard_buffers` sums the guards' buffers: the three words a row and each guard's bitmaps and four key words. A
     /// held window also counts each row's slot and span pieces twice, in its destination's list and in the window's
-    /// marks, each list holding up to its reservation or twice its length. Per window of the slot, [`chunk_bytes`]
-    /// adds the `Arc` block of one stitched chunk. `None` when the estimate overflows `usize`.
+    /// marks, each list holding up to its reservation or twice its length. Each unit of a held window counts the
+    /// comparison's state: the first read's `Seen` record, the `opened` pair and the `undecoded` number. Each held
+    /// window counts three `confirming` entries, the two counts of its `Seen` slice, and two `Reread` values in each
+    /// of `rereads` and `issued`. Per window of the slot, [`chunk_bytes`] adds the `Arc` block of one stitched chunk.
+    /// `None` when the estimate overflows `usize`.
     pub fn bytes(
         (units, slot_units): (u32, u32),
         limits: &LoadLimits,
@@ -2759,7 +2777,12 @@ impl SlotDecode {
         mut bytes: Vec<u8>,
     ) -> Option<Work> {
         if first != 0 && !self.settled && !self.helper_failed {
-            self.waiting.push((first, count, bytes));
+            self.waiting.push(Waiting {
+                first,
+                count,
+                bytes,
+                classes: None,
+            });
             return None;
         }
         let count = count.min(self.context.named.saturating_sub(first));
@@ -2783,6 +2806,7 @@ impl SlotDecode {
             rest: None,
             confirms: self.confirming.get(&first).filter(|_| second).cloned(),
             undecoded: Vec::new(),
+            lost: Vec::new(),
         })))
     }
 
@@ -2805,9 +2829,17 @@ impl SlotDecode {
         if !self.settled {
             return None;
         }
-        let at = (0..self.waiting.len()).min_by_key(|&at| self.waiting[at].0)?;
-        let (first, count, bytes) = self.waiting.remove(at);
-        self.window(first, count, bytes)
+        let at = (0..self.waiting.len()).min_by_key(|&at| self.waiting[at].first)?;
+        let Waiting {
+            first,
+            count,
+            bytes,
+            classes,
+        } = self.waiting.remove(at);
+        match classes {
+            Some(classes) => self.window_of((first, count), bytes, classes),
+            None => self.window(first, count, bytes),
+        }
     }
 
     pub(crate) fn stated(&self, unit: &[u8]) -> Option<KeyPair> {
@@ -2823,6 +2855,48 @@ impl SlotDecode {
         let stated = pair.map(KeyHasher::keyed);
         let _ = self.context.routing.set(stated);
         (self.settled, self.pair) = (true, pair);
+    }
+
+    pub(in crate::storage) fn window_of(
+        &mut self,
+        (first, count): (u32, u32),
+        bytes: Vec<u8>,
+        (lost, unread): Classes,
+    ) -> Option<Work> {
+        if first != 0 && !self.settled && !self.helper_failed {
+            self.waiting.push(Waiting {
+                first,
+                count,
+                bytes,
+                classes: Some((lost, unread)),
+            });
+            return None;
+        }
+        let undecoded: Vec<u32> = lost.iter().chain(&unread).copied().collect();
+        if !self.settled && first == 0 {
+            let unit = (bytes.get(..UNIT_LEN)).filter(|_| !undecoded.contains(&0));
+            match unit.map(|unit| self.context.stated(unit)) {
+                Some(Ok(pair)) => self.settle(pair),
+                Some(Err(_)) => {}
+                None => self.settle(None),
+            }
+        }
+        Some(Work::Window(Box::new(Window {
+            context: Arc::clone(&self.context),
+            first,
+            count,
+            bytes,
+            patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
+            room: count as usize * ROWS,
+            rest: None,
+            confirms: None,
+            undecoded,
+            lost,
+        })))
+    }
+
+    pub(in crate::storage) fn rereads(&self, first: u32, count: u32) -> bool {
+        self.issued.contains(&Reread::Units { first, count })
     }
 
     fn take_issued(&mut self, reread: Reread) -> bool {
@@ -3002,6 +3076,7 @@ impl SlotDecode {
                         rest: Some(rest.skip),
                         confirms: None,
                         undecoded: rest.undecoded,
+                        lost: Vec::new(),
                     }
                     .held();
                     self.helper_failed |= out.refused;
@@ -3028,6 +3103,7 @@ impl SlotDecode {
         self.tally.add(out.tally);
         let clears = (self.tally).clears(self.context.charged_rows, self.context.past_charge);
         let undecoded: Vec<u32> = out.damage.iter().map(|held| held.0).collect();
+        let lost = std::mem::take(&mut out.lost);
         for (unit, damage) in out.damage {
             if let Some((damage, _)) = damage {
                 self.failed.push(unit);
@@ -3035,7 +3111,10 @@ impl SlotDecode {
                     self.damage = Some(damage);
                 }
             } else {
-                self.unread.push(unit);
+                match lost.contains(&unit) {
+                    true => self.lost.push(unit),
+                    false => self.unread.push(unit),
+                }
                 self.damage.get_or_insert(UnitDamage::Unread { unit });
             }
         }
@@ -3401,7 +3480,12 @@ impl SlotDecode {
             patch,
             ..
         } = *self.replayed?;
-        let (held, failed, unread, found) = (self.damage, self.failed, self.unread, self.found);
+        let (held, failed, found) = (self.damage, self.failed, self.found);
+        let (mut unread, mut lost) = (self.unread, self.lost);
+        let kept = |unit: &u32| *unit > 0 && found > 0;
+        unread.extend(lost.iter().copied().filter(|unit| !kept(unit)));
+        unread.sort_unstable();
+        lost.retain(kept);
         let content = |at: usize| UnitDamage::Content { unit: at as u32 };
         let mixed = self.tally.mixed().map(|unit| unit as usize);
         let compact = self.tally.has_compact();
@@ -3409,7 +3493,7 @@ impl SlotDecode {
         let (fewest, most) = form.rows(self.context.write);
         // An undecoded data unit before the last holds `fewest` to `most` rows of the slot's form, and an undecoded last
         // unit 1 to `most`, so the slot's total row count lies between `low` and `high`.
-        let undecoded = (failed.iter().chain(&unread)).filter(|&&unit| unit > 0);
+        let undecoded = (failed.iter().chain(&unread).chain(&lost)).filter(|&&unit| unit > 0);
         let (low, high) = undecoded.fold((rows, rows), |(low, high), &unit| {
             let least = if unit as usize == last { 1 } else { fewest };
             (
@@ -3500,6 +3584,7 @@ impl SlotDecode {
                 other,
             }),
             suffix: report,
+            lost,
             slot_superseded,
             slot_withheld,
             slot_found: found,

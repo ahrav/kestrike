@@ -22,16 +22,12 @@
 //!   named checkpoint with a data unit refuses `Unloadable(StaleWrite)`, and a one-unit checkpoint with no missing
 //!   block below a certified end opens empty.
 //! - SOURCE-LICENSES: a volume stages a warm bootstrap only from a [`WarmSource`], which names the checkpoint, cut and
-//!   ancestry of the shard record a restart's or takeover's acknowledged write committed, under the tenure's complete
-//!   coverage fencing; the gate value then licenses the reads, as it licenses every medium command. The source's copy
+//!   ancestry of a shard record, under the tenure's complete coverage fencing; the gate value then licenses the reads, as it licenses every medium command. The source's copy
 //!   of that coverage equals the live coverage until `LoadComplete` under a caller precondition: the coverage of the
 //!   [`Fencing`](super::super::page_coverage::Fencing) returned beside the capability stays unchanged until then, so it
 //!   reaches the owner with no `hold`, `cover_begin` or `cover_page`, and once installed the owner refuses every
 //!   coverage hold while the readiness reads `Detached` or `Loading`. A record naming suffixes and no checkpoint mints no source: restart and takeover refuse it `SuffixOnly` at step 1, before any device command.
-//!   The write gives the tenure its session. A takeover and the restart's lineage arm read the record again behind
-//!   that write, and their source names what their last shard read returned at the tenure the write made, a
-//!   record they judge again by the layout and the page cap alone (LAST-READ-JUDGED in `failover::takeover` and
-//!   `failover::restart`); the suffix-only check is of the step-1 record.
+//!   The write gives the tenure its session.
 //! - ONE-CONTRACT: a checkpoint carries no clock contract; its portable expiry pairs convert under the shard's
 //!   configured [`ClockContract`], which the writer and the recovering host share and whose scale the attach checks the
 //!   clock against, so the conversion's contract comparison holds by construction and `Recovery` applies the local
@@ -61,7 +57,7 @@
 //!   [`PortableExpiry::ABSENT`] of a binding published live-only, whose deadline no load can honor, a
 //!   `(key, version)` the tenure's fenced coverage covers, or a record of version 0 whose key the coverage
 //!   touches, since FILL admission admits version 0 only while no interval of its key is held and an INVALIDATE of
-//!   any interval removes every version of its key. The omission applies alike to a checkpoint entry and to a
+//!   any interval removes an object of version 0 of its key. The omission applies alike to a checkpoint entry and to a
 //!   certified suffix's insert. The conversion identifies the absent pair from the stored pair alone.
 //!   It does so before any clock verdict on the entry, so every load omits the entry at any reading.
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it
@@ -166,6 +162,7 @@ pub struct WarmSource {
     layout: Layout,
     reader: u64,
     coverage: Coverage,
+    captures: bool,
 }
 
 impl WarmSource {
@@ -187,7 +184,12 @@ impl WarmSource {
             layout,
             reader: session.get(),
             coverage: coverage.clone(),
+            captures: false,
         })
+    }
+
+    pub(crate) fn capturing(&mut self, captures: bool) {
+        self.captures = captures;
     }
 
     /// The records layout the source reads.
@@ -355,6 +357,12 @@ impl Planned {
 pub(super) fn read_len(buffer_len: u32, max_transfer: u32) -> u64 {
     let room = u64::from(buffer_len.min(max_transfer)).clamp(IO_UNIT as u64, READ_LEN);
     1 << room.ilog2()
+}
+
+pub(super) enum SlotEnd<'b> {
+    Read(&'b [u8]),
+    Failed,
+    Unreadable,
 }
 
 /// [`convert`] calls `payload_of` only when `units <= job.max_units`.
@@ -1272,6 +1280,7 @@ pub(super) struct Warm {
     installed: u64,
     /// The load certified these predecessor suffix ends.
     certified: Vec<(u64, u64)>,
+    replacing: bool,
 }
 
 impl Warm {
@@ -1371,7 +1380,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // unit 0 holds only counts, so its damage loses no entry.
         let failed = |damage: &Damage| damage.failed.iter().any(|&unit| unit > 0);
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
-        let holed = load.damage.as_ref().is_some_and(failed);
+        let replacing = !load.lost.is_empty();
+        let holed = load.damage.as_ref().is_some_and(failed) || replacing;
         let loss = load.damage.as_ref().map(Damage::cause);
         let suffix = &load.suffix;
         let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
@@ -1484,6 +1494,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             turns: 0,
             installed: 0,
             certified,
+            replacing,
         }));
         self.metadata.phase = Phase::Warm;
     }
@@ -1553,6 +1564,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Ok(reader) => reader,
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
+        };
+        let reader = match source.captures {
+            true => reader.reading_units(self.metadata.retries),
+            false => reader,
         };
         // The reader refused `Memory` unless this budget holds its estimate.
         (self.budget.charge(reader.bytes()))
@@ -1638,15 +1653,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Takes the bytes of a completed slot read of `range`, or counts it unread for a failed one, and dispatches the
     /// window job under the read's charge; a suffix read releases the charge. A terminal after the attempt ended
     /// changes nothing, its charge released by the cancel.
-    pub(super) fn slot_read(
-        &mut self,
-        range: super::super::device::DeviceRange,
-        bytes: Option<&[u8]>,
-    ) {
+    pub(super) fn slot_read(&mut self, range: super::super::device::DeviceRange, end: SlotEnd<'_>) {
         // The cancel released the read's charge, so a terminal after it copies and replays nothing.
         let helpers = (self.metadata.helpers.as_mut()).filter(|helpers| helpers.accepting());
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
             return;
+        };
+        let bytes = match &end {
+            SlotEnd::Read(bytes) => Some(*bytes),
+            SlotEnd::Unreadable | SlotEnd::Failed => None,
         };
         let stated = bytes.and_then(|bytes| reading.reader.stated_in(range, bytes));
         match stated.map(|pair| self.storage.rekey_index(pair)) {
@@ -1660,13 +1675,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return self.end(MetadataOutcome::MetadataFailed);
             }
         }
-        let work = match bytes {
-            Some(bytes) => reading.reader.completed_copy(range, bytes),
-            None => reading.reader.failed(range),
+        let work = match end {
+            SlotEnd::Read(bytes) => reading.reader.completed_copy(range, bytes),
+            SlotEnd::Unreadable => reading.reader.unreadable(range),
+            SlotEnd::Failed => reading.reader.failed(range),
         };
         match work {
             Taken::Job(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
-            Taken::Parked | Taken::Replay => helpers.unreserve(reading.window),
+            Taken::Parked | Taken::Split | Taken::Replay => {
+                helpers.unreserve(reading.window);
+            }
         }
         resume_windows(&mut reading.reader, helpers, reading.window);
     }
@@ -2185,6 +2203,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let _ = storage.try_withdraw();
         }
         pool.replaced();
+        storage.readiness.replace(warm.replacing);
         let committed = storage.readiness.apply(Event::LoadComplete) == Ok(State::Loaded);
         if committed {
             pool.commit_warm();
