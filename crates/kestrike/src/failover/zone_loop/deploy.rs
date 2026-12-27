@@ -525,22 +525,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 deploy.gate.unsent(*id, now_us);
             }
         }
-        let mut outcome = deploy.gate.tick(&observation, commands);
+        let outcome = deploy.gate.tick(&observation, commands);
         let restarts = (outcome.admitted.iter()).filter(|action| target(action).is_none());
         deploy.unsent.extend(restarts.map(|action| action.id));
-        let mut withheld = None;
-        let waiting: Vec<Action> = (deploy.gate.unreleased())
-            .filter(|action| !outcome.admitted.contains(action))
+        let deliverable =
+            |action: &Action| deploy.gate.deliverable(action.id, &observation).is_ok();
+        let earlier = |action: &&Action| !outcome.admitted.contains(action);
+        let withheld = (deploy.gate.unreleased())
+            .filter(earlier)
+            .filter(|action| !deploy.sent.contains_key(&action.id.bytes()))
             .filter(|action| deploy.resend(action, view, now_us))
-            .filter(|action| {
-                let refusal = deploy.gate.deliverable(action.id, &observation).err();
-                if !deploy.sent.contains_key(&action.id.bytes()) {
-                    withheld = withheld.or(refusal);
-                }
-                refusal.is_none()
-            })
+            .find_map(|action| deploy.gate.deliverable(action.id, &observation).err());
+        let waiting: Vec<Action> = (deploy.gate.unreleased())
+            .filter(earlier)
+            .filter(|action| deploy.resend(action, view, now_us) && deliverable(action))
             .copied()
             .collect();
+        let mut outcome = outcome;
         if outcome.state == State::Verifying && outcome.reason.is_none() {
             outcome.reason = withheld.filter(|reason| *reason != Reason::Inventory);
         }
