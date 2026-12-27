@@ -19,10 +19,10 @@ use super::measure::{
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    CLEARED, CellRig, Cut, ENGINE_BUDGET, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING,
-    Refused, Repeating, STAGED, Shape, Storages, UNANSWERED, admit_store, clean_stop,
-    condemned_at_draw, cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store,
-    remove_store, remove_store_with, settle_store, store_absent, zero,
+    CLEARED, CellRig, Cut, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING, Refused,
+    Repeating, STAGED, Shape, Storages, UNANSWERED, admit_store, clean_stop, condemned_at_draw,
+    cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store, remove_store,
+    remove_store_with, settle_store, store_absent, zero,
 };
 use super::owner_tests::{Scratch, own_uid, put, refreshed, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
@@ -46,12 +46,11 @@ pub(crate) struct BuildScratch {
     root: std::fs::File,
     device: u64,
     inode: u64,
-    mount: u64,
 }
 
 type Mounted<'m> = &'m dyn Fn(&std::fs::File) -> std::io::Result<bool>;
 
-/// `root` holds the fixture-root clone that `BuildScratch::own_root` admitted. `below` records directories in descent order, each with its descriptor, its name in its parent, and its device and inode at admission. `kept`, when set, is the device and inode that `entered` compares with each directory it is given.
+/// `root` holds the fixture-root clone that `BuildScratch::own_root` admitted. `below` records directories in descent order, each with its descriptor, its name in its parent, and its device and inode at admission.
 struct Chain<'w> {
     root: std::fs::File,
     own: (u64, u64),
@@ -60,28 +59,16 @@ struct Chain<'w> {
     mounted: Mounted<'w>,
     below: Vec<(std::ffi::OsString, std::fs::File, (u64, u64))>,
     moved: bool,
-    kept: Option<(u64, u64)>,
 }
 
 impl Chain<'_> {
-    const KEEPS: &'static str = "the walk keeps this directory";
-
     fn last(&self) -> &std::fs::File {
         self.below.last().map_or(&self.root, |(_, dir, _)| dir)
     }
 
-    /// For `kept = Some(id)`, `keeping` refuses a root with identity `id`; otherwise `entered` refuses a directory with that identity. Both report `Self::KEEPS`.
-    fn keeping(mut self, kept: Option<(u64, u64)>) -> Result<Self, String> {
-        if kept == Some(self.own) {
-            return Err(Self::KEEPS.to_owned());
-        }
-        self.kept = kept;
-        Ok(self)
-    }
-
     /// If a reader rebinds both `dir` and `held` to the same replacement directory, they still agree. `linked` checks `dir` against `admitted` to detect the replacement.
     ///
-    /// A bind mount of `dir` at its vacated name preserves its device and inode. `linked` detects the bind mount when `held` resolves to a mount ID different from `self.mount`. `linked` returns an error when `dir`'s own mount ID differs from `self.mount`, as it does for a descriptor rebound to the admitted directory through another mount.
+    /// A bind mount of `dir` at its vacated name preserves its device and inode. `linked` detects the bind mount when `held` resolves to a mount ID different from `self.mount`.
     fn linked(&self, held: &Path, dir: &std::fs::File, admitted: (u64, u64)) -> Result<(), String> {
         if BuildScratch::identity(dir)? != admitted {
             return Err("the descriptor names another directory than the one admitted".to_owned());
@@ -117,7 +104,13 @@ impl Chain<'_> {
     /// `linked` checks the mount ID on its descriptor. A change at `held` can make `unbound` open a descriptor on a different mount.
     fn stands(&mut self) -> Result<(), String> {
         let read = |named: bool| {
-            BuildScratch::rooted(&self.root, self.own, self.mount)?;
+            if BuildScratch::identity(&self.root)? != self.own {
+                return Err("the root's descriptor names another directory".to_owned());
+            }
+            if BuildScratch::root_mount(&self.root)? != self.mount {
+                let across = "the root's descriptor reaches its directory across a mount";
+                return Err(across.to_owned());
+            }
             let mut parent = &self.root;
             for (name, dir, admitted) in &self.below {
                 let held = within(parent).join(name);
@@ -143,12 +136,6 @@ impl Chain<'_> {
     fn entered(&mut self, name: &std::ffi::OsStr, dir: std::fs::File) -> Result<(), String> {
         plain_name(name)?;
         let admitted = BuildScratch::identity(&dir);
-        if admitted
-            .as_ref()
-            .is_ok_and(|found| Some(*found) == self.kept)
-        {
-            return Err(Self::KEEPS.to_owned());
-        }
         let inside = BuildScratch::boundary(&dir, self.device, self.mounted);
         self.stands()?;
         inside?;
@@ -216,7 +203,6 @@ impl BuildScratch {
             Some(Err(error)) => return Err(failed(error)),
         }
         let (device, inode) = (meta.dev(), meta.ino());
-        let mount = Self::root_mount(&root).map_err(refused)?;
         let canonical = std::fs::canonicalize(within(&root)).map_err(failed)?;
         let scratch = Self {
             path,
@@ -224,7 +210,6 @@ impl BuildScratch {
             root,
             device,
             inode,
-            mount,
         };
         let admitted = scratch.own_root(mounted);
         admitted.map_err(|why| format!("{}: {why}", scratch.path.display()))?;
@@ -249,7 +234,7 @@ impl BuildScratch {
         self.reset(path, made, mounted, None)
     }
 
-    /// `renewed_keeping` resets `path` as `renewed` does. It compares `kept` by device and inode with the fixture root and each directory the reset opens, including parents of `path`. On a match, the reset preserves that directory's entries and returns the line `<matching directory's path>: the walk keeps this directory`.
+    /// `renewed_keeping` resets `path` as `renewed` does. When an opened directory matches `kept` by device and inode, the walk reports the match and preserves the directory's entries.
     pub(crate) fn renewed_keeping(
         &self,
         path: &Path,
@@ -277,12 +262,15 @@ impl BuildScratch {
             let deep = "below the cleanup's greatest depth";
             return vec![format!("{}: {deep}", path.display())];
         }
-        let (mut chain, rest) = match self.descended(path, mounted, kept) {
+        let (mut chain, rest) = match self.descended(path, mounted) {
             Ok(reached) => reached,
             Err(why) => return vec![why],
         };
         let (held, at) = (within(chain.last()).join(&rest), path);
-        let mut walk = Walk::new();
+        let mut walk = Walk {
+            kept,
+            ..Walk::new()
+        };
         let removed = match rest.iter().nth(1) {
             Some(_) => Ok(()),
             None => match std::fs::symlink_metadata(&held) {
@@ -306,15 +294,15 @@ impl BuildScratch {
     }
 
     fn chain<'w>(&self, device: u64, mounted: Mounted<'w>) -> Result<Chain<'w>, String> {
+        let (root, mount) = self.own_root(mounted)?;
         Ok(Chain {
             own: (self.device, self.inode),
-            mount: self.mount,
-            root: self.own_root(mounted)?,
+            mount,
+            root,
             device,
             mounted,
             below: Vec::new(),
             moved: false,
-            kept: None,
         })
     }
 
@@ -323,7 +311,6 @@ impl BuildScratch {
         &self,
         path: &Path,
         mounted: Mounted<'w>,
-        kept: Option<(u64, u64)>,
     ) -> Result<(Chain<'w>, PathBuf), String> {
         let below = self.below(path);
         let names: Vec<&std::ffi::OsStr> = below.iter().collect();
@@ -335,7 +322,6 @@ impl BuildScratch {
         };
         let mut at = self.path.clone();
         let admitted = self.chain(self.device, mounted);
-        let admitted = admitted.and_then(|chain| chain.keeping(kept));
         let mut chain = admitted.map_err(|why| format!("{}: {why}", at.display()))?;
         for (index, name) in names[..parents].iter().enumerate() {
             at.push(name);
@@ -374,23 +360,19 @@ impl BuildScratch {
         Ok(())
     }
 
-    /// `mounted` receives a clone so a reader can rebind its descriptor while `self.root` still refers to the held directory. After `mounted` returns `Ok(false)`, `own_root` uses `rooted` to verify that the clone still identifies the held root before returning it.
-    fn own_root(&self, mounted: Mounted<'_>) -> Result<std::fs::File, String> {
+    /// `mounted` receives a clone of the held root, so a reader that rebinds its descriptor leaves `self.root` on the held directory. `own_root` returns the clone with its mount ID once `mounted` answers `Ok(false)` for it, its device and inode equal `(self.device, self.inode)`, and its mount ID equals the one read before `mounted` ran.
+    fn own_root(&self, mounted: Mounted<'_>) -> Result<(std::fs::File, u64), String> {
         let root = self.root.try_clone().map_err(|error| error.to_string())?;
+        let mount = Self::root_mount(&root)?;
         Self::unmounted(&root, mounted)?;
-        Self::rooted(&root, (self.device, self.inode), self.mount)?;
-        Ok(root)
-    }
-
-    fn rooted(root: &std::fs::File, own: (u64, u64), mount: u64) -> Result<(), String> {
-        if Self::identity(root)? != own {
+        if Self::identity(&root)? != (self.device, self.inode) {
             return Err("the root's descriptor names another directory".to_owned());
         }
-        if Self::root_mount(root)? != mount {
+        if Self::root_mount(&root)? != mount {
             let across = "the root's descriptor reaches its directory across a mount";
             return Err(across.to_owned());
         }
-        Ok(())
+        Ok((root, mount))
     }
 
     fn root_mount(root: &std::fs::File) -> Result<u64, String> {
@@ -476,19 +458,13 @@ impl BuildScratch {
             return left;
         }
         let own = (self.device, self.inode);
-        let holder = Self::located(&within(&self.root).join(".."));
-        let removed = holder.and_then(|holder| {
-            let name = self.path.file_name().unwrap_or_default();
-            let named = within(&holder).join(name);
-            let meta = std::fs::symlink_metadata(&named)?;
-            match (meta.dev(), meta.ino()) == own {
-                true => std::fs::remove_dir(&named),
-                false => Err(std::io::Error::other(
-                    "the name holds another entry, which stays",
-                )),
+        let removed = match std::fs::symlink_metadata(&self.path) {
+            Ok(named) if (named.dev(), named.ino()) == own => {
+                std::fs::remove_dir(&self.path).map_err(|error| error.to_string())
             }
-        });
-        let removed = removed.map_err(|error| error.to_string());
+            Ok(_) => Err("the name holds another entry, which stays".to_owned()),
+            Err(error) => Err(error.to_string()),
+        };
         let at = self.path.display();
         left.extend(removed.err().map(|why| format!("{at}: {why}")));
         left
@@ -555,6 +531,7 @@ struct Walk {
     levels: usize,
     spent: bool,
     left: Vec<String>,
+    kept: Option<(u64, u64)>,
 }
 
 impl Walk {
@@ -569,6 +546,7 @@ impl Walk {
             levels: Self::LEVELS,
             spent: false,
             left: Vec::new(),
+            kept: None,
         }
     }
 
@@ -627,6 +605,9 @@ impl Walk {
         };
         let held = within(chain.last()).join(name);
         let dir = BuildScratch::directory(&held).map_err(|error| error.to_string())?;
+        if self.kept.is_some() && self.kept == Some(BuildScratch::identity(&dir)?) {
+            return Err("the walk keeps this directory".to_owned());
+        }
         chain.entered(name, dir)?;
         let before = self.left.len();
         self.emptied(chain, at, levels);
@@ -675,22 +656,6 @@ fn a_dropped_scratch_removes_its_tree_and_its_own_name_and_neither_opens_nor_lis
     let bound = super::binding_tests::Bound::on("nvme");
     let root = bound.state.parent().unwrap().to_owned();
     unlinked(&root, || drop(bound));
-}
-
-#[test]
-fn a_dropped_scratch_whose_parent_took_another_name_is_removed_there_and_no_entry_at_its_old_path()
-{
-    let outer = BuildScratch::new();
-    let (first, second) = (outer.path().join("first"), outer.path().join("second"));
-    std::fs::create_dir(&first).unwrap();
-    let scratch = BuildScratch::made(&first, "cell-store");
-    let old = scratch.path().to_owned();
-    std::fs::rename(&first, &second).unwrap();
-    std::fs::create_dir_all(&old).unwrap();
-    drop(scratch);
-    assert!(old.is_dir(), "the entry at the root's old path stays");
-    let none = Vec::<std::ffi::OsString>::new();
-    assert_eq!(listed(&second), none, "the root is removed where it stands");
 }
 
 /// Running this test alone in the child isolates its descriptor allocations from other tests.
@@ -1324,9 +1289,9 @@ fn written_on_each_side_of_a_split_descriptor_table() -> bool {
         put.map_err(|error| error.kind())
     };
     let unshared = || {
-        let mut quiet = super::binding::spawn_quiet();
-        // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table. The roots of `scratch` and `other` cross the split: the thread reads through its table's copy of `scratch.root`, and the leader, which owns both roots, closes them in its own table. `local` and each state descriptor the thread opens are used and closed in the thread's table.
-        let alone = unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) } == 0;
+        let _quiet = super::binding::spawn_quiet();
+        // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
+        let alone = unsafe { libc::unshare(libc::CLONE_FILES) } == 0;
         alone.then(|| {
             let in_leader = |slot: &std::ffi::OsStr| found(&Path::new("/proc/self/fd").join(slot));
             let slot = |held: &std::fs::File| held.as_raw_fd().to_string();
@@ -1392,9 +1357,9 @@ fn written_where_another_directory_holds_the_roots_number() {
     put(&other.path().join("state/kept"), b"kept").unwrap();
     let made = |name: &'static str| move |dir: &Path| put(&dir.join(name), b"made");
     let replaced = || {
-        let mut quiet = super::binding::spawn_quiet();
+        let _quiet = super::binding::spawn_quiet();
         // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
-        let alone = unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) };
+        let alone = unsafe { libc::unshare(libc::CLONE_FILES) };
         let refused = std::io::Error::last_os_error();
         assert_eq!(
             alone, 0,
@@ -1758,10 +1723,10 @@ fn dropped_on_a_thread_with_a_descriptor_table_of_its_own() -> bool {
     let (number, numbered) = std::sync::mpsc::channel();
     let (place, placed) = std::sync::mpsc::channel::<()>();
     let unshared = move || {
-        let mut quiet = super::binding::spawn_quiet();
+        let _quiet = super::binding::spawn_quiet();
         let scratch = BuildScratch::new();
-        // SAFETY: On success, the calling thread uses and drops `scratch.root` in its private descriptor table. In the leader's table, `dup3` replaces the entry at the same number, and the leader closes the replacement.
-        if unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) } != 0 {
+        // SAFETY: `unshare(CLONE_FILES)` takes its flag by value. On success, `scratch.root` retains its descriptor in the calling thread's private table.
+        if unsafe { libc::unshare(libc::CLONE_FILES) } != 0 {
             return None;
         }
         number.send(scratch.root.as_raw_fd()).unwrap();
@@ -2613,7 +2578,6 @@ fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroin
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
-        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -4260,7 +4224,7 @@ fn a_retry_refuses_a_file_a_link_or_a_directory_at_the_marker_s_staging_name_and
         for draw in 0..2 {
             let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
             let (refused, steps) = match staging {
-                Staging::File => ("soak-store AlreadyExists", &[][..]),
+                Staging::File => ("soak-store AlreadyExists", &retirement()[..=MARKER_LINK]),
                 _ => ("the retirement marker's staging name is no file", &[][..]),
             };
             assert_eq!(drawn, Err(Cut::new(refused)), "{staging:?} {draw}");
@@ -5515,7 +5479,7 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         let field = ",pair:crate::storage::gate_fixture::own(),";
         assert_eq!(literal.matches(field).count(), 1, "{literal}");
     }
-    let attach = "letattached=attach_or_hold(&mutregistration,|registration|{bind(&self.host,self.lock,registration,requested(self.depth),pair,limits,)});";
+    let attach = "letattached=bind(&self.host,self.lock,&mutregistration,requested(self.depth),pair,limits,);";
     assert_eq!(started.concat().matches(attach).count(), 1, "{started:?}");
     assert!(!started.contains(&"gate_fixture"), "{started:?}");
     for body in [&start, &started] {
@@ -5562,41 +5526,6 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert_eq!(drawn.matches("pair").count(), 2, "{drawn}");
 }
 
-#[test]
-fn the_bound_rig_plans_under_the_budget_its_bench_holds() {
-    let (plan, scratch) = (plan(), BuildScratch::new());
-    let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
-    let env = crate::native::Environment::detached();
-    let own = crate::storage::gate_fixture::own();
-    let rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
-    let depth = plan.shape.values().table_depth;
-    let planned = |rig: &Spdk<'_, '_>| (rig.planner().table_depth, rig.planner().budget);
-    assert_eq!(planned(&rig), (depth, ENGINE_BUDGET));
-    let wider = Spdk {
-        budget: 1 << 30,
-        ..rig
-    };
-    assert_eq!(planned(&wider), (depth, 1 << 30));
-    drop(wider);
-    let mut bench = Bound {
-        sessions: Sessions::new(&mut lock),
-        env: &env,
-        arena: &arena,
-        serial: String::new(),
-        run: super::sim::RUN.to_owned(),
-        cycle: super::sim::CYCLE,
-        bytes: plan.shape.bytes,
-        depth,
-        budget: ENGINE_BUDGET,
-        unstopped: false,
-        io: None,
-        started: Vec::new(),
-    };
-    assert_eq!(bench.under(1 << 30).budget, 1 << 30);
-    assert_eq!(bench.budget, 1 << 30);
-}
-
 fn registration_refused(retained: bool) -> crate::native::RegistrationError {
     crate::native::RegistrationError {
         step: crate::native::RegistrationStep::SpdkRegister,
@@ -5630,7 +5559,6 @@ pub(crate) fn rig_under<'a, 'l>(
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
-        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -6107,48 +6035,6 @@ fn an_admitted_authority_s_pair_and_the_device_limits_reach_the_bind_step_throug
 }
 
 #[test]
-fn a_bind_step_that_refuses_parks_the_start_only_where_it_kept_its_controller() {
-    crate::exact_child::run(
-        "storage::device::spdk::hardware_tests::cell::device_tests::a_bind_step_that_refuses_parks_the_start_only_where_it_kept_its_controller",
-        std::time::Duration::from_secs(60),
-        a_refused_bind_step_with_and_without_a_kept_controller,
-    );
-}
-
-fn a_refused_bind_step_with_and_without_a_kept_controller() {
-    let started = |kept: bool| {
-        std::thread::spawn(move || {
-            let (plan, scratch) = (plan(), BuildScratch::new());
-            let lock = OwnerLock::acquire(scratch.path()).unwrap();
-            let arena = plan.shape.arena(TestPlatform::heap(4096));
-            let env = crate::native::Environment::detached();
-            let own = crate::storage::gate_fixture::own();
-            let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
-            let refused = rig.start_by(
-                (own, super::device::Medium::Canary),
-                |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
-                |_, _, registration, _, _, _| {
-                    if kept {
-                        std::mem::forget(registration.device_attached());
-                    }
-                    Err(crate::storage::SpdkAttachError::Connect)
-                },
-            );
-            let code = refused.err().map(|refused| refused.code);
-            (code, rig.registration.is_none(), rig.unstopped)
-        })
-    };
-    let clean = started(false).join().expect("a clean refusal returns");
-    assert_eq!(clean, (Some("Connect".to_owned()), true, false));
-    let kept = started(true);
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert!(
-        !kept.is_finished(),
-        "the start returned behind a bind step that kept its controller"
-    );
-}
-
-#[test]
 fn a_rig_s_own_limits_reach_the_bind_step_in_place_of_the_device_limits() {
     let (plan, scratch) = (plan(), BuildScratch::new());
     let lock = OwnerLock::acquire(scratch.path()).unwrap();
@@ -6307,39 +6193,6 @@ fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unreta
 }
 
 #[test]
-fn a_driver_start_clears_the_event_the_rig_kept_at_its_last_halt() {
-    let (plan, scratch) = (plan(), BuildScratch::new());
-    let lock = OwnerLock::acquire(scratch.path()).unwrap();
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
-    let env = crate::native::Environment::detached();
-    let own = crate::storage::gate_fixture::own();
-    let session = crate::storage::recovery::session_at(3, 0);
-    let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, own);
-    super::binding::head_form! {
-        use crate::storage::device::spdk::disk_tests::{SCRIPT, Scripted, refuse_submit_as_gone};
-        SCRIPT.take();
-        let limits = crate::storage::device::spdk::disk_tests::limits(4);
-        let mut gone = crate::storage::device::spdk::disk::SpdkDisk::<Scripted>::scripted(
-            "scripted:kept-event",
-            limits,
-        );
-        refuse_submit_as_gone(&mut gone);
-        super::device::held(&gone);
-        let kept = super::device::halted_event();
-        assert_eq!(kept, Some(crate::storage::ControllerEvent::Reset), "premise");
-    }
-    let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
-    let refused = rig.start_under(
-        &authority,
-        |_, _, _| Err(registration_refused(false)),
-        |_, _, _, _, _, _| panic!("the bind step runs behind a refused registration"),
-    );
-    let refused = refused.err().map(|refused| refused.code);
-    assert_eq!(refused.as_deref(), Some("registration"));
-    assert_eq!(super::device::halted_event(), None);
-}
-
-#[test]
 fn a_rig_is_idle_with_no_registration_standing_and_no_stop_unproven_and_the_owner_s_stop_reads_it()
 {
     let (plan, scratch) = (plan(), BuildScratch::new());
@@ -6465,64 +6318,6 @@ fn the_owner_s_stop_with_and_without_the_latch() {
             false => assert_eq!(again, Ok(()), "the lock is free behind the idle rig's stop"),
         }
     }
-}
-
-#[test]
-fn finish_ends_the_environment_ahead_of_the_arena_s_release_and_names_each_end_that_fails() {
-    use super::device::finish_by;
-    use crate::storage::PoolKind;
-    let plan = plan();
-    let unfinished = || Err("the environment stayed unfinished".to_owned());
-    let held = || Err("the arena stayed held".to_owned());
-    let rows = [
-        ("both end", Ok(()), Ok(()), true),
-        (
-            "the environment's end fails",
-            unfinished(),
-            unfinished(),
-            false,
-        ),
-        ("a buffer stays held", Ok(()), held(), false),
-        ("the kernel refuses the unmap", Ok(()), held(), true),
-    ];
-    for (row, end, finished, unmaps) in rows {
-        let platform = TestPlatform::heap(4096);
-        let log = platform.log();
-        if row == "the kernel refuses the unmap" {
-            platform.fail_at(Fail {
-                op: Op::Unmap,
-                ordinal: 1,
-                code: crate::storage::os::OsCode(libc::EBUSY),
-                region: None,
-            });
-        }
-        let arena = plan.shape.arena(platform);
-        if row == "a buffer stays held" {
-            std::mem::forget(arena.acquire(PoolKind::ReceiveWrite).unwrap());
-        }
-        let mut ends = Vec::new();
-        let pair = (crate::native::Environment::detached(), arena);
-        let found = finish_by(pair, |env| {
-            ends.push(log.calls(Op::Unmap).len());
-            drop(env);
-            end
-        });
-        let unmapped = !log.calls(Op::Unmap).is_empty();
-        assert_eq!(
-            (found, ends, unmapped),
-            (finished, vec![0], unmaps),
-            "(the finish, the unmap calls at each end of the environment, an unmap call behind it), {row}"
-        );
-    }
-    let device = include_str!("device.rs");
-    let finish = &device[device.find("pub(crate) fn finish(").unwrap()..];
-    let finish = &finish[..finish.find("\n}\n").unwrap()];
-    let body = finish.split_once(" {\n").map(|(_, body)| body);
-    assert_eq!(
-        body,
-        Some("    finish_by((env, arena), unbound)"),
-        "{finish}"
-    );
 }
 
 /// Each source module of `mod.rs` is `pub(super)` and each test module private, and each item a sibling owner names
@@ -7045,64 +6840,6 @@ fn a_reset_that_keeps_a_directory_refuses_it_at_its_target_s_name_and_below_its_
     assert!(gone, "premise: the reset reaches the directory");
 }
 
-/// When the kept directory is the reset's target, a parent of the target, or the fixture's root, `renewed_keeping` returns the single line `<kept path>: the walk keeps this directory` and preserves every fixture entry.
-#[test]
-fn a_reset_whose_path_runs_through_the_kept_directory_names_it_and_changes_no_entry_of_the_fixture()
-{
-    let scratch = BuildScratch::new();
-    let (root, held) = (scratch.path().to_owned(), scratch.anchored());
-    for dir in ["kept", "kept/record", "outer", "outer/kept"] {
-        std::fs::create_dir(held.join(dir)).unwrap();
-    }
-    for file in ["kept/record/made", "kept/file", "outer/kept/file"] {
-        put(&held.join(file), b"made").unwrap();
-    }
-    let top = BuildScratch::directory(&held.join("kept")).unwrap();
-    let nested = BuildScratch::directory(&held.join("outer/kept")).unwrap();
-    let whole = entries(&held);
-    assert_eq!(whole.len(), 7, "premise: the fixture's seven entries");
-    let rows: [(&str, bool, &std::fs::File, Option<&str>); 10] = [
-        ("kept/record", false, &top, Some("kept")),
-        ("kept/file", false, &top, Some("kept")),
-        ("kept/fresh/below", true, &top, Some("kept")),
-        ("kept/record", true, &top, Some("kept")),
-        ("kept", false, &top, Some("kept")),
-        ("kept", true, &top, Some("kept")),
-        ("outer/kept/file", false, &nested, Some("outer/kept")),
-        ("outer/kept/fresh", true, &nested, Some("outer/kept")),
-        ("kept/record", false, &scratch.root, None),
-        ("fresh", true, &scratch.root, None),
-    ];
-    let mut unheld = Vec::new();
-    for (below, made, kept, named) in rows {
-        let left = scratch.renewed_keeping(&root.join(below), made, kept);
-        let named = named.map_or_else(|| root.clone(), |named| root.join(named));
-        let line = format!("{}: the walk keeps this directory", named.display());
-        let found = (left, entries(&held));
-        if found != (vec![line.clone()], whole.clone()) {
-            let (left, tree) = found;
-            let names = |tree: &Entries| -> Vec<PathBuf> {
-                let below = |(path, _): &(PathBuf, _)| path.strip_prefix(&held).unwrap().to_owned();
-                tree.iter().map(below).collect()
-            };
-            unheld.push(format!(
-                "a reset of {below:?}, made {made}: the lines {left:?} for {line:?}, and the fixture's entries {:?} for {:?}",
-                names(&tree),
-                names(&whole)
-            ));
-        }
-    }
-    let none = Vec::<String>::new();
-    assert_eq!(unheld, none, "the rows that do not hold");
-    let left = scratch.renewed_keeping(&root.join("outer/kept/file"), false, &top);
-    assert_eq!(left, none, "a reset whose path meets no kept directory");
-    let gone = absent(&held.join("outer/kept/file"));
-    assert!(
-        gone,
-        "premise: a reset beside the kept directory removes its target"
-    );
-}
-
 /// On drop, including during unwinding, `Rebound` attempts to restore `number` from `own`.
 struct Rebound {
     number: std::os::fd::RawFd,
@@ -7591,12 +7328,12 @@ fn a_walk_whose_admitted_directory_s_name_and_descriptor_take_another_directory_
  {
     use std::os::fd::AsRawFd;
     let rows = [
-        (Walked::Removal, "state/deeper/target", Some("deeper")),
-        (Walked::Removal, "state", None),
-        (Walked::Creation, "fresh/below/last", Some("below")),
-        (Walked::Cleanup, "", None),
+        (Walked::Removal, "state/deeper/target"),
+        (Walked::Removal, "state"),
+        (Walked::Creation, "fresh/below/last"),
+        (Walked::Cleanup, ""),
     ];
-    for (walked, below, third) in rows {
+    for (walked, below) in rows {
         let row = format!("{walked:?} of {below:?}");
         let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
         let (root, held) = (scratch.path().to_owned(), scratch.anchored());
@@ -7662,8 +7399,13 @@ fn a_walk_whose_admitted_directory_s_name_and_descriptor_take_another_directory_
         };
         let entered = ["beside", "deeper", "below"].into_iter().find(read);
         let entered = entered.unwrap_or_else(|| panic!("the directory of the third read, {row}"));
-        let named = third.is_none_or(|third| third == entered);
-        assert!(named, "the third read is of {entered:?}, {row}");
+        let named = match (walked, below) {
+            (Walked::Removal, "state/deeper/target") => Some("deeper"),
+            (Walked::Creation, _) => Some("below"),
+            _ => None,
+        };
+        let third = named.is_none_or(|named| named == entered);
+        assert!(third, "the third read is of {entered:?}, {row}");
         let another = "the descriptor names another directory than the one admitted";
         let traded = format!("the admitted directory {name:?}: {another}");
         let line = match walked {
@@ -7695,15 +7437,15 @@ fn a_walk_whose_admitted_directory_s_name_reads_as_a_mount_point_or_moves_behind
  {
     use std::os::fd::AsRawFd;
     let walks = [
-        (Walked::Removal, "state/deeper/target", Some("deeper")),
-        (Walked::Removal, "state", None),
-        (Walked::Creation, "fresh/below/last", Some("below")),
-        (Walked::Cleanup, "", None),
+        (Walked::Removal, "state/deeper/target"),
+        (Walked::Removal, "state"),
+        (Walked::Creation, "fresh/below/last"),
+        (Walked::Cleanup, ""),
     ];
     let rows = walks
         .into_iter()
         .flat_map(|walk| [(walk, true), (walk, false)]);
-    for ((walked, below, third), bound) in rows {
+    for ((walked, below), bound) in rows {
         let row = format!("{walked:?} of {below:?}, a mount at the name: {bound}");
         let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
         let (root, held) = (scratch.path().to_owned(), scratch.anchored());
@@ -7772,8 +7514,13 @@ fn a_walk_whose_admitted_directory_s_name_reads_as_a_mount_point_or_moves_behind
         };
         let entered = ["beside", "deeper", "below"].into_iter().find(read);
         let entered = entered.unwrap_or_else(|| panic!("the directory of the third read, {row}"));
-        let named = third.is_none_or(|third| third == entered);
-        assert!(named, "the third read is of {entered:?}, {row}");
+        let named = match (walked, below) {
+            (Walked::Removal, "state/deeper/target") => Some("deeper"),
+            (Walked::Creation, _) => Some("below"),
+            _ => None,
+        };
+        let third = named.is_none_or(|named| named == entered);
+        assert!(third, "the third read is of {entered:?}, {row}");
         let why = match bound {
             true => "a file system boundary, a mount point",
             false => "the name holds another entry than the opened directory",
@@ -8037,211 +7784,70 @@ fn a_walk_whose_root_or_admitted_descriptor_reaches_its_directory_through_anothe
     super::binding_tests::in_namespaces(id, what, viewed_through_another_mount);
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Rebind {
-    Read(u32),
-    Held { of: u32, at: u32 },
-    Stored,
-}
-
 fn viewed_through_another_mount() -> Result<(), String> {
-    use std::os::fd::AsRawFd;
     bind_admitted()?;
-    let of_root = "the root's descriptor reaches its directory across a mount";
-    let below_root = "the descriptor reaches the directory across a mount";
-    let of_admitted = format!("the admitted directory \"state\": {below_root}");
-    let (first, second) = (Rebind::Held { of: 0, at: 1 }, Rebind::Held { of: 1, at: 2 });
-    let rows: [(Entry, Rebind, &str, &str, &str); 12] = [
-        (Entry::Reset, Rebind::Read(0), "state", "", of_root),
-        (Entry::Cleanup, Rebind::Read(0), "", "", of_root),
-        (Entry::Sentinel, Rebind::Read(0), "fresh", "", of_root),
-        (Entry::Reset, Rebind::Read(1), "state", "state", below_root),
-        (Entry::Cleanup, Rebind::Read(1), "", "state", below_root),
-        (Entry::Reset, Rebind::Stored, "state", "", of_root),
-        (Entry::Cleanup, Rebind::Stored, "", "", of_root),
-        (Entry::Sentinel, Rebind::Stored, "fresh", "", of_root),
-        (Entry::Reset, first, "state", "state", of_root),
-        (Entry::Cleanup, first, "", "state", of_root),
-        (
-            Entry::Reset,
-            second,
-            "state/deeper",
-            "state/deeper",
-            &of_admitted,
-        ),
-        (Entry::Cleanup, second, "", "state/deeper", &of_admitted),
+    let rows = [
+        (Entry::Reset, true),
+        (Entry::Cleanup, true),
+        (Entry::Sentinel, true),
+        (Entry::Reset, false),
+        (Entry::Cleanup, false),
     ];
     let mut unheld = Vec::new();
-    for (entry, rebind, below, named, why) in rows {
-        let outer = BuildScratch::new();
-        let scratch = BuildScratch::made(outer.path(), "cell-store");
-        let (other, root) = (BuildScratch::new(), scratch.path().to_owned());
-        std::fs::create_dir_all(root.join("state/deeper")).unwrap();
-        put(&root.join("state/deeper/kept"), b"kept").unwrap();
-        let (rooted, at) = match rebind {
-            Rebind::Read(at) => (at == 0, at),
-            Rebind::Held { of, at } => (of == 0, at),
-            Rebind::Stored => (true, 0),
-        };
-        let source = match rooted {
+    for (entry, of_root) in rows {
+        let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+        let root = scratch.path().to_owned();
+        std::fs::create_dir(root.join("state")).unwrap();
+        put(&root.join("state/kept"), b"kept").unwrap();
+        let source = match of_root {
             true => root.clone(),
             false => root.join("state"),
         };
         let view = other.path().join("view");
         std::fs::create_dir(&view).unwrap();
-        let view = View::at(&view);
-        let bound = view.bind(outer.path());
-        bound.unwrap_or_else(|error| panic!("the view's bind mount: {error}"));
-        let viewed = (view.over).join(source.strip_prefix(outer.path()).unwrap());
-        let through = BuildScratch::directory(&viewed).unwrap();
-        let named_at = BuildScratch::located(&source).unwrap();
+        bind(&source, &view).unwrap_or_else(|error| panic!("the view's bind mount: {error}"));
+        let through = BuildScratch::directory(&view).unwrap();
+        let named = BuildScratch::located(&source).unwrap();
         let mount = |dir: &std::fs::File| super::device::mount_id(dir).ok();
-        let same = BuildScratch::identity(&through) == BuildScratch::identity(&named_at);
-        let apart = mount(&through).is_some() && mount(&through) != mount(&scratch.root);
-        let inside = super::owner::mount_root(&through).ok() == Some(false);
-        let premise = same && apart && inside && mount(&named_at) == mount(&scratch.root);
+        let same = BuildScratch::identity(&through) == BuildScratch::identity(&named);
+        let apart = mount(&through) != mount(&scratch.root);
+        let premise = same && apart && mount(&named) == mount(&scratch.root);
+        let at = u32::from(!of_root);
         let whole = Some(entries(&root));
-        let rebound = |number: std::os::fd::RawFd| {
-            let numbered = Path::new("/proc/thread-self/fd").join(number.to_string());
-            let held = std::fs::metadata(numbered)?;
-            if Ok((held.dev(), held.ino())) != BuildScratch::identity(&through) {
-                let premise = "premise: the number names the directory that the view shows";
-                return Err(std::io::Error::other(premise));
-            }
-            // SAFETY: `dup3` takes both descriptors and its flags by value, and `through` is open across the call. The check above found `number` open on the directory that `through` views. On success, `number` names that directory through the view's mount, and the `File` of the walk or of the fixture that held `number` still owns it.
-            match unsafe { libc::dup3(through.as_raw_fd(), number, libc::O_CLOEXEC) } {
-                placed if placed == number => Ok(()),
-                _ => Err(std::io::Error::last_os_error()),
-            }
-        };
-        let (calls, handed) = (Cell::new(0), Cell::new(None));
-        let rebinding = |dir: &std::fs::File| {
-            let mounted = super::owner::mount_root(dir)?;
-            let read = calls.replace(calls.get() + 1);
-            match rebind {
-                Rebind::Read(at) if read == at => rebound(dir.as_raw_fd())?,
-                Rebind::Held { of, .. } if read == of => handed.set(Some(dir.as_raw_fd())),
-                Rebind::Held { at, .. } if read == at => rebound(handed.get().unwrap())?,
-                _ => {}
-            }
-            Ok(mounted)
-        };
-        let restored = matches!(rebind, Rebind::Stored).then(|| {
-            let number = scratch.root.as_raw_fd();
-            let own = scratch.root.try_clone().unwrap();
-            rebound(number).unwrap_or_else(|error| panic!("the stored root's rebind: {error}"));
-            Rebound { number, own }
-        });
+        let calls = Cell::new(0);
+        // SAFETY: The case permits subsequent uses of any descriptor rebound by `swapping` to access the view's directory.
+        let swapped = unsafe { swapping(&through, at, &calls) };
         let left = match entry {
-            Entry::Reset => scratch.renewed_under(&root.join(below), false, &rebinding),
-            Entry::Cleanup => scratch.walked(scratch.device, &rebinding, Walk::new()),
+            Entry::Reset => scratch.renewed_under(&root.join("state"), false, &swapped),
+            Entry::Cleanup => scratch.walked(scratch.device, &swapped, Walk::new()),
             Entry::Sentinel => {
-                let kept = kept_below_under(&scratch, Path::new(below), &rebinding);
+                let kept = kept_below_under(&scratch, Path::new("fresh"), &swapped);
                 kept.err().into_iter().collect()
             }
         };
-        drop(restored);
-        let named = match named {
-            "" => root.clone(),
-            named => root.join(named),
+        let line = match of_root {
+            true => format!(
+                "{}: the root's descriptor reaches its directory across a mount",
+                root.display()
+            ),
+            false => format!(
+                "{}: the descriptor reaches the directory across a mount",
+                root.join("state").display()
+            ),
         };
-        let line = format!("{}: {why}", named.display());
         let tree = root.is_dir().then(|| entries(&root));
         let found = (premise, left, calls.get(), tree);
         let stood = (true, vec![line], at + 1, whole);
-        let unbound = view.unbind();
-        unbound.unwrap_or_else(|error| panic!("the view's unmount: {error}"));
+        unbind(&view).unwrap_or_else(|error| panic!("the view's unmount: {error}"));
         if found != stood {
             unheld.push(format!(
-                "{entry:?} of {below:?}, {rebind:?}: the premise, the lines, the mount reads and the tree {found:?} for {stood:?}"
+                "{entry:?}, the root's descriptor rebound: {of_root}: the premise, the lines, the mount reads and the tree {found:?} for {stood:?}"
             ));
         }
     }
     let none = Vec::<String>::new();
     assert_eq!(unheld, none, "the rows that do not hold");
-    let held = Cell::new(None);
-    let failing = std::panic::AssertUnwindSafe(|| {
-        let (source, other) = (BuildScratch::new(), BuildScratch::new());
-        let over = other.path().join("view");
-        std::fs::create_dir(&over).unwrap();
-        let view = View::at(&over);
-        view.bind(source.path()).unwrap();
-        held.set(Some(other.path().to_owned()));
-        panic!("premise: the case fails while its view is bound");
-    });
-    let failed = std::panic::catch_unwind(failing).is_err();
-    let held = held.take().filter(|_| failed);
-    let held = held.expect("premise: the panic stands behind the view's bind mount");
-    assert!(
-        absent(&held),
-        "the fixture that holds the view's mount point, behind the panic"
-    );
-    let (source, other) = (BuildScratch::new(), BuildScratch::new());
-    let (under, aside) = (other.path().join("under"), other.path().join("aside"));
-    let over = under.join("view");
-    std::fs::create_dir_all(&over).unwrap();
-    let mounted = || {
-        let over = BuildScratch::directory(&over);
-        let mounted = over.and_then(|over| super::owner::mount_root(&over));
-        mounted.map_err(|error| error.kind())
-    };
-    let view = View::at(&over);
-    view.bind(source.path()).unwrap();
-    let twice = view.bind(source.path()).map_err(|error| error.to_string());
-    let holds = Err("the view holds a bind mount".to_owned());
-    assert_eq!(twice, holds, "a second bind of a bound view");
-    std::fs::rename(&under, &aside).unwrap();
-    let unnamed = view.unbind().map_err(|error| error.kind());
-    std::fs::rename(&aside, &under).unwrap();
-    let lost = Err(std::io::ErrorKind::NotFound);
-    assert_eq!(
-        (unnamed, mounted()),
-        (lost, Ok(true)),
-        "premise: an unmount fails while the view's path names no entry, and the mount stands"
-    );
-    let again = view.unbind().map_err(|error| error.kind());
-    assert_eq!(
-        (again, mounted()),
-        (Ok(()), Ok(false)),
-        "the unmount behind the failed one, and the mounts left at the view's path"
-    );
     Ok(())
-}
-
-/// If `bound` is true, `View` attempts to unmount `over` before the earlier-declared fixture drops, including during unwinding.
-struct View<'p> {
-    over: &'p Path,
-    bound: Cell<bool>,
-}
-
-impl<'p> View<'p> {
-    fn at(over: &'p Path) -> Self {
-        let bound = Cell::new(false);
-        Self { over, bound }
-    }
-
-    fn bind(&self, source: &Path) -> std::io::Result<()> {
-        if self.bound.get() {
-            return Err(std::io::Error::other("the view holds a bind mount"));
-        }
-        bind(source, self.over)?;
-        self.bound.set(true);
-        Ok(())
-    }
-
-    fn unbind(&self) -> std::io::Result<()> {
-        if self.bound.get() {
-            unbind(self.over)?;
-            self.bound.set(false);
-        }
-        Ok(())
-    }
-}
-
-impl Drop for View<'_> {
-    fn drop(&mut self) {
-        let _ = self.unbind();
-    }
 }
 
 #[test]
@@ -8255,7 +7861,7 @@ fn a_walk_whose_directory_is_bound_at_its_vacated_name_behind_a_mount_read_is_re
     super::binding_tests::in_namespaces(id, what, bound_at_the_vacated_name);
 }
 
-pub(super) fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
+fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     let (source, over) = (path(source), path(over));
@@ -8267,7 +7873,7 @@ pub(super) fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
     }
 }
 
-pub(super) fn unbind(over: &Path) -> std::io::Result<()> {
+fn unbind(over: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let over = std::ffi::CString::new(over.as_os_str().as_bytes()).unwrap();
     // SAFETY: `over` is NUL-terminated and outlives the call.
@@ -8277,7 +7883,7 @@ pub(super) fn unbind(over: &Path) -> std::io::Result<()> {
     }
 }
 
-pub(super) fn bind_admitted() -> Result<(), String> {
+fn bind_admitted() -> Result<(), String> {
     let probe = BuildScratch::new();
     let (source, over) = (
         probe.anchored().join("source"),
@@ -8368,9 +7974,9 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
     let viewed = (Walked::Removal, "state", flat, 1, first("state"));
     let rows = rows.into_iter().map(|row| (row, false));
     let mut unheld = Vec::new();
-    for ((walked, below, files, at, tail), rebinds) in rows.chain([(viewed, true)]) {
+    for ((walked, below, files, at, tail), view) in rows.chain([(viewed, true)]) {
         let row = format!(
-            "{walked:?} of {below:?} over {files:?}, bound at read {at}, the read's descriptor rebound through the mount: {rebinds}"
+            "{walked:?} of {below:?} over {files:?}, bound at read {at}, the read's descriptor rebound through the mount: {view}"
         );
         let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
         let (root, held) = (scratch.path().to_owned(), scratch.anchored());
@@ -8383,7 +7989,7 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
             None => "fresh",
         };
         let (from, to) = (held.join(name), other.anchored().join("moved"));
-        let (calls, view) = (Cell::new(0), View::at(&from));
+        let (calls, bound) = (Cell::new(0), Cell::new(false));
         let stood = std::cell::RefCell::new(Entries::new());
         let binding = |dir: &std::fs::File| {
             let mounted = super::owner::mount_root(dir)?;
@@ -8391,8 +7997,9 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
                 *stood.borrow_mut() = entries(&from);
                 state::aside(&from, &to)?;
                 std::fs::create_dir(&from)?;
-                view.bind(&to)?;
-                if rebinds {
+                bind(&to, &from)?;
+                bound.set(true);
+                if view {
                     let (through, number) = (BuildScratch::directory(&from)?, dir.as_raw_fd());
                     // SAFETY: `through` holds the bound directory open through the mount. On success, `dup3` atomically replaces `dir`'s descriptor with that view; the walk's `File` retains ownership of `number`.
                     let placed =
@@ -8410,11 +8017,10 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
             Walked::Cleanup => scratch.walked(scratch.device, &binding, Walk::new()),
         };
         assert!(
-            view.bound.get(),
+            bound.get(),
             "premise: the reader bound the directory, {row}: {left:?}"
         );
-        let unbound = view.unbind();
-        unbound.unwrap_or_else(|error| panic!("the unmount, {row}: {error}"));
+        unbind(&from).unwrap_or_else(|error| panic!("the unmount, {row}: {error}"));
         let line = format!("{}/{tail}", root.display());
         let stood = stood.into_inner().into_iter().map(|(path, bytes)| {
             let path = to.join(path.strip_prefix(&from).unwrap());

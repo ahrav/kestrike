@@ -3,7 +3,6 @@
 //! `run` refuses a FILE longer than `FILE_MAX_BYTES`, which is 1 MiB.
 //!
 //! `run` returns the exit status: 0 once `tape::write` has written and flushed the whole tape.
-//! `--help` returns 0 behind its text on standard output, and 3 where that write returns an error.
 //! The status is 1 for a workload file `run` cannot read or refuses, and for a seed outside `seeds`.
 //! A run that exits 1 or 2 leaves standard output empty.
 //! The status is 3 where writing the tape or duplicating standard output returns an error; standard
@@ -27,11 +26,6 @@ const FILE_MAX_BYTES: u64 = 1 << 20;
 const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N
        measure-tape fio-job --workload FILE
        measure-tape fio-shape-job --workload FILE --shape FILE --devices FILE
-       measure-tape --help
---help prints this text on standard output and exits 0, or 3 where that write returns an error.
-A usage fault prints its cause and the usage lines of its subcommand on standard error.
-On the measurement road this tool stands first, ahead of measure-composed:
-docs/agents/tools.md, section The measurement road.
 A workload, shape or devices file is read up to 1 MiB; a larger file is refused with exit 1.
 Exit 0 once the tape is written whole. Exit 1 for a workload file refused or unread and for a seed
 outside the file's seeds, with standard output empty. Exit 2 for a usage fault or a target other
@@ -89,13 +83,20 @@ durations.saturation_s uncapped. It exits 1 for a shape or devices file refused 
 above 2^63 - 1 bytes, the largest size fio reads, a buffer_bytes that is 0, no multiple of 4,096,
 above 2,147,418,112 bytes or no divisor of the span, a
 read_commands of 0, a table_depth - read_commands below 1, and a workload whose raw_flush is true.
-fio-shape-job prints that job file with each device's name as its filename, for reading. One
-program starts the job: measure-judge fio-run with --shape and --devices in the place of --device
-opens each device, holds it, writes the job file with the name of each held descriptor in the
-place of the device's name and starts fio, so fio opens the devices that fio-run admitted; the
-usage text of measure-judge states that run and its receipt. The run overwrites every device the
-devices file names: the prefill writes each device's whole span and the write rate writes over it.
-Each name is a disposable device with nothing else using it.
+JOBFILE of the command below is the path of the file that holds the fio-shape-job text, with ./
+ahead of it or as an absolute path, so that fio reads no option and no standard input in it.
+fio truncates the file it is given under --output before it reads the job file, so the operator
+names a new regular file in a directory the operator controls, and no path that resolves to a
+device, to the workload, shape or devices file, or to a file to keep. fio runs the job file with no
+--filename: each job names its own device. The run overwrites every device the devices file names:
+the prefill writes each device's whole span and the write rate writes over it. Each name is a
+disposable device with nothing else using it. fio-shape-job and measure-judge fio-shape read the
+names alone, and fio opens a name that is no absolute path from the directory it starts in. Before
+fio runs, the operator verifies on its host each device's identity, that nothing else uses it and
+that no two share a block, and then runs
+  fio --size=BYTES --output-format=json --output='OUTPUT' 'JOBFILE'
+Each name stays bound to the same verified disposable device, with nothing else using it, until fio
+exits.
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no
 exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
 SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservation of
@@ -118,17 +119,8 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         arguments,
     ) {
         Ok(found) => found,
-        Err(_) if input::helps(std::env::consts::OS, std::env::consts::ARCH, args) => {
-            return match writeln!(io::stdout(), "{USAGE}") {
-                Ok(()) => 0,
-                Err(error) => {
-                    let _ = writeln!(err, "{NAME}: the usage text is not written whole: {error}");
-                    3
-                }
-            };
-        }
         Err(reason) => {
-            let _ = write!(err, "{}", input::fault(NAME, USAGE, args, &reason));
+            let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
             return 2;
         }
     };

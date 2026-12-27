@@ -481,26 +481,6 @@ fn a_dry_run_refuses_a_tape_whose_key_names_two_classes_or_whose_new_key_is_out_
 }
 
 #[test]
-fn plan_refuses_a_workload_whose_restart_span_is_above_its_steady_phase_in_measure_pair_s_words() {
-    let scratch = Scratch::new("measure-drive-span");
-    let span = "\"restart_span_s\": 2";
-    assert_eq!(WORKLOAD.matches(span).count(), 1);
-    for (seconds, taken) in [(1, true), (2, true), (3, false)] {
-        let text = WORKLOAD.replacen(span, &format!("\"restart_span_s\": {seconds}"), 1);
-        let workload = written(&scratch.0, &format!("span-{seconds}.json"), &text);
-        let made = plan(&workload, OsStr::new("case"));
-        let refusal = format!(
-            "{workload:?}: the workload file's restart_span_s is above its steady_s, so its tape \
-             would hold open rows that no steady phase reads"
-        );
-        match taken {
-            true => assert!(made.is_ok(), "{seconds}: {made:?}"),
-            false => assert_eq!(made, Err(refusal), "{seconds}"),
-        }
-    }
-}
-
-#[test]
 fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the_same_bytes() {
     let scratch = Scratch::new("measure-drive");
     let workload = written(&scratch.0, "workload.json", WORKLOAD);
@@ -538,7 +518,7 @@ fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the
     // Its `patches` states that the command's program linked no native install.
     let built = cfg!(debug_assertions);
     let run = format!(
-        "\",\"run\":\"dry-1\",\"members\":{{\"stand_in\":1}},\"zero_unix_us\":0,\"patches\":null,\
+        "\",\"run\":\"dry-1\",\"members\":{{}},\"zero_unix_us\":0,\"patches\":null,\
          \"caller\":\"polling\",\"debug_assertions\":{built}}}"
     );
     assert!(lines[0].ends_with(&run), "{}", lines[0]);

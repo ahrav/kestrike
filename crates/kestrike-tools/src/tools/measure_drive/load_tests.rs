@@ -20,7 +20,7 @@ fn sized(bodies: &[u64], population: usize) -> String {
          \"large_object_bytes\": {largest}, \"volume_gib\": 1, \"population_objects\": \
          {population}, \"keys\": \"uniform\"}},\n \"rates\": {{\"concurrency\": 3, \
          \"requests_per_second\": 30, \"miss_share\": 0, \"raw_flush\": false}},\n \
-         \"durations\": {{\"steady_s\": 1, \"saturation_s\": 1, \"restart_span_s\": 1, \
+         \"durations\": {{\"steady_s\": 1, \"saturation_s\": 1, \"restart_span_s\": 2, \
          \"refill_cap_s\": 1}},\n \"seeds\": [1, 2]\n}}\n"
     )
 }
