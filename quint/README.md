@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,041 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,049 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -675,7 +675,22 @@ suspicion gray, and a window with no heartbeat or an unobserved close reads
 it gray. The free scheduler varies the local kind, the counted gray vote and a
 second observer class independently, and a counted declared vote where two
 votes stand, the count the verdict's quorum rule passes before it reads vote
-kinds. `HealthyWindowNeverDeclares`,
+kinds. It also varies the observer's self-suspicion (`healthy`), its own health
+bit (`held`) and, where the kind reads declared, two declared peers
+(`declarations`). The health bit bars no nomination: `witnessHeldNominatesSilent`
+and `witnessHeldNominatesDeclared` reach the nomination of a silent and of a
+declared peer by an observer whose own bit is false. It counts as one
+declaration toward the brake of three, under which a declared kind reads gray:
+`witnessBrakedByOwnDeclaration` reaches the gray refusal beside two declared
+peers. `NominationNeedsHearing`, `NominationNeedsTrustedClock`,
+`NominationNeedsQuorum` and `BrakedDeclarationNeedsSecondClass` hold, and four
+controls break them for an observer whose own bit is false: a verdict that
+lets a self-suspecting observer nominate, one that passes an untrusted clock,
+one that takes one vote for a quorum, and a brake that leaves the observer's
+own declaration out. The detector decides how many declarations stand and
+whether the observer suspects itself, and its rule that a declared vote counts
+toward no quorum beside a silent suspicion lies outside the model, with
+the rules named below. `HealthyWindowNeverDeclares`,
 `DeclaredNeedsOnsetCount` and `GrayNominationHasSecondClass` hold: a gray kind
 or a counted gray vote nominates only with a second class, and declared or
 silent evidence nominates on one. Controls break the first by counting a
@@ -744,9 +759,10 @@ windows.
 close of a window that admitted a heartbeat and no healthy one. A control
 breaks it by reading a held declaration declared at an unobserved close. A
 nomination
-reads the last window close's reading. The host detector's DECLARED-FRESH and
-DECLARED-BRAKE rules, which read declared evidence gray after a healthy
-heartbeat and under correlated declarations, and its SELF-SUSPICION exemption
+reads the last window close's reading. The host detector's DECLARED-FRESH
+rule, which reads declared evidence gray after a healthy heartbeat, its count
+of the declarations that stand for DECLARED-BRAKE, which the model takes as
+evidence, and its SELF-SUSPICION exemption
 of fresh and recovering declarations lie outside the model: after a healthy
 heartbeat the model still nominates on the last close's declared reading,
 where the host detector refuses. Its DECLARED-CONFIRMED rule lies outside the

@@ -5,8 +5,12 @@ use crate::failover::zone_loop::plan::{Step, Survey, Unit};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 
 use super::actuate::{Cell, take_over};
+use super::observe::S;
 use super::survey::state_of;
+use super::takeover_fence::{FRESH_US, nominating};
 use super::units::slot_host;
+
+const TICK_US: u64 = 10 * S;
 
 type Row = (ShardState, Option<Blocker>);
 
@@ -471,4 +475,87 @@ fn a_successor_at_the_unhealthy_count_on_a_full_volume_loses_its_attach_to_a_hos
         standby.is_some_and(|host| host != named && host != successor)
     };
     cell.run_until(8, succeeded);
+}
+
+fn nominated(cell: &mut Cell) -> Survey {
+    let entry = nominating(&cell.shard(1), FRESH_US);
+    let survey = cell.survey_of(|number| match number {
+        3 => vec![entry],
+        _ => Vec::new(),
+    });
+    cell.actuate(&survey);
+    cell.after_actuate();
+    survey
+}
+
+fn silent(survey: &Survey) -> Vec<u32> {
+    survey.silent().iter().map(|shard| shard.get()).collect()
+}
+
+fn first_silent(cell: &mut Cell, number: u32, ticks: usize) -> Option<u64> {
+    for _ in 0..ticks {
+        let at_us = cell.now_us;
+        if silent(&nominated(cell)).contains(&number) {
+            return Some(at_us);
+        }
+    }
+    None
+}
+
+#[test]
+fn a_standby_at_the_count_whose_nomination_stands_keeps_its_role_for_one_takeover_s_bound() {
+    use crate::failover::zone_loop::UNWAITED;
+    let mut cell = ring(2);
+    declare(&mut cell, &[2, 3], Health::Unhealthy);
+    let started_us = cell.now_us;
+    let counted_us = started_us + 2 * TICK_US;
+    assert_eq!(
+        first_silent(&mut cell, 2, 3),
+        Some(counted_us),
+        "H2 nominates nothing: its third unhealthy report names it silent for shard 2"
+    );
+    let bound_us = cell.bounds.fence_us() + cell.bounds.silent_us();
+    assert_eq!(
+        bound_us,
+        960 * S,
+        "three detach settles of 300 s and one silent window of 60 s"
+    );
+    assert!(
+        cell.volume(1).ended(host(2)),
+        "H3's nomination ended the owner's attach"
+    );
+    let past_us = counted_us + bound_us + TICK_US;
+    assert_eq!(
+        first_silent(&mut cell, 1, 120),
+        Some(past_us),
+        "H3 keeps its role from its third unhealthy report to the first survey past the bound"
+    );
+    assert_eq!(standbys(&cell)[0], Some(3));
+    cell.run_until(20, |cell| standbys(cell)[0].is_some_and(|named| named != 3));
+
+    let mut taken = ring(2);
+    declare(&mut taken, &[2, 3], Health::Unhealthy);
+    let marked = |cell: &Cell| cell.volume(1).deposed(host(2)).is_some();
+    let mut reserved = Vec::new();
+    for _ in 0..90 {
+        let survey = nominated(&mut taken);
+        reserved.extend(steps(&survey).into_iter().filter(|&shard| shard == 1));
+        if marked(&taken) {
+            break;
+        }
+    }
+    assert!(marked(&taken), "the fence marks the owner inside the bound");
+    assert_eq!(silent(&nominated(&mut taken)), [0u32; 0]);
+    assert_eq!(take_over(&taken, 1), host(3));
+
+    let mut unwaited = ring(2);
+    declare(&mut unwaited, &[2, 3], Health::Unhealthy);
+    UNWAITED.set(true);
+    let counted = first_silent(&mut unwaited, 1, 3);
+    UNWAITED.set(false);
+    assert_eq!(
+        counted,
+        Some(unwaited.now_us - TICK_US),
+        "the control with no wait names H3 silent at its third unhealthy report"
+    );
 }

@@ -198,6 +198,13 @@
 {"family": "detect", "name": "detect-safety-restart-after-declared", "after": "detect-mutant-declared-kept-on-healthy"},
 {"family": "detect", "name": "detect-mutant-empty-window-declares-behind-reattempt", "after": "detect-safety-restart-after-declared"},
 {"family": "join", "name": "join-coverage-preserve-mutant-acknowledged-entry-stays-live", "after": "join-coverage-preserve-mutant-fallback-before-page-fence"},
-{"family": "preserve", "name": "preserve-mutant-total-eviction-behind-a-fenced-crash", "after": "preserve-mutant-total-eviction"}
+{"family": "preserve", "name": "preserve-mutant-total-eviction-behind-a-fenced-crash", "after": "preserve-mutant-total-eviction"},
+{"family": "detect", "name": "detect-reach-witnessHeldNominatesSilent", "after": "detect-mutant-empty-window-declares-behind-reattempt"},
+{"family": "detect", "name": "detect-reach-witnessHeldNominatesDeclared", "after": "detect-reach-witnessHeldNominatesSilent"},
+{"family": "detect", "name": "detect-reach-witnessBrakedByOwnDeclaration", "after": "detect-reach-witnessHeldNominatesDeclared"},
+{"family": "detect", "name": "detect-mutant-suspecting-observer-nominates", "after": "detect-reach-witnessBrakedByOwnDeclaration"},
+{"family": "detect", "name": "detect-mutant-untrusted-clock-nominates", "after": "detect-mutant-suspecting-observer-nominates"},
+{"family": "detect", "name": "detect-mutant-one-vote-nominates", "after": "detect-mutant-untrusted-clock-nominates"},
+{"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"}
 ]
 }
