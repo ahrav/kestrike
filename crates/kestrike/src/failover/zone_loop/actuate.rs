@@ -1852,6 +1852,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .map_or(now_us, |(_, _, last_us)| last_us);
         let gap_us = now_us.saturating_sub(last_us);
         let later = |at: &mut u64| *at = at.saturating_add(gap_us).min(now_us);
+        for entry in self.survey.slots.paused_attaches() {
+            if let Some(requested) = self.requests.get_mut(&entry) {
+                later(&mut requested.first_us);
+            }
+        }
         for entry in self.survey.slots.withheld_attaches() {
             if let Some(requested) = self.requests.get_mut(&entry) {
                 later(&mut requested.last_us);
@@ -1872,10 +1877,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let rows = view.volumes.as_ref().ok();
             let census = view.census.as_ref().ok();
             let stated = stated(&view.hosts);
-            let live = |named: Host| {
-                let mut hosts = view.hosts.iter();
-                hosts.any(|seen| seen.entry.host == named && seen.verdict == HostEvidence::Live)
-            };
             for held in &view.shards {
                 let records = held.records.as_ref().ok().and_then(Option::as_ref);
                 read.insert(held.shard, records.is_some());
@@ -1890,6 +1891,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     continue;
                 }
                 let slot = census.and_then(|census| census.slot(held.shard));
+                let proven = self.quiet_proven(held.shard);
                 for (seq, host) in volume.live_attaches() {
                     if volume.enrolled(host).is_some() {
                         continue;
@@ -1920,7 +1922,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     // An entry that does not wait gets no request as the survey finds things, so its sighting
                     // starts here and is its clock.
                     let starts = shown || !waits;
-                    let displacing = displaced(records, slot, live) == Some(host);
+                    let displacing = displaced(view, records, slot, proven) == Some(host);
                     let whole = view.listing(volume.volume);
                     let omits = instance.is_some_and(|instance| {
                         whole.is_some_and(|ids| ids.iter().all(|id| id != instance.as_str()))

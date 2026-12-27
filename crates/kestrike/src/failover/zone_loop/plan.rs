@@ -6,7 +6,9 @@
 //!   The census must list the same entry the plan judged and the release step carries.
 //! - UNKNOWN-BLOCKS: `Zone::choose` considers only `Live` candidates whose host differs from `record.owner`. A
 //!   standby need whose owner reads other than live gives `OwnerNotReady`, and a named standby or slot incumbent that
-//!   reads unknown or in conflict gives `LossUnconfirmed`; neither plans a step.
+//!   reads unknown or in conflict gives `LossUnconfirmed`; both outcomes yield zero planned steps. When the owner reads `Live`,
+//!   a named standby whose host reads `Unknown` plans steps in two cases: its shard is in [`Context::silent`]
+//!   (QUIET-HOST in `zone_loop::silent`), or a census entry host displaces it ([`displaced`]).
 //! - QUORUM-PREMISE: a shard whose owner reads `Lost` while its named standby's possible probers (the hosts outside
 //!   the owner's partition, other than the owner and the standby, that do not read `Lost`, or are retired and not
 //!   shown down by their evidence apart from the retirement) span fewer than [`QUORUM_MIN`] partitions carries
@@ -149,7 +151,8 @@
 //!   restart, until its silence window passes), stays refused `CensusFull` while that reservation stands, until an
 //!   entry becomes releasable or the cap rises.
 //! - SLOT-HOST: the census entry selects the enrollment candidate, and the shard record names the standby authorized
-//!   to take over. When the record names a live, attached standby S and the shard's entry names another host X than
+//!   to take over. When the record names an attached standby S that [`displaced`] accepts (S reads `Live`, or
+//!   reads `Unknown` on a survey whose silent set holds the shard) and the shard's entry names another host X than
 //!   the owner, at the record's generation and owner and at its attempt or an earlier one, the shard needs a standby
 //!   and does not read `Protected`. While X is not failed (`Zone::slot_failed`, or an attach of X the plan ends this
 //!   tick), the plan resumes X's enrollment: a re-reservation of X at the record's target where the entry holds an
@@ -1043,9 +1046,10 @@ pub(crate) fn need_of(records: &ShardRecords, lost: impl Fn(Host) -> bool) -> Op
 }
 
 pub(super) fn displaced(
+    view: &ZoneView,
     records: &ShardRecords,
     slot: Option<standbys::Entry>,
-    live: impl Fn(Host) -> bool,
+    silent: bool,
 ) -> Option<Host> {
     let record = &records.record;
     let standby = record.standby?;
@@ -1054,7 +1058,22 @@ pub(super) fn displaced(
     let tenure = slot.target.generation == record.generation
         && slot.target.owner == record.owner
         && slot.target.attempts <= record.attempts;
-    let named = || live(standby) && records.active.live(standby).is_some();
+    let reads = |host: Host| {
+        let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
+        at.ok().map(|at| view.hosts[at].verdict)
+    };
+    let named = || {
+        let stands = match reads(standby) {
+            Some(HostEvidence::Live) => true,
+            Some(HostEvidence::Unknown) => {
+                let owner = record.owner;
+                let serves = reads(owner) == Some(HostEvidence::Live);
+                silent && serves && records.active.live(owner).is_some()
+            }
+            Some(HostEvidence::Lost | HostEvidence::Conflict) | None => false,
+        };
+        stands && records.active.live(standby).is_some()
+    };
     (other && tenure && named()).then_some(slot.host)
 }
 
@@ -1718,19 +1737,26 @@ impl<'a> Zone<'a> {
 
     fn name_silent(&self, plan: &mut ShardPlan, standby: Host) {
         plan.name_silent();
-        if plan.state == ShardState::StandbySilent && self.unhealthy(standby) {
+        let live = self.verdict(standby) == HostEvidence::Live;
+        if plan.state == ShardState::StandbySilent && live && self.unhealthy(standby) {
             plan.state = ShardState::StandbyUnhealthy;
         }
     }
 
-    /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of
-    /// the active volume, the entry names another host than that standby and the owner, and the entry's target holds
-    /// the record's generation and owner at the record's attempt or an earlier one, which an owner bump leaves.
-    fn displaced(&self, records: &ShardRecords) -> Option<Host> {
+    fn paused(&self, records: &ShardRecords) -> bool {
         let slot = self.census.slot(records.record.shard);
-        displaced(records, slot, |host| {
-            self.verdict(host) == HostEvidence::Live
-        })
+        self.displaced(records).is_none() && displaced(self.view, records, slot, true).is_some()
+    }
+
+    /// For the shard's census entry, [`displaced`] identifies the SLOT-HOST.
+    fn displaced(&self, records: &ShardRecords) -> Option<Host> {
+        let shard = records.record.shard;
+        displaced(
+            self.view,
+            records,
+            self.census.slot(shard),
+            self.silent.contains(&shard),
+        )
     }
 
     /// Whether `host` has failed for the census slot of `records`' shard: it reads `Lost`, its own entries close its
@@ -4589,7 +4615,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                     plan.state,
                     ShardState::StandbyUnknown | ShardState::OwnerUnknown
                 ) && !bound
-                    && !records.unformatted;
+                    && !records.unformatted
+                    && !zone.paused(records);
                 let claim = claim.filter(|_| owed);
                 let work = match work {
                     Work::InFlight(_, Step::Attach { host, .. }) if barred(host) => Work::Idle,
@@ -5095,11 +5122,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let started_us = *self.survey.started_us.get_or_insert(now_us);
         self.recall(&observation, (started_us, now_us));
+        let (silent, orphaned) = self.silent(&observation, now_us);
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
-        let (silent, orphaned) = self.silent(&observation, now_us);
         let failed = self.slots(&observation, now_us);
-        let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
+        let withheld = super::deploy::held(self.deploy.as_ref(), &observation, &silent);
         let moving = self.moving();
         let lapsed = self.lapsed(observation.zone.as_ref().ok(), started_us, now_us);
         let kept = self.losses_kept(observation.zone.as_ref().ok());

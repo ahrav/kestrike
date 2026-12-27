@@ -1336,7 +1336,10 @@ that holds its first lines alone. The `ln -T` fails over a `{hold_file}`
 that exists and leaves it as it stands, and the `noclobber` option makes
 the write fail over a new name that an earlier try left. Behind either,
 remove the new name (`rm -- {hold_file}.new`), which no reader reads, and
-make the command again only where `{hold_file}` is absent. The
+make the command again only where `{hold_file}` is absent. Where
+`{hold_file}` stands behind a cut try, write its entry out,
+`sync {hold_file} && sync "$(dirname {hold_file})"`, whose exit 0 stands
+in the command's place. The
 two `sync` commands write out the lines and the directory entry, which holds
 across a power cut on a file system that honors them. A new unit starts
 behind that command's exit 0. On a host whose unit ran before the file

@@ -333,6 +333,7 @@ impl Scene {
             }),
             dropped: 0,
             refused: Vec::new(),
+            absent: Vec::new(),
         }
     }
 
@@ -7648,7 +7649,7 @@ fn a_displaced_shards_reservation_follows_the_start_of_a_shard_with_no_standby()
 
 #[test]
 fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan_does() {
-    let displaced = |slot_owner: u64, change: &dyn Fn(&mut Scene)| {
+    let scene_of = |slot_owner: u64, change: &dyn Fn(&mut Scene)| {
         let mut scene = Scene::new(vec![records(
             1,
             OWNER,
@@ -7661,8 +7662,10 @@ fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan
         let waiting = wait_entry(1, volume(1));
         scene.reports.get_mut(&12).unwrap().entries.push(waiting);
         change(&mut scene);
-        scene.plan()
+        scene
     };
+    let displaced =
+        |slot_owner: u64, change: &dyn Fn(&mut Scene)| scene_of(slot_owner, change).plan();
     let designate = Step::Designate {
         shard: shard(1),
         host: host(12),
@@ -7682,12 +7685,37 @@ fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan
     };
     assert_eq!(state_of(&plan, 1), (enrolled, Some(Blocker::Headroom)));
     assert!(plan.steps.is_empty() && plan.shards[0].protected);
-    let plan = displaced(OWNER, &|scene| {
+    // The survey reads the unknown standby silent (QUIET-HOST): the entry host takes the designation. With the
+    // shard outside the silent set the same scene plans no step, which a plan that asks the owner's verdict alone
+    // fails.
+    let silent = BTreeSet::from([shard(1)]);
+    let quiet = scene_of(OWNER, &|scene| {
         scene.verdicts.insert(13, HostEvidence::Unknown);
     });
+    let plan = plan_silent(&quiet, &silent);
+    assert_eq!(state_of(&plan, 1), (enrolled, Some(Blocker::StandbySilent)));
+    assert_eq!(plan.steps, [designate], "an unknown standby read silent");
+    assert!(!plan.shards[0].protected);
     let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
-    assert_eq!(state_of(&plan, 1), unknown);
+    let plan = quiet.plan();
+    assert_eq!(
+        state_of(&plan, 1),
+        unknown,
+        "an unknown standby not read silent"
+    );
     assert!(plan.steps.is_empty() && !plan.shards[0].protected);
+    for (standby, owner) in [
+        (HostEvidence::Conflict, HostEvidence::Live),
+        (HostEvidence::Unknown, HostEvidence::Unknown),
+        (HostEvidence::Unknown, HostEvidence::Lost),
+    ] {
+        let plan = displaced(OWNER, &|scene| {
+            scene.verdicts.insert(13, standby);
+            scene.verdicts.insert(OWNER, owner);
+        });
+        assert_eq!(state_of(&plan, 1), unknown, "{standby:?} {owner:?}");
+        assert!(plan.steps.is_empty() && !plan.shards[0].protected);
+    }
     let plan = displaced(OWNER, &|scene| {
         scene.verdicts.insert(OWNER, HostEvidence::Unknown);
     });

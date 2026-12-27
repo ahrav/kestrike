@@ -632,6 +632,48 @@ fn a_transfer_whose_target_is_lost_ahead_of_its_first_copy_sends_none_and_leaves
 }
 
 #[test]
+fn a_transfer_whose_target_is_proven_silent_leaves_the_shard_s_start_to_the_plan_until_an_exit_is_under_way()
+ {
+    for exiting in [false, true] {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        let command = zone.handoff(7);
+        zone.fixture.zone.phased(command).unwrap();
+        zone.step();
+        assert_eq!(zone.unreleased(), 1);
+        let admitted = zone.record();
+        assert_eq!(admitted.standby, Some(host(TARGET)));
+        if exiting {
+            zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+        }
+        zone.silent.push(TARGET);
+        let mut planned = Vec::new();
+        let mut named = false;
+        for _ in 0..40 {
+            let survey = zone.step();
+            named |= survey.silent().contains(&record_shard());
+            planned.push(census_steps(&survey));
+        }
+        assert!(named, "{exiting}: the silent set names the shard");
+        let census = super::actuate::census_of(&zone.fixture.store);
+        let slot = census.and_then(|census| census.slot(record_shard()));
+        let slot = slot.map(|slot| slot.host);
+        let reserved = planned.iter().sum::<usize>();
+        match exiting {
+            true => assert_eq!((reserved, slot), (0, None), "{planned:?}"),
+            false => {
+                assert!(reserved >= 1, "{planned:?}");
+                let free = |slot| slot != host(TARGET) && slot != admitted.owner;
+                assert!(slot.is_some_and(free), "{slot:?}");
+            }
+        }
+        assert_eq!(zone.unreleased(), 1);
+        assert_eq!(zone.record().owner, admitted.owner);
+    }
+}
+
+#[test]
 fn an_exit_the_owner_reports_ahead_of_the_designation_holds_the_shard_again() {
     let mut zone = Zone::new();
     zone.open(100);
@@ -5369,7 +5411,8 @@ fn an_unreleased_transfer_holds_its_shard_only_at_its_admitted_tenure() {
 fn held(zone: &mut Zone) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
     let survey = zone.step();
     let deploy = zone.fixture.zone.deploy.as_ref();
-    let held = crate::failover::zone_loop::deploy::held(deploy, survey.observation());
+    let held =
+        crate::failover::zone_loop::deploy::held(deploy, survey.observation(), survey.silent());
     held.into_keys().collect()
 }
 
@@ -5830,7 +5873,8 @@ fn held_on(
     survey: &Survey,
 ) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
     let deploy = zone.fixture.zone.deploy.as_ref();
-    let held = crate::failover::zone_loop::deploy::held(deploy, survey.observation());
+    let held =
+        crate::failover::zone_loop::deploy::held(deploy, survey.observation(), survey.silent());
     held.into_keys().collect()
 }
 

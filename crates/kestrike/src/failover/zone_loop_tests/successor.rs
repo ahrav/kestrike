@@ -845,6 +845,322 @@ fn a_return_behind_a_wait_entry_whose_stamp_expired_starts_the_bound_anew() {
     assert!(reserved_at.is_some_and(|at| at >= 8), "{reserved_at:?}");
 }
 
+/// The owner's instance of `cell` lists terminated or running, and its host publishes reports when `reports`.
+fn owner_turn(cell: &mut Cell, owner: u64, gone: bool, reports: bool) {
+    use crate::failover::zone_loop::evidence::InstanceState;
+    let mut found = cell.fixture.world.instances.iter_mut();
+    let listed = found.find(|listed| listed.instance == super::directory::instance(owner));
+    listed.unwrap().state = match gone {
+        true => InstanceState::Terminated,
+        false => InstanceState::Running,
+    };
+    cell.silent.retain(|silent| *silent != owner);
+    if !reports {
+        cell.silent.push(owner);
+    }
+}
+
+/// RETURN-ONCE with the owner's report one tick behind its instance. The named standby's process never starts,
+/// and the owner's instance lists terminated and running by turns of 80 s. On the first survey of each running
+/// turn the owner's report has not arrived, so that survey reads the owner unknown and ends the run. The second
+/// return still keeps the first return's time, so the plan reserves another host in the second running turn. A
+/// mark written only where a run stands across the return starts the bound anew at every return and reserves no
+/// host in any turn.
+#[test]
+fn an_owner_s_second_return_keeps_the_bound_where_its_report_comes_a_tick_behind_its_instance() {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let record = cell.shard(1);
+    let (owner, standby) = (record.owner, record.standby.unwrap());
+    assert!(cell.bounds.standby_silent_us() > 80 * super::observe::S);
+    cell.fixture.stopped.insert((standby.get(), 1));
+    let verdict = |survey: &Survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let seen = view.hosts.iter().find(|seen| seen.entry.host == owner);
+        seen.unwrap().verdict
+    };
+    let mut reserved = Vec::new();
+    let mut unknown = Vec::new();
+    for at in 0..48 {
+        match at % 16 {
+            0 => owner_turn(&mut cell, owner.get(), true, false),
+            8 => owner_turn(&mut cell, owner.get(), false, false),
+            9 => owner_turn(&mut cell, owner.get(), false, true),
+            _ => {}
+        }
+        let (survey, ..) = tick(&mut cell);
+        if verdict(&survey) == crate::failover::zone_loop::evidence::HostEvidence::Unknown {
+            unknown.push(at);
+        }
+        if kinds(&survey).iter().any(|(kind, _)| *kind == "reserve") {
+            reserved.push(at);
+        }
+    }
+    assert!(unknown.contains(&8) && unknown.contains(&24), "{unknown:?}");
+    let first = reserved.first().copied();
+    assert!(
+        first.is_some_and(|at| (24..32).contains(&at)),
+        "{reserved:?}"
+    );
+}
+
+/// RETURN-ONCE: a wait entry spends the first return's mark on a survey that leaves the shard's record unread.
+/// The standby's reports hold its wait entry for 30 s behind the owner's first return, and no survey reads the
+/// shard's record from then until the stamp of that entry has expired, 120 s into the owner's second loss. The
+/// owner's second return starts the bound anew, so the plan reserves no host for 80 s behind it. A mark that
+/// only a survey of the read record tests against the stamp outlives the entry, and the second return counts
+/// from the first and reserves at once.
+#[test]
+fn a_wait_entry_read_while_the_record_is_unread_spends_the_first_return_s_mark() {
+    use crate::storage::store::sim::Arm;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let record = cell.shard(1);
+    let (owner, standby) = (record.owner.get(), record.standby.unwrap());
+    let reserves = |survey: &Survey| kinds(survey).iter().any(|(kind, _)| *kind == "reserve");
+    let stamp = |cell: &Cell| cell.zone.reports.waited(standby, shard(1), record.active);
+    let unread = |cell: &mut Cell| {
+        cell.store().schedule(Arm::Pass);
+        cell.store().schedule(Arm::Unavailable);
+        let (survey, ..) = tick(cell);
+        let state = state_of(survey.plan(), 1).0;
+        assert!(matches!(state, ShardState::Unobserved(_)), "{state:?}");
+    };
+    cell.fixture.stopped.insert((standby.get(), 1));
+    owner_turn(&mut cell, owner, true, false);
+    for at in 0..8 {
+        let (survey, ..) = tick(&mut cell);
+        assert!(!reserves(&survey), "the first loss, tick {at}");
+    }
+    owner_turn(&mut cell, owner, false, true);
+    for at in 0..3 {
+        let (survey, ..) = tick(&mut cell);
+        assert!(!reserves(&survey), "the first return, tick {at}");
+    }
+    cell.fixture.stopped.clear();
+    for _ in 0..3 {
+        unread(&mut cell);
+    }
+    assert!(
+        stamp(&cell).is_some(),
+        "a wait entry behind the first return"
+    );
+    cell.fixture.stopped.insert((standby.get(), 1));
+    owner_turn(&mut cell, owner, true, false);
+    for _ in 0..12 {
+        unread(&mut cell);
+    }
+    assert_eq!(stamp(&cell), None, "the stamp of that entry expired");
+    for at in 0..2 {
+        let (survey, ..) = tick(&mut cell);
+        assert!(!reserves(&survey), "the second loss, tick {at}");
+    }
+    owner_turn(&mut cell, owner, false, true);
+    let mut reserved_at = None;
+    for at in 0..30 {
+        let (survey, ..) = tick(&mut cell);
+        if reserves(&survey) {
+            reserved_at.get_or_insert(at);
+        }
+    }
+    assert!(reserved_at.is_some_and(|at| at >= 8), "{reserved_at:?}");
+}
+
+/// One round whose survey reads no directory: the loop surveys, plans nothing, and the clock moves one tick.
+fn unlisted_round(cell: &mut Cell) -> Survey {
+    use crate::failover::zone_loop::sources::Unreachable;
+    let world = &mut cell.fixture.world;
+    let survey = (cell.zone).survey(Err(Unreachable), world, cell.now_us);
+    assert!(survey.plan().steps.is_empty());
+    cell.now_us += 10 * super::observe::S;
+    survey
+}
+
+/// One round whose survey leaves shard 1's record unread.
+fn unread_round(cell: &mut Cell) -> Survey {
+    use crate::storage::store::sim::Arm;
+    cell.store().schedule(Arm::Pass);
+    cell.store().schedule(Arm::Unavailable);
+    let (survey, ..) = tick(cell);
+    let state = state_of(survey.plan(), 1).0;
+    assert!(matches!(state, ShardState::Unobserved(_)), "{state:?}");
+    survey
+}
+
+fn verdict_of(survey: &Survey, of: Host) -> crate::failover::zone_loop::evidence::HostEvidence {
+    let view = survey.observation().zone.as_ref().unwrap();
+    let seen = view.hosts.iter().find(|seen| seen.entry.host == of);
+    seen.unwrap().verdict
+}
+
+/// RETURN-ONCE: the mark of the owner's first return serves the run that a later return starts, and no other
+/// run. The standby's process never starts. The owner is lost and returns, which marks the return. 50 s behind
+/// it the run ends for another reason: the standby's host falls silent beside a healthy instance for 50 s and
+/// reports again, or the loop makes no survey for 60 s. The run that starts behind either counts the whole
+/// bound from its own first survey, so the plan reserves no host for 80 s. A new run that takes the mark
+/// wherever no run stands counts from the owner's return and reserves on its first surveys.
+#[test]
+fn a_run_that_starts_behind_a_silence_of_the_standby_s_host_or_a_pause_of_the_loop_takes_no_mark_of_the_owner_s_return()
+ {
+    for ended_by in ["the host's silence", "the loop's pause"] {
+        let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
+        cell.run_until(80, Cell::designated);
+        let record = cell.shard(1);
+        let (owner, standby) = (record.owner.get(), record.standby.unwrap());
+        let reserves = |survey: &Survey| kinds(survey).iter().any(|(kind, _)| *kind == "reserve");
+        cell.fixture.stopped.insert((standby.get(), 1));
+        owner_turn(&mut cell, owner, true, false);
+        for at in 0..8 {
+            let (survey, ..) = tick(&mut cell);
+            assert!(!reserves(&survey), "{ended_by}: the loss, tick {at}");
+        }
+        owner_turn(&mut cell, owner, false, true);
+        for at in 0..5 {
+            let (survey, ..) = tick(&mut cell);
+            assert!(!reserves(&survey), "{ended_by}: the return, tick {at}");
+        }
+        match ended_by {
+            "the host's silence" => {
+                cell.silent.push(standby.get());
+                let mut unknown = false;
+                for at in 0..5 {
+                    let (survey, ..) = tick(&mut cell);
+                    assert!(!reserves(&survey), "the silence, tick {at}");
+                    unknown = verdict_of(&survey, standby)
+                        == crate::failover::zone_loop::evidence::HostEvidence::Unknown;
+                }
+                assert!(unknown, "the silent host reads unknown");
+                cell.silent.retain(|silent| *silent != standby.get());
+            }
+            _ => cell.now_us += 60 * super::observe::S,
+        }
+        let mut reserved_at = None;
+        for at in 0..30 {
+            let (survey, ..) = tick(&mut cell);
+            if reserves(&survey) {
+                reserved_at.get_or_insert(at);
+            }
+        }
+        assert!(
+            reserved_at.is_some_and(|at| at >= 8),
+            "{ended_by}: {reserved_at:?}"
+        );
+    }
+}
+
+/// RETURN-ONCE: a return that the standby's wait entry meets on its own survey leaves no mark. The standby's
+/// process is stopped through the owner's first loss and waits again on the survey that first reads the owner
+/// live, so that survey holds both the return and a wait entry stamped at it. The process then stops, the owner
+/// is lost again, and the directory is unread for 120 s; the first report behind it is more than the bound
+/// behind the stamp, which expires. The owner's second return starts the bound anew, so the plan reserves no
+/// host for 80 s behind it. A mark that is installed behind the test of the stamp, and tested behind the
+/// pruning of the stamps, outlives the entry, and the second return counts from the first and reserves at once.
+#[test]
+fn a_return_that_the_standby_s_wait_entry_meets_on_its_own_survey_leaves_no_mark() {
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let record = cell.shard(1);
+    let (owner, standby) = (record.owner, record.standby.unwrap());
+    let reserves = |survey: &Survey| kinds(survey).iter().any(|(kind, _)| *kind == "reserve");
+    let stamp = |cell: &Cell| cell.zone.reports.waited(standby, shard(1), record.active);
+    cell.fixture.stopped.insert((standby.get(), 1));
+    owner_turn(&mut cell, owner.get(), true, false);
+    for at in 0..8 {
+        let (survey, ..) = tick(&mut cell);
+        assert!(!reserves(&survey), "the first loss, tick {at}");
+    }
+    owner_turn(&mut cell, owner.get(), false, true);
+    cell.fixture.stopped.clear();
+    let mut returned_us = None;
+    for _ in 0..4 {
+        let at_us = cell.now_us;
+        let (survey, ..) = tick(&mut cell);
+        assert!(!reserves(&survey), "the first return");
+        if verdict_of(&survey, owner) == HostEvidence::Live {
+            returned_us = Some(at_us);
+            break;
+        }
+    }
+    assert_eq!(stamp(&cell), returned_us, "a wait entry at the return");
+    cell.fixture.stopped.insert((standby.get(), 1));
+    owner_turn(&mut cell, owner.get(), true, false);
+    for _ in 0..12 {
+        unlisted_round(&mut cell);
+    }
+    let mut away = false;
+    for at in 0..12 {
+        let (survey, ..) = tick(&mut cell);
+        assert!(!reserves(&survey), "the second loss, tick {at}");
+        away = verdict_of(&survey, owner) == HostEvidence::Lost
+            && verdict_of(&survey, standby) == HostEvidence::Live;
+        if away {
+            break;
+        }
+    }
+    assert!(away, "a survey reads the owner lost beside a live standby");
+    assert_eq!(stamp(&cell), None, "the stamp of that entry expired");
+    owner_turn(&mut cell, owner.get(), false, true);
+    let mut reserved_at = None;
+    for at in 0..30 {
+        let (survey, ..) = tick(&mut cell);
+        if reserves(&survey) {
+            reserved_at.get_or_insert(at);
+        }
+    }
+    assert!(reserved_at.is_some_and(|at| at >= 8), "{reserved_at:?}");
+}
+
+/// RETURN-ONCE: a loss of the owner that only surveys with the shard's record unread saw still counts as the
+/// loss that the next return ends. The named standby's process never starts, and the owner's instance lists
+/// terminated and running by turns of 80 s, its report one tick behind its instance. No survey of the first
+/// terminated turn reads the shard's record. The first return is marked all the same, so the second return
+/// keeps its time and the plan reserves another host in the second running turn. A loss kept only where the
+/// record was read leaves the first return unmarked, and the second return starts the bound anew.
+#[test]
+fn an_owner_s_loss_that_only_unread_surveys_saw_is_ended_by_the_return_that_marks_it() {
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let record = cell.shard(1);
+    let (owner, standby) = (record.owner, record.standby.unwrap());
+    assert!(cell.bounds.standby_silent_us() > 80 * super::observe::S);
+    for _ in 0..3 {
+        let (survey, ..) = tick(&mut cell);
+        assert_eq!(state_of(survey.plan(), 1), PROTECTED);
+    }
+    cell.fixture.stopped.insert((standby.get(), 1));
+    let mut reserved = Vec::new();
+    let mut lost_unread = false;
+    for at in 0..48 {
+        match at % 16 {
+            0 => owner_turn(&mut cell, owner.get(), true, false),
+            8 => owner_turn(&mut cell, owner.get(), false, false),
+            9 => owner_turn(&mut cell, owner.get(), false, true),
+            _ => {}
+        }
+        let survey = match at < 8 {
+            true => unread_round(&mut cell),
+            false => tick(&mut cell).0,
+        };
+        lost_unread |= at < 8 && verdict_of(&survey, owner) == HostEvidence::Lost;
+        if kinds(&survey).iter().any(|(kind, _)| *kind == "reserve") {
+            reserved.push(at);
+        }
+    }
+    assert!(lost_unread, "an unread survey reads the owner lost");
+    let first = reserved.first().copied();
+    assert!(
+        first.is_some_and(|at| (24..32).contains(&at)),
+        "{reserved:?}"
+    );
+}
+
 #[test]
 fn a_standby_whose_wait_seals_the_entry_of_a_refused_local_check_is_succeeded_and_the_successor_takes_over()
  {
@@ -971,8 +1287,20 @@ fn a_replaced_standby_s_attach_ends_on_a_full_volume_for_the_successor_of_a_stan
     assert_eq!(live(&cell), [record.owner, second, third]);
 }
 
-#[test]
-fn a_slot_whose_named_standby_reads_unknown_holds_no_in_flight_unit() {
+fn reserved_of(survey: &Survey, number: u32) -> Option<Host> {
+    let steps = survey.plan().steps.iter();
+    let mut hosts = steps.filter_map(|step| match *step {
+        Step::Reserve {
+            shard: of, host, ..
+        } if of == shard(number) => Some(host),
+        _ => None,
+    });
+    hosts.next()
+}
+
+/// Two shards at an in-flight limit of one. Shard 1's standby has no waiting process, and its reserved successor
+/// is attached and enrolled with its process stopped: the cell, that standby, the successor and shard 2's standby.
+fn enrolled_successor_with_no_process() -> (Cell, Host, Host, Host) {
     let mut config = config_of(8);
     config.enroll_inflight_max = 1;
     let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
@@ -983,20 +1311,10 @@ fn a_slot_whose_named_standby_reads_unknown_holds_no_in_flight_unit() {
     let owners = [cell.shard(1).owner, cell.shard(2).owner];
     assert!(silent != other && !owners.contains(&silent));
     cell.fixture.stopped.insert((silent.get(), 1));
-    let reserved = |survey: &Survey, number: u32| {
-        let steps = survey.plan().steps.iter();
-        let mut hosts = steps.filter_map(|step| match *step {
-            Step::Reserve {
-                shard: of, host, ..
-            } if of == shard(number) => Some(host),
-            _ => None,
-        });
-        hosts.next()
-    };
     let mut successor = None;
     for _ in 0..12 {
         let (survey, ..) = tick(&mut cell);
-        successor = reserved(&survey, 1);
+        successor = reserved_of(&survey, 1);
         if successor.is_some() {
             break;
         }
@@ -1007,7 +1325,67 @@ fn a_slot_whose_named_standby_reads_unknown_holds_no_in_flight_unit() {
         tick(&mut cell);
     }
     assert!(cell.volume(1).enrolled(successor).is_some());
+    (cell, silent, successor, other)
+}
+
+/// The named standby's host falls silent beside a waiting entry host. For as long as the silence is unproven the
+/// row reads `StandbyUnknown`, the slot holds no in-flight unit and the entry host takes no step. Once the bound
+/// of the silence has passed the entry host takes the designation, and shard 2 takes its reservation. A plan
+/// that lets an entry host go on beside any unknown standby designates on the first tick.
+#[test]
+fn a_waiting_slot_host_takes_the_designation_beside_a_named_standby_that_reads_unknown() {
+    let (mut cell, silent, successor, other) = enrolled_successor_with_no_process();
     cell.silent.push(silent.get());
+    for _ in 0..5 {
+        tick(&mut cell);
+    }
+    cell.fixture.stopped.remove(&(successor.get(), 1));
+    cell.fixture.stopped.insert((other.get(), 2));
+    let enrolled = ShardState::Enrolling {
+        need: crate::failover::standbys::Need::Standby,
+        phase: crate::failover::zone_loop::status::EnrollPhase::Enrolled,
+        host: successor,
+    };
+    let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
+    let mut second = None;
+    let mut named_at = None;
+    for at in 0..14 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!(slot, Some(successor), "tick {at}");
+        let row = state_of(survey.plan(), 1);
+        let unit = survey.plan().shards[0].unit;
+        match (named_at, named == Some(successor)) {
+            (None, false) => {
+                let read = (row, named, unit);
+                assert_eq!(read, (unknown, Some(silent), Unit::Absent), "tick {at}");
+            }
+            (None, true) => {
+                assert_eq!(row, (enrolled, NAMES_SILENT), "tick {at}");
+                named_at = Some(at);
+            }
+            (Some(_), _) => assert_eq!((row, named), (PROTECTED, Some(successor)), "tick {at}"),
+        }
+        second = second.or(reserved_of(&survey, 2));
+    }
+    assert!(
+        named_at.is_some_and(|at| (3..=6).contains(&at)),
+        "{named_at:?}"
+    );
+    assert!(second.is_some(), "shard 2 takes its reservation");
+}
+
+/// The named standby's instance stops while its host reports, so the standby reads in conflict beside a waiting
+/// entry host. The row reads `StandbyUnknown` for fourteen ticks, the slot holds no in-flight unit, the entry
+/// host takes no step, and shard 2 takes its reservation. A slot that kept its unit there would hold shard 2's
+/// start at the limit of one.
+#[test]
+fn a_slot_whose_named_standby_reads_in_conflict_holds_no_in_flight_unit() {
+    use crate::failover::zone_loop::evidence::InstanceState;
+    let (mut cell, silent, successor, other) = enrolled_successor_with_no_process();
+    let stopped = super::directory::instance(silent.get());
+    let mut listed = cell.fixture.world.instances.iter_mut();
+    let row = listed.find(|listed| listed.instance == stopped);
+    row.unwrap().state = InstanceState::Stopped;
     for _ in 0..5 {
         tick(&mut cell);
     }
@@ -1020,7 +1398,7 @@ fn a_slot_whose_named_standby_reads_unknown_holds_no_in_flight_unit() {
         assert_eq!(state_of(survey.plan(), 1), unknown, "tick {at}");
         assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
         assert_eq!(survey.plan().shards[0].unit, Unit::Absent, "tick {at}");
-        second = second.or(reserved(&survey, 2));
+        second = second.or(reserved_of(&survey, 2));
     }
     assert!(second.is_some(), "shard 2 takes its reservation");
 }
@@ -1693,5 +2071,6 @@ fn a_slot_marked_unready_asks_for_no_unit_behind_a_record_step_that_the_budget_s
 }
 
 mod kept_attach;
+mod quiet_host;
 mod run_ends;
 mod share;
