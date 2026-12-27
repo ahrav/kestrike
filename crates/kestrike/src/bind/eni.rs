@@ -270,7 +270,7 @@ fn settled_table(net: &Path, table: &str) -> io::Result<String> {
 /// a route it holds as a reject route, whose next hop it puts on the loopback device, so a route a caller wrote
 /// that lists in the same words is no route of an ENI, and a bind leaves it where it stands.
 fn null_entry6(line: &str) -> bool {
-    let fields: Vec<&str> = line.split_whitespace().collect();
+    let fields: Vec<&str> = line.split_ascii_whitespace().collect();
     fields.len() == 10
         && fields[0].len() == 32
         && fields[0].bytes().all(|digit| digit == b'0')

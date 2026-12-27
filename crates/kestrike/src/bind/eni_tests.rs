@@ -5390,6 +5390,15 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
          route alone beside listings of every table; a namespace whose only IPv6 address is \
          tentative beside listings of every table and a kernel listing with no route"
     );
+    // The kernel separates the fields of its listing with ASCII spaces and prints a device's name as it
+    // stands, and a name can hold a space outside ASCII. A root's entry on a loopback device of such a
+    // name is ten fields all the same, and the capture returns the record as beside the roots above.
+    let spaced = entry(&zero, "00", "ffffffff", "00200200", "lo\u{2003}x");
+    assert_eq!(
+        captured("", Some(&spaced.repeat(2)), "", ""),
+        record,
+        "beside empty listings, root entries alone whose device name holds U+2003: {spaced:?}"
+    );
 }
 
 /// The capture takes the kernel's listing of the IPv6 routes as the kernel's
