@@ -1460,3 +1460,78 @@ fn a_shard_that_took_a_yielded_unit_keeps_it_while_its_own_wait_can_end() {
     moved_to(&cell, 2, &second, FIRST + 1);
     cell.clean();
 }
+
+fn marked_disk(reach: Reach) -> (Cell, [DiskEntry; 3]) {
+    let mut cell = cell_of(&[reach, Reach::Shared]);
+    let disks = [
+        own_disk(1, reach),
+        disk(4, "vol-0b1", NEEDED, reach),
+        disk(5, "vol-0b2", NEEDED, reach),
+    ];
+    offer(&mut cell, &disks);
+    ticks(&mut cell, 4);
+    end_owner(&mut cell, 1);
+    let made = Phase::Created(disks[1].volume);
+    cell.run_until(8, |cell| {
+        receipt(cell, 1).is_some_and(|receipt| receipt.phase == made)
+    });
+    let held = record_of(&cell, disks[1].volume).unwrap();
+    assert!(held.events.is_empty(), "premise: no attach event yet");
+    (cell, disks)
+}
+
+fn waits_then_moves(
+    (mut cell, [own, first, second]): (Cell, [DiskEntry; 3]),
+    (what, waits): (&str, NoDisk),
+    fault: impl Fn(&mut Cell, bool),
+) {
+    let made = record_of(&cell, first.volume);
+    let written = single_commits(&cell, 1);
+    fault(&mut cell, true);
+    for tick in 0..10 {
+        let (survey, outcomes) = cell.tick();
+        let blocked = (replacing(Phase::Created(first.volume)).0, waits.blocker());
+        assert_eq!(row(&survey, 1), blocked, "{what}, tick {tick}");
+        let step = [(Verdict::Wait(Reason::NoDisk(waits)), None)];
+        assert_eq!(steps_of(&outcomes, 1), step, "{what}, tick {tick}");
+    }
+    assert_eq!(single_commits(&cell, 1), written, "{what}");
+    assert_eq!(record_of(&cell, first.volume), made, "{what}");
+    fault(&mut cell, false);
+    ticks(&mut cell, 4);
+    moved_to(&cell, 1, &first, FIRST + 1);
+    assert_eq!(record_of(&cell, second.volume), None, "{what}");
+    assert!(retired(&cell, own.volume), "{what}");
+    cell.clean();
+}
+
+#[test]
+fn a_draining_host_takes_no_attach_event_and_no_shard_until_it_is_active_again() {
+    use crate::failover::zone_loop::directory::DirectoryState;
+    let drain = |cell: &mut Cell, on: bool| {
+        let state = if on {
+            DirectoryState::Draining
+        } else {
+            DirectoryState::Active
+        };
+        cell.list(host(4), state);
+    };
+    let waits = NoDisk::Draining(host(4));
+    for reach in SINGLE {
+        waits_then_moves(marked_disk(reach), ("ahead of the event", waits), drain);
+        waits_then_moves(created(reach), ("ahead of the shard write", waits), drain);
+
+        let (mut cell, [_, first, _]) = created(reach);
+        cell.drain(host(4));
+        let survey = cell.survey();
+        let view = survey.observation().zone.as_ref().unwrap();
+        let mut records = view.shards[0].records.clone().unwrap().unwrap();
+        records.record.owner = host(4);
+        let own = crossing(view, (&records, first.volume), &Moves::NONE);
+        assert_eq!(
+            own,
+            Crossing::Supersede(host(4)),
+            "{reach:?}: its own shard"
+        );
+    }
+}
