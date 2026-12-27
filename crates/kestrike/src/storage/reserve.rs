@@ -1924,7 +1924,8 @@ mod tests {
     /// maximal free run covers the layout's units; otherwise the extent at
     /// the start of the best-fitting indexed run, read under the gate before
     /// the call, or of the lowest maximal free run that covers them when no
-    /// indexed run does. The raw
+    /// indexed run does or when that run spares a whole charge the indexed
+    /// one would give. The raw
     /// partition sums to the volume's bytes, its terms and the slot counts
     /// match the model's, and the allocator's bitmap, summaries and run
     /// index agree after every step.
@@ -1992,23 +1993,33 @@ mod tests {
                             }
                             at += 1;
                         }
-                        let fits: Vec<usize> = runs
-                            .into_iter()
-                            .filter(|&(len, _)| len >= units)
-                            .map(|(_, start)| start)
-                            .collect();
-                        let indexed = {
+                        let fits: Vec<(usize, usize)> =
+                            runs.into_iter().filter(|&(len, _)| len >= units).collect();
+                        let (indexed, drops, charge) = {
                             let mut gate = storage.live_pool().unwrap().lock().unwrap();
                             let runs = gate.tables().extents().indexed_runs();
+                            let drops = gate.tables().extents().drops();
+                            let charge = gate.tables().extents().charge() as usize;
                             gate.release();
-                            runs
+                            (runs, drops, charge)
                         };
-                        let predicted = indexed
+                        let best = indexed
                             .iter()
                             .filter(|run| run.1 >= units as u64)
                             .min_by_key(|run| (run.1, run.0))
-                            .map(|run| run.0 as usize)
-                            .or(fits.first().copied());
+                            .map(|run| (run.1 as usize, run.0 as usize));
+                        // Behind a dropped run, a request below the charge that the best indexed run
+                        // would give a whole charge for takes the lowest run where that run holds the
+                        // request past its own whole charges and sorts below the indexed one.
+                        let spared = best.zip(fits.first().copied()).and_then(|(best, lowest)| {
+                            let takes_charge =
+                                drops > 0 && units < charge && best.0 % charge < units;
+                            (takes_charge && lowest.0 % charge >= units && lowest < best)
+                                .then_some(lowest.1)
+                        });
+                        let predicted = spared
+                            .or(best.map(|(_, start)| start))
+                            .or(fits.first().map(|&(_, start)| start));
                         let held = live.len() + completed.len() + unserviced.len();
                         let free = used.iter().filter(|u| u.is_none()).count();
                         let clears = free > units;

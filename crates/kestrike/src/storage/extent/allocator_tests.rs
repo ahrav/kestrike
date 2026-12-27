@@ -1254,6 +1254,19 @@ impl Units {
             .map(|(start, _)| start)
     }
 
+    /// The start of the lowest run of `units` free units when a reservation of `units` takes it in place of
+    /// `indexed`, the indexed best fit as `(start, len)`: the index has dropped a run, `units` is below
+    /// [`CHARGE`] and above the units `indexed` holds past its whole charges, and the lowest run holds
+    /// `units` past its own and sorts below `indexed` by length, then start.
+    fn spares(&self, units: u64, indexed: (u64, u64), drops: u64) -> Option<u64> {
+        if drops == 0 || units >= CHARGE || indexed.1 >= SATURATED || indexed.1 % CHARGE >= units {
+            return None;
+        }
+        let (start, len) = self.runs().into_iter().find(|&(_, len)| len >= units)?;
+        (len % CHARGE >= units && (len.min(SATURATED), start) < (indexed.1, indexed.0))
+            .then_some(start)
+    }
+
     fn set(&mut self, locator: ExtentLocator, free: bool) {
         let start = locator.start_unit() as usize;
         for unit in &mut self.0[start..start + locator.len_units() as usize] {
@@ -1270,6 +1283,8 @@ struct Paths {
     fallback: usize,
     refused: usize,
     drops: u64,
+    /// Reservations that took the lowest run in place of the indexed best fit, which would have taken a whole charge.
+    spared: usize,
     /// Reservations taken from a saturated index key, and returns that joined a run of at least `SATURATED` units.
     saturated: usize,
 }
@@ -1360,7 +1375,9 @@ fn run_history(seed: u64, units: u64, slots: usize, largest: u64, steps: usize) 
                     .filter(|run| run.1 >= n)
                     .min_by_key(|run| (run.1.min(SATURATED), run.0));
                 paths.saturated += usize::from(best.is_some_and(|run| run.1 >= SATURATED));
-                let best = best.map(|run| run.0);
+                let spared = best.and_then(|run| model.spares(n, *run, allocator.drops()));
+                paths.spared += usize::from(spared.is_some());
+                let best = spared.or(best.map(|run| run.0));
                 let expected = best.or_else(|| model.first_fit(n));
                 let bound = limit(&allocator, n as u32);
                 let mut budget = WorkBudget::new(bound);
@@ -1378,6 +1395,10 @@ fn run_history(seed: u64, units: u64, slots: usize, largest: u64, steps: usize) 
                         assert!(
                             (moved + n as i64).abs() < CHARGE as i64,
                             "{at_step}: {moved}"
+                        );
+                        assert!(
+                            spared.is_none() || moved == 0,
+                            "{at_step}: a spared charge moved the count by {moved}"
                         );
                         model.set(locator, false);
                         held.push((locator, payload, HeldPhase::Reserved));
@@ -1475,6 +1496,7 @@ fn seeded_histories_agree_with_the_free_unit_model() {
             total.fallback += paths.fallback;
             total.refused += paths.refused;
             total.drops += paths.drops;
+            total.spared += paths.spared;
         }
     }
     let mut saturated = 0;
@@ -1487,6 +1509,7 @@ fn seeded_histories_agree_with_the_free_unit_model() {
     assert!(total.fallback > 0, "first fit placed index misses");
     assert!(total.refused > 0, "some reservations found no fitting run");
     assert!(total.drops > 0, "full indexes dropped runs");
+    assert!(total.spared > 0, "a dropped run spared a whole charge");
 }
 
 /// Twin allocators replay one seeded history; each run reservation on one

@@ -570,13 +570,21 @@ impl<'t> ExtentAllocator<'t> {
         });
         let taken = match fit {
             // The minimum precedes the narrowing: a run can hold `2^32` or more extents of `n` units.
-            Fit::Indexed { len, .. } if count > 1 => (len / n).min(u64::from(count)) as u32,
+            // Extents below the charge take one where the index has dropped a run: each later one is a search of its own, which may spare a charge.
+            Fit::Indexed { len, .. }
+                if count > 1 && (self.root.drops == 0 || n >= self.root.charge) =>
+            {
+                (len / n).min(u64::from(count)) as u32
+            }
             _ => 1,
         };
         let full = n * u64::from(taken);
         let tail = match (&fit, tail) {
             (Fit::Indexed { found, len, .. }, Some((m, bytes)))
-                if taken == count && tail_key == Some(found.key) && *len - full >= u64::from(m) =>
+                if taken == count
+                    && tail_key == Some(found.key)
+                    && *len - full >= u64::from(m)
+                    && !self.may_spare(u64::from(m), *len - full) =>
             {
                 Some((m, bytes))
             }
@@ -654,6 +662,8 @@ impl<'t> ExtentAllocator<'t> {
             let (start, mut len) = key_run(found.key);
             if len == SATURATED {
                 len = self.free_after(start);
+            } else if let Some(spared) = self.spare_charge(n, found.key, len) {
+                return Some(spared);
             }
             return Some(Fit::Indexed { found, start, len });
         }
@@ -664,6 +674,31 @@ impl<'t> ExtentAllocator<'t> {
         );
         let high = start + self.free_after(start);
         Some(Fit::Fallback { start, high })
+    }
+
+    /// The first fit of `n` units when it spares a whole charge that the indexed best fit, the run of `len` units under `key`, would take from the placeable count.
+    ///
+    /// The indexed fit takes a charge when `n` exceeds the units its run holds past its whole charges, `len mod c`; a full index may have dropped a run that holds `n` units past its own, and the indexed fit never reaches such a run while a longer one is indexed.
+    /// The lowest fit is taken when its run holds `n` units past its whole charges and its key lies below `key`: the index returned the smallest key that fits, so it holds no run under a smaller fitting key, and the fallback's offer of the remainder meets no entry of that run.
+    /// A request of a whole charge or more spares none, and an index that has dropped no run holds every run, so both keep the indexed fit without a search.
+    /// The search and the run-end read are the fallback's, which [`bound`] counts beside the lookup.
+    #[inline(always)]
+    fn spare_charge(&mut self, n: u64, key: u64, len: u64) -> Option<Fit> {
+        if !self.may_spare(n, len) {
+            return None;
+        }
+        let c = self.root.charge;
+        let start = self.first_fit(n)?;
+        let high = start + self.free_after(start);
+        let spares = (high - start) % c >= n && plan::run_key(start, high - start) < key;
+        spares.then_some(Fit::Fallback { start, high })
+    }
+
+    /// Whether a reservation of `n` units whose indexed best fit is a run of `len` units searches for a run that spares a charge: the index has dropped a run, `n` is below the charge, and the run holds fewer than `n` units past its whole charges.
+    #[inline(always)]
+    fn may_spare(&self, n: u64, len: u64) -> bool {
+        let c = self.root.charge;
+        self.root.drops > 0 && n < c && len % c < n
     }
 
     /// `len` is the length of the maximal free run a reservation split, and `rest` the length of the run's free remainder.
@@ -871,6 +906,11 @@ impl<'t> ExtentAllocator<'t> {
 
 #[cfg(test)]
 impl ExtentAllocator<'_> {
+    /// The full-extent charge `c` in units.
+    pub(crate) fn charge(&self) -> u64 {
+        self.root.charge
+    }
+
     /// Sets the ledger's free term to `free` bytes and returns the term it replaced, for a plant whose reservations the ledger refuses while the bitmap still holds a free run.
     pub(crate) fn plant_ledger_free(&mut self, free: usize) -> usize {
         std::mem::replace(&mut self.root.ledger.free, free)
