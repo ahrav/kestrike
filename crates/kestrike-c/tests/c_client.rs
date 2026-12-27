@@ -590,6 +590,9 @@ mod program {
         let up = ended("a hosted service holds the state directory's lock");
         assert_eq!(ran(client(), &words), up);
         scene.kept(&["bind.lock", "end"], "a hosted service is up");
+        // If a child inherits the open file description, `hosted.unlock()` releases the shared lock
+        // even while the child holds its descriptor.
+        hosted.unlock().expect("the lock is given back");
         drop(hosted);
         let all = ["bind.lock", "c_client.lock", "end", "ready", "requests"];
         fs::write(scene.state.join("ready"), "a record\n").expect("a record stands");

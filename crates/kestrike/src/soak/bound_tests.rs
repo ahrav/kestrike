@@ -4443,6 +4443,7 @@ struct Steps {
     renumbered: Option<u32>,
     refused: Option<usize>,
     fatal: Option<usize>,
+    mistranslated: Option<usize>,
     watched: bool,
     seen: Seen,
     lease_first: bool,
@@ -4486,6 +4487,7 @@ impl Steps {
             renumbered: None,
             refused: None,
             fatal: None,
+            mistranslated: None,
             watched: false,
             seen: Seen::default(),
             lease_first: false,
@@ -4509,7 +4511,10 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         env: &'a Environment,
         arena: &'a BufferArena<TestPlatform>,
     ) -> Result<ArenaRegistration<'a>, String> {
-        let mut registration = registration_tests::registered(env, arena);
+        let mut registration = match self.mistranslated == Some(self.requests.len()) {
+            true => registration_tests::mistranslated(env, arena),
+            false => registration_tests::registered(env, arena),
+        };
         if self.lease_first && self.requests.is_empty() {
             self.leases.push(registration.device_attached());
         }
@@ -5477,7 +5482,7 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
             let serial = facts_for(1 << 30, 131_072).identity.serial;
             type Differ = fn(&mut Steps);
             let shape = selected(131_072);
-            let rows: [(&str, Differ, _, u32, Option<u64>); 6] = [
+            let rows: [(&str, Differ, _, u32, Option<u64>); 7] = [
                 (
                     "the first attach refuses",
                     |steps| steps.refused = Some(0),
@@ -5508,6 +5513,16 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                     |steps| steps.fatal = Some(1),
                     Ok(Err(
                         "controller: not ready, or it reports a fatal status".to_owned()
+                    )),
+                    1,
+                    None,
+                ),
+                (
+                    "the last attach's registration fails its verification",
+                    |steps| steps.mistranslated = Some(1),
+                    Ok(Err(
+                        "verify: RegistrationError { step: Verify, code: None, page: Some(0), retained: false }"
+                            .to_owned(),
                     )),
                     1,
                     None,

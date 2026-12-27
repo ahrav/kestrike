@@ -1815,6 +1815,10 @@ impl<'a, const POLLS: usize> Rig<'a> for Strained<'a, '_, POLLS> {
             *polls += 1;
         }
         self.sim.step(volume, out);
+        // On the first `try_attach` attempt, both simulation steps count as one loading poll when the volume is still initializing after the first step.
+        if self.loading.len() == 1 && volume.readiness().initializing() {
+            self.sim.step(volume, out);
+        }
     }
 
     fn read_failure(&self) -> Option<String> {
