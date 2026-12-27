@@ -1868,6 +1868,13 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
                         },
                     ),
                     (
+                        "E one below its last value",
+                        ShardRecord {
+                            attempts: ATTEMPTS_MAX - 1,
+                            ..viewed
+                        },
+                    ),
+                    (
                         "g at its last value",
                         ShardRecord {
                             generation: last_generation,
@@ -1886,6 +1893,14 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
                     roll.viewed = Some(record);
                     assert!(!duties.roll_starts(&roll, owner, now), "{case}");
                 }
+                roll.viewed = Some(ShardRecord {
+                    attempts: ATTEMPTS_MAX - 2,
+                    ..viewed
+                });
+                assert!(
+                    duties.roll_starts(&roll, owner, now),
+                    "E two below its last value"
+                );
                 roll.viewed = None;
                 assert!(
                     !duties.roll_starts(&roll, owner, now),
