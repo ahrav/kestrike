@@ -715,8 +715,9 @@ fn owned(a: &Probed, b: &Probed, session: &Session, kept: StoreLabel) -> Option<
 }
 
 /// Applies the store's label to `decided`, the cold decision over the same pair. A refusal other than
-/// `StaleSession` stands. A valid root that `kept` does not own yields `OtherDevice`, except that `Unrecorded`
-/// keeps a `StaleSession` refusal.
+/// `StaleSession` stands. A valid root that `kept` does not own yields the refusal of [`validate`] over `(a, b)`,
+/// `FormatMismatch` for two format IDs, and `OtherDevice` for a pair that [`validate`] accepts, except that
+/// `Unrecorded` keeps a `StaleSession` refusal.
 pub(crate) fn decide_kept(
     decided: Decision,
     (a, b): (&Probed, &Probed),
@@ -726,7 +727,9 @@ pub(crate) fn decide_kept(
     let stale = decided == Decision::Refused(MetadataOutcome::StaleSession);
     match (decided, owned(a, b, session, kept)) {
         (Decision::Refused(_), _) if !stale || kept == StoreLabel::Unrecorded => decided,
-        (_, Some(false)) => Decision::Refused(MetadataOutcome::OtherDevice),
+        (_, Some(false)) => {
+            Decision::Refused(validate(a, b).err().unwrap_or(MetadataOutcome::OtherDevice))
+        }
         _ => decided,
     }
 }

@@ -13,7 +13,9 @@ use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
     DEPTH, OneBlock, TestVolume, decoded_roots, facts_for, fixture_format,
 };
-use super::bootstrap_tests::{arena_maintaining, attach_with, hold_new, submitted, tick};
+use super::bootstrap_tests::{
+    FORMAT, STALE, arena_maintaining, attach_with, hold_new, place, reset_at, submitted, tick,
+};
 use super::gate_fixture::{ZeroClock, bounds_of, limits};
 use super::helpers::PARK;
 use super::volume_tests::storage_changed;
@@ -24,6 +26,9 @@ use crate::failover::takeover::tests::{
 use crate::storage::device::CommandToken;
 use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
+use crate::storage::record::Crc32c;
+use crate::storage::recovery::delta::{Block, Cause, verifies};
+use crate::storage::recovery::delta_tests::{packed_as, remove, wide};
 use crate::storage::recovery::session_at;
 use crate::storage::store_tests::client;
 use crate::storage::volume_fixture::{MEDIA, attach_under};
@@ -130,12 +135,16 @@ fn runs(at: u64, count: u64, (len, last): (u32, u32)) -> Vec<(u64, u32)> {
 
 const ROOTS: [(u64, u32); 2] = [(0, 4096), (4096, 4096)];
 
-fn generations(store: &Media) -> [Option<u64>; 2] {
+fn formats(store: &Media) -> [Option<(FormatId, u64)>; 2] {
     let roots = super::super::recovery::Layout {
         unit: 4096,
         metadata_units: SMALL.units,
     };
-    decoded_roots(store, roots).map(|root| root.map(|(_, root)| root.generation))
+    decoded_roots(store, roots).map(|root| root.map(|(format, root)| (format, root.generation)))
+}
+
+fn generations(store: &Media) -> [Option<u64>; 2] {
+    formats(store).map(|root| root.map(|(_, generation)| generation))
 }
 
 fn holds_zeros_in(store: &Media, zeroed: std::ops::Range<usize>) {
@@ -365,6 +374,88 @@ fn a_crash_at_each_write_of_a_cold_reset_leaves_valid_roots_and_the_next_reset_c
         holds_zeros_in(&store, SMALL_AT as usize..40 * 4096);
         assert!(volume.session() > crashed.max(formatted), "{landed}");
         assert_eq!(generations(&store), [Some(volume.session()); 2]);
+    }
+}
+
+#[test]
+fn a_cold_reset_over_a_lower_root_of_another_format_id_clears_that_root_s_delta_block_ahead_of_slot_a_and_a_stop_inside_the_clear_leaves_both_roots()
+ {
+    let all = runs(SMALL_AT, 7, (16_384, 4_096));
+    let first = SMALL_AT as usize..(SMALL_AT + UNIT) as usize;
+    for landed in 0..=all.len() {
+        let store = used_media(1 << 22);
+        let earlier = crate::storage::next_session();
+        let (low, high) = (earlier.get(), crate::storage::next_session().get());
+        let slots = super::super::recovery::Layout {
+            unit: 4096,
+            metadata_units: SMALL.units,
+        };
+        place(&store, slots, STALE, &reset_at(low), Slot::A);
+        place(&store, slots, FORMAT, &reset_at(high), Slot::B);
+        let block = Block {
+            shard: earlier.shard(),
+            session: low,
+            lsn: 0,
+        };
+        let sealed = packed_as(block, &[remove(&wide(0, 0, 1), Cause::Evict)]);
+        store.borrow_mut()[first.clone()].copy_from_slice(&sealed[0][..]);
+        let stands = |store: &Media| {
+            let unit = &store.borrow()[first.clone()];
+            verifies(Crc32c::detect(), BlockWrite::Atomic, block, low, unit)
+        };
+        assert!(
+            stands(&store),
+            "premise: the region's first unit verifies as delta block 0 of the lower root's session"
+        );
+
+        let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+        let (disk, control) = device(&store, 16_384);
+        let mut volume = attach(&storage, &arena, disk, SMALL);
+        let outstanding = outstanding_behind(&mut volume, &control, landed).map(|held| held.1);
+        let next = all.get(landed).map_or(0, |&(start, _)| start);
+        assert_eq!(outstanding, Some(next), "{landed} clear commands landed");
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
+        drop(volume);
+        assert_eq!(
+            formats(&store),
+            [Some((STALE, low)), Some((FORMAT, high))],
+            "{landed}: the stop leaves both roots"
+        );
+        assert_eq!(
+            stands(&store),
+            landed == 0,
+            "{landed}: the first clear command zeros the block"
+        );
+        if landed > 0 {
+            let cleared = all[..landed]
+                .iter()
+                .map(|&(_, len)| len as usize)
+                .sum::<usize>();
+            holds_zeros_in(&store, SMALL_AT as usize..SMALL_AT as usize + cleared);
+        }
+
+        let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+        let (disk, control) = device(&store, 16_384);
+        let mut volume = attach(&storage, &arena, disk, SMALL);
+        assert_eq!(
+            run(&mut volume, &control, 64),
+            MetadataOutcome::Open,
+            "{landed}"
+        );
+        let mut expected = all.clone();
+        expected.extend(ROOTS);
+        assert_eq!(
+            written(&control),
+            expected,
+            "{landed}: the whole region, then slot A, then slot B"
+        );
+        holds_zeros_in(&store, SMALL_AT as usize..40 * 4096);
+        assert_eq!(volume.format_id(), Some(FORMAT), "{landed}");
+        assert_eq!(
+            formats(&store),
+            [Some((FORMAT, volume.session())); 2],
+            "{landed}"
+        );
     }
 }
 

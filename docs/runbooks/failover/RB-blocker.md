@@ -2332,7 +2332,15 @@ While the remedy is open, the operator does not:
   [the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) as it does over one format ID.
   The holds that remain on shared reach read `format-mismatch`: two roots of two format IDs at one generation,
   whatever their root sequences, a root whose generation carries another `g` than the record's, and a root at or
-  above the attach's session. An unreadable slot and a root of another version or layout keep their own labels.
+  above the attach's session. An unreadable slot and a root of another version keep their own labels; a root of
+  another layout reads `format-mismatch` as well. Where both roots carry the record's `g` and their generations
+  differ, the hold over a root at or above the attach's session can end with no act: each later start of that
+  generation takes a higher session, and a cold attach whose session stands above both roots resets over the
+  pair. Escalate that hold all the same: such a root carries a session that the shard record has not passed, as
+  a record whose `E` went back shows. A warm load refused over two roots of two format IDs at one generation
+  reads `unloadable` and no `format-mismatch`: the cold fallback holds for the root and the checkpoint stays
+  named, as [the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) and
+  [a warm plan that the engine budget cannot hold](#a-warm-plan-that-the-engine-budget-cannot-hold) state.
   Under each of those holds the bring-up held and raised no request, the attach wrote nothing, and no rerun
   changes a stored layout. Step M3 does not serve it and no step formats the volume: escalate to
   `{escalation_owner}` with the entry, the device's persistence unit where read, and the `build.digest` of the

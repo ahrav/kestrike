@@ -966,11 +966,35 @@ fn every_row_of_the_store_label_table_holds() {
         let kept = decide_kept(decided, (a, &blank), &session(), label);
         assert_eq!(kept, cold, "{label:?} over {a:?}");
     }
-    for label in [Unstated, Unrecorded, Nothing, Pending(OWN), Committed(OWN)] {
+    let lower = valid(OTHER, session().get() - 4);
+    let level = valid(OTHER, session().get() - 2);
+    let shared = |b: &Probed| decide_under(&own, b, &session(), Labeled::Shared);
+    assert_eq!(
+        (shared(&lower), shared(&level)),
+        (reset(OWN, Slot::B), refused(FormatMismatch)),
+        "premise: the shared decision resets over the lower root of another ID and refuses two IDs at one generation"
+    );
+    let pairs = [
+        (Unstated, reset(OWN, Slot::B)),
+        (Unrecorded, reset(OWN, Slot::B)),
+        (Nothing, refused(FormatMismatch)),
+        (Pending(OWN), refused(FormatMismatch)),
+        (Committed(OWN), refused(FormatMismatch)),
+        (Committed(OTHER), refused(FormatMismatch)),
+    ];
+    for (label, over_lower) in pairs {
         let kept = decide_kept(Decision::Unformatted, (&blank, &blank), &session(), label);
         assert_eq!(kept, Decision::Unformatted, "{label:?}");
-        let two = (&own, &valid(OTHER, session().get() - 4));
-        let kept = decide_kept(refused(FormatMismatch), two, &session(), label);
-        assert_eq!(kept, refused(FormatMismatch), "{label:?}");
+        let kept = decide_kept(shared(&lower), (&own, &lower), &session(), label);
+        assert_eq!(
+            kept, over_lower,
+            "{label:?} over a lower root of another ID"
+        );
+        let kept = decide_kept(shared(&level), (&own, &level), &session(), label);
+        assert_eq!(
+            kept,
+            refused(FormatMismatch),
+            "{label:?} over two IDs at one generation"
+        );
     }
 }

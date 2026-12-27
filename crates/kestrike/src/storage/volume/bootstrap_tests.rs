@@ -1860,10 +1860,10 @@ fn a_late_format_write_from_a_dropped_volume_leaves_two_format_ids_and_the_share
     }
 }
 
-const STALE: FormatId = FormatId([0x11; 16]);
+pub(super) const STALE: FormatId = FormatId([0x11; 16]);
 const THIRD: FormatId = FormatId([0x33; 16]);
 
-fn reset_at(session: u64) -> Root {
+pub(super) fn reset_at(session: u64) -> Root {
     Root::reset(
         session,
         crate::storage::TEST_CLOCK.encode(),
