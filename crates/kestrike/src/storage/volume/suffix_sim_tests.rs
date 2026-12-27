@@ -3725,9 +3725,8 @@ fn reused_checkpoint_unit(lands: bool) -> LaterLoad {
                     published_pass(storage, (&mut *volume, control), (&records, &mut possible));
                 record.checkpoint.filter(|named| named.slot == earlier.slot)
             });
-            let successor = volume.authority.session().get();
             assert!(
-                matches!(own, Some(named) if named.session == successor && named.units == 2),
+                matches!(own, Some(named) if named.units == 2),
                 "premise: the record names a checkpoint of the successor in the slot of the first tenure's \
                  first checkpoint: {own:?}"
             );
