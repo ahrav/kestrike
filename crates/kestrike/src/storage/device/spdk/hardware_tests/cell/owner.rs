@@ -987,7 +987,7 @@ fn turned<'a, R: Rig<'a>, T>(
     }
 }
 
-pub(crate) fn label(outcome: &MetadataOutcome) -> String {
+fn label(outcome: &MetadataOutcome) -> String {
     format!("{:?}", crate::failover::report::Metadata::from(outcome))
 }
 

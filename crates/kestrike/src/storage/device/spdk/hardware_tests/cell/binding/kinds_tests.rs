@@ -1204,8 +1204,7 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
             local.case(),
             super::super::super::subcommands::Started::Case,
         ),
-    )
-    .unwrap();
+    );
     let exact = words.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(words[exact + 1], OWNER_CASE);
     assert!(words.contains(&format!("--setenv=KESTRIKE_CELL_SERIAL={LOCAL_SERIAL}")));
@@ -7047,6 +7046,6 @@ fn the_kinds_owner_subcommand_names_the_case_the_owner_unit_runs() {
     assert_eq!(Subcommand::KindsOwner.case_name(), super::OWNER_CASE);
     assert_eq!(
         lane(super::OWNER_CASE, Started::Binary),
-        Ok(vec!["kinds-owner".to_owned()])
+        ["kinds-owner".to_owned()]
     );
 }

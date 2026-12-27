@@ -1278,7 +1278,7 @@ impl Scratch {
     /// or held under the selected base.
     pub(super) fn selected(temp: &std::path::Path, home: Option<&std::path::Path>) -> Self {
         match crate::scratch::select(temp, home, super::super::commands_tests::euid()) {
-            Ok(base) => Self::under(&super::super::binding::scratch_base(base)),
+            Ok(base) => Self::under(&base),
             Err(refusal) => panic!("{refusal}"),
         }
     }

@@ -1289,9 +1289,9 @@ fn written_on_each_side_of_a_split_descriptor_table() -> bool {
         put.map_err(|error| error.kind())
     };
     let unshared = || {
-        let mut quiet = super::binding::spawn_quiet();
+        let _quiet = super::binding::spawn_quiet();
         // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
-        let alone = unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) } == 0;
+        let alone = unsafe { libc::unshare(libc::CLONE_FILES) } == 0;
         alone.then(|| {
             let in_leader = |slot: &std::ffi::OsStr| found(&Path::new("/proc/self/fd").join(slot));
             let slot = |held: &std::fs::File| held.as_raw_fd().to_string();
@@ -1357,9 +1357,9 @@ fn written_where_another_directory_holds_the_roots_number() {
     put(&other.path().join("state/kept"), b"kept").unwrap();
     let made = |name: &'static str| move |dir: &Path| put(&dir.join(name), b"made");
     let replaced = || {
-        let mut quiet = super::binding::spawn_quiet();
+        let _quiet = super::binding::spawn_quiet();
         // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
-        let alone = unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) };
+        let alone = unsafe { libc::unshare(libc::CLONE_FILES) };
         let refused = std::io::Error::last_os_error();
         assert_eq!(
             alone, 0,
@@ -1723,10 +1723,10 @@ fn dropped_on_a_thread_with_a_descriptor_table_of_its_own() -> bool {
     let (number, numbered) = std::sync::mpsc::channel();
     let (place, placed) = std::sync::mpsc::channel::<()>();
     let unshared = move || {
-        let mut quiet = super::binding::spawn_quiet();
+        let _quiet = super::binding::spawn_quiet();
         let scratch = BuildScratch::new();
         // SAFETY: `unshare(CLONE_FILES)` takes its flag by value. On success, `scratch.root` retains its descriptor in the calling thread's private table.
-        if unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) } != 0 {
+        if unsafe { libc::unshare(libc::CLONE_FILES) } != 0 {
             return None;
         }
         number.send(scratch.root.as_raw_fd()).unwrap();
