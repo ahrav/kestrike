@@ -3231,7 +3231,7 @@ impl<'a> Zone<'a> {
     }
 
     fn pick_disks(&mut self, ordered: &[&ShardView], shards: &mut [ShardPlan], steps: &[Step]) {
-        let (mut hosts, mut disks) = (Self::taken(steps), BTreeSet::new());
+        let (mut hosts, mut disks) = (Self::taken(steps), self.view.named.clone());
         let (mut picks, mut waits) = (Picks::new(), BTreeMap::new());
         for turn in [Phase::Issued, Phase::Open] {
             for (records, receipt) in self.driven(ordered) {

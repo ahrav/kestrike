@@ -1918,3 +1918,26 @@ fn a_loop_whose_list_is_a_tick_old_gives_up_no_disk_that_the_next_list_holds() {
         cell.clean();
     }
 }
+
+#[test]
+fn a_disk_with_no_record_that_another_shard_s_record_names_is_passed_over() {
+    for reach in SINGLE {
+        let mut cell = cell_of(&[reach, Reach::Shared]);
+        let disks = [
+            own_disk(1, reach),
+            disk(4, "vol-0b1", NEEDED, reach),
+            disk(5, "vol-0b2", NEEDED, reach),
+        ];
+        offer(&mut cell, &disks);
+        ticks(&mut cell, 4);
+        end_owner(&mut cell, 1);
+        cell.run_until(8, |cell| receipt(cell, 1).is_some());
+        let picked = |cell: &mut Cell| cell.survey().plan().picks.get(&id(1)).copied();
+        assert_eq!(picked(&mut cell), Some(Ok(disks[1])), "{reach:?}: premise");
+        rewrite::<ShardRecord>(cell.store(), Key::Shard(id(2)), |record| ShardRecord {
+            active: disks[1].volume,
+            ..record
+        });
+        assert_eq!(picked(&mut cell), Some(Ok(disks[2])), "{reach:?}");
+    }
+}

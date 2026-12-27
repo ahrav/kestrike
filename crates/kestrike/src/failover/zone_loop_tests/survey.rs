@@ -328,6 +328,7 @@ impl Scene {
                 proved: BTreeMap::new(),
                 disks: BTreeMap::new(),
                 dropped: BTreeSet::new(),
+                named: BTreeSet::new(),
             }),
             dropped: 0,
             refused: Vec::new(),

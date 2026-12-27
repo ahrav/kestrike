@@ -227,6 +227,7 @@ pub struct ZoneView {
     pub proved: BTreeMap<Shard, Decision>,
     pub disks: DiskRecords,
     pub dropped: BTreeSet<VolumeId>,
+    pub named: BTreeSet<VolumeId>,
 }
 
 /// `active_in` returns `ActiveVolume::of(&records.record)` when `shards` holds a successfully read record for
@@ -652,6 +653,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let id = ObservationId::issue();
         self.latest = Some(id.clone());
         self.unread_now.clear();
+        self.named.clear();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
             .is_none_or(|counted_us| now_us.saturating_sub(counted_us) >= floor_us);
@@ -834,6 +836,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             proved: BTreeMap::new(),
             disks: DiskRecords::new(),
             dropped: BTreeSet::new(),
+            named: std::mem::take(&mut self.named),
         };
         Observation {
             id,
@@ -999,6 +1002,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(record) = present(self.read::<ShardRecord>(Key::Shard(shard)))? else {
             return Ok(None);
         };
+        self.named.insert(record.active);
+        self.named.extend(record.spare.map(|(spare, _)| spare));
         let active = self.volume(record.active)?;
         self.owe_mark(&record, &active);
         let spare = record.spare.map(|(id, _)| self.volume(id)).transpose()?;

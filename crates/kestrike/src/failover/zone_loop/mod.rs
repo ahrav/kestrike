@@ -118,6 +118,7 @@ pub struct ZoneLoop<S, L> {
     displaced: replace::Displaced,
     swept: Option<BTreeMap<Shard, crate::failover::records::VolumeId>>,
     omitted: BTreeMap<crate::failover::records::VolumeId, u64>,
+    named: std::collections::BTreeSet<crate::failover::records::VolumeId>,
     barriers: std::collections::BTreeMap<Shard, usize>,
     unread_now: std::collections::BTreeSet<crate::failover::records::VolumeId>,
     /// The replacement volumes a listing mismatch rejected, until their retirements settle.
@@ -212,6 +213,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             displaced: replace::Displaced::new(),
             swept: None,
             omitted: BTreeMap::new(),
+            named: std::collections::BTreeSet::new(),
             barriers: std::collections::BTreeMap::new(),
             unread_now: std::collections::BTreeSet::new(),
             rejected: replace::Rejected::new(),
