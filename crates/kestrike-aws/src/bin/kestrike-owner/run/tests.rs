@@ -2325,9 +2325,12 @@ fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_s
 /// ignored ahead of its lab line and of all five lab words, so the write of the lab line and the write of
 /// each word's usage fail as writes ([`unprotected`]). A child the signal ended is credited with nothing and
 /// fails the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The
-/// child answers `run` and `reset` through the binary's entry and fails on the status it requires of each:
-/// an entry that hands `run` to no module answers nothing for it, and an entry that hands the lab module
-/// other words than the process's, or asks it under a wrong condition, answers nothing for `reset`. The
+/// child answers `run` and `reset` through the binary's entry and requires of each the status of a refused
+/// command line. That status is also the entry's own for a command line it refuses, so it does not tell a
+/// word that its module answered from one the entry refused: an entry that hands `run` to no module fails
+/// here on the panic the child contains, which the process keeps only behind the word `run`, and one that
+/// hands the lab module other words than the process's, or asks it under a wrong condition, fails the case
+/// of the lab build's refusal, which reads the lines of `reset`. The
 /// child's deadline runs from its start.
 #[test]
 fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal() {
