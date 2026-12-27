@@ -764,7 +764,7 @@
   {"case": "a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_arena_of_every_host",
    "document": "crates/kestrike/src/host/incarnation.rs",
    "region": [],
-   "in": ["match contain(|| vet(&mut *sources.client, role, &volume, &record)) {",
+   "in": ["match contain(move || vet(client, role, read.0, read.1)) {",
           "let exit = Exit::Fault(format!(\"{UNVETTED}: {reason}\"));"]},
   {"case": "a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_arena_of_every_host",
    "document": "crates/kestrike/src/net/put.rs",

@@ -2684,7 +2684,7 @@
    "out": ["the label of every host-local refusal of a takeover"]},
   {"case": "the_committed_guides_send_a_fresh_confirm_the_store_refused_to_its_restart_with_no_marker",
    "document": "crates/kestrike/src/failover/takeover.rs",
-   "region": [{"after": "    pub(crate) fn run<S: Store, L: WatermarkLog, D: Device>("}, {"before": "\n    }\n"}],
+   "region": [{"after": "    pub(crate) fn run_vetted<S: Store, L: WatermarkLog, D: Device>("}, {"before": "\n    }\n"}],
    "order": ["let own = own.map_err(|local| before(Check::Local(local)))?;",
              ".take_over(&shard, self.target, self.restart.holder.host)",
              "let volume = (self.reread(client, pin, shard.value(), mark)).map_err(refuse)?;"]},
