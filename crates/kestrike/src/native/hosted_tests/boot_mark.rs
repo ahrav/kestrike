@@ -340,9 +340,9 @@ fn a_start_under_a_second_state_directory_is_refused_by_the_mark_of_the_same_map
     });
 }
 
-/// The mark at each count of a start that failed at its stations and released: none at its first count, which the starter reads ahead of the polling thread's lay; the start's own behind the arena's and the environment's stage and where the release begins; and none at its third, behind a release that ran to its end.
-fn lifted() -> [Option<Vec<u8>>; 5] {
-    [None, laid(), laid(), laid(), None]
+/// The mark at each count of a start that failed at its stations and released: none at its first count, which the starter reads ahead of the polling thread's lay; the start's own behind the arena's and the environment's stage, where the release begins and ahead of the arena's release, where every release step but that one has run; and none at its third, behind a release that ran to its end.
+fn lifted() -> [Option<Vec<u8>>; 6] {
+    [None, laid(), laid(), laid(), laid(), None]
 }
 
 /// A mark that holds the well-formed ID of another boot is stale: the reboot it asked for has come. The start removes it under its locks, ahead of its first count, goes on, lays its own mark ahead of its arena and lifts it behind its release, and ends at 0.
