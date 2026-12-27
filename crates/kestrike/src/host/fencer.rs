@@ -787,7 +787,7 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
                 }
                 Some(entry)
             }
-            None if self.built.is_some() => {
+            None if matches!(self.mode, Mode::SingleReach { .. }) => {
                 return Err(Start::Attach(SpdkAttachError::Authority(
                     AdmissionError::Binding,
                 )));
@@ -807,7 +807,7 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` and runs no connect.
     fn start(&mut self, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
-        if self.built.is_some() && !C::TAKES_ADMITTED {
+        if matches!(self.mode, Mode::SingleReach { .. }) && !C::TAKES_ADMITTED {
             return Err(Start::Attach(SpdkAttachError::Authority(
                 AdmissionError::Binding,
             )));
