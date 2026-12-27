@@ -4211,8 +4211,8 @@ one fresh window on the loop's clock, 150 s at a report period of 10 s (`ZoneBou
 the standby from one. The loop counts that time for one record `(g, owner, E)`, one standby and one active
 volume. It counts under an owner that reads lost alone: a silent owner, which the quorum premise takes with a
 lost one ([a lost owner whose standby cannot gather a quorum](#a-lost-owner-whose-standby-cannot-gather-a-quorum)),
-starts no count, and neither does an owner that the directory lists `retired` while its instance runs and its
-reports arrive. The count starts at the first tick that reads the owner lost and the standby live with its pair
+starts no count, and neither does an owner that the directory lists `retired` while its instance runs with
+passing checks, whether or not its reports arrive. The count starts at the first tick that reads the owner lost and the standby live with its pair
 enrolled, where the standby's report states no nomination that the takeover's fence would act on and the owner's attach
 of the active volume has not ended (`takes_over` in `failover/zone_loop/plan.rs`, `ZoneLoop::silent`). The time between two ticks in a row counts where both
 read that state and lie at most one fresh window apart. A tick that reads the owner other than lost or the
