@@ -115,7 +115,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     packages, as the lane's cargo test --locked --workspace does, so with the features that the\n\
     workspace's members ask of each package, and runs the test executable of the test's own\n\
     package and target; a build that names no one such executable is exit 2. Ahead of the\n\
-    reruns of a selection that holds a library's test, row builds the workspace's library tests\n\
+    reruns of the workspace lane of a selection that holds a library's test, row builds the\n\
+    workspace's library tests\n\
     by the lane's two selections, the arrays library and tools_library of HEAD's\n\
     scripts/rust-lane.sh, so that the kernel library's test compiler and the tools library's\n\
     never run in one build; a script that states no such array, and a build that fails, are\n\

@@ -1068,8 +1068,9 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// words, the receipt's place, the one commit, the row of the named ledger, the digests of the row's two files, the
 /// files that the judged commit holds as regular files and the entries among a package's
 /// sources that Git does not track, the
-/// run's one temporary directory, by [`temporary`], the files of the checker jobs that the
-/// admission reads, the catalog's admission, the judge's record, the project file, the arm's plan, which reads the target of exact
+/// run's one temporary directory, by [`temporary`], the project file, under `--mutant` the
+/// mutant's request, the stored evidence's directory, the files of the checker jobs'
+/// declarations that the admission reads, the catalog's admission, the judge's record, the arm's plan, which reads the target of exact
 /// tests of the judged commit and under `--mutant` refuses a mutant run ahead of
 /// any run, the live judgment, the mutant, and the receipt. The place is taken behind the
 /// command's words: words that [`asked`] refuses reach no place, so no file is touched and a
