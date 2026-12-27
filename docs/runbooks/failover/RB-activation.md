@@ -208,12 +208,12 @@ blocked for a host that lacks one of the three conditions of its Pass.
 | Steps 7, 9 and 10's conditions | Step 10 | 1195 | the stated rollout of a change of the report schema |
 | Step 7's entry read | Step 7 | 841 | the read that shows an owner entry's status published after the bound |
 | Step 7's entry read | Step 7 | 850 | the read of the send the bound counts from |
-| Step 11's launch records | Required access | 0 | the access to each listed host's launch record |
-| Step 11's launch records | Required access | 0 | the access to each listed host's deployment record, to each zone's set of retired hosts and to each retired host's deployment record |
+| Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
+| Step 11's launch records | Required access | 12 | the access to each listed host's deployment record, to each zone's set of retired hosts and to each retired host's deployment record |
 | Step 11's launch records | Step 11 | 1245 | the read of a host's launch record |
-| Step 11's format sets | Required access | 0 | the release descriptor, the executables, each build's `kestrike-inspect` file and the command that prints a release's listed sets, with their access |
+| Step 11's format sets | Required access | 12 | the release descriptor, the executables, each build's `kestrike-inspect` file and the command that prints a release's listed sets, with their access |
 | Step 11's format sets | Step 11 | 1411 | the read of a release's listed sets, the read of the declared set of a build earlier than `format-set`, and the read that binds an entry's digest to the build whose `kestrike-inspect` printed a set |
-| Step 11's reconciler builds | Required access | 0 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
+| Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
 | Step 11's reconciler builds | Step 11 | 1248 | the read of each zone's reconciler build and the set it declares |
 | Step 11's reconciler builds | Step 11 | 1314 | the read of the reconciler's running build, its executables and their sets |
 | Step 11's gate and controller evidence | Step 11 | 1443 | the evidence that each send carries the builds this step read |
@@ -227,15 +227,15 @@ blocked for a host that lacks one of the three conditions of its Pass.
 | Step 11's descriptor reads | Step 11 | 1518 | the reads of the descriptor, the comparison record and the deployment evidence |
 | Step 12's digest revisions | Step 12 | 1631 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
 | Step 12's time source | Step 12 | 1835 | the read of a host's time source and its leap-second policy (check 12.6) |
-| Step 12's clock contract | Required access | 0 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
-| Step 12's clock contract | Required access | 0 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
+| Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
+| Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
 | Step 12's clock contract | Step 12 | 1828 | the read of the contract's record across the lineage (check 12.5) |
 | Step 12's clock contract | Step 12 | 1829 | the read of that record for the writers' time namespaces (check 12.5) |
 | Step 12's clock contract | Step 12 | 1850 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
 | Step 12's clock contract | Step 12 | 1863 | the read of a source for a daemon's declared values (check 12.8) |
 | Step 12's clock contract | Step 12 | 1877 | the read of a source for a host's suspends (check 12.9) |
 | Step 12's preflight reads | Step 12 | 1778 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
-| Step 12's owner hosts | Required access | 0 | the access to the read of the hosts that run or can start an owner process |
+| Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
 | Step 12's owner hosts | Step 12 | 1889 | the read of the hosts that run or can start an owner process (check 12.10) |
 | Step 12's segment evidence | Step 12 | 1906 | the evidence that binds the segment's path and the marker device (check 12.11) |
 | Step 12's architecture condition | Step 12 | 1964 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
