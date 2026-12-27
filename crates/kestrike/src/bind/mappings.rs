@@ -871,6 +871,9 @@ thread_local! {
     /// A case scripts the errno of the next unlink of the staging file that the same cleanup makes on this
     /// thread: the unlink fails with it ahead of the call, so the staging file stands.
     pub(crate) static CLEANUP_UNLINK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// A case sets `SAMPLED` to act once in the path writer's clearing, between its read of the leftover's
+    /// length on the pin and its attempt to lock the leftover.
+    pub(crate) static SAMPLED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 fn occupied(displaced: &OsStr) -> String {
@@ -1500,6 +1503,10 @@ impl Mappings {
                 if meta.len() > 0 {
                     return Err(Keeping::Bytes(meta.len()));
                 }
+                #[cfg(test)]
+                if let Some(act) = SAMPLED.take() {
+                    act();
+                }
                 let held = super::held_directory::reopened(&staging, &pinned, false)
                     .or_else(|_| super::held_directory::reopened_write_only(&staging, &pinned))
                     .map_err(Keeping::Unopened)?;
@@ -1507,6 +1514,12 @@ impl Mappings {
                     Ok(()) => {}
                     Err(fs::TryLockError::WouldBlock) => return Err(Keeping::Live),
                     Err(fs::TryLockError::Error(error)) => return Err(Keeping::Unexamined(error)),
+                }
+                // A writer that held the lock at the first read can have written and let go since, so the
+                // cleanup rereads the length on the locked descriptor.
+                let locked = held.metadata().map_err(Keeping::Unexamined)?;
+                if locked.len() > 0 {
+                    return Err(Keeping::Bytes(locked.len()));
                 }
                 unlinked(directory, &staging, &pinned)
             });

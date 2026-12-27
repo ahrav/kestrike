@@ -7538,7 +7538,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
     let cases: Vec<(BindError, String)> = vec![
         (
             BindError::Lock(io::ErrorKind::WouldBlock.into()),
-            "Lock(Kind(WouldBlock))".to_owned(),
+            "Lock(Kind(WouldBlock)): operation would block".to_owned(),
         ),
         (
             BindError::OtherOwner {
@@ -7585,7 +7585,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
         (BindError::Host, "Host".to_owned()),
         (
             BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into())),
-            "Mappings(Io(Kind(NotFound)))".to_owned(),
+            "Mappings(Io(Kind(NotFound))): entity not found".to_owned(),
         ),
         (
             BindError::Mappings(MappingsError::Format("state directory")),
@@ -7704,9 +7704,17 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
         Err(BindError::Mappings(MappingsError::Io(error))) => Err(error.kind()),
         Err(other) => panic!("another refusal than the record's read: {other}"),
     };
+    let entries = || {
+        let listed = fs::read_dir(fixture.state_dir()).unwrap();
+        let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
     let found = kind(binder.release_found(&[]).0);
+    let unmade = entries();
     let kept = kind(binder.release_kept(&[]).0.map(Some));
     let plain = kind(binder.release(&[]).map(|()| None));
+    let locked = (kind(binder.release_found(&[]).0), entries());
     let record = mappings_path(&fixture.state_dir());
     symlink(fixture.state_dir().join("absent"), &record).unwrap();
     let over_a_link = binder.release_found(&[]).0;
@@ -7722,6 +7730,12 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
             Ok(Some(Released::Restored)),
         ),
         "(release_found with no record, release_kept there, release there, release_found over a bind)"
+    );
+    assert_eq!(
+        (unmade, locked),
+        (Vec::new(), (Ok(None), vec![super::LOCK_NAME.into()])),
+        "(the entries behind release_found in a directory with no lock file, release_found and the \
+         entries where the lock file stands)"
     );
     assert!(
         matches!(over_a_link, Err(BindError::Mappings(_))),

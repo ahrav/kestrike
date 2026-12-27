@@ -415,6 +415,30 @@ fn marked_whole() -> (Former, String) {
     (former, line)
 }
 
+pub(crate) fn probed_an_owner_of_another_session(root: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let noted = |path: &Path, bytes: &[u8]| {
+        let mut file = std::fs::File::create_new(path).unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+    };
+    let (former, _) = marked_whole();
+    noted(&root.join("state"), former.dir().as_os_str().as_bytes());
+    let session = format!("KESTRIKE_CELL_{SESSION}");
+    let var = |asked: &str| (asked == session).then(|| OsString::from(TAKEN.to_string()));
+    let listening = |dir: &Path| {
+        let taken = lifecycle(dir).map(drop).map_err(|error| error.kind());
+        assert_eq!(taken, Err(std::io::ErrorKind::WouldBlock));
+        noted(&root.join("held"), b"");
+        Ok(true)
+    };
+    let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
+        Err::<&mut Owner, _>("the reply is of session 5".to_owned())
+    };
+    let seams = (&listening as Listening<'_>, connect);
+    let exit = probing(&var, &former.exercise, own_euid(), seams, &mut Vec::new());
+    noted(&root.join("ended"), exit.to_string().as_bytes());
+}
+
 #[test]
 fn probe_asks_the_former_owner_for_one_fill_and_one_get_of_an_acknowledged_key_and_records_each_reply()
  {
