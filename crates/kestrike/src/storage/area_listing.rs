@@ -1,10 +1,10 @@
 //! The kernel's listing of this process's memory areas, read by tests of the Linux platform's mappings.
 //!
 //! `/proc/self/smaps` gives each area a header line that opens with the area's address range, and below it a
-//! `VmFlags:` line with one two-letter word for each flag the area carries: `dd` for `VM_DONTDUMP`, `ht` for
-//! `VM_HUGETLB`, `nh` for `VM_NOHUGEPAGE` and `hg` for `VM_HUGEPAGE`. The kernel lists a mapping as one area, as
-//! several, or inside an area that also holds a neighbour of the same flags, so a caller reads every area that
-//! overlaps its range and counts them at the read.
+//! `VmFlags:` line with a two-letter word for each flag of the area that the kernel names there: `dd` for
+//! `VM_DONTDUMP`, `ht` for `VM_HUGETLB`, `nh` for `VM_NOHUGEPAGE` and `hg` for `VM_HUGEPAGE`. The kernel
+//! lists a mapping as one area, as several, or inside an area that also holds a neighbour of the same flags,
+//! so a caller reads every area that overlaps its range and counts them at the read.
 //!
 //! While a range stays mapped, the areas over it are its owner's. A released range is free for the next mapping
 //! of any thread, so a case that reads the listing behind a release runs in a process where no other thread

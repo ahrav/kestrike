@@ -780,13 +780,15 @@ pub(crate) fn read_at(file: &std::fs::File, bytes: &mut [u8], at: u64) -> Option
 /// # Errors
 ///
 /// The kernel's code where the mapping call fails. Where the kernel refuses the advice, the mapping is released
-/// once, at its base and full extent, and the error is the advice's code: the caller reads a failed mapping call
-/// and holds no base. For a `len` of whole pages of the mapping's size, which the callers' contract requires and
-/// `LinuxPlatform::map_hugepages` holds a hugepage mapping to,
-/// `madvise` refuses this advice only where the kernel cannot change the area's flags, for want of memory or at
-/// the process's limit of areas (`EAGAIN`). A release that the kernel refuses in that state leaves the range
-/// mapped until the process ends, and no result names it. An inaccessible mapping left so holds address space
-/// alone; a hugepage mapping left so keeps its `len` bytes of the hugepage pool reserved, charged to no budget.
+/// once, at its base and full extent, and the error is the advice's code, whatever it is: the caller reads a
+/// failed mapping call and holds no base. For a `len` of whole pages of the mapping's size, which the callers'
+/// contract requires and `LinuxPlatform::map_hugepages` holds a hugepage mapping to, the kernel's own handler
+/// of this advice, as read at Linux 6.12, refuses it only where it cannot change the area's flags, for want of
+/// memory or at the process's limit of areas (`EAGAIN`). A code from outside that handler, such as the `EPERM`
+/// of a system call filter, is returned the same way. A release that the kernel refuses behind a refused
+/// advice leaves the range mapped until the process ends, and no result names it. An inaccessible mapping left
+/// so stays inaccessible and unpopulated; a hugepage mapping left so keeps its `len` bytes of the hugepage pool
+/// reserved, with any charge the kernel made for them, and no engine budget is charged for them.
 fn map_anonymous(len: usize, flags: libc::c_int) -> Result<NonNull<u8>, OsCode> {
     // SAFETY: an anonymous private mapping with a null hint, no file descriptor and no `MAP_FIXED` has no memory preconditions.
     let base = unsafe {

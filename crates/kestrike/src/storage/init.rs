@@ -49,8 +49,9 @@
 //! requests.
 //!
 //! On the Linux platform the mapping call advises each range `MADV_DONTDUMP`
-//! before it returns, so a mapping is excluded from a core dump from the
-//! moment it is mapped. Where the kernel refuses the advice, that call makes
+//! before it returns, so a mapping carries the exclusion from a core dump
+//! from the moment that call returns it, ahead of any access to it and of
+//! its population. Where the kernel refuses the advice, that call makes
 //! one release of the mapping, and the acquisition ends in [`InitPhase::Map`]
 //! with the advice's code, as for a failed mapping call, and rolls back what
 //! it mapped before. A range whose release the kernel refuses there stays
