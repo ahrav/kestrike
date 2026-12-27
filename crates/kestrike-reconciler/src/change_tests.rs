@@ -131,6 +131,45 @@ fn an_added_host_s_phrase_tells_its_instance_and_its_placement_apart() {
     assert_ne!(added("instance.json", "i-0000000000000000e", 1, 3), first);
 }
 
+#[test]
+fn each_changed_field_of_a_disk_gets_a_phrase_under_its_volume() {
+    let scratch = Scratch::new("change-disks");
+    let list = |disks: Value| {
+        move |directory: &mut Value| {
+            directory["format"] = json!(3);
+            directory["disks"] = disks;
+        }
+    };
+    let disk = |host: u64, volume: &str, reach: &str, units: u64| json!({ "host": host, "volume": volume, "reach": reach, "units": units });
+    let prior = list(json!([
+        disk(11, "vol-0a", "instance", 8),
+        disk(11, "vol-0b", "instance", 8),
+        disk(11, "vol-0c", "instance", 8),
+        disk(11, "vol-0d", "instance", 8),
+        disk(11, "vol-0e", "instance", 8),
+    ]));
+    let next = list(json!([
+        disk(12, "vol-0f", "attached", 9),
+        disk(11, "vol-0e", "instance", 8),
+        disk(11, "vol-0d", "instance", 9),
+        disk(11, "vol-0c", "attached", 8),
+        disk(12, "vol-0b", "instance", 8),
+    ]));
+    let prior = keyed(&scratch, "prior.json", prior);
+    let next = keyed(&scratch, "next.json", next);
+    assert_eq!(
+        phrases(&next, &prior),
+        [
+            "version 1 -> 1",
+            "disk vol-0b host 11 -> 12",
+            "disk vol-0c reach instance -> attached",
+            "disk vol-0d units 8 -> 9",
+            "disk vol-0f added, host 12, reach attached, units 9",
+            "disk vol-0a removed",
+            "2 of at most 4096 hosts listed",
+        ]
+    );
+}
 fn list(directory: &mut Value, host: u64, zone: u16) {
     directory["hosts"].as_array_mut().unwrap().push(json!({
         "host": host, "instance": format!("i-{host:017x}"), "zone": zone, "partition": 3, "color": 0,
@@ -292,6 +331,9 @@ fn a_listing_names_every_value_of_a_directory_and_each_key_by_its_digest() {
     let scratch = Scratch::new("change-listing");
     let first = keyed(&scratch, "first.json", |directory| {
         directory["hosts"][1]["state"] = json!("retired");
+        directory["format"] = json!(3);
+        directory["disks"] =
+            json!([{ "host": 11, "volume": "vol-0a", "reach": "instance", "units": 8 }]);
     });
     let key = "SHA-256 of its 32 bytes";
     let expected = [
@@ -310,6 +352,7 @@ fn a_listing_names_every_value_of_a_directory_and_each_key_by_its_digest() {
         ),
         "shard 1 listed, units 64, slots 3, slot_units 3, entries 64".to_owned(),
         "shard 2 listed, units 64, slots 3, slot_units 3, entries 64".to_owned(),
+        "disk vol-0a listed, host 11, reach instance, units 8".to_owned(),
     ];
     assert_eq!(listing(&first), expected);
     let text = fs::read_to_string(scratch.path().join("first.json")).unwrap();

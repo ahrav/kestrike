@@ -375,7 +375,7 @@ fn a_directory_record_written_as_an_array_is_refused() {
 #[test]
 fn a_configuration_record_written_as_an_array_is_refused() {
     let scratch = Scratch::new("array-config-records");
-    let records: [(&str, &[&str]); 3] = [
+    let records: [(&str, &[&str]); 2] = [
         (
             "owner",
             &[
@@ -387,7 +387,6 @@ fn a_configuration_record_written_as_an_array_is_refused() {
                 "clock_error",
             ],
         ),
-        ("replacement", &["units", "slots", "slot_units", "entries"]),
         ("host_hold", &["numerator", "denominator"]),
     ];
     let named = |config: &mut serde_json::Value| {
@@ -580,18 +579,23 @@ fn service_values_outside_their_types_are_refused_by_field() {
 fn a_file_of_another_format_is_refused_by_its_format() {
     let scratch = Scratch::new("format");
     let format = refusal(&scratch, |config| {
-        config["format"] = json!(2);
-        config["tick_seconds"] = json!(10);
+        config["format"] = json!(1);
+        config["replacement"] = json!({"units": 64, "slots": 3, "slot_units": 3, "entries": 64});
     });
-    assert!(matches!(format, ConfigError::Format(2)), "{format:?}");
+    assert!(matches!(format, ConfigError::Format(1)), "{format:?}");
+    let stated = refusal(&scratch, |config| {
+        config["replacement"] = json!({"units": 64, "slots": 3, "slot_units": 3, "entries": 64});
+    });
+    let named = "configuration file: unknown field `replacement`";
+    assert!(stated.to_string().starts_with(named), "{stated}");
     let path = scratch.config(|_| {});
     scratch.directory(|directory| {
-        directory["format"] = json!(3);
+        directory["format"] = json!(4);
         directory["hosts"][0]["role"] = json!("owner");
     });
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::Directory(_, DirectoryError::Format(3))),
+        matches!(error, ConfigError::Directory(_, DirectoryError::Format(4))),
         "{error:?}"
     );
 }
@@ -740,25 +744,6 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
     widen("status.key", 0o640);
     widen("directory.json", 0o640);
     assert_eq!(named(&path), "configuration field \"table\": invalid value");
-}
-
-/// The loaded replacement layout is the file's, field by field: a layout whose four fields differ from each other
-/// and from the fixture's loads with each value in its own field.
-#[test]
-fn the_loaded_replacement_layout_is_the_one_the_file_states_field_by_field() {
-    let scratch = Scratch::new("replacement");
-    let stated = json!({ "units": 128, "slots": 5, "slot_units": 4, "entries": 96 });
-    let path = scratch.config(|config| config["replacement"] = stated.clone());
-    let layout = load(&path).unwrap().bounds.config().replacement;
-    let (units, slots) = (layout.units, layout.slots);
-    let (slot_units, entries) = (layout.slot_units, layout.entries);
-    let loaded = json!({
-        "units": units,
-        "slots": slots,
-        "slot_units": slot_units,
-        "entries": entries,
-    });
-    assert_eq!(loaded, stated);
 }
 
 #[test]

@@ -506,7 +506,8 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
                    no command or owner still uses the state directory and the device of an earlier cycle is \
                    confirmed handed back, by a stop of the cell that ended with 0 or by a directory that \
                    holds no mappings record; a custody mark of this boot is no wipe's to clear, and the \
-                   cell answers it with a reboot";
+                   cell answers it with a reboot or with a start whose owner makes the proof of a quiet \
+                   controller";
     let refusals = [
         (
             words(None, Some("header-landed")),

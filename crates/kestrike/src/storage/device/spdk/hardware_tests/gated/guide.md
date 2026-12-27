@@ -25,14 +25,17 @@ the cache's own owner.
   `cell-reading`, the mark `cell-trip-pending`, the cell's own records and the soak store's directory. It runs only once no command or owner
   still uses the state directory and the device of an earlier cycle is confirmed handed back, by a `stop` of
   the cell that ended with 0 or by a directory that holds no mappings record; a custody mark of this boot is
-  no wipe's to clear, and the cell answers it with a reboot. No command or owner uses the directory where
+  no wipe's to clear, and the cell answers it with a reboot or with a `start` whose owner makes the proof of a
+  quiet controller. "The crash exercise's cases" states that proof, and a `stop` that ends with 0 follows it.
+  No command or owner uses the directory where
   every command of the cycle has ended, no unit of the cycle is active and no command holds the owner lock: a
   `start` reads the device and binds it for a time in which it holds neither. A directory that no cycle has bound holds
   no mappings record and stays open to a wipe. Where an earlier cycle bound the device, the wipe waits for
   that cycle's `stop` to end with 0: a `stop` whose release did not free the device ends with 1 behind its
   unit's end and keeps the mappings record for its next run, and a wipe there would remove the record of a
   device the host still holds bound. The cell then runs `stop` again, and where a custody mark of this boot
-  holds `stop` at 1 it reboots the host first, as the cell's own text for that mark orders. `stop`'s handback
+  holds `stop` at 1 it first reboots the host, or runs a `start` whose owner makes that proof, as the cell's
+  own text for that mark orders. `stop`'s handback
   of the device is another act than `release`, the cycle's last step, which gives up the reservation that the
   cache's owner left on the volume; the end of a `release` says nothing of the handback. A wipe beside a held
   owner lock removes the lock's name, `bind.lock`, under its holder, and the next command then locks a new
@@ -93,7 +96,8 @@ the cache's own owner.
   cell cuts the cycle. It begins the next at `wipe` only once no command or owner still uses the state
   directory and the device of an earlier cycle is confirmed handed back, by a `stop` of the cell that ended
   with 0 or by a directory that holds no mappings record; a custody mark of this boot is no wipe's to clear,
-  and the cell answers it with a reboot. That is the whole condition of the step `wipe`, which states its
+  and the cell answers it with a reboot or with a `start` whose owner makes the proof of a quiet controller.
+  That is the whole condition of the step `wipe`, which states its
   grounds. An exit of 1 for an owner lock the case cannot take, which prints
   `the owner lock: WouldBlock`, shows a command or an owner that holds the directory: the cell waits for that
   command, or ends that owner with the cell's `stop`, and wipes nothing while it holds.
@@ -1415,6 +1419,43 @@ no start was interrupted. The crash exercise's `fill`
 calls the crash exercise's reader by itself, so it refuses a word of the nine with that reader's line, as
 "The two words" states for such a command.
 
+On a host with no IOMMU a `kill` leaves the stop mark of its boot and the device bound, and prints `CUSTODY`
+with both; the word `next_bind` of that line, the host's next boot, holds until a start has made the proof
+below. The next `start` of that boot is admitted: it carries the mark, untouched, through its admission, its
+bind step and its read ahead of its launch, reuses the standing binding, and launches its owner. Under the
+mark a `start` takes no other step: one that would bind is refused by the mark's standing line, and a
+measure, a bind and a release under the mark are refused as before. The owner reads the mark ahead of its
+environment, and that read removes the mark only behind the owner's proof that the volume's
+controller is quiet while it cannot write memory. The owner makes it under the owner lock and the lock of the
+controller's address, ahead of its environment's start, of the first hugepage and of any step that sets bus
+mastering, in this order: it holds the PCI pair of the function at the recorded address to the record's pair, and
+refuses another function untouched; it reads the host's hugepage counts; it opens the function by its `config` file
+alone; it refuses a function whose shape has a function-level reset; it opens the function's device file
+through its group, at which the kernel clears bus mastering; it reads the command register, with memory
+decoding set and bus mastering clear; it reads the controller's capabilities, configuration and status; where
+the enable bit reads set it waits for ready, writes the bit clear and reads the status until ready reads
+clear; it reads the configuration and the status again as a proven disable, unchanged, and then the command
+register with bus mastering still clear; and it closes every descriptor of the function. That proof alone
+removes the mark, by its bytes: no word of this guide, no variable and no option does. Each of the two waits
+is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter.
+
+A refused step leaves the mark, nothing mapped and no environment. The owner's line names the step and ends
+`reboot the host before the next bind`: the cell then reboots the host, by a platform reset and no kexec,
+behind which the mark reads stale and is removed. A function with a function-level reset is refused, and so
+is a host whose hugepage overcommit setting, or whose overcommit or surplus count of a size, reads above 0 or
+as no count; such a host is refused at every start with no IOMMU, a mark or none: by a reason that starts
+with `hugepages` where no mark stands, and under a mark by the mark's line with that reason inside it. A
+release under the mark stays refused until a start's owner has made the proof and ended clean.
+
+The proof covers what the controller writes from then on and undoes no write made before it. The stretch at
+the kill, from the release of the dead owner's memory to the close of its device file, is closed by an IOMMU
+alone, and the hugepage counts bound its harm to the pool that one owner a host maps. That a controller with
+live queues completes the disable and then sends nothing rests on the NVMe specification's text on the enable
+bit. A cycle whose `kill` ran on such a host and whose next `start` opened shows the proof and the start it
+admits; that a killed owner
+restarts and serves in one boot there is shown only by an authorized observation of a kill, a supervised
+restart and service in that boot.
+
 Beside `streaming` the start, its owner and `fill` read two more variables, which no other instant reads:
 
 | Variable | Value |
@@ -1612,20 +1653,25 @@ On both roles the tenure matches the local record with the locked mappings in it
 and volume, and its connector compares the locked entry with the one the fencer kept. What a start skips
 against the cache is therefore this. A fresh start skips `admit_fresh`'s read of the signed assignment,
 the comparison inside `connect_single_fresh` and the authority that the fresh attach installs. A restart
-skips the two steps that `connect_single_restart` runs around its attach: its hold of the registration
-over a partial attach, and its read of the controller's readiness ahead of the readiness steps. The rig's
-start maps and verifies the registration and enables the reservation commands in their place.
+skips two steps that `connect_single_restart` runs around its attach: its hold of the registration over a
+partial attach, and its read of the controller's readiness ahead of the readiness steps. Behind a partial
+attach the rig's start tries to unregister and leaves the rig marked unstopped. The sequence's own wait
+reads the readiness later.
 
 The record of a start, `cell-gated.<ordinal>`, states under `played` what the harness played in the
-cache's place. A restart whose driver came from the rig's own bind adds `restart-attach` there, so a
-record of a restart with `attachment-listing` alone shows a restart that attached through the cache. A
-record written ahead of this word states no attach: its restart took the rig's bind.
+cache's place. A restart whose driver came from the rig's own bind adds `restart-attach` there, at the
+write behind its accepted open. So a restart whose open was accepted and whose record states
+`attachment-listing` alone attached through the cache. The record of a restart whose open was refused, or
+whose owner ended ahead of that write, states nothing of the attach. A record written ahead of this word
+states none either: its restart took the rig's bind.
 
 One switch that only a test build sets stands under the attach of these cases. Supply row S4 is selected
 for both kinds in every build, and `serves_kind` answers for a single-reach kind only in the crate's
-tests, on a thread that holds the kind's label (`assume_label`): a shipped build attaches neither kind.
-A second one stands under the store: `admit_single_reach_creates` opens the create of a single-reach
-shard record, which a shipped client refuses.
+tests, on a thread that holds the kind's label (`assume_label`): a shipped build's serving admission
+accepts neither kind, and of the shipped programs the soak run alone attaches one of the two under an
+authority, `nvme`, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
+switch: the store client's create writes such a record at generation 1 in every build
+(`ShardRecord::creatable`).
 
 **The process record.** `owner` writes `cell-process.<ordinal>` at its entry, ahead of its tenure: one
 line with the form, the run, the cycle, the ordinal, the boot ID, its process ID and its start time, the
@@ -1642,7 +1688,8 @@ signal to a unit, to a group or by a bare process ID. It then prints, in order:
   `null` once the service manager collected it. A `null` status proves no signal: it says that the process
   ended and that its status was collected ahead of the read, as it is where the owner was ending by
   itself as the signal went out. A cycle that counts a kill takes the status 9;
-- `KILL` and `RELEASE`, as the crash exercise's `kill` prints them, behind a status of 9 alone;
+- `KILL`, as the crash exercise's `kill` prints it, behind a status of 9 alone;
+- `RELEASE`, as the same `kill` prints it, behind every status, once the device's release has run;
 - `CUSTODY` as its last line where the device stays bound under this boot's stop mark, with
   `"next_bind":"the host's next boot"`.
 
@@ -1671,11 +1718,12 @@ serial is the identity record's, and the kind, the cache's name or volume ID, th
 are those of the mappings record that the cycle's `start` wrote. An identity record or a mappings record
 that does not read refuses the command. Where no mappings record stands, the three hold the kind and the
 identity record's serial, and go on where the last start gave the device back: its open record reads
-refused, or its end record stands. The command then judges that start by its own rules, so `check`
-reads `check:open` behind a refused recovery and `reuse` exits 1. A cycle with no mappings record whose
-last start still holds the device, and an open or an end record that does not read, exit 2. The three
-also exit 2 where the record of the last start states `restart-attach` among its plays: a restart of
-these cases attaches through the cache.
+refused, or its end record stands. The command then judges that start by its own rules. Behind a refused
+recovery `reuse` exits 1, and `check` reads `check:open` in a cycle with no kill at a point; behind a kill
+at a point it withholds its result, exits 1 and names the reason. Behind an accepted open whose owner has
+ended, `check` exits 1 and names that end. A cycle with no mappings record whose last start still holds the
+device, and an open or an end record that does not read, exit 2. The three also exit 2 where the record of
+the last start states `restart-attach` among its plays: a restart of these cases attaches through the cache.
 
 A pass shows that a process was killed while the device kept its power. It shows no torn command, no lost
 device cache and no power cut.

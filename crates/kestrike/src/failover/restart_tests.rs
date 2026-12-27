@@ -139,6 +139,23 @@ pub(crate) fn seed(store: &Shared, shard: ShardRecord, volume: VolumeRecord) {
     seed.create(Key::Volume(volume.volume), volume).unwrap();
 }
 
+pub(crate) fn rename(store: &Shared, named: Option<Shard>) {
+    use crate::failover::records::Record;
+    use crate::storage::store::{Outcome, Write};
+    let key = Key::Volume(volume_id());
+    let held = store.0.borrow().current(&key).cloned().unwrap();
+    let renamed = VolumeRecord {
+        shard: named,
+        ..VolumeRecord::decode(&held.value).unwrap()
+    };
+    let write = Write::Exact {
+        expect: held.version,
+        value: renamed.encode(),
+    };
+    let written = store.clone().write(&key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+}
+
 pub(crate) fn restart() -> Restart<'static> {
     restart_of(shard(), restart_holder())
 }
@@ -210,6 +227,24 @@ pub(crate) fn named_later_of(record: ShardRecord, slot: u32, units: u32) -> Shar
         checkpoint: later
             .checkpoint
             .map(|named| NamedCheckpoint { units, ..named }),
+        ..later
+    }
+}
+
+pub(crate) fn ending_later_at(record: ShardRecord, slot: u32, end: u64) -> ShardRecord {
+    use crate::failover::records::{Ancestry, Suffix};
+    let later = named_later_at(record, slot);
+    let named = later.checkpoint.expect("the record names a checkpoint");
+    let start = end - 16;
+    let suffix = Suffix {
+        session: named.session,
+        start,
+        certified: end,
+        end,
+    };
+    ShardRecord {
+        cut: start,
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
         ..later
     }
 }
@@ -569,6 +604,14 @@ fn step_one_rows() -> Vec<Case> {
                 0,
                 Check::Volume(Trigger::VolumeState),
             )
+        },
+        Case {
+            volume: VolumeRecord {
+                shard: None,
+                ..volume_record()
+            },
+            flip: Flip::None,
+            ..case("the volume record names no shard", 0, Check::Deposed)
         },
         Case {
             shard: ShardRecord {

@@ -8,6 +8,7 @@ use super::record_step::{Reached, RecordStep, Scripted, scripted_run};
 use crate::failover::admission::AdmissionError;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
+use crate::failover::fresh::resume::Hold;
 use crate::failover::fresh::tests::{
     fresh_of, holder, local_record, plane, shard_now, shard_record, store, volume_record,
 };
@@ -29,13 +30,16 @@ use crate::failover::takeover::tests::{c_host, c_pair, designate, stored_c, take
 use crate::host::recover::{Role, role};
 use crate::storage::activation::RECORD_LEN;
 use crate::storage::gate_fixture::encode_report;
-use crate::storage::store::sim::{Arm, MemLog, Shared};
+use crate::storage::store::sim::{Arm, MemLog, NAMESPACE, Shared};
 use crate::storage::store::{
     Client, FileLog, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Watermark,
     WatermarkLog, Write,
 };
-use crate::storage::store_tests::{client, shard};
+use crate::storage::store_tests::{client, other_namespace, shard};
 use crate::storage::{DeviceStatus, Fenced, LineagePreempt, SelfPreempt};
+
+#[path = "refusal_marker_resume_tests.rs"]
+mod resume;
 
 struct Exited;
 
@@ -94,6 +98,7 @@ enum Answer {
     Refuse(Refusal),
     Unknown,
     Garble,
+    Foreign,
     Name,
     NameOutside,
     Depose,
@@ -145,9 +150,13 @@ impl Store for Wire {
             }
             if self.shard_writes == 2 {
                 match self.confirm.take() {
-                    Some(Answer::Refuse(refusal)) => return Outcome::NotCommitted(refusal),
+                    Some(Answer::Refuse(refusal)) => {
+                        self.life.cut();
+                        return Outcome::NotCommitted(refusal);
+                    }
                     Some(Answer::Unknown) => return Outcome::Unknown,
                     Some(Answer::Garble) => raw(&self.inner, |_| vec![0; 3]),
+                    Some(Answer::Foreign) => raw(&self.inner, |record| foreign(record).encode()),
                     Some(Answer::Name) => raw(&self.inner, |record| named(record, 0).encode()),
                     Some(Answer::NameOutside) => {
                         let slots = layout_of(&self.inner).slots;
@@ -201,6 +210,13 @@ fn layout_of(store: &Shared) -> crate::failover::records::Layout {
         .read::<VolumeRecord>(Key::Volume(holder().volume))
         .unwrap();
     volume.value().layout
+}
+
+fn foreign(record: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        namespace: other_namespace(),
+        ..record
+    }
 }
 
 fn named(record: ShardRecord, slot: u32) -> ShardRecord {
@@ -476,6 +492,8 @@ enum End {
     Exited,
     Activated,
     Restarted,
+    /// The restart refused `Unheld` and `Fresh::resume` activated behind it.
+    Resumed,
     Fresh(Refused),
     Restart(restart::Refused),
     Unopened(std::io::ErrorKind),
@@ -491,6 +509,7 @@ struct Start {
     marker: Marker,
     plants: Vec<(usize, Plant)>,
     on_read: Option<Plant>,
+    resumes: bool,
 }
 
 impl Start {
@@ -536,6 +555,8 @@ struct Ran {
     end: End,
     trace: Vec<String>,
     late: usize,
+    /// The admission term that refused the resume behind a restart that refused `Unheld`.
+    hold: Option<Hold>,
 }
 
 impl World {
@@ -571,8 +592,9 @@ impl World {
             Err(error) => {
                 return Ran {
                     end: End::Unopened(error.kind()),
-                    trace: Vec::new(),
-                    late: 0,
+                    trace: life.trace.borrow().clone(),
+                    late: life.late.get(),
+                    hold: None,
                 };
             }
         };
@@ -588,6 +610,7 @@ impl World {
             cntlid: 1,
             faults: start.faults,
         };
+        let mut hold = None;
         let end = match read {
             Ok(Role::Fresh) => {
                 let run = guarded(|| {
@@ -608,12 +631,31 @@ impl World {
             }
             Ok(Role::Restart) => {
                 let restart = restart::tests::restart_of(shard(), holder());
-                let run = guarded(|| restart.run(&mut client, &desk, &mut plug).map(drop));
-                match run {
-                    None => End::Exited,
-                    Some(Ok(())) => End::Restarted,
-                    Some(Err(refused)) => End::Restart(refused),
-                }
+                let run = guarded(|| {
+                    let refused = match restart.run(&mut client, &desk, &mut plug) {
+                        Ok(_) => return End::Restarted,
+                        Err(refused) => refused,
+                    };
+                    if refused.check != restart::Check::Unheld || !start.resumes {
+                        return End::Restart(refused);
+                    }
+                    let resumed = fresh_of(shard(), holder()).resume(
+                        &mut client,
+                        &mut plane(),
+                        &mut desk,
+                        &mut plug,
+                        &mut Refusals::default(),
+                    );
+                    match resumed {
+                        Ok(Ok(_)) => End::Resumed,
+                        Ok(Err(refused)) => End::Fresh(refused),
+                        Err(term) => {
+                            hold = Some(term);
+                            End::Restart(refused)
+                        }
+                    }
+                });
+                run.unwrap_or(End::Exited)
             }
             Err(error) => End::Unread(error),
             other => panic!("the role read gave {other:?}"),
@@ -622,6 +664,7 @@ impl World {
             end,
             trace: life.trace.borrow().clone(),
             late: life.late.get(),
+            hold,
         }
     }
 
@@ -820,42 +863,56 @@ fn a_first_acquisition_whose_process_exits_leaves_no_marker_and_the_second_start
 
 type Judge = fn(&Check) -> bool;
 
-fn flipping_rows() -> Vec<(&'static str, Start, Judge, bool, usize)> {
+#[derive(Clone, Copy)]
+enum Left {
+    Readable,
+    Undecoded,
+    Foreign,
+}
+
+fn flipping_rows() -> Vec<(&'static str, Start, Judge, Left, usize)> {
     let status = Failed(Some(DeviceStatus::Nvme(0x02 << 1)));
     vec![
         (
             "a write with no completion",
             Start::failing_write(Failed(None)),
             |check| *check == Check::Write(Failed(None)),
-            true,
+            Left::Readable,
             1,
         ),
         (
             "a write with a status that does not end the tenure",
             Start::failing_write(status),
             |check| matches!(check, Check::Write(Failed(Some(_)))),
-            true,
+            Left::Readable,
             1,
         ),
         (
             "a Confirm the store acknowledges at the version its condition names",
             Start::confirming(Answer::Misreport),
             |check| matches!(check, Check::Confirm(StoreError::Regression(_))),
-            true,
+            Left::Readable,
             2,
         ),
         (
             "a Confirm whose reread does not decode",
             Start::confirming(Answer::Garble),
             |check| matches!(check, Check::Confirm(StoreError::Codec(_))),
-            false,
+            Left::Undecoded,
+            2,
+        ),
+        (
+            "a Confirm whose reread reads a shard record of another store instance",
+            Start::confirming(Answer::Foreign),
+            |check| *check == Check::Confirm(StoreError::Namespace),
+            Left::Foreign,
             2,
         ),
         (
             "a Confirm whose reread names a checkpoint",
             Start::confirming(Answer::Name),
             |check| *check == Check::Named,
-            true,
+            Left::Readable,
             2,
         ),
     ]
@@ -865,7 +922,7 @@ fn flipping_rows() -> Vec<(&'static str, Start, Judge, bool, usize)> {
 fn each_refusal_from_the_activation_write_on_that_requests_a_flip_retains_it_before_the_run_returns()
  {
     for (kind, shard_of) in ORIGINS {
-        for (row, start, judge, readable, writes) in flipping_rows() {
+        for (row, start, judge, left, writes) in flipping_rows() {
             let name = format!("{kind}, {row}");
             let mut world = World::over(shard_of());
             let own = bumped_target(&world.store);
@@ -891,12 +948,41 @@ fn each_refusal_from_the_activation_write_on_that_requests_a_flip_retains_it_bef
             let marker = std::fs::read(marker_path(&world.setup, &local_record())).unwrap();
             assert_eq!(LocalRecord::decode(&marker), Ok(local_record()), "{name}");
             assert_eq!(world.local(), Err(Local::Retained), "{name}");
-            if !readable {
-                assert!(
-                    matches!(world.role(), Err(StoreError::Codec(_))),
-                    "{name}: a role read of the shard record the Confirm left refuses it as Codec"
-                );
-                continue;
+            match left {
+                Left::Readable => {}
+                Left::Undecoded => {
+                    assert!(
+                        matches!(world.role(), Err(StoreError::Codec(_))),
+                        "{name}: a role read of the shard record the Confirm left refuses it as Codec"
+                    );
+                    continue;
+                }
+                Left::Foreign => {
+                    assert_eq!(
+                        world.role(),
+                        Err(StoreError::Namespace),
+                        "{name}: a role read of the shard record the Confirm left refuses it as Namespace"
+                    );
+                    let commits = world.commits();
+                    let unread = world.start(Start::default());
+                    assert!(
+                        matches!(unread.end, End::Unread(StoreError::Namespace)),
+                        "{name}: {:?}",
+                        unread.end
+                    );
+                    assert_eq!(
+                        (unread.trace.len(), world.commits(), world.marked()),
+                        (0, commits, true),
+                        "{name}: the start selects no sequence, writes nothing and keeps the marker"
+                    );
+                    raw(&world.store, |record| {
+                        let own = ShardRecord {
+                            namespace: NAMESPACE,
+                            ..record
+                        };
+                        own.encode()
+                    });
+                }
             }
             let second = world.start(Start::default());
             let End::Restart(again) = &second.end else {
@@ -1580,7 +1666,8 @@ fn first_owner_takes_over(world: &mut World) -> (Result<(), takeover::Refused>, 
         until_us: 1,
     };
     let restart = restart::tests::restart_of(shard(), holder());
-    let takeover = takeover::Takeover::nominated(restart, &witness, 0).unwrap();
+    let takeover =
+        takeover::Takeover::nominated(restart, &witness, 0, takeover::tests::UNREAD).unwrap();
     let desk = Desk {
         inner: owner_records(&world.setup),
         life: life.clone(),
