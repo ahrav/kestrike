@@ -527,6 +527,7 @@ fn superseded_tenure(
         let shown = Cell::new(None::<(u64, Shown)>);
         let mut phase = Phase::Serving;
         let (mut views, mut writes, mut waited) = (0_u64, 0_usize, 0);
+        let mut turns = 0;
         let mut late_fills = Vec::<(u8, u64)>::new();
         let mut acked = Vec::<u8>::new();
         let mut pages = 0_usize;
@@ -579,6 +580,10 @@ fn superseded_tenure(
                 let exit = duties.turn(owner, now);
                 tick_fills(storage, now);
                 acked.extend(covered_by(duties.acknowledged()));
+                turns += 1;
+                if turns > CYCLE_TURNS {
+                    failure.replace(Some(format!("the old owner stalled in {phase:?}")));
+                }
                 for answer in heard.take() {
                     let named = names(&answer, stood.generation.get());
                     match answer {

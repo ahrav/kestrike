@@ -11,7 +11,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::panic;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -19,7 +19,10 @@ use std::time::Duration;
 use ureq::Timeout;
 use ureq::unversioned::transport::{Buffers, LazyBuffers, NextTimeout, Transport, time};
 
-use super::{Drained, KEPT, LOOKUPS, Lookup, RENEW, Whole, keep, lock, mark, unsent_step};
+use super::{
+    Drained, IDLE, KEPT, LOOKUPS, Lookup, OWED, PROBING, REACHED, RENEW, Whole, keep, lock, mark,
+    unsent_step,
+};
 use crate::loopback::Hand;
 use crate::wire::Step;
 use kept_threads::Workers;
@@ -519,13 +522,8 @@ fn a_renewal_whose_helper_starts_late_spaces_the_next_from_its_lookups_start() {
     const LATE: Duration = Duration::from_secs(9);
     let lookup = Lookup::timed(|_| refusing(&RAN), || CLOCK.now());
     let kept_at = CLOCK.now();
-    keep(
-        &lookup.kept,
-        "late.invalid:80",
-        &[local()],
-        kept_at,
-        kept_at,
-    );
+    let first = lock(&lookup.kept).begin();
+    keep(&lookup.kept, "late.invalid:80", &[local()], first, kept_at);
     let send = |age: Duration| {
         CLOCK.set(age);
         let timeout = within(Duration::from_secs(1));
@@ -551,13 +549,8 @@ fn a_renewal_that_no_helper_takes_records_no_start() {
     const S: Duration = Duration::from_secs(1);
     let lookup = Lookup::timed(|_| refusing(&RAN), || CLOCK.now());
     let kept_at = CLOCK.now();
-    keep(
-        &lookup.kept,
-        "busy.invalid:80",
-        &[local()],
-        kept_at,
-        kept_at,
-    );
+    let first = lock(&lookup.kept).begin();
+    keep(&lookup.kept, "busy.invalid:80", &[local()], first, kept_at);
     let send = |age: Duration| {
         CLOCK.set(age);
         let timeout = within(Duration::from_secs(1));
@@ -584,24 +577,29 @@ fn a_renewal_that_no_helper_takes_records_no_start() {
 
 #[test]
 fn an_answer_of_an_earlier_lookup_leaves_a_later_lookups_answer_kept() {
+    static CLOCK: Hand = Hand::new();
     static RAN: AtomicUsize = AtomicUsize::new(0);
     static RELEASED: AtomicBool = AtomicBool::new(false);
+    static ANSWERED: AtomicBool = AtomicBool::new(false);
     fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
         if RAN.fetch_add(1, Ordering::SeqCst) > 0 {
             return Ok(vec![other()]);
         }
         assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+        ANSWERED.store(true, Ordering::SeqCst);
         Ok(vec![local()])
     }
-    let lookup = Lookup::new(resolve);
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
     let send = |wait| outcome(lookup.found("raced.invalid:80".to_owned(), within(wait)));
     assert_eq!(
         send(Duration::from_millis(50)),
         Err(io::ErrorKind::TimedOut)
     );
+    assert!(eventually(|| RAN.load(Ordering::SeqCst) == 1));
     assert_eq!(send(WAIT), Ok(vec![other()]));
     RELEASED.store(true, Ordering::SeqCst);
     assert!(eventually(|| lookup.helpers.busy() == 0));
+    assert!(ANSWERED.load(Ordering::SeqCst));
     assert_eq!(send(WAIT), Ok(vec![other()]));
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
 }
@@ -611,11 +609,13 @@ fn an_answer_of_a_renewal_held_past_30_s_leaves_the_next_lookups_answer_kept() {
     static CLOCK: Hand = Hand::new();
     static RAN: AtomicUsize = AtomicUsize::new(0);
     static RELEASED: AtomicBool = AtomicBool::new(false);
+    static ANSWERED: AtomicBool = AtomicBool::new(false);
     fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
         match RAN.fetch_add(1, Ordering::SeqCst) {
             0 => Ok(vec![local()]),
             1 => {
                 assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+                ANSWERED.store(true, Ordering::SeqCst);
                 Ok(vec![local()])
             }
             _ => Ok(vec![other()]),
@@ -634,14 +634,69 @@ fn an_answer_of_a_renewal_held_past_30_s_leaves_the_next_lookups_answer_kept() {
     assert_eq!(send(), Ok(vec![other()]));
     RELEASED.store(true, Ordering::SeqCst);
     assert!(eventually(|| !lock(&lookup.kept).renewing));
+    assert!(ANSWERED.load(Ordering::SeqCst));
     assert_eq!(send(), Ok(vec![other()]));
     assert_eq!(RAN.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn of_two_overlapping_lookups_the_one_that_began_later_gives_the_kept_answer() {
+    let returned = std::time::Instant::now();
+    for later_returns_first in [false, true] {
+        let kept = std::sync::Mutex::default();
+        let mut returns = [local(), other()].map(|found| (found, lock(&kept).begin()));
+        if later_returns_first {
+            returns.reverse();
+        }
+        for (found, nth) in returns {
+            keep(&kept, "overlapping.invalid:80", &[found], nth, returned);
+        }
+        let answer = lock(&kept).answer.take().unwrap();
+        assert_eq!(answer.found, [other()], "{later_returns_first}");
+    }
+}
+
+#[test]
+fn an_earlier_lookups_answer_behind_the_later_answers_expiry_serves_no_send() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    static ANSWERED: AtomicBool = AtomicBool::new(false);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        match RAN.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+                ANSWERED.store(true, Ordering::SeqCst);
+                Ok(vec![local()])
+            }
+            2 => Err(io::ErrorKind::HostUnreachable.into()),
+            _ => Ok(vec![other()]),
+        }
+    }
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let send = |wait| outcome(lookup.found("expired.invalid:80".to_owned(), within(wait)));
+    assert_eq!(
+        send(Duration::from_millis(50)),
+        Err(io::ErrorKind::TimedOut)
+    );
+    assert!(eventually(|| RAN.load(Ordering::SeqCst) == 1));
+    CLOCK.set(MS);
+    assert_eq!(send(WAIT), Ok(vec![other()]));
+    CLOCK.set(MS + KEPT);
+    assert_eq!(send(WAIT), Err(io::ErrorKind::HostUnreachable));
+    assert_eq!(RAN.load(Ordering::SeqCst), 3);
+    RELEASED.store(true, Ordering::SeqCst);
+    assert!(eventually(|| lookup.helpers.busy() == 0));
+    assert!(ANSWERED.load(Ordering::SeqCst));
+    let fourth = send(WAIT);
+    assert_eq!((fourth, RAN.load(Ordering::SeqCst)), (Ok(vec![other()]), 4));
 }
 
 #[derive(Debug)]
 struct Scripted {
     buffers: LazyBuffers,
     reads: VecDeque<Vec<u8>>,
+    writes: usize,
     open: bool,
 }
 
@@ -650,6 +705,7 @@ impl Scripted {
         Self {
             buffers: LazyBuffers::new(input, 1),
             reads: reads.into_iter().map(<[u8]>::to_vec).collect(),
+            writes: 0,
             open,
         }
     }
@@ -661,6 +717,7 @@ impl Transport for Scripted {
     }
 
     fn transmit_output(&mut self, _: usize, _: NextTimeout) -> Result<(), ureq::Error> {
+        self.writes += 1;
         Ok(())
     }
 
@@ -676,35 +733,35 @@ impl Transport for Scripted {
     }
 }
 
-fn drained(scripted: Scripted, probing: &Arc<AtomicBool>) -> Drained<Scripted> {
+fn drained(scripted: Scripted, probe: &Arc<AtomicU8>) -> Drained<Scripted> {
     Drained {
         transport: scripted,
-        probing: Arc::clone(probing),
+        probe: Arc::clone(probe),
     }
 }
 
 #[test]
 fn a_tcp_buffer_that_holds_bytes_reads_as_closed_over_an_open_socket() {
-    let probing = Arc::default();
-    let mut drained = drained(Scripted::new(64, [b"behind"], true), &probing);
+    let probe = Arc::default();
+    let mut drained = drained(Scripted::new(64, [b"behind"], true), &probe);
     assert!(drained.is_open());
     assert!(drained.await_input(within(WAIT)).unwrap());
     assert_eq!(drained.buffers().input(), b"behind");
     assert!(!drained.is_open());
     drained.buffers().input_consume(6);
     assert!(drained.is_open());
-    assert!(!self::drained(Scripted::new(64, [], false), &probing).is_open());
+    assert!(!self::drained(Scripted::new(64, [], false), &probe).is_open());
 }
 
 #[test]
 fn a_probe_reads_nothing_from_the_socket_and_ends_at_the_tcp_transport() {
-    let probing = Arc::new(AtomicBool::new(false));
+    let probe = Arc::default();
     let mut whole = Whole {
-        transport: drained(Scripted::new(64, [b"reply"], true), &probing),
-        probing,
+        transport: drained(Scripted::new(64, [b"reply"], true), &probe),
+        probe,
     };
     assert!(whole.is_open());
-    assert!(!whole.probing.load(Ordering::SeqCst));
+    assert_eq!(whole.probe.load(Ordering::SeqCst), IDLE);
     assert!(whole.buffers().input().is_empty());
     assert!(whole.await_input(within(WAIT)).unwrap());
     assert_eq!(whole.buffers().input(), b"reply");
@@ -713,10 +770,65 @@ fn a_probe_reads_nothing_from_the_socket_and_ends_at_the_tcp_transport() {
     assert!(whole.is_open());
 }
 
+#[test]
+fn under_a_probe_the_tcp_side_ends_each_read_and_each_write_itself() {
+    #[derive(Debug, Clone, Copy)]
+    enum Ask {
+        Read,
+        Write,
+    }
+    use Ask::{Read, Write};
+    let kind = |ended: Result<bool, ureq::Error>| match ended {
+        Err(ureq::Error::Io(error)) => error.kind(),
+        other => panic!("a probe's read and write end in an I/O error: {other:?}"),
+    };
+    let touched = |drained: &Drained<Scripted>| {
+        let below = &drained.transport;
+        (below.writes, below.reads.len())
+    };
+    let orders: [(&[Ask], u8); 6] = [
+        (&[Read], REACHED),
+        (&[Read, Read], REACHED),
+        (&[Write], OWED),
+        (&[Write, Read], OWED),
+        (&[Read, Write], OWED),
+        (&[Read, Write, Read], OWED),
+    ];
+    for (asks, ends_at) in orders {
+        let probe = Arc::new(AtomicU8::new(PROBING));
+        let mut drained = drained(Scripted::new(64, [b"reply"], true), &probe);
+        for ask in asks {
+            let (ended, expected) = match ask {
+                Read => (drained.await_input(within(WAIT)), io::ErrorKind::WouldBlock),
+                Write => (
+                    drained.transmit_output(1, within(WAIT)).map(|()| true),
+                    io::ErrorKind::ConnectionAborted,
+                ),
+            };
+            assert_eq!(kind(ended), expected, "{asks:?}");
+        }
+        assert_eq!(probe.load(Ordering::SeqCst), ends_at, "{asks:?}");
+        assert_eq!(touched(&drained), (0, 1), "{asks:?}");
+        probe.store(IDLE, Ordering::SeqCst);
+        drained.transmit_output(1, within(WAIT)).unwrap();
+        assert_eq!(touched(&drained), (1, 1), "{asks:?}");
+    }
+}
+
+/// `Held` models the upper transport's response to an input probe.
+#[derive(Debug)]
+enum Held {
+    Input(&'static [u8]),
+    /// rustls sends a write it owes ahead of its read.
+    Write,
+    WriteUnheeded,
+    Twice,
+}
+
 #[derive(Debug)]
 struct Holding {
     below: Drained<Scripted>,
-    answer: Option<Result<Vec<u8>, io::ErrorKind>>,
+    answer: Option<Held>,
 }
 
 impl Transport for Holding {
@@ -731,11 +843,22 @@ impl Transport for Holding {
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
         let held = match self.answer.take() {
             None => return self.below.await_input(timeout),
-            Some(Err(kind)) => return Err(ureq::Error::Io(kind.into())),
-            Some(Ok(held)) => held,
+            Some(Held::Write) => {
+                self.below.transmit_output(1, timeout)?;
+                return self.below.await_input(timeout);
+            }
+            Some(Held::WriteUnheeded) => {
+                let _ = self.below.transmit_output(1, timeout);
+                return self.below.await_input(timeout);
+            }
+            Some(Held::Twice) => {
+                let _ = self.below.await_input(timeout);
+                return self.below.await_input(timeout);
+            }
+            Some(Held::Input(held)) => held,
         };
         let buffers = self.below.buffers();
-        buffers.input_append_buf()[..held.len()].copy_from_slice(&held);
+        buffers.input_append_buf()[..held.len()].copy_from_slice(held);
         buffers.input_appended(held.len());
         Ok(!held.is_empty())
     }
@@ -745,23 +868,52 @@ impl Transport for Holding {
     }
 }
 
+/// `is_open` reports the layer as closed when a probe encounters buffered
+/// input, end-of-stream, or a pending write. `Drained` refuses the pending
+/// write, so the socket's write count stays 0.
 #[test]
 fn a_layer_that_answers_a_probe_from_what_it_holds_reads_as_closed() {
-    let owed_write_timed_out = Err(io::ErrorKind::TimedOut);
-    for answer in [Ok(&b"unasked"[..]), Ok(&b""[..]), owed_write_timed_out] {
-        let probing = Arc::new(AtomicBool::new(false));
-        let transport = Holding {
-            below: drained(Scripted::new(64, [], true), &probing),
-            answer: Some(answer.map(<[u8]>::to_vec)),
+    let answers = [
+        Held::Input(b"unasked"),
+        Held::Input(b""),
+        Held::Write,
+        Held::WriteUnheeded,
+    ];
+    for answer in answers {
+        let row = format!("{answer:?}");
+        let held = match answer {
+            Held::Input(held) => held,
+            _ => b"",
         };
-        let mut whole = Whole { transport, probing };
-        assert!(!whole.is_open(), "{answer:?}");
-        assert!(!whole.probing.load(Ordering::SeqCst));
-        let held = answer.unwrap_or_default();
+        let probe = Arc::default();
+        let transport = Holding {
+            below: drained(Scripted::new(64, [], true), &probe),
+            answer: Some(answer),
+        };
+        let mut whole = Whole { transport, probe };
+        assert!(!whole.is_open(), "{row}");
+        assert_eq!(whole.probe.load(Ordering::SeqCst), IDLE);
+        assert_eq!(whole.transport.below.transport.writes, 0, "{row}");
         assert_eq!(whole.buffers().input(), held);
         whole.buffers().input_consume(held.len());
-        assert!(whole.is_open(), "{answer:?}");
+        assert!(whole.is_open(), "{row}");
     }
+}
+
+#[test]
+fn a_layer_that_asks_for_input_twice_inside_one_probe_reads_nothing_from_the_socket() {
+    let probe = Arc::default();
+    let transport = Holding {
+        below: drained(Scripted::new(64, [b"reply"], true), &probe),
+        answer: Some(Held::Twice),
+    };
+    let mut whole = Whole { transport, probe };
+    assert!(whole.is_open());
+    assert_eq!(whole.probe.load(Ordering::SeqCst), IDLE);
+    assert_eq!(whole.transport.below.transport.reads.len(), 1);
+    assert!(whole.buffers().input().is_empty());
+    assert!(whole.await_input(within(WAIT)).unwrap());
+    assert_eq!(whole.buffers().input(), b"reply");
 }
 
 #[test]

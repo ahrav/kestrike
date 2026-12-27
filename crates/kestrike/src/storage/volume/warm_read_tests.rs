@@ -5277,6 +5277,14 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
                     ),
                     "{label:?}: a failed nominal slot B read behind the header of {root} slot A root stops the probes at the two nominal reads, another version {other_version}"
                 );
+                assert_eq!(
+                    refused_attach(medium, label, (named, layout), 0),
+                    (
+                        MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                        vec![(0, 4096)]
+                    ),
+                    "{label:?}: a nominal slot B read refused for good at submit behind the header of {root} slot A root stops the probes at the nominal slot A read, another version {other_version}"
+                );
             }
             assert_eq!(
                 labeled_attach(&longer_a, label, (named, layout), Some((8192, 0))),
@@ -5864,7 +5872,7 @@ fn refused_attach(
     use super::super::super::device::{RefusalReason, SubmitRefusal};
     relaunched_under(
         sourced(),
-        (store, 1, true),
+        (store, 1, after != 0),
         label,
         naming(named, layout, Vec::new()),
         |storage, volume, control| {
@@ -9122,3 +9130,6 @@ fn control_a_report_read_without_its_first_damage_or_hole_fails_the_attach_table
 
 #[path = "warm_lost_unit_tests.rs"]
 mod lost_unit_tests;
+
+#[path = "warm_read_last_unit_tests.rs"]
+mod last_unit;

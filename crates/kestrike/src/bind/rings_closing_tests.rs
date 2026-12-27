@@ -29,7 +29,7 @@ use super::identity::ring_label;
 use super::reading_label_tests::printed;
 use super::rings::Kernel;
 use super::tool_tests::refuse;
-use super::walk::{ENTRY, Unanswered};
+use super::walk::{ENTRY, PLANTED_ENTRY, Unanswered};
 use crate::exact_child;
 
 /// Listings of the process table the rounds of one ring pass make over a
@@ -175,6 +175,7 @@ fn a_ring_pass_spends_its_windows_while_the_host_enters_a_task_in_each() {
     refuse(libc::SYS_clock_nanosleep, 0);
     refuse(libc::SYS_nanosleep, 0);
     let fixture = Fixture::new(4096);
+    fixture.file(&format!("proc/{PLANTED_ENTRY}"), "");
     hold_ring(&fixture, &HOLDER.to_string(), 5, &ring_info(&["file"]));
     assert_eq!(
         fixture.host.registered_through(|_| true, true),
@@ -209,6 +210,7 @@ fn a_ring_pass_spends_its_windows_while_the_host_enters_a_task_in_each() {
 #[test]
 fn a_ring_pass_over_a_quiet_host_answers_no_sooner_than_the_entry_wait() {
     let fixture = Fixture::new(4096);
+    fixture.file(&format!("proc/{PLANTED_ENTRY}"), "");
     let began = Instant::now();
     let answer = fixture.host.registered(|_| true);
     let took = began.elapsed();

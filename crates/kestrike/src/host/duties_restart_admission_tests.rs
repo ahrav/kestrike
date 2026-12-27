@@ -55,6 +55,8 @@ struct Kept {
     refused: Cell<Option<StartRefusal>>,
     drained: Cell<bool>,
     begun: Cell<Option<u32>>,
+    tracked: Cell<Option<u64>>,
+    resumed: Cell<Option<u64>>,
 }
 
 fn composed(
@@ -87,6 +89,13 @@ fn composed_with(
             probe
                 .drained
                 .set(probe.drained.get() || turn.owner.draining().is_some());
+            let entry = turn.owner.report_entry(turn.now, &turn.duties.observed());
+            if let Some(exit) = entry.and_then(|entry| entry.exit) {
+                probe.tracked.set(probe.tracked.get().or(Some(turn.now)));
+                if matches!(exit.status, ExitStatus::Resumed(_)) {
+                    probe.resumed.set(probe.resumed.get().or(Some(turn.now)));
+                }
+            }
         },
         || {
             let cap = CAP_US.get().map(|cap| {
@@ -221,6 +230,45 @@ fn an_admission_on_a_serving_owner_issues_no_command_and_no_store_request() {
 }
 
 #[test]
+fn a_record_that_names_another_page_count_or_cap_than_the_serving_fencing_refuses_the_restart() {
+    let passes = hosted();
+    let checked = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&checked);
+    let left = probed(
+        move |turn: Turn<'_, '_>| {
+            let Some(record) = turn.duties.read.as_ref().map(|read| *read.value()) else {
+                return;
+            };
+            if turn.duties.open() != super::super::Open::Opened || !turn.owner.covered() {
+                return;
+            }
+            assert_eq!((record.pages.get(), record.page_cap.get()), (2, 4096));
+            let start = passes.start();
+            assert_eq!(turn.owner.admit_restart(&start, &record), Ok(()));
+            for (pages, cap) in [(1, 4096), (3, 4096), (65_535, 4096), (2, 4095), (2, 8192)] {
+                let named = ShardRecord {
+                    pages: std::num::NonZeroU16::new(pages).unwrap(),
+                    page_cap: std::num::NonZeroU32::new(cap).unwrap(),
+                    ..record
+                };
+                let refused = turn.owner.admit_restart(&start, &named);
+                let differs = StartRefusal::Pages {
+                    serving: (2, 4096),
+                    record: (pages, u64::from(cap)),
+                };
+                assert_eq!(refused, Err(differs), "{pages} pages of {cap} bytes");
+                assert_eq!(differs.stage(), "shard-record");
+            }
+            counted.set(counted.get() + 1);
+        },
+        unrequested,
+    );
+    assert!(checked.get() > 100, "{} admissions ran", checked.get());
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(tenure_of(&left.record), tenure_of(&unrequested().record));
+}
+
+#[test]
 fn a_composition_changed_between_the_check_and_the_stop_resumes_the_restart_at_the_withdrawal() {
     let control = unrequested();
     let at = Rc::new(Cell::new(0));
@@ -290,7 +338,10 @@ fn a_refused_bound_roll_checks_again_a_view_period_apart_and_starts_in_the_same_
     assert!(refused >= 3, "{checks:?}");
     let view = super::super::tests::TEST_VIEW_US;
     for pair in checks[..refused].windows(2) {
-        assert!(pair[1] - pair[0] >= view, "{checks:?}");
+        assert!(
+            (view..2 * view).contains(&(pair[1] - pair[0])),
+            "{checks:?}"
+        );
     }
     assert_eq!(kept.refused.get(), Some(READ_COMMANDS));
     assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
@@ -667,15 +718,32 @@ fn a_next_interval_bound_below_the_serving_fencing_s_is_refused_before_any_drain
 #[test]
 fn a_shared_record_s_restart_is_refused_before_any_drain_under_limits_the_next_fencer_refuses() {
     use crate::storage::ReservationLimits;
-    let limits =
-        |preempt| ReservationLimits::new(8, 2, 100, preempt).expect("valid reservation limits");
-    assert_eq!(crate::storage::gate_fixture::limits(), limits(100));
-    let slower = hosted().changed(|composition| composition.inputs = Some(limits(200)));
+    let limits = |registrants, preempt| {
+        ReservationLimits::new(registrants, 2, 100, preempt).expect("valid reservation limits")
+    };
+    assert_eq!(crate::storage::gate_fixture::limits(), limits(8, 100));
+    let slower = hosted().changed(|composition| composition.inputs = Some(limits(8, 200)));
     let refused = StartRefusal::Unreserved {
-        driver: Some(limits(100)),
-        fencer: limits(200),
+        driver: Some(limits(8, 100)),
+        fencer: limits(8, 200),
     };
     refused_before_any_drain(slower, refused);
+    let lower = hosted().changed(|composition| composition.limits = Some(limits(7, 100)));
+    let refused = StartRefusal::Plan(PlanShort {
+        member: PlanMember::Registrants,
+        serving: 8,
+        next: 7,
+    });
+    refused_before_any_drain(lower, refused);
+}
+
+#[test]
+fn a_next_storage_that_carries_a_sequence_arena_is_refused_before_any_drain() {
+    let sequenced = hosted().changed(|composition| composition.storage.volume.block_roots = 1);
+    assert!(sequenced.storage_built().has_sequence_arena());
+    assert!(!hosted().storage_built().has_sequence_arena());
+    assert_eq!(StartRefusal::SequenceArena.stage(), "capture");
+    refused_before_any_drain(sequenced, StartRefusal::SequenceArena);
 }
 
 #[test]
@@ -755,9 +823,8 @@ fn an_admitted_restart_runs_on_through_a_bring_up_under_its_own_composition_to_h
         assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
         let volume = left.volume.clone();
         let served = staged_over_on(volume, left.registry.clone(), make, |stage| {
-            let arena = crate::storage::gate_fixture::arena_with(16, 9);
             assert!(
-                composition().composes(stage.storage, &arena),
+                composition().composes(stage.storage, stage.arena),
                 "the bring-up's storage and arena hold the composition's values"
             );
             served(stage)
@@ -1246,7 +1313,10 @@ fn a_requested_restart_waits_with_the_tenure_serving_while_a_clock_daemon_starte
     );
     assert!(!waited.drained.get(), "a drain began under the wait");
     for pair in checks[..3].windows(2) {
-        assert!(pair[1] - pair[0] >= 100_000, "{checks:?}");
+        assert!(
+            (100_000..200_000).contains(&(pair[1] - pair[0])),
+            "{checks:?}"
+        );
     }
     assert_eq!(kept.refused.get(), Some(awaited(UNSYNCHRONIZED)));
     assert_eq!(kept.begun.get(), Some(0), "a drain begun inside the wait");
@@ -1298,6 +1368,14 @@ fn a_requested_restart_whose_deadline_passes_under_an_awaited_reading_resumes_de
     assert!(waited.turns.get() > 0 && !waited.drained.get());
     assert_eq!(kept.refused.get(), Some(awaited(UNSYNCHRONIZED)));
     assert_eq!(left.resumed, Some(Resume::Deadline));
+    let tracked = kept.tracked.get().expect("a turn that tracked the request");
+    let resumed = kept.resumed.get().expect("a turn that read the resume");
+    let turn = crate::host::serve::loop_tests::ROUND_US;
+    assert!(
+        (CAP..CAP + 2 * turn).contains(&(resumed - tracked)),
+        "the request resumed {} us behind its receipt under a cap of {CAP} us",
+        resumed - tracked
+    );
     let resumed = ExitStatus::Resumed(Resume::Deadline);
     assert_eq!(left.status, Some(resumed));
     assert_eq!(left.started, None, "the request's machine started");
@@ -1356,7 +1434,10 @@ fn a_bound_roll_waits_under_an_awaited_reading_and_starts_in_the_same_tenure_onc
     );
     assert!(waited.turns.get() >= 200 && !waited.drained.get());
     for pair in checks[..3].windows(2) {
-        assert!(pair[1] - pair[0] >= 100_000, "{checks:?}");
+        assert!(
+            (100_000..200_000).contains(&(pair[1] - pair[0])),
+            "{checks:?}"
+        );
     }
     assert_eq!(kept.refused.get(), Some(awaited(UNSYNCHRONIZED)));
     assert_eq!(left.resumed, None);
@@ -1455,7 +1536,7 @@ fn the_owner_s_admission_prices_the_successor_s_coverage_table_and_not_the_servi
             }
             let priced = |owner: &mut crate::host::serve::loop_tests::TestOwner<'_>| {
                 let fencing = owner.coverage_mut().expect("the fencing");
-                let successor = fencing.successor_bytes().expect("a complete coverage");
+                let successor = fencing.successor_bytes(0).expect("a complete coverage");
                 let heap = fencing.coverage().expect("a complete coverage");
                 Priced {
                     successor,
@@ -1506,4 +1587,46 @@ fn the_owner_s_admission_prices_the_successor_s_coverage_table_and_not_the_servi
         after.successor - before.successor,
         "{before:?} to {after:?}"
     );
+}
+
+#[test]
+fn an_invalidate_dropped_with_no_page_request_leaves_the_successor_s_price_as_it_was() {
+    use super::super::cover_tests::{entry, hold, key_on, pages};
+    let seen = Rc::new(Cell::new(None::<[usize; 3]>));
+    let probe = Rc::clone(&seen);
+    let _left = probed(
+        move |turn: Turn<'_, '_>| {
+            let Some(record) = turn.duties.read.as_ref().map(|read| *read.value()) else {
+                return;
+            };
+            if turn.duties.open() != super::super::Open::Opened || probe.get().is_some() {
+                return;
+            }
+            if turn.owner.held_invalidations() > 0 || turn.duties.paging {
+                return;
+            }
+            let before = least_budget(turn.owner, &record);
+            let pages = pages(turn.owner);
+            hold(turn.owner, entry(key_on(0, pages, 0)));
+            let held = least_budget(turn.owner, &record);
+            turn.owner.refuse_mutations();
+            assert_eq!(turn.owner.held_invalidations(), 0);
+            probe.set(Some([before, held, least_budget(turn.owner, &record)]));
+        },
+        || {
+            with_cell(&STOP_AT, Some(4_000), || {
+                requested_with(
+                    (warm(), restart_request, never),
+                    Answer::Commit,
+                    Built::BOTH,
+                    super::super::roll_tests::deadline(),
+                    |_| {},
+                    |_| {},
+                )
+            })
+        },
+    );
+    let [before, held, dropped] = seen.get().expect("the probe met an open tenure");
+    assert!(held > before, "premise: {before} to {held}");
+    assert_eq!(dropped, before, "the dropped entry reaches no page");
 }
