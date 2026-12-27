@@ -74,7 +74,7 @@ impl SivKey {
         }
     }
 
-    /// The tag of `input`: the POLYVAL of its additional authenticated data, its plaintext and their length block, closed by [`SivKey::close`].
+    /// The tag of `input`: the POLYVAL of its additional authenticated data, its plaintext and their length block, with the nonce added and the top bit cleared, encrypted as one AES-256 block.
     pub fn tag(&self, input: &MacInput<'_>) -> [u8; TAG_LEN] {
         self.close(self.sum(input))
     }
