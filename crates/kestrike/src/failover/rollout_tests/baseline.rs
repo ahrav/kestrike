@@ -3011,6 +3011,7 @@ fn a_verifying_handoff_leaves_a_recorded_owner_that_names_its_source_host_at_ano
         generation: record.generation,
         attempts: record.attempts - 1,
         marked: false,
+        taken: None,
     };
     let mut gate = Gate::new(bounds());
     let taken = gate.rebuild([], [], Handover::owning([earlier]), world.now_us);
@@ -3083,9 +3084,10 @@ fn a_handoff_that_a_rebuild_ended_and_that_completes_on_the_next_tick_settles_it
         assert_eq!(gate.rebuild([], [], None, world.now_us), Ok(()));
         world.later(20);
         world.complete(&moved[0]);
-        if cleared {
-            world.records.get_mut(&shard(1)).unwrap().standby = None;
-        }
+        world.records.get_mut(&shard(1)).unwrap().standby = match cleared {
+            true => None,
+            false => Some(host(1)),
+        };
         let abandon = Command::Abandon { id: moved[0].id };
         tick(&mut standing, &mut world.clone(), vec![abandon]);
         tick(&mut gate, &mut world.clone(), Vec::new());
@@ -3098,20 +3100,19 @@ fn a_handoff_that_a_rebuild_ended_and_that_completes_on_the_next_tick_settles_it
             (on_replaced, vec![]),
             "tick 4, cleared {cleared}: the handoff completes, with its exit, its target's lineage recovery \
              and the window passed, on the tick of the replaced gate's abandon and of the reopened gate's \
-             first tick behind its rebuild; with no standby the replaced gate's row stays unverified"
+             first tick behind its rebuild; with no standby the replaced gate's row stays unverified \
+             ahead of the abandon and its mark stands"
         );
         world.later(1);
         let on_replaced = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
         let on_reopened = tick(&mut gate, &mut world, vec![Command::Resume]);
         let idle = (State::Idle, Some(Reason::NoWave));
-        let behind_the_abandon = match cleared {
-            true => (State::Halted, Some(Reason::Takeover)),
-            false => idle,
-        };
         assert_eq!(
             (read(&on_replaced), read(&on_reopened)),
-            (behind_the_abandon, idle),
-            "tick 5, cleared {cleared}: a resume, with host 3 still the owner"
+            (idle, idle),
+            "tick 5, cleared {cleared}: a resume, with host 3 still the owner. The replaced gate recorded \
+             host 3 on tick 4, whose unverified handoff explained the change ahead of the abandon, and the \
+             gate of the reopen recorded host 3 by the completion"
         );
     }
 }

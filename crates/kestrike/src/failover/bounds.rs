@@ -1,4 +1,8 @@
-//! The validated bounds of the serving core. The caller supplies every bound; construction refuses a zero bound and a serving window at or below the Report period plus the Report deadline plus the clock error, so a belief taken from one Report outlives the next Report's deadline.
+//! The caller supplies every serving bound. Construction requires positive bounds except for `tau`, which may be zero. The renewal threshold must fit in `u64`, and `delta` must exceed it.
+//!
+//! - WINDOW-OUTLIVES-RENEWAL: `delta > max(P_report, T_report) + T_report + tau`, so a belief taken from one Report is open when the next Report is certified. One Report is pending at a time: a first Report that takes `r0` delays the next submission past its due time by `max(0, r0 - P_report)`, which makes `max(P_report, T_report) + T_report` the tight interval from a submission to the next Report's certification.
+//!
+//! The bound assumes each Report reaches certification within `T_report`, the next submission occurs as soon as both the period has elapsed and the pending Report has completed, and the clock error stays within `tau`. A scheduling stall of arbitrary length delays a submission past that point, and the window can then close between two Reports that each meet their deadline.
 
 /// The most recorded pairs a volume record holds. A Report that lists every recorded pair is conclusive only under
 /// a registrant bound `N_reg` of at least this value.
@@ -25,7 +29,7 @@ pub enum BoundsError {
     Zero(Parameter),
     /// A timing sum exceeds its counter's range.
     Overflow,
-    /// `delta` is at most `P_report + T_report + tau`, which is `needed_above`.
+    /// The constructor returns `WindowTooShort` when `delta <= needed_above`, where `needed_above = max(P_report, T_report) + T_report + tau`.
     WindowTooShort {
         window: u64,
         needed_above: u64,
@@ -63,6 +67,7 @@ impl Bounds {
             return Err(BoundsError::Zero(parameter));
         }
         let needed_above = report_period
+            .max(report_deadline)
             .checked_add(report_deadline)
             .and_then(|sum| sum.checked_add(clock_error))
             .ok_or(BoundsError::Overflow)?;

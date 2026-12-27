@@ -955,6 +955,7 @@ fn restore_refuses_a_stopped_mark_that_does_not_show_the_stop() {
             &at_the_request,
             &stop,
             Number::from(requested),
+            "restore",
             kestrike_tools::gameday::FILE_LIMIT
         )
         .expect("a read at the request's time, which is restore's start"),
@@ -1408,7 +1409,7 @@ fn a_restore_during_the_observation_is_refused() {
     let (code, output, ops) = &refusals[0];
     assert_eq!(*code, 2, "{output}");
     assert!(
-        output.contains("is held by a run, restore or seal that has not ended"),
+        output.contains("is held by a run, watch, restore or seal that has not ended"),
         "{output}"
     );
     assert_eq!(*ops, Vec::<String>::new());
@@ -1558,6 +1559,36 @@ fn a_restoration_whose_link_finds_an_entry_exits_1_and_a_later_restore_refuses_i
         None,
         "injection/restoration.json exists: the restoration is written once",
     );
+    assert_eq!(
+        fs::read(&path).expect("the entry reads"),
+        b"{\"planted\": true}"
+    );
+}
+
+/// `restore` looks `restoration.json` up again once it holds the lock. If the locked lookup finds
+/// the entry, `restore` exits 2 before issuing any call and preserves the entry's bytes.
+#[test]
+fn a_restoration_that_appears_between_the_first_lookup_and_the_lock_is_refused_with_no_call() {
+    let mut case = Case::new("restore-written-meanwhile");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let path = case.evidence.join("injection/restoration.json");
+    let (planted, mut done) = (path.clone(), false);
+    case.plant(Box::new(move |_, step| {
+        if !done && matches!(step, Step::TryLock(_)) {
+            done = true;
+            fs::write(&planted, b"{\"planted\": true}").expect("an entry is planted");
+        }
+        None
+    }));
+    let (calls, seen) = (case.log().len(), case.output().len());
+    assert_eq!(case.restore(None), 2, "{}", case.output());
+    let output = case.output();
+    assert!(
+        output[seen..]
+            .contains("injection/restoration.json exists: the restoration is written once"),
+        "{output}"
+    );
+    assert_eq!(case.log().len(), calls, "{output}");
     assert_eq!(
         fs::read(&path).expect("the entry reads"),
         b"{\"planted\": true}"

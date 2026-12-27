@@ -175,7 +175,7 @@ fn played(early: bool) -> Vec<Seen> {
             })
             .collect();
         held.sort();
-        core.tick(requests, now_us);
+        core.tick(requests, now_us, &0);
         let mut staged = Vec::new();
         core.poll(requests, now_us, 8, |_, header| {
             staged.push(header.kind);

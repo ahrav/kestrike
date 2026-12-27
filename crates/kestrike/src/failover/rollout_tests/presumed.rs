@@ -223,7 +223,7 @@ fn a_start_that_would_renew_a_lapsed_wave_reads_halted_behind_a_presumed_halt_un
             Decision::Accepted,
         ),
     ];
-    let read = |gate: &Gate, world: &mut World| {
+    let read = |gate: &mut Gate, world: &mut World| {
         let end = gate.installed().map(|(_, granted)| granted.until_us);
         (
             gate.halt(),
@@ -237,7 +237,7 @@ fn a_start_that_would_renew_a_lapsed_wave_reads_halted_behind_a_presumed_halt_un
         assert_eq!(outcome.decisions, [decision], "{row}");
         let state = (outcome.state, outcome.reason, outcome.admitted.len());
         assert_eq!(state, (State::Halted, Some(Reason::Halted), 0), "{row}");
-        assert_eq!(read(&gate, &mut world), halted, "{row}");
+        assert_eq!(read(&mut gate, &mut world), halted, "{row}");
     }
     world.later(1);
     let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
@@ -245,11 +245,11 @@ fn a_start_that_would_renew_a_lapsed_wave_reads_halted_behind_a_presumed_halt_un
     let lapsed = (State::Held, Some(Reason::Authorization));
     assert_eq!((resumed.state, resumed.reason), lapsed);
     let unrenewed = (None, Some(held_us), Err(Reason::Authorization));
-    assert_eq!(read(&gate, &mut world), unrenewed);
+    assert_eq!(read(&mut gate, &mut world), unrenewed);
     world.later(1);
     let renewed = tick(&mut gate, &mut world, vec![start_until(near_us)]);
     assert_eq!(renewed.decisions, [Decision::Accepted]);
-    assert_eq!(read(&gate, &mut world), (None, Some(near_us), Ok(())));
+    assert_eq!(read(&mut gate, &mut world), (None, Some(near_us), Ok(())));
 }
 
 #[test]
@@ -492,4 +492,62 @@ fn a_copy_that_the_phase_sends_replaces_the_presumed_send_of_its_transfer() {
         (vec![Decision::Accepted], None),
         "the abandoned transfer was sent, so it explains host 3 on the tick of the abandon as any sent one does"
     );
+}
+
+#[test]
+fn a_report_against_a_transfer_behind_the_tick_that_its_presumed_send_explained_halts_behind_the_resume()
+ {
+    use crate::failover::report::Restart;
+    let rows = [
+        (
+            "host 1 reports the transfer refused",
+            ExitStatus::Restarting(Restart::TransferRefused),
+        ),
+        ("host 1 reports a resume in place", resumed()),
+    ];
+    for (name, left) in rows {
+        let mut world = World::new();
+        let mut earlier = gate();
+        let command = handoff(&world, 1, 7);
+        let admitted = earlier.tick(&world.observation(), vec![command]);
+        let action = admitted.admitted[0];
+        let mut gate = Gate::new(bounds());
+        gate.presume();
+        let record = earlier.handover();
+        let rebuilt = gate.rebuild(earlier.logged(), [], record, world.now_us);
+        assert_eq!(rebuilt, Ok(()), "{name}");
+        let owned = world.entries[&shard(1)];
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.owner = host(3);
+        record.attempts += 1;
+        record.standby = None;
+        world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+        world.later(1);
+        let explained = tick(&mut gate, &mut world, Vec::new());
+        let recorded: Vec<Host> = (gate.kept())
+            .filter(|kept| kept.shard == shard(1))
+            .map(|kept| kept.owner)
+            .collect();
+        assert_eq!(
+            ((explained.state, explained.reason), recorded),
+            ((State::Halted, Some(Reason::Halted)), vec![host(3)]),
+            "{name}: the record names host 3 at the attempt the transfer wrote, ahead of either host's \
+             report. The presumed send explains it, and the gate records host 3"
+        );
+        let entry = VolumeEntry {
+            exit: exit(action.id, left),
+            ..owned
+        };
+        world.departed.push((host(1), entry));
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (resumed.decisions, gate.halt()),
+            (vec![Decision::Accepted], Some(Reason::Takeover)),
+            "{name}: the report reads against the transfer whose presumed send explained host 3, so \
+             the resume leaves the takeover latched"
+        );
+    }
 }

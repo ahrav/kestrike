@@ -49,7 +49,7 @@ fn the_native_close_stage_ends_the_custody_where_the_driver_s_close_consumed_the
         ("a refused close", None, true),
     ];
     for (what, status, stands) in rows {
-        let register = Dir::new(LIVE, None);
+        let register = Dir::new(LIVE, Some(false));
         let open = |_: &Host, _: &str| Command::file_backed(&register.0);
         let mut stages = Native::default();
         let claimed = claim(&host, &recorded, open).expect("the function is claimed");

@@ -41,7 +41,7 @@ use std::rc::Rc;
 use super::super::device::Refusal;
 use super::super::volume_fixture::{Device, TestVolume, ample_io, arena_with};
 use super::ReadRefusal;
-use super::authority::ServingClock;
+use super::authority::{AuthorityRefusal, ServingClock};
 use super::journal_tests::{poll, storage_with};
 use super::volume_tests::{CHUNK, SESSION, TICK, arena, attach, place, record, storage};
 use crate::failover::bounds::Bounds;
@@ -171,10 +171,15 @@ fn fill_after(after_sample: Option<u64>) -> (FillObserved, u32) {
     let writes_submitted = dev.volume.report().writes_submitted - writes_before;
     let pending = dev.volume.table_report().pending;
 
-    // The clock returns to the sample so that the closing poll applies a submitted write's terminal.
-    script.reading.set(Some(SAMPLE));
+    // The closing poll needs a clock reading at or above `SAMPLE` and every accepted reading.
+    let closing = after_sample.map_or(SAMPLE, |at| at.max(SAMPLE));
+    script.reading.set(Some(closing));
     dev.control.tick(64);
     poll(&mut dev);
+    assert_eq!(
+        dev.volume.authority.faulted_at, None,
+        "premise: the closing poll records no clock fault"
+    );
     drop(fill);
     dev.volume.close();
     let observed = FillObserved {
@@ -229,10 +234,18 @@ fn read_scripted(request: Option<u64>, command: Option<u64>) -> (ReadObserved, u
     let live = volume.reads.live();
     let pending = volume.table_report().pending;
 
-    script.reading.set(Some(SAMPLE));
+    let closing = [request, command]
+        .into_iter()
+        .flatten()
+        .fold(SAMPLE, u64::max);
+    script.reading.set(Some(closing));
     control.tick(64);
     let mut out = Vec::with_capacity(8);
     volume.poll_storage(0, &mut out);
+    assert_eq!(
+        volume.authority.faulted_at, None,
+        "premise: the closing poll records no clock fault"
+    );
     volume.close();
     let observed = ReadObserved {
         read_at_sample,
@@ -447,4 +460,83 @@ fn a_raw_read_admitted_inside_the_window_submits_no_command_once_the_clock_passe
         },
         "the read whose request was admitted is refused at its first command and leaves nothing behind"
     );
+}
+
+#[test]
+fn an_effect_on_a_reading_below_the_window_end_that_an_earlier_effect_read_is_refused() {
+    let storage = storage_with(|_| {});
+    let arena = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &arena);
+    let (script, token) = serve_window(&mut dev.volume);
+    let reply = Operation::Reply {
+        lineage: token.lineage,
+    };
+    let mut fill = super::super::writable_tests::reserve(&storage, &[3; 32], 0, 20)
+        .expect("premise: the fill reserves");
+    let mut io = ample_io();
+    let staged = fill.receive(&mut dev.volume, &[3; 10], &mut io);
+    let writes_before = dev.volume.report().writes_submitted;
+
+    script.reading.set(Some(WINDOW));
+    let at_the_end = dev.volume.admit_authority(Operation::Get, Some(token));
+    script.reading.set(Some(WINDOW - 1));
+    let get = dev.volume.admit_authority(Operation::Get, Some(token));
+    let late = dev.volume.admit_authority(reply, Some(token));
+    let rest = fill.receive(&mut dev.volume, &[3; 10], &mut io);
+    let write = fill.receive(&mut dev.volume, &[], &mut io);
+    let writes = dev.volume.report().writes_submitted - writes_before;
+    let at_sample = dev
+        .volume
+        .admit_authority_at_sample(Operation::Get, Some(token));
+    let faulted = dev.volume.authority_deadlines();
+    let standing = (
+        dev.volume.authority_refusal(),
+        dev.volume.serving_window(),
+        dev.volume.authority.faulted_at,
+        dev.volume.authority.now,
+    );
+    let behind = dev
+        .volume
+        .admit_authority_at_sample(Operation::Get, Some(token));
+    drop(fill);
+    dev.volume.close();
+
+    assert_eq!(
+        (staged, rest),
+        (Ok(10), Ok(10)),
+        "premise: the fill stages its bytes"
+    );
+    assert_eq!(
+        at_the_end,
+        Err(Denial::WindowExpired),
+        "premise: a GET reads the window's end"
+    );
+    assert_eq!(
+        (get, late, write, writes),
+        (
+            Err(Denial::WindowExpired),
+            Err(Denial::WindowExpired),
+            Err(ReceiveError::Closed),
+            0
+        ),
+        "a GET, a reply and a fill's write on the reading {} behind one of {WINDOW}",
+        WINDOW - 1
+    );
+    assert_eq!(
+        at_sample,
+        Ok(token),
+        "premise: the latest deadline sample {SAMPLE} stands inside the window"
+    );
+    assert!(faulted, "the deadline pass on that reading faults");
+    assert_eq!(
+        standing,
+        (
+            Some(AuthorityRefusal::Clock),
+            (Some(0), Some(WINDOW), Some(WINDOW)),
+            Some(SAMPLE),
+            WINDOW
+        ),
+        "the fault closes the window at the reading the first GET took"
+    );
+    assert_eq!(behind, Err(Denial::WindowExpired));
 }

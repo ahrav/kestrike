@@ -15,7 +15,7 @@ use super::lane::{Arch, LaneRoot, cfg_holds};
 use super::lane_listings::libtest_roots;
 use super::module_walk::ModuleWalk;
 use super::witnesses::{LibtestRoot, libtest_root};
-use crate::control_text::spliced;
+use crate::control_text::{cfg_formula, cfg_weigh, spliced};
 use crate::json::Value;
 use crate::selector::other_crate_tests::checkout_with_tools_lists;
 use crate::selector::{CATALOG, INVENTORY, REGISTRY, load_inventory};
@@ -602,6 +602,28 @@ const ADVICE: &str = "write each attribute on a line of its own above a header t
 
 const NO_VALUE: &str = ", which the workspace lane's build declares no value for";
 
+fn fails_without(krate: &str, why: &str, words: &str, option: &str, arch: Arch) -> bool {
+    let predicate = why.strip_prefix("cfg(");
+    let predicate = predicate.and_then(|rest| rest.strip_suffix(words)?.strip_suffix(')'));
+    let Some(formula) = predicate.and_then(|predicate| cfg_formula(predicate).ok()) else {
+        return false;
+    };
+    let mut keyed = false;
+    let held = |name: &str, value: Option<&str>| match value {
+        None if name == option => Some(false),
+        None => cfg_holds(krate, name, arch).ok(),
+        Some(_) if name == option => {
+            keyed = true;
+            None
+        }
+        Some(value) => cfg_holds(krate, &format!("{name} = {value:?}"), arch).ok(),
+    };
+    match cfg_weigh(&formula, held) {
+        Some(holds) => !holds,
+        None => keyed,
+    }
+}
+
 struct Job<'a> {
     krate: &'a str,
     target: &'a str,
@@ -663,9 +685,9 @@ fn lane_differences(
                     let reason = fault.reason().to_string();
                     let row = accepted.iter().position(|(option, _)| {
                         let words = format!(" names {option}{NO_VALUE}");
-                        let undecided =
-                            matches!(held, Held::Undecided(why) if why.ends_with(&words));
-                        undecided && reason.ends_with(&words)
+                        let left_out = matches!(held, Held::Undecided(why) if why.ends_with(&words)
+                            && fails_without(job.krate, why, &words, option, arch));
+                        left_out && reason.ends_with(&words)
                     });
                     used.extend(row.filter(|_| mine));
                     row.is_none().then(|| {
@@ -973,10 +995,6 @@ const REFUSED: &[(&str, &str)] = &[
         "kani",
         "the kani lane sets it for a build of the library with no test target",
     ),
-    (
-        "kestrike_asan",
-        "the build script of kestrike sets it for a build under address sanitizer",
-    ),
     // Two parts, since the closed-gates rule admits the whole name in its listed files alone.
     (
         concat!("kestrike_", "lab"),
@@ -985,10 +1003,6 @@ const REFUSED: &[(&str, &str)] = &[
     (
         "kestrike_tsan",
         "the build script of kestrike sets it for a build under thread sanitizer",
-    ),
-    (
-        "spdk_sys_asan",
-        "the build script of spdk-sys sets it for a build under address sanitizer",
     ),
     (
         "target_feature",
