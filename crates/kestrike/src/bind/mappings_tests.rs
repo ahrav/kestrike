@@ -2778,3 +2778,54 @@ fn a_link_whose_report_is_cut_behind_its_own_link_goes_on_and_installs_the_recor
     assert!(reached.contains(&(RecordStep::Rename, None)), "{reached:?}");
     assert_eq!(left, (Some(b"the written record".to_vec()), false));
 }
+
+/// A directory open or sync that fails behind the rename leaves the created record installed. Both create-only
+/// forms then answer with the cause `Unsynced`, the failed step's kind and no errno, which a caller reads as a
+/// failure behind its own installed entry.
+#[test]
+fn a_directory_open_or_sync_that_fails_behind_the_rename_gives_both_create_forms_the_unsynced_cause()
+ {
+    use super::Unsynced;
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    const WRITTEN: &[u8] = b"the written record";
+    let scripted = |step| {
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(step, Scripted::Errno(libc::ENOSPC))],
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+    };
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let read = |error: &std::io::Error| (Unsynced::of(error), error.kind(), error.raw_os_error());
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        let dir = scratch("unsynced-create");
+        scripted(step);
+        let by_path = Mappings::create_bytes(&dir.join("by-path"), WRITTEN);
+        let path_last = SCRIPT.take().unwrap().reached.last().copied();
+        let held = HeldDirectory::open(&dir).unwrap();
+        scripted(step);
+        let in_held = Mappings::create_bytes_in(&held, "in-held".as_ref(), WRITTEN);
+        let held_last = SCRIPT.take().unwrap().reached.last().copied();
+        let stand = ["by-path", "in-held"].map(|name| fs::read(dir.join(name)).ok());
+        fs::remove_dir_all(dir).unwrap();
+        let answers = [by_path, in_held].map(|answer| read(&answer.unwrap_err()));
+        seen.push((step, [path_last, held_last], stand, answers));
+        let failed = Some((step, Some(Scripted::Errno(libc::ENOSPC))));
+        let written = Some(WRITTEN.to_vec());
+        let cause = (true, full.kind(), None);
+        expected.push((
+            step,
+            [failed, failed],
+            [written.clone(), written],
+            [cause, cause],
+        ));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the failed step, the last step reached, the bytes at the name, (the unsynced cause, the kind, the \
+         errno)), each pair [by its path, in the held directory]"
+    );
+}

@@ -107,7 +107,7 @@ impl Mappings {
     ) -> io::Result<()> {
         let file = Self::published_in(directory, name, bytes, true, None, left_standing)?;
         let installed = directory.links(name, &file);
-        Self::confirmed(installed, Self::sync_in(directory))
+        Self::settled(directory, installed)
     }
 
     pub(crate) fn create_kept_in(
