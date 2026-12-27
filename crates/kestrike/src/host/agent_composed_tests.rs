@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::agent::tests::{answer, keys, reader_key, reporting, slices};
+use super::agent::tests::{answer, directory, keys, reader_key, reporting, slices};
 use super::agent::{Agent, Inputs, Outputs, RESTART_GRACE_US, STALE_US, Synced};
 use super::duties::tests::{periods, records};
 use super::duties::{Duties, Linked, Records};
@@ -108,16 +108,12 @@ fn clock(now: u64) -> Clock {
 }
 
 fn agent_of(own: Host, store: &Shared) -> Agent {
-    let peers: Vec<_> = [a_host(), c_host(), host(21), host(22)]
-        .into_iter()
-        .filter(|peer| *peer != own)
-        .collect();
     let boot = super::agent::tests::boot_of(own);
     let mut agent = Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
         (own, boot, 1_000),
         watch_bounds(),
-        keys(own, &peers),
+        keys(own),
         reporting(own, 3 * H),
     )
     .unwrap();
@@ -579,7 +575,13 @@ fn the_control_that_reads_a_declared_hold_as_a_stall_nominates_no_held_owner() {
     assert_eq!(nominations, 0, "the control nominates no held owner");
 }
 
-const SCALED_GRACE: u64 = 50 * H;
+/// The unheld-park test uses a restart grace of 3,500 detector windows. A parked row stands aside from the silence
+/// rule while its receipt is at most [`STALE_US`] old, so this grace exceeds that bound.
+const SCALED_GRACE: u64 = 3_500 * H;
+const _: () = assert!(
+    SCALED_GRACE > STALE_US,
+    "a parked row stands aside while its receipt is at most STALE_US old, so the case scales its grace above it"
+);
 
 fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
     let store = warm_volume_certified(0).0.clone();
@@ -601,7 +603,7 @@ fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
         ..parked
     };
     let mut bits = Vec::new();
-    for n in 1..=100 {
+    for n in 1..=3_600 {
         let now = n * H;
         let published = [parked];
         let statuses: &[Status] = if standing || n == 1 { &published } else { &[] };
@@ -973,7 +975,7 @@ fn displaced_with_failing_store_reads() -> Displaced {
                         heartbeats: &slices(&beats_to(&out, c_host())),
                         sync: Some(Synced {
                             records: &records,
-                            placement: &placement,
+                            directory: &directory(1, &placement),
                         }),
                         clock: clock(at),
                         ..Inputs::NONE
@@ -1031,7 +1033,7 @@ fn resync(agent: &mut Agent, store: &Shared, now: u64) {
         Inputs {
             sync: Some(Synced {
                 records: &records,
-                placement: &placement,
+                directory: &directory(1, &placement),
             }),
             clock: clock(now),
             ..Inputs::NONE
@@ -1787,13 +1789,12 @@ fn captured_under_watch(payload_alone: bool) -> Captured {
             // newest status A's agent turned over counted an ended command of a pass.
             let mut pass = None;
             let mut counted = false;
-            let mut changed = 0;
             let (mut beating, mut watching) = (false, false);
             let (served, _) = stage.serve_until(
                 |_, _, _| {},
                 |a: &mut TestOwner<'_>, now| {
+                    super::duties::capture_tests::owe_each_slot(&mut duties);
                     let exit = duties.turn(a, now);
-                    super::duties::capture_tests::change_behind(&duties, a, &mut changed);
                     let report = a.volume_report();
                     let payload = report.reads_done
                         + report.reads_failed

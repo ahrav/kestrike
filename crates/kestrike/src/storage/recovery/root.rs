@@ -323,12 +323,9 @@ pub(crate) fn elsewhere(
     let whole =
         |at: usize, len: usize| (at / unit..(at + len) / unit).all(|n| pieces >> n & 1 == 1);
     let own = (area.layout().unit as usize, area.block_write());
-    let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(|n| (n * unit, BlockWrite::Atomic));
     let mut unread = false;
     let mut other = None;
-    let found = std::iter::once((unit, BlockWrite::Sealed))
-        .chain(atomic)
-        .flat_map(|(len, write)| [Slot::A, Slot::B].map(|slot| (slot, len, write)))
+    let found = positions()
         .filter(|&(slot, len, write)| (len, write) != own || own_slots[slot.block() as usize])
         .find_map(|(slot, len, write)| {
             let nominal = (len, write) == own;
@@ -367,6 +364,35 @@ pub(crate) fn elsewhere(
         None if unread => Elsewhere::Unread,
         None => Elsewhere::Clear,
     }
+}
+
+fn positions() -> impl Iterator<Item = (Slot, usize, BlockWrite)> {
+    let unit = super::layout::UNIT_BYTES as usize;
+    let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(move |n| (n * unit, BlockWrite::Atomic));
+    std::iter::once((unit, BlockWrite::Sealed))
+        .chain(atomic)
+        .flat_map(|(len, write)| [Slot::A, Slot::B].map(|slot| (slot, len, write)))
+}
+
+/// `damaged` checks complete, non-excluded slots in `read` whose unit or write mode differs from `area`'s. It returns
+/// `true` when [`block::judged`] returns `Undecodable::Invalid` for one, or when `fields` refuses one of format ID `id`.
+pub(crate) fn damaged(crc: Crc32c, area: &Area, read: &[u8], id: FormatId) -> bool {
+    let own = (area.layout().unit as usize, area.block_write());
+    positions()
+        .filter(|&(_, len, write)| (len, write) != own)
+        .any(|(slot, len, write)| {
+            let at = slot.block() as usize * len;
+            let Some(block) = read.get(at..at + len) else {
+                return false;
+            };
+            if block::excluded(block, len, write) {
+                return false;
+            }
+            match block::judged(crc, block, write, slot.block()) {
+                Err(refused) => refused == Undecodable::Invalid,
+                Ok(opened) => opened.0 == id && fields(block, opened).is_err(),
+            }
+        })
 }
 
 /// Decodes the root slot `slot` of `area` from `block`, the slot's first area block.
@@ -628,6 +654,55 @@ fn first_format(a: &Probed, b: &Probed) -> Option<FormatId> {
 pub(crate) fn warm_format(a: &Probed, b: &Probed, label: Labeled) -> Option<FormatId> {
     let (a, b) = under(a, b, label);
     first_format(a, b)
+}
+
+/// `StoreLabel` represents the soak store's label state for a shared-reach volume. Under `Unstated`, every valid root
+/// passes the ownership check. Under `Unrecorded`, only roots from sessions that [`committed`] recognizes pass
+/// the check. Under `Nothing`, every valid root fails it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoreLabel {
+    Unstated,
+    Unrecorded,
+    Nothing,
+    Pending(FormatId),
+    Committed(FormatId),
+}
+
+/// Whether `root` is a session that the store of `session` committed in an earlier run: the same generation and
+/// an even epoch from 2 to below the epoch of `session`.
+fn committed(session: u64, root: u64) -> bool {
+    let (epoch, own) = (root as u32, session as u32);
+    root >> 32 == session >> 32 && epoch.is_multiple_of(2) && (2..own).contains(&epoch)
+}
+
+/// Whether `kept` owns every valid root of the pair, or `None` for a pair with no valid root. `Pending` and
+/// `Committed` own a root of their format ID, and `Unrecorded` owns a root whose generation is [`committed`].
+fn owned(a: &Probed, b: &Probed, session: &Session, kept: StoreLabel) -> Option<bool> {
+    let mut roots = [a, b].into_iter().filter_map(valid).peekable();
+    roots.peek()?;
+    Some(roots.all(|(format, root)| match kept {
+        StoreLabel::Unstated => true,
+        StoreLabel::Unrecorded => committed(session.get(), root.generation),
+        StoreLabel::Nothing => false,
+        StoreLabel::Pending(id) | StoreLabel::Committed(id) => *format == id,
+    }))
+}
+
+/// Applies the store's label to `decided`, the cold decision over the same pair. A refusal other than
+/// `StaleSession` stands. A valid root that `kept` does not own yields `OtherDevice`, except that `Unrecorded`
+/// keeps a `StaleSession` refusal.
+pub(crate) fn decide_kept(
+    decided: Decision,
+    (a, b): (&Probed, &Probed),
+    session: &Session,
+    kept: StoreLabel,
+) -> Decision {
+    let stale = decided == Decision::Refused(MetadataOutcome::StaleSession);
+    match (decided, owned(a, b, session, kept)) {
+        (Decision::Refused(_), _) if !stale || kept == StoreLabel::Unrecorded => decided,
+        (_, Some(false)) => Decision::Refused(MetadataOutcome::OtherDevice),
+        _ => decided,
+    }
 }
 
 #[cfg(test)]

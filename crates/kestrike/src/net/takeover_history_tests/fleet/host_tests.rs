@@ -5971,6 +5971,16 @@ fn a_hold_is_built_from_no_waiting_role() {
     let _ = super::volumes::Held::of_role(crate::host::Role::Unnamed, None);
 }
 
+/// Both scripts use `s3_fresh_held_by_h1` to trigger the rerun and the zone loop crash in the same round.
+fn loop_crash_at_h1_s_hold() -> Episode {
+    Episode {
+        trigger: Trigger::When(s3_fresh_held_by_h1),
+        scope: Vec::new(),
+        action: Action::ReconcilerCrash(0),
+        heal: None,
+    }
+}
+
 #[test]
 fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serves_cold() {
     let mut script = Scenario::LostAlone.episodes(false);
@@ -5986,7 +5996,9 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
+    script.push(loop_crash_at_h1_s_hold());
     let report = scripted(&Config::lost_alone(1), script);
+    assert_eq!(report.recon.restarts, 1);
     assert_eq!(replacement_held(&report, H1, 4), []);
     assert!(
         slot_held(&report, H1),
@@ -6565,7 +6577,9 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
+    script.push(loop_crash_at_h1_s_hold());
     let report = scripted(&Config::lost_alone(1), script);
+    assert_eq!(report.recon.restarts, 1);
     let held = replacement_held(&report, H1, 4);
     let [(_, recovery, slot)] = held[..] else {
         panic!("one start of H1's held entry for s3: {held:?}")
@@ -19172,7 +19186,7 @@ enum Cut {
 /// it fails by its shard rows (`oracles::SHARD_ROWS`), and cut to five rows, which keeps the row, it passes. The
 /// earlier format's, the planned handoffs' and the withdrawn transfer's cuts also drop the histories of the cut
 /// shards: with those histories the checkpoint rule fails the report ahead of the witnesses. An impairment
-/// scenario's cut removes the stalled shard's row, and the stall rule (`hosts::MOVED_TWICE`) fails the report
+/// scenario's cut removes the stalled shard's row, so the missing-row rule (`hosts::UNROWED`) fails the report
 /// before and after the settled rows are cut.
 #[test]
 fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreached() {
