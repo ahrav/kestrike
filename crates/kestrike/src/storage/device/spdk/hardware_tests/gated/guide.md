@@ -1262,16 +1262,24 @@ session and asks for one fill and then one get of the first key whose last line 
 fill: the fill at that line's version, so an owner that took it would hold the bytes it held. It sends no
 invalidation: the former's store is the former's own copy, and an invalidation there would be acknowledged by
 a store the successor does not read. The record's reader admits a reply of the fill and then a reply of the
-get and refuses a reply of an invalidation. The case publishes the record again with the successor's session
-and `replies`, each as its operation and the outcome the cell's channel reads from the reply: `acked`, `hit`,
-`miss`, `refused`, `error` or `mismatched`. It prints the record as one line `BOUNDARY` and exits 0 whatever the
+get and refuses a reply of an invalidation. Once the connection stands and ahead of the fill, the case
+publishes the record with the successor's session, the ledger's length and SHA-256, no reply and `silent` as
+`unanswered`; where that publication fails it asks nothing and exits 1. Behind the asks it publishes the
+record again with `replies`, each as its operation and the outcome the cell's channel reads from the reply:
+`acked`, `hit`, `miss`, `refused`, `error` or `mismatched`. A reply that the asked operation does not produce
+keeps its own word: an `acked` get, and a `hit`, `miss` or `mismatched` fill, where an `error` with bytes to
+the fill reads `mismatched`. The case prints the record as one line `BOUNDARY` and exits 0 whatever the
 replies are.
 
 Where the case got fewer than its two replies the record states `silent`: `ended` where nobody listened at the
-socket when the case looked behind the missing reply, `unanswered` where an owner still listened. A reply that
-stands is published whatever fails behind it, so an `acked` fill reaches the record where the get's reply
-does not read. A failure of the connection or of the first reply, other than a silence, exits 1 and leaves
-the record as `mark` left it.
+socket when the case looked behind the missing reply, `unanswered` where an owner still listened. `unanswered`
+is also the word of the record published ahead of the asks, and it stays where the case asked and the look
+behind a missing reply fails: the case then publishes the replies that stand and exits 1. A case that ends
+behind the first publication leaves a record that names the successor's session: it exits 1 for a first reply
+that does not read and is no silence, and for a last publication that fails. No second `probe` replaces such a
+record, and `check` reads it as the table below states: `check:6-silent`, or `check:6` where it holds an
+`acked` fill. A failure of the connection, other than a silence, and a look that fails where the case asked
+nothing exit 1 and leave the record as `mark` left it.
 
 Where nobody listened at the socket at the case's first look and at its second, the case asked nothing, and
 it reads the end record of the last start, `cell-end.<ordinal>`. The gated owner's end record of a tenure
@@ -1305,6 +1313,7 @@ pass, since the control arm judges rules 1 to 3 alone:
 | names another run or cycle, another former session than the peer's open, a successor session that no accepted open of this cell in the cycle holds, or a pair of cells without this host | exit 2 |
 | marks a `last_seq` the peer's ledger lacks, another key at that line, or other invalidations than the ledger holds at or below it | exit 2 |
 | names no successor session, or holds fewer than two replies with no `silent` | exit 2 |
+| holds a reply that its operation does not produce: an `acked` get, or a `hit`, `miss` or `mismatched` fill | exit 2 |
 | holds an `acked` fill, a `hit` or a `mismatched` get, or the peer's ledger holds a line behind `last_seq` | `check:6` |
 | states a `last_acknowledged` whose instant lies behind the second listing's | `check:6`: that line counts as one behind the boundary |
 | states `silent` as `ended` with `listened` false and a `former_end` whose `cause` is `Exit::Rerun(ControllerEvent): DeviceRequest` and whose `at` lies at or behind `last_acknowledged.at` and `asked` and ahead of the second listing's instant | rule 6 judges the former by its end: a pass, or `check:6` where the peer's ledger holds a line behind `last_seq` |
