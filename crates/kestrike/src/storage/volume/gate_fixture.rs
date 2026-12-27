@@ -1049,12 +1049,18 @@ fn a_reservation_completion_a_full_pick_left_out_goes_out_first_in_the_next_pick
     use super::super::volume_fixture::{BUFFER, device_with};
     const ROOM: usize = 4;
     let mut pages = [[0u8; 4096]; 9];
-    let memory: [DmaRange; 9] = std::array::from_fn(|n| {
-        DmaRange::new(std::ptr::NonNull::from(&mut pages[n]).cast(), 0, 4096)
-    });
     let device = DeviceRange::new(0, 4096).unwrap();
     let (disk, control) = device_with(7, BUFFER);
     let (mut driver, registry) = reserving(disk);
+    let limits = driver
+        .reservation_limits()
+        .expect("premise: the double advertises reservation limits");
+    // Range 0 backs the Report, whose length the contract takes from the validated limits; ranges 1 to 8 back one
+    // read each.
+    let memory: [DmaRange; 9] = std::array::from_fn(|n| {
+        let len = if n == 0 { limits.report_bytes() } else { 4096 };
+        DmaRange::new(std::ptr::NonNull::from(&mut pages[n]).cast(), 0, len)
+    });
     let pick = |driver: &mut Reserving| {
         let mut out = Vec::with_capacity(ROOM);
         driver.pick_completions(&mut CompletionSink::new(&mut out, ROOM));
@@ -1064,8 +1070,9 @@ fn a_reservation_completion_a_full_pick_left_out_goes_out_first_in_the_next_pick
     };
     registry.borrow_mut().budget = Some(0);
     let report = ReservationCommand::Report { not_before: 0 };
-    // SAFETY: page 0 backs this Report alone, no reference to `pages` is live, and the pages outlive `driver`,
-    // whose second pick below delivers the Report's completion.
+    // SAFETY: page 0 backs this Report alone, in a range of the length the double's limits give a Report; no
+    // reference to `pages` is live, and the pages outlive `driver`, whose third pick below delivers the Report's
+    // completion.
     unsafe { driver.submit_reservation(CommandToken::from_raw(100), report, memory[0]) }
         .expect("premise: the driver accepts a Report");
     for read in 1..=8 {
