@@ -302,14 +302,14 @@ fn driver(written: &Written, queue_depth: u32) -> (SimDisk, SimControl) {
     sim_attached(config, Rc::clone(&written.media), facts(BUFFER))
 }
 
-fn wide_nvme(written: &Written, queue_depth: u32) -> SimDisk {
+fn wide_of(kind: DeviceKind, written: &Written, queue_depth: u32) -> SimDisk {
     let config = SimConfig {
         queue_depth,
         max_transfer: 262_144,
         ..config_for(7)
     };
     let facts = AttachFacts {
-        kind: DeviceKind::Nvme,
+        kind,
         ..facts(262_144)
     };
     sim_attached(config, Rc::clone(&written.media), facts).0
@@ -1327,50 +1327,59 @@ fn a_composition_that_departs_from_the_granted_shape_is_refused_by_the_shape_s_o
 }
 
 #[test]
-fn a_restart_over_an_nvme_device_of_a_262_144_grant_is_admitted_in_the_kind_s_shape_alone() {
+fn a_restart_over_a_device_of_a_262_144_grant_is_admitted_in_the_shape_of_the_device_s_kind_alone()
+{
     let written = written();
-    let shaped = |commands, buffer, depth| {
+    let shaped = |commands, read_ahead, buffer, depth| {
         let pools = specs_with((4, buffer), (9, buffer), maintenance_len(), 0);
         Composition::over(pools, BUDGET).changed(|c| {
             let volume = &mut c.storage.volume;
             (volume.read_ops, volume.read_commands) = (8, commands);
-            volume.read_ahead = 1;
+            volume.read_ahead = read_ahead;
             (c.depth, c.queue_depth) = (depth, u32::from(depth));
             c.shaped = true;
         })
     };
-    let (storage, arena) = (
-        storage(1),
-        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
-    );
-    let authority = authority(&written, layout(), None).expect("the record names a checkpoint");
-    let attached = Volume::attach(
-        &storage,
-        &arena,
-        wide_nvme(&written, u32::from(DEPTH)),
-        ScriptedClock::trusted(),
-        authority,
-        DEPTH,
-        TICK,
-        &mut EngineBudget::new(BUDGET),
-    );
-    let volume = attached.map_err(|(refused, _)| refused);
-    let volume = volume.expect("the serving composition attaches");
-    let layout = layout();
-    let departs = StartRefusal::Shape(ShapeRefusal::Departs {
-        member: ShapeMember::ReadCommands,
-        held: 8,
-        shape: 16,
-    });
-    for (next, expected) in [
-        (shaped(16, 131_072, 24), Ok(())),
-        (shaped(8, 262_144, 16), Err(departs)),
+    let departs = |held, shape| {
+        Err(StartRefusal::Shape(ShapeRefusal::Departs {
+            member: ShapeMember::ReadCommands,
+            held,
+            shape,
+        }))
+    };
+    for (kind, of_nvme, of_ebs) in [
+        (DeviceKind::Nvme, Ok(()), departs(8, 16)),
+        (DeviceKind::Ebs, departs(16, 8), Ok(())),
     ] {
-        let disk = wide_nvme(&written, next.queue_depth);
-        assert_eq!(started_on(&next, &written, disk), expected, "the start");
-        let _selected = crate::storage::device::assume_label(DeviceKind::Nvme);
-        let admitted = volume.admit_start(&next.start(), Some(sourced(&written, &layout)));
-        assert_eq!(admitted, expected, "the admission of that start");
+        let (storage, arena) = (
+            storage(1),
+            super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+        );
+        let authority = authority(&written, layout(), None).expect("the record names a checkpoint");
+        let attached = Volume::attach(
+            &storage,
+            &arena,
+            wide_of(kind, &written, u32::from(DEPTH)),
+            ScriptedClock::trusted(),
+            authority,
+            DEPTH,
+            TICK,
+            &mut EngineBudget::new(BUDGET),
+        );
+        let volume = attached.map_err(|(refused, _)| refused);
+        let volume = volume.expect("the serving composition attaches");
+        let layout = layout();
+        for (next, expected) in [
+            (shaped(16, 1, 131_072, 24), of_nvme),
+            (shaped(8, 0, 262_144, 16), of_ebs),
+        ] {
+            let disk = wide_of(kind, &written, next.queue_depth);
+            let started = started_on(&next, &written, disk);
+            assert_eq!(started, expected, "{kind}: the start");
+            let _selected = crate::storage::device::assume_label(kind);
+            let admitted = volume.admit_start(&next.start(), Some(sourced(&written, &layout)));
+            assert_eq!(admitted, expected, "{kind}: the admission of that start");
+        }
     }
 }
 

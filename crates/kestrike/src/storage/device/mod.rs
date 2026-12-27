@@ -56,6 +56,8 @@ mod custody;
 pub(crate) mod custody_witness;
 #[cfg(test)]
 mod custody_witness_tests;
+#[cfg(test)]
+mod device_answer_bytes_tests;
 mod disk;
 #[cfg(test)]
 mod disk_contract;

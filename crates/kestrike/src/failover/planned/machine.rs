@@ -404,6 +404,7 @@ impl Planned {
             State::Received => ExitStatus::Received,
             State::FillsStopped | State::Sealed => ExitStatus::Draining,
             State::Withdrawn => ExitStatus::Withdrawn,
+            State::Exited if self.retry == Some(Restart::TransferRefused) => ExitStatus::Overtaken,
             State::Transferred | State::Exited => ExitStatus::Exited,
             State::Resumed(reason) => ExitStatus::Resumed(reason),
             State::Restarting(reason) => ExitStatus::Restarting(reason),
