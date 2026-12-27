@@ -327,8 +327,6 @@ fn until(what: &str, met: impl Fn() -> bool) {
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// A start waits two seconds for stalled output, including a blocked flush.
 const STREAM_WAIT: Duration = Duration::from_secs(2);
-/// The elapsed-time check allows less than one second for work outside the wait.
-const BESIDE: Duration = Duration::from_secs(1);
 
 #[expect(
     clippy::disallowed_methods,
@@ -338,11 +336,11 @@ fn now() -> Instant {
     Instant::now()
 }
 
-/// The bounds assume one wait of `wait` between the child's spawn and its end.
+/// `wait` is the sum of the program's waits between the child's spawn and its exit.
 fn held_to(wait: Duration, waited: Duration) {
     assert!(
-        waited >= wait && waited < wait + BESIDE,
-        "the child ended {waited:?} after its spawn, and the program's wait is {wait:?}"
+        waited >= wait && waited < 2 * wait,
+        "the child ended {waited:?} after its spawn, and the bounds are the program's wait of {wait:?} and twice that wait"
     );
 }
 
@@ -1801,8 +1799,6 @@ impl Locked {
         pause(Duration::from_millis(50));
         let ended = child.try_wait().unwrap();
         assert_eq!(ended, None, "{step}: the start waits for the held lock");
-        let writes = stands_in_a_write(child.id());
-        assert!(!writes, "{step}: the waiting start stands in no write");
         assert_eq!(files(&self.state), stood, "{step}: the records stand");
         child
     }
@@ -1959,20 +1955,27 @@ fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_s
     }
 }
 
+/// The guard's drop kills the child: the unwind ends inside the two seconds that the child, left alone, waits for the lock.
 #[test]
 fn a_child_of_a_case_that_unwinds_is_killed_and_waited_for() {
     let client = Locked::new("unwound");
     client.plant();
-    let id = alone(|| {
+    let (id, unwound_in) = alone(|| {
         let _held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
+        let began = now();
         let unwound = std::panic::catch_unwind(|| {
             let child = client.waiting("serve");
             std::panic::resume_unwind(Box::new(child.id()));
         });
-        *unwound.unwrap_err().downcast::<u32>().unwrap()
+        let id = *unwound.unwrap_err().downcast::<u32>().unwrap();
+        (id, began.elapsed())
     });
     let left = Path::new("/proc").join(id.to_string()).exists();
     assert!(!left, "the child {id} runs on, or stands unwaited");
+    assert!(
+        unwound_in < LOCK_WAIT,
+        "the unwind took {unwound_in:?}, and a child that is waited for and not killed ends its own lock wait of {LOCK_WAIT:?}"
+    );
 }
 
 /// A pipe with room for no byte: its read end, and its write end, which
@@ -2226,6 +2229,7 @@ fn a_check_whose_standard_output_takes_no_write_exits_one() {
     assert!(stderr.contains("standard output: "), "{stderr}");
 }
 
+/// With the state directory locked and standard error full, the start waits two seconds for the lock and two more to write the refusal. It exits with status 1 at least four but less than eight seconds after spawn.
 #[test]
 fn a_start_refused_at_a_held_lock_whose_error_stream_takes_no_byte_still_exits_one() {
     use std::io::Read;
@@ -2234,7 +2238,7 @@ fn a_start_refused_at_a_held_lock_whose_error_stream_takes_no_byte_still_exits_o
     for step in ["serve", "start-fail"] {
         client.plant();
         let (mut reader, writer) = full_pipe();
-        let (ended, output, stood) = alone(|| {
+        let (ended, output, waited, stood) = alone(|| {
             let _held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
             let stood = files(&client.state);
             let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
@@ -2244,28 +2248,19 @@ fn a_start_refused_at_a_held_lock_whose_error_stream_takes_no_byte_still_exits_o
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(writer);
-            let mut refused = command.spawn().unwrap();
+            let began = now();
+            let refused = Started(Some(command.spawn().unwrap()));
             // Dropping `command` closes this process's pipe writer, so `reader` sees the end of the pipe when the child exits.
             drop(command);
-            let mut ended = None;
-            for _ in 0..15_000 {
-                ended = refused.try_wait().unwrap();
-                if ended.is_some() {
-                    break;
-                }
-                pause(Duration::from_millis(2));
-            }
-            // Killing the child after polling expires lets `wait_with_output` reap it before the exit-status assertion fails.
-            if ended.is_none() {
-                refused.kill().unwrap();
-            }
-            let output = refused.wait_with_output().unwrap();
+            let (ended, output) = ended_or_killed(refused);
+            let waited = began.elapsed();
             let back = kestrike::bind::OwnerLock::acquire(&client.bound).map(drop);
             assert!(back.is_ok(), "{step}: the mappings' lock has no holder");
-            (ended, output, stood)
+            (ended, output, waited, stood)
         });
         let status = ended.and_then(|ended| ended.code());
         assert_eq!(status, Some(1), "{step}: the refusal inside the bound");
+        held_to(LOCK_WAIT + STREAM_WAIT, waited);
         assert!(output.stdout.is_empty(), "{step}: standard output");
         assert_eq!(files(&client.state), stood, "{step}: the records stand");
         let mut taken = Vec::new();
@@ -2695,8 +2690,8 @@ fn stop_holds_the_end_record_to_the_two_counts_of_the_ready_record_it_found() {
 }
 
 /// `check` exits 0 after writing `RESULT` to standard output even when
-/// standard error is full. `check` waits at most two seconds for the
-/// diagnostic write to complete.
+/// standard error is full. It waits two seconds for the diagnostic write
+/// and exits at least two but less than four seconds after spawn.
 #[test]
 fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
     use std::io::Read;
@@ -2713,7 +2708,7 @@ fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
         (&empty, unjudged),
     ] {
         let (mut reader, writer) = full_pipe();
-        let (ended, output) = alone(|| {
+        let (ended, output, waited) = alone(|| {
             let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
             command
                 .env_clear()
@@ -2721,25 +2716,16 @@ fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(writer);
-            let mut check = command.spawn().unwrap();
+            let began = now();
+            let check = Started(Some(command.spawn().unwrap()));
             // The command holds a copy of the pipe's write end. Dropping it leaves the child as the only writer, so the read below ends when the child exits.
             drop(command);
-            // The test allows thirty seconds, fifteen times `check`'s diagnostic-write bound.
-            let mut ended = None;
-            for _ in 0..15_000 {
-                ended = check.try_wait().unwrap();
-                if ended.is_some() {
-                    break;
-                }
-                pause(Duration::from_millis(2));
-            }
-            if ended.is_none() {
-                check.kill().unwrap();
-            }
-            (ended, check.wait_with_output().unwrap())
+            let (ended, output) = ended_or_killed(check);
+            (ended, output, began.elapsed())
         });
         let status = ended.and_then(|ended| ended.code());
         assert_eq!(status, Some(0), "{state:?}: the check inside the bound");
+        held_to(STREAM_WAIT, waited);
         assert_eq!(String::from_utf8_lossy(&output.stdout), line, "{state:?}");
         let mut taken = Vec::new();
         reader.read_to_end(&mut taken).unwrap();

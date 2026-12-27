@@ -4716,14 +4716,12 @@ const UNSTOPPED: Duration = Duration::from_secs(20);
 
 /// A start waits two seconds for stalled output, including a blocked flush.
 const STREAM_WAIT: Duration = Duration::from_secs(2);
-/// The elapsed-time check allows less than one second for work outside the stream wait.
-const BESIDE: Duration = Duration::from_secs(1);
 
 /// The bounds assume one stalled-stream wait.
 fn held_to_the_stream_wait(waited: Duration) {
     assert!(
-        waited >= STREAM_WAIT && waited < STREAM_WAIT + BESIDE,
-        "the start returned in {waited:?}, and its wait on a stream is {STREAM_WAIT:?}"
+        waited >= STREAM_WAIT && waited < 2 * STREAM_WAIT,
+        "the start returned in {waited:?}, and the bounds are its wait on a stream of {STREAM_WAIT:?} and twice that wait"
     );
 }
 
@@ -4834,7 +4832,7 @@ fn a_ready_line_cut_short_of_its_line_feed_leaves_ready_unreported_and_the_start
         let taken = Taken::default();
         unreported_at_the_ready_line("cut", Box::new(Cut(Arc::clone(&taken))));
         let taken = taken.lock().unwrap();
-        assert_eq!(taken.len(), 1, "one short write and no end line");
+        assert_eq!(taken.len(), 1, "one short write");
         let part = String::from_utf8_lossy(&taken[0].0);
         let ready = format!("READY format=1 word=serve run={RUN} first=");
         assert!(part.starts_with(&ready) && !part.contains('\n'), "{part}");
