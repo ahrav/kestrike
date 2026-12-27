@@ -1134,7 +1134,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let owed = kept.is_some() && self.fence_bar_due(tick, shard).is_some();
         let mut refused = false;
         if let Some(witness) = kept.filter(|witness| owed || self.fence_sights(tick, witness)) {
-            if !owed && self.bar_stands(tick, &witness) {
+            if !owed && self.kept_stands(tick, &witness) {
                 return None;
             }
             match self.kept_bar(gate, tick, &witness, overdue) {
@@ -2048,7 +2048,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if self.barriers.get(&shard) == Some(&seen) || !sighted {
             return;
         }
-        if !owed && self.bar_stands(tick, &witness) {
+        if !owed && self.kept_stands(tick, &witness) {
             return;
         }
         let overdue = self.fence_past(tick, shard);
@@ -2180,6 +2180,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.bar_kept(tick, at, witness.shard_version());
         }
         stands
+    }
+
+    fn kept_stands(&mut self, tick: &Tick<'_>, witness: &Displacement) -> bool {
+        let kept = witness.shard_version();
+        if self.bar_left(tick, (witness.shard(), witness.volume())) != Some(kept) {
+            return false;
+        }
+        let stored = (self.reconciler).read::<ShardRecord>(Key::Shard(witness.shard()));
+        stored.is_ok_and(|read| read.version() == kept) && self.bar_stands(tick, witness)
     }
 
     fn listing_barred(&mut self, tick: &Tick<'_>, shard: Shard, volume: VolumeId) {
