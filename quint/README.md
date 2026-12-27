@@ -1756,11 +1756,11 @@ process therefore rest on the code alone, on the cases the obligation record
 A page-0 fence of the ended process can commit after the resume's admission
 and before the resume fences page 0. Page 0 then reads fenced at the
 generation, so the code can record and enroll a standby while the resume
-runs. The Rust case above shows the resume fencing over that write; no case
-runs a standby's admission in the interval, and the model, whose `fb` moves
-only at an attempt's own FB, holds no such state. The resume's exact-version
-bump, its reread behind the fresh Report and its Confirm decide what follows
-there, in the code alone.
+runs. The Rust case above shows the resume fencing over that write. A second
+case admits a standby at the resume's Acquire, and the reread behind the fresh
+Report then refuses the volume record. The model, whose `fb` moves only at an
+attempt's own FB, holds no such state, so the resume's exact-version bump, that
+reread and its Confirm decide what follows there, in the code alone.
 
 The restart schedule and the takeover schedule step the resume through
 `resumeReport` and `resumeFail`, and the restart schedule alone steps its
@@ -8582,8 +8582,11 @@ coverage fence.
 [succession.qnt](succession.qnt) models the claim of the next generation of
 a shard whose device one host reaches, and the change to it. Such a shard
 has one copy. When its tenure is lost, a zone's reconciler loop moves the
-shard to the next generation on an empty listed disk. No code makes these
-steps: the model and its cases decide whether the order they need exists.
+shard to the next generation on an empty listed disk. The steps stand in
+`crates/kestrike/src/failover/reconcile.rs` and no shipped program calls them.
+`claim` makes W0, W1 and W1b, `create_replacement` W2 to W4,
+`record_attach_bound` W5 and `supersede` W6 and W7. `retire` makes W8,
+`retire_created` A1 and A2, and `abandon` A3.
 
 Three store records carry the change:
 
