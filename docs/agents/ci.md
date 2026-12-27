@@ -4923,7 +4923,9 @@ repository at a commit where Git's status shows no tracked change and the
 index marks each entry as a plain tracked file. It reads `HEAD`, the status
 and the marks again behind the suite and ahead of the selection's judgment
 for the `workspace` and the `loom` lane, ahead of its judge for the `tlc`
-lane, and at the script's end for all three. Where `HEAD` names another
+lane, and at the script's end for all three. Each of these
+reads has 60 seconds, and one that runs past them is a read that Git
+cannot make. Where `HEAD` names another
 commit, the status or a mark shows a change, or Git cannot read them, it
 fails, and it first unlinks the record where the evidence directory allows
 that. The record rests on what Git's status shows, read with
