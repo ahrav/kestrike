@@ -10,10 +10,8 @@
 //! Each case binds the fixture's ENI alone, describes the host's links
 //! once ([`fake_links::script`]), runs `Binder::release` over the fake
 //! kernel and reads what the release did from the kernel's command log
-//! and write log. A restore's route read lists the same links as `ip -o`
-//! lines, behind the addresses, and refuses a line it cannot read: a case
-//! whose links print such a line ends at the `network` step there, with
-//! the record kept and every command it ran naming the ENI.
+//! and write log. A restore's route read lists the same links again, behind
+//! the addresses, and reads them as the first listing does.
 
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder};
@@ -205,12 +203,9 @@ fn a_release_beside_a_bridge_and_a_link_of_an_unnamed_namespace_restores_the_eni
 }
 
 /// A link's alias that holds a newline names no device and holds no word:
-/// the first listing reads the alias as one string, finds the ENI alone at
-/// its index and the word `if6` on no other device, and the release's
-/// commands go to the ENI. The route read lists the same links as lines,
-/// where the words behind the newline open a line with no index, so the
-/// release ends at its `network` step behind the addresses with the record
-/// kept.
+/// the first listing and the route read's link listing each read the alias
+/// as one string, find the ENI alone at its index and the word `if6` on no
+/// other device, and the release restores the ENI and removes the record.
 #[test]
 fn an_alias_that_holds_a_newline_leaves_the_first_listing_the_eni() {
     let seen = released_beside(&links_beside(
@@ -222,18 +217,16 @@ fn an_alias_that_holds_a_newline_leaves_the_first_listing_the_eni() {
             seen.ended.as_str(),
             seen.record_kept
         ),
-        (true, "step:network", true),
+        (true, "ok", false),
         "(every command names if6 and the MTU's is first, the release's end, the record kept): {:?}",
         seen.runs
     );
 }
 
 /// An alias with a backslash ahead of the words `altname if6` is an alias
-/// and no alternative name: the first listing reads `altnames` alone for a
-/// device's alternative names, so the release's commands go to the ENI.
-/// The route read's lines print the alias's backslash as the listing
-/// prints its own separator and refuse the read, so the release ends at
-/// its `network` step behind the addresses with the record kept.
+/// and no alternative name: both link listings of a release read
+/// `altnames` alone for a device's alternative names, so the release
+/// restores the ENI and removes the record.
 #[test]
 fn an_alias_with_a_backslash_ahead_of_altname_gives_its_device_no_altname() {
     let seen = released_beside(&links_beside(
@@ -245,7 +238,7 @@ fn an_alias_with_a_backslash_ahead_of_altname_gives_its_device_no_altname() {
             seen.ended.as_str(),
             seen.record_kept
         ),
-        (true, "step:network", true),
+        (true, "ok", false),
         "(every command names if6 and the MTU's is first, the release's end, the record kept): {:?}",
         seen.runs
     );
@@ -253,10 +246,9 @@ fn an_alias_with_a_backslash_ahead_of_altname_gives_its_device_no_altname() {
 
 /// An alias whose words behind a newline spell a link line of the ENI's
 /// index, as `6:`, `+6:` or `06:` opens one, is no second device at the
-/// index: the first listing counts objects, of which one carries the
-/// index, so the release's commands go to the ENI. The route read's lines
-/// refuse the read in each spelling, and the release ends at its `network`
-/// step behind the addresses with the record kept.
+/// index: each link listing of a release counts objects, of which one
+/// carries the index, so the release restores the ENI and removes the
+/// record, in each spelling.
 #[test]
 fn an_alias_that_spells_a_link_line_of_the_index_is_no_second_device_there() {
     for spelled in ["6:", "+6:", "06:"] {
@@ -270,7 +262,7 @@ fn an_alias_that_spells_a_link_line_of_the_index_is_no_second_device_there() {
                 seen.ended.as_str(),
                 seen.record_kept
             ),
-            (true, "step:network", true),
+            (true, "ok", false),
             "{spelled}: (every command names if6 and the MTU's is first, the release's end, the \
              record kept): {:?}",
             seen.runs
@@ -279,9 +271,8 @@ fn an_alias_that_spells_a_link_line_of_the_index_is_no_second_device_there() {
 }
 
 /// A device whose name holds an `@` holds the word `if6` only where its
-/// whole name is `if6`. A device named `if6@x` does not, and the release's
-/// commands go to the ENI; the route read's lines print that name as they
-/// print a device `if6` stacked on `x`, and refuse the read. A device
+/// whole name is `if6`. A device named `if6@x` does not: the release
+/// restores the ENI and removes the record. A device
 /// named `if6` that is stacked on `x` holds the word: the first listing
 /// refuses it, and the release runs no command.
 #[test]
@@ -294,7 +285,7 @@ fn a_name_that_holds_an_at_sign_holds_the_word_only_as_its_whole_name() {
             named.ended.as_str(),
             named.record_kept
         ),
-        (true, "step:network", true),
+        (true, "ok", false),
         "a device named if6@x: {:?}",
         named.runs
     );
