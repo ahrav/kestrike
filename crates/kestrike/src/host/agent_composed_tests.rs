@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::agent::tests::{answer, keys, reader_key, reporting, slices};
+use super::agent::tests::{answer, keys, parked_uncompletable, reader_key, reporting, slices};
 use super::agent::{Agent, Inputs, Outputs, RESTART_GRACE_US, STALE_US, Synced};
 use super::duties::tests::{periods, records};
 use super::duties::{Duties, Linked, Records};
@@ -37,16 +37,16 @@ use crate::failover::detect::host::{Reading, WatchBounds};
 use crate::failover::detect::tests::{DECLARED, SILENT, key, planted};
 use crate::failover::detect::{DetectBounds, Failure, Liveness};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Host, Namespace, ShardRecord};
+use crate::failover::records::{Host, NamedCheckpoint, Namespace, ShardRecord};
 use crate::failover::report::{
     Members, Phase, Reader, Recovery as Part, RecoveryCheck, RecoveryKind, RecoveryNext,
     RecoveryOutcome, RecoveryStatus, StoreClass,
 };
-use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
+use crate::failover::restart::tests::{below_the_empty_page, host as a_host, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::takeover::tests::{
-    c_host, c_pair, fence_owner, holder_of, instance_of, stored_c,
+    c_host, c_pair, fence_owner, holder_of, instance_of, rewrite, stored_c, volume_now,
 };
 use crate::failover::withhold::W_US;
 use crate::net::ownership::ActivatedEpoch;
@@ -571,11 +571,50 @@ fn the_control_that_reads_a_declared_hold_as_a_stall_nominates_no_held_owner() {
 
 const SCALED_GRACE: u64 = 50 * H;
 
+/// A's agent and C's over one store, A's under a restart grace of 50 detector windows and C's probers reading a
+/// declared failure. No owner process runs: a case hands A's agent the statuses of one.
+struct Watched {
+    owner: Owner,
+    standby: Standby,
+}
+
+impl Watched {
+    fn over(store: &Shared) -> Self {
+        let (mut owner, mut standby) = agents(store);
+        owner.agent.set_restart_grace(SCALED_GRACE);
+        standby.reading = DECLARED;
+        Self { owner, standby }
+    }
+
+    /// One turn of each agent in each detector window of `windows`: A's agent takes `parked` in a window that
+    /// `published` holds and no status in any other, its heartbeats reach C, and C's agent turns behind it.
+    /// Returns A's health bit behind each window.
+    fn turns(
+        &mut self,
+        windows: std::ops::RangeInclusive<u64>,
+        parked: Status,
+        published: impl Fn(u64) -> bool,
+    ) -> Vec<bool> {
+        let turn = |n: u64| {
+            let now = n * H;
+            let taken = published(n).then_some(parked);
+            let inputs = Inputs {
+                statuses: taken.as_slice(),
+                clock: clock(now),
+                ..Inputs::NONE
+            };
+            let out = self.owner.agent.turn(now, inputs);
+            (self.standby.inbound.borrow_mut()).extend(beats_to(&out, c_host()));
+            let healthy = self.owner.agent.healthy(now);
+            self.standby.turn(now);
+            healthy
+        };
+        windows.map(turn).collect()
+    }
+}
+
 fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
     let store = warm_volume_certified(0).0.clone();
-    let (mut owner, mut standby) = agents(&store);
-    owner.agent.set_restart_grace(SCALED_GRACE);
-    standby.reading = DECLARED;
     let parked = Status {
         volume: volume_id(),
         shard: shard(),
@@ -590,22 +629,9 @@ fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
             }),
         ..parked
     };
-    let mut bits = Vec::new();
-    for n in 1..=100 {
-        let now = n * H;
-        let published = [parked];
-        let statuses: &[Status] = if standing || n == 1 { &published } else { &[] };
-        let inputs = Inputs {
-            statuses,
-            clock: clock(now),
-            ..Inputs::NONE
-        };
-        let out = owner.agent.turn(now, inputs);
-        (standby.inbound.borrow_mut()).extend(beats_to(&out, c_host()));
-        bits.push(owner.agent.healthy(now));
-        standby.turn(now);
-    }
-    (standby.nominations.get(), bits)
+    let mut watched = Watched::over(&store);
+    let bits = watched.turns(1..=100, parked, |n| standing || n == 1);
+    (watched.standby.nominations.get(), bits)
 }
 
 #[test]
@@ -619,6 +645,110 @@ fn a_stopped_unheld_park_reads_silent_past_the_grace_and_its_standby_is_nominate
     let (nominations, bits) = unheld_park_turns(true);
     assert!(bits.iter().all(|healthy| *healthy), "a standing park");
     assert_eq!(nominations, 0, "a standing park");
+}
+
+/// The parked status of a restart refused on a shard record that no host can complete on reaches the named
+/// standby as the no-holder park's does, on each of the two grounds: a named checkpoint at the layout's slot
+/// count and a page cap below the encoded empty coverage page, each planted ahead of the agents' first sync.
+/// Published once, the status turns A's health bit false from the 52nd window, one grace of 50 windows behind
+/// its receipt in the first, and C's agent nominates A's target: over a record repaired at the same owner and
+/// `E` inside the grace, which both agents then sync, and over the record left as it was, since the agent reads
+/// no record for its defect. Published in every window, it keeps the bit true and brings no nomination.
+/// Published again behind 71 windows of silence, as by a standing park whose one park call and role read outlast
+/// the grace, it reads false in the gap, which leaves C the 20 windows a declared owner's nomination takes, and
+/// true from that receipt on. Both grounds are read ahead of the one assertion.
+#[test]
+fn a_stopped_park_on_a_record_no_host_can_complete_on_reads_silent_past_the_grace_and_its_standby_is_nominated()
+ {
+    use crate::failover::restart::{Check, completable};
+    use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
+    // The windows, counted from one, at which a run of health bits begins and changes, each with the bit it
+    // reads from there.
+    let changes = |bits: Vec<bool>| {
+        let mut changes: Vec<(usize, bool)> = (1..).zip(bits).collect();
+        changes.dedup_by_key(|(_, healthy)| *healthy);
+        changes
+    };
+    let page_cap = Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap));
+    let read = [("named", Check::Named), ("page cap", page_cap)].map(|(ground, check)| {
+        // A store whose shard record holds the ground's defect, the record as it stood before, and the status
+        // of a restart that refused it.
+        let planted = || {
+            let store = warm_volume_certified(0).0.clone();
+            let (sound, layout) = (shard_now(&store), volume_now(&store).layout);
+            rewrite(&store, |record| match check {
+                Check::Named => ShardRecord {
+                    checkpoint: record.checkpoint.map(|named| NamedCheckpoint {
+                        slot: layout.slots,
+                        ..named
+                    }),
+                    ..record
+                },
+                _ => ShardRecord {
+                    page_cap: below_the_empty_page(),
+                    ..record
+                },
+            });
+            let refused = shard_now(&store);
+            assert_eq!(
+                (completable(&sound, &layout), completable(&refused, &layout)),
+                (Ok(()), Err(check.clone())),
+                "{ground}: premise: the planted defect is the one check the record fails"
+            );
+            let parked = parked_uncompletable(&refused, check.clone(), run(2));
+            (store, sound, parked)
+        };
+        let once = |repaired: bool| {
+            let (store, sound, parked) = planted();
+            let mut watched = Watched::over(&store);
+            let mut bits = watched.turns(1..=10, parked, |n| n == 1);
+            if repaired {
+                let refused = shard_now(&store);
+                rewrite(&store, |record| ShardRecord {
+                    checkpoint: sound.checkpoint,
+                    page_cap: sound.page_cap,
+                    ..record
+                });
+                let mended = shard_now(&store);
+                assert_eq!(
+                    (mended, mended.owner, mended.attempts),
+                    (sound, refused.owner, refused.attempts),
+                    "{ground}: premise: the repair leaves the owner and E as the refusal read them"
+                );
+                // Both agents sync the repaired record behind their turns of the tenth window.
+                resync(&mut watched.owner.agent, &store, 10 * H);
+                resync(&mut watched.standby.agent, &store, 10 * H);
+            }
+            bits.extend(watched.turns(11..=100, parked, |_| false));
+            (changes(bits), watched.standby.nominations.get() > 0)
+        };
+        let published = |published: fn(u64) -> bool| {
+            let (store, _, parked) = planted();
+            let mut watched = Watched::over(&store);
+            let bits = watched.turns(1..=100, parked, published);
+            (changes(bits), watched.standby.nominations.get() > 0)
+        };
+        let rows = [
+            once(true),
+            once(false),
+            published(|_| true),
+            published(|n| n == 1 || n >= 73),
+        ];
+        (ground, rows)
+    });
+    let aged = |ground| {
+        let silent = (vec![(1, true), (52, false)], true);
+        let standing = (vec![(1, true)], false);
+        let resumed = (vec![(1, true), (52, false), (73, true)], true);
+        (ground, [silent.clone(), silent, standing, resumed])
+    };
+    assert_eq!(
+        read,
+        [aged("named"), aged("page cap")],
+        "for each ground, the windows at which A's health bit changes and whether C's agent nominated A's \
+         target: published once over a record repaired inside the grace, published once over the record \
+         left as it was, published in every window, and published again behind 71 windows of silence"
+    );
 }
 
 /// One GET of A's client: the object, the request, whether the client issued it after C's preempt, the network

@@ -6937,6 +6937,78 @@ fn an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_resta
     assert!(!agent.healthy(now + grace + 1), "stopped, past the grace");
 }
 
+/// The parked status of a restart refused on a shard record that no host can complete on ages as the no-holder
+/// park's does, on each of its two grounds: the agent reads the process silent once its last receipt of the
+/// status is older than the restart grace, and at no younger receipt. Received once under a record that names a
+/// standby on another host, the status reads healthy at the grace and unhealthy one microsecond later, and
+/// healthy past the grace where the record names no standby. Received each status period, it reads healthy for
+/// as long as it arrives and for one grace behind its last receipt, so the age counts from the last receipt and
+/// not from the first, and a receipt behind a silence of more than a grace turns the bit back, so the silence
+/// does not latch. The same status with a tenure on it and on its entry is no park ahead of a tenure and stays
+/// exempt at ten graces. Both grounds are read ahead of the one assertion.
+#[test]
+fn the_parked_status_of_a_record_no_host_can_complete_on_reads_silent_once_its_receipt_is_older_than_the_restart_grace()
+ {
+    use crate::failover::restart::Check;
+    use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
+    let grace = RESTART_GRACE_US;
+    let named = [record(1, OWN, Some(11))];
+    let unnamed = [record(1, OWN, None), record(2, 12, Some(11))];
+    let page_cap = Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap));
+    let read = [("named", Check::Named), ("page cap", page_cap)].map(|(ground, check)| {
+        let parked = parked_uncompletable(&named[0], check, run(1));
+        let once = [
+            health(&named, &[parked], grace),
+            health(&named, &[parked], grace + 1),
+        ];
+        let no_standby = health(&unnamed, &[parked], grace + 1);
+        let receive = |agent: &mut Agent, now: u64| {
+            let inputs = Inputs {
+                statuses: &[parked],
+                clock: clock(now),
+                ..Inputs::NONE
+            };
+            drop(agent.turn(now, inputs));
+            agent.healthy(now)
+        };
+        let mut agent = synced(&named, &[parked]);
+        let (mut now, mut standing) = (0, true);
+        while now <= 2 * grace {
+            now += super::STATUS_US;
+            standing &= receive(&mut agent, now);
+        }
+        let stopped = [
+            standing,
+            agent.healthy(now + grace),
+            agent.healthy(now + grace + 1),
+        ];
+        let mut agent = synced(&named, &[parked]);
+        let apart = [agent.healthy(grace + 1), receive(&mut agent, grace + 2)];
+        let tenure = Some((
+            ShardGeneration::new(3).unwrap(),
+            ActivatedEpoch::new(4).unwrap(),
+        ));
+        let tenured = Status {
+            tenure,
+            entry: parked.entry.map(|entry| VolumeEntry { tenure, ..entry }),
+            ..parked
+        };
+        let tenured = health(&named, &[tenured], 10 * grace);
+        (ground, once, no_standby, stopped, apart, tenured)
+    });
+    let aged = |ground| {
+        let (once, stopped, apart) = ([true, false], [true, true, false], [false, true]);
+        (ground, once, true, stopped, apart, true)
+    };
+    assert_eq!(
+        read,
+        [aged("named"), aged("page cap")],
+        "for each ground: received once, at the grace and past it; with no standby named, past the grace; \
+         received each status period, while it arrives, one grace behind its last receipt and past that; two \
+         receipts more than a grace apart, in the gap and at the second; and with a tenure, at ten graces"
+    );
+}
+
 #[test]
 fn the_agent_tells_an_unheld_park_s_entry_from_an_early_end_s_and_a_waiting_standby_s() {
     use crate::failover::report::{Recovery, RecoveryKind, RecoveryOutcome, held_tenure};
