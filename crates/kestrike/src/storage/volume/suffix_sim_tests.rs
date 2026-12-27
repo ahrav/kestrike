@@ -3394,6 +3394,9 @@ struct LaterLoad {
     outcome: MetadataOutcome,
     failed_units: u32,
     resident: usize,
+    /// The predecessor suffix ends its load raised, each a session and the LSN that session's suffix is certified
+    /// to, `None` when the load did not end open.
+    raised: Option<Vec<(u64, u64)>>,
     /// What its lookups of the member, of the bystander and of the successor's own key gave, `None` when the load
     /// did not end open.
     member: Option<Looked>,
@@ -3422,6 +3425,7 @@ fn later_load(
                 outcome: volume.metadata_outcome(),
                 failed_units: volume.recovery_report().warm.failed_units,
                 resident: resident(storage),
+                raised: (volume.certified()).map(|ends| ends.as_slice().to_vec()),
                 member: None,
                 bystander: None,
                 own: None,
@@ -3468,8 +3472,8 @@ fn later_load(
 /// 4. The successor is lost, and a fresh host takes the volume over and loads warm.
 ///
 /// Steps 1 to 3 are premises, which the history asserts as it runs. The returned value is what the third tenure
-/// read.
-fn reused_block(lands: bool) -> LaterLoad {
+/// read, beside the successor's session and the first LSN of its suffix.
+fn reused_block(lands: bool) -> (LaterLoad, (u64, u64)) {
     use super::sim_tests::{block_unit, range_records, region, whole_block_records};
     let storage = storage(1);
     let buffers = arena_with(4, 9);
@@ -3522,7 +3526,7 @@ fn reused_block(lands: bool) -> LaterLoad {
     drop(dev);
     let reservation = a_holds_c_registered();
     let mut card = Card::new(c_pair(), &reservation);
-    takeover(
+    let successor = takeover(
         &records,
         &media,
         (c_host(), &mut card, &stored_c()),
@@ -3565,11 +3569,12 @@ fn reused_block(lands: bool) -> LaterLoad {
                     "premise: the landed unit decodes as the first tenure's block of LSN 0: {landed:?}"
                 );
             }
+            (volume.authority.session().get(), start)
         },
     );
 
     // Step 4.
-    later_load(&records, &media, &reservation)
+    (later_load(&records, &media, &reservation), successor)
 }
 
 /// A recorded attempt of an earlier tenure on a block of its suffix that lands over a block the next tenure's own
@@ -3583,7 +3588,7 @@ fn reused_block(lands: bool) -> LaterLoad {
 fn an_earlier_tenures_block_that_lands_over_a_block_of_the_next_tenures_suffix_is_not_applied_by_a_later_load()
  {
     for lands in [true, false] {
-        let seen = reused_block(lands);
+        let (seen, (successor, start)) = reused_block(lands);
         assert_eq!(
             (seen.outcome, seen.failed_units, &seen.bystander),
             (MetadataOutcome::Open, 0, &complete(BYSTANDER)),
@@ -3611,6 +3616,17 @@ fn an_earlier_tenures_block_that_lands_over_a_block_of_the_next_tenures_suffix_i
             (resident, &own),
             "lands {lands}: the third tenure holds the four objects of the checkpoint and, from the successor's \
              block alone, the successor's key: {seen:?}"
+        );
+        let raised = match lands {
+            true => Vec::new(),
+            false => vec![(successor, start + 1)],
+        };
+        assert_eq!(
+            seen.raised,
+            Some(raised),
+            "lands {lands}: the third tenure's load certifies the successor's suffix to its first hole: the \
+             landed unit leaves that end where it stood, and the successor's own block raises it past that \
+             block: {seen:?}"
         );
     }
 }
