@@ -701,7 +701,7 @@ where
             host::incarnation::standby(
                 (&gate, &standby, &Source::INITIAL),
                 (&link, run, settling),
-                (&inputs, &fleet_instance),
+                (&inputs, &fleet_instance, &mut |_, _, _, _| Ok(())),
                 (client, plane, local),
                 device,
                 Box::new(clock),
