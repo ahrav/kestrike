@@ -111,17 +111,20 @@ use super::super::cell::owner::{CellRig, Refused};
 use super::super::cell::rules::Composition;
 use super::super::cell::said;
 use super::super::cell::state;
-use super::super::cell::tools::sha256_of;
+use super::super::cell::tools::{hex, sha256_of};
 use super::super::cell::units::digest_formed;
 use super::instant::Instant;
-use super::owner::{Gated, Inside, Tenured};
+use super::owner::{Attacher, Gated, Inside, Restarting, Tenured};
 use super::reading::{Attached, Owed};
-use crate::bind::FreshRecords;
+use crate::bind::{DeviceKind, FreshRecords};
 use crate::failover::evidence::Pair;
 use crate::failover::records::{
     ACTIVATION_UNIT, FIRST_SLOT_UNIT, Layout, MAX_ROOT_UNIT, ROOT_UNITS,
 };
+use crate::net::ownership::Shard;
 use crate::storage::device::{BlockWrite, ReadShare};
+use crate::storage::record::{Crc32c, HeaderMismatch, framing};
+use crate::storage::recovery::delta::{self, Block, BlockHole, Cause, Record};
 use crate::storage::{
     AttachFacts, AttachedIdentity, Boundary, Classification, CommandToken, Completion,
     CompletionSink, DeviceGeometry, DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT,
@@ -339,6 +342,18 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))
 }
 
+pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
+    let read = state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
+        .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?;
+    let second = read.as_deref().and_then(|bytes| {
+        let mut lines = bytes.split_inclusive(|byte| *byte == b'\n').skip(1);
+        lines.next()?.strip_suffix(b"\n")
+    });
+    let armed = second.and_then(|line| serde_json::from_slice::<Value>(line).ok());
+    let armed = armed.as_ref().and_then(super::reading::armed_by);
+    Ok(armed.map(|(_, _, behind)| behind))
+}
+
 /// `created_by` holds the writes record that stands in `dir` to the start `writer`: its header states that
 /// start and binds it, by the digest it states, to the start record that stands at that ordinal
 /// ([`Header::created`]). A command that armed beside the record reads the header again here, so a record
@@ -364,6 +379,7 @@ pub(crate) enum Armed {
     /// No writes record stands: the tenure of this start is the cycle's first under the instant, and records,
     /// where the command's admission finds no earlier start that entered a tenure ([`preceded`]).
     First(Instant),
+    Pointed(Instant),
     /// The cycle's writes record stands, written by the start of this ordinal: a later tenure of the cycle,
     /// which runs unrecorded.
     Later(Instant, u64),
@@ -373,7 +389,9 @@ impl Armed {
     pub(crate) fn instant(self) -> Option<Instant> {
         match self {
             Self::Nothing => None,
-            Self::First(instant) | Self::Later(instant, _) => Some(instant),
+            Self::First(instant) | Self::Pointed(instant) | Self::Later(instant, _) => {
+                Some(instant)
+            }
         }
     }
 }
@@ -481,6 +499,7 @@ pub(crate) struct Writes {
     /// length: a write leaves the list at its refusal, once its completion is handed on, at a proven stop
     /// of its driver and where its token is submitted again.
     flying: Vec<(u64, u64, u32)>,
+    pointed: bool,
 }
 
 /// Whether two device ranges, each a start and a length in bytes, share a byte.
@@ -544,7 +563,12 @@ impl Writes {
             hold: None,
             parked: false,
             flying: Vec::new(),
+            pointed: false,
         }
+    }
+
+    pub(crate) fn pointed(&mut self) {
+        self.pointed = true;
     }
 
     /// `arm` arms the hold of the record's instant for the tenure, whose regions `layout` states, and
@@ -572,6 +596,7 @@ impl Writes {
             first_root: None,
             filled: None,
             landing: None,
+            behind: self.pointed.then(Behind::default),
             turn: Box::new(std::hint::spin_loop),
             park,
         }));
@@ -599,12 +624,15 @@ impl Writes {
         let Some(hold) = self.hold.as_deref() else {
             return false;
         };
-        let line = json!({ "armed": {
+        let mut armed = json!({
             "instant": hold.of.instant.name(),
             "delta": hold.delta,
             "payload": hold.payload,
-        } });
-        self.line(&line)
+        });
+        if hold.behind.is_some() {
+            armed["behind"] = PUBLICATION.into();
+        }
+        self.line(&json!({ "armed": armed }))
     }
 
     /// `laid` holds the hold's regions to `layout`, the layout of the volume record that the tenure's
@@ -742,6 +770,64 @@ pub(crate) struct Trip {
     /// For a landed hold, `prefixes` stores a digest for each shorter prefix of each piece read at the
     /// hold. For a kept hold, `prefixes` stays empty because the medium retains the range's contents.
     pub(crate) prefixes: Vec<Prefix>,
+    pub(crate) removed: Vec<Removed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Removed {
+    pub(crate) key: String,
+    pub(crate) version: u64,
+}
+
+fn removes(instant: Instant) -> bool {
+    matches!(
+        instant,
+        Instant::InvalidationWrite | Instant::InvalidationLanded
+    )
+}
+
+fn removals(unit: &[u8]) -> Vec<Removed> {
+    let Some((key, session, ..)) = framing(unit) else {
+        return Vec::new();
+    };
+    let named = u32::from_be_bytes([key[8], key[9], key[10], key[11]]);
+    let Some(shard) = Shard::new(named) else {
+        return Vec::new();
+    };
+    let write = match key {
+        key if key == delta::key(shard) => BlockWrite::Atomic,
+        key if key == delta::sectored_key(shard) => BlockWrite::Sealed,
+        _ => return Vec::new(),
+    };
+    let crc = Crc32c::detect();
+    let block = |lsn| Block {
+        shard,
+        session,
+        lsn,
+    };
+    let (mut first, mut again) = (unit.to_vec(), unit.to_vec());
+    let parts = match delta::open(crc, write, block(0), session, &mut first, Vec::new()) {
+        Ok(parts) => parts,
+        Err(BlockHole::Header(HeaderMismatch::Allocation { found, .. })) => {
+            let Ok(parts) = delta::open(crc, write, block(found), session, &mut again, Vec::new())
+            else {
+                return Vec::new();
+            };
+            parts
+        }
+        Err(_) => return Vec::new(),
+    };
+    let removed = |(head, body): &delta::Part<'_>| match Record::decode(head.kind, body)? {
+        Record::Remove {
+            identity,
+            cause: Cause::Invalidate,
+        } => Some(Removed {
+            key: hex(&identity.key),
+            version: identity.version,
+        }),
+        _ => None,
+    };
+    parts.iter().filter_map(removed).collect()
 }
 
 impl Trip {
@@ -753,7 +839,7 @@ impl Trip {
             json!({ "offset": offset, "len": len, "sha256": prefix.sha256 })
         };
         let prefixes: Vec<Value> = self.prefixes.iter().map(prefix).collect();
-        let value = json!({
+        let mut value = json!({
             "record": TRIP,
             "form": TRIP_FORM,
             "run": of.run,
@@ -770,6 +856,11 @@ impl Trip {
             "new": self.new,
             "prefixes": prefixes,
         });
+        if removes(of.instant) {
+            let removed =
+                |removed: &Removed| json!({ "key": removed.key, "version": removed.version });
+            value["removed"] = self.removed.iter().map(removed).collect();
+        }
         format!("{value}\n")
     }
 
@@ -821,17 +912,34 @@ impl Trip {
             })
         };
         let prefixes = value["prefixes"].as_array()?.iter().map(prefix);
+        let removed = |entry: &Value| -> Option<Removed> {
+            let entry = entry.as_object().filter(|entry| entry.len() == 2)?;
+            let key = entry.get("key")?.as_str()?;
+            Some(Removed {
+                key: digest_formed(key).then(|| key.to_owned())?,
+                version: entry.get("version")?.as_u64()?,
+            })
+        };
+        let of = Header::stated(&value)?;
+        let removed = match removes(of.instant) {
+            true => {
+                (value["removed"].as_array()?.iter().map(removed)).collect::<Option<Vec<_>>>()?
+            }
+            false => Vec::new(),
+        };
         let trip = Self {
-            of: Header::stated(&value)?,
+            of,
             kept: value["kept"].as_bool()?,
             start: value["start"].as_u64()?,
             len: u32::try_from(value["len"].as_u64()?).ok()?,
             old: digests(&value["old"])?,
             new: digests(&value["new"])?,
             prefixes: prefixes.collect::<Option<_>>()?,
+            removed,
         };
         let pieces = (trip.len as usize).div_ceil(PIECE);
         let whole = trip.len > 0 && (trip.old.len(), trip.new.len()) == (pieces, pieces);
+        let whole = whole && trip.removed.is_empty() != removes(trip.of.instant);
         // The range is one a device command names, of the shape of the state's write.
         let ranged = DeviceRange::new(trip.start, trip.len).is_ok();
         let whole = whole && ranged && shaped(trip.of.instant, (trip.start, trip.len));
@@ -1282,6 +1390,7 @@ pub(crate) struct Hold {
     /// The landed write a driver passed on, by that driver's attach and the write's token, with the trip
     /// record its withheld completion leaves.
     landing: Option<(u64, CommandToken, Trip)>,
+    behind: Option<Behind>,
     /// Runs between two looks for the completion of the read at the hold, with that read outstanding. The
     /// record is latched while it runs: it calls into no driver of the tenure, which would read the
     /// latch as the record's loss.
@@ -1306,11 +1415,16 @@ fn shaped(instant: Instant, (start, len): (u64, u32)) -> bool {
         Instant::RootSlotWrite | Instant::RootSlotLanded => {
             len <= MAX_ROOT_UNIT && (start == 0 || start == len)
         }
-        Instant::SuffixWrite | Instant::SuffixLanded => filled && len == unit,
+        Instant::SuffixWrite
+        | Instant::SuffixLanded
+        | Instant::InvalidationWrite
+        | Instant::InvalidationLanded => filled && len == unit,
         Instant::SegmentWrite
         | Instant::SegmentLanded
         | Instant::HeaderWrite
-        | Instant::HeaderLanded => filled,
+        | Instant::HeaderLanded
+        | Instant::CheckpointWrite
+        | Instant::CheckpointLanded => filled,
     }
 }
 
@@ -1329,11 +1443,31 @@ pub(crate) fn placed(instant: Instant, (delta, payload): (u64, u64), range: (u64
         | Instant::SegmentLanded
         | Instant::HeaderWrite
         | Instant::HeaderLanded => start >= payload,
-        Instant::SuffixWrite | Instant::SuffixLanded => start >= delta && end <= payload,
+        Instant::SuffixWrite
+        | Instant::SuffixLanded
+        | Instant::InvalidationWrite
+        | Instant::InvalidationLanded => start >= delta && end <= payload,
+        Instant::CheckpointWrite | Instant::CheckpointLanded => end <= delta,
     }
 }
 
 impl Hold {
+    fn replaying(of: &Header, (delta, payload): (u64, u64), behind: Option<Behind>) -> Self {
+        Self {
+            dir: PathBuf::new(),
+            of: of.clone(),
+            delta,
+            payload,
+            void: None,
+            first_root: None,
+            filled: None,
+            landing: None,
+            behind,
+            turn: Box::new(|| {}),
+            park: Box::new(|| {}),
+        }
+    }
+
     /// `takes` is whether the write of `range`, its start and its length, the tenure's next, is the one
     /// the hold's instant names, by the writes a driver took ahead of it ([`Hold::passed`]) and the shape
     /// of the state's write ([`shaped`]). The activation record is the
@@ -1350,9 +1484,13 @@ impl Hold {
             // A landed write is passed on and the hold waits for its completion: no later write is held.
             return false;
         }
+        if (self.behind.as_ref()).is_some_and(|behind| behind.published == 0) {
+            return false;
+        }
         let (start, end) = (range.0, range.0 + u64::from(range.1));
         let payload = start >= self.payload;
         let (first, filled) = (self.first_root, self.filled);
+        let behind = self.behind.as_ref();
         let named = match self.of.instant {
             Instant::ActivationWrite => true,
             Instant::RootSlotWrite => first.is_none(),
@@ -1365,6 +1503,12 @@ impl Hold {
             }
             Instant::SuffixWrite | Instant::SuffixLanded => {
                 filled.is_some() && start >= self.delta && end <= self.payload
+            }
+            Instant::CheckpointWrite | Instant::CheckpointLanded => {
+                end <= self.delta && behind.is_some_and(|behind| behind.captured)
+            }
+            Instant::InvalidationWrite | Instant::InvalidationLanded => {
+                start >= self.delta && end <= self.payload
             }
         };
         named && shaped(self.of.instant, range)
@@ -1379,7 +1523,7 @@ impl Hold {
     /// that starts in the root area, one that crosses the area's end among them, is no slot's write,
     /// and leaves the first slot's still to come.
     /// [`Hold::takes`] tells the other slot's write by the first slot's recorded start and length.
-    fn passed(&mut self, range: (u64, u32)) {
+    fn passed(&mut self, number: u64, range: (u64, u32)) {
         let start = range.0;
         if shaped(Instant::RootSlotWrite, range) {
             self.first_root.get_or_insert(range);
@@ -1387,7 +1531,52 @@ impl Hold {
         if start >= self.payload {
             self.filled = Some(start);
         }
+        let block = shaped(Instant::SuffixWrite, range)
+            && placed(Instant::SuffixWrite, (self.delta, self.payload), range);
+        let end = start.saturating_add(u64::from(range.1));
+        let delta = start < self.payload && end > self.delta;
+        if let Some(behind) = self.behind.as_mut() {
+            behind.fed |= start >= self.payload;
+            if block && behind.fed {
+                behind.blocks.push(number);
+            }
+            behind.fed &= !delta;
+        }
     }
+
+    fn landed(&mut self, number: u64, range: (u64, u32), whole: bool) {
+        let regions = (self.delta, self.payload);
+        let Some(behind) = self.behind.as_mut() else {
+            return;
+        };
+        let slot = Instant::CheckpointWrite;
+        behind.slotted |= whole && shaped(slot, range) && placed(slot, regions, range);
+        let Some(at) = behind.blocks.iter().position(|block| *block == number) else {
+            return;
+        };
+        behind.blocks.swap_remove(at);
+        if !whole {
+            return;
+        }
+        behind.published += 1;
+        if behind.published == 1 {
+            behind.captured = behind.slotted;
+            (self.first_root, self.filled) = (None, None);
+        }
+    }
+}
+
+pub(crate) const PUBLICATION: &str = "publication";
+
+#[derive(Debug, Default)]
+struct Behind {
+    /// A payload write sets `fed`; the next write that shares a byte with the delta region clears `fed`.
+    fed: bool,
+    /// `landed` matches the `number` that `passed` stored in `blocks`.
+    blocks: Vec<u64>,
+    published: u64,
+    slotted: bool,
+    captured: bool,
 }
 
 /// `refuted` is whether the regions and the writes stated ahead of a hold's write prove that the hold
@@ -1437,23 +1626,52 @@ pub(crate) fn refuted(
         let first = starts.next();
         return first.is_some_and(|first| first == held.0 || starts.any(|start| start != first));
     }
-    let mut hold = Hold {
-        dir: PathBuf::new(),
-        of: of.clone(),
-        delta,
-        payload,
-        void: None,
-        first_root: None,
-        filled: None,
-        landing: None,
-        turn: Box::new(|| {}),
-        park: Box::new(|| {}),
-    };
-    ahead.iter().any(|range| {
+    let mut hold = Hold::replaying(of, (delta, payload), None);
+    ahead.iter().enumerate().any(|(number, range)| {
         let named = hold.takes(*range);
-        hold.passed(*range);
+        hold.passed(number as u64, *range);
         named
     })
+}
+
+/// A write that a driver accepted.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Taken {
+    pub(crate) range: (u64, u32),
+    pub(crate) number: usize,
+    /// `done` counts `write` lines and `completed` lines, respectively, before this write's `completed`
+    /// line. `None` means the write has no `completed` line.
+    pub(crate) done: Option<(usize, usize)>,
+    pub(crate) whole: bool,
+}
+
+pub(crate) fn publications(
+    of: &Header,
+    regions: (u64, u64),
+    taken: &[Taken],
+    (held, bound): ((u64, u32), usize),
+) -> Option<u64> {
+    let mut hold = Hold::replaying(of, regions, Some(Behind::default()));
+    let mut events = Vec::with_capacity(taken.len().saturating_mul(2));
+    for write in taken.iter().filter(|write| write.number < bound) {
+        events.push(((write.number, true, 0), write));
+        if let Some((place, order)) = write.done.filter(|(place, _)| *place <= bound) {
+            events.push(((place, false, order), write));
+        }
+    }
+    events.sort_by_key(|(at, _)| *at);
+    for ((_, submitted, _), write) in events {
+        let number = write.number as u64;
+        if !submitted {
+            hold.landed(number, write.range, write.whole);
+        } else if hold.takes(write.range) && !removes(of.instant) {
+            return None;
+        } else {
+            hold.passed(number, write.range);
+        }
+    }
+    let published = hold.behind.as_ref().map_or(0, |behind| behind.published);
+    hold.takes(held).then_some(published)
 }
 
 /// The wrapper of one driver. Drivers of one tenure share the tenure's record, which numbers their writes in one
@@ -1514,7 +1732,7 @@ const READ_SHARES: [(&str, ReadShare); 2] = [("lent", ReadShare::Lent), ("kept",
 /// `evidence` states `facts` whole, as a driver states them at its attach: the identity the attach verified
 /// (the serial, the namespace, the sector's bytes and the capacity in bytes), the namespace the Identify data
 /// describe with both structures in lowercase hexadecimal, the three transfer limits, the block-write
-/// rule and the read share. Readers can recompute the profile with [`PersistenceProfile::derive`] from the
+/// rule, the read share and the kind. Readers can recompute the profile with [`PersistenceProfile::derive`] from the
 /// recorded identity, Identify data, three transfer limits and block-write rule. The line is about 16,700
 /// bytes, below [`LINE_LIMIT`].
 pub(crate) fn evidence(facts: &AttachFacts) -> Value {
@@ -1542,14 +1760,13 @@ pub(crate) fn evidence(facts: &AttachFacts) -> Value {
         "command": transfer.command,
         "block_write": rule,
         "read_share": share,
+        "kind": facts.kind.name(),
     })
 }
 
-/// `attested` is the attach facts that `stated` holds in the form [`evidence`] writes: `None` for a value of
-/// another form, a member more or fewer, a number past its field, a structure that is not whole or not in
-/// lowercase hexadecimal, and an unknown block-write rule or read share. It builds the facts through the cache's own
-/// constructors, [`IdentifyRaw::from_record`] and [`IdentifySnapshot::new`], so the decoding of the
-/// structures is the one a driver's attach gives.
+/// `attested` requires the value forms that [`evidence`] writes, over its 13 members or over the 12 without `kind`.
+/// `attested` uses [`IdentifyRaw::from_record`] and [`IdentifySnapshot::new`] to decode Identify data the same way
+/// the driver does at attach.
 pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     let stated = stated.as_object()?;
     let whole = |name: &str| stated.get(name)?.as_u64();
@@ -1579,6 +1796,10 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     let (_, block_write) = BLOCK_WRITES.iter().find(|(name, _)| *name == rule)?;
     let share = stated.get("read_share")?.as_str()?;
     let (_, read_share) = READ_SHARES.iter().find(|(name, _)| *name == share)?;
+    let (kind, members) = match stated.get("kind") {
+        Some(kind) => (DeviceKind::parse(kind.as_str()?)?, 13),
+        None => (DeviceKind::Ebs, 12),
+    };
     let facts = AttachFacts {
         identity: AttachedIdentity {
             serial: stated.get("serial")?.as_str()?.to_owned(),
@@ -1587,11 +1808,11 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
             capacity: whole("capacity")?,
         },
         identify: IdentifySnapshot::new(IdentifyRaw::from_record(record)?, transfer),
-        kind: crate::bind::DeviceKind::Ebs,
+        kind,
         block_write: *block_write,
         read_share: *read_share,
     };
-    (stated.len() == 12).then_some(facts)
+    (stated.len() == members).then_some(facts)
 }
 
 /// The line a wrapper states behind its driver's attach, the attach numbered `number` of the record: the
@@ -1746,6 +1967,21 @@ impl<D: Disk> HoldAt<D> {
             return false;
         };
         let range = (device.start(), device.byte_len());
+        let removed = match removes(hold.of.instant) {
+            true => {
+                let len = memory.byte_len() as usize;
+                // SAFETY: As in `stated`: the range is the prefix of one mapped arena buffer, whose bytes are
+                // initialized, and the caller keeps them free of a writer and of a live reference for this call. The
+                // slice ends with this arm, before the inner driver receives the range.
+                let block = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) };
+                removals(block)
+            }
+            false => Vec::new(),
+        };
+        if removes(hold.of.instant) && removed.is_empty() {
+            self.writes.borrow_mut().hold = Some(hold);
+            return false;
+        }
         if let Some(why) = hold.void {
             // The regions are not the tenure's: the write may be none the instant names.
             self.unheld(hold.of.instant, range, why);
@@ -1796,6 +2032,7 @@ impl<D: Disk> HoldAt<D> {
             old,
             new,
             prefixes,
+            removed,
         };
         // The trip record's readers take a record's text of the state directory, and no line of the
         // tenure's records passes the record's own bound: a hold whose trip record no reader could read
@@ -2038,8 +2275,19 @@ impl<D: Disk> HoldAt<D> {
             debug_assert!(pushed.is_ok(), "a sink with room refused a completion");
             self.picked.remove(at);
             if let Some(handed) = entry {
+                let whole = completion.status.classify(handed.len) == Classification::Success;
+                self.landed(handed.number, whole);
                 self.forget(|passed| passed.number == handed.number);
             }
+        }
+    }
+
+    fn landed(&mut self, number: u64, whole: bool) {
+        let mut writes = self.writes.borrow_mut();
+        let flying = (writes.flying.iter()).find(|(flying, ..)| *flying == number);
+        let range = flying.map(|&(_, start, len)| (start, len));
+        if let (Some(range), Some(hold)) = (range, writes.hold.as_mut()) {
+            hold.landed(number, range, whole);
         }
     }
 
@@ -2191,7 +2439,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
             // The driver took the write: it counts among the writes ahead of a hold that is still armed.
             Ok(()) => {
                 if let Some(hold) = self.writes.borrow_mut().hold.as_mut() {
-                    hold.passed((device.start(), device.byte_len()));
+                    hold.passed(number, (device.start(), device.byte_len()));
                 }
             }
             Err(refusal) => {
@@ -2350,6 +2598,15 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         self.inner.gated(rig)
     }
 
+    fn restart(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        held: Restarting<'_>,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.restart(rig, local, held)
+    }
+
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
         self.inner.binds(rig, local)
     }
@@ -2371,6 +2628,10 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         let bytes = disk.geometry().capacity;
         let inner = recapped(disk.into_inner().into_inner(), bytes);
         self.inner.unwrap(inner)
+    }
+
+    fn single(&self, rig: &R) -> Option<crate::bind::NvmeBinding> {
+        self.inner.single(rig)
     }
 
     /// `laid` holds the record's hold to the layout the tenure runs over ([`Writes::laid`]).

@@ -308,7 +308,7 @@ pub(super) fn decoded_from(
         reader,
         (limits, &EngineBudget::unlimited()),
         (index.hasher.clone(), DESTINATIONS),
-        read_len,
+        (read_len, crate::storage::checkpoint::WINDOWS),
     )
     .unwrap();
     while !slot.done() {
@@ -1389,7 +1389,7 @@ fn a_load_refused_at_the_marks_keeps_its_omitted_count() {
             );
             assert!(volume.warm_decided(), "the collision decides the account");
             let retention = crate::failover::report::Retention::of(&volume.recovery_report());
-            assert_eq!((retention.installed, retention.omitted), (0, 1));
+            assert_eq!((retention.installed, retention.omitted), (Some(0), Some(1)));
         },
     );
 }
@@ -1586,8 +1586,8 @@ fn a_damaged_load_installs_its_survivors_only_with_its_loss_record() {
                     1,
                     0,
                     Some(crate::failover::report::Damage::Chunk),
-                    41,
-                    0,
+                    Some(41),
+                    Some(0),
                     full.held_units,
                 ),
                 "{retention:?}"
@@ -2359,6 +2359,113 @@ fn a_budget_one_byte_short_of_the_warm_bytes_refuses_memory() {
             assert!(kept <= bytes, "kept {kept} of {bytes} estimated bytes");
             settle(volume, control);
             assert_eq!(units(storage), writer);
+        });
+    }
+}
+
+fn warm_share(storage: &Storage<TestPlatform>, rows: u32) -> (super::Planned, usize) {
+    use crate::failover::records::{Ancestry, Layout, NamedCheckpoint};
+    let session = crate::storage::ServingAuthority::fixture().session.get();
+    let layout = Layout {
+        units: super::super::super::owner_fixture::PREFIX_UNITS,
+        slots: 3,
+        slot_units: 4,
+        entries: rows,
+    };
+    let named = NamedCheckpoint {
+        slot: 0,
+        session,
+        capture: 1,
+        units: 2,
+    };
+    let source = super::WarmSource {
+        shard: shard(),
+        named,
+        cut: 0,
+        ancestry: Ancestry::new(&[]).unwrap(),
+        layout,
+        reader: session,
+        coverage: fenced(&[]),
+        captures: false,
+    };
+    let unit = super::super::super::IO_UNIT as u32;
+    let planned = super::Planned::on(storage, (unit, unit), &source).unwrap();
+    let reader = SlotReader::estimate(
+        &layout,
+        (named, 0, &[]),
+        (&planned.limits, planned.destinations),
+        (planned.read_len, planned.windows),
+    )
+    .unwrap();
+    (planned, planned.envelope - reader)
+}
+
+#[test]
+fn the_plan_counts_a_member_for_each_row_up_to_the_pools_slots() {
+    let storage = many();
+    let slots = storage.pool().descriptor().slot_count as u32;
+    let share = |rows| warm_share(&storage, rows).1;
+    assert_eq!(share(2 * slots), share(slots), "rows past the slots");
+    assert!(share(slots - 1) < share(slots), "rows below the slots");
+}
+
+#[test]
+fn the_plan_counts_the_windows_its_recovery_limits_fund() {
+    let envelope = |windows: usize| {
+        let storage = super::sim_tests::storage_changed(|config| {
+            let recovery = &mut config.volume.recovery;
+            (recovery.input_bytes, recovery.output_bytes) = (windows * 4096, windows * 98_304);
+        });
+        warm_share(&storage, 8).0.envelope
+    };
+    let (one, two, most, past) = (envelope(1), envelope(2), envelope(32), envelope(40));
+    assert!(
+        two - one >= 4096,
+        "a second window charge of 4,096 input and 98,304 output bytes adds a window's buffer: {one} {two}"
+    );
+    assert!(
+        most - two >= 30 * 4096,
+        "each of thirty more window charges adds a window's buffer: {two} {most}"
+    );
+    assert_eq!(
+        past, most,
+        "limits of forty window charges plan the thirty-two windows a reader holds at most"
+    );
+}
+
+/// With `2 * slots` layout rows, one member per slot fits the warm share and reaches `Stage::Convert`. A load
+/// that names each slot in two destinations yields `LoadRefusal::Memory`, leaves `warm.cause` as `None`, and
+/// preserves the table.
+#[test]
+fn a_member_a_slot_stages_within_the_plan_and_two_members_a_slot_refuse_memory() {
+    let (store, entries, _) = written_in(many, 1);
+    for copies in [1, 2] {
+        let load = |storage: &Storage<TestPlatform>, _| {
+            let slots = storage.pool().descriptor().slot_count as u64;
+            let destinations = warm_share(storage, 1).0.destinations;
+            let members = planted(&entries[0], copies * slots, false, 1..);
+            let shards = members.chunks(slots as usize).map(|copy| {
+                let mut copy = copy.to_vec();
+                for (at, (entry, _)) in copy.iter_mut().enumerate() {
+                    entry.allocation = (at as u64) << 32 | 1;
+                }
+                vec![Chunk::holding(&copy)]
+            });
+            let mut shards: Vec<Vec<Chunk>> = shards.collect();
+            shards.resize(destinations, Vec::new());
+            SlotLoad::handed(shards)
+        };
+        relaunch_in(many, &store, &[], load, |storage, volume, control| {
+            let slots = storage.pool().descriptor().slot_count as u32;
+            volume.budget = EngineBudget::new(warm_share(storage, 2 * slots).1);
+            if copies == 1 {
+                return reach(volume, control, Stage::Convert);
+            }
+            let before = pristine(storage);
+            settle(volume, control);
+            let outcome = MetadataOutcome::Unloadable(LoadRefusal::Memory);
+            refused(storage, volume, control, (outcome, before));
+            assert_eq!(volume.recovery_report().warm.cause, None);
         });
     }
 }
@@ -4218,6 +4325,84 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
     });
 }
 
+#[test]
+fn the_chunk_lists_of_a_load_of_many_full_units_fit_their_term_of_the_warm_estimate() {
+    use super::super::super::recovery::checkpoint::encode;
+    use super::super::super::recovery::checkpoint_tests::{Fed, SESSION, checkpoint};
+    let (store, entries, _) = written_in(many, 1);
+    relaunch_in(many, &store, &[], whole(&entries), |storage, volume, _| {
+        let (data_units, lanes) = (256, 4);
+        let count = data_units * crate::failover::records::UNIT_ENTRIES as usize;
+        let full: Vec<CaptureEntry> = (0..count as u64)
+            .map(|n| {
+                let mut entry = entries[0].clone();
+                entry.key[..8].copy_from_slice(&n.to_le_bytes());
+                (entry.allocation, entry.session) = (n << 32 | 1, SESSION);
+                entry.extents = vec![super::ExtentLocator::new(n, 1).unwrap().bits()];
+                entry
+            })
+            .collect();
+        let limits = LoadLimits {
+            payload_end: count as u64,
+            slot_count: count,
+            n_max: count,
+            ..limits(storage)
+        };
+        let units = encode(Crc32c::detect(), checkpoint(5), &full, u32::MAX).unwrap();
+        assert_eq!(units.len(), data_units + 1, "every data unit is full");
+        let mut fed = Fed::under(units.len(), limits, DESTINATIONS);
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let load = fed.finish();
+        assert_eq!((load.verdict, &load.damage), (Ok(()), &None));
+        let chunks: usize = load.shards.iter().map(Vec::len).sum();
+        assert_eq!(
+            chunks,
+            DESTINATIONS * data_units,
+            "one chunk for each unit at each destination"
+        );
+        let groups = super::groups_of(&storage.index().unwrap().geometry).1;
+        let estimate = |chunks: usize| {
+            let load = (count, chunks, DESTINATIONS);
+            super::warm_estimate(load, count as u64, (lanes, groups, 0)).unwrap()
+        };
+        let term = estimate(chunks) - estimate(0);
+        let decoded: usize = load.shards.iter().map(Vec::capacity).sum();
+        let pieces = super::pieces(load.shards, lanes);
+        let held: usize = pieces.iter().map(|(_, chunks)| chunks.capacity()).sum();
+        let split = held - decoded;
+        let coverage = std::sync::Arc::new(fenced(&[]));
+        let mut consumed = 0;
+        for (destination, chunks) in pieces {
+            let converted = super::convert(super::Convert {
+                destination,
+                chunks,
+                split: super::Split {
+                    lane: count.div_ceil(lanes),
+                    band: count.div_ceil(64).div_ceil(lanes),
+                    lanes,
+                    payload_units: count as u64,
+                    slots: count,
+                },
+                coverage: std::sync::Arc::clone(&coverage),
+                contracts: (storage.clock.encode(), storage.clock),
+                sample: volume.recovery_sample(),
+                record: storage.record,
+                max_units: u64::from(volume.max_units),
+                writer: SESSION,
+            });
+            assert!(converted.refusal.is_none(), "{:?}", converted.refusal);
+            consumed += converted.chunks.capacity();
+        }
+        let lists = (split + consumed) * size_of::<Chunk>();
+        assert!(
+            split > 0 && consumed == chunks && lists <= term,
+            "the pieces' {split} split-off handles and the conversions' {consumed} consumed handles hold {lists} bytes beside the {term} the estimate adds for the load's chunks"
+        );
+    });
+}
+
 /// A capture pass started before the attach, while readiness reads `Detached`, takes a `t0` below every restored
 /// slot's insertion step; the warm install abandons it, so it can publish no cut that omits the restored entries, and
 /// the first pass after the commit names every entry.
@@ -5151,7 +5336,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         let cause = BlockHole::Content;
         lsns.iter().map(|&lsn| Hole { lsn, cause }).collect()
     }
-    let cases: [Case; 19] = [
+    let cases: [Case; 20] = [
         (
             "a saved verdict",
             |load| (load.verdict, load.cause) = (Err(LoadRefusal::Key), Some(Saved)),
@@ -5316,6 +5501,23 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
             LoadRefusal::Unrestorable,
             Some(Saved),
             (0, 0, 0),
+        ),
+        (
+            "a withheld suffix entry beside a block that its two reads leave unread",
+            |load| {
+                let withheld = super::super::super::recovery::delta::Identity {
+                    key: [0; 32],
+                    allocation: 0,
+                    session: 0,
+                    version: 0,
+                };
+                load.suffix.withheld.push(withheld);
+                (load.suffix.unread, load.suffix.missed) = (vec![1], 1);
+            },
+            false,
+            LoadRefusal::Unreadable,
+            None,
+            (1, 1, 0),
         ),
         (
             "the clock's verdict",

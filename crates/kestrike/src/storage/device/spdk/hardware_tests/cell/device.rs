@@ -7,10 +7,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
+#[cfg(test)]
+use super::super::super::native::Native;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
-use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
+use super::binding::{
+    Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
+};
 use super::cap::Capped;
-use super::measure::{Untenured, marked};
+use super::measure::{Untenured, hugepages_pooled};
 use super::owner::{
     CellRig, Cpus, Cut, ENGINE_BUDGET, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
     condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
@@ -22,6 +26,8 @@ use crate::failover::evidence::Pair;
 use crate::native::{
     ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
 };
+#[cfg(test)]
+use crate::storage::ControllerEvent;
 use crate::storage::test_platform::TestPlatform;
 #[cfg(test)]
 use crate::storage::warm_cycle::Captured;
@@ -35,6 +41,22 @@ const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
 pub(crate) const DEVICE_DIR: &str = "/var/lib/kestrike-cell";
 const HOST_ROOT: &str = "/proc/1/root";
+
+#[cfg(test)]
+thread_local! {
+    static HALTED: std::cell::Cell<Option<ControllerEvent>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn held<N: Native>(disk: &SpdkDisk<'_, N>) {
+    HALTED.set(disk.controller_event());
+}
+
+/// `halted_event` returns the `controller_event()` value that `Spdk::halt` sampled through [`held`] before its latest quiesce on this thread, and `None` after a later driver start.
+#[cfg(test)]
+pub(crate) fn halted_event() -> Option<ControllerEvent> {
+    HALTED.get()
+}
 
 /// `Viewed` reads the device number, the inode number and the mount id of the entry a path names.
 pub(crate) type Viewed<'v> = &'v dyn Fn(&Path) -> std::io::Result<(u64, u64, u64)>;
@@ -228,6 +250,11 @@ fn taken(lock: &OwnerLock, drawn: Result<Queued, Refused>) -> Result<ServingAuth
     Ok(tenancy(lock, drawn)?.authority)
 }
 
+pub(crate) fn untaken(said: &str) -> Refused {
+    noted("store", &said);
+    Refused::store(said)
+}
+
 /// `tenancy` checks [`drawable`] before a deferred take can create or open the store. For both deferred and eager draws, `tenancy` returns the session only if [`store_absent`] confirms an entry at the live store name after the take. [`drawn_behind_zero`] finishes retrying before `tenancy` runs, so each refusal ends the open.
 ///
 /// `tenancy` returns `Refused::new("store")` before taking the session if `queued.of` differs from the latest draw ordinal for `lock`'s state directory or the lookup fails.
@@ -237,10 +264,7 @@ fn tenancy(lock: &OwnerLock, queued: Queued) -> Result<super::binding::Tenancy, 
         return Err(Refused::new("store"));
     }
     drawable(lock).map_err(|_| Refused::new("store"))?;
-    let taken = queued.take(lock).map_err(|error| {
-        noted("store", &error);
-        Refused::new("store")
-    })?;
+    let taken = queued.take(lock).map_err(|error| untaken(&error))?;
     match store_absent(&super::binding::held_state(lock)) {
         Ok(false) => Ok(taken),
         Ok(true) => {
@@ -274,11 +298,12 @@ pub(crate) fn bound(
         &Host::system(),
         (state, boot),
         binding,
-        marked,
-        started(cpus),
+        |held, boot| quiet(&Host::system(), binding, held, boot),
+        pooled(&Host::system(), no_iommu_allowed(), started(cpus)),
     )
 }
 
+/// `unmarked` takes the owner lock of `state`, admits the volume, and makes `read`, the read of the stop mark, under that lock and ahead of `start`, the environment's start: `read` is given the directory the lock holds and the boot. The admitted record equals `binding`, so a `read` that needs the volume takes it from there. A refused `read` ends the tenure as marked, with no environment started.
 pub(crate) fn unmarked<E>(
     host: &Host,
     (state, boot): (&Path, &str),
@@ -297,6 +322,20 @@ pub(crate) fn started(
     cpus: Option<Cpus>,
 ) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
     initialized(cpus, Environment::initialize)
+}
+
+/// `pooled` holds `start`, an environment's start, behind the host's hugepage counts where `early` is set, which is custody on a host with no IOMMU behind the volume: the environment starts only where [`hugepages_pooled`] holds, and a count it refuses is the start's refusal by its line, with no environment and no mark written. Where `early` is clear it reads nothing and is `start`.
+pub(crate) fn pooled<E>(
+    host: &Host,
+    early: bool,
+    start: impl FnOnce(&Recorded) -> Result<E, Refused>,
+) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
+    move |nvme| {
+        if early {
+            hugepages_pooled(host).map_err(Refused::new)?;
+        }
+        start(nvme)
+    }
 }
 
 pub(crate) fn initialized<E, F>(
@@ -670,6 +709,8 @@ impl<'a, 'l> Spdk<'a, 'l> {
     }
 
     fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {
+        #[cfg(test)]
+        held(&disk);
         let halted = self.halted(disk);
         self.unstopped |= halted.is_err();
         halted
@@ -763,6 +804,8 @@ impl<'a, 'l> Spdk<'a, 'l> {
             ReservationLimits,
         ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
     ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        #[cfg(test)]
+        HALTED.set(None);
         let policy = DmaPolicy {
             allow_no_iommu: no_iommu_allowed(),
         };
