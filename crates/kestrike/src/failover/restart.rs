@@ -14,8 +14,9 @@
 //!    an empty coverage page (`Fencing::page_bytes`, the judgment step 9's fencing makes). Both stand behind the
 //!    local record's read, so a retained refusal keeps its flip over such a record, and ahead of the first device
 //!    command and the bump.
-//! 3. Detect the driver: a held device address or device lock, which a live earlier incarnation or a bind holds, or a binding
-//!    other than the userspace driver refuses. Then wait for the controller to report ready.
+//! 3. Detect the driver: a held device address or device lock, which a live earlier incarnation or a bind holds, a binding
+//!    other than the userspace driver, or a mappings record that the attach cannot hold to the running host refuses.
+//!    Then wait for the controller to report ready.
 //! 4. Set the local record's host ID.
 //! 5. Report #1: the own pair registered and the one holder of a type-2 reservation, with one record carrying the own
 //!    host ID and every other registrant a recorded pair of the volume record or a registrant under the key of an
@@ -304,12 +305,17 @@ pub enum Driver {
     LiveQueues,
     /// The attach found the function bound to a driver other than `vfio-pci`.
     KernelBinding,
+    /// The attach refused the mappings record as stale (`SpdkAttachError::Stale`): the record was written on
+    /// another instance or during another boot, or the host showed no instance and boot to hold it to. The
+    /// condition is that error whole, so this value does not tell the three states apart.
+    StaleRecord,
 }
 
 impl Driver {
     pub fn of_attach(error: &SpdkAttachError) -> Option<Self> {
         match error {
             SpdkAttachError::KernelBinding => Some(Self::KernelBinding),
+            SpdkAttachError::Stale => Some(Self::StaleRecord),
             SpdkAttachError::AlreadyAttached
             | SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock) => Some(Self::LiveQueues),
             _ => None,

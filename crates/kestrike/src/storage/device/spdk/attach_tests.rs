@@ -2397,6 +2397,7 @@ fn attach_refuses_a_kernel_bound_controller_before_locking_or_connecting() {
     use crate::failover::restart::Driver;
     for (error, driver) in [
         (SpdkAttachError::AlreadyAttached, Some(Driver::LiveQueues)),
+        (SpdkAttachError::Stale, Some(Driver::StaleRecord)),
         (SpdkAttachError::OtherController, None),
         (
             SpdkAttachError::DeviceLock(std::io::ErrorKind::PermissionDenied),
@@ -3268,11 +3269,14 @@ fn spdk_attach_error_stale() {
 /// file records. The case holds the address's device lock across the run, so a connect that took the covered
 /// file's text would refuse `DeviceLock`. The call log holds the calls of the scripted native interface alone:
 /// the transport address parse, which the connect makes through the SPDK binding itself behind its device claim,
-/// is outside it.
+/// is outside it. The refusal is the stale error that a record of another instance or boot returns, so the
+/// restart's driver condition for it is the stale record's: the host that shows no instance and boot carries
+/// the same cause.
 #[test]
 fn a_connect_refuses_stale_ahead_of_the_device_claim_where_a_mount_covers_the_host_s_instance_or_boot()
  {
     use crate::bind::authority_tests::covering_tables;
+    use crate::failover::restart::Driver;
     let [instance, boot] = covering_tables();
     let rows = [(instance, "0000:ae:00.3"), (boot, "0000:ae:00.4")].map(|(table, bdf)| {
         let setup = recorded_attach(0, Live::Recorded, bdf);
@@ -3285,11 +3289,19 @@ fn a_connect_refuses_stale_ahead_of_the_device_claim_where_a_mount_covers_the_ho
         (refused, calls(), attached().contains(bdf))
     });
     let refused = (Some(SpdkAttachError::Stale), Vec::<Call>::new(), false);
+    let conditions = rows
+        .each_ref()
+        .map(|(refusal, ..)| refusal.as_ref().and_then(Driver::of_attach));
     assert_eq!(
         rows,
         [refused.clone(), refused],
         "the refusal, the controller's native calls and whether the address is attached, under the board asset \
          tag's cover, then under the boot ID's"
+    );
+    assert_eq!(
+        conditions,
+        [Some(Driver::StaleRecord); 2],
+        "the restart's driver condition for each refusal"
     );
 }
 

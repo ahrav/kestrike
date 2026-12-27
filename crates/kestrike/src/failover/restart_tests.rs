@@ -1499,6 +1499,7 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::Unfenced,
         Check::Driver(Driver::LiveQueues),
         Check::Driver(Driver::KernelBinding),
+        Check::Driver(Driver::StaleRecord),
         Check::Bump(StoreError::Unavailable),
         Check::Bump(StoreError::Unknown),
         Check::Bump(StoreError::Refused(Refusal::Condition)),
