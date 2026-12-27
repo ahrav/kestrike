@@ -230,13 +230,23 @@ fn stage(order: Order) -> Staged {
     .expect("the shard is created");
     let mut first = reconciler_over(store.clone());
     first
-        .provision(shard(), record().active, layout())
+        .provision(
+            shard(),
+            record().active,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
         .expect("the active volume is provisioned");
     first
         .record_attach(record().active, host(OWNER), ERA)
         .expect("the active volume's attach is recorded");
     first
-        .provision(shard(), second, layout())
+        .provision(
+            shard(),
+            second,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
         .expect("the second volume is provisioned");
     let second_attached = first
         .record_attach(second, host(SPARE), ERA)
