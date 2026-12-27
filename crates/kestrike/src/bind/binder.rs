@@ -247,8 +247,8 @@ pub enum BindError {
     /// owner lock has another SHA-256 (THE RELEASE'S RECORD). That release
     /// took no device lock, wrote no driver file, restored no network state
     /// and kept the record. No public call gives an expected digest, so
-    /// `release`, `release_kept` and `kestrike-bind` return the variant for
-    /// another owner's record alone.
+    /// `release`, `release_kept`, `release_expecting` and `kestrike-bind`
+    /// return the variant for another owner's record alone.
     RecordChanged {
         state_dir: PathBuf,
     },
