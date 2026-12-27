@@ -17,6 +17,7 @@ pub(crate) fn tick(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -
     let outcome = gate.tick(&observation, commands);
     let pair = (outcome.state, outcome.reason);
     assert!(published(pair.0, pair.1), "{pair:?} is no published pair");
+    super::names::answered(gate, &observation, &outcome);
     let unreleased: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
     let waiting: Vec<ExitOperation> = (unreleased.into_iter())
         .filter(|id| gate.deliverable(*id, &observation).is_ok())
@@ -261,6 +262,7 @@ fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
         let mut release = release(id as u64 + 2, NEW);
         release.formats = formats;
         let command = Command::Rollback {
+            order: mint(),
             authorization: Authorization {
                 wave: Wave {
                     zone: ZONE,
@@ -597,6 +599,7 @@ fn this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_re
         let mut release = release(id as u64 + 2, NEW);
         release.formats = vec![(OLD, present), (NEW, target)];
         let command = Command::Rollback {
+            order: mint(),
             authorization: Authorization {
                 wave: Wave {
                     zone: ZONE,
@@ -1573,6 +1576,7 @@ fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
         let mut release = release(id as u64 + 2, NEW);
         release.formats = vec![(OLD, present), (NEW, target)];
         let command = Command::Rollback {
+            order: mint(),
             authorization: Authorization {
                 wave: Wave {
                     zone: ZONE,
@@ -1952,6 +1956,7 @@ fn an_expired_authorization_holds_and_a_hold_past_its_bound_raises_the_alarm() {
     let mut world = solo();
     let mut gate = gate();
     let command = Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -2135,7 +2140,7 @@ fn each_halt_input_latches_until_a_resume_that_finds_it_cleared() {
             "{name}"
         );
         assert_eq!(gate.halt(), Some(reason), "{name}");
-        let standing = tick(&mut gate, &mut spoiled, vec![Command::Resume]);
+        let standing = tick(&mut gate, &mut spoiled, vec![resumption()]);
         let expected = (State::Halted, Some(reason));
         let read = (standing.state, standing.reason);
         assert_eq!(read == expected, persists, "{name}: {read:?}");
@@ -2147,7 +2152,7 @@ fn each_halt_input_latches_until_a_resume_that_finds_it_cleared() {
         clean.complete(&action);
         let latched = tick(&mut gate, &mut clean, Vec::new());
         assert_eq!(latched.state, State::Halted, "{name}");
-        let resumed = tick(&mut gate, &mut clean, vec![Command::Resume]);
+        let resumed = tick(&mut gate, &mut clean, vec![resumption()]);
         assert_ne!(resumed.state, State::Halted, "{name}");
     }
 }
@@ -2209,10 +2214,11 @@ fn a_replayed_or_concurrent_command_for_one_action_admits_one_action() {
     assert_eq!(first.admitted.len() + lost_reply.admitted.len(), 1);
     let mut world = solo();
     let mut waved = super::gate();
-    let starts = vec![start(A, release(1, NEW)), start(A, release(1, NEW))];
+    let installed = start(A, release(1, NEW));
+    let starts = vec![installed.clone(), installed.clone()];
     let repeated = tick(&mut waved, &mut world, starts);
     world.later(1);
-    let again = tick(&mut waved, &mut world, vec![start(A, release(1, NEW))]);
+    let again = tick(&mut waved, &mut world, vec![installed]);
     assert_eq!(repeated.decisions, [Decision::Accepted, Decision::Accepted]);
     assert_eq!(again.decisions, [Decision::Accepted]);
     assert_eq!(repeated.admitted.len() + again.admitted.len(), 1);
@@ -2450,6 +2456,33 @@ fn a_retry_on_a_host_reporting_an_omitted_shard_holds_inventory_until_the_view_l
     assert_eq!(retried.admitted[0].retry, 1);
 }
 
+#[test]
+fn a_retry_holds_inventory_while_the_listing_alone_shows_an_omitted_shard_s_volume_on_its_host() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(action.id, resumed());
+    let resumed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(resumed.reason, Some(Reason::Resumed));
+    world.put(sixth(2, 1));
+    world.inputs.inventory = false;
+    world.omitted.push(shard(6));
+    world.unlisted.push(shard(6));
+    world.later(100);
+    let held = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (held.state, held.reason, held.admitted),
+        (State::Held, Some(Reason::Inventory), Vec::new())
+    );
+    world.relist = owner_alone;
+    world.later(1);
+    let retried = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&retried), [(1, 1)]);
+    assert_eq!(retried.admitted[0].retry, 1);
+}
+
 /// The gate enters `Held` with `Inventory` on a resumed transfer's retry when only the target, of the two transfer
 /// endpoints, reports a volume of the omitted shard, and it admits the retry once the view lists the shard.
 #[test]
@@ -2603,7 +2636,7 @@ fn the_standby_of_an_omitted_shard_that_the_listing_shows_detached_is_admitted()
 /// volume.
 #[test]
 fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_attachment() {
-    let cases: [(&str, Relist); 3] = [
+    let cases: [(&str, Relist); 4] = [
         ("the listing holds no row of the volume", rowless),
         ("two rows of the volume differ", |rows| {
             let mut rows = owner_alone(rows)?;
@@ -2613,6 +2646,18 @@ fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_at
             rows.push(again);
             Some(rows)
         }),
+        (
+            "two rows of the volume differ and each alone reads host 1 detached",
+            |rows| {
+                let mut rows = owner_alone(rows)?;
+                let held = rows.iter().find(|row| row.volume == volume(SIXTH));
+                let mut again = held.expect("the fixture lists shard 6's volume").clone();
+                again.attachments.clear();
+                again.condition.state = ListedVolumeState::Available;
+                rows.push(again);
+                Some(rows)
+            },
+        ),
         ("a row names an attachment that is no instance", |rows| {
             let mut rows = owner_alone(rows)?;
             let row = rows.iter_mut().find(|row| row.volume == volume(SIXTH));
@@ -3039,6 +3084,19 @@ fn a_superseded_pair_ends_when_the_view_lists_its_shard_and_a_fresh_entry_names_
         world.later(1);
         let again = transfer_of_the_third(&gate, &mut world);
         assert_eq!(again.decisions, refused, "omitted again, {retired}");
+
+        let (mut gate, mut world) = superseded_by_a_fresh_reading(retired);
+        world.omitted.clear();
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
+        world.departed.clear();
+        world.omitted.push(shard(6));
+        world.later(1);
+        let listed = transfer_of_the_third(&gate, &mut world);
+        assert_eq!(
+            listed.decisions, refused,
+            "read ended while listed, {retired}"
+        );
     }
 }
 
@@ -3677,6 +3735,81 @@ fn a_host_reporting_a_listed_shard_with_no_record_is_admitted() {
     let mut gate = gate_with(2, 2);
     let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(admitted_pairs(&restart), [(1, 1)]);
+}
+
+macro_rules! cases {
+    ($($case:path),* $(,)?) => {
+        &[$((stringify!($case), $case as fn())),*]
+    };
+}
+
+#[test]
+fn each_names_case_answers_alike_with_the_names_taken_once_a_tick_and_by_each_check() {
+    let cases: &[(&str, fn())] = cases![
+        the_standby_of_an_omitted_shard_beside_its_owner_in_flight_is_refused_inventory,
+        the_standby_of_a_listed_shard_beside_its_owner_in_flight_is_refused_by_the_pair_check,
+        a_restart_of_the_owner_of_an_omitted_shard_is_refused_inventory,
+        a_transfer_by_the_owner_of_an_omitted_shard_is_refused_inventory,
+        an_earlier_refusal_of_a_host_reporting_an_omitted_shard_stands_ahead_of_inventory,
+        a_retry_on_a_host_reporting_an_omitted_shard_holds_inventory_until_the_view_lists_it,
+        a_transfer_retry_whose_target_alone_reports_an_omitted_shard_holds_inventory,
+        the_standby_of_an_omitted_shard_that_the_listing_shows_attached_is_refused_inventory,
+        the_standby_of_an_omitted_shard_that_the_listing_shows_detached_is_admitted,
+        an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_attachment,
+        a_stale_report_still_names_an_omitted_shard_s_volume,
+        a_retired_volume_of_an_omitted_shard_is_read_in_no_listing,
+        a_fresh_retired_reading_ends_a_stale_report_s_naming_of_the_same_shard_s_volume,
+        a_fresh_entry_that_may_hold_a_role_names_the_volume_beside_a_fresh_retired_reading,
+        a_retired_host_s_held_report_names_an_omitted_shard_s_volume,
+        a_volume_no_held_report_lists_is_read_in_the_listing_by_the_gate_that_kept_its_name,
+        the_standby_s_restart_stays_refused_once_the_owner_s_next_report_drops_the_entry,
+        a_transfer_onto_the_standby_stays_refused_once_the_owner_s_next_report_drops_the_entry,
+        a_kept_name_ends_on_a_fresh_reading_of_its_volume_retired_or_deleted,
+        an_old_report_names_no_pair_that_a_fresh_report_read_deleted_once_the_fresh_entry_leaves,
+        an_old_report_that_leaves_the_view_for_a_tick_names_no_superseded_pair_on_its_return,
+        a_fresh_ended_reading_taken_while_the_old_report_is_out_of_the_view_stays_in_force,
+        a_superseded_volume_of_an_omitted_shard_leaves_the_shard_s_other_volume_named,
+        a_gate_built_anew_keeps_the_name_an_old_report_gives_of_a_volume_the_earlier_gate_read_deleted,
+        a_superseded_pair_ends_when_the_view_lists_its_shard_and_a_fresh_entry_names_it_meanwhile,
+        a_fresh_entry_beside_the_ended_reading_leaves_no_kept_name_once_it_ends,
+        a_reading_past_the_bound_of_superseded_pairs_is_not_kept_and_displaces_none,
+        a_kept_name_ends_when_the_view_lists_its_shard_again,
+        a_name_past_the_bound_refuses_every_restart_and_transfer_for_the_gate_s_life,
+        a_rebuilt_gate_refuses_a_restart_beside_a_restored_action_on_an_omitted_shard_until_a_report_names_its_volume,
+        a_name_of_another_volume_of_the_shard_lifts_no_refusal_beside_a_restored_action,
+        an_in_use_row_with_no_attachment_record_counts_as_the_bound_volume_s_attachment,
+        a_rebuilt_gate_refuses_nothing_for_an_omitted_shard_it_holds_no_unreleased_action_on,
+        a_restored_action_on_an_omitted_shard_halts_past_the_progress_bound,
+        an_omitted_shard_s_device_with_no_listing_row_refuses_every_host,
+        the_standby_of_an_omitted_shard_is_refused_by_an_entry_that_may_hold_a_role,
+        a_volume_the_standby_reports_retired_and_unread_is_read_in_the_listing,
+        a_stale_standby_of_an_omitted_shard_keeps_its_stale_refusal,
+        a_report_of_a_shard_with_no_record_holds_inventory_on_a_view_with_the_inventory,
+        a_restart_of_a_host_whose_first_entry_names_an_omitted_shard_is_refused_inventory,
+        a_host_reporting_a_listed_shard_with_no_record_is_admitted,
+        super::complete::a_kept_name_refuses_a_removal_after_its_entries_leave_the_reports,
+        super::complete::a_removal_queued_ahead_of_a_reopen_over_a_latched_halt_is_read_against_the_names_the_gate_keeps,
+        super::complete::a_gate_whose_names_passed_their_bound_refuses_a_removal,
+        super::complete::a_refused_tick_keeps_the_names_its_view_gives,
+        super::handover::a_successor_by_the_record_is_the_way_past_the_name_bound,
+        super::refused::a_listing_the_gate_does_not_judge_keeps_the_name_of_the_shard_s_volume,
+        super::reopen::a_resume_and_a_reopen_end_the_refusal_of_a_name_past_the_bound_on_a_halted_gate,
+        super::names::a_wave_past_the_name_bound_answers_its_first_candidate_s_own_refusal,
+    ];
+    let (mut once, mut by_check) = (0, 0);
+    for &(name, case) in cases {
+        walks();
+        let plain = super::names::answers(case);
+        once += walks();
+        let planted = with_plant(Plant::NamesByCheck, || super::names::answers(case));
+        by_check += walks();
+        assert!(!plain.is_empty(), "{name} gives no answer to compare");
+        assert_eq!(plain, planted, "{name}");
+    }
+    assert!(
+        by_check > once,
+        "{by_check} walks by each check, {once} once a tick"
+    );
 }
 
 #[test]

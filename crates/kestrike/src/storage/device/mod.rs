@@ -78,6 +78,8 @@ mod identify_capture_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
+mod identify_saved_pages_tests;
+#[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
 pub(crate) mod loss_pairing;
