@@ -3340,11 +3340,41 @@ fn a_read_whose_sync_of_the_list_s_directory_fails_counts_no_line() {
     let reached = crate::step::install(None).unwrap().reached;
     assert!(matches!(&read, Err(Error::Held(_))), "{read:?}");
     assert!(
-        reached.ends_with(&[Step::Sync, Step::Open, Step::Sync]),
+        reached.ends_with(&[Step::Sync, Step::Sync]),
         "premise: the failed sync is the directory's, behind the list's own: {reached:?}"
     );
     assert!(!reached.contains(&Step::Read), "{reached:?}");
     let read = suspects(&case.root, 0).map(|(listed, lines)| (listed.len(), lines));
+    assert!(matches!(read, Ok((1, 1))), "{read:?}");
+}
+
+#[test]
+fn a_read_syncs_the_directory_it_opened_the_list_in_whatever_the_root_s_path_gives() {
+    use crate::step::Step;
+    let case = Case::new();
+    let (root, aside) = (case.root.join("root"), case.root.join("aside"));
+    std::fs::create_dir(&root).unwrap();
+    let line = json!({"campaign": "host", "profile": "upload", "run": 4, "counts": {"turns": 64}, "seed": 104, "build": "b0"});
+    crate::store::append_host(&root.join("suspects.jsonl"), format!("{line}\n").as_bytes())
+        .unwrap();
+    let (from, to, mut stands) = (root.clone(), aside.clone(), true);
+    let observe = move |step| {
+        if step == Step::Sync && std::mem::take(&mut stands) {
+            std::fs::rename(&from, &to).unwrap();
+        }
+    };
+    let (read, reached) = crate::store::fixture::traced(observe, || suspects(&root, 0));
+    let read = read.map(|(listed, lines)| (listed.len(), lines));
+    let scan = reached.iter().position(|step| *step == Step::Read).unwrap();
+    assert_eq!(
+        reached[scan - 2..scan],
+        [Step::Sync, Step::Sync],
+        "{reached:?}"
+    );
+    assert!(
+        aside.is_dir() && !root.exists(),
+        "premise: the root left its path behind the check of the list's name"
+    );
     assert!(matches!(read, Ok((1, 1))), "{read:?}");
 }
 
@@ -4849,9 +4879,17 @@ fn a_resume_holds_a_row_whose_catch_or_miss_the_listing_s_class_cannot_earn() {
     let plan = plan(&case, 1);
     std::fs::create_dir_all(plan.root.join("manifests")).unwrap();
     let pins = pins('b');
-    let listing = with_histories(4);
+    let upload = "profile: upload class=live";
+    let listed = histories_listed(4);
+    let (head, tail) = listed
+        .split_once(upload)
+        .expect("the listing's upload line");
+    let (line, _) = tail.split_once('\n').expect("the line's end");
+    let planted = format!("profile: planted class=control{line}\n");
+    let listing = Listing::parse(&format!("{head}{planted}{upload}{tail}")).unwrap();
     let histories = histories_of(&listing).unwrap();
-    let bind = |stored| bound(&plan, &pins, &listing, (&[], &histories), stored);
+    let controls = [word("planted")];
+    let bind = |stored| bound(&plan, &pins, &listing, (&controls, &histories), stored);
     let bound = serde_json::to_value(bind(None).unwrap().0).unwrap();
     let checkpoint = plan.root.join("sweep.json");
     for (profile, count) in [
@@ -4886,10 +4924,16 @@ fn a_resume_holds_a_row_whose_catch_or_miss_the_listing_s_class_cannot_earn() {
     for member in ["next", "runs", "caught", "missed"] {
         row.insert(member.to_owned(), 1.into());
     }
+    let row = declared["profiles"]["planted"].as_object_mut().unwrap();
+    for member in ["next", "runs", "caught", "missed"] {
+        row.insert(member.to_owned(), 1.into());
+    }
     let bytes = serde_json::to_vec(&declared).unwrap();
     crate::store::replace_host(&checkpoint, &bytes).unwrap();
     let rebound = bind(stored(&plan, &pins.build).unwrap()).unwrap().0;
     assert_eq!(rebound.profiles["h1-get-stale"].caught, 1);
+    let control = &rebound.profiles["planted"];
+    assert_eq!((control.caught, control.missed), (1, 1));
 }
 
 #[test]
@@ -5890,6 +5934,10 @@ fn one_batch_in_sixteen_runs_a_control_and_one_a_history() {
 /// `h1-get-unheld` an unsuccessful ending. At version 4 the listing
 /// declares the failure of the last two.
 fn with_histories(capabilities: u32) -> Listing {
+    Listing::parse(&histories_listed(capabilities)).unwrap()
+}
+
+fn histories_listed(capabilities: u32) -> String {
     let upload = "profile: upload class=live support=implemented campaign=unqualified \
                   held=bytes=1,every=1,pending=1,records=1,ring=1,turns=1\n";
     let history = |name: &str, expected: &str| {
@@ -5914,7 +5962,7 @@ fn with_histories(capabilities: u32) -> Listing {
         text.push_str("fails: h1-get-stale violation 2 a stale hit\n");
         text.push_str("fails: h1-get-unheld unsuccessful old read held\n");
     }
-    Listing::parse(&text).unwrap()
+    text
 }
 
 /// A sweep runs every listed history it can judge, in the listing's

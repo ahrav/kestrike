@@ -52,7 +52,7 @@ fn versions(cell: &Cell, key: Key) -> usize {
 
 /// `from` is the inclusive start index in the world's event log. A write to a key in the cell's `unwritten`
 /// list returns unknown ahead of the log, so the result omits it.
-fn writes(cell: &Cell, from: usize) -> Vec<Key> {
+pub(super) fn writes(cell: &Cell, from: usize) -> Vec<Key> {
     let events = cell.fixture.world.events();
     let sent = events[from..].iter().filter_map(|seen| match seen {
         Event::Write(key) => Some(*key),
@@ -234,12 +234,7 @@ fn a_receipt_another_reconciler_moved_ends_the_owed_write() {
     let (mut cell, replacement) = retired_under_its_receipt();
     assert!(cell.zone.owed.contains_key(&shard(1)));
     let observed = receipt(&cell, 1).unwrap();
-    let request = rejection(&cell, replacement);
-    let mut other = peer(&cell);
-    let retired = other.retire_spare(shard(1), &request).unwrap();
-    let gate = StandbyGate::qualified();
-    let moved = other.abandon(&gate, shard(1), &observed, &retired, 0);
-    assert_eq!(moved.unwrap().value().attempt, 2);
+    assert_eq!(abandoned(&cell, replacement, &observed).attempt, 2);
     cell.faults.borrow_mut().unwritten.clear();
     let settled = versions(&cell, Key::Shard(shard(1)));
     cell.tick();
@@ -262,7 +257,7 @@ enum Alternates {
 fn a_failing_owed_write_yields_its_write_while_its_volume_s_row_alternates() {
     for alternates in [Alternates::Attachment, Alternates::Health] {
         let (mut cell, before) = two_shards_at_one_write();
-        let layout = cell.bounds.config().replacement;
+        let layout = crate::failover::sim::layout();
         open_with(&mut cell, &before[0], layout, true);
         cell.fixture.world.volume(before[0].active, error());
         let replacement = attached(&mut cell);
@@ -476,7 +471,7 @@ fn an_owed_step_that_its_receipt_read_stops_leaves_the_tick_s_write_to_the_next_
     let mut rows = Vec::new();
     for since in [Since::Unchanged, Since::Moved, Since::Unread] {
         let (mut cell, before) = two_shards_at_one_write();
-        let layout = cell.bounds.config().replacement;
+        let layout = crate::failover::sim::layout();
         open_with(&mut cell, &before[0], layout, true);
         cell.fixture.world.volume(before[0].active, error());
         let replacement = attached(&mut cell);
@@ -500,12 +495,7 @@ fn an_owed_step_that_its_receipt_read_stops_leaves_the_tick_s_write_to_the_next_
         match since {
             Since::Unchanged => {}
             Since::Moved => {
-                let request = rejection(&cell, replacement);
-                let mut other = peer(&cell);
-                let retired = other.retire_spare(shard(1), &request).unwrap();
-                let gate = StandbyGate::qualified();
-                let moved = other.abandon(&gate, shard(1), &observed, &retired, 0);
-                assert_eq!(moved.unwrap().value().attempt, 2);
+                assert_eq!(abandoned(&cell, replacement, &observed).attempt, 2);
             }
             Since::Unread => cell.faults.borrow_mut().unread = Some(key),
         }
@@ -632,7 +622,23 @@ fn answers(cell: &Cell, arm: Arm) -> Box<dyn FnOnce()> {
 /// The retirement another reconciler's rejection of `replacement` makes.
 fn rejection(cell: &Cell, replacement: VolumeId) -> Retirement {
     let target = Target::of(&cell.shard(1));
-    Retirement::new(replacement, Role::Spare, target, Trigger::VolumeState).unwrap()
+    Retirement::new(
+        shard(1),
+        replacement,
+        Role::Spare,
+        target,
+        Trigger::VolumeState,
+    )
+    .unwrap()
+}
+
+pub(super) fn abandoned(cell: &Cell, replacement: VolumeId, observed: &Receipt) -> Receipt {
+    let request = rejection(cell, replacement);
+    let mut other = peer(cell);
+    let retired = other.retire_spare(shard(1), &request).unwrap();
+    let gate = StandbyGate::qualified();
+    let moved = other.abandon(&gate, shard(1), observed, &retired, 0);
+    moved.unwrap().value().clone()
 }
 
 fn witnessed_beside(
@@ -668,7 +674,8 @@ fn witnessed_beside(
         };
         create(key, stored.encoded(&key).unwrap());
         let target = Target::of(&planted);
-        let request = Retirement::new(volume, Role::Spare, target, Trigger::VolumeState).unwrap();
+        let request =
+            Retirement::new(own, volume, Role::Spare, target, Trigger::VolumeState).unwrap();
         requests.push((own, request, 1 + number % 2));
     }
     let mut minter = Reconciler::new(reconciler_client(&scratch));
@@ -745,7 +752,7 @@ fn waits_for_the_operator(cell: &mut Cell, replacement: VolumeId, ticks: usize) 
 #[test]
 fn a_retirement_that_commits_nothing_keeps_yielding_to_another_shard_s_ready_write() {
     let (mut cell, before) = two_shards_at_one_write();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before[0], layout, true);
     cell.fixture.world.volume(before[0].active, error());
     let replacement = attached(&mut cell);
@@ -841,7 +848,7 @@ fn starved_and_unmarked(turns: &[Turn]) -> [Vec<usize>; 2] {
 #[test]
 fn a_failing_retirement_of_a_retired_spare_keeps_yielding_while_the_spare_s_row_alternates() {
     let (mut cell, before) = two_shards_at_one_write();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before[0], layout, true);
     cell.fixture.world.volume(before[0].active, error());
     let replacement = named(&mut cell);
@@ -901,7 +908,7 @@ fn a_failing_retirement_of_a_retired_spare_keeps_yielding_while_the_spare_s_row_
 fn a_failing_latch_keeps_yielding_while_its_created_volume_s_row_alternates() {
     for alternates in [Alternates::Attachment, Alternates::Health] {
         let (mut cell, before) = two_shards_at_one_write();
-        let layout = cell.bounds.config().replacement;
+        let layout = crate::failover::sim::layout();
         open_with(&mut cell, &before[0], layout, false);
         cell.fixture.world.volume(before[0].active, error());
         let replacement = attached(&mut cell);
@@ -958,7 +965,7 @@ fn a_failing_latch_keeps_yielding_while_its_created_volume_s_row_alternates() {
 #[test]
 fn a_failing_latch_keeps_yielding_while_its_shard_record_s_spare_slot_alternates() {
     let (mut cell, before) = two_shards_at_one_write();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before[0], layout, false);
     cell.fixture.world.volume(before[0].active, error());
     let replacement = attached(&mut cell);
@@ -1009,7 +1016,7 @@ fn plant_receipt(cell: &Cell, number: u32, change: impl FnOnce(&mut Receipt)) {
 #[test]
 fn a_failing_latch_keeps_yielding_while_its_receipt_s_attempt_alternates() {
     let (mut cell, before) = two_shards_at_one_write();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before[0], layout, false);
     cell.fixture.world.volume(before[0].active, error());
     let replacement = attached(&mut cell);
@@ -1518,7 +1525,7 @@ fn a_survey_that_ends_a_stale_entry_admits_another_shard_s_abandon_at_the_bound(
     let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
     cell.run_until(400, Cell::designated);
     let before = [cell.shard(1), cell.shard(2)];
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before[1], layout, true);
     cell.fixture.world.volume(before[1].active, error());
     let recorded_second = Some((Verdict::Advance, Some(Replaced::Recorded)));

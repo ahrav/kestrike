@@ -102,7 +102,7 @@ pub(crate) fn bounds_with(
         100,
         clock_error,
     )
-    .expect("a window above the Report period, the deadline and the clock error")
+    .expect("a window above the larger of the Report period and the deadline, plus the deadline and the clock error")
 }
 
 /// Crosses `authority`'s serving machine into `Recovering` on `fenced`, or with `None` on the fencing-boundary value
@@ -452,9 +452,10 @@ pub(crate) struct Registry {
     pub(crate) lost_queries: usize,
     pub(crate) lost_unwinds_at: Option<usize>,
     pub(crate) held: usize,
-    /// When `unrung` is set, `Reserving` holds each medium command it accepts in the simulated device and releases it
-    /// after its next pick's reap, which models a completion poll that rings the submission doorbell.
-    pub(crate) unrung: Option<(super::super::device::sim::SimControl, Vec<CommandToken>)>,
+    pub(crate) unrung: bool,
+    /// While set, a preempt that names its issuer's own key ends every registration under that key, the issuer's
+    /// included, and sets `rtype` to 0 if the removal leaves no holder.
+    pub(crate) preempt_unregisters: bool,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -556,7 +557,8 @@ impl Default for Registry {
             lost_queries: 0,
             lost_unwinds_at: None,
             held: 0,
-            unrung: None,
+            unrung: false,
+            preempt_unregisters: false,
         }
     }
 }
@@ -710,6 +712,13 @@ impl Registry {
         if issuer.exhid != own.exhid || !self.entries.iter().any(|entry| entry.pair == issuer) {
             return DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
         }
+        if self.preempt_unregisters && issuer.key == preempted {
+            self.entries.retain(|entry| entry.pair.key != preempted);
+            if !self.entries.iter().any(|entry| entry.holder) {
+                self.rtype = 0;
+            }
+            return DeviceStatus::Nvme(0);
+        }
         let transfers = self
             .entries
             .iter()
@@ -728,10 +737,9 @@ impl Registry {
 
 #[cfg(test)]
 impl Reserving {
-    fn hold_unrung(&mut self, token: CommandToken) {
-        if let Some((control, unrung)) = self.registry.borrow_mut().unrung.as_mut() {
-            control.hold(token);
-            unrung.push(token);
+    fn mark_unrung(&mut self, token: CommandToken) {
+        if self.registry.borrow().unrung {
+            self.inner.leave_unrung(token);
         }
     }
 
@@ -818,7 +826,7 @@ unsafe impl Disk for Reserving {
         // SAFETY: the caller's contract passes through.
         let accepted = unsafe { self.inner.submit_read(token, device, memory) };
         if accepted.is_ok() {
-            self.hold_unrung(token);
+            self.mark_unrung(token);
         }
         accepted
     }
@@ -833,7 +841,7 @@ unsafe impl Disk for Reserving {
         // SAFETY: the caller's contract passes through.
         let accepted = unsafe { self.inner.submit_write(token, device, memory) };
         if accepted.is_ok() {
-            self.hold_unrung(token);
+            self.mark_unrung(token);
         }
         accepted
     }
@@ -959,11 +967,7 @@ unsafe impl Disk for Reserving {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let limit = sink.remaining();
         self.pick_into(sink);
-        if let Some((control, unrung)) = self.registry.borrow_mut().unrung.as_mut() {
-            for token in unrung.drain(..) {
-                control.release(token);
-            }
-        }
+        self.inner.ring();
         let pushed = limit - sink.remaining();
         crate::instrument::unmeasured(|| {
             PICK_EVENTS

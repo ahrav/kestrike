@@ -67,7 +67,7 @@ use crate::storage::SpdkAttachError;
 use crate::storage::activation::{RECORD_LEN, UNIT};
 pub use crate::storage::device::connect::Connected;
 use crate::storage::device::connect::{ConnectError, FreshAdmission, SingleConnected};
-use crate::storage::device::{Mechanism, Supply, attaches_kind, mechanism};
+use crate::storage::device::{Mechanism, Supply, mechanism, serves_kind};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, DeviceRange, Disk, EngineBudget,
     Fenced, IO_UNIT, LineagePreempt, Platform, PoolKind, ReportError, ReservationCommand,
@@ -252,6 +252,12 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         }
     }
 
+    /// A reserving fencer holds `unused` for transfer through [`Fencer::admission`].
+    pub(super) fn keeping(mut self, unused: Option<Admit<'a>>) -> Self {
+        self.admit = unused;
+        self
+    }
+
     /// The single-reach fencer runs `admit` at the fresh sequence's admission step, ahead of its bump, and `connect`
     /// at the sequence's first device call. Its start refuses a sequence whose record's reach differs from the reach
     /// of `mapped`, before running `connect`. Its ready wait requires the connected driver's single-reach statement
@@ -263,7 +269,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// `SingleReachCheck::Statement(Statement::Limits)` when `mechanism(mapped.kind, mapped.pci, Supply::Ownership)` is
     /// `Some(Mechanism::NvmeReservations)`. The ownership mechanism match's fallback arm returns
     /// `SingleReachCheck::Statement(Statement::Neither)`. Under single-reach ownership, it then returns
-    /// `SingleReachCheck::Unsupplied` when `attaches_kind(mapped.kind, mapped.pci)` is false for the build.
+    /// `SingleReachCheck::Unsupplied` when `serves_kind(mapped.kind, mapped.pci)` is false for the build.
     ///
     /// A refused construction built no fencer, so the constructor still owns both closures and called neither.
     /// Ahead of its check's return it drops `connect` and then `admit`, each inside an unwind boundary of its own:
@@ -278,7 +284,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         arena: &'a BufferArena<P>,
     ) -> Result<Self, SingleReachCheck> {
         let refused = match mechanism(mapped.kind, mapped.pci, Supply::Ownership) {
-            Some(Mechanism::SingleReach) if attaches_kind(mapped.kind, mapped.pci) => None,
+            Some(Mechanism::SingleReach) if serves_kind(mapped.kind, mapped.pci) => None,
             Some(Mechanism::SingleReach) => Some(SingleReachCheck::Unsupplied),
             Some(Mechanism::NvmeReservations) => {
                 Some(SingleReachCheck::Statement(Statement::Limits))
@@ -345,8 +351,8 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         }
     }
 
-    /// Hands out the admission closure of a single-reach fencer, whether or not a sequence called it, and `None`
-    /// for a reserving fencer. The closure is the caller's value, as the connect closure is: the host's recovery
+    /// Hands out the admission closure of a single-reach fencer, whether or not a sequence called it, and the
+    /// closure a reserving fencer holds through [`Fencer::keeping`]. The closure is the caller's value, as the connect closure is: the host's recovery
     /// takes it as the fencer's sequence ended, ahead of [`Fencer::release`], and drops it inside an unwind
     /// boundary of its own.
     pub(super) fn admission(&mut self) -> Option<Admit<'a>> {
@@ -765,7 +771,7 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
     fn admit(&mut self, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
         let entry = match &mut self.admit {
-            Some(admit) => {
+            Some(admit) if matches!(self.mode, Mode::SingleReach { .. }) => {
                 let entry = admit(reach).map_err(Start::Attach)?;
                 if !C::TAKES_ADMITTED || self.built.as_ref() != Some(entry.entry()) {
                     return Err(Start::Attach(SpdkAttachError::Authority(
@@ -774,7 +780,7 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
                 }
                 Some(entry)
             }
-            None => None,
+            _ => None,
         };
         if let State::Refused(error) = &self.state {
             return Err(refused(error));

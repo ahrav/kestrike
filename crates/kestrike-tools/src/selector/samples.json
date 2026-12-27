@@ -48,7 +48,6 @@
       "fleet: scheduled volume impaired-reread root 2: pass",
       "fleet: scheduled volume stall root 2: pass",
       "fleet: scheduled volume shared-stall root 2: pass",
-      "fleet: scheduled volume control enroll-back root 2: pass",
       "fleet: scheduled volume lost-alone root 2: pass",
       "fleet: scheduled volume correlated root 2: pass",
       "fleet: scheduled volume correlated-late root 2: pass",
@@ -76,7 +75,7 @@
       "fleet: scheduled volume replace-flip-acknowledged root 1: pass",
       "fleet: scheduled volume replace-flip-committed root 1: pass",
       "fleet: scheduled volume replace-flip-lost root 1: pass",
-      "fleet: scheduled volume: 13 checks and 21 crash cells passed",
+      "fleet: scheduled volume: 12 checks and 21 crash cells passed",
       "fleet: scheduled zone loss root 2: pass",
       "fleet: scheduled zone loss-replay root 1: pass",
       "fleet: scheduled zone settle root 2: pass",
@@ -273,6 +272,7 @@
       "fleet: scheduled alarms-double-loss root 1: pass",
       "fleet: scheduled alarms-quorum-loss root 1: pass",
       "fleet: scheduled alarms-unknown-bump root 1: pass",
+      "fleet: scheduled alarms-held-ring root 1: pass",
       "fleet: scheduled alarms-partition-repair root 1: pass",
       "fleet: scheduled alarms-partition-repair-at root 1: pass",
       "fleet: scheduled alarms-census-full root 1: pass",
@@ -379,7 +379,7 @@
       "fleet: scheduled alarms-control-extra-row root 1: pass",
       "fleet: scheduled alarms-control-past-target-row root 1: pass",
       "fleet: scheduled alarms-control-quorum-unreachable-row root 1: pass",
-      "fleet: scheduled alarms: 123 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule"
+      "fleet: scheduled alarms: 124 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule"
     ],
     "long-run-gate": [
       "long-run: churn: seed 10 collide true actions 409600; 279981 of 409503 checks at the fixture occupancy; 333021 units published, 5371 turnovers",
@@ -801,6 +801,9 @@
     ],
     "aarch64-entropy-svc": [
       "isa: entropy-svc ran 8 times; aarch64 svc=true"
+    ],
+    "aarch64-writer-order": [
+      "isa: writer-order read UnorderedWriter; aarch64 ordered=false"
     ]
   },
   "targets": {

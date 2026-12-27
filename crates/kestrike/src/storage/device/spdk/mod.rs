@@ -116,6 +116,8 @@ mod notice_tests;
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
+mod quiet;
+#[cfg(test)]
 mod reach_tests;
 #[cfg(test)]
 mod record_tests;
@@ -178,5 +180,5 @@ pub(crate) use outstanding_tests::{
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};
 pub use statistics::{
     EbsStatistics, LatencyBin, LatencyHistogram, Reading, StatisticsError, StatisticsFailure,
-    StatisticsHandle,
+    StatisticsHandle, StatisticsReceipt,
 };

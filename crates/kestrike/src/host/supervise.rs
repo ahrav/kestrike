@@ -72,11 +72,10 @@
 //!   keeps as the child's start, to the later receipt, the caller's launch of the child included. A status the
 //!   child published that was replaced untaken in the cell, or that the agent dropped, moves no receipt, so
 //!   the run-behind bound counts from the last status the agent kept and not from the last one the child
-//!   published. A status of the ended incarnation that the agent receives after the end starts its count again
-//!   at that receipt, which shortens the silence the agent reads from then on and leaves the bound's interval
-//!   as it was. The run-behind bound is stated for the ends whose silence the agent counts, those whose last
-//!   kept status reads `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`: an end whose last kept
-//!   status reads `Parked` or `Closing`, and a held end, are outside it. The sum holds for one restart: a
+//!   published. A status of the ended incarnation that the agent receives after the end and keeps as the volume's
+//!   row starts its count again at that receipt, which shortens the silence the agent reads from then on and
+//!   leaves the bound's interval as it was; the final status of a hold on a `collided` or `metadata-failed` load
+//!   takes no row and starts no count. The sum holds for one restart: a
 //!   successor that the caller starts and that reaches its first status, behind an end the caller read as the
 //!   child ended, a hand-over it closed inside the backoff and a tick at the wake. The core starts at the first
 //!   tick at or past the backoff's end and behind the hand-over's close, while [`Incarnation::next`] assigns
@@ -86,6 +85,7 @@
 
 use super::agent::RESTART_GRACE_US;
 use super::link::{Incarnation, Status};
+use super::time_namespace;
 use crate::failover::report::{Ended, Phase};
 
 /// A first backoff of 1 s.
@@ -518,14 +518,19 @@ pub struct Core {
 impl Core {
     /// An idle core under `policy`. `last` is the last incarnation its caller knows it assigned to the volume in
     /// this boot, and `None` for a caller that holds none, a supervisor that just started among them.
-    pub const fn new(policy: Policy, last: Option<Incarnation>) -> Self {
-        Self {
+    pub fn new(
+        policy: Policy,
+        last: Option<Incarnation>,
+        time: &time_namespace::Source<'_>,
+    ) -> Result<Self, time_namespace::Refused> {
+        time_namespace::check(time)?;
+        Ok(Self {
             policy,
             state: State::Idle,
             last,
             streak: 0,
             ended: None,
-        }
+        })
     }
 
     pub const fn state(&self) -> &State {

@@ -31,8 +31,9 @@
 //!   `Reconciler::flip_for`. These
 //!   refusals request nothing: a read that returned no value or shows another owner, another active volume or
 //!   `E > 0`; a bump that failed its version condition, after which the next start rereads the stored record; a
-//!   deposing or controller-event status on the activation command; a Confirm store outcome that is unavailable,
-//!   unknown or a failed version condition; a shard record superseded before Confirm; every refusal of the
+//!   deposing or controller-event status on the activation command; a Confirm whose write or intervening reread ends
+//!   unavailable or unknown, in `StoreError::Refused(_)` or in [`StoreError::Log`]; a shard record superseded before
+//!   Confirm; every refusal of the
 //!   coverage fence, whose record and pages a replacement volume reads unchanged, and for the same reason a page cap
 //!   below the encoded empty page, which the record checks refuse ([`Check::PageCap`]) before the local record, the
 //!   enrollment and the bump, where the fence would refuse it behind them and every device command; a failed or
@@ -275,7 +276,8 @@ pub struct Refused {
 impl Refused {
     /// A recovering request accounts for a bump that may still commit after an unknown outcome, including the bump
     /// behind a refusal retained when `flip.attempts == 0`. A [`Check::Retention`] requests the exact target.
-    pub fn retirement(&self, volume: VolumeId) -> Option<Retirement> {
+    /// The request names `shard`, the shard of the sequence that refused, as its issuing shard.
+    pub fn retirement(&self, shard: Shard, volume: VolumeId) -> Option<Retirement> {
         let trigger = match &self.check {
             Check::Volume(trigger) => trigger.clone(),
             Check::NotSole(refusal) if refusal.observed() => Trigger::Report(*refusal),
@@ -283,11 +285,13 @@ impl Refused {
         };
         let flip = self.flip?;
         match self.check {
-            Check::Bump(StoreError::Unknown) => Retirement::recovering(volume, flip, trigger),
-            Check::Persist(AdmissionError::Retained) if flip.attempts == 0 => {
-                Retirement::recovering(volume, flip, trigger)
+            Check::Bump(StoreError::Unknown) => {
+                Retirement::recovering(shard, volume, flip, trigger)
             }
-            _ => Retirement::new(volume, Role::Active, flip, trigger),
+            Check::Persist(AdmissionError::Retained) if flip.attempts == 0 => {
+                Retirement::recovering(shard, volume, flip, trigger)
+            }
+            _ => Retirement::new(shard, volume, Role::Active, flip, trigger),
         }
     }
 }
@@ -312,6 +316,24 @@ pub struct Activated {
 }
 
 impl Activated {
+    fn of(
+        session: Session,
+        fenced: Fenced,
+        fencing: Fencing,
+        volume: &VolumeRecord,
+        host: crate::failover::records::Host,
+    ) -> Self {
+        Self {
+            recorded: volume.recorded_pairs(),
+            ended: volume.ended_attach_pairs().copied().collect(),
+            attach: volume.pinned_attach(host, fenced.own()),
+            layout: volume.layout,
+            session,
+            fenced,
+            fencing,
+        }
+    }
+
     pub fn session(&self) -> &Session {
         &self.session
     }
@@ -498,6 +520,28 @@ impl Fresh {
         device
             .register(own)
             .map_err(|failed| refuse(Check::Register(failed)))?;
+        let fenced = self.boundary(device, own, own_target)?;
+        let tenure = (&session, own_target, &committed);
+        let fencing = self.served(client, local, device, &fenced, tenure, record)?;
+        Ok(Activated::of(
+            session,
+            fenced,
+            fencing,
+            enrolled.value(),
+            self.holder.host,
+        ))
+    }
+
+    fn boundary(
+        &self,
+        device: &mut impl Device,
+        own: Pair,
+        own_target: Target,
+    ) -> Result<Fenced, Refused> {
+        let refuse = |check| Refused {
+            check,
+            flip: Some(own_target),
+        };
         device
             .acquire(own)
             .map_err(|failed| refuse(Check::Acquire(failed)))?;
@@ -512,24 +556,25 @@ impl Fresh {
             };
             self.limits.registrants() as usize
         ];
-        let fenced = parse(self.limits, &bytes, &mut entries)
+        parse(self.limits, &bytes, &mut entries)
             .and_then(|report| Fenced::fresh(&report, own, &self.bounds))
-            .map_err(|refusal| refuse(Check::NotSole(refusal)))?;
-        let fencing = self
-            .serve_from(client, device, &fenced, &session, own_target, &committed)
+            .map_err(|refusal| refuse(Check::NotSole(refusal)))
+    }
+
+    fn served<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &mut impl LocalRecords,
+        device: &mut impl Device,
+        fenced: &Fenced,
+        (session, own_target, committed): (&Session, Target, &Read<ShardRecord>),
+        record: &LocalRecord,
+    ) -> Result<Fencing, Refused> {
+        self.serve_from(client, device, fenced, session, own_target, committed)
             .map_err(|refused| match refused.flip {
                 Some(_) => retained(local, record, refused),
                 None => refused,
-            })?;
-        Ok(Activated {
-            session,
-            fenced,
-            fencing,
-            recorded: enrolled.value().recorded_pairs(),
-            ended: enrolled.value().ended_attach_pairs().copied().collect(),
-            attach: enrolled.value().pinned_attach(self.holder.host, own),
-            layout: enrolled.value().layout,
-        })
+            })
     }
 
     fn serve_from<S: Store, L: WatermarkLog>(
@@ -669,8 +714,13 @@ impl Fresh {
         };
         let store_refusal = |error| Refused {
             check: Check::Confirm(error),
-            flip: (!matches!(error, StoreError::Unavailable | StoreError::Unknown)
-                && !uncommitted(&error))
+            flip: (!matches!(
+                error,
+                StoreError::Unavailable
+                    | StoreError::Unknown
+                    | StoreError::Refused(_)
+                    | StoreError::Log
+            ))
             .then_some(own),
         };
         if bumped.value().checkpoint.is_none() {
@@ -736,6 +786,9 @@ fn retained(local: &mut impl LocalRecords, record: &LocalRecord, refused: Refuse
 fn ends_tenure(status: DeviceStatus) -> bool {
     status.deposes() || ControllerEvent::of_status(status).is_some()
 }
+
+#[path = "fresh_resume.rs"]
+pub(crate) mod resume;
 
 #[cfg(test)]
 #[path = "fresh_tests.rs"]

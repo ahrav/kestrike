@@ -18,17 +18,20 @@ code span names a path where it holds two or more parts joined by `/`, each of A
 digits, `.`, `_` and `-` and none of them `.` or `..`. A quotation is a place of the path named
 last before it in its section; a line that starts with `#` starts a section. A quotation behind
 the record's own path is a fault: its own line holds its words, so a search of the record finds
-them whatever the record says elsewhere. The own path is told in letters of either case, since
-a file system that folds case opens the record under both spellings. The quotation
+them whatever the record says elsewhere. The own path is told in letters of either case and
+with the trailing dots of each part taken off, since a file system that folds case and drops
+a name's trailing dots opens the record under those spellings. The quotation
 `not stated` is the record's own word for a cell and is counted apart. The record names the
 commit its places were read at once, as a code span of a full commit id, whose letters may be
 of either case, behind the words `read at commit`, with any white space between them, a line
 break included. The three words match in either letter case, with the asterisks of emphasis
 taken off around a word, around the mark behind the last word and ahead of the span, and
-with one colon, comma or opening parenthesis between the last word and the span. The word
+with at most one colon, comma or opening parenthesis between the last word and the span. The word
 `read` stands alone or directly behind an ASCII character other than a letter, a digit and an
 underscore, as in `(read`. So `sys_read` opens no declaration, and no more does `read`
-directly behind a character outside ASCII, a combining mark among them. Each code
+directly behind a character outside ASCII other than white space, a combining mark among
+them. White space of any script, a no-break space included, sets `read` alone, and so does
+the end of a code span or a quotation and a stray closing mark ahead of it. Each code
 span behind those words is a declaration: a second one, and a sole one that is no full commit
 id, leave `pinned` with no verdict. A line's fault ends the words a declaration can follow: an
 unclosed span ends them at its line's end and a stray closing mark where it stands.
@@ -40,19 +43,27 @@ one run. A quotation that stands on two lines or more stands, and the report nam
 or of the other record is read in the working tree, the tree that holds the citing text.
 Each other quotation is read in the tree of the commit the record names, from Git's object
 store, with replacement objects and lazy fetches off. The tool takes a cited file's object
-from the commit's listing (`git ls-tree`) and has Git look the same path up
-(`git rev-parse COMMIT:PATH`): a path at which the two name different objects has no verdict.
+from the commit's listing (`git ls-tree`) and, where the listing holds the path as a file,
+has Git look the same path up as one object name
+(`git rev-parse --verify --default COMMIT:PATH`): a path at which the look-up fails or names
+another object has
+no verdict.
 `pinned` reads commits of the project's history, whose trees Git wrote. It lists the tree of
 each commit a record names, also where no row cites a path of it, holds the listing to the
-form and the order Git writes and each cited file to Git's own look-up of its path, and it
+form and the order Git writes and each cited file of the listing to Git's own look-up of its
+path, and it
 runs no object check (`git fsck`) of the commit. Git reads the repository whose `.git`
 entry stands at the checkout's top level: its search ends there, whatever `GIT_DIR`, object
 directory or alternate object directory the caller's environment names. `pinned` first asks
 Git for the top level of the repository it reads (`git rev-parse --show-toplevel`) and has no
 verdict where Git names another directory than the checkout's top level or none, as in a bare
-repository and at a top level with no repository of its own. Where the path of the directory
-above the top level holds a colon, no setting ends Git's search there, and that answer alone
-holds the repository to the top level. Each Git child starts without the caller's variables
+repository and at a top level with no repository of its own. It then asks Git whether the
+`.git` entry at the top level names a repository (`git rev-parse --resolve-git-dir .git`), a
+Git directory or the file of a linked work tree, and has no verdict where it names none: a
+repository elsewhere whose `core.worktree` names the top level prints that top level as its
+own. Where the path of the directory above the top level holds a colon, the tool adds no entry
+of its own to the caller's `GIT_CEILING_DIRECTORIES`, which cannot name such a path, and those
+two answers hold the repository to the top level. Each Git child starts without the caller's variables
 whose names begin `GIT_TRACE`, and with `GIT_TRACE2`, `GIT_TRACE2_EVENT` and `GIT_TRACE2_PERF`
 set to `0`, which turns off a Trace2 target that Git's configuration names, so no trace line
 enters the bytes the tool reads. `moved` reads
@@ -73,7 +84,9 @@ The tool holds the bytes of the two records and of one cited file at a time, eac
 134,217,728 bytes. It reads at most one byte more than that bound of a working-tree file, the
 byte that shows a larger file, and it takes a committed
 file's size from Git, refuses a larger file ahead of the read of its bytes, and ends that read
-one byte past the stated size.
+one byte past the stated size. A reading keeps at most 1,048,576 line numbers for all its
+quotations together and at most 16,777,216 bytes of report lines above the count lines, and
+has no verdict past either.
 
 A reading holds for a tree that no other process changes while it runs: the tool reads each
 file once, at its own moment, and takes no lock.
@@ -98,13 +111,18 @@ nonprintable character of a line is written as its escape.
 Exit 0 where no line states a fault. Exit 1 with the report on standard output and one line on
 standard error where a line states a fault. Exit 2 with one line on standard error where a
 reading has no verdict: a record that is no UTF-8 text file of the tree, under `pinned` a
-record that names no commit, a second one or a span that is no full commit id, a top level
-that Git does not name as the top level of its repository, a commit that
+record with no code span behind the words `read at commit`, with a second one or with a sole
+one that is no full commit id, a top level
+that Git does not name as the top level of its repository or whose `.git` entry names no
+repository, a commit that
 Git's object store lacks, a commit whose tree names a path twice or out of Git's order, holds
-a file and a directory of one name or holds an entry whose own name has a `/`, a cited file
+a file and a directory of one name or holds an entry whose own name has a `/` with no
+directory of the tree at the path ahead of the name's last part, a cited file of the listing
 at whose path Git's look-up finds another object than the listing gives, or none, a Git
 command that fails or answers in another form than the tool reads, a file that cannot be
-read or holds more than 134,217,728 bytes, and on Linux a start of `pinned` with SIGCHLD
+read or holds more than 134,217,728 bytes, quotations that stand on more than 1,048,576 lines
+in all, report lines above the count lines that hold more than 16,777,216 bytes, and on Linux
+a start of `pinned` with SIGCHLD
 ignored or under `SA_NOCLDWAIT`, where a child's exit cannot be read; `moved` starts no
 child. Exit 2 with the usage line and the refusal where the command line is refused. Exit 120
 where a write to a stream fails.

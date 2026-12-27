@@ -6,10 +6,11 @@
 use super::{
     Carried, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
 };
+use crate::failover::evidence::Pair;
 use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
-use crate::storage::store::{Refusal, StoreError};
+use crate::storage::store::{Refusal, StoreError, Version};
 use crate::storage::{LoadCause, LoadRefusal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +33,18 @@ pub struct RecoveryStatus {
     /// The cold-fallback record, and whether [`RecoveryStatus::acknowledge`] took an owner's entry that reports it.
     fell_back: Option<(FellBack, bool)>,
     dropped: Option<Target>,
+    refusals: u32,
+    /// The waiting host's enrolled pair and the process's shard write-back stage for that pair.
+    barrier: Option<(Pair, Barrier)>,
+}
+
+/// A waiting process tracks its shard write-back for its host's enrolled pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Barrier {
+    Unread,
+    Owed(Version),
+    Settled,
+    Refused,
 }
 
 /// The refusal and cause of a warm load whose checkpoint the cold fallback dropped. The cause is one the fallback
@@ -65,7 +78,32 @@ impl RecoveryStatus {
         last: None,
         fell_back: None,
         dropped: None,
+        refusals: 0,
+        barrier: None,
     };
+
+    pub fn barrier(&self, pair: Pair) -> Barrier {
+        match self.barrier {
+            Some((held, stage)) if held == pair => stage,
+            _ => Barrier::Unread,
+        }
+    }
+
+    pub fn settle(&mut self, pair: Pair, stage: Barrier) {
+        self.barrier = Some((pair, stage));
+    }
+
+    pub fn checked(&mut self, refused: bool) -> u32 {
+        self.refusals = match refused {
+            true => self.refusals.saturating_add(1),
+            false => 0,
+        };
+        self.refusals
+    }
+
+    pub fn refusals(&self) -> u32 {
+        self.refusals
+    }
 
     /// A start while an attempt runs replaces that attempt, which stays counted. A start clears the cold-fallback
     /// record once [`RecoveryStatus::acknowledge`] took an entry that reports the record.
@@ -197,6 +235,11 @@ impl RecoveryStatus {
         {
             attempt.outcome = outcome;
         }
+    }
+
+    /// `started_us` returns the `now_us` value recorded when the last attempt began.
+    pub fn started_us(&self) -> Option<u64> {
+        self.last.map(|attempt| attempt.started_us)
     }
 
     /// The age is absent when `now_us` reads before the last attempt's start.
