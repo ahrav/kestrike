@@ -660,6 +660,42 @@ fn of_two_overlapping_lookups_the_one_that_began_later_gives_the_kept_answer() {
     }
 }
 
+#[test]
+fn an_earlier_lookups_answer_behind_the_later_answers_expiry_serves_no_send() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    static ANSWERED: AtomicBool = AtomicBool::new(false);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        match RAN.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                assert!(eventually(|| RELEASED.load(Ordering::SeqCst)));
+                ANSWERED.store(true, Ordering::SeqCst);
+                Ok(vec![local()])
+            }
+            2 => Err(io::ErrorKind::HostUnreachable.into()),
+            _ => Ok(vec![other()]),
+        }
+    }
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let send = |wait| outcome(lookup.found("expired.invalid:80".to_owned(), within(wait)));
+    assert_eq!(
+        send(Duration::from_millis(50)),
+        Err(io::ErrorKind::TimedOut)
+    );
+    assert!(eventually(|| RAN.load(Ordering::SeqCst) == 1));
+    CLOCK.set(MS);
+    assert_eq!(send(WAIT), Ok(vec![other()]));
+    CLOCK.set(MS + KEPT);
+    assert_eq!(send(WAIT), Err(io::ErrorKind::HostUnreachable));
+    assert_eq!(RAN.load(Ordering::SeqCst), 3);
+    RELEASED.store(true, Ordering::SeqCst);
+    assert!(eventually(|| lookup.helpers.busy() == 0));
+    assert!(ANSWERED.load(Ordering::SeqCst));
+    let fourth = send(WAIT);
+    assert_eq!((fourth, RAN.load(Ordering::SeqCst)), (Ok(vec![other()]), 4));
+}
+
 #[derive(Debug)]
 struct Scripted {
     buffers: LazyBuffers,
