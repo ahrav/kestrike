@@ -10,8 +10,8 @@
 //!   from the host, or any other boot once the current boot is suspected and the heartbeat acknowledges one of the
 //!   observer's last `D` heartbeats of this observer boot, which a recording cannot carry. A peer with no
 //!   current boot, such as every peer of a new `Watch`, a host tracked again after leaving the records and a peer
-//!   whose key a sync changed ([`Watch::sync_rekeyed`]), admits any authenticated boot, so the replay floor lasts as
-//!   long as this table remembers the peer under one key. A refused
+//!   whose heartbeat key a sync changed ([`Watch::sync_rekeyed`]), admits any authenticated boot, so the replay
+//!   floor lasts as long as this table remembers the peer under one heartbeat key. A refused
 //!   heartbeat, probe reply, sync or tick leaves every table, counter and deadline as it was; a refused sync rewrites
 //!   only its `seen` and `roster` scratch.
 //! - NAMED-TARGET: a nomination names a shard the last sync listed with this observer as standby, the `(g, owner, E)`
