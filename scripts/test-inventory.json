@@ -3125,6 +3125,7 @@
             "failover::zone_loop::tests::replace::barrier::a_relisting_by_an_instance_whose_gone_row_a_parked_flip_s_mark_shed_bars_that_flip",
             "failover::zone_loop::tests::replace::barrier::a_relisting_by_the_instance_that_a_host_states_whose_gone_row_a_parked_flip_s_mark_shed_bars_that_flip",
             "failover::zone_loop::tests::replace::barrier::a_held_receipt_whose_barrier_never_landed_takes_the_barrier_once_from_a_loop_that_reads_no_record_of_the_spare",
+            "failover::zone_loop::tests::replace::barrier::a_standing_barrier_is_written_again_inside_a_settle_time_and_refuses_a_flip_listed_clean_between_two_surveys",
             "failover::zone_loop::tests::replace::barrier::a_peer_s_write_of_the_shard_record_behind_a_loop_s_barrier_takes_a_barrier_from_the_same_listing",
             "failover::zone_loop::tests::replace::barrier::a_peer_s_write_of_the_shard_record_behind_a_barrier_beside_unread_records_takes_one_write_back",
             "failover::zone_loop::tests::replace::barrier::a_failed_read_of_the_shard_record_behind_a_loop_s_barrier_stands_for_no_barrier",

@@ -2454,11 +2454,18 @@ tick's steps or from a loop with no witness, is written where the shard
 record holds another version than the one this loop's last barrier left,
 or the tick lists other entries on the displaced volume than that barrier's
 tick did, or a survey between the two listed other entries or none, or
-stood `detach_settle_us` or more behind the survey ahead of it
-(`ZoneLoop::bar_stands`). While the same entries stand listed on each
-survey and the version stands, the loop writes neither record again: a
-flip parked ahead of that barrier has lost its condition, and a flip made
-behind it needs two clean listings of its own. The barrier of a fence step
+stood `detach_settle_us` or more behind the survey ahead of it, or that
+barrier's own write lies `detach_settle_us` less three times `tick_us` or
+more behind the tick's survey (`ZoneLoop::bar_stands`,
+`ZoneLoop::bar_left`). While the same entries stand listed on each
+survey, the version stands and the write lies inside that span, the loop
+writes neither record again: a flip parked ahead of that barrier has lost
+its condition, and a flip made behind it needs two clean listings of its
+own. The span counts from the write and no sighting renews it. A listing
+that changed and came back between two surveys reads as the same entries,
+and a flip's first clean listing can fall into that gap; the barrier that
+the next sighting behind the span writes falls between that listing and
+one `detach_settle_us` behind it. The barrier of a fence step
 whose listing shows instances that the witness binds and none beside them,
 and the one owed behind a detach's return, are written on each such step.
 Where no entry of the displaced record accounts
