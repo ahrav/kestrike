@@ -51,6 +51,7 @@ mod readings;
 mod refused;
 mod release;
 mod reopen;
+mod rule_rows;
 mod rules;
 mod send;
 mod stood;
@@ -99,6 +100,7 @@ pub(crate) enum Plant {
     OwnBuildUnread,
     /// The gate skips this family's row when comparing its own build.
     OwnRowOut(Family),
+    HostRowOut(Family),
     SavedUnread,
     EndsUncompared,
     NamesByCheck,

@@ -45,6 +45,7 @@ family=Probe reads=29-49 writes=39-44
 family=AttachmentEra reads=30-4294967295 writes=40-45
 family=TakeoverFence reads=31-51 writes=41-46
 family=WaveGrade reads=32-52 writes=42-47
+family=GenerationWait reads=33-53 writes=43-48
 ";
 
 /// [`SET`] with `line` at the 1-based line `number`.
@@ -120,7 +121,7 @@ fn entries_reads_each_print_of_a_file_with_the_rows_it_holds() {
     let whole = entries(SET).unwrap();
     assert_eq!(whole.len(), 1);
     assert_eq!(whole[0].digest, digest());
-    assert_eq!(whole[0].rows.len(), 23);
+    assert_eq!(whole[0].rows.len(), 24);
     assert_eq!(
         whole[0].rows[3],
         ("Census".to_owned(), versions([13, 33, 23, 28]))
@@ -230,7 +231,7 @@ fn entries_refuses_a_digest_line_with_no_form_line_directly_ahead_of_it() {
     assert_eq!(entries(&with_line(6, DIGEST)), Err(RowRefusal::Line(6)));
     assert_eq!(
         entries(&format!("{SET}{DIGEST}\n{CENSUS}\n")),
-        Err(RowRefusal::Line(26))
+        Err(RowRefusal::Line(27))
     );
 }
 
@@ -247,7 +248,7 @@ fn entries_refuses_a_line_behind_a_form_line_that_is_no_digest_line() {
     }
     assert_eq!(
         entries(&format!("{SET}{FORM}\n{CENSUS}\n")),
-        Err(RowRefusal::Line(27))
+        Err(RowRefusal::Line(28))
     );
 }
 
@@ -259,10 +260,10 @@ fn entries_refuses_a_form_line_that_ends_the_text_at_the_line_its_digest_line_wo
     assert_eq!(entries(&format!("{FORM}\n")), Err(RowRefusal::Line(2)));
     assert_eq!(
         entries(&format!("{SET}{FORM}\n")),
-        Err(RowRefusal::Line(27))
+        Err(RowRefusal::Line(28))
     );
-    assert_eq!(entries(&format!("{SET}{FORM}")), Err(RowRefusal::Line(27)));
-    assert_eq!(entries(&with_line(25, FORM)), Err(RowRefusal::Line(26)));
+    assert_eq!(entries(&format!("{SET}{FORM}")), Err(RowRefusal::Line(28)));
+    assert_eq!(entries(&with_line(26, FORM)), Err(RowRefusal::Line(27)));
 }
 
 /// A row belongs to an entry: one ahead of the first form line is refused as a line, ahead of the check of
@@ -307,5 +308,5 @@ fn entries_refuses_a_repeated_family_and_a_range_that_runs_high_to_low() {
     let twice = entries(&format!("{SET}{SET}")).unwrap();
     assert_eq!(twice.len(), 2);
     assert_eq!(twice[0], twice[1]);
-    assert_eq!(twice[1].rows.len(), 23);
+    assert_eq!(twice[1].rows.len(), 24);
 }

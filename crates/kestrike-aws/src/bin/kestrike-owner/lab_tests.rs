@@ -1777,7 +1777,7 @@ fn format_set_prints_this_build_s_digest_and_declared_set_and_answers_no_word_be
         lines.next(),
         Some(format!("executable-sha256={hexadecimal}").as_str())
     );
-    assert_eq!(lines.count(), 23);
+    assert_eq!(lines.count(), 24);
     let set = Declared::read(set).map(|declared| (declared.digest, declared.set));
     assert_eq!(set, Ok((digest, FormatSet::current())));
     let behind = [OsString::from("--config")].into_iter();

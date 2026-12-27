@@ -5648,7 +5648,8 @@ pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
         | Family::Mappings
         | Family::Link
         | Family::Heartbeat
-        | Family::Probe => (false, false),
+        | Family::Probe
+        | Family::GenerationWait => (false, false),
     }
 }
 

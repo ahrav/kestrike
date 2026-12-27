@@ -128,12 +128,11 @@ fn under_header(version: u16, digest: &str) -> Vec<u8> {
     file
 }
 
-const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
-                          entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
-                          store-degraded runbook states, and open the directory again";
+const KEPT_STEP: &str = "with the service stopped, move no kept staging entry and put no file in the place of \
+                         `watermark` or under a staging name; see RB-control-plane step 3";
 const WRITER_FIRST: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                             and run the binary that wrote the `watermark`, which reads it or names its damage; \
-                            move aside by hand only a staging entry that binary keeps as well";
+                            a staging entry that binary keeps as well goes by that binary's own line";
 const KEPT_FAILED: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                            and restore nothing: the read of the `watermark` failed and told no format version: \
                            Too many levels of symbolic links (os error 40)";
@@ -736,7 +735,8 @@ mod init {
         assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
         let named = format!(
             "kept the staging entry \"watermark.tmp\" in {}: bytes its record's proof refuses; with the \
-             service stopped, move each kept staging entry aside by hand",
+             service stopped, move no kept staging entry and put no file in the place of `watermark` or under a \
+             staging name; see RB-control-plane step 3",
             state.display()
         );
         assert!(stderr(&second).contains(&named), "{}", stderr(&second));
@@ -843,7 +843,7 @@ mod init {
             "the file `watermark` states format version 4, this build reads versions 2 and 3; {WRITER_FIRST}"
         );
         let rows = [
-            ("a watermark this build reads", Some(MARKED), MOVE_ASIDE),
+            ("a watermark this build reads", Some(MARKED), KEPT_STEP),
             ("a watermark of version 4", Some(&unread[..]), &writer[..]),
             ("a symbolic link at the watermark's name", None, KEPT_FAILED),
         ];
@@ -1610,6 +1610,75 @@ mod check {
         assert!(!scratch.path().join("state").exists());
     }
 
+    const EXAMPLE_PATHS: [(&str, &str); 3] = [
+        ("\"/var/lib/kestrike-reconciler\"", "\"@DIR@/state\""),
+        (
+            "\"/etc/kestrike-reconciler/directory/directory.json\"",
+            "\"@DIR@/directory.json\"",
+        ),
+        (
+            "\"/etc/kestrike-reconciler/status.key\"",
+            "\"@DIR@/status.key\"",
+        ),
+    ];
+
+    /// Returns, in the guide's order, the lines between each line `` ```json `` and the next line `` ``` ``, or
+    /// the end of `guide` where no such line follows.
+    fn json_blocks(guide: &str) -> Vec<String> {
+        let mut blocks = Vec::new();
+        let mut lines = guide.lines();
+        while let Some(line) = lines.next() {
+            if line == "```json" {
+                let body: Vec<&str> = lines.by_ref().take_while(|line| *line != "```").collect();
+                blocks.push(body.join("\n"));
+            }
+        }
+        blocks
+    }
+
+    #[test]
+    fn the_guide_s_example_files_pass_check_as_a_first_file_and_init_loads_them() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let guide = fs::read_to_string(root.join("docs/agents/reconciler.md")).unwrap();
+        let blocks = json_blocks(&guide);
+        let [config, directory] = blocks.as_slice() else {
+            panic!(
+                "the guide holds {} `json` blocks, and its examples are two: the configuration file and the \
+                 directory file",
+                blocks.len()
+            );
+        };
+        let mut config = config.clone();
+        for (named, placed) in EXAMPLE_PATHS {
+            assert_eq!(config.matches(named).count(), 1, "{named}");
+            config = config.replace(named, placed);
+        }
+        let scratch = Scratch::new("guide-examples");
+        let config = scratch.write("config.json", &config);
+        let candidate = scratch.write("directory.json.new", directory);
+        let configured = scratch.path().join("directory.json");
+
+        let checked = check(&config, &candidate, None);
+        assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+        assert!(checked.stderr.is_empty(), "{}", stderr(&checked));
+        let first = format!(
+            "kestrike-reconciler: candidate {}: no directory file stands at {}, so the candidate is compared \
+             with no earlier directory and passes the directory file's checks: version 1; zone_hold false; \
+             host_roles_max 10;",
+            candidate.display(),
+            configured.display()
+        );
+        let printed = String::from_utf8_lossy(&checked.stdout).into_owned();
+        assert!(printed.starts_with(&first), "{printed}");
+
+        scratch.write("directory.json", directory);
+        scratch.write("status.key", fixture::STATUS_KEY);
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        assert!(init.stderr.is_empty(), "{}", stderr(&init));
+        assert!(scratch.path().join("state/watermark").is_file());
+    }
+
     #[test]
     fn check_counts_the_disks_of_format_3_and_exits_2_for_a_list_under_format_2() {
         let scratch = Scratch::new("check-disks");
@@ -2227,6 +2296,62 @@ mod install {
         );
     }
 
+    const GUIDE_LOCK: &str = "/var/lib/kestrike-directory-lock/kestrike-directory.lock";
+
+    #[test]
+    fn the_guide_s_command_for_the_lock_file_run_again_leaves_a_held_lock_file_in_place() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let guide = fs::read_to_string(root.join("docs/agents/reconciler.md")).unwrap();
+        let makes = |line: &&str| {
+            line.contains(GUIDE_LOCK) && !line.contains("kestrike-reconciler install ")
+        };
+        let lines: Vec<&str> = guide.lines().filter(makes).collect();
+        let [line] = lines.as_slice() else {
+            panic!(
+                "the guide holds {} lines that name {GUIDE_LOCK} outside the usage of `install`, and the \
+                 command that makes the file is one",
+                lines.len()
+            );
+        };
+        let scratch = Scratch::new("guide-lock");
+        let lock = scratch.path().join("kestrike-directory.lock");
+        let made = line.replace(GUIDE_LOCK, "\"$1\"");
+        let run = || {
+            let mut shell = Command::new("bash");
+            shell
+                .env("LC_ALL", "C")
+                .args(["-c", &made, "bash"])
+                .arg(&lock);
+            shell.output().unwrap()
+        };
+
+        let first = run();
+        assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let file = fs::metadata(&lock).unwrap();
+        assert!(file.is_file() && file.len() == 0, "{file:?}");
+        assert_eq!(file.mode() & 0o7777, 0o660);
+
+        let held = fs::OpenOptions::new().append(true).open(&lock).unwrap();
+        held.try_lock().unwrap();
+        let again = run();
+        assert_eq!(again.status.code(), Some(1), "{}", stderr(&again));
+        assert!(
+            stderr(&again).contains("cannot overwrite existing file"),
+            "{}",
+            stderr(&again)
+        );
+        assert_eq!(
+            fs::metadata(&lock).unwrap().ino(),
+            file.ino(),
+            "the second run put another file at the lock's name"
+        );
+        let next = fs::OpenOptions::new().append(true).open(&lock).unwrap();
+        assert!(
+            matches!(next.try_lock(), Err(fs::TryLockError::WouldBlock)),
+            "the next open of the lock's name took the lock beside the one held"
+        );
+    }
+
     #[test]
     fn a_file_size_limit_below_the_former_file_ends_install_at_9_and_by_no_signal() {
         let site = site("install-limit");
@@ -2616,7 +2741,7 @@ mod runs {
             let unread = cause.starts_with("format version");
             let step = match unread {
                 true => format!("the file `watermark` states {cause}; {WRITER_FIRST}"),
-                false => MOVE_ASIDE.to_owned(),
+                false => KEPT_STEP.to_owned(),
             };
             let stand = (
                 fs::read(&watermark).unwrap() == file,
