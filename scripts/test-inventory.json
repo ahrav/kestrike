@@ -6669,6 +6669,7 @@
             "storage::cache::coverage::crash_tests::a_reread_below_the_known_version_withdraws_as_a_regression",
             "storage::cache::coverage::crash_tests::a_reread_below_the_tenures_fence_withdraws_as_a_regression",
             "storage::cache::coverage::crash_tests::a_reread_of_a_page_past_the_interval_bound_below_the_fence_withdraws_as_a_regression",
+            "storage::cache::coverage::crash_tests::a_reread_of_a_saturated_page_below_the_known_version_withdraws_as_a_regression",
             "storage::cache::coverage::crash_tests::a_reread_of_a_saturated_page_that_holds_entries_below_the_fence_withdraws_as_a_regression",
             "storage::cache::coverage::crash_tests::a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed",
             "storage::cache::coverage::crash_tests::a_reread_of_an_oversized_page_below_the_fence_withdraws_as_a_regression",

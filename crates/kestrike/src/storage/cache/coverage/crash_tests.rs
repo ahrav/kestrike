@@ -2271,8 +2271,8 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
 /// road. The two versions hold one page, so the version alone tells the re-read's page from the known one.
 ///
 /// A second row on each road holds the bound one version below the known one, and the page that the answer names.
-/// It runs the same over page 1 with one commit of the same page in place of two. The answer names page 1, the page
-/// keeps its known value, no write of it follows and the client that read is not withdrawn.
+/// It runs the re-read over page 1 with one commit of the same page in place of two. The answer names page 1, the page
+/// keeps its known value, no commit of it follows and the client that read is not withdrawn.
 #[test]
 fn a_reread_below_a_version_an_earlier_reread_returned_withdraws_as_a_regression() {
     for (road, limit) in roads() {
@@ -2343,7 +2343,7 @@ fn a_reread_below_a_version_an_earlier_reread_returned_withdraws_as_a_regression
         assert_eq!(
             commits(&store, 1),
             before,
-            "{road}: no write of page 1 follows"
+            "{road}: no commit of page 1 follows"
         );
         assert!(!lane.withdrawn(), "{road}: the answer is the fencing's");
     }
@@ -2393,5 +2393,34 @@ fn a_reread_below_the_known_version_answers_the_form_check_first() {
             let row = format!("{row}, {road}");
             reread_withdraws(&row, &record(), &store, fencing, &[lost], answer);
         }
+    }
+}
+
+/// A re-read under the tenure's own fence that reads saturated and holds no entry is a store regression below the
+/// version the tenure knows, on each road. The form check accepts the page, and it keeps the successor rule over the
+/// known page, since it blocks every pair; the version alone refuses it. The held coverage takes no saturation from
+/// the refused page. The store goes back to what it held ahead of the tenure's fence, and the page commits over that.
+#[test]
+fn a_reread_of_a_saturated_page_below_the_known_version_withdraws_as_a_regression() {
+    let planted = CoveragePage {
+        fence: earlier().get(),
+        saturated: true,
+        entries: Vec::new(),
+    };
+    for (road, limit) in roads() {
+        let store = seeded();
+        let earlier_store = store.0.borrow().clone();
+        let (fencing, lost) = fenced_over_a_lost_write(&store);
+        *store.0.borrow_mut() = earlier_store;
+        plant(&store, &planted);
+        store.0.borrow_mut().limit = limit;
+        let known = fencing.known(0).unwrap();
+        assert!(stored_version(&store) < known.version(), "{road}");
+        assert_eq!(
+            planted.succeeds(known.value()),
+            Ok(()),
+            "{road}: premise, the planted page keeps the successor rule over the known page"
+        );
+        reread_withdraws(road, &record(), &store, fencing, &[lost], regressed());
     }
 }
