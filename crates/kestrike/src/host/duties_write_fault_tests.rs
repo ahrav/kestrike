@@ -23,7 +23,7 @@ use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::fallback::{Fallback, fall_back};
 use crate::host::lane::Lane;
-use crate::host::link::{Link, Status};
+use crate::host::link::{Incarnation, Link, Status};
 use crate::host::recover_tests::{Identity, own_holds};
 use crate::host::serve::loop_tests::{
     REFUSED, ROUND_START, Stage, TRUSTED, TestOwner, staged_reading_on, staged_restart_as,
@@ -108,6 +108,7 @@ struct Plan {
     cover: bool,
     meeting: Option<Meeting>,
     label: Option<Ended>,
+    incarnation: Option<Incarnation>,
     rebase: bool,
     periodic: bool,
     step: u64,
@@ -126,6 +127,7 @@ impl Plan {
             cover: false,
             meeting: None,
             label: None,
+            incarnation: None,
             rebase: false,
             periodic: false,
             step: 8,
@@ -269,7 +271,7 @@ fn duties_of<'w>(
     duties.period_only = plan.periodic;
     duties.linked(Linked {
         link,
-        run: crate::host::link::tests::run(42),
+        run: (plan.incarnation).map_or(crate::host::link::tests::run(42), |of| (42, of)),
         status_us: VIEW_US,
         recovery: Some(RecoveryStatus::NO_ATTEMPT),
         ended: plan.label,
@@ -1586,17 +1588,18 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         assert_eq!(ended, label, "{restart}");
         let plan = Plan {
             label: ended,
+            incarnation: Some(incarnation),
             ..always
         };
         let ran = world.run(Identity::owner(), plan);
         assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{restart}");
         for status in &ran.statuses {
-            assert_eq!(status.ended, label, "{restart}");
-            let served = status.served();
-            let _ = core.step(Supervised::Status {
-                incarnation,
-                served,
-            });
+            assert_eq!(
+                (status.incarnation, status.ended),
+                (incarnation, label),
+                "{restart}"
+            );
+            let _ = core.step(Supervised::status(status));
         }
         now += S / 2;
         label = Some(Ended::from(&ran.exit));
