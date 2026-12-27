@@ -15,8 +15,8 @@
 //!   device. Two other judgments of the same bytes stand, and a change of the rule reaches them too: the
 //!   cell's own check of a stale mark, which the file of its measure command holds, and the one of the
 //!   performance contract's check crate, which builds on the standard library alone. The cell's install
-//!   compares a mark with the boot's id byte for byte. Each of them reads the mark's name alone: an entry
-//!   that a removal set aside is judged by an owner's admission and by none of them.
+//!   compares a mark with the boot's id byte for byte. None of them looks for an entry that an earlier
+//!   removal left at a process's name: an owner's admission judges such an entry, and they do not.
 //! - REFUSED-BY-BOOT: [`OwnerLock::admit_boot`] refuses a mark that holds the running boot's id, a mark that
 //!   holds no boot's id, and any mark where the running boot's id is no boot's id or was not read. A mark that
 //!   holds the well-formed id of another boot is stale, and the admission removes it: the rule takes the end
