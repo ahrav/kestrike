@@ -211,11 +211,14 @@
   [RB-wave](RB-wave.md)'s What the code does states.
 - **Timeout:** the request's deadline, `{handoff_deadline}`: `TBD - BLOCKS EXECUTION` until the owner sets it.
   The value has a floor, the time of the drain it bounds: a transfer that has not withdrawn inside its deadline resumes
-  `resumed-deadline`. Where the shard record names a checkpoint of the owner's tenure and the tenure's log stands at
-  most half its delta region above that record's cut, 8,193 blocks under a plan of 4,096 keys or more, the drain
+  `resumed-deadline`. Where the shard record names a checkpoint of the owner's tenure, the tenure's log stands at
+  most half its delta region above that record's cut, 8,193 blocks under a plan of 4,096 keys or more, and no
+  capture pass runs at the request, the drain
   runs no capture pass (`publication_stands` in `host/duties_roll.rs`): the floor is the stop of mutations, the
-  seal of the journal's open block and one certify of the store. Where no such checkpoint stands, the drain takes
-  the capture pass that runs already, or starts one, and the floor is the pass that is left: behind a walk of the
+  seal of the journal's open block and one certify of the store. A capture pass under way at the request is
+  waited for, whatever checkpoint stands: a transfer takes it as its own and a restart starts behind it, and
+  the tenure's time ceiling starts one each 60 seconds over changes. Where no such checkpoint stands, the drain takes
+  the capture pass that runs already, or starts one. In both cases the floor is the pass that is left: behind a walk of the
   pool's slots, two device commands, one at a time, for one unit and one more for each 41 residents of the shard,
   `2 * (1 + ceil(residents / 41))` commands, 44,760 for a shard of 917,504 residents. A tenure whose capture
   pass lets in at most half the region at the pace of its changes publishes ahead of its journal's bound while

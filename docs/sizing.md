@@ -216,6 +216,20 @@ stops.
 The next incarnation holds the delta blocks again
 (`host::plan::tests::a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects`).
 
+The end of a tenure takes the time of one checkpoint pass or of none. A pass
+writes one unit and one more for each 41 residents, two device commands a
+unit, one at a time: 202 commands for 4,096 residents, 6,396 for 131,072 and
+44,760 for 917,504, which at 1 ms a command are 0.2, 6.4 and 44.8 seconds. A
+tenure publishes a checkpoint ahead of its last block while PUTs go on, by
+the changes that such a pass lets in at the measured time of its units, and
+its roll then takes that checkpoint and runs no pass: it stops changes, seals
+the open block and certifies the journal's end in the store
+(`host::plan::tests::roll::a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass`).
+A roll that finds no checkpoint of its tenure within half the delta blocks of
+the journal's head, 8,193 at 4,096 keys or more, runs the pass itself and
+refuses each PUT for its length, as the roll of a tenure does whose pass lets
+in more changes than those blocks hold. No device was read for these figures.
+
 So the delta blocks bound what an owner takes in the long run:
 
 - **With a standby named** a tenure's blocks bound no rate. The owner takes

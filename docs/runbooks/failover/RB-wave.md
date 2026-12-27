@@ -1632,19 +1632,19 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `Resume` latches again (`Gate::tick`) and a `Rollback` of another release id is refused `busy` (`Gate::start`
   in `failover/rollout/gate.rs`). Open
   [RB-blocker](RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition) ahead of any rollback and
-  take its first act. Tell a drain that its capture pass outlasted from those causes first: the owner's
+  take its first act. Where that act names the clock, abandon the retry by step 7 under its `resumed-twice`
+  proof and roll nothing back: the release is sound, a rollback's restart would be refused on the same clock,
+  and that section states the way on behind the abandon. Where the act leads to the configuration, or the
+  owner's duties hold no composition of its next start, abandon the retry by step 7 under its `resumed-twice`
+  proof, then roll back. Where the act rules out the clock and the composition, read whether the drain's
+  capture pass outlasted its deadline: the owner's
   `entries.exit.status` read `resumed-deadline` at both tries, and `entries.checkpoint` of its reports names a
   capture of the owner's tenure whose number rose behind the first try, with `entries.captures.abandoned` as it
   was. That pass ran on behind the resume and published, and a further request takes its checkpoint with no pass
   while the tenure's log stands at most half its delta region above that checkpoint's cut (`publication_stands` in
   `host/duties_roll.rs`): abandon the retry by step 7 under its `resumed-twice` proof, roll nothing back, and hold
   the next request to the floor that [RB-handoff](RB-handoff.md#step-2-request-the-handoff) states for
-  `{handoff_deadline}`. A resume for the clock or for the next start's composition leaves the capture number as it
-  was. Where that act names the clock, abandon the retry by step 7 under its `resumed-twice`
-  proof and roll nothing back: the release is sound, a rollback's restart would be refused on the same clock,
-  and that section states the way on behind the abandon. Where the act leads to the configuration, or the
-  owner's duties hold no composition of its next start, abandon the retry by step 7 under its `resumed-twice`
-  proof, then roll back.
+  `{handoff_deadline}`.
   The gate halts `resumed-twice` for a handoff's retry too (`Gate::action_halt`), and a handoff belongs to no
   release (`Action::release`): there no release is at fault and no rollback follows. Its case ends at the abandon
   of the retry by step 7 and an approved `Resume` after it.
