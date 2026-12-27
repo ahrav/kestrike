@@ -409,9 +409,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "an owner's plan admits {admitted} clients, so at most {admitted} client processes read one owner"
     ));
+    let pair = Plan::of(&crowd(2), CpuSet::empty(), None).expect("two clients plan");
+    let gets = |plan: &Plan| plan.owner.peer_requests - plan.owner.peer_put_reserve;
     page.states(&format!(
-        "the plan gives an owner a table of {} request slots and each client a share of {}, and no key",
-        plan.owner.request_slots, plan.owner.peer_requests
+        "the plan gives an owner a table of {} request slots and each of two clients a share of {}, and no key",
+        pair.owner.request_slots, pair.owner.peer_requests
     ));
     page.states(&format!(
         "The owner file's loader takes {CLIENTS_MAX} `client.<n>` lines"
@@ -425,11 +427,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "and no more than {admitted} hosts read a whole zone that way"
     ));
     let (owner, put) = (&plan.owner, plan.owner.put);
+    assert_eq!(pair.owner.peer_put_reserve, put.peer_puts);
     page.states(&format!(
-        "A client's session gets {} request slots of the owner's table, for its gets and its puts \
-         together. Of them {} can be puts at one time, and the owner holds {} puts in all, so two clients \
-         that each hold {} fill that cap.",
-        owner.caps.slots, put.peer_puts, put.puts, put.peer_puts
+        "A client's session gets {} request slots. The owner holds a client's gets and its puts on places of \
+         their own: {} places for the gets of each of two clients, {} for the gets of an owner's one client, \
+         and {} for a client's puts. The owner holds {} puts in all, so two clients that each hold {} fill \
+         that cap.",
+        owner.caps.slots,
+        gets(&pair),
+        gets(&plan),
+        put.peer_puts,
+        put.puts,
+        put.peer_puts
     ));
     assert_eq!(admitted as u32 * put.peer_puts, put.puts);
     let records = plan.index.fills();

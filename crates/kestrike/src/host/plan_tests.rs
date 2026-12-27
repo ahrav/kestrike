@@ -51,7 +51,7 @@ use crate::host::{Exit, HostGate, Rerun};
 use crate::index::KeyHasher;
 use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
 use crate::net::link::{Faults, LinkEnd, network};
-use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client};
+use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client, sourced_client_of};
 use crate::net::{
     Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
     Status, UploadOutcome,
@@ -175,11 +175,26 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     // ring. The reserve check budgets 512 buffers for the ring.
     assert_eq!((dataplane.receive, dataplane.reserve), (1024, 600));
     assert!(512 + owner.batch <= dataplane.reserve);
-    // A session's four slots are a peer's share of the table, and the two peers' shares are its eight slots.
     let shares = (owner.caps.slots, owner.peer_requests, owner.request_slots);
-    assert_eq!(shares, (4, 4, 8));
+    assert_eq!(shares, (6, 6, 12));
     let put = owner.put;
     assert_eq!((put.puts, put.peer_puts), (4, 2), "the PUT caps");
+    assert_eq!(
+        (
+            owner.peer_put_reserve,
+            owner.serve.slots,
+            owner.serve.replies
+        ),
+        (2, 6, 12),
+        "a peer's GETs leave its PUTs their two places"
+    );
+    let follow = owner.follow;
+    let followers = (
+        follow.followers,
+        follow.fill_followers,
+        follow.peer_followers,
+    );
+    assert_eq!(followers, (8, 2, 4), "a follower place for each GET place");
     let per_poll = (owner.caps.window, put.window, owner.batch);
     assert_eq!(per_poll, (16, 16, 16), "both windows and the batch");
     let older = crate::net::Caps {
@@ -621,9 +636,7 @@ fn a_port_the_wire_refuses_is_refused_with_the_wires_keys() {
     );
 }
 
-/// A third client is refused by the endpoint's own constructor with the clients' key: the owner's table holds
-/// eight request slots and a peer's share of them is four, so two clients take the whole table. The wire admits
-/// the three addresses: their port ranges overlap, and the wire refuses an overlap at one address alone.
+/// The wire admits overlapping port ranges at distinct IP addresses, so the third client reaches the endpoint constructor's request-slot check.
 #[test]
 fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
     let mut crowded = configured();
@@ -631,8 +644,8 @@ fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
         principal: 13,
         address: "10.0.0.13:4102".parse().unwrap(),
     });
-    let words = "endpoint config: PeerRequests: 3 clients at a share of 4 request slots each pass the owner's table \
-        of 8, which admits 2 clients; the table and the share are values of this plan, and no key of the \
+    let words = "endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table \
+        of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the \
         configuration sets them";
     assert_eq!(refusal(&crowded), (vec!["client"], words.to_owned()));
 }
@@ -775,8 +788,8 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
         read, 1 metadata and 6 reservation commands: each client's PUT needs a write command; the reservation \
         commands' count is the command reserve, which no key of the configuration sets";
     assert_eq!(refusal(&sized(6, 2)), (vec!["client"], words.to_owned()));
-    let words = "endpoint config: PeerRequests: 3 clients at a share of 4 request slots each pass the owner's table \
-        of 8, which admits 2 clients; the table and the share are values of this plan, and no key of the \
+    let words = "endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table \
+        of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the \
         configuration sets them";
     assert_eq!(refusal(&sized(6, 3)), (vec!["client"], words.to_owned()));
 }
@@ -1574,6 +1587,7 @@ struct Acquired<'a, 'r, 'c, D: Disk> {
 
 thread_local! {
     static KEPT: Cell<Option<u32>> = const { Cell::new(None) };
+    static SLOTS: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 fn served<D: Disk, S: Store, L: WatermarkLog>(
@@ -1607,7 +1621,9 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let entries = entries();
     let client_wires: Vec<Wire> = (0..peers).map(|_| Wire::new()).collect();
     let client_pools: Vec<_> = client_wires.iter().map(Wire::pool).collect();
-    let releases = |_| Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let slots = SLOTS.get();
+    let board = slots.unwrap_or(4);
+    let releases = |_| Releases::new(board, &mut EngineBudget::new(1 << 20)).unwrap();
     let releases: Vec<Releases> = (0..peers).map(releases).collect();
     let sourcing: Vec<_> = (0..peers).map(|_| arena_with(8, 4)).collect();
     let (mut owner_ends, mut nets, mut clients) = (Vec::new(), Vec::new(), Vec::new());
@@ -1618,14 +1634,12 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             nonce[0] = 2 + peer as u8;
             Ok(())
         };
-        clients.push(sourced_client(
-            peer,
-            &client_pools[peer],
-            &releases[peer],
-            client_end,
-            sources.expect("source slots"),
-            nonce,
-        ));
+        let sources = sources.expect("source slots");
+        let (pool, board) = (&client_pools[peer], &releases[peer]);
+        clients.push(match slots {
+            None => sourced_client(peer, pool, board, client_end, sources, nonce),
+            Some(slots) => sourced_client_of(peer, slots, pool, board, client_end, sources, nonce),
+        });
         owner_ends.push(owner_end);
         nets.push(net);
     }
@@ -2170,9 +2184,9 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
     };
     let (_, smaller) = sized(6, 8_128);
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 38, min_free_slots: 64, retired_units: 25, apart_units: 27, read_units: 3, \
+        Some(VolumeWatermarks { low_units: 38, min_free_slots: 64, retired_units: 25, apart_units: 39, read_units: 3, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 62, min_free_slots: 64, retired_units: 41, apart_units: 45, read_units: 5, \
+        Some(VolumeWatermarks { low_units: 62, min_free_slots: 64, retired_units: 41, apart_units: 65, read_units: 5, \
         spare_rights: 1 })";
     assert_eq!(plan.owner(&smaller), Err(words.to_owned()));
     // The free-slot floor alone differs.
@@ -2182,15 +2196,15 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
             low_units: 86,
             min_free_slots: 65,
             retired_units: 57,
-            apart_units: 63,
+            apart_units: 91,
             read_units: 7,
             spare_rights: 1,
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 86, min_free_slots: 65, retired_units: 57, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 86, min_free_slots: 65, retired_units: 57, apart_units: 91, read_units: 7, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 86, min_free_slots: 64, retired_units: 57, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 86, min_free_slots: 64, retired_units: 57, apart_units: 91, read_units: 7, \
         spare_rights: 1 })";
     assert_eq!(wide.owner(&floor), Err(words.to_owned()));
     // The retired allowance alone differs.
@@ -2200,15 +2214,15 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
             low_units: 62,
             min_free_slots: 64,
             retired_units: 42,
-            apart_units: 45,
+            apart_units: 65,
             read_units: 5,
             spare_rights: 1,
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 62, min_free_slots: 64, retired_units: 42, apart_units: 45, read_units: 5, \
+        Some(VolumeWatermarks { low_units: 62, min_free_slots: 64, retired_units: 42, apart_units: 65, read_units: 5, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 62, min_free_slots: 64, retired_units: 41, apart_units: 45, read_units: 5, \
+        Some(VolumeWatermarks { low_units: 62, min_free_slots: 64, retired_units: 41, apart_units: 65, read_units: 5, \
         spare_rights: 1 })";
     assert_eq!(four.owner(&allowance), Err(words.to_owned()));
     // The low-unit mark alone differs.
@@ -2217,15 +2231,15 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
             low_units: 87,
             min_free_slots: 64,
             retired_units: 57,
-            apart_units: 63,
+            apart_units: 91,
             read_units: 7,
             spare_rights: 1,
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 87, min_free_slots: 64, retired_units: 57, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 87, min_free_slots: 64, retired_units: 57, apart_units: 91, read_units: 7, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 86, min_free_slots: 64, retired_units: 57, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 86, min_free_slots: 64, retired_units: 57, apart_units: 91, read_units: 7, \
         spare_rights: 1 })";
     assert_eq!(wide.owner(&low), Err(words.to_owned()));
 }
@@ -4344,13 +4358,6 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
     assert_eq!(more, warm, "the warm plan with one entry more");
 }
 
-/// Two clients that each keep four GETs in flight are refused none. A session holds four request slots, and
-/// with a peer's share of the owner's table at four the share refuses none of the hits a client's session lets
-/// it send: the link returns each transmit buffer at its delivery, so a GET that ended has left the owner's
-/// table when the client sends the next in its place. Under a share of two the owner refuses two of a client's
-/// four for request pressure in every round trip. One client publishes four objects, and both then send GETs of
-/// them for 400 rounds, a new one for each that ends. Each client holds four in flight and ends more than a
-/// hundred, and every GET sent is read to its end: each ends complete.
 #[test]
 fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
     let config = six_keys();
@@ -5850,4 +5857,139 @@ fn a_fill_at_the_cap_over_a_pool_of_one_unit_objects_takes_two_runs_of_residents
         pool >= 7_400 && each.len() == 12,
         "premise: twelve fills at the cap in a warm tenure over a pool of {pool} one-unit objects: {each:?}"
     );
+}
+
+type Beside = (Vec<Fetched>, [Option<UploadOutcome>; 2]);
+
+fn six_gets_and_two_puts_of_one_client(config: &Config) -> (Option<Beside>, usize, Beside) {
+    SLOTS.set(Some(6));
+    let plan = planned(config).expect("the configuration plans");
+    let peers = config.clients.len();
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let hit = vec![0x5A_u8; 4_000];
+    let fills = [vec![0xA5_u8; 4_000], vec![0xC3_u8; 4_000]];
+    let (mut seeded, mut seed) = (None, None);
+    let mut fetches: [Option<(RequestId, Vec<u8>)>; 6] = Default::default();
+    let mut gets: [Option<(Fetched, Vec<u8>)>; 6] = Default::default();
+    let (mut uploads, mut puts): ([Upload; 2], [Option<UploadOutcome>; 2]) = Default::default();
+    let (mut held, mut beside) = (0_u64, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let client = &mut round.clients[0];
+        if seeded.is_none() {
+            seeded = put(client, &mut seed, (object_key(1), 0), &hit, round.now).0;
+            return;
+        }
+        round.pace.set(u64::MAX);
+        for (get, fetch) in gets.iter_mut().zip(&mut fetches) {
+            if get.is_none() {
+                *get = self::get(client, fetch, object_key(1), round.now);
+            }
+        }
+        for (at, fill) in fills.iter().enumerate() {
+            if puts[at].is_none() {
+                let key = (object_key(2 + at as u8), 0);
+                puts[at] = put(client, &mut uploads[at], key, fill, round.now).0;
+            }
+        }
+        held += 1;
+        if held == 300 {
+            let ended: Vec<_> = (gets.iter().flatten()).map(|(end, _)| *end).collect();
+            beside = Some((ended, puts));
+        }
+        if held >= 300 {
+            round.pace.set(1);
+        }
+        if gets.iter().all(Option::is_some) && puts.iter().all(Option::is_some) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (peers, false), script);
+    assert_eq!(exit, Exit::Stopped);
+    let complete = gets.iter().flatten();
+    let complete = complete.filter(|got| **got == (Fetched::Complete, hit.clone()));
+    let ends = gets.iter().flatten().map(|(end, _)| *end).collect();
+    (beside, complete.count(), (ends, puts))
+}
+
+#[test]
+fn a_client_s_gets_fill_its_four_places_and_its_two_puts_are_admitted_beside_them() {
+    let (beside, complete, (ends, puts)) = six_gets_and_two_puts_of_one_client(&six_keys());
+    let pressure = Fetched::Pressure(Status::RequestPressure);
+    assert_eq!(
+        beside,
+        Some((vec![pressure; 2], [None; 2])),
+        "while four GETs stand at the device, two more are refused and both PUTs stay in flight"
+    );
+    assert_eq!(complete, 4, "{ends:?}");
+    assert_eq!(puts, [Some(UploadOutcome::Published); 2]);
+}
+
+#[test]
+fn an_owner_s_one_client_holds_six_gets_at_the_device_and_none_is_refused() {
+    let mut alone = six_keys();
+    alone.clients.truncate(1);
+    alone.put.truncate(1);
+    let (beside, complete, (ends, puts)) = six_gets_and_two_puts_of_one_client(&alone);
+    assert_eq!(
+        beside,
+        Some((Vec::new(), [None; 2])),
+        "six GETs stand at the device inside the one client's eight places"
+    );
+    assert_eq!(complete, 6, "{ends:?}");
+    assert_eq!(puts, [Some(UploadOutcome::Published); 2]);
+}
+
+#[test]
+fn four_gets_of_one_client_wait_behind_two_fills_and_read_their_objects() {
+    let config = six_keys();
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let fills = [vec![0xA5_u8; 4_000], vec![0xC3_u8; 4_000]];
+    let (mut uploads, mut puts): ([Upload; 2], [Option<UploadOutcome>; 2]) = Default::default();
+    let mut fetches: [Option<(RequestId, Vec<u8>)>; 4] = Default::default();
+    let mut gets: [Option<(Fetched, Vec<u8>)>; 4] = Default::default();
+    let (mut held, mut parked) = (0_u64, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let (reader, filler) = round.clients.split_at_mut(1);
+        let (reader, filler) = (&mut reader[0], &mut filler[0]);
+        round.pace.set(u64::MAX);
+        for (at, fill) in fills.iter().enumerate() {
+            if puts[at].is_none() {
+                let key = (object_key(1 + at as u8), 0);
+                puts[at] = put(filler, &mut uploads[at], key, fill, round.now).0;
+            }
+        }
+        held += 1;
+        if held > 100 {
+            for (at, (get, fetch)) in gets.iter_mut().zip(&mut fetches).enumerate() {
+                if get.is_none() {
+                    let key = object_key(1 + (at % 2) as u8);
+                    *get = self::get(reader, fetch, key, round.now);
+                }
+            }
+        }
+        if held == 400 {
+            parked = Some(gets.iter().flatten().count());
+        }
+        if held >= 400 {
+            round.pace.set(1);
+        }
+        if gets.iter().all(Option::is_some) && puts.iter().all(Option::is_some) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(puts, [Some(UploadOutcome::Published); 2]);
+    assert_eq!(
+        parked,
+        Some(0),
+        "each GET waits while its key's fill stands at the device"
+    );
+    for (at, get) in gets.iter().enumerate() {
+        let read = (Fetched::Complete, fills[at % 2].clone());
+        assert_eq!(get.as_ref(), Some(&read), "GET {at}");
+    }
 }
