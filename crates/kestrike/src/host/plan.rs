@@ -569,16 +569,45 @@ fn watermarked(
 
 /// `limit` counts visible entries per shard. The return value counts overflow links per chain.
 ///
-/// The sizing model assumes `B = next_power_of_two(ceil(N / 7))` base buckets for `N` visible entries per shard,
-/// `14 * (1 + D)` pairs per chain of depth `D`, and `N` keys placed independently and uniformly, so that one base
-/// bucket receives `Bin(N, 1 / B)` keys. Under that model `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds the
-/// probability that some chain of a full shard receives more keys than it has pairs: `8.8e-7` at depth 1 for
-/// `N = 14336`, `1.8e-6` at depth 1 for `N = 28672`, and `1.1e-14` at depth 2 for `N = 1835008`.
+/// The sizing model assumes `N` keys placed independently and uniformly on `B` base buckets, so that one base
+/// bucket receives `Bin(N, 1 / B)` keys, and `14 * (1 + D)` pairs per chain of depth `D`. A shard of one link
+/// holds `B = next_power_of_two(ceil(N / 7))` base buckets and a shard of two links
+/// `B = next_power_of_two(ceil(16 * N / 126))` ([`ratios`]), a mean of at most `7` and of at most `7.875` keys
+/// a bucket. Under that model `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds the probability that some chain of
+/// a full shard receives more keys than it has pairs: `8.8e-7` at depth 1 for `N = 14336`, `1.8e-6` at depth 1
+/// for `N = 28672`, `1.1e-14` at depth 2 for `N = 1835008`, and `6.9e-13` at depth 2 for `N = 2064384`, the
+/// most entries of 262,144 base buckets.
 fn links(limit: usize) -> usize {
     if limit.saturating_mul(SHARDS) > ONE_LINK {
         2
     } else {
         1
+    }
+}
+
+/// The base load and the overflow reserve of a shard whose chains follow `depth` links.
+///
+/// A shard of one link takes a load of `1 / 2` and an overflow bucket for every 14 visible entries. A shard of
+/// two links takes a load of `9 / 16` and an overflow bucket for every 28 visible entries, `N / 28`.
+///
+/// The reserve of a shard of two links rests on the model of [`links`]. An insert takes its chain's first
+/// free pair, the base bucket's first, so it lands in an overflow bucket only on a chain that already holds
+/// 14 keys, and a removal that empties an overflow bucket returns it. Where a key's time in the index does
+/// not depend on its bucket, the residents in overflow buckets are therefore at most
+/// `N * P(Bin(N, 1 / B) >= 14)` in expectation, and each overflow bucket in use holds at least one of them:
+/// `0.0307 * N` at the load's bound, under the reserve's `N / 28 = 0.0357 * N`. The model leaves out a fill
+/// that is refunded in the overflow bucket it linked, which leaves that bucket linked and empty. An insert
+/// that finds its chain full and the reserve empty is refused `IndexFull`, as an insert on a chain full at
+/// its depth is.
+fn ratios(depth: usize) -> (Ratio, Ratio) {
+    let ratio = |numerator, denominator| Ratio {
+        numerator,
+        denominator,
+    };
+    if depth == 1 {
+        (ratio(1, 2), ratio(1, 1))
+    } else {
+        (ratio(9, 16), ratio(1, 2))
     }
 }
 
@@ -589,17 +618,13 @@ fn links(limit: usize) -> usize {
 fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
     let room = shard_room(storage.volume().slot_count, SHARDS);
     let (limits, fills) = ([room; SHARDS], [FILLS; SHARDS]);
+    let depth = links(room);
+    let (load, overflow) = ratios(depth);
     let index = IndexConfig {
         shards: ShardLimits::Explicit(&limits),
-        load: Ratio {
-            numerator: 1,
-            denominator: 2,
-        },
-        overflow: Ratio {
-            numerator: 1,
-            denominator: 1,
-        },
-        depth: links(room),
+        load,
+        overflow,
+        depth,
         batch_max: 4,
         fills: &fills,
     };
