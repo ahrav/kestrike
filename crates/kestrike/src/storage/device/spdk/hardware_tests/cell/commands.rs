@@ -1336,7 +1336,9 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
 /// The last start is the highest start record. An entry above it at the name of a record that only an owner
 /// writes is of a later start whose own record is gone, so `entered` refuses it ahead of the tenure record with
-/// the code `history`, tells the line of `none_above` and returns that line as the refusal's reason.
+/// the code `history`, tells the line of `none_above` and returns that line as the refusal's reason. It reads
+/// the start's own records first: an entry of any type at one of their names answers `entered`, also one that
+/// the listing of `none_above` would refuse.
 pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<OwnerLock, Refused> {
     let dir = base.state.as_path();
     if let Err(reason) = super::binding::state_held(Some(&lock), dir) {
@@ -1344,6 +1346,7 @@ pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<Owne
         return Err(Refused::new("lock"));
     }
     is_last(last_start(dir), ordinal)?;
+    unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
     if let Err(reason) = super::units::none_above(dir, ordinal) {
         told(format_args!("{reason}"));
         return Err(Refused {
@@ -1351,7 +1354,6 @@ pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<Owne
             ..Refused::new("history")
         });
     }
-    unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
     if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {
         drop(lock);
         told(format_args!("{reason}"));
