@@ -213,8 +213,7 @@ const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncer
 /// a block each.
 const CHANGES_A_KEY: u64 = 4;
 /// The most delta blocks a layout asks, ahead of those three. A warm attach charges the start's budget
-/// ([`BUDGET`]) the storage's replay bound for each block between the record's cut and the end of its last
-/// suffix, and a tenure that fills its region behind its last publication leaves all of them, so the region
+/// ([`BUDGET`]) the storage's replay bound, so the region
 /// stays where that bound, the warm attach's other bounds and the capture policy's side list fit the budget
 /// together; a case of this module holds the sum with the storage's own estimate of the slot decode and the
 /// replay.

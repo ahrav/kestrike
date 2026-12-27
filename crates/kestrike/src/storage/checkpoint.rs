@@ -1271,8 +1271,8 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
     Ok((read, opened))
 }
 
-/// What an open suffix asks of its tenure once a store step ran: a planned handoff, due when the head lies
-/// within the margin of the tenure's bound of `J` blocks from its start, which only a new tenure clears; and a
+/// What an open suffix asks of its tenure once a store step ran: a planned handoff,
+/// which only a new tenure clears; and a
 /// checkpoint publication, due when the reserved end reached the capacity the settled floor allows below that bound
 /// and the head lies within the margin of it, which only a settled publish raising the floor clears.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
