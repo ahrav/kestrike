@@ -242,11 +242,11 @@ const REACH_TWINS: [(&str, usize); 30] = [
 ];
 
 /// The count of directed reach twins for each family whose frozen rows hold a twin's trace length: every
-/// twin of three families and four of the suffix family's 30.
+/// twin of three families and four of the suffix family's 28.
 const TRACED_TWINS: [(&str, usize); 4] = [
     ("mint", 3),
     ("standbys", 25),
-    ("suffix", 30),
+    ("suffix", 28),
     ("tenure", 80),
 ];
 

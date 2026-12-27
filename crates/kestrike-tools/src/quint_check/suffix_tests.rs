@@ -11,6 +11,7 @@ use crate::json::{Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::quint_check::case_tests::{array, count, fields, object, text};
+use crate::quint_check::names_tests::{ADDED, added};
 use crate::quint_check::recorded_tests::{other_blob, unmutated};
 use crate::quint_check::{DISPATCH, recorded_tests};
 
@@ -105,12 +106,13 @@ fn generated() -> Vec<Case> {
     cases(None).unwrap()
 }
 
+/// The dispatch's cases of the family that the recording holds, each with its recorded row.
 fn paired() -> Vec<(Case, &'static Object)> {
     let generated: Vec<_> = DISPATCH
         .cases(&source())
         .unwrap()
         .into_iter()
-        .filter(|c| c.fields().family == FAMILY)
+        .filter(|c| c.fields().family == FAMILY && !added(&c.fields().name))
         .collect();
     assert_eq!(generated.len(), CASES.len());
     generated
@@ -128,11 +130,12 @@ fn paired() -> Vec<(Case, &'static Object)> {
 fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_its_trace() {
     assert_eq!(
         CASES.len(),
-        120,
+        108,
         "recorded case count differs from the reviewed count"
     );
     let pairs = paired();
-    let generated = generated();
+    let mut generated = generated();
+    generated.retain(|case| !added(&case.fields().name));
     assert_eq!(generated.len(), pairs.len());
     let mut departed = Vec::new();
     for ((case, row), raw) in pairs.into_iter().zip(generated) {
@@ -148,7 +151,86 @@ fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_i
         .map(|row| format!("suffix-run-{}-reached", row.0))
         .collect();
     assert_eq!(departed, twins);
-    assert_eq!(departed.len(), 26);
+    assert_eq!(departed.len(), 24);
+}
+
+/// The SHA-256 of the instance text that the retired Python runner rendered for a mutant of the 13 actions
+/// that `suffix-mutant-installs-the-other-set` follows. A mutant's instance text names no property.
+const THIRTEEN_ACTIONS: &str = "8e9c7d3db8d1a63d64a60f6a25351fffbe778e8dcba11c48ba409adb3c1e364b";
+
+/// Each suffix case of `added_cases.json` is a recorded case with the parts changed that this test names. Its
+/// fields and argv come from that case's row, and so does its instance text, but for the mutant's, which
+/// [`THIRTEEN_ACTIONS`] holds.
+#[test]
+fn each_added_case_holds_a_recorded_case_s_fields_argv_and_texts_but_for_the_parts_it_changes() {
+    const RULE: &str = "InstalledFollowsDamageRule";
+    let recorded = |name: &str| {
+        let mut rows = CASES.iter().map(object);
+        let row = rows.find(|row| fields(row.get("case").unwrap()).name == name);
+        let row = row.unwrap_or_else(|| panic!("no recorded case {name}"));
+        let instance = object(row.get("inputs").unwrap()).get("case").unwrap();
+        (
+            fields(row.get("case").unwrap()),
+            texts(row.get("argv").unwrap()),
+            text(instance).to_owned(),
+        )
+    };
+    let model = crate::quint_check::sweep_tests::source_text(&source(), "suffix.qnt");
+
+    let (mut search, mut search_argv, search_text) = recorded("suffix-ColdOpenIsEmpty");
+    search.name = format!("suffix-{RULE}");
+    search.invariant = Some(RULE.into());
+    *search_argv.last_mut().unwrap() = RULE.into();
+
+    let (old, new) = ("witnessColdAgain", "witnessDamagedLoad");
+    let (mut reach, reach_argv, reach_text) = recorded("suffix-fallback-reach-witnessColdAgain");
+    reach.name = reach.name.replace(old, new);
+    reach.extra = reach.extra.replace(old, new);
+    let reach_text = reach_text.replace(old, new);
+
+    let (mut mutant, mut mutant_argv, _) = recorded("suffix-run-sameLevelDamage");
+    mutant.name = "suffix-mutant-installs-the-other-set".into();
+    mutant.invariant = Some(RULE.into());
+    mutant.expected = Expected::Violation;
+    mutant.extra = String::new();
+    mutant.recipe.push("recover".into());
+    mutant.settings.insert("BOUND".into(), "13".into());
+    mutant.trace = Some(Integer::from(14u64));
+    mutant.mutations = vec![("not(damaged)".into(), "true".into())];
+    let property = mutant_argv.iter_mut().find(|word| *word == "runSafety");
+    *property.unwrap() = RULE.into();
+    let unguarded = model.replacen(
+        ".contains(phase), not(damaged),",
+        ".contains(phase), true,",
+        1,
+    );
+    assert_ne!(unguarded, model);
+
+    let instance = |text: &str| hexdigest(text.as_bytes());
+    let wanted = [
+        (search, search_argv, &model, instance(&search_text)),
+        (mutant, mutant_argv, &unguarded, THIRTEEN_ACTIONS.to_owned()),
+        (reach, reach_argv, &model, instance(&reach_text)),
+    ];
+    let listed = ADDED.iter().filter(|case| case.family == FAMILY);
+    let listed: Vec<_> = listed.map(|case| case.name.as_str()).collect();
+    assert_eq!(listed, wanted.each_ref().map(|row| row.0.name.as_str()));
+    let generated = generated();
+    for (wanted, words, copy, digest) in &wanted {
+        let name = &wanted.name;
+        let case = generated.iter().find(|case| case.fields().name == *name);
+        let case = case.unwrap_or_else(|| panic!("no case {name}"));
+        assert_eq!(case.fields(), wanted, "{name}");
+        assert_eq!(&argv(case).unwrap(), words, "{name}");
+        let given = DISPATCH.inputs(case, &source()).unwrap();
+        let given: Vec<_> = given
+            .iter()
+            .map(|(file, text)| (file.as_str(), text))
+            .collect();
+        assert_eq!(given[0], ("suffix.qnt", *copy), "{name}");
+        assert_eq!((given.len(), given[1].0), (2, "case.qnt"), "{name}");
+        assert_eq!(&instance(given[1].1), digest, "{name}");
+    }
 }
 
 #[test]
@@ -617,7 +699,7 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         let twin = named(&generated, &format!("suffix-run-{run}-reached"));
         assert_eq!(twin.recipe, recipe.concat(), "{run}");
     }
-    assert_eq!((RUNS.len(), HANDOFF_RUNS.len()), (26, 4));
+    assert_eq!((RUNS.len(), HANDOFF_RUNS.len()), (24, 4));
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }
@@ -658,7 +740,7 @@ fn every_prefixed_violation_declares_the_states_its_trace_may_hold() {
                 f.trace.clone(),
             )
         })
-        .filter(|row| !crate::quint_check::names_tests::added(row.1))
+        .filter(|row| !added(row.1))
         .collect();
     for family in ["detect", "tenure", "suffix"] {
         assert!(

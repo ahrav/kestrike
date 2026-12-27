@@ -482,6 +482,7 @@ const MODELS: [(&str, &[&str]); 50] = [
             "HandoffCutIsExact",
             "HistoryNotReused",
             "InTenureCapacity",
+            "InstalledFollowsDamageRule",
             "NoConflict",
             "NoResurrection",
             "OneOwner",

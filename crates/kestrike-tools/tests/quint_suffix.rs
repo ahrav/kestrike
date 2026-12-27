@@ -25,6 +25,7 @@ use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
 const DOCUMENT: &str = include_str!("../src/quint_check/suffix_run_recorded.json");
+const ADDED: &str = include_str!("../src/quint_check/added_cases.json");
 const PROVENANCE: &str = r#"{
     "commit":"89124748728a9a149164b043544583082d89f2f3",
     "over":{
@@ -46,10 +47,11 @@ const PROVENANCE: &str = r#"{
         "quint/check.py":"8747df080ea10438b2836b802fe1524cc37038d0",
         "quint/suffix_check.py":"470c4c1ec6b82bcc86154e779538364ed708b53b",
         "quint/tenure_check.py":"58142041de519358e8daf0b15e22077888bfc561",
-        "quint/suffix.qnt":"54790127e25dac81b54c3fdfbb7812527b3c68bd"
-    }
+        "quint/suffix.qnt":"595c9d4c751043761bb51b78e593f4cc6ecd9d18"
+    },
+    "again":{"commit":"1ba2a22400fa86b6d2c43814276f426589a91692","paths":["quint/suffix.qnt"],"rows":"the digest of each case's copy of the model in every row, and in the roster row the cases that the model's change turned or took out","command":"each digest is the SHA-256 of the input text that the tool's `quint-check cases` lists for the case at commit; the roster row drops the twelve cases that the commit's runner no longer lists and gives each turned case the name, the BOUND and the case.qnt that the tool lists, and in the stand-in's output and the result the depth or the trace of the recipe's length plus one: seven runs, each with its twin, and the mutant cold-open-reloads-durable; every other part of each row stands as recorded"}
 }"#;
-const ROSTER_LEN: usize = 120;
+const ROSTER_LEN: usize = 108;
 const MAX_FILE: u64 = 1 << 20;
 const SHORT_REACH_PROBE: &str = "3d5af1fefb770ca0f200258f4b47a053f237363bc7401c3df4078a35c8891be0";
 const SHORT_REACH_CASE: &str = "suffix-run-tombLost-reached";
@@ -195,12 +197,18 @@ fn checked_rows(document: &Object) -> Result<&[Value], String> {
     let loaded = DISPATCH
         .load_cases(&top().join("quint"))
         .map_err(|e| e.to_string())?;
+    let listed = json::parse_unique(ADDED).unwrap();
+    let added: Vec<_> = array(field(object(&listed), "cases"))
+        .iter()
+        .map(|row| text(field(object(row), "name")))
+        .collect();
     let names: Vec<_> = loaded
         .cases()
         .iter()
         .map(|c| c.fields())
         .filter(|f| f.family == "suffix")
         .map(|f| f.name.as_str())
+        .filter(|name| !added.contains(name))
         .collect();
     if names.len() != ROSTER_LEN || !probe_names(object(&rows[0])).eq(names.iter().copied()) {
         return Err("suffix lane case roster differs".into());
@@ -768,7 +776,7 @@ fn rejects_wrong_provenance_missing_row_and_zero_executions() {
     );
     assert_eq!(
         replay(original, |_| Ok(None)),
-        Err("executed 0 suffix cases, expected 152".into())
+        Err("executed 0 suffix cases, expected 140".into())
     );
 }
 

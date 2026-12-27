@@ -4072,17 +4072,15 @@ write land and fails the ownership monitor's O1. Neither test establishes END
 for a command queued before the fence, and neither witnesses
 `run-deposedWrites`.
 
-The suffix model's `run-removeLostInsertRetained`, `run-sameLevelDamage` and
+The suffix model's `run-removeLostInsertRefused`, `run-sameLevelDamage` and
 `run-crossLevelDamage` have their outcomes unreached, and no conformance to the
-model is claimed for them. The model's `Retained` loses to a damaged certified
-block only the entries that depend on it, which is more than the ruled bound
-keeps: by the entry of 2026-12-16 of `docs/DECISIONS.md` that opens "A recovery
-that meets damage keeps the behavior that the code had on 2026-12-15", a
-damaged journal history refuses the load. The Rust warm load refuses the whole
-slot on any damaged suffix history. Its replay reads past the damaged block,
-and the load then installs nothing of what the replay found. The first two runs
-recover the entry that the damaged REMOVE removed, and the third the successor's
-entry on the reused unit; the refused load installs neither. The test
+model is claimed for them. Each ends in a state whose load the model refuses,
+which is the ruled bound: by the entry of 2026-12-16 of `docs/DECISIONS.md`
+that opens "A recovery that meets damage keeps the behavior that the code had
+on 2026-12-15", a damaged journal history refuses the load. The Rust warm load
+refuses the whole slot on any damaged suffix history. Its replay reads past the
+damaged block, and the load then installs nothing of what the replay found.
+The test
 `a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_member_of_the_cut`
 builds none of the three schedules. It damages one lone removal block, or the
 replacement block: the successor
@@ -4125,7 +4123,7 @@ These suffix runs and mutant have no witness:
 | `frontierBehindHole` | Needs a hole inside a landed suffix, which no test builds. |
 | `midRegion`, `logFull`, `chainABC`, `ringReuse`, `exhaustedSuccessor`, `staleUnit` | Each needs a checkpoint publish, an extension or a successor's own suffix appends, which belong to the owner's capture and suffix writer. |
 | `mutant-release-before-durable` | Varies a rule of that writer. The test `a_payload_unit_reused_before_its_removal_record_landed_leaves_a_retained_entry_unserved` writes the state it reaches as an injected end state. |
-| `removeLostInsertRetained`, `sameLevelDamage`, `crossLevelDamage` | Outcomes unreached, as stated above. |
+| `removeLostInsertRefused`, `sameLevelDamage`, `crossLevelDamage` | Outcomes unreached, as stated above. |
 
 The other mutants have no witness: each varies a model rule (the barrier, the
 fence's registrant set, the release of named rows, the refusal steps, the
@@ -4195,9 +4193,21 @@ checkpoint loads nothing, keeps no suffix and owes no entry, whatever the
 medium still holds under the earlier sessions, and it stays unnamed until the
 tenure's first publish. A cold tenure that is lost before that publish opens
 cold again.
-The model keeps `recover` on a damaged history beside the fallback, so both
-the fault-local load that `Retained` states and the whole-load refusal that
-the ruled bound accepts are in its scheduler. The fallback empties the durable
+`recover` takes no step on a named record's damaged history: the refused load
+installs nothing, the record stays, and the fallback is the successor's step.
+That is the whole-load refusal that the ruled bound accepts. The model holds it
+for the first of the code's three damage clauses, a first hole below a suffix's
+certified end. It reads a first hole ahead of a later valid block as a tail,
+where the code reads damage, and it has no block that passes its identity and
+crc checks and fails its content, the code's further clause. It also has no
+record that stays open at its suffix's end, which the code reads as damage too.
+For the code, three records show that a load with an unread journal block
+installs nothing and holds:
+`warm-load-installs-its-first-reads-alone-and-holds-where-a-second-read-differs`,
+`warm-attach-counts-what-each-corruption-row-installs-and-gives-up` and
+`failed-read-at-each-position-of-a-warm-attach-installs-nothing`.
+That hold is outside the model, since a held load changes no variable that a
+recovery reads. The fallback empties the durable
 evidence `Retained` reads, so a cold open is held to `DroppedNeverReturns`
 and loses the whole set by design. The refusal's other causes, the drop's
 conditions and the record's version are outside this model; the Rust tests
@@ -4217,9 +4227,10 @@ durable and certified, Y's block damaged and the host lost (9 steps), for
 seven turns of the free scheduler, and must reach its last turn; its witness
 `witnessWarmBehindDrop`, past the root, reaches a recovery behind a fallback
 that loads a nonempty set, entries of a cold tenure that published its first
-checkpoint, and `witnessColdAgain` reaches the second cold open of a cold
+checkpoint, `witnessColdAgain` reaches the second cold open of a cold
 tenure that acknowledged an entry and was lost before its first publish,
-with no entry loaded and none live.
+with no entry loaded and none live, and `witnessDamagedLoad` reaches a drop that
+gives up an entry whose own INSERT is whole on the medium.
 
 Capacity follows barrier-gated reuse (see the Preservation model): a tenure's
 LSNs lie below `min(floor, start) + J`, where `floor` is the settled cut, so LSN
@@ -4237,18 +4248,19 @@ whole records exclude their identity whatever the holes; inserts apply only
 up to each suffix's first hole, and the inserts behind it are named as
 dropped. The checkpoint is level 0 and each suffix its own later level: a
 later level's entry supersedes an earlier entry on its unit, and two entries
-of one level on a unit are both withheld. A hole below a suffix's certified
-end is damage, and the recovery raises each suffix's certified end to the
-blocks it read whole.
+of one level on a unit are both withheld. A hole from the cut to a suffix's
+certified end is damage, and such a history of a named record admits no recovery
+step. A recovery raises each suffix's certified end to the blocks it read whole.
 
 | Property | Guarantee |
 |---|---|
 | `OneOwner` | No two recovered entries own one payload unit or one key (P6). |
 | `ReplayReflectsCut` | A recovery loads only acknowledged entries, and every checkpoint entry it does not load is excluded by a whole tombstone or superseded by a later level (P5). |
 | `NoResurrection` | No recovered entry has a whole tombstone on the medium (FRONTIER). |
-| `RecoveredIntact` | A recovered entry's unit holds its own payload, unless the first or last block of one of its own tombstones was damaged. The ghost `tombAt` keeps the first and last block LSNs of every tombstone of an id, so a resurrected entry that the successor removes again keeps the exception its damaged tombstone grants, and damage to another record's block grants none. The ghost `damagedLsns` keeps the LSN of every block a fault damaged, so the exception survives a later landing that replaces the damaged block. The exception records damage and not its effect: it holds for an id from the first damage to the first or last block of any of its tombstones, a split tombstone that never became whole included. It holds per id, so a payload that a later removal of the same resurrected id released before its tombstone was durable falls under it too; the hold in `evict` and `replace` rules that release out, and no invariant checks the hold apart from `RecoveredIntact`. |
-| `Retained` | Every entry live at the last durable block recovers unless a whole tombstone excludes it, a later level superseded it after its removal, a block of its suffix before its insert is not intact on the medium, or a block of its own insert is not intact (R2, R3). |
-| `DroppedNeverReturns` | A recovery behind a fallback, the cold open first, loads no entry acknowledged before that fallback, so the cold open loads none at all (G3). `fallback-keeps-chain`, whose drop clears the checkpoint's entries and keeps its name, the cut and the chain, breaks it at the next open, which replays X's INSERT. `fallback-keeps-base`, whose drop keeps the checkpoint with its name and clears the chain, breaks `NoResurrection` at the next open, which loads X under its whole REMOVE: a removed key hits. |
+| `RecoveredIntact` | A recovered entry's unit holds its own payload, unless the first or last block of one of its own tombstones was damaged. Damage from the cut to its suffix's certified end refuses the load, so the exception speaks of a block at or above the certified end of an earlier tenure's suffix, behind that suffix's first hole: the model reads it as a tail, the recovery takes its step, and the removed entry can return. The search of `handoff-safety` holds such a return at its last turn, over the entry's own payload; no case reaches one over a later fill's payload, the state that needs the exception. The ghost `tombAt` keeps the first and last block LSNs of every tombstone of an id, so a resurrected entry that the successor removes again keeps the exception its damaged tombstone grants, and damage to another record's block grants none. The ghost `damagedLsns` keeps the LSN of every block a fault damaged, so the exception survives a later landing that replaces the damaged block. The exception records damage and not its effect: it holds for an id from the first damage to the first or last block of any of its tombstones, a split tombstone that never became whole included. It holds per id, so a payload that a later removal of the same resurrected id released before its tombstone was durable falls under it too; the hold in `evict` and `replace` rules that release out, and no invariant checks the hold apart from `RecoveredIntact`. |
+| `Retained` | Every entry live at the last durable block recovers unless a whole tombstone excludes it or a later level superseded it after its removal (R2, R3). It speaks of each recovery that takes its step; no damage excuses a loss, and what the drop behind a refused load gives up is the fallback's. |
+| `InstalledFollowsDamageRule` | A recovery takes its step only where no suffix that it replays holds a damaged or missing block from the cut to its certified end. The property reads the replay's own account of the damage and, apart from it, the blocks of the chain that the recovery kept. `installs-the-other-set`, whose recovery installs its load over the damage, breaks it. |
+| `DroppedNeverReturns` | A recovery behind a fallback, the cold open first, loads no entry acknowledged before that fallback, so the cold open loads none at all (G3). A drop that clears the checkpoint's entries and keeps its name, the cut and the chain returns nothing by itself, since the next open meets the same damage and is refused again; `fallback-keeps-chain`, whose next open also installs over the damage, breaks the property there by replaying X's INSERT. `fallback-keeps-base`, whose drop keeps the checkpoint with its name and clears the chain, breaks `NoResurrection` at the next open, which loads X under its whole REMOVE: a removed key hits. |
 | `UnnamedHoldsNothing` | A record that names no checkpoint holds no entry and no suffix. The shape the Rust refuses is a record with a suffix and no checkpoint, which this property excludes. `fallback-leaves-suffix`, whose drop clears the name and keeps the cut and the chain, breaks it at the fallback. |
 | `ColdOpenIsEmpty` | A cold open loads no entry and leaves none live. `cold-open-reloads-durable`, whose cold open loads the lost cold tenure's durable entries while the base and the chain stay empty, breaks it at the second cold open of `run-coldAgain`, where `DroppedNeverReturns` and `UnnamedHoldsNothing` hold. |
 | `NoConflict` | No two entries of one level claim a unit. |
@@ -4256,21 +4268,23 @@ blocks it read whole.
 | `InTenureCapacity` | The head and the reserved end stay at or below the capacity, and the capacity at or below `start + J`; `HistoryNotReused` covers the floor. |
 | `RefusalChangesNothing` | A refused append leaves the live set, the held units, the open block, the head and the reserved end unchanged. |
 | `UncertifiedBounded` | The head runs at most `UNCERTIFIED` blocks past the certified end, so the acknowledged records a replay could count as an unflushed tail stay bounded (P7, R9). |
-| `HandoffCutIsExact` | The recovery after a planned transfer loads exactly the membership at the withdrawal, the drain's checkpoint and its sealed suffix certified through the head, unless a fault damaged a block from the cut to the head and the replay reports damage (failover-completion FP-HAND-06, END). `prior`, the state the recovery started from, holds that membership and that head, which the transfer fixed. `transfer-before-certify`, `transfer-below-head`, whose transfer needs the certified end only at the durable end, and `transfer-unsealed`, whose mutations stop with a REMOVE in the open block, break it; so do `transfer-before-certify-reports-damage`, whose recovery reports damage where no fault damaged a block, and `handoff-damage-unreported`, whose recovery reports none after a fault damaged X's REMOVE. |
+| `HandoffCutIsExact` | The recovery after a planned transfer loads exactly the membership at the withdrawal, the drain's checkpoint and its sealed suffix certified through the head (failover-completion FP-HAND-06, END). Where a fault damaged a block from the cut to the head, the load is refused and the recovery takes no step. `prior`, the state the recovery started from, holds that membership, which the transfer fixed. `transfer-before-certify`, `transfer-below-head`, whose transfer needs the certified end only at the durable end, and `transfer-unsealed`, whose mutations stop with a REMOVE in the open block, break it; so does `handoff-damage-unreported`, whose recovery installs its load after a fault damaged X's REMOVE. |
 | `TransferAtCertifiedHead` | The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block (failover-completion FP-HAND-06). `transfer-at-durable-head`, whose transfer needs only the durable end at the head, breaks it at the transfer while X's durable REMOVE is uncertified, a state whose recovery still replays the REMOVE, and `transfer-with-open-block` breaks it at the transfer with X's REMOVE in the open block. |
 | `TransferFollowsPublish` | At the planned transfer the exit has published its checkpoint after fills stopped (the ghost `drainPublished`), and every block on the medium from the cut on holds REMOVE records alone: the drain's checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `transfer-before-publish`, whose mutations stop before the drain's publish, and `fill-after-stop`, whose fill is admitted after that publish, each leave X's INSERT above the cut and break it at the transfer. `transfer-on-earlier-publish`, whose mutations stop before the drain's publish under a checkpoint published before fills stopped, leaves X's REMOVE alone above that cut and breaks it at the transfer. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 120 cases. `UNCERTIFIED` is 4,
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 111 cases. `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `suffix-safety` checks
-`safety` under the free scheduler at `BOUND = 12`; each of the thirteen
-free-scheduler properties alone and the six witnesses run at `BOUND = 9`.
+`safety` under the free scheduler at `BOUND = 12`; each of the fourteen
+free-scheduler properties alone and the five witnesses run at `BOUND = 9`.
 `HandoffCutIsExact`, `TransferAtCertifiedHead` and `TransferFollowsPublish`
 have no case of their own: `handoff-safety` checks them within `safety` under
-`drainStep`, and the ten handoff mutants break them. The NO-SKIP and cross-level
-supersession hazards need 13 and 14 transitions, so the directed runs and
-mutants below cover them, each checked with `safety` over its whole recipe. Each run is a recipe checked with
+`drainStep`, and the nine handoff mutants break them. The NO-SKIP and cross-level
+supersession hazards need a damaged REMOVE whose unit a later INSERT took. No
+recovery takes its step over one from the cut to a certified end, and no case
+reaches a recovery over one past it, so neither rule has a mutant below, nor has
+`OneOwner` or `NoConflict`. Each run is a recipe checked with
 `safety` and its outcome, with `BOUND` the recipe length, beside a reach case
 that shows the recipe ends in a state holding the outcome. Each mutant
 replaces model text and must break its property first at the last step of its
@@ -4281,9 +4295,9 @@ recipe.
 | `run-tombLost` | A tombstone that never reached the medium leaves its entry recovered. |
 | `run-replaceOther` | A replacement on another unit whose second block never landed leaves the old entry and loses the new one. |
 | `run-replaceWhole` | The same replacement with both blocks durable installs the successor and excludes the predecessor. |
-| `run-removeLostInsertRetained` | A certified REMOVE X/1 followed by INSERT Y/1 and damage to the REMOVE's block: Y is dropped and named, X resurrects, the damage is accounted. |
-| `run-sameLevelDamage` | The same within one suffix: X and Y of one level, Y dropped behind the hole. |
-| `run-crossLevelDamage` | A predecessor's certified REMOVE block is damaged after the successor reused its unit: the successor's intact entry supersedes the resurrected one. |
+| `run-removeLostInsertRefused` | A certified REMOVE X/1 followed by INSERT Y/1 and damage to the REMOVE's block: the load of the named record is refused, with Y's block valid behind the damaged one. |
+| `run-sameLevelDamage` | The same within one suffix: X and Y of one level, over the empty checkpoint. |
+| `run-crossLevelDamage` | A predecessor's certified REMOVE block is damaged after the successor reused its unit: the successor certified no block of its own, and the load is refused for the predecessor's suffix in the chain. |
 | `run-splitCut` | A split record whose second block never landed applies nothing. |
 | `run-midRegion` | Replay starts at a cut inside the region; a tombstone above it excludes. |
 | `run-frontierBehindHole` | A whole tombstone behind a hole of its suffix excludes its entry. |
@@ -4295,24 +4309,19 @@ recipe.
 | `run-staleUnit` | A unit of the predecessor's range with no block of its LSN ends that suffix's tail. |
 | `run-publishAfterRecordedRemoval` | A pass publishes after a recorded REMOVE of its snapshot member; the replay from the pass's cut excludes the member and installs the fill that took its unit. |
 | `run-uncertifiedCap` | An eviction is refused at the certified end plus the cap and admitted after a certify. |
-| `run-damagedTombReused` | X resurrects through its damaged REMOVE over a later fill's payload, with the damage reported, and enters the successor's published cut, which puts the damaged block below the replay's start; a later tenure's landing replaces that block, and the two recoveries after the publish load X and report no damage, with the exception still granted by the ghost's record. |
-| `run-splitTombFirstDamaged` | A split REPLACE of X completes and is certified, a fill takes X's released unit, and the REPLACE's first block is damaged: X resurrects over the fill's payload with the damage reported. |
+| `run-splitTombFirstDamaged` | A split REPLACE of X completes and is certified, a fill takes X's released unit, and the REPLACE's first block is damaged: the load is refused. |
 | `run-splitTombLastDamaged` | The same with the REPLACE's second block damaged. |
-| `run-removedAgain` | X resurrects through its damaged REMOVE over a fill that took its unit; the successor removes X again, seals that REMOVE and loses its host before the block lands, and the next recovery resurrects X once more, with both tombstones on record and the first one damaged. |
 | `run-coldFallback` | X and Y are durable and certified and Y's block is damaged: the successor drops the checkpoint, the cut and the chain, and the next incarnation opens cold, loads nothing, X's intact INSERT included, and reports no damage. |
 | `run-coldFallbackRemovedKey` | The dropped checkpoint held X, whose REMOVE is whole on the medium above the dropped cut, beside Y's damaged INSERT: the cold open loads neither. |
 | `run-coldThenWarm` | The cold tenure inserts an entry of its own and publishes its first checkpoint, and the recovery after its host loss loads exactly that entry. |
-| `run-coldAgain` | The cold tenure's entry is durable in its block and the host is lost before the tenure's first checkpoint: the record names none, and the next incarnation opens cold and loads nothing. |
+| `run-coldAgain` | The cold tenure's entry is durable and certified, a fault damages its block, and the host is lost before the tenure's first checkpoint: the record names none, so the damage refuses no load, and the next incarnation opens cold and loads nothing. |
 | `run-fallBackUnnames` | The fallback's one write leaves the record with no checkpoint name, no entry and no suffix, its cut at the reserved end. |
 
 | Mutant | Breaks |
 |---|---|
-| `skip-holes` | `NoConflict`: the insert behind a hole and the resurrected entry claim one unit at one level. |
-| `blind-skip` | `OneOwner`: hole skipping with no ownership check loads two owners of one unit. |
 | `partial-record` | `Retained`: a REPLACE cut by a hole excludes its old identity from its first block alone. |
 | `no-exclusion` | `NoResurrection`: no record excludes. |
 | `frontier-before-hole` | `NoResurrection`: exclusions stop at a suffix's first hole. |
-| `withhold-across-levels` | `Retained`: every shared unit withholds all its owners, so the successor's intact entry is lost. |
 | `wrap-before-floor` | `HistoryNotReused`: a capacity that ignores the history below the start lets a landing replace a block the replay needs. |
 | `rebase-past-start` | `InTenureCapacity`: a publish raises the capacity past the start plus `J`. |
 | `recover-installs-nothing` | `ReplayReflectsCut`: a recovery loads nothing, so a checkpoint entry with no tombstone and no later owner is lost. |
@@ -4320,13 +4329,11 @@ recipe.
 | `refusal-writes` | `RefusalChangesNothing`: a refusal empties the live set. |
 | `release-before-durable` | `RecoveredIntact`: a unit released at the append is reused while the tombstone is unflushed. |
 | `release-beside-damage` | `RecoveredIntact`: the same early release with damage to the block before the lost one-block REMOVE, which grants that tombstone no exception. |
-| `tomb-first-block-unread` | `RecoveredIntact`: an exception that reads a tombstone's last block alone refuses `splitTombFirstDamaged`. |
-| `tomb-last-block-unread` | `RecoveredIntact`: an exception that reads a tombstone's first block alone refuses `splitTombLastDamaged`. |
-| `forgets-damaged-tombstone` | `RecoveredIntact`: a ghost that keeps only an id's latest tombstone refuses `removedAgain`, whose second REMOVE hides the damaged first one. |
+| `installs-the-other-set` | `InstalledFollowsDamageRule`: a recovery installs its load over the damaged block of X's certified REMOVE. |
 | `cut-at-publish` | `RecoveredIntact`: a pass's cut taken at its publication instead of its start skips the recorded REMOVE of its snapshot member. |
 | `cap-skipped` | `UncertifiedBounded`: an append past the certified end plus the cap is admitted. |
 | `fallback-keeps-base` | `NoResurrection`: a fallback that keeps the checkpoint with its name and clears the chain lets the next open load X under its whole REMOVE. |
-| `fallback-keeps-chain` | `DroppedNeverReturns`: a fallback that clears the checkpoint's entries and keeps its name, the cut and the chain lets the next open replay X's INSERT. |
+| `fallback-keeps-chain` | `DroppedNeverReturns`: a fallback that clears the checkpoint's entries and keeps its name, the cut and the chain, with a next open that installs over the damage, lets that open replay X's INSERT. |
 | `fallback-leaves-suffix` | `UnnamedHoldsNothing`: a fallback that clears the checkpoint's name and keeps the cut and the chain leaves a record with a suffix and no checkpoint. |
 | `cold-open-reloads-durable` | `ColdOpenIsEmpty`: a cold open that loads the lost cold tenure's durable entries serves an entry that no checkpoint and no suffix holds. |
 
@@ -4344,13 +4351,12 @@ outgoing owner's same-host restart after a refused or unknown transfer, is
 `safety` with `drainStep` for ten turns after X's block is durable and
 certified and must reach its last turn, and its three witnesses, each after
 that prefix, reach a recovery after a transfer that loads a nonempty
-membership, one that reports damage and one that reports none and excludes
-an entry by a REMOVE of the sealed suffix. That search takes every action of
-`drainStep`. It reaches no transfer with a capture pass in flight, since
-fills stop only with none, and no recovery after a transfer that replays an
-earlier tenure's suffix, since the drain's publish drops the chain below its
-cut; within its bound every damage report after a transfer comes with a
-membership that differs from the withdrawal's. The recovery reads the record's
+membership, a transferred history whose load is refused for damage, and a
+recovery that excludes an entry by a REMOVE of the sealed suffix. That search
+takes every action of `drainStep`. It reaches no transfer with a capture pass
+in flight, since fills stop only with none, and no recovery after a transfer
+that replays an earlier tenure's suffix, since the drain's publish drops the
+chain below its cut. The recovery reads the record's
 checkpoint, cut and suffix chain as the drain left them: the tenure model's
 transfer write keeps them, a premise no Quint case checks and the transfer
 writer's Rust tests carry.
@@ -4358,7 +4364,7 @@ writer's Rust tests carry.
 | Case | Outcome |
 |---|---|
 | `run-handoffCutExact` | The transfer follows the drain's publish and a certify through the head: the recovery loads exactly the membership at the withdrawal. |
-| `run-handoffCutDamageReported` | A block of the sealed suffix below the certified end is damaged after the transfer: the replay reports the damage, the one exception the property admits. |
+| `run-handoffCutDamageRefused` | A block of the sealed suffix below the certified end is damaged after the transfer: the load of the named record is refused. |
 | `run-handoffLostDuringDrain` | The host is lost after the drain's publish: the successor recovers as after any host loss. |
 | `run-handoffResumeAdmitsFill` | A planned exit resumes before the transfer and admits a fill again. |
 | `mutant-transfer-before-certify` | Breaks `HandoffCutIsExact`: the transfer ignores the certified end, the fence ends X's pending REMOVE, and X resurrects. |
@@ -4369,8 +4375,7 @@ writer's Rust tests carry.
 | `mutant-transfer-before-publish` | Breaks `TransferFollowsPublish`: mutations stop before the drain's publish, and X's INSERT lies above the cut at the transfer. |
 | `mutant-transfer-on-earlier-publish` | Breaks `TransferFollowsPublish`: mutations stop before the drain's publish under a checkpoint published before fills stopped, so X's REMOVE alone lies above the cut and the transfer follows no publish of the exit. |
 | `mutant-fill-after-stop` | Breaks `TransferFollowsPublish`: a fill admitted after the drain's publish leaves its INSERT above the cut at the transfer. |
-| `mutant-transfer-before-certify-reports-damage` | Breaks `HandoffCutIsExact`: X resurrects under a damage report with no damaged block. |
-| `mutant-handoff-damage-unreported` | Breaks `HandoffCutIsExact`: a fault damages X's REMOVE after the transfer and the recovery reports no damage. |
+| `mutant-handoff-damage-unreported` | Breaks `HandoffCutIsExact`: a fault damages X's REMOVE after the transfer and the recovery installs its load, X among it. |
 
 The model states and does not establish END, DURABLE and NEW-EXCLUSION, as
 the preservation model does. The model's atomic publish captures and
@@ -4384,13 +4389,15 @@ unit is held until its tombstone's block completes and is then reusable by
 the same tenure; the model has no quarantine for a stale payload attempt, so
 that rule rests on the preservation model's barrier and on the record format's
 identity check at the hit. Unlike the preservation model, journal blocks may
-be damaged here: a damaged certified tombstone resurrects its entry, which may
-sit on a unit a later fill of its own level took; that entry's checked bytes
-then fail the hit's identity check, a safe miss, and `RecoveredIntact` names
-that one exception. The model's `recover` installs its load whatever the
-damage, and the Rust `SuffixReport::installable` is false for a load with a
-damage hole, so `Retained` and the `RecoveredIntact` exception describe the
-entries a replay computes. The model's recovery replays every suffix of the
+be damaged here. From the cut to a certified end the damage refuses the load:
+`recover` takes no step, as the Rust `SuffixReport::installable` is false for a
+load with a damage hole. At or above the certified end of an earlier tenure's
+suffix, behind that suffix's first hole, the model reads the damage as a tail.
+A tombstone damaged there resurrects its entry, which may sit on a unit a later
+fill took; that entry's checked bytes then fail the hit's identity check, a safe
+miss, and `RecoveredIntact` names that one exception. The code refuses the first
+load over such a suffix, whose hole stands ahead of a landed block.
+The model's recovery replays every suffix of the
 chain from the cut. The Rust replay reads a suffix that a later session's
 recorded suffix follows below its certified end and no further, so the two
 apply the same records only where a tenure's blocks land in LSN order, no
@@ -4562,7 +4569,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
 | 2. At a successor's drop of the refused checkpoint, which follows its fence of every coverage page and writes none, that tenure's coverage covers every acknowledged invalidation (catalog entry G3 of the cold fallback's specification) | `join-coverage-preserve-safety` (`DropCovered`, `AcksAgree`); reach `witnessFallbackKeepsAcked`; mutant `fallback-before-page-fence` | new: coverage with preservation's fallback; the cold incarnation's own fences and fills need a third coverage tenure and are outside this instance |
 | 3. The possibly named set under exact-version Publishes and Confirms, unknown outcomes, shrink and slot quarantine | `prefix-safety`, `prefix-run-cxA2f`, `prefix-run-confirmExact`, `prefix-mutant-shrink-ignores-later`, `prefix-mutant-timeout-frees-slot` | prefix alone |
 | 3. Payload, row and tombstone-block quarantine, barrier-gated reuse, release of rows and of tombstone blocks below the new cut only at a settling acknowledgment, and one owner per unit | `preserve-safety` (`Partition`, `FreeUnexposed`, `CutsOwned`), `preserve-run-releaseReuse`, `preserve-run-journalWrap`, `preserve-mutant-release-named-rows`, `preserve-mutant-shrink-drops-named`, `preserve-mutant-reuse-after-grace` | preservation, Publish-only shrink: cited, discharged at that abstraction |
-| 3. One owner per recovered unit and key in a replay | `suffix-OneOwner`, `suffix-mutant-blind-skip` | suffix alone: cited |
+| 3. One owner per recovered unit and key in a replay | `suffix-OneOwner`, with no mutant of its own | suffix alone: cited |
 | 3. Log and slot accounting within their typed domains | `saturation-inductive-log`, `saturation-inductive-slots` | saturation, each part alone |
 | 3. The floor rises only at a success that settles the set, so no block at or above a cut the store names or may still commit is reused, with Confirms and unknown outcomes | `join-prefix-saturation-safety` (`FloorBelowReachable`, `ReachableHistoryIntact`, prefix's `NoStaleLoad`); reach `witnessReuseAfterSettle`, `witnessConfirmSettles`, `witnessPendingKeepsFloor`, `witnessUnknownNamedRecovered`; mutants `floor-on-unknown-outcome`, `floor-at-capture` | new: prefix with saturation's log |
 

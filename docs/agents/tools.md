@@ -800,11 +800,13 @@ which changed behind the document's `commit`, it gives the changed model's blob,
 A recording whose header holds `again` took the rows it names over a later tree: each path of
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
-document that holds its text. In `quint_check/traces_recorded.json`,
-`quint_check/standbys/native_recorded.json`, `quint_check/standbys/tables_recorded.json`,
+document that holds its text. In `quint_check/traces_recorded.json`, `quint_check/join_recorded.json`,
+`quint_check/join_cli_recorded.json`, `quint_check/standbys/native_recorded.json`,
+`quint_check/standbys/tables_recorded.json`,
 `quint_check/standbys/writer_recorded.json` and `tests/quint_check_command_recorded.json` the header's
 `again` is a list of such objects, one for each set of rows the recording took over a later tree, and each
-member named here reads for each object of the list. The tenure model, whose restart takes the resume of a
+member named here reads for each object of the list. The two join recordings name the commit of each
+entry and no blob. The tenure model, whose restart takes the resume of a
 first acquisition and whose takeover fences every host other than the successor, and its 21 replay traces
 were laid this way under the tenure rows of
 `traces_recorded.json` and every row of `tests/quint_tenure_replay_recorded.json`. The rows
@@ -817,6 +819,11 @@ laid this way under five recordings: the 44 input rows of `coverage_recorded.jso
 `the-join-family-runs-a-case` of `tests/quint_check_command_recorded.json`. Each row took the SHA-256
 of its copy of the model from the tool's `quint-check cases` at that commit, the two command rows the
 copy's byte length as well, and each keeps every other part of its first record.
+The suffix model whose recovery takes no step over a history damaged from the cut to a certified end was laid
+this way under four recordings: 17 case rows of `suffix_recorded.json`, which keeps its other rows and the blob
+they were taken over, every row of `suffix_run_recorded.json`, the model's pin and 13 rows of `join_recorded.json`
+and 29 rows of `join_cli_recorded.json`. The rows of the twelve cases that left the family with that change are
+out of the first two.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in

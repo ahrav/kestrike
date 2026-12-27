@@ -190,6 +190,9 @@
 {"family": "detect", "name": "detect-safety-restart-after-declared", "after": "detect-mutant-declared-kept-on-healthy"},
 {"family": "detect", "name": "detect-mutant-empty-window-declares-behind-reattempt", "after": "detect-safety-restart-after-declared"},
 {"family": "join", "name": "join-coverage-preserve-mutant-acknowledged-entry-stays-live", "after": "join-coverage-preserve-mutant-fallback-before-page-fence"},
-{"family": "preserve", "name": "preserve-mutant-total-eviction-behind-a-fenced-crash", "after": "preserve-mutant-total-eviction"}
+{"family": "preserve", "name": "preserve-mutant-total-eviction-behind-a-fenced-crash", "after": "preserve-mutant-total-eviction"},
+{"family": "suffix", "name": "suffix-InstalledFollowsDamageRule", "after": "suffix-ColdOpenIsEmpty"},
+{"family": "suffix", "name": "suffix-mutant-installs-the-other-set", "after": "suffix-mutant-release-beside-damage"},
+{"family": "suffix", "name": "suffix-fallback-reach-witnessDamagedLoad", "after": "suffix-fallback-reach-witnessColdAgain"}
 ]
 }
