@@ -435,3 +435,43 @@ fn an_entry_of_the_proxy_listing_without_the_proxy_member_refuses_the_read() {
         Err(EniError::Neighbor(HOP))
     );
 }
+
+/// A proxy entry refuses its hop whether or not the hop already holds a
+/// MAC: a hop that the first read of a resolution resolved is refused by
+/// the proxy entry a later read lists for it, in the proxy listing and,
+/// with the member on the hop's own entry, in the ordinary one. The later
+/// read runs for the second hop, which the resolution solicits.
+#[test]
+fn a_proxy_entry_refuses_a_hop_that_an_earlier_read_resolved() {
+    let own = table(&[reachable()]);
+    let gateway = Ipv4Addr::new(10, 0, 1, 1);
+    // One listing's command line, what the first read prints for it and what each read behind
+    // it prints. The other listing comes from the fixture's tables.
+    let scripts = [
+        (
+            READ[0],
+            "[]\n".to_owned(),
+            json(&table(&[Entry::at("10.0.1.9").flag("proxy")])),
+        ),
+        (
+            READ[1],
+            json(&own),
+            json(&table(&[reachable().flag("proxy")])),
+        ),
+    ];
+    for (line, first, later) in scripts {
+        let fixture = Fixture::new(512);
+        fs::write(fixture.root.join("neigh/ens6"), &own).unwrap();
+        let kernel = FakeKernel::new(&fixture.host);
+        let once = VecDeque::from([Some(first)]);
+        kernel.queued.borrow_mut().insert(line.to_owned(), once);
+        (kernel.outputs.borrow_mut()).insert(line.to_owned(), Some(later));
+        let eni = fixture.host.resolve_eni(&FakeMetadata::new(), ENI).unwrap();
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[HOP, gateway]),
+            Err(EniError::Neighbor(HOP)),
+            "{line}"
+        );
+        assert_eq!(*kernel.solicits.borrow(), ["10.0.1.1 dev ens6"], "{line}");
+    }
+}

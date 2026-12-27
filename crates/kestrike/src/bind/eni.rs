@@ -1790,13 +1790,16 @@ impl Host {
 
 /// Reads every proxy entry on `netdev`, then every neighbor entry on it in
 /// any state (`nud all`), no earlier than `at`, and updates each unresolved
-/// hop of `hops` from its entries. Both listings come from one
+/// hop of `hops` from its ordinary entries. Both listings come from one
 /// `ip IP_NEIGHBORS` as JSON and are read as members, in the closed form
 /// of [`listing`]: a name that holds a space or spells a word of the tool
 /// is one string of one member. `ip` lists proxy entries only for
 /// `neigh show proxy`, so that listing
 /// runs first in the same batch: a hop with a proxy entry refuses before an
-/// ordinary entry could resolve it. A hop absent from both listings stays
+/// ordinary entry could resolve it, and a proxy entry that a later read of
+/// the same resolution lists refuses a hop an earlier read resolved. A
+/// proxy entry added behind the resolution's last read is not seen. A hop
+/// absent from both listings stays
 /// unresolved, as does one whose
 /// entry is `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or in the
 /// kernel's state zero, `NONE`, for which `ip` prints no `state` member. A
@@ -1830,20 +1833,22 @@ fn read_neighbors(
     let entries = listing::neighbors(&entries, netdev).map_err(|_| unreadable())?;
     for entry in proxies.iter().chain(&entries) {
         let address = entry.address;
-        let Some(hop) = hops
-            .iter_mut()
-            .find(|hop| hop.address == address && hop.mac.is_none())
-        else {
+        let Some(hop) = hops.iter_mut().find(|hop| hop.address == address) else {
             continue;
         };
         let refused = || EniError::Neighbor(address);
+        // A proxy entry refuses its hop whether or not an earlier entry, or an earlier read of
+        // the same resolution, gave the hop its MAC.
+        if entry.proxy {
+            return Err(refused());
+        }
+        if hop.mac.is_some() {
+            continue;
+        }
         let mac = match entry.link_address {
             Some(text) => Some(parse_mac(text).ok_or_else(refused)?),
             None => None,
         };
-        if entry.proxy {
-            return Err(refused());
-        }
         hop.stale = false;
         // An entry with no `state` member is in the kernel's state zero, `NONE`. One whose member
         // holds no word is in a state the tool names none for, and refuses with every other count
