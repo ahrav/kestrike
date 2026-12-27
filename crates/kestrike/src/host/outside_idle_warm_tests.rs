@@ -12,11 +12,12 @@ const LIFE_MS: u32 = 3_600_000;
 const SETTLE: u64 = 8_000;
 const QUIET: u64 = 4_000;
 const LARGE_UNITS: u64 = 63;
+const FILLER_UNITS: u64 = 20;
 
 fn object_of(index: u32) -> Vec<u8> {
     let len = match index {
         LARGE => LARGEST,
-        index if FILLERS.contains(&index) => 19 * IO_UNIT - 64,
+        index if FILLERS.contains(&index) => (FILLER_UNITS as usize - 1) * IO_UNIT - 64,
         _ => 1024,
     };
     let mut bytes = vec![0x5A_u8; len];
@@ -57,6 +58,12 @@ fn rested(round: &Round<'_, '_>) -> bool {
         .storage
         .with_suffix(|log| (log.idle(), log.head(), log.durable()));
     matches!(log, Ok((true, head, durable)) if head == durable)
+}
+
+fn beyond_one_unit(snap: &Snap) -> Option<u64> {
+    PAYLOAD
+        .checked_sub(snap.free)?
+        .checked_sub(snap.members as u64)
 }
 
 fn pool() -> (Config, Plan) {
@@ -289,14 +296,20 @@ fn an_idle_warm_tenure_whose_free_run_covers_its_largest_resident_evicts_nothing
     let mut members = 0;
     for _ in 0..3 {
         let idle = idle_tenure(&config, &plan, &mut volume, false);
-        seen.push((idle.first.longest >= LARGE_UNITS, idle.end.evicted));
+        let first = idle.first;
+        seen.push((
+            beyond_one_unit(&first),
+            first.longest >= LARGE_UNITS,
+            idle.end.evicted,
+        ));
         members = idle.end.members as u64;
     }
     assert_eq!(
         seen,
-        vec![(true, 0); 3],
-        "at each load the longest free run covers the largest resident's {LARGE_UNITS} units, and the idle \
-         tenure evicts nothing"
+        vec![(Some(LARGE_UNITS - 1), true, 0); 3],
+        "at each load the residents take {} units beyond one each, which the object of {LARGE_UNITS} units \
+         alone accounts for, the longest free run covers that object, and the idle tenure evicts nothing",
+        LARGE_UNITS - 1
     );
     assert_eq!(
         answered(&config, &plan, &volume),
@@ -311,18 +324,26 @@ fn an_idle_warm_tenure_evicts_no_more_units_than_the_run_its_load_keeps_and_take
     let bound = delta_blocks(&plan.layout());
     let idle = idle_tenure(&config, &plan, &mut volume, true);
     let first = idle.first;
+    let scripted = LARGE_UNITS - 1 + FILLERS.len() as u64 * (FILLER_UNITS - 1);
     assert_eq!(
         (
+            beyond_one_unit(&first),
             stopped.kept,
             stopped.free >= stopped.low,
             first.longest < LARGE_UNITS
         ),
-        (1, true, true),
-        "premise: the stopped tenure kept a run of one unit with its free units at the low-unit mark, and the \
-         load finds a longest free run of {} units under its largest resident's {LARGE_UNITS}",
+        (Some(scripted), 1, true, true),
+        "premise: the load's residents take {scripted} units beyond one each, which the object of \
+         {LARGE_UNITS} units and the {} of {FILLER_UNITS} account for; the stopped tenure kept a run of one \
+         unit with its free units at the low-unit mark; and the load finds a longest free run of {} units",
+        FILLERS.len(),
         first.longest
     );
-    let blocks = idle.end.head - stopped.head;
+    let blocks = idle
+        .end
+        .head
+        .checked_sub(stopped.head)
+        .expect("the suffix log's head only rises");
     assert_eq!(
         (idle.end.units <= LARGE_UNITS, blocks < bound, idle.probe),
         (true, true, Some(UploadOutcome::Published)),
