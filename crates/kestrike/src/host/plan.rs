@@ -243,7 +243,8 @@ const VOLUME: [&str; 1] = ["volume_bytes"];
 const KEYS: [&str; 1] = ["keys_max"];
 /// The key the largest object's extents are counted from.
 const OBJECT: [&str; 1] = ["object_bytes"];
-/// The two keys the layout's entry cap is counted from, a key's entries times the keys.
+/// The two keys the layout's entry cap is counted from: an entry for each extent of each key, and the spare
+/// beside them.
 const ENTRIES: [&str; 2] = ["keys_max", "object_bytes"];
 /// The key the reservation pool is sized from: its buffers hold a report with a row for each registrant. Its
 /// count is the command reserve, which no key of the configuration states, so a refusal of that count names no
@@ -280,9 +281,9 @@ const ENGINE_BUDGET: usize = 1 << 28;
 /// What a refusal at the engine budget says behind the budget's own words: which keys lower the charge, and
 /// what a workload needs that needs them as they are.
 const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; the charge grows with the entry \
-    cap, `keys_max` times one more than the extents of `object_bytes` and its metadata, and with the units of \
-    `volume_bytes`, so fewer keys, an `object_bytes` of fewer extents or a smaller `volume_bytes` lower it, and \
-    a workload that needs all three as they are needs more than one owner";
+    cap, `keys_max` times the extents of `object_bytes` and its metadata and a spare beside them, and with the \
+    units of `volume_bytes`, so fewer keys, an `object_bytes` of fewer extents or a smaller `volume_bytes` lower \
+    it, and a workload that needs all three as they are needs more than one owner";
 /// The length of a maintenance buffer and of a packet receive buffer, a multiple of the record's chunk length.
 const BUFFER_BYTES: u32 = 16_384;
 const CHUNK: u32 = 8192;
@@ -396,14 +397,45 @@ pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
     Ok((cpus, owner))
 }
 
-/// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: [`SLOTS`] checkpoint
-/// slots for the entry cap and, beyond them, a delta block for each of [`CHANGES_A_KEY`] changes a key, held
-/// between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's unit. The rounding adds three blocks for
-/// every sizing: the slots end one unit past a multiple of the root's four, and the blocks asked are a multiple
-/// of four.
-fn layout(keys: u64, largest: u64) -> Result<Layout, String> {
-    let extents = largest.div_ceil(EXTENT_PAYLOAD) + 1;
-    let cap = (keys.checked_mul(extents)).ok_or("the entry cap passes its type")?;
+/// The units of one whole extent: its payload's and its record's first.
+const EXTENT_UNITS: u64 = EXTENT_PAYLOAD / IO_UNIT as u64 + 1;
+
+/// The object slots a layout holds beyond one for each extent of each key, for a largest object of `extents`
+/// extents under an endpoint whose cap admits `puts` PUTs at once. They are the slots that can be out beside
+/// the keys' own while a PUT is admitted, and one that stays free:
+///
+/// - one for each PUT of the cap, which holds the slot of its fill;
+/// - one for each unit the retired allowance can hold, `puts` charges of an object of whole extents: an object
+///   that is retired and not yet returned holds its slot and a unit or more, and a fill is admitted only while
+///   the retired units lie under the allowance;
+/// - one for each unit the allowance for expired objects can hold, [`REQUESTS`] charges and one more: an
+///   expired object is retired against that allowance while it has room, and holds its slot as the others do.
+///
+/// The two allowances are the storage's watermarks, which [`watermarked`] sets from the same counts over the
+/// charge of the largest object the storage admits, so each term here is its allowance or more. The storage's
+/// free-slot floor is the slots the keys do not take at a slot a key, this spare among them, and the PUTs of
+/// the cap, so maintenance holds the objects at rest to the keys less those PUTs whatever the spare. A sizing
+/// of fewer keys than the spare holds a second slot for each key and no more. `None` where a term passes its
+/// type.
+fn spare(keys: u64, extents: u64, puts: u32) -> Option<u64> {
+    let puts = u64::from(puts);
+    let charge = extents.checked_mul(EXTENT_UNITS)?;
+    let allowances = (puts.checked_add(u64::from(REQUESTS) + 1)?).checked_mul(charge)?;
+    let out = (allowances.checked_add(puts))?.checked_add(1)?;
+    Some(keys.min(out))
+}
+
+/// The volume record's layout for `keys` keys whose largest object holds `largest` bytes, under an endpoint
+/// whose cap admits `puts` PUTs at once: [`SLOTS`] checkpoint slots for the entry cap, an entry for each extent
+/// of each key and the [`spare`] beside them, and, beyond the slots, a delta block for each of
+/// [`CHANGES_A_KEY`] changes a key, held between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's
+/// unit. The rounding adds three blocks for every sizing: the slots end one unit past a multiple of the root's
+/// four, and the blocks asked are a multiple of four.
+fn layout(keys: u64, largest: u64, puts: u32) -> Result<Layout, String> {
+    let extents = largest.div_ceil(EXTENT_PAYLOAD);
+    let cap = (keys.checked_mul(extents))
+        .and_then(|cap| cap.checked_add(spare(keys, extents, puts)?))
+        .ok_or("the entry cap passes its type")?;
     let entries = u32::try_from(cap).map_err(|_| "the entry cap passes its type")?;
     let floor = prefix_floor(SLOTS, cap).ok_or("the entry cap has no prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "the slot's units pass their type")?;
@@ -560,8 +592,8 @@ fn owner(endpoint: u32) -> OwnerConfig {
 ///
 /// The storage configuration's refusal in its constructor's words, a floor above the placeable ceiling and a
 /// free-slot floor that leaves no slot among them, and the plan's words for a term that passes its type, which
-/// the plan's own call does not reach, since its slots are twice its keys or more, and for a sizing that keeps
-/// no object of that size at rest.
+/// the plan's own call does not reach, since its slots are its keys and their spare or more, and for a sizing
+/// that keeps no object of that size at rest.
 fn watermarked(
     mut config: StorageConfig,
     keys: usize,
@@ -697,7 +729,9 @@ impl Plan {
         let largest = (body.ok()).and_then(|body| Some((body, body.checked_add(METADATA_CAP)?)));
         let (body, largest) =
             largest.ok_or_else(|| typed(&OBJECT, "the largest object passes its type"))?;
-        let layout = layout(config.keys_max, largest as u64).map_err(refused(&ENTRIES))?;
+        let caps = owner(config.endpoint);
+        let layout =
+            layout(config.keys_max, largest as u64, caps.put.puts).map_err(refused(&ENTRIES))?;
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
@@ -750,7 +784,6 @@ impl Plan {
             reader_limit: 2,
             volume,
         };
-        let caps = owner(config.endpoint);
         let storage = watermarked(storage, keys, caps.put.puts).map_err(&sizing)?;
         let index = index(&storage).map_err(&sizing)?;
         let charges = StorageCharges::of(&storage, Some(&index));
