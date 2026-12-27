@@ -1,5 +1,6 @@
 use crate::failover::records::Host;
 use crate::failover::report::{RecordedRole, VolumeEntry};
+use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, InstanceState};
 use crate::failover::zone_loop::plan::{Step, Survey, Unit};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
@@ -1698,10 +1699,14 @@ const STALLED: (ShardState, Option<Blocker>) =
     (ShardState::Protected, Some(Blocker::StandbyStalled));
 const DUE: usize = 16;
 
-fn lost(survey: &Survey, host: Host) -> bool {
+fn reads(survey: &Survey, host: Host, verdict: HostEvidence) -> bool {
     let view = survey.observation().zone.as_ref().unwrap();
     let seen = view.hosts.iter().find(|seen| seen.entry.host == host);
-    seen.is_some_and(|seen| seen.verdict == HostEvidence::Lost)
+    seen.is_some_and(|seen| seen.verdict == verdict)
+}
+
+fn lost(survey: &Survey, host: Host) -> bool {
+    reads(survey, host, HostEvidence::Lost)
 }
 
 fn until_lost(cell: &mut Cell, owner: Host) {
@@ -1751,10 +1756,25 @@ fn list(cell: &mut Cell, host: Host, state: InstanceState) {
     listed.unwrap().state = state;
 }
 
+fn direct(cell: &mut Cell, version: u64, retired: &[Host]) {
+    let mut listing = super::directory::listing(cell.fixture.hosts, cell.fixture.shards);
+    listing.version = version;
+    for host in retired {
+        listing.hosts[host.get() as usize - 1].state = DirectoryState::Retired;
+    }
+    cell.fixture.listing = Some(listing);
+}
+
+fn surveyed(cell: &mut Cell) -> Survey {
+    let survey = cell.survey();
+    cell.now_us += 10 * super::observe::S;
+    survey
+}
+
 #[test]
 fn a_nomination_a_returned_owner_a_changed_record_and_a_new_loop_each_start_the_wait_anew() {
     type Act = fn(&mut Cell, Host, Host);
-    let acts: [(&str, Act); 4] = [
+    let acts: [(&str, Act); 7] = [
         ("nomination", |cell, _, standby| {
             cell.ends = false;
             nominated_tick(cell, standby, FRESH_US);
@@ -1775,6 +1795,38 @@ fn a_nomination_a_returned_owner_a_changed_record_and_a_new_loop_each_start_the_
             cell.restart();
             until_lost(cell, owner);
         }),
+        ("lost standby", |cell, _, standby| {
+            cell.lose(standby.get());
+            let gone = (0..40).any(|_| lost(&surveyed(cell), standby));
+            assert!(gone, "the standby reads lost");
+            list(cell, standby, InstanceState::Running);
+            cell.silent.retain(|silent| *silent != standby.get());
+            let back = (0..4).any(|_| reads(&cell.tick().0, standby, HostEvidence::Live));
+            assert!(back, "the standby reads live");
+        }),
+        ("suspecting standby", |cell, _, standby| {
+            cell.fixture.suspects.insert(standby.get(), 1);
+            let suspecting = (ShardState::Protected, Some(Blocker::SelfSuspect));
+            assert_eq!(rows(cell, 1), [suspecting]);
+            cell.fixture.suspects.clear();
+            cell.tick();
+        }),
+        ("quorum unreachable", |cell, owner, standby| {
+            let hosts = (1..=cell.fixture.hosts).map(crate::failover::sim::host);
+            let others: Vec<Host> = hosts
+                .filter(|host| ![owner, standby].contains(host))
+                .collect();
+            direct(cell, 2, &others);
+            for &other in &others {
+                list(cell, other, InstanceState::Terminated);
+            }
+            let unreachable = (ShardState::Protected, Some(Blocker::QuorumUnreachable));
+            assert_eq!(state_of(surveyed(cell).plan(), 1), unreachable);
+            for &other in &others {
+                list(cell, other, InstanceState::Running);
+            }
+            cell.tick();
+        }),
     ];
     for (name, act) in acts {
         let (mut cell, owner, standby) = orphaned();
@@ -1792,6 +1844,20 @@ fn an_ended_attach_of_the_owner_ends_the_wait() {
     assert!(cell.volume(1).ended(owner));
     let read = rows(&mut cell, 2 * DUE);
     assert!(!read.contains(&STALLED), "{read:?}");
+}
+
+#[test]
+fn a_retired_owner_whose_host_still_reports_starts_no_wait() {
+    let (mut cell, owner) = fenced_cell();
+    direct(&mut cell, 2, &[owner]);
+    let (survey, _) = cell.tick();
+    let view = survey.observation().zone.as_ref().unwrap();
+    let seen = view.hosts.iter().find(|seen| seen.entry.host == owner);
+    assert_eq!(
+        seen.map(|seen| (seen.verdict, seen.down)),
+        Some((HostEvidence::Lost, false))
+    );
+    assert_eq!(rows(&mut cell, 2 * DUE), [PROTECTED; 2 * DUE]);
 }
 
 #[test]
