@@ -1250,6 +1250,20 @@ fn look_at_a_replacement(report: &mut Report, shard: u32, tenure: Tenure, host: 
     histories.push((replacement, vec![(version, record)]));
 }
 
+fn name_the_replacement_too(report: &mut Report, at: usize, tenure: Tenure) {
+    let look = report.evidence.looks.iter().find(|look| look.1 == tenure);
+    let replacement = look.expect("the tenure's look").2;
+    let (_, versions) = &mut report.evidence.histories[at];
+    let named: Vec<usize> = (0..versions.len())
+        .filter(|&version| names(&versions[version], tenure))
+        .collect();
+    assert!(
+        named.len() > 1,
+        "two versions that name the tenure: {named:?}"
+    );
+    versions[named[named.len() - 1]].active = replacement;
+}
+
 fn unname_the_loaded_checkpoint(report: &mut Report, at: usize, tenure: Tenure) {
     let (_, versions) = &mut report.evidence.histories[at];
     let first = versions.iter_mut().find(|version| names(version, tenure));
@@ -1909,6 +1923,23 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
                 "the look of the tenure the fence ended, taken at a replacement volume whose record of that version holds the host's attach live",
                 &|report| look_at_a_replacement(report, shard.get(), deposed, host),
                 unborne(shard.get(), deposed, BringUp::Fenced),
+            ),
+            (
+                "that look, with the tenure's last version naming the replacement volume and its earlier versions the lost volume",
+                &|report| {
+                    look_at_a_replacement(report, shard.get(), deposed, host);
+                    name_the_replacement_too(report, at, deposed);
+                },
+                (
+                    unborne(shard.get(), deposed, BringUp::Fenced).0,
+                    Verdict::Fail(
+                        "a tenure's serving duties ended at an exit its scenario does not script",
+                        format!(
+                            "shard {} tenure {deposed:?} exit Rerun(RecordedHolder)",
+                            shard.get()
+                        ),
+                    ),
+                ),
             ),
             (
                 "the look of the tenure the fence ended left out",
