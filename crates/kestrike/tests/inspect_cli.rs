@@ -3303,18 +3303,19 @@ mod clock_probe {
         refused(&words, "unknown argument ");
     }
 
-    /// A reader that refuses its construction, for no read attempt or no bracket limit, ends 2 with the reader's
-    /// error under its variant name and no report.
+    /// Reader construction fails when `--read-attempts` is zero or exceeds its maximum, or when `--bracket-limit-ns`
+    /// is zero. The run ends 2 with the reader's error under its variant name and an empty standard output.
     #[test]
     fn a_reader_that_refuses_its_construction_ends_2() {
         let fixture = Fixture::new("refused-reader");
         fs::write(fixture.segment(), segment()).unwrap();
         fs::write(fixture.marker(), device(MARKER)).unwrap();
-        for (name, error) in [
-            ("--read-attempts", "ZeroReadAttempts"),
-            ("--bracket-limit-ns", "ZeroBracketLimit"),
+        for (name, value, error) in [
+            ("--read-attempts", "0", "ZeroReadAttempts"),
+            ("--read-attempts", "17", "ReadAttemptsAboveMax"),
+            ("--bracket-limit-ns", "0", "ZeroBracketLimit"),
         ] {
-            let output = probe(&fixture, &settings_but(name, "0"));
+            let output = probe(&fixture, &settings_but(name, value));
             assert_eq!(status(&output), Some(2), "{name}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),

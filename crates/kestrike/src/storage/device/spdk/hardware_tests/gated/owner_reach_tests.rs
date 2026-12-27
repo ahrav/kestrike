@@ -9,17 +9,18 @@ use super::owner_tests::{
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::bind::{DeviceKind, FreshRecords, NvmeBinding};
 use crate::failover::evidence::Pair;
-use crate::failover::records::{LabelState, Reach};
+use crate::failover::records::{LabelState, Reach, ShardRecord};
 use crate::failover::single_reach::HoldSource;
 use crate::storage::device::sim::SimDisk;
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::store::Key;
 use crate::storage::{Operation, ReservationLimits};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 pub(super) struct Alone {
-    mapped: Option<NvmeBinding>,
+    mapped: Result<Option<NvmeBinding>, String>,
     stated: Option<Reach>,
     restarts: u32,
     at_restart: Option<Box<dyn FnMut()>>,
@@ -61,7 +62,7 @@ impl<'a> Inside<'a, Sim<'a>> for Alone {
         disk
     }
 
-    fn single(&self, _: &Sim<'a>) -> Option<NvmeBinding> {
+    fn single(&self, _: &Sim<'a>) -> Result<Option<NvmeBinding>, String> {
         self.mapped.clone()
     }
 
@@ -110,7 +111,7 @@ fn bound(mapped: &NvmeBinding) -> Setup {
 
 fn alone(mapped: &NvmeBinding) -> Alone {
     Alone {
-        mapped: Some(mapped.clone()),
+        mapped: Ok(Some(mapped.clone())),
         stated: Some(reach_of(mapped)),
         restarts: 0,
         at_restart: None,
@@ -129,6 +130,33 @@ fn admitted(local: &FreshRecords<'_>, held: Restarting<'_>) -> Result<(), Refuse
         reason: Some(format!("{RESTART_REFUSED}: {error:?}")),
         ..Refused::new(variant(&error))
     })
+}
+
+#[test]
+fn a_tenure_whose_mappings_do_not_read_is_refused_and_seeds_no_shard_record() {
+    let kind = DeviceKind::Nvme;
+    let mapped = entry(kind);
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    let setup = bound(&mapped);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let mut inside = Alone {
+        mapped: Err("mappings Unread".to_owned()),
+        ..alone(&mapped)
+    };
+    let refused = tenured_by(&mut rig, &mut inside, &setup, Run::of(1));
+    assert_eq!(
+        (
+            refused.open,
+            refused.code.as_str(),
+            refused.reason.as_deref()
+        ),
+        (Opened::Refused, "binding", Some("mappings Unread"))
+    );
+    assert_eq!(drivers.get(), 0, "no driver started");
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let seeded = client.read::<ShardRecord>(Key::Shard(shard));
+    assert!(seeded.is_err(), "the store holds a shard record");
 }
 
 #[test]

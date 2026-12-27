@@ -91,7 +91,7 @@
 use super::super::exit::{Exit, Rerun};
 use super::super::lane::Job;
 use super::super::serve;
-use super::capture::Pass;
+use super::capture::{CaptureRefusal, Pass};
 use super::{Duties, Open};
 use crate::failover::planned::machine::standby_met;
 use crate::failover::planned::{
@@ -330,8 +330,14 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                         counted,
                         ..next.next_start()
                     };
+                    let arena = start.storage.volume.block_roots != 0;
+                    if CaptureRefusal::of_arena(arena).is_some() {
+                        return Err(StartRefusal::SequenceArena);
+                    }
                     if record.reach == Reach::Shared {
                         owner.admit_reserving(&start)?;
+                    } else {
+                        crate::failover::single_reach::admits(record, start.reservation)?;
                     }
                     owner.admit_restart(&start, record)
                 })

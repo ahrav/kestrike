@@ -309,9 +309,9 @@ fn thirty_two_clients_behind_one_power_cut_ask_twice_each_and_the_last_is_answer
     assert_eq!(
         measured,
         [
-            [answered(336, 336, 2), answered(6936, 6936, 0)],
-            [answered(336, 343, 2), answered(6936, 6938, 0)],
-            [answered(336, 367, 2), answered(6936, 6953, 0)],
+            [answered(336, 336, 2), answered(6937, 6937, 0)],
+            [answered(336, 343, 2), answered(6937, 6939, 0)],
+            [answered(336, 367, 2), answered(6937, 6954, 0)],
         ],
         "rounds from the power cut to the first and to the last client's first answer by the successor, and each client's questions, for 1, 8 and 32 clients with the question and with it off"
     );

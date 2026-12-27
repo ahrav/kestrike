@@ -1261,11 +1261,7 @@ impl Coverage {
             + size_of::<bool>() * self.saturated.capacity()
     }
 
-    /// `successor_bytes` returns the heap bytes of a table with room for `max(committed, full)` entries across
-    /// the same pages, using `reserve`'s rebuild sizing for nonzero entry counts. With `held`, it returns the
-    /// larger of that figure and [`heap_bytes`](Self::heap_bytes).
-    pub(crate) fn successor_bytes(&self, committed: usize, held: bool) -> usize {
-        let entries = committed.max(self.full);
+    pub(crate) fn successor_bytes(&self, entries: usize, held: bool) -> usize {
         let groups = if entries == 0 { 0 } else { groups_for(entries) };
         let table = groups * (size_of::<u64>() + 8 * size_of::<Entry>());
         let pages = self.on_page.len() * (size_of::<usize>() + size_of::<bool>());
@@ -2024,10 +2020,10 @@ impl Fencing {
         (self.withdrawn.is_none() && self.complete()).then_some(&self.coverage)
     }
 
-    /// `successor_bytes` uses `self.pairs` as the committed entry count when coverage is complete and active.
-    pub(crate) fn successor_bytes(&self) -> Option<usize> {
+    pub(crate) fn successor_bytes(&self, pending: usize) -> Option<usize> {
         let held = self.growth().held_saturated_pages > 0;
-        Some(self.coverage()?.successor_bytes(self.pairs, held))
+        let entries = self.pairs.saturating_add(pending);
+        Some(self.coverage()?.successor_bytes(entries, held))
     }
 
     pub(crate) fn interval_bound(&self) -> usize {
@@ -2578,6 +2574,11 @@ impl Fencing {
     /// The shard's page count `B`.
     pub fn pages(&self) -> NonZeroU16 {
         self.coverage.pages
+    }
+
+    pub(crate) fn page_shape(&self) -> (u16, u64) {
+        let cap = self.coverage.limits.page_bytes as u64;
+        (self.coverage.pages.get(), cap)
     }
 
     pub fn shard(&self) -> Shard {
