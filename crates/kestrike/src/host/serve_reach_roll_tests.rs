@@ -788,10 +788,9 @@ fn the_supervisor_starts_the_volume_again_behind_a_roll_whose_next_starts_fail()
         };
         let left = incarnation(&world, plan, &mut model);
         if left.live {
-            let phase = Phase::Serving;
             let serving = Event::Status {
                 incarnation: child,
-                phase,
+                served: true,
             };
             assert_eq!(core.step(serving), None);
         }

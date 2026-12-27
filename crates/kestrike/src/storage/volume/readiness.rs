@@ -16,6 +16,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.storage.readiness.state()
     }
 
+    pub(crate) fn replacing(&self) -> bool {
+        self.storage.readiness.replacing()
+    }
+
+    pub(crate) fn replaced(&mut self) {
+        self.storage.readiness.replace(false);
+    }
+
     /// `begin_replay` begins replay under a subscription to `feed` resuming after feed position `from`, zero before the first event. The volume recovers no feed position, so a subscription of another feed contract, or one resuming past zero, withholds the attempt; a matching one over zero admitted bindings reaches `Live`, and one over the warm bootstrap's restored bindings enters `Replaying`, which [`complete_replay`](Self::complete_replay) ends.
     ///
     /// # Errors
