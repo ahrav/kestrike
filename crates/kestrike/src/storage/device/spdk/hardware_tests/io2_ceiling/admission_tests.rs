@@ -194,7 +194,7 @@ fn a_node_is_read_with_no_open_for_data() {
     let dir = Dir::new();
     let (closed, link) = (dir.path().join("closed"), dir.path().join("link"));
     std::fs::write(&closed, "").unwrap();
-    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0)).unwrap();
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
     std::os::unix::fs::symlink(&closed, &link).unwrap();
     assert_eq!(node_opened(&closed), Some((0, false)));
     assert_eq!(node_opened(&link), Some((0, false)));
