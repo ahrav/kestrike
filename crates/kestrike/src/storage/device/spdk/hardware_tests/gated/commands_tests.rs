@@ -2461,10 +2461,12 @@ pub(super) mod custody {
     ///
     /// # Panics
     ///
-    /// `refuse_hugepages` panics if [`crate::seccomp::install`] does, or if a 2 MiB hugepage map under the filter
+    /// `refuse_hugepages` panics outside a one-case child ([`crate::exact_child::child_only`]), before it sets a
+    /// filter. It panics if [`crate::seccomp::install`] does, or if a 2 MiB hugepage map under the filter
     /// succeeds or returns an error code other than [`REFUSED_MAP`].
     pub(in super::super) fn refuse_hugepages() {
         use crate::storage::{HugepageSize, LinuxPlatform, OsCode, Platform};
+        crate::exact_child::child_only();
         let statement = |code: u32, (jt, jf): (u8, u8), k: u32| libc::sock_filter {
             code: u16::try_from(code).unwrap(),
             jt,
@@ -2724,10 +2726,15 @@ fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
                 "the sizing refuses the unit's stream ahead of the first custody step"
             );
             cycle.vars.extend([named("STREAM_ROUNDS", "2")]);
-            let (exit, steps) = ran(&cycle);
-            assert!(
-                exit != 2 && steps > 0,
-                "a stream that the sizing carries reaches the custody steps: exit {exit}, {steps} steps"
+            assert_eq!(
+                ran(&cycle),
+                (1, 3),
+                "a stream that the sizing carries reaches the custody steps"
+            );
+            assert_eq!(
+                custody::opened(&cycle.state, 1)["reason_code"],
+                custody::refused_at_the_arena(),
+                "the tenure ends at the arena the case refuses"
             );
         },
     );

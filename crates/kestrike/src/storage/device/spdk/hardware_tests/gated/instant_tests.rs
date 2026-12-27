@@ -1230,6 +1230,11 @@ fn the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_
                 (1, &["admitted", "bound", "release"].map(String::from)[..]),
                 "behind the report of its own start"
             );
+            assert_eq!(
+                custody::opened(&dir, 2)["reason_code"],
+                custody::refused_at_the_arena(),
+                "the tenure ends at the arena the case refuses"
+            );
         },
     );
 }
