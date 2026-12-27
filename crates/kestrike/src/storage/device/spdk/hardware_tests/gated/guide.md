@@ -304,6 +304,32 @@ ahead of an append, as `cell-writes` does: a record unlinked, replaced or cut sh
 taking lines that its name no longer holds. The lines join nothing: a line names no try of a fill and no
 ledger row.
 
+## The takeover's word
+
+`KESTRIKE_CELL_TAKEOVER` arms the exercise in which a successor preempts a former owner that still writes. It
+names the form of the takeover. The exercise of the section "The takeover's cases" is another one: there the
+provider detaches the former's volume ahead of the successor's start.
+
+| Word | Form |
+| --- | --- |
+| unset or empty | no takeover. The tenure runs as it would without the variable and leaves no record of it. |
+| `self` | the former's own host starts again and preempts its own registration |
+| `foreign` | the second host of the pair preempts the former |
+| `refused` | as `foreign`, and the former writes behind the loss of its registration |
+
+The gated `start` and the owner read the word, and `start` hands it to its owner's unit only where it is set.
+Another word exits 2 with the variable, the value and the three words. The gated `start` and owner of a kind that
+one host alone reaches exit 2 for each of the three: no owner of such a disk takes a registration that a
+successor could preempt.
+
+Every start of a cycle takes one form. The owner's command leaves `cell-takeover.<start>` with the form ahead
+of its tenure record, and a start that was given no form leaves none. A `start` behind an accepted open of
+another form, or of none, exits 2 ahead of its launch, and an owner exits 2 ahead of its first custody step. An
+entry at that name shows no entered tenure, so no reader of owner records counts it.
+
+An armed tenure runs over a shape that ends 16 KiB below `KESTRIKE_CELL_BYTES`. The four units of 4 KiB at the
+end of those bytes are the named extents: no object, delta or checkpoint of the cache can lie there.
+
 ## The clock's word
 
 | Variable | Value |

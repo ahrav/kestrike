@@ -291,12 +291,23 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
 /// Kinds of records that the cell's owner of a start writes behind that start's tenure record, and that no
 /// other command of the cell writes: the open record, accepted or refused; the ready record, behind an
 /// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
-/// return; and the endings record, which a gated owner whose start's words arm it creates behind its open
-/// record, at the first fill or invalidation it ends. An entry at such a name counts by its presence alone,
-/// whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the same five beside
-/// the tenure record. The list is not every record that an owner alone writes: the gated start's record
-/// `cell-gated.<n>` stands outside it, as it stands outside the cell's.
-const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
+/// return; the endings record, which a gated owner whose start's words arm it creates behind its open
+/// record, at the first fill or invalidation it ends; and the pending, fence, overwrite and readback records,
+/// which a gated owner's recording disk writes when a command asks, behind an accepted open. An entry at such a
+/// name counts by its presence alone, whatever it holds, and its absence shows nothing. The cell's admission of
+/// an owner reads the same nine beside the tenure record. The list is not every record that an owner alone
+/// writes: the gated start's record `cell-gated.<n>` stands outside it, as it stands outside the cell's.
+const OWNED: [&str; 9] = [
+    "open",
+    "ready",
+    "took",
+    "end",
+    "endings",
+    "pending",
+    "fence",
+    "overwrite",
+    "readback",
+];
 
 /// `ran` is whether an owner of the start `ordinal` entered a tenure of `base`'s run and cycle, by the
 /// cell's records in `dir`: the start's tenure record stands, or, with no tenure record, an entry stands at

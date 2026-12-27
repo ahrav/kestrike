@@ -50,6 +50,7 @@ use super::super::cell::said;
 use super::super::cell::state;
 use super::instant::Instant as State;
 use super::ops::Counts;
+use super::takeover::{Form, TAKEOVER};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
 use crate::storage::owner_fixture::TestPlatform;
@@ -139,13 +140,14 @@ impl From<Instant> for String {
 }
 
 /// What a gated command is given of its cycle's crash: the instant, and the stream's rounds and pace. Beside them
-/// it holds whether the start's words arm the record of the owner's endings.
+/// it holds whether the start's words arm the record of the owner's endings, and the form of a takeover's cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Given {
     pub(crate) instant: Option<Instant>,
     pub(crate) rounds: u64,
     pub(crate) pace_ms: u64,
     pub(crate) endings: bool,
+    pub(crate) takeover: Option<Form>,
 }
 
 impl Default for Given {
@@ -155,6 +157,7 @@ impl Default for Given {
             rounds: DEFAULT_ROUNDS,
             pace_ms: DEFAULT_PACE_MS,
             endings: false,
+            takeover: None,
         }
     }
 }
@@ -276,6 +279,17 @@ impl Given {
         Ok(Self { endings, ..self })
     }
 
+    /// `taking` is `self` with the form of the takeover that `var` names. A gated start and a gated owner read the
+    /// word here.
+    ///
+    /// # Errors
+    ///
+    /// As [`Form::read`].
+    pub(crate) fn taking(self, var: Var<'_>) -> Result<Self, String> {
+        let takeover = Form::read(var)?;
+        Ok(Self { takeover, ..self })
+    }
+
     /// `passed` is what `start` hands its owner's unit: the point's word, or the instant's word and beside
     /// `streaming` the stream's rounds, which size the tenure, and its pace; and the endings record's word where
     /// the start's words arm that record.
@@ -296,6 +310,9 @@ impl Given {
         }
         if self.endings {
             passed.push((Reader::name(ENDINGS), RECORD.to_owned()));
+        }
+        if let Some(form) = self.takeover {
+            passed.push((Reader::name(TAKEOVER), form.word().to_owned()));
         }
         passed
     }

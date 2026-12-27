@@ -40,6 +40,7 @@ use super::owner::{
 };
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern, Wide};
+use super::takeover;
 use crate::bind::{format_pci, identity_reach};
 use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
@@ -358,6 +359,7 @@ impl<B: Cast> Owner for Cased<B> {
         let mut names = Owner::read_names(&self.0);
         names.extend(Given::names());
         names.push(Reader::name(instants::ENDINGS));
+        names.push(Reader::name(takeover::TAKEOVER));
         names
     }
 
@@ -638,7 +640,7 @@ pub(crate) fn carried(
         ));
     }
     let (acts, shape) = exercise.shaped(&workload, cpus)?;
-    let shape = sizing::kinded(shape)?;
+    let shape = takeover::shortened(sizing::kinded(shape)?, crash.takeover)?;
     let base = &exercise.base;
     let width = Workload::parse(&workload)
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
@@ -723,7 +725,7 @@ pub(crate) fn owner_under(
         Ok(crash) => crash,
         Err(why) => return usage(&instant::beside(&why)),
     };
-    let crash = match crash.recording(var) {
+    let crash = match crash.recording(var).and_then(|crash| crash.taking(var)) {
         Ok(crash) => crash,
         Err(why) => return usage(&why),
     };
@@ -921,7 +923,9 @@ pub(crate) fn served(
     armed: hold::Armed,
     clock: Provider,
 ) -> i32 {
-    let kinded = match sizing::kinded(shape.clone()) {
+    let kinded = sizing::kinded(shape.clone())
+        .and_then(|kinded| takeover::shortened(kinded, crash.takeover));
+    let kinded = match kinded {
         Ok(kinded) => kinded,
         Err(why) => return usage(&why),
     };
@@ -937,6 +941,11 @@ pub(crate) fn served(
         Err(why) => return usage(&why),
     };
     if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
+        return usage(&why);
+    }
+    let formed = takeover::same(base, ordinal, crash.takeover)
+        .and_then(|()| takeover::lodged(base, ordinal, crash.takeover));
+    if let Err(why) = formed {
         return usage(&why);
     }
     if let Err(why) = clock::entered(clock, &base.state, base, ordinal) {
@@ -1631,7 +1640,13 @@ fn networked(
 pub(crate) type Crashed<'k> =
     &'k dyn Fn(Var<'_>, Binder, Option<&str>, Given) -> Result<Box<dyn Owner>, String>;
 
+/// `crash_alone` is what a kind that one host reaches admits of a gated command's words: a crash's instant or none,
+/// and no takeover, which preempts a registration that such a disk's owner never takes.
 pub(crate) fn crash_alone(var: Var<'_>) -> Result<(), String> {
+    if let Some(form) = takeover::Form::read(var)? {
+        let name = takeover::TAKEOVER;
+        return Err(Reader::refused(name, form.word(), TAKEOVER_ON_ONE_HOST));
+    }
     match instant::worded(var)? {
         instant::Word::State(_) => Err(instant::refused(STATE_ON_ONE_HOST)),
         instant::Word::Unset | instant::Word::Crash => Ok(()),
@@ -1639,6 +1654,7 @@ pub(crate) fn crash_alone(var: Var<'_>) -> Result<(), String> {
 }
 
 const STATE_ON_ONE_HOST: &str = "a state of the write path is read on the network-disk kind alone";
+const TAKEOVER_ON_ONE_HOST: &str = "a takeover runs on the network-disk kind alone";
 
 pub(crate) fn start_with(var: Var<'_>, kinded: Crashed<'_>) -> i32 {
     hosted(var, |var, caller, launch| {
@@ -1724,7 +1740,7 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
         Ok(crash) => crash,
         Err(why) => return usage(&instant::beside(&why)),
     };
-    let crash = match crash.recording(var) {
+    let crash = match crash.recording(var).and_then(|crash| crash.taking(var)) {
         Ok(crash) => crash,
         Err(why) => return usage(&why),
     };
@@ -1771,6 +1787,7 @@ pub(super) fn ahead_of_launch(
     crash: &Given,
 ) -> Result<(), String> {
     carried(exercise, workload_sha256, crash, None)?;
+    takeover::next(&exercise.base, crash.takeover)?;
     instants::same_stream(&exercise.base.state, &exercise.base, crash)
 }
 

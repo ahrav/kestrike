@@ -2362,14 +2362,14 @@ fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_
     );
 }
 
-/// A gated owner writes the endings record of its start behind that start's tenure record, and no other
-/// command writes it, so an entry at its name above the last start is of a tenure this history cannot place,
+/// A gated owner writes these records of its start behind that start's tenure record, and no other
+/// command writes them, so an entry at such a name above the last start is of a tenure this history cannot place,
 /// empty or ending in a cut line. `none_above` refuses it by name, and stop returns that refusal whether it
 /// ended a unit now or not, in the place of the 0 that the last start's clean end gives where no such entry
-/// stands. The last start's own endings entry is none above it: beside that start's accepted open and clean
+/// stands. The last start's own entry is none above it: beside that start's accepted open and clean
 /// end, `none_above` passes it and stop answers 0.
 #[test]
-fn stop_refuses_an_endings_entry_above_the_last_start_ahead_of_that_start_s_clean_end() {
+fn stop_refuses_a_gated_record_above_the_last_start_ahead_of_that_start_s_clean_end() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let start = start_record(&base, 1, "boot", (5, None, None), true);
@@ -2384,31 +2384,36 @@ fn stop_refuses_an_endings_entry_above_the_last_start_ahead_of_that_start_s_clea
         (none_above(dir, 1), stop(false), stop(true))
     };
     assert_eq!(read(), (Ok(()), Ok(0), Ok(0)), "no entry above the start 1");
-    let above = dir.join(record_name("endings", 2));
     let (empty, cut) = (&b""[..], &b"{\"form\":1,\"run\":\"made"[..]);
-    let counted = [empty, cut].map(|held| {
-        std::fs::write(&above, held).unwrap();
-        read()
-    });
-    let refused = || {
-        let why = "cell-endings.2 stands above the last start 1".to_owned();
-        (Err(why.clone()), Err(why.clone()), Err(why))
-    };
-    assert_eq!(
-        counted,
-        [refused(), refused()],
-        "an empty entry and one that ends in a cut line"
-    );
-    std::fs::remove_file(above).unwrap();
-    assert_eq!(read(), (Ok(()), Ok(0), Ok(0)), "the endings entry gone");
-    // A reader that takes the first endings ordinal it lists for one above the last start, with no comparison,
-    // gives every answer above and refuses this entry, and with it the stop of a clean gated run's one start.
-    std::fs::write(dir.join(record_name("endings", 1)), cut).unwrap();
-    assert_eq!(
-        read(),
-        (Ok(()), Ok(0), Ok(0)),
-        "the start 1's own endings entry"
-    );
+    for kind in super::exercise_tests::GATED {
+        let above = dir.join(record_name(kind, 2));
+        let counted = [empty, cut].map(|held| {
+            std::fs::write(&above, held).unwrap();
+            read()
+        });
+        let refused = || {
+            let why = format!("cell-{kind}.2 stands above the last start 1");
+            (Err(why.clone()), Err(why.clone()), Err(why))
+        };
+        assert_eq!(
+            counted,
+            [refused(), refused()],
+            "{kind}: an empty entry and one that ends in a cut line"
+        );
+        std::fs::remove_file(above).unwrap();
+        assert_eq!(read(), (Ok(()), Ok(0), Ok(0)), "the {kind} entry gone");
+        // A reader that takes the first ordinal it lists of the kind for one above the last start, with no
+        // comparison, gives every answer above and refuses this entry, and with it the stop of a clean gated
+        // run's one start.
+        let own = dir.join(record_name(kind, 1));
+        std::fs::write(&own, cut).unwrap();
+        assert_eq!(
+            read(),
+            (Ok(()), Ok(0), Ok(0)),
+            "the start 1's own {kind} entry"
+        );
+        std::fs::remove_file(own).unwrap();
+    }
 }
 
 #[test]
