@@ -233,10 +233,11 @@ ENI reads it ahead of
 its first driver write and fails at its `network` step with the
 mappings file kept. The version is compared as three numbers, so 6.10.0
 stands above 6.2.0, and the floor stands above the release that first
-printed a device's alternative names in a link listing. It is the first
-release whose `ip` formats a host route's destination in a buffer of
-its own: the `ip` of iproute2 6.1.0 copies that text onto itself as it
-prints a route, which leaves what it prints undefined. The stock `ip`
+printed a device's alternative names in a link listing. It also stands
+above the releases whose `ip` copies a host route's destination onto
+itself as it prints a route, iproute2 5.12.0 to 6.1.0, which leaves
+what such an `ip` prints there undefined; 6.2.0 formats that text in a
+buffer of its own. The stock `ip`
 of Ubuntu 24.04 and of Debian 12 is iproute2 6.1.0, which a bind and a
 release refuse: a host of either release binds an ENI only with an `ip`
 of 6.2.0 or newer, and a record of this boot that holds an ENI, written

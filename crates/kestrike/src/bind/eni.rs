@@ -3291,8 +3291,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// ([`listing::FLOOR`](super::listing::FLOOR)). That floor stands above the
 /// release that first printed a device's alternative names, so no release
 /// runs under an `ip` whose link listing leaves them out, and above the
-/// release whose `ip` copies a host route's destination onto itself as it
-/// prints a route.
+/// releases whose `ip` copies a host route's destination onto itself as it
+/// prints a route, 5.12.0 to 6.1.0.
 ///
 /// What the read needs of the host and of the deployment, and cannot hold
 /// for them, each with what a release does where it does not hold:
