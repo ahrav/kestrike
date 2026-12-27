@@ -176,6 +176,7 @@ fn paced(
         link,
         run: run(7),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -859,7 +860,7 @@ fn control_a_fencer_started_ahead_of_the_arm_ends_a_standby_s_begin_before_any_v
 }
 
 /// C's holder on the warm volume, for an incarnation of the named standby through the driver.
-fn c_holder() -> Holder {
+pub(super) fn c_holder() -> Holder {
     Holder {
         host: c_host(),
         instance: instance_of(c_host()),
@@ -1424,6 +1425,7 @@ fn a_supervised_unnamed_host_waits_under_one_start_and_publishes_starting_once()
         let Some(Output::Start {
             incarnation: numbered,
             ended,
+            unsettled: _,
         }) = started
         else {
             panic!("the tick at the backoff's end answered {started:?}");
