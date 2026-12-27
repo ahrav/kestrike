@@ -150,7 +150,7 @@ mod pmull {
 
     /// A key's powers in descending order, two to an entry: entry `j` holds H^(64 - 2j) and H^(63 - 2j), so blocks `2j` and `2j + 1` of a whole step take entry `j`, and block `k` of a step of `n` blocks takes the power at position `64 - n + k`.
     ///
-    /// Only [`Powers::new`] builds one, after runtime detection reported `neon`, `aes` and `sha3`, every CPU feature this module's functions enable.
+    /// [`Powers::new`] builds a `Powers` only after runtime detection reports `neon`, `aes` and `sha3`, the CPU features the digest's functions enable. [`Powers::digest_with_crc`] detects `crc` before it calls the functions that also enable `crc`.
     pub(super) struct Powers {
         entries: [Entry; PAIRS],
     }
@@ -487,7 +487,7 @@ mod pmull {
             )
         };
     }
-    // Each pass processes one step of 64 blocks. `$open` starts the pass; `$last` addresses blocks 62 and 63. All four parts of `$beside!` receive the pair's block offsets relative to the step's midpoint.
+    // `$open` starts each 64-block pass; `$last` addresses blocks 62 and 63. The products start with blocks 2 and 3 and end with blocks 0 and 1. Within each pair's products, the four parts of `$beside!` receive midpoint-relative offsets in stream order, from blocks 0 and 1 through blocks 62 and 63.
     macro_rules! passes {
         ($open:literal, $last:literal, $beside:ident) => {
             concat!(
