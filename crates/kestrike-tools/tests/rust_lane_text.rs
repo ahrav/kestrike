@@ -1513,7 +1513,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     );
     let perf = concat!(
         "\n  peak_bound\n",
-        "  step campaign-perf deadline Nm env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG bash --posix -c '\\unset -f cargo &&\n",
+        "  step campaign-perf deadline Nm env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG -u CARGO_PROFILE_DEV_CODEGEN_UNITS -u CARGO_INCREMENTAL bash --posix -c '\\unset -f cargo &&\n",
         "    \"$@\" clippy --locked --manifest-path campaign-perf/bench/Cargo.toml --all-targets -- -D warnings &&\n",
         "    \"$@\" test --locked --manifest-path campaign-perf/bench/Cargo.toml &&\n",
         "    \"$@\" clippy --locked --manifest-path campaign-perf/bench/check/Cargo.toml --all-targets -- -D warnings &&\n",
@@ -1527,7 +1527,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         "the step campaign-perf changed: {lane}"
     );
     for exported in find_all(r"(?m)^  export ([^\n]*)$", lane) {
-        for name in find_all(r"\b(CARGO_PROFILE_[A-Z_]+)=", exported) {
+        for name in find_all(r"\b(CARGO_(?:PROFILE_[A-Z_]+|INCREMENTAL))=", exported) {
             let profile =
                 ["CARGO_PROFILE_DEV_OPT_LEVEL", "CARGO_PROFILE_DEV_DEBUG"].contains(&name);
             assert!(
