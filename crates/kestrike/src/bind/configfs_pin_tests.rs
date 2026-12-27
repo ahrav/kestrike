@@ -516,6 +516,8 @@ fn a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_stat
     );
 }
 
+/// The table of the cases on a pinned configfs mount. Its `proc` record stands last, so the configfs record keeps
+/// mount ID 22, which those cases name; `Fixture::mounts` states why the table names a whole `proc`.
 const TABLE: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nconfigfs /config configfs rw 0 0\nproc /proc proc rw 0 0\n";
 
 #[derive(Clone, Copy)]

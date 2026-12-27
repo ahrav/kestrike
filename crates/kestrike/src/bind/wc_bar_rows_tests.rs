@@ -54,7 +54,8 @@ const PAT: &str =
     "PAT memtype list:\nPAT: [mem 0x00000000fe800000-0x00000000fe900000] write-combining\n";
 
 /// The fixture host with a PAT table listing `RANGE` write-combining, and the fixture ENI on `vfio-pci`
-/// when `vfio` is set, on `ena` otherwise.
+/// when `vfio` is set, on `ena` otherwise. Its mount table names the whole debug file system beside the whole
+/// `sysfs`, the two mounts the PAT table is read under.
 fn host(vfio: bool) -> Fixture {
     let fixture = Fixture::new(512);
     fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\ndebugfs /sys/kernel/debug debugfs rw 0 0\n");

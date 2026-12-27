@@ -581,6 +581,8 @@ fn the_patch_set_s_two_digests_are_the_binding_crate_s_constants_the_install_s_f
     );
 }
 
+/// The records each refusal table of the native cases starts with: the root, and on it the whole `sysfs` and `proc`
+/// that the two identifiers' bases stand on. Mount ID 22 is left to the cover that a row of [`COVERS`] adds.
 pub(super) const MOUNTS: &str = "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:21 / /sys rw - sysfs sysfs rw\n23 20 0:23 / /proc rw - proc proc rw\n";
 
 pub(super) const COVERS: [(&str, &str); 2] = [

@@ -109,7 +109,8 @@ pub(super) fn rename_listed(listing: &Path, from: &str, to: &str) {
 /// Each line yields one `self/mountinfo` record with root `root` and mount
 /// ID 20 plus the zero-based line index. The record uses `options` on both
 /// sides of `-`, defaulting to `rw` when the options field is empty or
-/// missing.
+/// missing. [`Fixture::mounts`] states which records a table needs for the
+/// entries its case reads.
 #[cfg(test)]
 pub(crate) fn mountinfo(table: &str, root: &str) -> String {
     numbered(table, root, 20)
@@ -700,6 +701,7 @@ impl Fixture {
         symlink("self", fixture.host.proc.join("thread-self")).unwrap();
         // procfs links `net` to the leader's `self/net`.
         symlink("self/net", fixture.host.proc.join("net")).unwrap();
+        // The default table names the whole mount of each base, as `mounts` states.
         fixture.mounts(
             "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n",
         );
@@ -831,13 +833,26 @@ impl Fixture {
     /// `mounts` accepts the same table format as [`mountinfo`] and writes
     /// the records to the fixture's `proc/thread-self/mountinfo` with `/` as each
     /// mount root.
+    ///
+    /// The table replaces the default one. For an entry that a case reads
+    /// through `Host::shown`, it names the whole mount of the entry's base: a
+    /// `sysfs` at `/sys`, a `proc` at `/proc`, and for an entry below
+    /// `sys/kernel/debug` a `debugfs` there beside the `sysfs`. With no such
+    /// record every entry under that base counts as covered, with the case's
+    /// cover and without it. A `.base-mount-id` planted at a base states the
+    /// mount the base stands on and stands in for no record: the table still
+    /// names that mount whole. The records are a premise alone, and every other
+    /// rule of the cover can still refuse the entry. A case that holds a
+    /// refusal to one covering record therefore first reads the entry under the
+    /// same table without that record.
     pub(super) fn mounts(&self, table: &str) {
         self.rooted_mounts(&[(table, "/")]);
     }
 
     /// `rooted_mounts` writes the fixture's `proc/thread-self/mountinfo` from
     /// `parts` in their order, each table's lines as records whose root is
-    /// the part's root.
+    /// the part's root. A part whose root is not `/` names no whole mount, so
+    /// the records [`mounts`](Self::mounts) asks for stand in a part rooted at `/`.
     pub(super) fn rooted_mounts(&self, parts: &[(&str, &str)]) {
         let mut records = String::new();
         for &(table, root) in parts {
@@ -857,7 +872,11 @@ impl Fixture {
 
     /// Each `.mount-id` models the configfs mount visible to path lookup: a
     /// configfs record shadows its configfs ancestors at the same mount
-    /// point; among the rest, the last record is the visible one.
+    /// point; among the rest, the last record is the visible one. The file
+    /// states the mount of a directory the binder holds open; the mount a
+    /// base stands on is stated by a `.base-mount-id`, which `table` does not
+    /// write. The records are written as given, so they name each base's
+    /// whole mount as [`mounts`](Self::mounts) states.
     pub(super) fn table(&self, records: &str) {
         use super::identity::{beneath_root, unescaped};
         self.file("proc/thread-self/mountinfo", records);
