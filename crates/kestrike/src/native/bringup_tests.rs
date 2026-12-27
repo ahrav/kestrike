@@ -368,6 +368,8 @@ struct Scripted {
     custody: Custody,
     /// How often the start in hand read the port at the claimed address: the reading at the environment's stage is the first, the bring-up's reading ahead of the attach the second, and the attach's own the third.
     readings: u32,
+    /// How often this process's starts read the host's posture ahead of an arena.
+    observations: u32,
 }
 
 impl Scripted {
@@ -509,6 +511,7 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.physical.get() {
             self.fake.physical();
         }
+        self.observations += 1;
         DmaObserved::read(&self.fake)
     }
 
@@ -1281,6 +1284,7 @@ impl Process {
                 armed: 0,
                 custody: Custody::default(),
                 readings: 0,
+                observations: 0,
             },
             caller: Caller {
                 script: Rc::clone(&script),
@@ -2461,6 +2465,7 @@ fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_sta
     assert_eq!(forbidden.stage(), None);
     assert_eq!(refused, forbidden);
     assert_eq!(ended.release, Ok(ReleaseReport::default()));
+    assert_eq!(process.stages.observations, 1, "one read of the posture");
     // The port back in the IOMMU posture: VA, a guest IOMMU, VFIO out of no-IOMMU mode.
     process
         .stages
@@ -2523,12 +2528,15 @@ fn a_posture_the_start_s_first_read_admits_is_still_held_to_the_registration_s_r
 /// and an invalid arena configuration each end the start with their own
 /// error, and so does a second start in a process whose one environment
 /// an earlier start spent: none of the three reads as the posture's
-/// refusal, and none calls a stage.
+/// refusal, none calls a stage, and none reads the posture at all. The
+/// start between them, which the IOMMU posture admits, reads it once.
 ///
-/// The case rejects a start that reads the posture ahead of its
+/// The case rejects a start that decides on the posture ahead of its
 /// reservation, of its core's read or of its configuration's validation:
 /// on this host each of the three starts would then end with the
-/// posture's refusal.
+/// posture's refusal. It rejects a start that reads the posture ahead of
+/// one of the three and decides in its place: the count of the reads then
+/// rises at a start that is to make none.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2540,6 +2548,8 @@ fn a_forbidden_posture_is_read_behind_the_reservation_the_core_and_the_configura
     let (coreless, log) = process.served(None, Some(Plant::Coreless));
     assert_eq!(coreless.body, Err(StartError::Core));
     assert_eq!(log, [], "an unreadable core calls no stage");
+    let read = |process: &Process| process.stages.observations;
+    assert_eq!(read(&process), 0, "an unreadable core reads no posture");
     let mut invalid = config();
     invalid.arena.pools = &[];
     let (unconfigured, log) = process.start(None, None, &invalid, |dataplane, _| {
@@ -2548,6 +2558,7 @@ fn a_forbidden_posture_is_read_behind_the_reservation_the_core_and_the_configura
     let no_pools = StartError::Config(BufferConfigError::NoPools);
     assert_eq!(unconfigured.body, Err(no_pools));
     assert_eq!(log, [], "an invalid configuration calls no stage");
+    assert_eq!(read(&process), 0, "an invalid configuration reads none");
     // A start under the IOMMU posture spends the process's one environment, and the port then stands in the forbidden posture again.
     process
         .stages
@@ -2556,10 +2567,12 @@ fn a_forbidden_posture_is_read_behind_the_reservation_the_core_and_the_configura
     let (served, _) = process.served(None, None);
     served.body.expect("the IOMMU posture is admitted");
     released(served.release);
+    assert_eq!(read(&process), 1, "the admitted start read it once");
     process.stages.fake.physical();
     let (second, log) = process.served(None, None);
     assert_eq!(second.body, Err(StartError::Second));
     assert_eq!(log, [], "a second start calls no stage");
+    assert_eq!(read(&process), 1, "a second start reads no posture");
 }
 
 /// Each refused release stage ends the release there with the stage, its
