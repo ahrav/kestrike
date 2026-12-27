@@ -1519,11 +1519,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(reason) => return (Verdict::Wait(reason), None),
         };
         let reply = effects.attach(volume, instance);
-        let sent_us = budget.behind(ahead_us);
+        let sent = budget.behind(ahead_us);
         if let AttachReply::Accepted | AttachReply::AlreadyListed | AttachReply::Unknown = reply {
             self.survey.debts.sighted(volume);
         }
-        let requested = self.request(volume, 0, shard, (now_us, sent_us));
+        let requested = self.request(volume, 0, shard, (now_us, sent));
         let verdict = match reply {
             AttachReply::Accepted | AttachReply::AlreadyListed => {
                 requested.refusals = 0;
