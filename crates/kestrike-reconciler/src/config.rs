@@ -262,7 +262,12 @@ impl fmt::Display for ConfigError {
             Self::File(error) => write!(f, "configuration file: {error}"),
             Self::Syntax(error) => write!(f, "configuration file: {error}"),
             Self::Format(format) => {
-                write!(f, "configuration file: format {format}, expected {FORMAT}")
+                write!(f, "configuration file: format {format}, expected {FORMAT}")?;
+                // Format 1 includes the `replacement` field.
+                match format {
+                    1 => f.write_str(", which states no `replacement`"),
+                    _ => Ok(()),
+                }
             }
             Self::Value(field) => write!(f, "configuration field {field:?}: invalid value"),
             Self::Directory(path, error) => named(f, "directory file", path, error),

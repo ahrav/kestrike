@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 44 |
+| Revision | 45 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -184,7 +184,8 @@
       before a complete reply, which the outage itself gives. The unit starts again by itself; read
       `status.json` once a run publishes again, and go on to step 2 where the provider's check of this step
       or the hosts' entries show an outage. Where the provider's check passes and
-      the runs still end so, the store is not the cause: read the line's `step` with its `kind` and this
+      the runs still end so, that check shows no outage of the store, and the cause can stand on the host's
+      own path: read the line's `step` with its `kind` and this
       step's two reads on
       `{reconciler_host}` by [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path).
       Read first the host that the line names behind the word `at`, the endpoint that the open asked. Where
@@ -211,13 +212,14 @@
     - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
       service answered with an error code, or with a table that fails the open checks. Read first the host
       that the line names: where it is another than `dynamodb.{region}.amazonaws.com`, escalate to
-      `{escalation_owner}` with the line, as the branch above states. A code that ends in
+      `{escalation_owner}` with the line, as the branch above states. A code's name is the
+      part behind its last `#`, or the whole code where it holds none. A code whose name reads
       `AccessDeniedException` is a denial for the role the service signs as and goes to the role's owner:
       escalate to `{escalation_owner}` with the line, as RB-control-plane step 2 sends an EC2 denial. A code
-      that ends in `ExpiredTokenException`, `InvalidSignatureException` or `UnrecognizedClientException` goes
+      whose name reads `ExpiredTokenException`, `InvalidSignatureException` or `UnrecognizedClientException` goes
       to `{escalation_owner}` as well, with the line and the time
       `date -u` prints on `{reconciler_host}` beside a reference clock's. For
-      every other code escalate to
+      every other code, and for a `DescribeTable reply is unusable` line, which holds no code, escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
       hosts where their entries or that check show an outage. Issue no start and stop nothing for a unit that
       ended on such a line. A unit that reads `inactive`
@@ -253,7 +255,8 @@
     `entries.serving` `serving`, `entries.withheld` false and `entries.refusal` null.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the unit's state, the documents and entries, the two readings on `{reconciler_host}`, and,
+- **Evidence:** the unit's state, the documents and entries, the two readings on `{reconciler_host}` where
+  a branch made them, and,
   where the unit runs, a tick's line for the store's failed reads or the record that none was found.
 
 ### Step 2: Wait and observe
@@ -443,10 +446,15 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 
 This runbook does not cover a reopening: a restored shard record stands at the generation and `E` of its
 backup, so a tenure on the restored table can activate a session number under which an earlier tenure wrote
-journal blocks, and a load then applies such a block where it stands behind the later tenure's own, the
+journal blocks, and a load then applies such a block where it stands behind the later tenure's own and its
+first part continues their record sequence, the
 history that the premise RESTORE of `docs/storage-assumptions.md` rules out; a person asked to reopen first
-keeps the fleet closed, so that no host attaches a volume, and escalates to `{escalation_store}` for a raise
-of each shard's generation above every generation issued before the restore.
+keeps the fleet closed and starts no process that opens `{store_table}`, so that no host takes a tenure on
+the restored table, and escalates to `{escalation_store}` for the conditions of that premise: a raise
+of each shard's generation above every generation ever issued for the shard, before the restore and behind it,
+the latest record and complete coverage. Where the restore wrote to a new name, owners on `{store_table}`
+still run, attach volumes and issue generations, and the raise counts those up to the stop of the last of
+them.
 
 ### Step R1: Stop the reconciler before the restore
 
@@ -459,7 +467,16 @@ of each shard's generation above every generation issued before the restore.
   `exec 8<{hold_file} && flock --nonblock 8 && [ /dev/fd/8 -ef {hold_file} ] && echo locked`. Read no hold and write no line without `locked`. Where the open
   fails, the file stands as a hold, as the rule below states, and so does a name that no longer names
   the locked file, where the comparison behind the `flock` fails. Where the `flock` exits 1,
-  take the lock again until the Timeout has passed. A run makes an act on a unit only behind its own
+  take the lock again until the Timeout has passed. A `flock` that exits 1 and a comparison that fails print
+  no word: a lock line that prints no error and no `locked` ended at one of them, and no line of the file
+  names a process that holds the lock. Find the holder: behind `exec 8<&-`, `lsof {hold_file}` lists each
+  process that has the file open and exits 1 with no row where none has, and
+  `ps -ww -o pid,user,lstart,tty,args -p <pid>` prints the user, the start, the terminal and the command
+  of each. The lock is held through a descriptor of the file, by a shell that took it, of another run or
+  of this run where the shell was lost and still runs, or by a command that such a shell started and that
+  still runs with that descriptor. `lslocks` of util-linux 2.37.4 lists the lock under the process ID of
+  the `flock` command, which has ended, with no path, and prints no row for a process that holds it.
+  Record the listing in the Evidence. A holder of another run is that run's to release. A run makes an act on a unit only behind its own
   `hold` line shown written, as the rule below states: a unit whose lock is not taken inside the Timeout,
   and a unit whose file took no `hold` line of this run, is disabled by nothing and stopped by nothing
   here, and counts as not shown held (the Deviation).
@@ -512,7 +529,8 @@ of each shard's generation above every generation issued before the restore.
   word that no other run in the file uses, the operator's login joined by `-` to the run's start time,
   behind `to:<host>:` for a takeover's run alone. A run whose
   name already stands in the file from another run takes another name ahead of its `hold` line, and a run
-  uses one name in its `hold`, `held` and `end` lines, also where it resumes from a lost shell. `<time>` is
+  uses one name in its `hold`, `held` and `end` lines, also where it resumes from a lost shell. A lost
+  shell that still runs keeps the lock it took, and this step's Retry or reconcile ends it first. `<time>` is
   the word that `date -u +%Y-%m-%dT%H:%M:%SZ` prints. A reading of `is-enabled` or `is-active` that printed
   nothing is written `unknown`. A line of another form keeps every start blocked until `{escalation_store}`
   resolves it.
@@ -675,7 +693,9 @@ of each shard's generation above every generation issued before the restore.
   a second unit, a trigger or a link, or whose start paths were not read; and for a host whose processes list a run of the
   program behind the stop, or were not listed.
 - **Retry or reconcile:** a run that lost its shell takes the unit's lock again, cuts a torn tail and reads
-  the holds. Its
+  the holds. Where that lock is not taken and the Action's listing shows the lost shell, by its user, its
+  start, its terminal and its command, the run ends that shell first, `kill -HUP <pid>`, and makes the
+  listing again: the lock is free once the listing exits 1 with no row. Its
   `hold` line with no `held` line: make the disable and the stop of the Action and write the `held` line.
   No `hold` line of its own: it made no act on the unit, since each act stands behind that line's
   `written`, so take the Action from its first read of the unit.
