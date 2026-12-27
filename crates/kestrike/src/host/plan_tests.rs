@@ -2788,3 +2788,17 @@ fn the_recovery_s_input_holds_the_guard_beside_two_read_windows() {
     let small = super::recovery(cpus(), 12, 640).expect("a guard under the limit");
     assert_eq!(small.input_bytes, 88 + 2 * 16_384);
 }
+
+#[test]
+fn the_recovery_s_two_bounds_fund_the_same_read_windows_at_each_window_length() {
+    let rows = [
+        (4_096, 32_768),
+        (8_192, 32_768),
+        (16_384, 32_768),
+        (32_768, 32_768),
+        (65_536, 65_536),
+    ];
+    for (window, funded) in rows {
+        assert_eq!(super::windows(window), (funded, funded * 24), "{window}");
+    }
+}

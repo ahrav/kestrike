@@ -429,13 +429,13 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
-    let input_bytes = (8 * 4096).max(guard.saturating_add(2 * window));
+    let (funded, output_bytes) = windows(window);
     Ok(RecoveryLimits {
         cpus,
         helpers: 2,
         jobs,
-        input_bytes,
-        output_bytes: (8 * 4096 * 24).max(window.saturating_mul(24)),
+        input_bytes: guard.saturating_add(funded),
+        output_bytes,
         adopt: jobs,
         io: HostShare {
             bytes: 64 << 20,
@@ -443,6 +443,13 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
             owners: 1,
         },
     })
+}
+
+/// Returns the input bytes beyond the guard and the output bytes that fund the warm load's read windows of
+/// `window` bytes.
+fn windows(window: usize) -> (usize, usize) {
+    let funded = (8 * 4096).max(window);
+    (funded, funded.saturating_mul(24))
 }
 
 /// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
