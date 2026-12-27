@@ -30,3 +30,32 @@ fn a_start_s_identity_is_read_under_the_bound_of_one_read_of_the_kernel_s_source
         "the kernel's source: {kernel:?}"
     );
 }
+
+/// A blocking read-only open of a FIFO waits for a writer. The test waits five seconds for `identity` to
+/// return. After a timeout, the test attempts nonblocking writer opens while the reader thread is running so
+/// a blocked FIFO open can finish before the test reports failure.
+#[test]
+fn a_fifo_with_no_writer_in_the_identity_s_place_is_refused_without_a_wait() {
+    let dir = scratch("identity-fifo");
+    let source = dir.join("uuid");
+    crate::bind::fixture::make_fifo(&source);
+    let (done, outcome) = mpsc::channel();
+    let read = source.clone();
+    let reader = std::thread::spawn(move || done.send(identity(&read)).unwrap());
+    let answer = outcome.recv_timeout(Duration::from_secs(5));
+    while answer.is_err() && !reader.is_finished() {
+        let mut writer = File::options();
+        drop(
+            writer
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&source),
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    reader.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let refused = answer.expect("the call returned within five seconds");
+    let said = refused.expect_err("a FIFO gives no identity");
+    assert!(said.starts_with("the start's identity: "), "{said}");
+}

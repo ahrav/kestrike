@@ -2664,10 +2664,12 @@ pub(crate) fn admitted_on(
 /// # Errors
 ///
 /// `identity` returns an error if `source` exceeds [`RUN_BYTES`] bytes.
+/// `identity` requires `source` to be a regular file. It returns an error
+/// for a FIFO, a directory or a device node.
 /// `identity` returns an error if reading `source` as UTF-8 fails, if its
 /// trimmed text is empty, or if `kernel_run` rejects the trimmed text.
 pub(crate) fn identity(source: &Path) -> Result<String, String> {
-    let run = File::open(source).and_then(|source| Host::fitting(source, RUN_BYTES));
+    let run = Host::regular(source).and_then(|source| Host::fitting(source, RUN_BYTES));
     let run = run.map_err(|error| format!("the start's identity: {error}"))?;
     let Some(run) = run else {
         return Err(format!(
