@@ -343,32 +343,12 @@ fn a_lost_owner_s_first_record_waits_until_an_unbound_listed_instance_detaches()
 }
 
 fn a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot(owner_bound: bool) {
-    use crate::failover::records::{ERA, MAX_EVENTS};
+    use crate::failover::records::MAX_EVENTS;
     use crate::failover::report::alarm_tests::controls::slot as at;
     use crate::failover::report::status::{STEP_ERRORS, StepError};
-    let mut cell = Cell::new(6, 1);
-    let owner = cell.shard(1).owner;
-    cell.run_until(40, |cell| slot(cell, 1).is_some());
-    let candidate = slot(&cell, 1).unwrap().host;
-    assert_eq!(cell.volume(1).live(candidate), None);
-    let kinds = [EventKind::Gone, EventKind::Ended];
-    let twice = (40..47).flat_map(|n| kinds.map(|kind| (n, kind)));
-    plant_volume(&cell, 1, |held| {
-        let seq = held.live(owner).unwrap();
-        let entry = held.events.iter_mut().find(|event| event.seq == seq);
-        entry.unwrap().instance = owner_bound.then(|| instance(owner.get()));
-        for (n, kind) in twice.chain([(47, EventKind::Ended)]) {
-            let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
-            let event = held.events.iter_mut().find(|event| event.seq == seq);
-            let event = event.unwrap();
-            (event.kind, event.instance) = (kind, Some(instance(n)));
-        }
-    });
+    let (mut cell, owner, candidate) =
+        full_record_whose_gone_entries_the_listing_shows(owner_bound);
     let before = cell.volume(1);
-    assert_eq!(before.events.len(), MAX_EVENTS);
-    for n in 40..=47 {
-        cell.fixture.world.attach(volume(1), instance(n));
-    }
     let conflicts =
         |cell: &Cell| cell.zone.telemetry.events.errors[at(STEP_ERRORS, StepError::Conflict)];
     let counted = conflicts(&cell);
@@ -397,6 +377,54 @@ fn a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot(owner_bound
     };
     assert!(!held.events.iter().any(shed), "{:?}", held.events);
     assert_eq!(bound(&cell, 1, owner), Some(instance(owner.get())));
+}
+
+fn full_record_whose_gone_entries_the_listing_shows(owner_bound: bool) -> (Cell, Host, Host) {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    let mut cell = Cell::new(6, 1);
+    let owner = cell.shard(1).owner;
+    cell.run_until(40, |cell| slot(cell, 1).is_some());
+    let candidate = slot(&cell, 1).unwrap().host;
+    assert_eq!(cell.volume(1).live(candidate), None);
+    let kinds = [EventKind::Gone, EventKind::Ended];
+    let twice = (40..47).flat_map(|n| kinds.map(|kind| (n, kind)));
+    plant_volume(&cell, 1, |held| {
+        let seq = held.live(owner).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = owner_bound.then(|| instance(owner.get()));
+        for (n, kind) in twice.chain([(47, EventKind::Ended)]) {
+            let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
+            let event = held.events.iter_mut().find(|event| event.seq == seq);
+            let event = event.unwrap();
+            (event.kind, event.instance) = (kind, Some(instance(n)));
+        }
+    });
+    assert_eq!(cell.volume(1).events.len(), MAX_EVENTS);
+    for n in 40..=47 {
+        cell.fixture.world.attach(volume(1), instance(n));
+    }
+    (cell, owner, candidate)
+}
+
+#[test]
+fn a_full_record_s_slot_host_that_states_another_instance_than_its_row_reads_row_mismatch() {
+    let (mut cell, _, candidate) = full_record_whose_gone_entries_the_listing_shows(true);
+    let stray = run_stray(&mut cell);
+    cell.fixture.stated.insert(candidate.get(), stray);
+    let before = cell.volume(1);
+    let survey = cell.survey();
+    let record = Step::RecordAttach {
+        shard: shard(1),
+        host: candidate,
+        target: Target::of(&cell.shard(1)),
+    };
+    assert_eq!(survey.plan().mismatched, [record]);
+    assert_eq!(survey.plan().parked, []);
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    let refused = [Verdict::Alarm(Reason::RowMismatch)];
+    assert_eq!(records_of(&outcomes, 1), refused);
+    assert_eq!(cell.volume(1).events, before.events);
 }
 
 #[test]

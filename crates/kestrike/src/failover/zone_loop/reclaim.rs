@@ -1564,6 +1564,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let verdict = self.wrote(tick, (record, seq), read, marked);
         if marked == Err(ReconcileError::RowMismatch) {
             self.clean.remove(&(shard, volume, seq));
+            budget.return_write();
         }
         if verdict != Verdict::Advance {
             return (verdict, None);

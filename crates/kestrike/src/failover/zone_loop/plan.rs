@@ -1464,7 +1464,7 @@ impl<'a> Zone<'a> {
             misstated.then_some(Parked::Stated)
         };
         match fill {
-            Fill::Stored(filled) => taken(filled).or_else(stated),
+            Fill::Stored(filled) => stated().or_else(|| taken(filled)),
             Fill::Bound(filled) => stated().or_else(|| taken(filled)),
             Fill::Misstated => Some(Parked::Stated),
             Fill::Unlisted | Fill::Unfilled => Some(Parked::Listed),
