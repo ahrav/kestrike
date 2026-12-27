@@ -39,8 +39,10 @@ use super::owner::{
 };
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern, Wide};
+use crate::bind::{format_pci, identity_reach};
 use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
+use crate::failover::records::{Reach, delta_blocks};
 use crate::failover::restart::LocalSource;
 use crate::native::Environment;
 use crate::net::serving::Serving;
@@ -145,16 +147,26 @@ pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the
 /// As [`named`], and [`instant::refused`] with the reason of [`hold::armed`].
 pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold::Armed, String> {
     let (point, state) = (instants::pointed(var)?, named(var)?);
+    let (pointed, instant) = (
+        Reader::name(instants::POINT),
+        Reader::name(instant::INSTANT),
+    );
     if point.and(state).is_some() {
-        let (point, instant) = (
-            Reader::name(instants::POINT),
-            Reader::name(instant::INSTANT),
-        );
         return Err(format!(
-            "{point}: it admits no word beside a state of {instant}"
+            "{pointed}: it admits no word beside a state of {instant}"
         ));
     }
-    let armed = hold::armed(point.or(state), dir, scope).map_err(|why| instant::refused(&why))?;
+    let worded = |word: Option<String>| word.is_some_and(|word| !word.is_empty());
+    if point.is_some() && worded(Reader(var).set(instant::INSTANT)?) {
+        return Err(format!(
+            "{pointed}: it admits no word beside a word of {instant}"
+        ));
+    }
+    let refused = |why: String| match point {
+        Some(_) => format!("{pointed}: {why}\n{}", instant::WORDS),
+        None => instant::refused(&why),
+    };
+    let armed = hold::armed(point.or(state), dir, scope).map_err(refused)?;
     let pointing = match armed {
         hold::Armed::Later(..) => hold::pointing(dir).map_err(|why| instant::refused(&why))?,
         _ => None,
@@ -625,6 +637,7 @@ pub(crate) fn carried(
         ));
     }
     let (acts, shape) = exercise.shaped(&workload, cpus)?;
+    let shape = sizing::kinded(shape)?;
     let base = &exercise.base;
     let width = Workload::parse(&workload)
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
@@ -907,6 +920,11 @@ pub(crate) fn served(
     armed: hold::Armed,
     clock: Provider,
 ) -> i32 {
+    let kinded = match sizing::kinded(shape.clone()) {
+        Ok(kinded) => kinded,
+        Err(why) => return usage(&why),
+    };
+    let shape = &kinded;
     let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {
         Ok(pattern) => pattern,
         Err(why) => return usage(&why),
@@ -1285,6 +1303,9 @@ fn tenure(
         endings: (crash.endings).then_some(&endings::filed as &endings::Create<'_>),
     };
     let direct = road.adapter(direct, &rig, &gated.local);
+    if let Some(line) = connecting((base, ordinal), &lock.0, shape, pattern) {
+        told(format_args!("CONNECT {line}"));
+    }
     let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
     let stop_requested = requested.load(Ordering::Acquire);
     road.caused(cause(
@@ -1326,6 +1347,41 @@ fn tenure(
         ));
     }
     parted && served && !latched
+}
+
+pub(super) fn connecting(
+    (base, ordinal): (&Base, u64),
+    lock: &crate::bind::OwnerLock,
+    shape: &Wide<'_>,
+    pattern: Pattern,
+) -> Option<String> {
+    let mapped = lock.mappings().ok()?.nvme?;
+    if identity_reach(mapped.kind, mapped.pci) == Reach::Shared {
+        return None;
+    }
+    let values = shape.values();
+    let sized = sizing::sized(shape, pattern, &BOUNDS).ok();
+    let line = serde_json::json!({
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": ordinal,
+        "connector": "product",
+        "kind": mapped.kind.to_string(),
+        "pci": format_pci(mapped.pci),
+        "serial": mapped.serial,
+        "shape": {
+            "read_ops": values.read_ops,
+            "read_commands": values.read_commands,
+            "read_ahead": values.read_ahead,
+            "buffer_bytes": values.buffer_bytes,
+            "table_depth": values.table_depth,
+            "metadata_commands": values.metadata_commands,
+            "write_join": values.write_join,
+        },
+        "sizing": "carried",
+        "log_blocks": sized.map(|sized| delta_blocks(&sized.layout)),
+    });
+    Some(line.to_string())
 }
 
 pub(super) fn tenure_on(
