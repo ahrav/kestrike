@@ -6378,6 +6378,7 @@ enum Uncalled {
     Retired,
     /// The incarnation waits with `Role::Unnamed`.
     Waits,
+    Alone,
     /// A restart role over a record of another reach, whose refusal parks.
     Reach,
     /// Serving periods that pass the window of the inputs' bounds, refused ahead of [`begin`].
@@ -6390,9 +6391,10 @@ enum Uncalled {
 }
 
 impl Uncalled {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Retired,
         Self::Waits,
+        Self::Alone,
         Self::Reach,
         Self::Periods,
         Self::NamedRestart,
@@ -6404,6 +6406,10 @@ impl Uncalled {
         match self {
             Self::Retired | Self::NamedRestart | Self::NamedFresh => Cause::Exit(Exit::Retired),
             Self::Waits => Cause::Exit(Exit::Stopped),
+            Self::Alone => {
+                let check = SingleReachCheck::Reach(Reach::Attached);
+                Cause::Exit(Exit::Fault(format!("{}: {check:?}", super::UNSERVED)))
+            }
             Self::Reach => {
                 let check = SingleReachCheck::Reach(Reach::Attached);
                 Cause::Open(OpenReason::SingleReach(check))
@@ -6415,9 +6421,12 @@ impl Uncalled {
     fn unparked(self) -> &'static [&'static str] {
         match self {
             Self::Waits => &["park", "park", "told"],
-            Self::Retired | Self::Reach | Self::Periods | Self::NamedRestart | Self::NamedFresh => {
-                &["told"]
-            }
+            Self::Retired
+            | Self::Alone
+            | Self::Reach
+            | Self::Periods
+            | Self::NamedRestart
+            | Self::NamedFresh => &["told"],
         }
     }
 }
@@ -6440,15 +6449,21 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
     let world = match path {
         Uncalled::Retired => World::retired(),
         Uncalled::NamedFresh => World::fresh(),
-        Uncalled::Waits | Uncalled::Reach | Uncalled::Periods | Uncalled::NamedRestart => {
-            World::warm(false)
-        }
+        Uncalled::Waits
+        | Uncalled::Alone
+        | Uncalled::Reach
+        | Uncalled::Periods
+        | Uncalled::NamedRestart => World::warm(false),
+    };
+    let unnamed = |record| ShardRecord {
+        owner: c_host(),
+        standby: None,
+        ..record
     };
     match path {
-        Uncalled::Waits => rewrite(&world.store, |record| ShardRecord {
-            owner: c_host(),
-            standby: None,
-            ..record
+        Uncalled::Waits => rewrite(&world.store, unnamed),
+        Uncalled::Alone => rewrite(&world.store, |record| {
+            single(unnamed(record), Reach::Attached)
         }),
         Uncalled::Reach => rewrite(&world.store, |record| single(record, Reach::Attached)),
         Uncalled::NamedRestart | Uncalled::NamedFresh => {
@@ -6481,6 +6496,7 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
         },
         Uncalled::Retired
         | Uncalled::Waits
+        | Uncalled::Alone
         | Uncalled::Reach
         | Uncalled::NamedRestart
         | Uncalled::NamedFresh => drive,
@@ -6561,7 +6577,7 @@ fn a_vetting_step_that_drops_in_quiet_leaves_each_path_as_it_was_and_a_sequence_
         assert_eq!(ending.open, Opening::Refused(cause.clone()), "{path:?}");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
         assert!(ending.client.is_some(), "{path:?}: the client returns");
-        let parks = !matches!(path, Uncalled::Waits | Uncalled::Periods);
+        let parks = !matches!(path, Uncalled::Waits | Uncalled::Alone | Uncalled::Periods);
         let exit = match cause {
             Cause::Exit(exit) => exit,
             _ => Exit::Refused(Refusal::SingleReach(

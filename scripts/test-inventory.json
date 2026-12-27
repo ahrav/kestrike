@@ -4847,7 +4847,8 @@
             "host::standby_tests::an_enrolled_standby_whose_plan_differs_from_the_records_ends_ahead_of_its_takeover",
             "host::standby_tests::a_layout_that_changes_behind_the_wait_s_comparison_refuses_the_takeover_ahead_of_its_write",
             "host::standby_tests::a_takeover_whose_plan_differs_from_its_step_one_records_refuses_ahead_of_its_write",
-            "host::standby_tests::a_vetting_step_that_unwinds_ends_the_wait_unwound_ahead_of_the_enrollment_and_of_the_takeover"
+            "host::standby_tests::a_vetting_step_that_unwinds_ends_the_wait_unwound_ahead_of_the_enrollment_and_of_the_takeover",
+            "host::standby_tests::a_waiting_role_calls_the_vetting_step_in_no_view_period_that_neither_enrolls_nor_starts_a_takeover"
           ]
         },
         "inspect_cli": {

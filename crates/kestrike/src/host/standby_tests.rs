@@ -5029,5 +5029,103 @@ fn a_takeover_whose_plan_differs_from_its_step_one_records_refuses_ahead_of_its_
     }
 }
 
+#[test]
+fn a_waiting_role_calls_the_vetting_step_in_no_view_period_that_neither_enrolls_nor_starts_a_takeover()
+ {
+    let refusing =
+        |_: &VolumeRecord, _: &ShardRecord| Err("the step refuses every pair".to_owned());
+    let unseen = store(shard_record(), with_c());
+    fence_page_zero(&unseen);
+    record_d(&unseen);
+    let early = store(
+        restart::tests::shard_record(0),
+        VolumeRecord {
+            pairs: with_c().pairs,
+            ..with_c_and_b()
+        },
+    );
+    fence_page_zero(&early);
+    let retired = store_with_spare(shard_record(), with_c());
+    flip(&retired);
+    let enrolled = store(shard_record(), with_c_and_b());
+    let named = store(shard_record(), with_c());
+    let b_early = successor_record(b_host(), (1 << 32) | 3, 0x5b);
+    let rows = [
+        (
+            &unseen,
+            (d_host(), d_record()),
+            (Role::Unnamed, false),
+            "attached with no pair, its device not seen",
+        ),
+        (
+            &enrolled,
+            (b_host(), stored_b().0.unwrap()),
+            (Role::Unnamed, true),
+            "its pair enrolled",
+        ),
+        (
+            &early,
+            (b_host(), b_early),
+            (Role::Unnamed, true),
+            "attached with no pair, beside an owner at E = 0",
+        ),
+        (
+            &retired,
+            (c_host(), c_record()),
+            (Role::Retired, true),
+            "on the volume a flip displaced",
+        ),
+        (
+            &named,
+            (c_host(), c_record()),
+            (standby_role(&named), true),
+            "enrolled, with no witness and no mark",
+        ),
+    ];
+    for (store, (host, local), (waiting, sees), arm) in rows {
+        let read = role(&mut client(store), shard(), &holder_of(host));
+        assert_eq!(read, Ok(waiting), "{arm}: premise");
+        let (registry, now) = (own_holds(), Cell::new(0));
+        let stood = stood(
+            store,
+            &Standby {
+                vet: &refusing,
+                sees: &|_| sees,
+                ..standby(host, local, &registry, &now)
+            },
+            &mut |period, stop| {
+                stop.store(period == 3, Ordering::Release);
+                None
+            },
+            &no_persist,
+        );
+        assert_eq!(
+            (stood.exit, stood.vets.len()),
+            (Some(Exit::Stopped), 0),
+            "{waiting:?}, {arm}: an arm that calls the step at each role read ends this wait as a fault"
+        );
+        assert_eq!(stood.calls, two_reads().repeat(2), "{waiting:?}, {arm}");
+    }
+    let (registry, now) = (own_holds(), Cell::new(0));
+    let enrolling = stood(
+        &unseen,
+        &Standby {
+            vet: &refusing,
+            ..standby(d_host(), d_record(), &registry, &now)
+        },
+        &mut |period, stop| {
+            stop.store(period == 3, Ordering::Release);
+            None
+        },
+        &|_| panic!("a refused step reaches no enrollment"),
+    );
+    let fault = Exit::Fault(format!("{UNVETTED}: the step refuses every pair"));
+    assert_eq!(
+        (enrolling.exit, enrolling.vets),
+        (Some(fault), vec![2]),
+        "the first row's host under the same step, once it sees its device, makes its one call"
+    );
+}
+
 #[path = "standby_listing_tests.rs"]
 mod listing;
