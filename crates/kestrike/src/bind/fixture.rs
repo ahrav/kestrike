@@ -40,7 +40,7 @@ use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{Fed, Host};
 #[cfg(test)]
-use super::host::{Kernel, Started};
+use super::host::{Kernel, Started, run_once_finished};
 #[cfg(test)]
 use super::lock::{DEVICE_LOCKS, DeviceLock};
 #[cfg(test)]
@@ -1531,6 +1531,11 @@ pub(super) struct FakeKernel {
     /// An action run once, when the command line next runs and before its
     /// answer, modelling a change another actor makes while the command runs.
     pub(super) during_run: RefCell<Option<(String, Action)>>,
+    /// Whether a program [`Kernel::start`] starts runs at its finish, through
+    /// [`run_once_finished`], where it otherwise runs whole at its feed. A
+    /// change [`during_run`](Self::during_run) makes then falls behind the
+    /// feed of every program started beside it.
+    pub(super) at_finish: Cell<bool>,
     /// Each run that was started holding an open file
     /// ([`Kernel::run_holding`]): its input, and the inode of that file.
     pub(super) holding: RefCell<Vec<(String, u64)>>,
@@ -1672,6 +1677,7 @@ impl FakeKernel {
             guarded_unbinds: RefCell::new(Vec::new()),
             after_write: RefCell::new(None),
             during_run: RefCell::new(None),
+            at_finish: Cell::new(false),
             holding: RefCell::new(Vec::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
@@ -1818,6 +1824,9 @@ impl Fed for Ran {
 #[cfg(test)]
 impl Kernel for FakeKernel {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        if self.at_finish.get() {
+            return Ok(run_once_finished(self, program, args, None));
+        }
         Ok(Box::new(Deferred {
             kernel: self,
             program: program.to_owned(),

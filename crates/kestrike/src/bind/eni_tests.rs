@@ -5430,11 +5430,15 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 /// entries. A listing that lacks a route, as the kernel lists the table
 /// when another route leaves between two `read` calls, is not believed
 /// alone: the next two listings show the route, and the capture refuses. A
-/// route the ENI gains while the IPv6 program runs refuses as well. The
-/// scripted program runs whole where the capture feeds it, so the row
-/// tells the capture's read from one ahead of that feed, which finds the
-/// root entries alone, and from no read between that feed and the
-/// program's finish.
+/// route the ENI gains while the IPv6 program runs refuses as well, in two
+/// rows. In the first the scripted program runs whole where the capture
+/// feeds it, so the row tells the capture's read from one ahead of that
+/// feed, which finds the root entries alone. In the second the fixture's
+/// kernel runs each program at its finish, and the capture finishes the
+/// IPv6 program last, so the route appears behind both feeds and behind
+/// the IPv4 program's end: the row tells the capture's read from one
+/// between the programs' feeds and their finishes, which finds the root
+/// entries alone as well.
 #[test]
 fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_ip_programs() {
     const OWN6: &str = "ip -6 -o route show table all dev ens6";
@@ -5498,5 +5502,19 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     assert!(
         kernel.during_run.borrow().is_none(),
         "premise: the IPv6 program listed every table's routes"
+    );
+    let (fixture, kernel) = namespace();
+    kernel.at_finish.set(true);
+    let (listing, gained) = (fixture.root.join(LISTING), closing.clone());
+    let gain = Box::new(move || fs::write(listing, gained).unwrap());
+    kernel.during_run.replace(Some((COMPLETE6.into(), gain)));
+    assert_eq!(
+        fixture.host.net_state(&kernel, "ens6"),
+        tables,
+        "a route the ENI gains while the IPv6 program finishes, behind both programs' feeds"
+    );
+    assert!(
+        kernel.during_run.borrow().is_none(),
+        "premise: the IPv6 program listed every table's routes at its finish"
     );
 }
