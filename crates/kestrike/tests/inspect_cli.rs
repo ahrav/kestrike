@@ -2447,9 +2447,10 @@ mod format_words {
   the digest is of the kestrike-inspect file alone: a release lists a set under the digest of the executable that seals a host's report
   exit 0: the set is printed
   exit 2: an argument, an executable that cannot be read or a set that cannot be written";
-    const COMPARE: &str = "give format-compare --present <file> --target <file>
+    const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
-  exit 0: compatible: each of the two builds reads every version the other writes, in every family
+  --command names the command the answer is for, start where it is not given: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
+  exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
   exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
 
@@ -2539,6 +2540,38 @@ mod format_words {
                 compared(&dir, present, target),
                 (Some(0), "compatible\n".to_owned(), String::new())
             );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_compare_passes_a_link_row_read_one_way_for_the_command_whose_agent_reads_it() {
+        const LINK: &str = "family=Link reads=1-1 writes=1-1\n";
+        let dir = scratch("format-link");
+        let (old, new) = (dir.join("old.set"), dir.join("new.set"));
+        fs::write(&old, plain()).unwrap();
+        let ahead = plain().replace(LINK, "family=Link reads=1-2 writes=2-2\n");
+        assert_ne!(ahead, plain());
+        fs::write(&new, ahead).unwrap();
+        let ok = (Some(0), "compatible\n".to_owned());
+        let no = |side: &str| (Some(1), format!("incompatible refusal={side}(Link)\n"));
+        for (present, target, command, expected) in [
+            (&old, &new, None, ok.clone()),
+            (&old, &new, Some("start"), ok.clone()),
+            (&new, &old, Some("rollback"), ok),
+            (&new, &old, None, no("TargetReads")),
+            (&new, &old, Some("start"), no("TargetReads")),
+            (&old, &new, Some("rollback"), no("PresentReads")),
+        ] {
+            let mut args = words(present, target).to_vec();
+            if let Some(command) = command {
+                args.extend(["--command".as_ref(), OsStr::new(command)]);
+            }
+            let output = inspect(&args);
+            assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{args:?}");
+            let ended = status(&output);
+            let said = String::from_utf8(output.stdout).unwrap();
+            assert_eq!((ended, said), expected, "{args:?}");
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2676,6 +2709,18 @@ mod format_words {
                 "--target needs a value",
             ),
             (&["format-compare", "a", "b"], "unknown argument a"),
+            (
+                &[
+                    "format-compare",
+                    "--present",
+                    "a",
+                    "--target",
+                    "b",
+                    "--command",
+                    "resume",
+                ],
+                "--command takes start or rollback",
+            ),
         ] {
             let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
             let refused = inspect(&args);

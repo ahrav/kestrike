@@ -539,9 +539,17 @@ pub(super) struct Converted {
 }
 
 impl Converted {
-    fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) {
-        self.refusal = Some(MetadataOutcome::Unloadable(refusal));
-        self.cause = cause;
+    fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) -> bool {
+        let holds = !cause.is_some_and(LoadCause::droppable);
+        if holds || self.refusal.is_none() {
+            self.refusal = Some(MetadataOutcome::Unloadable(refusal));
+            self.cause = cause;
+        }
+        holds
+    }
+
+    fn held(&self) -> bool {
+        self.refusal.is_some() && !self.cause.is_some_and(LoadCause::droppable)
     }
 }
 
@@ -585,14 +593,14 @@ thread_local! {
 /// restores. A job stops at its first refusal and drops its remaining chunks on the helper. The restored entries leave as one run ascending by
 /// slot and the late entries by lane, which the installs merge; each carries its fingerprint, which the destination's
 /// collision check at the marks groups its pairs by.
-pub(super) fn convert(job: Convert) -> Converted {
+pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
     let ((root, local), (before, reading)) = (job.contracts, job.sample);
     let recovery = Recovery::new(&root, &local, &reading, before);
     let split = job.split;
     let entries = job.chunks.iter().map(Chunk::len).sum();
     let mut out = Converted {
         destination: job.destination,
-        placed: Vec::with_capacity(entries),
+        placed: Vec::with_capacity(if BEHIND { 0 } else { entries }),
         late: Vec::new(),
         extents: vec![Vec::new(); split.lanes],
         omitted: 0,
@@ -604,7 +612,8 @@ pub(super) fn convert(job: Convert) -> Converted {
         reason: None,
         chunks: Vec::with_capacity(job.chunks.len()),
     };
-    for chunk in job.chunks {
+    let mut chunks = job.chunks.into_iter();
+    while let Some(chunk) = chunks.next() {
         let index = out.chunks.len();
         for (at, entry, extents) in chunk.placed() {
             let named = entry.identity;
@@ -646,23 +655,27 @@ pub(super) fn convert(job: Convert) -> Converted {
                 out.expired += 1;
                 continue;
             }
-            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
-                out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved));
-                break;
-            }
             let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
             else {
                 let cause = match deadline {
                     Err(Withheld::Malformed) => LoadCause::Saved,
-                    _ if extents.len() != 1 => LoadCause::Limit,
-                    _ => LoadCause::Clock,
+                    Err(_) => LoadCause::Clock,
+                    Ok(_) => LoadCause::Limit,
                 };
                 if let (LoadCause::Clock, Err(withheld)) = (cause, deadline) {
                     out.reason = ClockReason::of(withheld, &reading);
                 }
-                out.refuse(LoadRefusal::Unrestorable, Some(cause));
-                break;
+                if out.refuse(LoadRefusal::Unrestorable, Some(cause)) || !BEHIND {
+                    break;
+                }
+                continue;
             };
+            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
+                if out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved)) || !BEHIND {
+                    break;
+                }
+                continue;
+            }
             let locator = ExtentLocator::from_bits(bits);
             let (start, units) = (locator.start_unit(), locator.len_units());
             let len = record_len(units, entry.tail);
@@ -675,9 +688,14 @@ pub(super) fn convert(job: Convert) -> Converted {
                     false => LoadCause::Saved,
                     true => LoadCause::Limit,
                 };
-                out.refuse(LoadRefusal::Unrestorable, Some(cause));
-                break;
+                if out.refuse(LoadRefusal::Unrestorable, Some(cause)) || !BEHIND {
+                    break;
+                }
+                continue;
             };
+            if BEHIND {
+                continue;
+            }
             let band = ((start / 64) as usize / split.band).min(split.lanes - 1);
             out.extents[band].push(bits);
             (out.units, out.payload) = (out.units + units as usize, out.payload + payload as usize);
@@ -706,7 +724,15 @@ pub(super) fn convert(job: Convert) -> Converted {
         }
         out.chunks.push(chunk);
         if out.refusal.is_some() {
-            return out;
+            if out.held() {
+                return out;
+            }
+            if !BEHIND {
+                let consumed = std::mem::take(&mut out.chunks);
+                drop(out);
+                let chunks = consumed.into_iter().chain(chunks).collect();
+                return convert::<true>(Convert { chunks, ..job });
+            }
         }
     }
     // A lane holds a range of slots, so ordering the late entries by lane, then by their place in the load, leaves
@@ -1264,6 +1290,7 @@ pub(super) struct Warm {
     sample: (Option<u64>, Reading),
     /// Conversions dispatched and not yet landed.
     converting: usize,
+    deferred: Option<(LoadRefusal, Option<LoadCause>)>,
     units: usize,
     payload: usize,
     omitted: u64,
@@ -1295,6 +1322,22 @@ impl Warm {
             Stage::Mark | Stage::Hold | Stage::Install | Stage::Publish | Stage::Commit => true,
             Stage::Done => false,
         }
+    }
+
+    fn lapsing(&self, local: &ClockContract) -> u64 {
+        let (before, reading) = self.sample;
+        let recovery = Recovery::new(&self.contracts, local, &reading, before);
+        let units = |piece: &Converted| {
+            let lapsing = |placed: &&Placed| {
+                let entry = placed.entry(&piece.chunks);
+                recovery.deadline((entry.deadline_ns, entry.lifetime_ms)) == Err(Withheld::Expired)
+            };
+            let restored = piece.placed.iter().chain(&piece.late).filter(lapsing);
+            restored
+                .map(|placed| u64::from(placed.locator.len_units()))
+                .sum::<u64>()
+        };
+        self.converted.iter().map(units).sum()
     }
 }
 
@@ -1477,6 +1520,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             contracts,
             sample,
             converting: 0,
+            deferred: None,
             units: 0,
             payload: 0,
             omitted: 0,
@@ -1858,26 +1902,41 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             {
                 helpers.dispatch(Charge::default(), Job::Free(vec![converted], Vec::new()));
             }
-            return match refusal {
-                MetadataOutcome::Unloadable(refusal) => self.refuse(refusal, cause, reason),
-                outcome => self.end(outcome),
+            let MetadataOutcome::Unloadable(refusal) = refusal else {
+                return self.end(refusal);
             };
+            if !cause.is_some_and(LoadCause::droppable) {
+                return self.refuse(refusal, cause, reason);
+            }
+            let Some(warm) = self.metadata.warm.as_mut() else {
+                return;
+            };
+            warm.converting -= 1;
+            warm.deferred.get_or_insert((refusal, cause));
+        } else {
+            let Some(warm) = self.metadata.warm.as_mut() else {
+                return;
+            };
+            warm.converting -= 1;
+            (warm.units, warm.payload) = (
+                warm.units + converted.units,
+                warm.payload + converted.payload,
+            );
+            warm.omitted += converted.omitted;
+            warm.expired += converted.expired;
+            warm.converted.push(converted);
         }
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
-        warm.converting -= 1;
-        (warm.units, warm.payload) = (
-            warm.units + converted.units,
-            warm.payload + converted.payload,
-        );
-        warm.omitted += converted.omitted;
-        warm.expired += converted.expired;
-        warm.converted.push(converted);
-        if warm.queued.is_empty() && warm.converting == 0 {
-            warm.stage = Stage::Mark;
-            self.recovery.warm_converted(warm.omitted, warm.expired);
+        if !warm.queued.is_empty() || warm.converting != 0 {
+            return;
         }
+        if let Some((refusal, cause)) = warm.deferred.take() {
+            return self.refuse(refusal, cause, None);
+        }
+        warm.stage = Stage::Mark;
+        self.recovery.warm_converted(warm.omitted, warm.expired);
     }
 
     /// Refuses `Limits` when a destination's restored entries outnumber its index shard's visible limit, then runs the
@@ -1891,13 +1950,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// bitmap to the allocator's hold and keeps each destination's grouped pairs for the
     /// publication. The bitmap is the attempt's own, so no gate is held.
     fn mark(&mut self) {
-        let cpus = self.storage.recovery.cpus;
+        let (cpus, local) = (self.storage.recovery.cpus, self.storage.clock);
         let reserve = (self.storage.live_pool()).map_or(0, |pool| pool.image.reserve_units);
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
-        if warm.units as u64 > warm.split.payload_units.saturating_sub(reserve) {
-            return self.refuse(LoadRefusal::Units, Some(LoadCause::Limit), None);
+        let capacity = warm.split.payload_units.saturating_sub(reserve);
+        if warm.units as u64 > capacity {
+            let lasting = (warm.units as u64).saturating_sub(warm.lapsing(&local)) > capacity;
+            let cause = lasting.then_some(LoadCause::Limit);
+            return self.refuse(LoadRefusal::Units, cause, None);
         }
         let mut routed = vec![0; warm.destinations];
         for piece in &warm.converted {

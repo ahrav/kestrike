@@ -1073,7 +1073,7 @@ fn a_build_that_differs_only_in_a_retained_file_format_or_a_lower_read_bound_is_
         rows[family as usize] = Versions::one(rows[family as usize].writes.1 + 1);
         let ahead = FormatSet::new(rows).unwrap();
         assert_eq!(
-            compatible(&current, &ahead),
+            compatible(&current, &ahead, false),
             Err(FormatRefusal::PresentReads(family))
         );
     }
@@ -1084,11 +1084,11 @@ fn a_build_that_differs_only_in_a_retained_file_format_or_a_lower_read_bound_is_
     };
     let narrow = FormatSet::new(rows).unwrap();
     assert_eq!(
-        compatible(&current, &narrow),
+        compatible(&current, &narrow, false),
         Err(FormatRefusal::TargetReads(Family::VolumeRecord))
     );
     assert_eq!(
-        compatible(&narrow, &current),
+        compatible(&narrow, &current, false),
         Err(FormatRefusal::PresentReads(Family::VolumeRecord))
     );
 }

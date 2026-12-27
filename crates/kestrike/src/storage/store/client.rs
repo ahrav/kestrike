@@ -53,7 +53,7 @@ use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
     label_pending, superseded, taken_over, transferred,
 };
-use crate::failover::loss::{self, Receipt};
+use crate::failover::loss::{self, Cause, Receipt};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, ShardRecord, SuccessorRule,
@@ -773,6 +773,9 @@ impl Tracked for Receipt {
         if fence || judged {
             return Err(CodecError::Version);
         }
+        if self.cause != Cause::Loss {
+            return Err(CodecError::Field);
+        }
         self.encoded(key)
     }
 
@@ -781,7 +784,12 @@ impl Tracked for Receipt {
         let tenure = |receipt: &Self| (receipt.request, receipt.judged);
         let fence = self.fence.is_some() && attempt(prior) != attempt(self);
         let judged = self.judged.is_some() && tenure(prior) != tenure(self);
-        match (fence && !loss::marks_written()) || (judged && !loss::judged_written()) {
+        let caused =
+            self.cause != Cause::Loss && (prior.request, prior.cause) != (self.request, self.cause);
+        let unwritten = (fence && !loss::marks_written())
+            || (judged && !loss::judged_written())
+            || (caused && !loss::causes_written());
+        match unwritten {
             true => Err(SuccessorRule::State),
             false => Ok(()),
         }

@@ -94,7 +94,7 @@
 //! entry, whose REMOVE never became durable, and serves its exact published bytes.
 
 use super::super::sim_tests::{placed, prefix, storage, storage_changed, storage_of};
-use super::super::tests::{live, tick, units};
+use super::super::tests::{live, resident, tick, units};
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
@@ -777,6 +777,7 @@ struct Tenure {
     refused: Vec<(u8, ReadStatus, usize)>,
     removed: bool,
     published: bool,
+    acknowledged: Vec<u8>,
     /// The read commands the tenure's device accepted until its load ended, each listed once as its first device
     /// unit and its count of units.
     reads: Vec<(u32, u32)>,
@@ -944,6 +945,7 @@ fn warm_tenure_on(
         refused: Vec::new(),
         removed: false,
         published: false,
+        acknowledged: Vec::new(),
         reads: reads.into_values().collect(),
     };
     if outcome != MetadataOutcome::Open {
@@ -1038,14 +1040,19 @@ fn warm_tenure_on(
     if let Some((new, held)) = plan.fill {
         let unpublished =
             reserved(storage, &key(held), &body(held)).expect("premise: the held fill reserves");
-        tenure.published = acknowledged(storage, &mut dev, new);
+        if acknowledged(storage, &mut dev, new) {
+            tenure.acknowledged.push(new);
+        }
         drop(unpublished);
         landed(storage, &mut dev);
     }
     if let Some(n) = plan.alone {
-        tenure.published = acknowledged(storage, &mut dev, n);
+        if acknowledged(storage, &mut dev, n) {
+            tenure.acknowledged.push(n);
+        }
         landed(storage, &mut dev);
     }
+    tenure.published = !tenure.acknowledged.is_empty();
     drop(dev);
     tenure
 }
@@ -3270,6 +3277,8 @@ struct OmittedEntry {
     fills: Result<Vec<(u8, Located)>, Vec<Record>>,
     third: Tenure,
     fourth: Option<Tenure>,
+    kept_by_third: [bool; 2],
+    pools: [((u64, u64), usize); 2],
     covered: Vec<u8>,
     records: Shared,
     medium: Media,
@@ -3387,7 +3396,18 @@ fn omitted_entry(kind: Omitted) -> OmittedEntry {
         .chain([WIDE_KEY])
         .collect();
     READING.with(|reading| reading.set(readings[1]));
+    let named_by = |record: &ShardRecord| (record.checkpoint, record.cut, record.ancestry);
+    let before = (named_by(&behind), medium.borrow().clone());
     let third = warm_tenure_on(&storage, world, (5, &covered), &served, Warm::default());
+    let kept_by_third = [
+        named_by(&restart_tests::shard_now(&records)) == before.0,
+        *medium.borrow() == before.1,
+    ];
+    let fresh = reserved_storage();
+    let pools = [
+        (units(&fresh), resident(&fresh)),
+        (units(&storage), resident(&storage)),
+    ];
     let fourth = matches!(kind, Omitted::Widened { over: false, .. }).then(|| {
         READING.with(|reading| reading.set(readings[0]));
         let storage = reserved_storage();
@@ -3405,6 +3425,8 @@ fn omitted_entry(kind: Omitted) -> OmittedEntry {
         fills,
         third,
         fourth,
+        kept_by_third,
+        pools,
         covered,
         records,
         medium,
@@ -3454,6 +3476,10 @@ fn judge_omitted_entry(seen: &OmittedEntry) {
         fills.iter().map(|fill| fill.0).collect::<Vec<_>>(),
         acknowledged,
         "the second tenure's suffix holds its fills, each durable"
+    );
+    assert_eq!(
+        seen.second.acknowledged, acknowledged,
+        "the second tenure acknowledged each of its fills to its caller, in their order"
     );
     if over {
         let fill = &fills[0].1;
@@ -3518,19 +3544,54 @@ fn judge_omitted_entry(seen: &OmittedEntry) {
         ended(&seen.third),
         (
             MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Units),
-            Some(LoadCause::Limit),
+            None,
             (0, skipped(0), 2),
             acknowledged
         ),
         "under a reading whose earliest bound lies below the kept entry's deadline the third load restores \
-         that entry as an expired member beside the two fills and refuses the units past the capacity"
+         that entry as an expired member beside the two fills and refuses the units past the capacity; the \
+         units of the two fills fit the capacity, so the refusal names no cause"
+    );
+    let account = |cause: Option<LoadCause>| crate::host::fallback::Account {
+        outcome: seen.third.outcome,
+        cause,
+        unread_units: seen.third.report.unread_units,
+        unread_blocks: seen.third.report.suffix_missed,
+        authority: crate::failover::serving::State::Recovering,
+        identity: true,
+        covered: true,
+        cold_root: true,
+        spent: false,
+    };
+    let verdict = |cause| crate::host::fallback::decide(&account(cause));
+    assert_eq!(
+        (
+            verdict(seen.third.report.cause),
+            verdict(Some(LoadCause::Limit))
+        ),
+        (
+            crate::host::fallback::Verdict::Hold(crate::host::fallback::Held::Cause),
+            crate::host::fallback::Verdict::Drop
+        ),
+        "the fallback's verdict over the third load's account, with each other gate met, holds on the load's \
+         cause; control: the same account under the cause `Limit` drops, so no other gate held it"
+    );
+    assert_eq!(
+        seen.kept_by_third, [true; 2],
+        "the refused third load left the checkpoint, the cut and the suffixes that the shard record names, \
+         and every byte of the media, as the second tenure left them"
+    );
+    assert_eq!(
+        seen.pools[1], seen.pools[0],
+        "the refused third load left its pool as a fresh storage holds it: the same free and placeable \
+         units and no resident slot"
     );
     let fourth = (seen.fourth.as_ref()).expect("the history runs a fourth tenure");
     assert_eq!(
         ended(fourth),
         (MetadataOutcome::Open, None, (2, skipped(1), 2), Vec::new()),
         "control: a load under the second load's reading omits the entry again and serves both fills, so the \
-         wider reading alone refused the third load, which changed neither the record nor the media"
+         wider reading alone refused the third load"
     );
 }
 
@@ -3560,17 +3621,17 @@ fn a_load_under_a_wider_reading_restores_an_entry_omitted_as_expired_and_refuses
         evicted: false,
     });
     judge_omitted_entry(&seen);
-    judge_dropped(&seen);
+    judge_held(&seen);
 }
 
-fn judge_dropped(seen: &OmittedEntry) {
+fn judge_held(seen: &OmittedEntry) {
     use crate::failover::records::CoveragePage;
-    use crate::host::fallback::{Fallback, reach_tests::Host};
+    use crate::host::fallback::{Fallback, Held, reach_tests::Host};
     use crate::storage::page_coverage::{Interval, encode_entries, page_of};
     let world = (&seen.records, &seen.medium);
-    let wider = || {
+    let read = |reading: (u64, u64)| {
         let (clock, readings) = ScriptedClock::with_script();
-        readings.trusted(seen.readings[1].0, seen.readings[1].1);
+        readings.trusted(reading.0, reading.1);
         clock
     };
     let before = restart_tests::shard_now(&seen.records);
@@ -3578,7 +3639,9 @@ fn judge_dropped(seen: &OmittedEntry) {
         before.checkpoint.is_some() && !before.ancestry.as_slice().is_empty() && before.cut == 0,
         "premise: ahead of the restart the record names a checkpoint and a suffix, at cut 0: {before:?}"
     );
-    let (fence, ended, cause, fallen) = Host::fallen(world, &reserved_storage(), wider());
+    let stored = seen.medium.borrow().clone();
+    let (fence, ended, cause, fallen) =
+        Host::fallen(world, &reserved_storage(), read(seen.readings[1]));
     let version = crate::storage::CacheVersion(0);
     let interval = Interval::new(version, version).expect("an interval of one version");
     let stand: Vec<CoveragePage> = (0..before.pages.get())
@@ -3608,58 +3671,61 @@ fn judge_dropped(seen: &OmittedEntry) {
         (ended, cause),
         (
             MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Units),
-            Some(LoadCause::Limit)
+            None
         ),
         "a host that restarts over the record under the wider reading refuses its load as the third tenure did"
     );
     assert!(
-        matches!(fallen, Fallback::Dropped(_)),
-        "the host's fallback drops the checkpoint: {fallen:?}"
+        matches!(fallen, Fallback::Held(Held::Cause)),
+        "the host's fallback holds on the load's cause and issues no drop: {fallen:?}"
     );
-    let cleared = ShardRecord {
+    let held = ShardRecord {
         attempts: before.attempts + 1,
-        checkpoint: None,
-        cut: 0,
-        ancestry: crate::failover::records::Ancestry::default(),
         ..before
     };
     assert_eq!(
-        restart_tests::shard_now(&seen.records),
-        cleared,
-        "behind the drop the record names no checkpoint, cut 0 and no suffix, and differs from the record ahead of \
-         the restart by those and by the restart's one attempt"
+        (
+            restart_tests::shard_now(&seen.records),
+            *seen.medium.borrow() == stored
+        ),
+        (held, true),
+        "behind the hold the record names the checkpoint, the cut and the suffixes it named ahead of the restart \
+         and differs by the restart's one attempt alone, and every byte of the media stands"
     );
     let storage = reserved_storage();
     let covered: Vec<[u8; 32]> = seen.covered.iter().map(|&n| key(n)).collect();
-    let asked: Vec<u8> = (1..=3)
-        .chain(NEW.map(|(new, _)| new))
+    let fills: Vec<u8> = NEW
+        .map(|(new, _)| new)
+        .into_iter()
         .chain([WIDE_KEY])
         .collect();
+    let asked: Vec<u8> = (1..=3).chain(fills.iter().copied()).collect();
     let found = || {
         let mut reader = storage.register().expect("premise: a reader registers");
-        let hit = |n: &u8| !matches!(lookup(&mut reader, &key(*n), 4), Err(LookupError::Missing));
-        asked.iter().copied().filter(hit).collect::<Vec<u8>>()
+        let answer = |n: &u8| match lookup(&mut reader, &key(*n), 4) {
+            Ok(_) => (*n, Some(true)),
+            Err(LookupError::Missing) => (*n, Some(false)),
+            Err(_) => (*n, None),
+        };
+        asked.iter().map(answer).collect::<Vec<_>>()
     };
     let (warm, readiness, installed, admits, found) =
-        Host::cold(world, &storage, wider(), &covered, found);
+        Host::cold(world, &storage, read(seen.readings[0]), &covered, found);
+    let leased: Vec<(u8, Option<bool>)> = (asked.iter())
+        .map(|n| (*n, Some(fills.contains(n))))
+        .collect();
     assert_eq!(
         (warm, readiness, installed, found),
-        (false, crate::storage::Readiness::Live, 0, Vec::new()),
-        "the start behind the drop takes no warm source, reaches Live with no entry installed, and answers every \
-         key of the history missing"
+        (true, crate::storage::Readiness::Live, 2, leased),
+        "the next start of the host, under the second load's reading, takes the warm source the record still \
+         names, omits the entry again and reaches Live with the two fills installed; a lookup of each of those \
+         two keys returns a lease, a lookup of each key of the first tenure answers missing, and none ends in \
+         another error"
     );
     assert_eq!(
         admits,
         [false],
-        "the cold start's fencing refuses version 0 of the covered key"
-    );
-    assert_eq!(
-        restart_tests::shard_now(&seen.records),
-        ShardRecord {
-            attempts: cleared.attempts + 1,
-            ..cleared
-        },
-        "the cold start changes the cleared record by its one attempt"
+        "the warm start's fencing refuses version 0 of the covered key"
     );
 }
 
