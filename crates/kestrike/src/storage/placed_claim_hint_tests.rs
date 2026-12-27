@@ -348,7 +348,7 @@ struct Routed {
 /// Routes `key` three ways on a fresh storage of [`ROUTED_LIMITS`] under the `by_first_byte` seam, each
 /// from a budget of `steps`.
 fn routed(key: &Key, steps: usize) -> Routed {
-    let mut storage = indexed(SLOTS, &index_config(&ROUTED_LIMITS, (1, 1), 1));
+    let mut storage = indexed(8, &index_config(&ROUTED_LIMITS, (1, 1), 1));
     install_seam(&mut storage, by_first_byte);
     let index = storage.index().expect("premise: the storage has an index");
     let mut funds = WorkBudget::new(steps);

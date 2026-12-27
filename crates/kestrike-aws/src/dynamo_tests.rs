@@ -70,6 +70,7 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         nonce: NONCE,
         writes: 0,
         faults: Faults::default(),
+        opened: Instant::now(),
     }
 }
 
@@ -351,6 +352,34 @@ fn an_open_whose_second_call_ends_at_the_credential_wait_ends_there() {
     assert!(elapsed < ms(1500), "{elapsed:?}");
     assert!(fake.requests().is_empty());
     assert_eq!(metadata.served.await_requests(3), 3);
+}
+
+#[test]
+fn an_open_s_second_call_runs_under_a_deadline_of_its_own() {
+    let ms = Duration::from_millis;
+    let metadata = crate::loopback::slow_metadata([ms(200); 3]);
+    let body = described(&json!({}));
+    let table = serve(move |_| {
+        thread::sleep(ms(600));
+        Answer::Reply(reply("200 OK", body.as_bytes()))
+    });
+    let config = Config::new(service(DEADLINE), "us-east-1")
+        .unwrap()
+        .at(table.host());
+    let role = Role::at(metadata.address);
+    let client = crate::Client::new(config, Https::plain(), role, Manual::at(origin()));
+    let start = Instant::now();
+    let opened = Table::open(client, NAME);
+    let elapsed = start.elapsed();
+    assert!(
+        opened.is_ok(),
+        "{:?} after {elapsed:?}",
+        opened.as_ref().err()
+    );
+    // Credential retrieval takes at least 600 ms, and the table delays its reply by another 600 ms.
+    assert!(elapsed >= ms(1200), "{elapsed:?}");
+    assert_eq!(table.served.requests(), 1);
+    assert_eq!(metadata.served.requests(), 3);
 }
 
 #[test]
@@ -1970,6 +1999,7 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             nonce: NONCE,
             writes: 0,
             faults: Faults::default(),
+            opened: Instant::now(),
         };
         (table, sends)
     };
@@ -2699,4 +2729,12 @@ fn a_write_of_a_call_that_was_not_sent_reads_unsent_beside_the_commits_of_the_ot
     let commits = fake.commits();
     let keys: Vec<&str> = commits.iter().map(|commit| commit.key.as_str()).collect();
     assert_eq!(keys, ["page#7#0", "page#7#2"]);
+}
+
+#[test]
+fn the_store_client_of_a_table_reads_a_clock_that_a_pause_advances_by_its_wait() {
+    let mut client = over(&FakeTable::new());
+    let before = client.pause(0).expect("a table keeps a clock");
+    let after = client.pause(2_000).expect("a table keeps a clock");
+    assert!(after - before >= 2_000, "{before} us and then {after} us");
 }

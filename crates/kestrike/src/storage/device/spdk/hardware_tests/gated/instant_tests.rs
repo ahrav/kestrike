@@ -794,14 +794,15 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
     let command = &source[source.find("\npub(crate) fn start_with(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     assert_eq!(command.matches("start_kinded(").count(), 1, "{command}");
-    let own = &source[source.find("\nfn start_command(").unwrap()..];
-    let own = &own[..own.find("\n}\n").unwrap()];
+    assert_eq!(command.matches("    hosted(var, |").count(), 1, "{command}");
+    let hosted = &source[source.find("\npub(super) fn hosted(").unwrap()..];
+    let hosted = &hosted[..hosted.find("\n}\n").unwrap()];
     let once = "    let var: Var<'_> = &commands::passed_once(var);\n";
-    let wrapped = own
+    let wrapped = hosted
         .find(once)
         .expect("the start's one reading of its variables");
-    assert!(wrapped < own.find("start_with(").unwrap(), "{own}");
-    assert_eq!(own.matches("passed_once(").count(), 1, "{own}");
+    assert!(wrapped < hosted.find("    start(\n").unwrap(), "{hosted}");
+    assert_eq!(hosted.matches("let var").count(), 1, "{hosted}");
     for kind in ["worded(", "ebs", "Kind"] {
         assert!(!command.contains(kind), "{kind}: {command}");
     }
@@ -1124,6 +1125,7 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
         "storage::device::spdk::hardware_tests::gated::instant_tests::the_gated_owner_refuses_its_instant_ahead_of_every_custody_step",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let mut cycle = Cycle::new();
             let caller = (own_euid(), (0, &host));
             cycle.started(1);
@@ -1157,6 +1159,11 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
                 (exit, steps.as_slice()),
                 (1, &["admitted", "bound", "release"].map(String::from)[..])
             );
+            assert_eq!(
+                custody::opened(&cycle.state, 1)["reason_code"],
+                custody::refused_at_the_arena(),
+                "the arena is refused by the case's own refusal of its hugepages"
+            );
             assert!(
                 !cycle.state.join(WRITES).exists(),
                 "a tenure refused at the arena begins no record"
@@ -1181,6 +1188,7 @@ fn the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_
         "storage::device::spdk::hardware_tests::gated::instant_tests::the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_no_report_of_its_start",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let mut cycle = Cycle::new();
             let caller = (own_euid(), (0, &host));
             worded_as(&mut cycle, None, Some("segment-write"));

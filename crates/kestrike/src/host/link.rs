@@ -7,10 +7,11 @@
 //! 2 nominate, 3 peer, 4 request), then the kind's body.
 //!
 //! - Status, [`STATUS_LEN`] bytes: the phase label at 3, a presence byte at 4 (bit 0 tenure, bit 1 target, bit 2
-//!   Report age, bit 3 read age, bit 4 entry), the exit label at 5 (0 none), the shard `u32` at 6, the pid `u32`
-//!   at 10, the [`Incarnation`] `u64` at 14, the volume field at 22, the tenure's `g` `u64` and `a` `u32`, the
-//!   target's `g` `u64`, owner `u64` and `E` `u32`, the Report age, the read age, `io`, `completions` and
-//!   `pending`, `u64` each, and the report entry in [`VolumeEntry::encode`]'s form.
+//!   Report age, bit 3 read age, bit 4 entry, bit 5 `sampled_us`), the exit label at 5 (0 none), the shard `u32`
+//!   at 6, the pid `u32` at 10, the [`Incarnation`] `u64` at 14, the volume field at 22, the tenure's `g` `u64`
+//!   and `a` `u32`, the target's `g` `u64`, owner `u64` and `E` `u32`, the Report age, the read age, `io`,
+//!   `completions`, `pending` and `sampled_us`, `u64` each, the report entry in [`VolumeEntry::encode`]'s form
+//!   and `other_version_frames`, a `u64`.
 //! - Nominate, [`NOMINATE_LEN`] bytes: the shard `u32` at 3, the target's `g` `u64`, owner `u64` and `E` `u32`, and
 //!   `until_us` `u64`.
 //! - Peer, [`PEER_LEN`] bytes: a presence byte at 3 and `read_at` `u64` at 4.
@@ -56,13 +57,13 @@ use super::exit::{Exit, Rerun};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
 use crate::failover::report::{
-    ENTRY_9, ENTRY_10, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry, tables,
+    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry, tables,
 };
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-pub const VERSION: u16 = 11;
-const _: () = assert!(crate::failover::report::SCHEMA == 10 && ENTRY_LEN == 544 && VERSION == 11);
+pub const VERSION: u16 = 12;
+const _: () = assert!(crate::failover::report::SCHEMA == 11 && ENTRY_LEN == 548 && VERSION == 12);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -77,22 +78,35 @@ const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = status_len(VERSION);
-pub const READS: (u16, u16) = (10, 11);
+pub const READS: (u16, u16) = (10, 12);
 
-const fn status_len(version: u16) -> usize {
-    let entry = match version {
-        10 => ENTRY_9,
-        _ => ENTRY_10,
-    };
-    HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 6 * 8 + entry
-}
+type EntryDecoder = fn(&mut In<'_>, bool) -> Result<Option<VolumeEntry>, LinkError>;
 
-const fn schema(version: u16) -> u16 {
+const fn status_form(version: u16) -> Option<(usize, u16, EntryDecoder, bool)> {
     match version {
-        10 => 9,
-        _ => 10,
+        10 => Some((ENTRY_9, 9, entry::<ENTRY_9>, false)),
+        11 => Some((ENTRY_10, 10, entry::<ENTRY_10>, false)),
+        12 => Some((ENTRY_11, 11, entry::<ENTRY_11>, true)),
+        _ => None,
     }
 }
+
+const fn status_len(version: u16) -> usize {
+    let Some((entry, _, _, counts_frames)) = status_form(version) else {
+        panic!("a version the link reads");
+    };
+    let frames = if counts_frames { 8 } else { 0 };
+    HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 6 * 8 + entry + frames
+}
+
+const _: () = {
+    let mut version = READS.0;
+    while version <= READS.1 {
+        assert!(status_form(version).is_some());
+        version += 1;
+    }
+    assert!(status_form(READS.0 - 1).is_none() && status_form(READS.1 + 1).is_none());
+};
 
 pub const NOMINATE_LEN: usize = HEADER + 4 + TARGET_LEN + 8;
 pub const PEER_LEN: usize = HEADER + 1 + 8;
@@ -164,7 +178,10 @@ const fn ended_code(ended: Option<Ended>) -> u8 {
 // The decoder uses one-based wire codes to index `held.phases` and `held.endings`, so `PHASES` and `ENDINGS` must
 // match their respective report tables in wire-code order.
 const _: () = {
-    let held = tables(schema(VERSION));
+    let Some((_, schema, ..)) = status_form(VERSION) else {
+        panic!("the version the link writes has a form");
+    };
+    let held = tables(schema);
     assert!(held.phases.len() == PHASES.len() && held.endings.len() == ENDINGS.len());
     let mut i = 0;
     while i < PHASES.len() {
@@ -264,6 +281,9 @@ pub struct Status {
     /// Report reads `pending` at 0 under its attached Report, and an idle owner whose device answers no Report
     /// carries work pending beside counts that stand still.
     pub pending: u64,
+    /// `other_version_frames` counts frames the owner dropped because their version field names another wire
+    /// version.
+    pub other_version_frames: u64,
     pub entry: Option<VolumeEntry>,
     pub sampled_us: Option<u64>,
     /// `ended` labels the exit that ended the process's last incarnation.
@@ -306,6 +326,7 @@ impl Status {
             io: 0,
             completions: 0,
             pending: 0,
+            other_version_frames: 0,
             entry: None,
             sampled_us: None,
             ended: None,
@@ -465,6 +486,9 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         .map(VolumeEntry::encode)
         .transpose()
         .map_err(LinkError::Entry)?;
+    if status.entry.is_some_and(|entry| entry.ended_exit.is_some()) {
+        return Err(LinkError::Field);
+    }
     let mut out = header(out, STATUS_LEN, Kind::Status, VERSION)?;
     let present = [
         (status.tenure.is_some(), TENURE),
@@ -495,6 +519,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         out.put(&value.to_be_bytes());
     }
     out.put(&entry.unwrap_or([0; ENTRY_LEN]));
+    out.put(&status.other_version_frames.to_be_bytes());
     Ok(STATUS_LEN)
 }
 
@@ -504,7 +529,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
 ///
 /// `Length` when `out` is shorter than the message's layout.
 pub fn encode(message: &Inbound, version: u16, out: &mut [u8]) -> Result<usize, LinkError> {
-    if !(READS.0..=READS.1).contains(&version) {
+    if status_form(version).is_none() {
         return Err(LinkError::Version);
     }
     match message {
@@ -535,13 +560,13 @@ pub fn encode(message: &Inbound, version: u16, out: &mut [u8]) -> Result<usize, 
 pub fn version_of(bytes: &[u8]) -> Result<u16, LinkError> {
     let head = bytes.first_chunk::<2>().ok_or(LinkError::Length)?;
     let version = u16::from_be_bytes(*head);
-    match (READS.0..=READS.1).contains(&version) {
-        true => Ok(version),
-        false => Err(LinkError::Version),
+    match status_form(version) {
+        Some(_) => Ok(version),
+        None => Err(LinkError::Version),
     }
 }
 
-fn expected(bytes: &[u8]) -> Result<(Kind, usize), LinkError> {
+fn expected(bytes: &[u8]) -> Result<(Kind, u16, usize), LinkError> {
     if bytes.len() < HEADER {
         return Err(LinkError::Length);
     }
@@ -566,7 +591,7 @@ fn expected(bytes: &[u8]) -> Result<(Kind, usize), LinkError> {
             HEADER + 2 + count
         }
     };
-    Ok((kind, len))
+    Ok((kind, version, len))
 }
 
 /// Decodes one link message. The codec checks the layout only: the caller admits link messages from its paired
@@ -578,7 +603,7 @@ fn expected(bytes: &[u8]) -> Result<(Kind, usize), LinkError> {
 /// `Length` for a length outside the kind's layout, `Version`, `Kind`, `Field` for a byte outside its encoding,
 /// and `Entry` for a status entry its codec refuses.
 pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
-    let (kind, len) = expected(bytes)?;
+    let (kind, version, len) = expected(bytes)?;
     #[cfg(test)]
     let bytes = match tests::trailing() {
         true => bytes.get(..len).ok_or(LinkError::Length)?,
@@ -589,7 +614,7 @@ pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
     }
     let mut body = In { bytes, at: HEADER };
     match kind {
-        Kind::Status => status(&mut body).map(|status| Message::Status(Box::new(status))),
+        Kind::Status => status(&mut body, version).map(|status| Message::Status(Box::new(status))),
         Kind::Nominate => {
             let shard = Shard::new(body.u32()).ok_or(LinkError::Field)?;
             let target = body.target(true)?.ok_or(LinkError::Field)?;
@@ -614,9 +639,9 @@ pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
     }
 }
 
-fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
-    let version = u16::from_be_bytes([body.bytes[0], body.bytes[1]]);
-    let held = tables(schema(version));
+fn status(body: &mut In<'_>, version: u16) -> Result<Status, LinkError> {
+    let (_, schema, entry, counts_frames) = status_form(version).ok_or(LinkError::Version)?;
+    let held = tables(schema);
     let phase = usize::from(body.u8())
         .checked_sub(1)
         .and_then(|i| held.phases.get(i))
@@ -648,9 +673,10 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let read_age_us = body.optional(presence & READ_AGE != 0)?;
     let (io, completions, pending) = (body.u64(), body.u64(), body.u64());
     let sampled_us = body.optional(presence & SAMPLED != 0)?;
-    let entry = match version {
-        10 => entry::<ENTRY_9>(body, presence & ENTRY != 0)?,
-        _ => entry::<ENTRY_10>(body, presence & ENTRY != 0)?,
+    let entry = entry(body, presence & ENTRY != 0)?;
+    let other_version_frames = match counts_frames {
+        true => body.u64(),
+        false => 0,
     };
     Ok(Status {
         shard,
@@ -665,6 +691,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
         io,
         completions,
         pending,
+        other_version_frames,
         entry,
         sampled_us,
         ended,

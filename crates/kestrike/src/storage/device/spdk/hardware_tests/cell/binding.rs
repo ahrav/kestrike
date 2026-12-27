@@ -2292,7 +2292,7 @@ fn shard_stepped(
             created.0.map_err(failed)?;
             let place = (record.owner, MIN_ERA);
             (step.record_attach_bound(shard, named, place, instance)).map_err(failed)?;
-            step.supersede(&gate, shard).map_err(failed)?;
+            step.supersede(&gate, shard, named).map_err(failed)?;
             let after = step
                 .read::<ShardRecord>(Key::Shard(shard))
                 .map(|read| held(read.value()))

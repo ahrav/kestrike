@@ -17127,6 +17127,54 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
     }
 }
 
+#[test]
+fn a_release_keeps_the_slot_of_a_host_whose_exit_under_another_shard_s_name_has_not_reached_its_gone_mark()
+ {
+    use EventKind::{Attach, Ended, Gone};
+    let gate = &StandbyGate::qualified();
+    let active = record().active;
+    let third = host(SPARE);
+    let rows = [
+        (another_shard(), Beside::Exit, Attach, true),
+        (another_shard(), Beside::Exit, Ended, true),
+        (another_shard(), Beside::OtherStandby, Ended, true),
+        (another_shard(), Beside::OtherAbsent, Ended, true),
+        (another_shard(), Beside::Exit, Gone, false),
+        (another_shard(), Beside::Pinned, Attach, false),
+        (another_shard(), Beside::Unbound, Ended, false),
+        (Some(sid()), Beside::Exit, Attach, false),
+        (None, Beside::Exit, Ended, false),
+    ];
+    for (named, row, state, kept) in rows {
+        let enrolled: &[u64] = if row == Beside::Pinned { &[SPARE] } else { &[] };
+        let store = standby_world(&[SPARE], enrolled);
+        if state != Attach {
+            let seq = latest_seq(&store, SPARE);
+            (reconciler(&store).end_attach(gate, sid(), active, third, seq)).unwrap();
+        }
+        if state == Gone {
+            detach_and_release(&store, SPARE);
+        }
+        stand_beside(&store, row);
+        bump(&store);
+        edit_volume(&store, active, |held| {
+            let mut held = held.clone();
+            held.shard = named;
+            let latest = held.events.iter_mut().rfind(|event| event.host == third);
+            let latest = latest.unwrap();
+            assert_eq!(latest.kind, state);
+            latest.instance = latest.instance.filter(|_| row != Beside::Unbound);
+            held
+        });
+        let slot = slot_held(&store);
+        assert_ne!(slot.target, Target::of(&shard_held(&store)));
+        let released = reconciler(&store).release(gate, ZONE, sid(), slot, |_, _, _| true);
+        let left = census_held(&store).slot(sid());
+        let expected = (Ok(kept), kept.then_some(slot));
+        assert_eq!((released, left), expected, "{named:?} {row:?} {state:?}");
+    }
+}
+
 /// The stated limit of the exit's reads: its census read and its read of the named shard's record stand on no
 /// version, so a slot of the named shard that moves onto the host behind them meets the entry ended. The scene
 /// is the row of the exit above, and the step's store writes the named shard's slot onto the candidate when the

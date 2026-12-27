@@ -67,6 +67,71 @@ fn a_move_leaves_a_staged_watermark_for_the_sweep_that_removes_it_and_takes_one_
     );
 }
 
+/// The store's sweep keeps `label.tmp` when it holds a truncated label record or is a directory, and either
+/// entry refuses the label's next write. Once a move has taken the entry aside, that write succeeds.
+#[test]
+fn a_move_takes_a_staged_label_that_the_store_s_sweep_keeps_and_the_label_s_next_write_succeeds() {
+    let _live = crate::bind::fixture::Live::enter();
+    type Plant = fn(&Path);
+    let rows: [(&str, Plant); 2] = [
+        ("a label cut short", |at| {
+            super::staged(at, b"kestrike-soak-label 1\nnone ")
+        }),
+        ("a directory", |at| {
+            DirBuilder::new().mode(0o700).create(at).unwrap()
+        }),
+    ];
+    for (case, plant) in rows {
+        let root = state("aside-label");
+        let held = root.join("state");
+        let store = held.join(STORE_DIR);
+        for dir in [&held, &store] {
+            DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        super::staged(&held.join("bind.lock"), b"");
+        plant(&store.join("label.tmp"));
+        let planted = fs::symlink_metadata(store.join("label.tmp")).unwrap().ino();
+        let dir = HeldDir::open(&store).unwrap();
+        let swept: Vec<String> = LocalStore::over(dir.clone(), super::owner())
+            .unwrap()
+            .swept()
+            .iter()
+            .map(|kept| kept.located(&store, KEPT_ACT).to_string())
+            .collect();
+        let mut label = VolumeLabel {
+            dir: dir.clone(),
+            owner: super::owner(),
+            kept: StoreLabel::Unrecorded,
+        };
+        let refused = label.write(StoreLabel::Nothing).is_err();
+        let (ended, lines) = run_move(&held);
+        let moved = fs::symlink_metadata(store.join("label.tmp.legacy")).map(|at| at.ino());
+        let wrote = label.write(StoreLabel::Nothing);
+        let read = VolumeLabel::read(&dir, super::owner());
+        let after = names(&store);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(
+            swept.len() == 1
+                && swept[0].starts_with("kept the staging entry \"label.tmp\" in ")
+                && swept[0].ends_with(KEPT_ACT)
+                && refused,
+            "{case}: premise: the sweep keeps the entry, its line names the move's step, and the entry refuses a write of the label: {swept:?}"
+        );
+        assert_eq!(
+            (ended, lines.len(), moved.ok()),
+            (Ok(1), 1, Some(planted)),
+            "{case}: a move that lists the store's keyed records and its watermark alone ends at 0 over the entry the store's sweep keeps and prints no line of it: {lines:?}"
+        );
+        assert!(wrote.is_ok(), "{case}: {wrote:?}");
+        assert_eq!(read.unwrap(), Some(StoreLabel::Nothing), "{case}");
+        assert_eq!(
+            after,
+            ["label", "label.tmp.legacy"].map(OsString::from),
+            "{case}"
+        );
+    }
+}
+
 fn names(dir: &Path) -> Vec<OsString> {
     let mut names: Vec<OsString> = fs::read_dir(dir)
         .unwrap()

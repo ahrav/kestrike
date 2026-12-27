@@ -13,6 +13,7 @@ use super::{
     ArenaRegistration, DeviceStopped, DmaMode, DmaPolicy, EnvConfig, EnvError, Environment,
     MempoolError, PacketMempool, Supervisor, Watchdog,
 };
+use crate::storage::area_listing::assert_on_every_area;
 use crate::storage::{
     BufferArena, BufferConfig, EngineBudget, HugepageSize, LinuxPlatform, NodeMask, PoolKind,
     PoolSpec, Released,
@@ -96,6 +97,10 @@ fn the_environment_registers_and_verifies_a_hugepage_arena_then_finishes_in_orde
     let witness = super::registration_tests::dma_witness(&report)
         .unwrap_or_else(|short| panic!("the registration earned no address witness: {short}"));
     let (base, extent) = registration.range();
+    // The kernel's listing of the arena behind `register`, `map` and `verify`: each area over the backing is
+    // still a hugetlb area (`ht`) and still carries `VM_DONTDUMP` (`dd`), so no native call that the three
+    // made on the registered range took the arena's exclusion from a core dump away.
+    assert_on_every_area("arena", (base, extent), &["dd", "ht"]);
     if report.mode == DmaMode::NoIommu {
         // Each registered IOVA is the page's physical address, which DPDK's own translation must give.
         for page in 0..extent / report.page_size {
