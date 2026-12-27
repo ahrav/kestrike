@@ -118,13 +118,10 @@ fn ib_wire_status_literals_parse_in_their_carriers() {
     }
 }
 
-/// The frame target's corpus holds one committed version 3 seed per status,
-/// each exactly the canonical frame of that status in its admissible carrier,
-/// so the target's seed pass parses every status.
 #[test]
 fn ib_wire_status_literals_every_status_has_an_admissible_seed() {
     for (code, status) in LITERAL {
-        let (path, frame) = seed("v3-", code);
+        let (path, frame) = seed("v4-", code);
         let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
         // The seed carries its tag, which lies outside both crcs.
         let tag = bytes[176..192].try_into().unwrap();

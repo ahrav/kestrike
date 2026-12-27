@@ -14,8 +14,7 @@ use crate::failover::zone_loop::directory::MAX_HOSTS;
 
 pub(super) fn successor(earlier: &Gate, world: &World) -> Gate {
     let mut gate = Gate::new(bounds());
-    let log = earlier.unreleased().copied();
-    gate.rebuild(log, [], earlier.handover(), world.now_us)
+    gate.rebuild(earlier.logged(), [], earlier.handover(), world.now_us)
         .unwrap();
     gate
 }
@@ -929,12 +928,14 @@ fn a_successor_reads_a_transfer_its_predecessor_never_sent_as_explaining_no_owne
 }
 
 #[test]
-fn a_successor_counts_a_row_s_progress_bound_from_its_rebuild_and_holds_the_wave_until_a_start_renews_it()
+fn a_successor_counts_a_row_s_progress_bound_from_the_length_its_record_holds_and_holds_the_wave_until_a_start_renews_it()
  {
     let mut world = solo();
     let mut earlier = gate();
     let restart = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
     world.later(2_000);
+    tick(&mut earlier, &mut world, Vec::new());
+    world.later(500);
     let mut gate = successor(&earlier, &world);
     let unrenewed = gate.deliverable(restart.id, &world.observation());
     assert_eq!(unrenewed, Err(Reason::Authorization));
@@ -948,17 +949,22 @@ fn a_successor_counts_a_row_s_progress_bound_from_its_rebuild_and_holds_the_wave
     let renewed = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
     assert_eq!(renewed.decisions, [Decision::Accepted]);
     assert_eq!(gate.deliverable(restart.id, &world.observation()), Ok(()));
-    world.later(9_999);
+    world.later(7_999);
     let within = tick(&mut gate, &mut world, Vec::new());
     let replaced = tick(&mut earlier, &mut world, Vec::new());
     assert_eq!(
         (within.state, gate.halt(), replaced.reason),
         (State::Verifying, None, Some(Reason::ProgressUnverified)),
-        "10,000 microseconds behind the rebuild, and 12,000 behind the admission"
+        "8,000 microseconds behind the rebuild and the 2,000 that the first gate counted, 10,500 behind the \
+         first copy: the 500 with no gate are in no length"
     );
     world.later(1);
     tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(gate.halt(), Some(Reason::ProgressUnverified));
+    assert_eq!(
+        gate.halt(),
+        Some(Reason::ProgressUnverified),
+        "a bound counted from the rebuild halts 2,000 microseconds later"
+    );
 }
 
 #[test]
@@ -1732,6 +1738,112 @@ fn a_new_gate_that_takes_the_record_of_a_reopen_s_rebuild_wait_ends_each_row_its
             ),
             (Ok(()), unreleased, abandoned, Some(Reason::StoreRegression)),
             "the record carries the rule of the reopen's first rebuild"
+        );
+    }
+}
+
+fn logged_color_a(gate: &mut Gate, world: &mut World) -> Vec<Action> {
+    world.later(20);
+    let first = tick(gate, world, vec![start(A, release(1, NEW))]);
+    let mut log = first.admitted.clone();
+    let mut pending = first.admitted;
+    for _ in 0..12 {
+        world.later(20);
+        for action in pending.drain(..) {
+            world.complete(&action);
+        }
+        let outcome = tick(gate, world, Vec::new());
+        log.extend(&outcome.admitted);
+        pending.extend(outcome.admitted.iter().copied());
+        if read(&outcome) == DONE {
+            return log;
+        }
+    }
+    panic!("color A reads no `Done` in 12 ticks");
+}
+
+#[test]
+fn a_log_that_lets_a_restart_go_at_a_later_admission_of_its_shard_rebuilds_alone_behind_a_transfer_in_flight()
+ {
+    let mut world = solo();
+    let mut earlier = gate();
+    let restarts = logged_color_a(&mut earlier, &mut world);
+    assert_eq!(super::rules::pairs(&restarts), [(1, 1), (1, 5)]);
+    world.later(20);
+    let command = handoff(&world, 1, 9);
+    let moved = tick(&mut earlier, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&moved), [(1, 1)]);
+    let transfer = moved.admitted[0];
+    let kept: Vec<Action> = restarts.iter().copied().chain([transfer]).collect();
+    let ruled: Vec<Action> = (kept.iter().copied())
+        .filter(|row| row.id == transfer.id || row.shard.0 != transfer.shard.0)
+        .collect();
+    assert_eq!(super::rules::pairs(&ruled), [(1, 5), (1, 1)]);
+    world.later(20);
+    let mut alone = Gate::new(bounds());
+    assert_eq!(
+        alone.rebuild(kept, [], None, world.now_us),
+        Err(RebuildError::Predecessor(shard(1))),
+        "a log that keeps shard 1's verified restart beside the handoff of that shard names the shard under \
+         the tenure ahead of the restart and under the one behind it"
+    );
+    let mut alone = Gate::new(bounds());
+    assert_eq!(alone.rebuild(ruled, [], None, world.now_us), Ok(()));
+    let unreleased: Vec<ExitOperation> = alone.unreleased().map(|action| action.id).collect();
+    assert_eq!(
+        unreleased,
+        [restarts[1].id, transfer.id],
+        "the log by the rule holds one tenure a shard: shard 5's restart and the handoff in flight"
+    );
+}
+
+#[test]
+fn a_successor_takes_a_logged_restart_whose_shard_a_released_handoff_moved_as_its_record_holds_it()
+{
+    let mut world = solo();
+    let mut earlier = gate();
+    let log = logged_color_a(&mut earlier, &mut world);
+    assert_eq!(super::rules::pairs(&log), [(1, 1), (1, 5)]);
+    world.later(20);
+    let command = handoff(&world, 1, 9);
+    let moved = tick(&mut earlier, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&moved), [(1, 1)]);
+    world.later(20);
+    world.complete(&moved.admitted[0]);
+    world.records.get_mut(&shard(1)).unwrap().standby = Some(host(1));
+    run(&mut earlier, &mut world, Vec::new(), 3);
+    let record = &world.records[&shard(1)];
+    assert_eq!(
+        (record.owner, earlier.unreleased().count(), earlier.halt()),
+        (host(3), 0, None),
+        "shard 1's restart left the controller's log at the handoff's admission and the handoff at its \
+         release; shard 5's restart stays in it"
+    );
+    let log: Vec<Action> = (log.into_iter())
+        .filter(|row| row.shard.0 != shard(1))
+        .collect();
+    assert_eq!(super::rules::pairs(&log), [(1, 5)]);
+    world.later(60);
+    let mut gate = Gate::new(bounds());
+    let rebuilt = gate.rebuild(log, [], earlier.handover(), world.now_us);
+    assert_eq!(
+        (rebuilt, gate.unreleased().count()),
+        (Ok(()), 0),
+        "the logged restart repeats a row that the record holds verified, and shard 1's restart stands as \
+         the record holds it; a rebuild that adds a logged row beside the held one restores it unverified"
+    );
+    for at in 1..=3 {
+        world.later(20);
+        let commands = match at {
+            1 => vec![renewal(A, release(1, NEW), 1)],
+            _ => Vec::new(),
+        };
+        let outcome = tick(&mut gate, &mut world, commands);
+        assert_eq!(
+            (read(&outcome), admitted_pairs(&outcome), gate.halt()),
+            (DONE, Vec::new(), None),
+            "tick {at}: host 3 owns shard 1 by the released handoff, so the successor compares the owner its \
+             record holds, latches no takeover from the restart's tenure and restarts neither shard again"
         );
     }
 }

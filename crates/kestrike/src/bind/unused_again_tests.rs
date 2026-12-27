@@ -5,37 +5,48 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fs::{self, File};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
-use super::binder::{BindError, BindRequest, mappings_path};
-use super::binder_tests::{ALLOWLISTED, new_binder, observed, untouched};
+use super::binder::{BindError, BindRequest, Binder, EniRequest, SESSION_SPAN, mappings_path};
+use super::binder_tests::{ALLOWLISTED, PEERS, new_binder, observed, untouched};
+use super::eni::EniError;
 use super::entering_task_tests::{Step as Read, played};
-use super::fixture::{BDF, Fixture, VOLUME, hold_ring, ring_info};
+use super::fixture::{
+    BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, hold_ring, ring_info,
+};
 use super::identity::{IdentityError, LISTING_PAUSE, UNUSED_TRIES, listed, ring_label, walk_label};
 use super::kind::DeviceRequest;
+use super::metadata::Metadata;
+use super::reading_label_tests::LABELS;
 use super::replay_control::{Ahead, ahead_of};
 use super::rings::thread_listing_tests::unpaired;
 use super::walk::Unanswered;
 
 const NAMESPACE: &str = "nvme1n1";
 /// `SECOND_READING` fires before each try's second loop reading.
-const SECOND_READING: &str = "secondLoops";
+pub(super) const SECOND_READING: &str = "secondLoops";
 /// `NEXT_TRY` fires before each retry.
-const NEXT_TRY: &str = "unusedAgain";
+pub(super) const NEXT_TRY: &str = "unusedAgain";
 /// `RING_ROUND` fires before each round of a ring run.
 const RING_ROUND: &str = "ringRound";
 /// `WALK_ROUND` fires before each round of the descriptor walk.
-const WALK_ROUND: &str = "walkRound";
+pub(super) const WALK_ROUND: &str = "walkRound";
 /// A reading returns `Unanswered::Listing` after `ROUNDS` rounds that each
 /// listed a new process.
-const ROUNDS: u32 = 16;
+pub(super) const ROUNDS: u32 = 16;
 const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+const PASSTHRU: &str = "sys/kernel/config/nvmet/subsystems/nqn.2026-11.test:passthru/passthru";
+const BACKSTORE: &str = "sys/kernel/config/target/core/fileio_0/image";
+const LUN: &str = "sys/kernel/config/usb_gadget/g1/functions/mass_storage.usb0/lun.0/file";
+const NO_IOMMU_MODE: &str = "sys/module/vfio/parameters/enable_unsafe_noiommu_mode";
 
-type Step = (&'static str, Box<dyn FnOnce()>);
+pub(super) type Step = (&'static str, Box<dyn FnOnce()>);
 type Slot = Rc<RefCell<Option<Ahead>>>;
 
 /// `scripted` registers the next action after the current action returns.
@@ -60,7 +71,10 @@ fn send_uevents(fixture: &Fixture, sent: u64) {
 
 /// The extra [`SECOND_READING`] step lets the counter detect an attempt
 /// beyond `UNUSED_TRIES`.
-fn second_readings(fixture: &Rc<Fixture>, moved: u32) -> (VecDeque<Step>, Rc<Cell<u32>>) {
+pub(super) fn second_readings(
+    fixture: &Rc<Fixture>,
+    moved: u32,
+) -> (VecDeque<Step>, Rc<Cell<u32>>) {
     let read = Rc::new(Cell::new(0));
     let steps = (0..=UNUSED_TRIES).map(|_| {
         let (fixture, read) = (Rc::clone(fixture), Rc::clone(&read));
@@ -75,7 +89,7 @@ fn second_readings(fixture: &Rc<Fixture>, moved: u32) -> (VecDeque<Step>, Rc<Cel
     (steps.collect(), read)
 }
 
-fn under<T>(steps: VecDeque<Step>, body: impl FnOnce() -> T) -> T {
+pub(super) fn under<T>(steps: VecDeque<Step>, body: impl FnOnce() -> T) -> T {
     let slot = Slot::default();
     scripted(&slot, steps);
     let answer = body();
@@ -91,8 +105,19 @@ type Claimed = Result<(File, Box<Path>), IdentityError>;
 type Pauses = Vec<(usize, Duration)>;
 
 fn paused(fixture: &Fixture, steps: VecDeque<Step>) -> (Vec<&'static str>, Pauses, Claimed) {
+    paused_as(fixture, steps, true)
+}
+
+fn paused_as(
+    fixture: &Fixture,
+    steps: VecDeque<Step>,
+    passed: bool,
+) -> (Vec<&'static str>, Pauses, Claimed) {
     let (asked, pauses) = (RefCell::new(Vec::new()), RefCell::new(Pauses::new()));
-    let pause = |span| pauses.borrow_mut().push((asked.borrow().len(), span));
+    let pause = |span| {
+        pauses.borrow_mut().push((asked.borrow().len(), span));
+        passed
+    };
     let check = || (fixture.host).check_unused_through(NAMESPACE, true, &asked, &pause);
     let answer = under(steps, check);
     (asked.take(), pauses.take(), answer)
@@ -194,7 +219,16 @@ struct Bound {
 }
 
 fn bound(fixture: &Fixture, steps: VecDeque<Step>) -> Bound {
+    bound_on(fixture, steps, |_| ())
+}
+
+fn bound_on(
+    fixture: &Fixture,
+    steps: VecDeque<Step>,
+    prepare: impl FnOnce(&Binder<FakeKernel>),
+) -> Bound {
     let binder = new_binder(fixture);
+    prepare(&binder);
     let manifest = Fixture::manifest_of(&binder.host);
     let request = BindRequest {
         device: Some(DeviceRequest::ebs(VOLUME)),
@@ -301,7 +335,6 @@ fn a_use_started_between_two_tries_refuses_the_bind_as_in_use() {
 
 #[test]
 fn a_use_found_in_a_moved_try_is_in_use_with_no_retry() {
-    const PASSTHRU: &str = "sys/kernel/config/nvmet/subsystems/nqn.2026-11.test:passthru/passthru";
     let uses: [(&str, Start); 3] = [
         ("an open descriptor", |fixture| {
             fixture.open(4242, &fixture.host.dev.join(NAMESPACE));
@@ -467,9 +500,10 @@ fn a_retried_check_whose_request_resolves_to_another_controller_refuses_as_chang
             || Some(BindError::Identity(IdentityError::Attribute("serial"))),
         ),
     ];
-    for ((name, change, refusal), second_check) in changes
+    let checks = [(false, false), (true, false), (false, true)];
+    for ((name, change, refusal), (second_check, posture)) in changes
         .into_iter()
-        .flat_map(|row| [false, true].map(|second_check| (row, second_check)))
+        .flat_map(|row| checks.map(|check| (row, check)))
     {
         let fixture = Rc::new(Fixture::new(4096));
         let (event, captured) = (Rc::clone(&fixture), Rc::new(Cell::new(false)));
@@ -479,6 +513,9 @@ fn a_retried_check_whose_request_resolves_to_another_controller_refuses_as_chang
             SECOND_READING,
             Box::new(move || {
                 change(&event);
+                if posture {
+                    event.file(NO_IOMMU_MODE, "N\n");
+                }
                 send_uevents(&event, 1);
             }),
         ));
@@ -488,14 +525,15 @@ fn a_retried_check_whose_request_resolves_to_another_controller_refuses_as_chang
         } else {
             steps.push_back(capture);
         }
-        let refusal = refusal();
+        let refusal = refusal().or(posture.then_some(BindError::Posture));
         let captures = second_check || refusal.is_none();
         let expected = refusal.map_or_else(|| granted(1), |refusal| refused(refusal, 1));
         assert_eq!(
             (bound(&fixture, steps), captured.get()),
             (expected, captures),
             "{name}, beside the uevent of a retried check, in the bind's second check: \
-             {second_check}: (the bind, whether its second capture began)"
+             {second_check}, with a posture that refuses from the same step: {posture}: (the \
+             bind, whether its second capture began)"
         );
     }
 }
@@ -678,7 +716,7 @@ fn a_listing_in_the_first_try_alone_is_retried_behind_one_pause_and_granted_as_a
         let (claim, node) = moved.expect("the try behind the listing grants");
         assert_eq!(
             (again, pauses, ran.get()),
-            (vec![label], vec![(1, LISTING_PAUSE)], rounds),
+            (vec![label], vec![(0, LISTING_PAUSE)], rounds),
             "{listing:?}: (retries, pauses, rounds that listed a new process)"
         );
         assert_eq!(
@@ -693,7 +731,7 @@ fn a_listing_in_the_first_try_alone_is_retried_behind_one_pause_and_granted_as_a
 fn a_listing_in_every_try_refuses_after_exactly_four_whole_tries_and_three_pauses() {
     for (label, listing) in [("rings-listing", RINGS), ("processes-listing", WALK)] {
         let rounds = listing[0].1;
-        let pauses: Pauses = (1..=3).map(|asked| (asked, LISTING_PAUSE)).collect();
+        let pauses: Pauses = (0..3).map(|asked| (asked, LISTING_PAUSE)).collect();
         let fixture = Rc::new(Fixture::new(4096));
         let (steps, ran) = listing_tries(&fixture, listing, UNUSED_TRIES + 1);
         let (again, paused_at, answer) = paused(&fixture, steps);
@@ -741,7 +779,7 @@ fn a_mixed_run_of_causes_refuses_after_four_tries_and_pauses_behind_a_listing_al
         (again, pauses, answer.map(drop), ran.get(), fifth.get()),
         (
             vec!["loops", "rings-listing", "loops"],
-            vec![(2, LISTING_PAUSE)],
+            vec![(1, LISTING_PAUSE)],
             Err(IdentityError::Unverifiable("processes-listing")),
             3 * ROUNDS,
             false
@@ -761,7 +799,7 @@ fn a_try_with_a_listing_and_a_moved_count_is_retried_as_a_listing() {
         (again, pauses, answer.map(drop), ran.get()),
         (
             vec!["rings-listing"],
-            vec![(1, LISTING_PAUSE)],
+            vec![(0, LISTING_PAUSE)],
             Ok(()),
             2 * ROUNDS
         ),
@@ -777,8 +815,47 @@ fn a_use_found_in_a_try_whose_listing_never_settled_is_in_use_with_no_retry() {
         fixture.file("sys/class/nvme/nvme1/ng1n1/dev", "241:1\n");
         node
     };
+    let passthrough = |fixture: &Fixture| {
+        fixture.file("dev/nvme1", "controller 1");
+        fixture.file(&format!("{PASSTHRU}/device_path"), "/dev/nvme1\n");
+        fixture.file(&format!("{PASSTHRU}/enable"), "1\n");
+    };
     type Plant = Box<dyn Fn(&Fixture)>;
-    let uses: [(&str, Plant, Listing); 8] = [
+    let unverifiable = |what| Err(IdentityError::Unverifiable(what));
+    let refused_ahead: [(&str, Plant, Listing, Result<(), IdentityError>); 3] = [
+        (
+            "an enabled passthrough",
+            Box::new(passthrough),
+            RINGS,
+            Err(in_use()),
+        ),
+        (
+            "a file backstore over another node, beside an enabled passthrough",
+            Box::new(move |fixture| {
+                passthrough(fixture);
+                fixture.file("var/disk.img", "");
+                fixture.file("dev/nvme1n10", "");
+                fixture.file(&format!("{BACKSTORE}/udev_path"), "/var/disk.img\n");
+                fixture.file(
+                    &format!("{BACKSTORE}/info"),
+                    "File: /dev/nvme1n10  Size: 1\n",
+                );
+            }),
+            RINGS,
+            unverifiable("targets"),
+        ),
+        (
+            "a gadget LUN over another file, beside an enabled passthrough",
+            Box::new(move |fixture| {
+                passthrough(fixture);
+                fixture.file("var/disk.img", "");
+                fixture.file(LUN, "/var/disk.img\n");
+            }),
+            RINGS,
+            unverifiable("gadgets"),
+        ),
+    ];
+    let uses: [(&str, Plant, Listing); 9] = [
         (
             "a mount",
             Box::new(|fixture| fixture.mounts(&format!("{STOCK}/dev/nvme1n1 /mnt xfs rw 0 0\n"))),
@@ -813,6 +890,14 @@ fn a_use_found_in_a_try_whose_listing_never_settled_is_in_use_with_no_retry() {
             WALK,
         ),
         (
+            "an open character node, which only a walk that ends on a listing finds",
+            Box::new(move |fixture| {
+                let node = character(fixture);
+                fixture.open(4242, &node);
+            }),
+            WALK,
+        ),
+        (
             "a registered file, which only ring readings that end on a listing find",
             Box::new(|fixture| hold_ring(fixture, "4242", 5, &ring_info(&[NAMESPACE]))),
             RINGS,
@@ -826,14 +911,17 @@ fn a_use_found_in_a_try_whose_listing_never_settled_is_in_use_with_no_retry() {
             RINGS,
         ),
     ];
-    for (name, start, listing) in uses {
+    let uses = (uses.into_iter())
+        .map(|(name, start, listing)| (name, start, listing, Err(in_use())))
+        .chain(refused_ahead);
+    for (name, start, listing, refusal) in uses {
         let fixture = Rc::new(Fixture::new(4096));
         start(&fixture);
         let (steps, ran) = listing_tries(&fixture, listing, UNUSED_TRIES + 1);
         let (again, pauses, answer) = paused(&fixture, steps);
         assert_eq!(
             (again, pauses, answer.map(drop), ran.get()),
-            (Vec::new(), Pauses::new(), Err(in_use()), listing[0].1),
+            (Vec::new(), Pauses::new(), refusal, listing[0].1),
             "{name}: (retries, pauses, answer, rounds that listed a new process)"
         );
     }
@@ -965,21 +1053,11 @@ fn another_cause_behind_a_reading_that_ended_on_a_listing_refuses_under_its_own_
 /// this case holds the rule for every cause of both readings.
 #[test]
 fn a_reading_s_listing_alone_is_kept_for_the_try_and_each_other_cause_is_its_refusal() {
-    const CAUSES: [Unanswered; 9] = [
-        Unanswered::Moving,
-        Unanswered::Listing,
-        Unanswered::Threads,
-        Unanswered::Descriptors,
-        Unanswered::Reads,
-        Unanswered::Passes,
-        Unanswered::Capability,
-        Unanswered::Walker,
-        Unanswered::Unread,
-    ];
+    let causes = LABELS.map(|(cause, ..)| cause);
     let labels: [fn(Unanswered) -> &'static str; 2] = [ring_label, walk_label];
     for (label, cause) in labels
         .into_iter()
-        .flat_map(|label| CAUSES.map(|cause| (label, cause)))
+        .flat_map(|label| causes.map(|cause| (label, cause)))
     {
         let kept = Cell::new(None);
         let read = listed(Err::<Vec<u8>, _>(cause), label, &kept);
@@ -1039,5 +1117,435 @@ fn a_listing_in_the_second_check_is_retried_and_its_last_listing_try_removes_the
         bound_across(UNUSED_TRIES + 1),
         (retried(refused(refusal, 0), 3), 8 * ROUNDS),
         "(the bind, the second check's rounds that listed a new process)"
+    );
+}
+
+#[test]
+fn a_pause_that_did_not_pass_refuses_under_the_listing_s_label_with_no_further_try() {
+    for (label, listing) in [("rings-listing", RINGS), ("processes-listing", WALK)] {
+        for passed in [true, false] {
+            let fixture = Rc::new(Fixture::new(4096));
+            let (mut steps, ran) = listing_tries(&fixture, listing, 1);
+            let retried = Rc::new(Cell::new(false));
+            let flag = Rc::clone(&retried);
+            steps.push_back((NEXT_TRY, Box::new(move || flag.set(true))));
+            let (again, pauses, answer) = paused_as(&fixture, steps, passed);
+            let expected = if passed {
+                (vec![label], Ok(()), true)
+            } else {
+                (Vec::new(), Err(IdentityError::Unverifiable(label)), false)
+            };
+            assert_eq!(
+                (again, answer.map(drop), retried.get()),
+                expected,
+                "{label}, the pause passed: {passed}: (retries, answer, a second try began)"
+            );
+            assert_eq!(
+                (pauses, ran.get()),
+                (vec![(0, Duration::from_secs(10))], listing[0].1),
+                "{label}, the pause passed: {passed}: (pauses, rounds that listed a new process)"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_kernel_whose_wait_ends_at_once_refuses_the_bind_under_the_listing_s_label() {
+    let rows = [(false, false), (false, true), (true, false), (true, true)];
+    for (ends_early, second_check) in rows {
+        let fixture = Rc::new(Fixture::new(4096));
+        let (ran, retried) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+        let flag = Rc::clone(&retried);
+        let mut steps: VecDeque<Step> = VecDeque::new();
+        if second_check {
+            steps.push_back(("secondCapture", Box::new(|| ())));
+        }
+        steps.extend(entering(&fixture, RING_ROUND, 2 * ROUNDS, &ran));
+        steps.push_back((NEXT_TRY, Box::new(move || flag.set(true))));
+        let left = bound_on(&fixture, steps, |binder| {
+            binder.kernel.settle_ends_early.set(ends_early);
+        });
+        let expected = if ends_early {
+            let refusal = IdentityError::Unverifiable("rings-listing");
+            refused(BindError::Identity(refusal), 0)
+        } else {
+            Bound {
+                asked: vec!["rings-listing"],
+                paused: Duration::from_secs(10),
+                ..granted(0)
+            }
+        };
+        assert_eq!(
+            (left, retried.get(), ran.get()),
+            (expected, !ends_early, 2 * ROUNDS),
+            "the wait ends at once: {ends_early}, in the bind's second check: {second_check}: \
+             (the bind, a second try began, rounds that listed a new process)"
+        );
+    }
+}
+
+struct Sessions {
+    inner: FakeMetadata,
+    asked: Mutex<Vec<Instant>>,
+    ends: Mutex<Instant>,
+    ended: AtomicBool,
+    opened: AtomicU32,
+    refuses: bool,
+}
+
+impl Metadata for Sessions {
+    fn get(&self, path: &str) -> io::Result<String> {
+        if self.ended.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.inner.get(path)
+    }
+
+    fn cover(&self, until: Instant) -> io::Result<()> {
+        self.asked.lock().unwrap().push(until);
+        let mut ends = self.ends.lock().unwrap();
+        if *ends >= until {
+            return Ok(());
+        }
+        if self.refuses {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        self.ended.store(false, Ordering::SeqCst);
+        *ends = until + Duration::from_secs(3600);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_session_that_ends_before_the_eni_s_second_check_is_opened_again_ahead_of_the_first_driver_write()
+ {
+    const HOUR: Duration = Duration::from_secs(3600);
+    const SHORT: Duration = Duration::from_secs(5);
+    assert!(SHORT < LISTING_PAUSE && LISTING_PAUSE + SESSION_SPAN < HOUR);
+    let token = || BindError::Eni(EniError::Metadata("api/token".to_owned()));
+    type Expected = (Option<BindError>, u32);
+    let rows: [(&str, bool, Duration, bool, Expected); 6] = [
+        (
+            "a session that outlasts the bind",
+            true,
+            HOUR,
+            false,
+            (None, 0),
+        ),
+        (
+            "a session that ends inside the listing pause",
+            true,
+            SHORT,
+            false,
+            (None, 1),
+        ),
+        (
+            "a session that ends there, and a refused request for a new one",
+            true,
+            SHORT,
+            true,
+            (Some(token()), 0),
+        ),
+        (
+            "the ENI alone, with a session that outlasts the bind",
+            false,
+            HOUR,
+            false,
+            (None, 0),
+        ),
+        (
+            "the ENI alone, with a session that ends between its two checks",
+            false,
+            SHORT,
+            false,
+            (None, 1),
+        ),
+        (
+            "the ENI alone, with such a session and a refused request for a new one",
+            false,
+            SHORT,
+            true,
+            (Some(token()), 0),
+        ),
+    ];
+    for (name, volume, left, refuses, (refusal, opened)) in rows {
+        let fixture = Rc::new(Fixture::new(4096));
+        let binder = new_binder(&fixture);
+        let began = binder.kernel.clock.get();
+        let sessions = Rc::new(Sessions {
+            inner: FakeMetadata::new(),
+            asked: Mutex::new(Vec::new()),
+            ends: Mutex::new(began + left),
+            ended: AtomicBool::new(false),
+            opened: AtomicU32::new(0),
+            refuses,
+        });
+        let ran = Rc::new(Cell::new(0));
+        let end = |at: &'static str| {
+            let ending = Rc::clone(&sessions);
+            let act = move || ending.ended.store(left < HOUR, Ordering::SeqCst);
+            (at, Box::new(act) as Box<dyn FnOnce()>)
+        };
+        let mut steps: VecDeque<Step> = VecDeque::new();
+        if volume {
+            steps.push_back(("secondCapture", Box::new(|| ())));
+            steps.extend(entering(&fixture, RING_ROUND, 2 * ROUNDS, &ran));
+            steps.push_back(end(NEXT_TRY));
+        } else {
+            steps.push_back(end("resolveHops"));
+        }
+        let manifest = Fixture::manifest_of(&binder.host);
+        let request = BindRequest {
+            device: volume.then(|| DeviceRequest::ebs(VOLUME)),
+            eni: Some(EniRequest {
+                id: ENI,
+                peers: &PEERS,
+                metadata: &*sessions,
+            }),
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: &[],
+        };
+        let (answer, _, _, asked) = under(steps, || binder.bind_listed(&request));
+        let answer = answer.map(drop).map_err(|refusal| format!("{refusal:?}"));
+        assert_eq!(
+            (asked.len(), ran.get()),
+            if volume { (1, 2 * ROUNDS) } else { (0, 0) },
+            "premise: {name}: (checks made again, rounds that listed a new process)"
+        );
+        let waited = if volume {
+            Duration::from_secs(10)
+        } else {
+            Duration::ZERO
+        };
+        assert_eq!(
+            *sessions.asked.lock().unwrap(),
+            [began + waited + Duration::from_secs(300)],
+            "{name}: the instants the bind asked its session to last until"
+        );
+        let moved = refusal.is_none();
+        let driver = |kernel: &str| Some(if moved { "vfio-pci" } else { kernel }.to_owned());
+        assert_eq!(
+            (
+                answer,
+                sessions.opened.load(Ordering::SeqCst),
+                sessions.ended.load(Ordering::SeqCst),
+                untouched(&binder),
+                mappings_path(&fixture.state_dir()).exists(),
+                volume.then(|| observed(&fixture, BDF).0),
+                observed(&fixture, ENI_BDF).0,
+            ),
+            (
+                refusal.map_or(Ok(()), |refusal| Err(format!("{refusal:?}"))),
+                opened,
+                refuses,
+                !moved,
+                moved,
+                volume.then(|| driver("nvme")),
+                driver("ena"),
+            ),
+            "{name}: (the bind, sessions opened, the session in hand has ended, no driver write, \
+             the record, the controller's driver, the ENI's driver)"
+        );
+    }
+}
+
+#[test]
+fn a_controller_whose_function_left_behind_a_check_s_grant_refuses_as_not_found() {
+    for second_check in [false, true] {
+        let fixture = Rc::new(Fixture::new(4096));
+        let gone = Rc::clone(&fixture);
+        let mut steps: VecDeque<Step> = VecDeque::new();
+        if second_check {
+            steps.push_back(("secondCapture", Box::new(|| ())));
+        }
+        steps.push_back((
+            SECOND_READING,
+            Box::new(move || {
+                fs::remove_dir_all(gone.host.pci(BDF)).unwrap();
+                fs::remove_dir_all(gone.host.sys.join("class/nvme/nvme1")).unwrap();
+            }),
+        ));
+        let left = bound(&fixture, steps);
+        let expected = Bound {
+            driver: None,
+            ..refused(BindError::Identity(IdentityError::NotFound), 0)
+        };
+        assert_eq!(left, expected, "in the bind's second check: {second_check}");
+    }
+}
+
+#[test]
+fn a_resize_beside_a_uevent_inside_one_loop_reading_of_the_first_check_refuses_ahead_of_the_record()
+{
+    let bound_across = |resized: bool| {
+        let fixture = Fixture::new(4096);
+        fixture.file("var/disk.img", "");
+        fixture.loop_device("loop0", "/var/disk.img");
+        let backing = fixture.root.join("sys/block/loop0/loop/backing_file");
+        let event = || {
+            if resized {
+                fixture.file("sys/class/nvme/nvme1/nvme1n1/size", "4096\n");
+            }
+            send_uevents(&fixture, 1);
+        };
+        let published = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&published);
+        let steps: [Step; 1] = [("publish", Box::new(move || flag.set(true)))];
+        let reads = vec![Read::at(&backing, "/var/disk.img\n", event)];
+        let (left, made) = played(reads, || bound(&fixture, steps.into()));
+        assert_eq!(
+            made, 1,
+            "premise: the uevent fell at the first check's first read of the backing file"
+        );
+        (left, published.get())
+    };
+    assert_eq!(
+        bound_across(false),
+        (granted(0), true),
+        "premise: the uevent alone is retried by the reading's own pass, and the bind writes its \
+         record and moves the controller"
+    );
+    assert_eq!(
+        bound_across(true),
+        (refused(BindError::Changed, 0), false),
+        "a namespace whose size changed beside a uevent that no retry counts: (the bind, whether \
+         it wrote its record)"
+    );
+}
+
+#[test]
+fn a_uevent_in_every_try_of_a_bind_s_first_check_refuses_as_loops_behind_exactly_four_loop_readings()
+ {
+    let fixture = Rc::new(Fixture::new(4096));
+    let record = mappings_path(&fixture.state_dir());
+    let recorded = Rc::new(RefCell::new(Vec::new()));
+    let step = |_| {
+        let (moved, seen, record) = (Rc::clone(&fixture), Rc::clone(&recorded), record.clone());
+        let act = move || {
+            seen.borrow_mut().push(record.exists());
+            send_uevents(&moved, 1);
+        };
+        (SECOND_READING, Box::new(act) as Box<dyn FnOnce()>)
+    };
+    let steps = (0..=UNUSED_TRIES).map(step).collect();
+    let refusal = BindError::Identity(IdentityError::Unverifiable("loops"));
+    assert_eq!(
+        (bound(&fixture, steps), recorded.take()),
+        (refused(refusal, 3), vec![false; 4]),
+        "(the bind, for each second loop reading whether the bind's record stood)"
+    );
+}
+
+#[test]
+fn the_causes_of_both_checks_of_a_bind_are_printed_in_the_order_of_their_tries() {
+    let fixture = Rc::new(Fixture::new(4096));
+    let ran = Rc::new(Cell::new(0));
+    let uevent = || {
+        let moved = Rc::clone(&fixture);
+        let act = Box::new(move || send_uevents(&moved, 1)) as Box<dyn FnOnce()>;
+        (SECOND_READING, act)
+    };
+    let mut steps: VecDeque<Step> = VecDeque::new();
+    steps.push_back(uevent());
+    steps.extend(entering(&fixture, RING_ROUND, 2 * ROUNDS, &ran));
+    steps.push_back(("secondCapture", Box::new(|| ())));
+    steps.extend(entering(&fixture, WALK_ROUND, ROUNDS, &ran));
+    steps.push_back((NEXT_TRY, Box::new(|| ())));
+    steps.push_back(uevent());
+    let left = bound(&fixture, steps);
+    let lines: Vec<String> = (1..)
+        .zip(&left.asked)
+        .map(|(count, cause)| {
+            format!("kestrike-bind: identity: asked again what={cause} count={count}")
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "kestrike-bind: identity: asked again what=loops count=1",
+            "kestrike-bind: identity: asked again what=rings-listing count=2",
+            "kestrike-bind: identity: asked again what=processes-listing count=3",
+            "kestrike-bind: identity: asked again what=loops count=4",
+        ],
+        "the lines of a bind whose first check met a uevent and then a ring listing, and whose \
+         second check met a walk's listing and then a uevent"
+    );
+    assert_eq!(
+        (left.answer, left.paused, left.driver, ran.get()),
+        (
+            Ok(()),
+            Duration::from_secs(20),
+            Some("vfio-pci".to_owned()),
+            3 * ROUNDS
+        ),
+        "(the bind, its pauses, the controller's driver, rounds that listed a new process)"
+    );
+}
+
+#[test]
+fn the_pause_behind_a_listing_ends_ahead_of_the_next_try() {
+    let fixture = Rc::new(Fixture::new(4096));
+    let acts = Rc::new(RefCell::new(Vec::new()));
+    let (mut steps, _) = listing_tries(&fixture, RINGS, 1);
+    for (phase, act) in [
+        (NEXT_TRY, "the next try begins"),
+        (RING_ROUND, "its first ring round"),
+    ] {
+        let log = Rc::clone(&acts);
+        steps.push_back((phase, Box::new(move || log.borrow_mut().push(act))));
+    }
+    let asked = RefCell::new(Vec::new());
+    let pause = |span| {
+        acts.borrow_mut().push("the pause");
+        span == Duration::from_secs(10)
+    };
+    let check = || (fixture.host).check_unused_through(NAMESPACE, true, &asked, &pause);
+    let answer = under(steps, check);
+    assert_eq!(
+        (answer.map(drop), acts.take()),
+        (
+            Ok(()),
+            vec!["the pause", "the next try begins", "its first ring round"]
+        ),
+        "(the check, its acts behind the try that ended on a listing, in their order)"
+    );
+}
+
+const COUNTS_OF_A_RINGS_LISTING_TRY: usize = 2;
+
+#[test]
+fn a_try_made_again_behind_a_listing_in_the_second_check_makes_its_closing_passes() {
+    let fixture = Rc::new(Fixture::new(4096));
+    hold_ring(&fixture, "4242", 5, &ring_info(&[]));
+    let stat = fixture.host.proc.join("stat");
+    let host = &*fixture;
+    let unmoved = COUNTS_OF_A_RINGS_LISTING_TRY + COUNTS_BEFORE_SECOND_RING_READING;
+    let mut reads: Vec<Read<'_>> = (0..unmoved)
+        .map(|_| Read::at(&stat, "processes 1\n", || ()))
+        .collect();
+    reads.push(Read::at(&stat, "processes 1\n", || {
+        host.file("proc/4242/fdinfo/5", &ring_info(&[NAMESPACE]));
+    }));
+    let (listings, ran) = listing_tries(&fixture, RINGS, 1);
+    let mut steps: VecDeque<Step> = VecDeque::new();
+    steps.push_back(("secondCapture", Box::new(|| ())));
+    steps.extend(listings);
+    let (left, made) = played(reads, || bound(&fixture, steps));
+    assert_eq!(
+        (made, ran.get()),
+        (unmoved + 1, 2 * ROUNDS),
+        "premise: the ring registered the namespace at the fifth count of the try made again \
+         behind the listing"
+    );
+    let expected = Bound {
+        asked: vec!["rings-listing"],
+        paused: Duration::from_secs(10),
+        ..refused(BindError::Identity(in_use()), 0)
+    };
+    assert_eq!(
+        left, expected,
+        "a use that a closing pass of the try made again alone reads"
     );
 }

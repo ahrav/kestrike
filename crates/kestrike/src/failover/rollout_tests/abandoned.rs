@@ -223,6 +223,7 @@ fn three_hosts_of_color_a() -> World {
         fresh: true,
         reported: true,
         recovery: Gauge::known(0, 1),
+        schema: crate::failover::report::SCHEMA,
     };
     world.hosts.insert(host(5), fifth);
     world.put(sixth(5, 3));

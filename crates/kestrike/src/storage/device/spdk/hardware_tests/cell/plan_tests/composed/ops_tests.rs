@@ -14,7 +14,7 @@ use super::rig_tests::member;
 use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::maintain::INTERPOSE_BEFORE_STAGE;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{DeviceStatus, MaintainStage};
+use crate::storage::{DeviceStatus, MaintainStage, Storage};
 
 #[derive(Clone, Copy)]
 enum Answer {
@@ -26,6 +26,7 @@ struct Scripted {
     answers: HashMap<u64, VecDeque<Answer>>,
     flights: Vec<(u64, u32, Outcome)>,
     log: Rc<RefCell<Vec<String>>>,
+    closes: Option<&'static Storage<TestPlatform>>,
 }
 
 impl Scripted {
@@ -36,6 +37,7 @@ impl Scripted {
                 .collect(),
             flights: Vec::new(),
             log: Rc::clone(log),
+            closes: None,
         }
     }
 }
@@ -49,6 +51,9 @@ impl Ops for Scripted {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
         let started = format!("start {}", named(&request));
         self.log.borrow_mut().push(started);
+        if let Some(storage) = self.closes.take() {
+            storage.close();
+        }
         let scripted = (self.answers.get_mut(&request.key)).and_then(VecDeque::pop_front);
         match scripted.unwrap_or(Answer::Later(1, Outcome::Acked)) {
             Answer::Now(outcome) => Some(outcome),
@@ -160,7 +165,14 @@ fn cut(
     filling: bool,
     late: Option<(usize, Option<u64>)>,
 ) -> Looped {
-    over(rows, answers, filling, late, false)
+    over(rows, answers, filling, late, Closed::Never)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Closed {
+    Never,
+    AheadOfTheRows,
+    AtTheFirstStart,
 }
 
 fn over(
@@ -168,7 +180,7 @@ fn over(
     answers: &[(u64, &[Answer])],
     filling: bool,
     late: Option<(usize, Option<u64>)>,
-    closed: bool,
+    closed: Closed,
 ) -> Looped {
     let storage = substitute(&shape(), false, member(ENGINE_BUDGET).retired_units).unwrap();
     let log = Rc::new(RefCell::new(Vec::new()));
@@ -196,11 +208,12 @@ fn over(
     };
     let mut turn_clock = tick;
     let ended = Ended::default();
-    let scripted = Scripted::over(answers, &log);
+    let mut scripted = Scripted::over(answers, &log);
+    scripted.closes = (closed == Closed::AtTheFirstStart).then_some(storage);
     let cut_us = late.map_or(u64::MAX, |_| CUT_US);
     let of = (storage, CLASSES.as_slice(), cut_us);
     let mut ops = Counted::over(scripted, of, &mut call_clock, &ended, filling).unwrap();
-    if closed {
+    if closed == Closed::AheadOfTheRows {
         storage.close();
     }
     INTERPOSE_BEFORE_STAGE.set(Some(staged));
@@ -448,7 +461,8 @@ fn a_replace_is_a_fill_of_version_two_or_more_and_each_refusal_is_counted_by_its
         .collect();
     assert_eq!(causes, [("publication", 1), ("revoked", 1)]);
     assert_eq!(ran.tally.issued, [1, 3, 2, 2]);
-    assert_eq!((ran.tally.history, ran.tally.absent), (0, 2));
+    let looked = (ran.tally.held, ran.tally.absent);
+    assert_eq!((ran.tally.history, looked), (0, (0, 2)));
 }
 
 #[test]
@@ -486,7 +500,8 @@ fn an_invalidation_of_an_absent_key_counts_as_absent_where_it_is_acknowledged_al
     );
     assert_eq!(ran.tally.issued, [0, 0, 4, 0]);
     assert_eq!(
-        ran.tally.absent, 1,
+        (ran.tally.held, ran.tally.absent),
+        (0, 1),
         "the storage holds none of the four keys, and one invalidation is acknowledged"
     );
 }
@@ -673,7 +688,7 @@ fn a_refused_invalidation_whose_second_lookup_ends_closed_counts_as_that_lookup(
         [("invalidate", 1), ("lookup Missing", 1)],
         "the control: the storage holds neither key, and its lookups end missing"
     );
-    let closed = over(&rows, &answers, false, None, true);
+    let closed = over(&rows, &answers, false, None, Closed::AheadOfTheRows);
     assert_eq!(closed.ran.as_ref().err(), None);
     assert_eq!(
         causes(&closed.tally),
@@ -681,6 +696,33 @@ fn a_refused_invalidation_whose_second_lookup_ends_closed_counts_as_that_lookup(
         "a lookup that ends closed shows neither a held key nor an absent one"
     );
     assert_eq!((closed.tally.history, closed.tally.absent), (0, 0));
+    let between = over(&rows, &answers, false, None, Closed::AtTheFirstStart);
+    assert_eq!(between.ran.as_ref().err(), None);
+    assert_eq!(
+        causes(&between.tally),
+        [("lookup Closed", 2)],
+        "the storage closes at the invalidation's start: the lookup at its preparation ended missing, and the cause is the answer of the second one, behind the refusal"
+    );
+}
+
+#[test]
+fn an_acknowledged_invalidation_whose_lookup_fails_counts_as_neither_held_nor_absent() {
+    let rows = [row(Op::Invalidate, 1, 1)];
+    let answers: [(u64, &[Answer]); 1] = [(1, &[Answer::Later(1, Outcome::Acked)])];
+    let acked = |ran: &Looped| ran.tally.ended[Word::Invalidate as usize][2];
+    let open = looped(&rows, &answers, false);
+    assert_eq!(
+        (acked(&open), open.tally.held, open.tally.absent),
+        (1, 0, 1),
+        "the control: the storage holds no key 1, and its lookup ends missing"
+    );
+    let closed = over(&rows, &answers, false, None, Closed::AheadOfTheRows);
+    assert_eq!(closed.ran.as_ref().err(), None);
+    assert_eq!(
+        (acked(&closed), closed.tally.held, closed.tally.absent),
+        (1, 0, 0),
+        "a lookup that ends closed shows neither a held key nor an absent one"
+    );
 }
 
 #[test]
@@ -939,17 +981,21 @@ fn an_invalidation_counts_as_absent_by_the_lookup_taken_at_its_own_preparation()
         Step::Start(invalidate(4)),
         Step::Drain,
     ];
-    let phases: [(&[Step], u64, &str); 4] = [
-        (&filled_behind_the_preparation, 1, "the key was absent"),
-        (&present, 0, "the storage holds the key"),
-        (&gone, 1, "the first invalidation removed the key"),
-        (&prepared_for_another_key, 0, "the lookup of key 6"),
+    let phases: [(&[Step], (u64, u64), &str); 4] = [
+        (&filled_behind_the_preparation, (0, 1), "the key was absent"),
+        (&present, (1, 0), "the storage holds the key"),
+        (&gone, (0, 1), "the first invalidation removed the key"),
+        (
+            &prepared_for_another_key,
+            (1, 0),
+            "the lookup of key 4 at the start, behind the preparation's of key 6",
+        ),
     ];
     let ran = volume(&phases.map(|(steps, ..)| steps));
-    for (phase, (_, absent, why)) in ran.iter().zip(phases) {
+    for (phase, (_, looked, why)) in ran.iter().zip(phases) {
         let unacked = |(_, outcome): &&(u64, Outcome)| *outcome != Outcome::Acked;
         assert_eq!(phase.ended.iter().find(unacked), None, "{why}");
         assert_eq!(phase.tally.issued[Word::Invalidate as usize], 1, "{why}");
-        assert_eq!(phase.tally.absent, absent, "{why}");
+        assert_eq!((phase.tally.held, phase.tally.absent), looked, "{why}");
     }
 }

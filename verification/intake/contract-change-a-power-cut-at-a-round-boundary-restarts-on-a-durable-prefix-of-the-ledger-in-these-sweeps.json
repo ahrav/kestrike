@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-power-cut-at-a-round-boundary-restarts-on-a-durable-prefix-of-the-ledger-in-these-sweeps",
+  "kind": "contract-change",
+  "changed": "The clause on I6 in the invariant of a-power-cut-at-a-round-boundary-restarts-on-a-durable-prefix-of-the-ledger in verification/obligations.json is bounded by the words 'in these sweeps'; no code, test, rule text, model or linked item changes. It said that a restart opens warm where the store's record names a checkpoint and cold otherwise. That holds of the restarts these sweeps run, whose loads the engine budget holds and whose named checkpoints read whole. A restart over a named checkpoint can also end its load refused, and the next one then opens cold behind the fallback's clear, as the records refused-warm-load-reopens-cold and a-warm-plan-past-the-engine-budget-opens-cold state.",
+  "property_action": {
+    "action": "none",
+    "reason": "The sweeps, their judgment and their controls stand, and the clause now claims what they show: no property is added, removed or re-pointed."
+  }
+}
