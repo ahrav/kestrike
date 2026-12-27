@@ -296,7 +296,9 @@ pub enum StartError<E> {
     CallerClaim(E),
     /// A value [`DataplaneConfig::check_values`] refuses: a reserve at or above the receive count, zero payload
     /// descriptors or a batch of zero. The check runs behind the inventory's and ahead of the caller's claim; no
-    /// stage ran, this start reserved nothing, and the process's one start is not spent.
+    /// stage ran. On value failure, the start returns before reading the process's reservation and drops any
+    /// caller-supplied reservation unspent. A corrected retry returns [`Second`](Self::Second) if another start
+    /// holds or has spent the process's reservation.
     Value(ValueError),
     /// Another start of the process holds or spent its one environment; no stage ran.
     Second,
@@ -1193,7 +1195,8 @@ impl<P: Platform> Stages<P> for Native {
 /// both and before any stage, so the environment is given no address;
 /// and a second start in
 /// the process, one that overlaps a start still under way included, returns
-/// [`StartError::Second`] before any stage.
+/// [`StartError::Second`] behind the inventory's check, the value check and
+/// the caller's claim, and before any stage.
 ///
 /// A body that unwinds runs no release stage and returns no result, and so
 /// does a caller's attach, check or `completed` that unwinds. A caller's
@@ -1313,7 +1316,7 @@ where
     if let Err(error) = stages.current(mappings) {
         return unstarted(StartError::Inventory(error));
     }
-    // A value the check refuses ends the start here, ahead of the caller's claim, the reservation, the arena and the environment, so the refusal holds nothing and the process's one start stays unspent.
+    // On value failure, this start drops any caller-supplied reservation unspent and returns before the caller's claim, the reservation read, and the first stage. A corrected retry returns `Second` if another start holds or has spent the process's reservation.
     if let Err(error) = config.check_values() {
         return unstarted(StartError::Value(error));
     }
