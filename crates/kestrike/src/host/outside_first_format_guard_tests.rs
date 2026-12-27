@@ -100,6 +100,29 @@ fn small_plan() -> (Plan, u64) {
 }
 
 #[test]
+fn a_fresh_start_over_a_volume_whose_first_format_the_guard_holds_back_changes_no_byte_of_it() {
+    let (plan, bytes) = small_plan();
+    let mut written = Vec::new();
+    for index in 0..images(IO_UNIT).len() {
+        let (name, verdict, volume) = laid(&plan, bytes, index);
+        if verdict == Held::Formats {
+            continue;
+        }
+        let (end, changed) = changed_by(&plan, bytes, Role::Fresh, &volume);
+        assert!(end.is_err(), "{name}: the start served");
+        if let (Some(&first), Some(&last)) = (changed.first(), changed.last()) {
+            written.push((name, changed.len(), first, last));
+        }
+    }
+    assert!(
+        written.is_empty(),
+        "{written:?}: each entry names an image whose first format the guard holds back, the count of \
+         bytes its fresh start changed and the first and last of them. `Fresh::run` writes the \
+         activation unit at byte 32,768 ahead of the bring-up that asks the guard"
+    );
+}
+
+#[test]
 fn a_held_first_format_stays_held_at_each_restart_and_formats_behind_a_zeroing_of_its_look_s_span()
 {
     let (plan, bytes) = small_plan();
