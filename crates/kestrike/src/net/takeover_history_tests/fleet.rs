@@ -4231,6 +4231,7 @@ struct Fleet<'c> {
     fence_sweep: Option<(usize, u8)>,
     /// A script selects the cell whose shard [`Fleet::fall_back`] passes to [`clear_behind_hold`].
     clock_clear: Option<usize>,
+    clock_ahead_ns: u64,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
     /// (`host::Exit::Rerun`, or a role read that failed), by cell and member, with the round it ended and whether it
     /// followed a loss. A standby wait's period that read its host named owner is such a view period. A held process
@@ -4575,6 +4576,7 @@ impl<'c> Fleet<'c> {
             sweep_waits: Vec::new(),
             fence_sweep: None,
             clock_clear: None,
+            clock_ahead_ns: 0,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
             former_ends: false,

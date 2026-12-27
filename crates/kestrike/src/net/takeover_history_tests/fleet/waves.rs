@@ -669,7 +669,9 @@ impl<'c> Fleet<'c> {
         if !self.config.scenario.plans() {
             return;
         }
-        let now_ns = (self.round * ROUND_US).saturating_mul(1_000);
+        let now_ns = (self.round * ROUND_US)
+            .saturating_mul(1_000)
+            .saturating_add(self.clock_ahead_ns);
         for serving in live.iter().flatten() {
             crate::storage::owner_fixture::set_clock(serving.storage, &[Some(now_ns)]);
         }
