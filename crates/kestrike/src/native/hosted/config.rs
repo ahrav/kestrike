@@ -491,7 +491,7 @@ impl Config {
             receive_reserve,
             batch: client.batch,
         };
-        // A receive-ring size of zero limits the reserve requirement to the batch.
+        // The ring is the started port's, which no field of the configuration holds: the engine client's construction, at the start's `Driver` stage, holds the reserve to the ring plus the batch. A stated ring of zero leaves this call the batch against the reserve and the reserve against the receive count.
         let endpoint = shape.validate(&arena, 0).map_err(ConfigError::Endpoint)?;
         // CALLED, NOT COPIED: the engine's own range check judges both session caps, the window among them, which no check ahead of it reads.
         if !client.caps.in_range() {
