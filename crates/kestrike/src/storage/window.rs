@@ -16,10 +16,6 @@ pub(super) const ROUND: u32 = 4;
 
 pub(super) const REST_PASSES: u64 = 12;
 
-/// Only victims among the first `NEWEST` members of [`Queue::since_met`](super::policy::Queue::since_met)
-/// contribute to the first cost component.
-pub(super) const NEWEST: usize = 512;
-
 const UNNAMED: u8 = u8::MAX;
 
 const FIXED: u8 = u8::MAX - 1;
@@ -218,21 +214,28 @@ impl Window {
 }
 
 impl Window {
-    fn newest(&self, tables: &mut Tables<'_>) -> u128 {
+    fn newest(&self, tables: &Tables<'_>, kept: u32) -> u128 {
         let holders = &self.holders[..self.count];
-        let mut newest = 0u128;
-        for member in tables.queue().since_met().take(NEWEST) {
+        let domain = &*tables.domain;
+        let (mut member, mut newest) = (domain.head, 0u128);
+        for _ in 0..kept.min(domain.members.saturating_sub(1)) {
             if let Ok(index) = holders.binary_search_by_key(&member, |holder| holder.slot) {
                 newest |= 1 << index;
             }
+            member = tables.policy_next[member as usize];
         }
         newest
     }
 
-    fn decide(&mut self, tables: &mut Tables<'_>, live: &Pool, barred: &dyn Fn(u64) -> bool) {
+    fn decide(
+        &mut self,
+        tables: &mut Tables<'_>,
+        live: &Pool,
+        (kept, barred): (u32, &dyn Fn(u64) -> bool),
+    ) {
         let records = live.records();
         let free = tables.extents().free_in(self.start, self.len);
-        let newest = self.newest(tables);
+        let newest = self.newest(tables, kept);
         let (mut evictable, mut in_flight, mut read) = (0u128, 0u128, 0u128);
         for (index, holder) in self.holders[..self.count].iter().enumerate() {
             let record = &records[holder.slot as usize];
@@ -352,7 +355,7 @@ impl Window {
         live: &Pool,
         units: u32,
         steps: usize,
-        barred: &dyn Fn(u64) -> bool,
+        held: (u32, &dyn Fn(u64) -> bool),
     ) -> (Stepped, usize, Option<(Victim, u32)>) {
         let slots = live.records().len();
         if self.units != units {
@@ -369,7 +372,7 @@ impl Window {
                     if self.cursor < slots {
                         return (Stepped::Passing, scanned, None);
                     }
-                    self.decide(tables, live, barred);
+                    self.decide(tables, live, held);
                 }
                 Phase::Commit => {
                     if let Some((stepped, named)) = self.name(tables, live) {

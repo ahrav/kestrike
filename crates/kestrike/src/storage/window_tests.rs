@@ -25,7 +25,7 @@ const KEPT: u64 = 4;
 fn volume() -> Storage<TestPlatform> {
     storage_capped(
         UNITS,
-        Some(watermarks(5, 1)),
+        Some(watermarks(5, 4)),
         KEPT as usize * IO_UNIT - 2048,
     )
 }
@@ -171,11 +171,13 @@ fn a_round_of_four_spans_with_no_position_rests_for_twelve_passes_of_steps() {
     let live = storage.live_pool().unwrap();
     let step = || {
         let mut access = live.lock().unwrap();
-        let (stepped, scanned, named) =
-            storage
-                .maintain
-                .window()
-                .step(&mut access.tables(), live, KEPT as u32, 10, &|_| false);
+        let (stepped, scanned, named) = storage.maintain.window().step(
+            &mut access.tables(),
+            live,
+            KEPT as u32,
+            10,
+            (1, &|_| false),
+        );
         access.release();
         assert!(named.is_none(), "{named:?}");
         (stepped, scanned)
@@ -456,11 +458,13 @@ fn a_slot_reused_behind_the_pass_closes_the_positions_over_its_unit() {
     let live = storage.live_pool().unwrap();
     let step = || {
         let mut access = live.lock().unwrap();
-        let stepped =
-            storage
-                .maintain
-                .window()
-                .step(&mut access.tables(), live, KEPT as u32, 10, &|_| false);
+        let stepped = storage.maintain.window().step(
+            &mut access.tables(),
+            live,
+            KEPT as u32,
+            10,
+            (1, &|_| false),
+        );
         access.release();
         stepped
     };

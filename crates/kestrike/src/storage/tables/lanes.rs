@@ -211,7 +211,6 @@ impl<'t> Tables<'t> {
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
-        self.domain.met = self.domain.head;
         live.telemetry().keep_run(self, u64::from(longest));
         installed > 0 && self.state.note_deadline(earliest)
     }
