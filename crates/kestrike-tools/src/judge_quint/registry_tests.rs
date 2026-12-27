@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 32] = [
+const CITED: [(&str, &str, &str); 42] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -605,6 +605,21 @@ const CITED: [(&str, &str, &str); 32] = [
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-leave-before-starting",
         "violation startingFirst",
+    ),
+    (
+        "coverage-fence-and-acknowledgment-model",
+        "coverage-mutant-repeat-from-coverage",
+        "violation NoAckBeforeAuthoritative",
+    ),
+    (
+        "coverage-fence-and-acknowledgment-model",
+        "coverage-mutant-repeat-on-committed-timeout",
+        "violation NoAckBeforeAuthoritative",
+    ),
+    (
+        "coverage-fence-and-acknowledgment-model",
+        "coverage-mutant-repeat-without-acknowledged-write",
+        "violation NoAckBeforeAuthoritative",
     ),
     (
         "mint-single-reach-tenure-model",
@@ -640,6 +655,41 @@ const CITED: [(&str, &str, &str); 32] = [
         "tenure-ended-attach-slot-reuse-model",
         "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
         "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-mutant-resume-ignores-page-fence",
+        "violation NoPredecessorEffectAfterFB",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeRereadRefusesBehindFence-skips-reread",
+        "violation EndedGrantsNothing",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments",
+        "violation FreshIsEmpty",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing",
+        "violation FreshIsEmpty",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation",
+        "violation admitEnd",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeRerunRegisterIssuesNothing-registers",
+        "violation registerEnd",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeAcquireRefusesBehindHolder-acquires",
+        "violation acquireEnd",
     ),
     (
         "binding-end-model",
@@ -795,7 +845,7 @@ fn each_control_of_an_added_case_or_a_listed_family_is_cited_once_by_its_record(
             let named = |record: &Value| text(get(record, "id")) == id;
             records.iter().position(named).expect("a cited record")
         };
-        let (starting, mint) = (at(CITED[0].0), at(CITED[5].0));
+        let (starting, mint) = (at(CITED[0].0), at(CITED[8].0));
         edit(records, starting, mint);
         planted
     };
@@ -814,13 +864,13 @@ fn each_control_of_an_added_case_or_a_listed_family_is_cited_once_by_its_record(
         };
         record.insert("controls", Value::Array(placed));
     };
-    let cites = |control: &Value| text(get(control, "test")) == CITED[5].1;
+    let cites = |control: &Value| text(get(control, "test")) == CITED[8].1;
     let lost = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);
         held.retain(|control| !cites(control));
         placed(&mut records[mint], held);
     });
-    let fewer = sorted([&CITED[..5], &CITED[6..]].concat());
+    let fewer = sorted([&CITED[..8], &CITED[9..]].concat());
     assert_eq!(sorted(later_citations(&lost)), fewer);
     let repeated = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);

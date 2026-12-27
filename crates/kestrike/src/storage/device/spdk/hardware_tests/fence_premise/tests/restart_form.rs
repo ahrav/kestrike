@@ -861,7 +861,7 @@ fn of_entry_0(id: u8) -> LocalRecord {
 /// pair, then the enrollment of the admitted record in the successor's fixture.
 fn checked(setup: &Setup) -> Result<Enrolled, String> {
     let recorded = recorded_pair(&setup.lock, setup.host())?;
-    enrolled(recorded.record().clone(), limits())
+    enrolled(recorded, limits())
 }
 
 /// A recorded pair that the restart's fixture cannot enroll is refused inside the case's check, with no
