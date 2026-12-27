@@ -854,9 +854,14 @@ fn a_closing_selection_that_differs_from_the_pins_refuses_with_no_read_of_the_li
         (Ok(()), [0, 0]),
         "premise: with a configfs record listed, neither read of the table consults the list"
     );
+    // The second table is the first without its configfs record, and every other record keeps
+    // its ID: while the check holds the configfs directory open, no other mount takes its ID.
+    let closing: String = mountinfo(TABLE, "/")
+        .split_inclusive('\n')
+        .filter(|record| !record.contains(" - configfs "))
+        .collect();
     assert_eq!(
-        list_reads(TABLE, |table, _| fs::write(table, mountinfo(STOCK, "/"))
-            .unwrap()),
+        list_reads(TABLE, |table, _| fs::write(table, &closing).unwrap()),
         (REFUSED, [0, 0]),
         "the second table lists no configfs record, so its selection lacks the pinned mount; \
          each count is 1 where proc/filesystems was read, ahead of the second table and \
