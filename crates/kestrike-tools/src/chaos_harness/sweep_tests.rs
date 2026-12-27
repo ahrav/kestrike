@@ -499,6 +499,12 @@ fn the_copy_of_a_refused_sweep_is_redacted_whole_and_holds_no_part_of_a_split_va
         "<path>\n".repeat(79),
         "8,084 bytes, so the read of the last 8,000 starts inside the first line's path"
     );
+    let whole = format!("i=0; while [ $i -lt 80 ]; do echo '{line}' >&2; i=$((i+1)); done");
+    assert_eq!(
+        copied(&whole),
+        "<path>\n".repeat(80),
+        "8,000 bytes, which the read holds whole"
+    );
 
     let numbered = r#"/usr/bin/printf 'role arn:aws:sts::%s%s%s:assumed-role of {"uid": 1000}\n' 1234 5678 9012 >&2"#;
     assert_eq!(

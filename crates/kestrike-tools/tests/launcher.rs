@@ -4052,12 +4052,12 @@ fn a_fresh_build_starts_its_own_binary_and_leaves_the_shared_output() {
 fn a_fresh_build_needs_an_absolute_path_of_an_empty_directory() {
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     let at = |name: &str| tree.at(name).display().to_string();
-    let braced = ["{workspace-root}", "open{", "}close"];
+    let braced = ["{workspace-root}", "open{", "}close", "in{side}/empty"];
     for directory in ["empty", "held", "dotted", "hidden"]
         .into_iter()
         .chain(braced)
     {
-        fs::create_dir(tree.at(directory)).expect("the directory is made");
+        fs::create_dir_all(tree.at(directory)).expect("the directory is made");
     }
     for file in ["file", "held/entry", "dotted/.entry", "hidden/entry"] {
         fs::write(tree.at(file), "").expect("the file is written");
