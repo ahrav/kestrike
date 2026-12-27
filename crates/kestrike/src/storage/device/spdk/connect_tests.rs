@@ -137,6 +137,7 @@ fn a_fresh_acquisition_connects_after_its_bump_over_one_shared_owner_lock() {
 fn fresh_acquisition() {
     let bdf = "0000:ab:1c.0";
     let setup = bound(bdf);
+    SCRIPT.with_borrow_mut(|script| script.namespace_data.as_mut().unwrap().nawupf = 7);
     let authority = setup.state.join("authority");
     std::fs::remove_file(&authority).unwrap();
     let host = setup.host().clone();
