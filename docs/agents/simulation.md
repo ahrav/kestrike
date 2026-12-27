@@ -116,7 +116,9 @@ other text after the owner answers; that correction is a minor bug fix.
   history's documentation.
 - Judge through existing rule texts and cataloged bounds, such as a request's
   one deadline. A new rule text enters with the citation of the property it
-  states and with its catalog line, in the same change.
+  states and with its catalog line, in the same change. A check makes its
+  text with `rule!`; a text that arrives at run time goes through
+  `cataloged`.
 - Keep premises apart from judgments. A premise that fails to form ends the
   run `Unsuccessful` under the premise's name. Read each premise from state
   that exists with and without the defect.
