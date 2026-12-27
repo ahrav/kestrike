@@ -10,7 +10,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt}
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::documents::emitted;
+use super::documents::{STREAM_FAILED, emitted};
 use super::run::{
     Java, LIMITS, Paths, at, check_interrupt, normalized, progress, read_limited, run_with,
     sole_entry, string, strings, write_created,
@@ -648,7 +648,7 @@ fn answer(
     };
     match ran {
         Ok(()) => 0,
-        Err(RunFailure::Stream(_)) => 120,
+        Err(RunFailure::Stream(_)) => STREAM_FAILED,
         Err(RunFailure::Interrupted(signal)) => {
             let _ = emitted(
                 err,
