@@ -1789,7 +1789,8 @@ What the read does not see:
     prints `RecordChanged`, run no release again from this item and escalate to `{escalation_owner}` with its
     output, since another bind's record may stand in the directory by then. Only behind a release that
     returned within step 4's wait, printed `released` and exited 0, start again at step 1, whatever its read
-    had printed: that release and the new bind act on this host's controller alone and show nothing of another
+    had printed: that release and the new bind act on the devices of this host's binding, the ENI included
+    where one is recorded, and show nothing of another
     host that serves the volume, as step 4 states. A release with no confirmed return within that wait starts
     nothing, also where it prints
     `released` and exits 0 later, and stands with step 4's escalation. Where the attach behind the new bind prints
@@ -2239,8 +2240,10 @@ What the read does not see:
   record is no cure, since nothing holds the interval behind it. `bound` and exit 0
   do not show it: where the inspector could not read the record or show each of its devices, step 3 released
   nothing, and neither does this step. The release names a directory and no volume, and it acts on the record
-  it finds there. The release, and a new bind behind it, act on this host's controller alone: the release
-  gives up this host's custody of that controller and the bind takes it, and neither shows anything of
+  it finds there. The release, and a new bind behind it, act on the devices of this host's binding, the ENI
+  included where one is recorded: the release
+  gives up this host's custody of the controller and restores the recorded ENI, the bind takes both again,
+  and neither shows anything of
   another host that serves the volume. What the start of a service asks of the volume's own handoff stands in
   step 1's rule, and this step adds no proof of it. The release is run only where the refusal is
   `ExtendedReportUnsupported`, or one whose item
