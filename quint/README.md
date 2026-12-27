@@ -6925,6 +6925,9 @@ goes out by itself: the highest fragment received, the base and the grant
 the owner last learned, and the burst, the most fragments received beyond
 that base. An ACK is due for the raised grant once the advertised grant
 admits at most one burst beyond the highest fragment received.
+The code also sends that grant once where it reaches the manifest's last
+fragment and the advertised grant does not; at this instance low credit covers
+each such state.
 
 Abstractions:
 
