@@ -1852,8 +1852,14 @@ impl FakeKernel {
     /// listing fail or print a text outside the form. Each file holds one
     /// entry's JSON object a line, and a listing prints them as one array. As
     /// in the kernel, proxy entries
-    /// are a table of their own: `proxy/<netdev>` answers only
-    /// `neigh show proxy`, and `neigh/<netdev>` only the `nud all` listing.
+    /// are a table of their own: `neigh/<netdev>` answers only the `nud all`
+    /// listing of its device, and `proxy/<netdev>` only a `neigh show proxy`.
+    /// Asked by a device, that listing prints the device's file alone.
+    /// Asked by none, it prints
+    /// the entries of every `proxy/<netdev>` file, each with its device's
+    /// name as the member `dev`, and then those of the file
+    /// [`fake_neighbors::PROXIES_OF_NO_DEVICE`], which the kernel answers
+    /// for on every device, with no such member.
     fn neighbors(&self, line: &str) -> Option<io::Result<String>> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let queued = |line: &str| {
@@ -1863,9 +1869,25 @@ impl FakeKernel {
         if self.outputs.borrow().contains_key(line) || queued(line) {
             return None;
         }
+        let root = &self.host.root;
         let listed = |table: &str, netdev: &str| {
-            let table = fs::read_to_string(self.host.root.join(table).join(netdev));
+            let table = fs::read_to_string(root.join(table).join(netdev));
             Some(Ok(fake_neighbors::json(&table.unwrap_or_default())))
+        };
+        let proxies = || {
+            let tables = fs::read_dir(root.join("proxy")).into_iter().flatten();
+            let mut tables: Vec<PathBuf> = tables.map(|table| table.unwrap().path()).collect();
+            tables.sort();
+            let mut entries = String::new();
+            for table in tables {
+                let device = table.file_name().unwrap().to_str().unwrap();
+                for entry in fs::read_to_string(&table).unwrap().lines() {
+                    entries += &fake_neighbors::of_device(entry, device);
+                }
+            }
+            let unbound = fs::read_to_string(root.join(fake_neighbors::PROXIES_OF_NO_DEVICE));
+            entries += &unbound.unwrap_or_default();
+            Some(Ok(fake_neighbors::json(&entries)))
         };
         match words[..] {
             [
@@ -1880,6 +1902,7 @@ impl FakeKernel {
                 "nud",
                 "all",
             ] => listed("neigh", netdev),
+            ["ip", "-4", "-json", "-N", "neigh", "show", "proxy"] => proxies(),
             [
                 "ip",
                 "-4",

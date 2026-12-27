@@ -3,9 +3,12 @@
 //! `ip -4 -json -N`.
 //!
 //! The JSON follows the member order of iproute2's writer from 6.1.0 to
-//! 6.10.0: the address, the hardware address, the flags, the states and the
-//! protocol. A listing asked by a device prints no `dev`. A build of each of
-//! those two tags printed, for a device with no proxy entry and one
+//! 6.10.0: the address, the device, the hardware address, the flags, the
+//! states and the protocol. A listing asked by a device prints no `dev`,
+//! and one asked by none prints it for each entry that has a device. A
+//! build of each of
+//! those two tags printed, for a host with no proxy entry and a device
+//! with one
 //! reachable entry, the listings of [`LISTED`], with the fixture's
 //! addresses in the place of the host's.
 
@@ -14,11 +17,16 @@ use std::fmt::Write as _;
 use super::fake_links::quoted;
 
 /// The command lines of one neighbor read of the device `ens6`: the proxy
-/// listing, then every ordinary entry.
+/// listing of every device, then every ordinary entry of the device.
 pub(super) const READ: [&str; 2] = [
-    "ip -4 -json -N neigh show proxy dev ens6",
+    "ip -4 -json -N neigh show proxy",
     "ip -4 -json -N neigh show dev ens6 nud all",
 ];
+
+/// The file of a fixture's root that holds the proxy entries of no device,
+/// one entry's object a line, beside the directory `proxy` of the files of
+/// each device's.
+pub(super) const PROXIES_OF_NO_DEVICE: &str = "proxy-of-no-device";
 
 /// What iproute2 6.1.0 and 6.10.0 print for the two listings of one
 /// neighbor read: no proxy entry, and one reachable entry.
@@ -108,4 +116,14 @@ pub(super) fn json(table: &str) -> String {
 /// The lines of a neighbor table that holds `entries`, in order.
 pub(super) fn table(entries: &[Entry]) -> String {
     entries.iter().map(Entry::line).collect()
+}
+
+/// `entry`, one line of a fixture's table, as a listing asked by no device
+/// prints it for an entry of `device`: with the member `dev` behind its
+/// `dst`, and a newline. The line opens with its `dst` member, as
+/// [`Entry::line`] writes it.
+pub(super) fn of_device(entry: &str, device: &str) -> String {
+    let dst = entry.match_indices('"').nth(3).map_or(0, |(at, _)| at + 1);
+    let (dst, rest) = entry.split_at(dst);
+    format!("{dst},\"dev\":{}{rest}\n", quoted(device))
 }

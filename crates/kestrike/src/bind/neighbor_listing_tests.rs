@@ -1,6 +1,7 @@
 //! A bind's neighbor read, held to the closed form of `listing.rs`.
 //!
-//! Each case scripts the two listings of one read, the proxy entries and
+//! Each case scripts the two listings of one read, the proxy entries of
+//! every device and
 //! every ordinary entry of the ENI's device, as the JSON `ip -4 -json -N`
 //! prints, and resolves one next hop through `Host::next_hops`. The
 //! fixture's own neighbor table is empty in every case, so a hop resolves
@@ -12,7 +13,7 @@ use std::fs;
 use std::net::Ipv4Addr;
 
 use super::eni::{Eni, EniError};
-use super::fake_neighbors::{Entry, LISTED, READ, json, table};
+use super::fake_neighbors::{Entry, LISTED, READ, json, of_device, table};
 use super::fixture::{ENI, FakeKernel, FakeMetadata, Fixture};
 
 /// The hop every case but the first resolves, and the hardware address its
@@ -212,10 +213,14 @@ fn a_state_is_one_known_word_or_no_member_and_a_proxy_member_refuses() {
 }
 
 /// An entry outside its row of the form refuses the whole read with
-/// `neighbors`, ahead of every hop's judgment and with nothing solicited:
+/// `neighbors`, ahead of every hop's judgment and with nothing flushed or
+/// solicited:
 /// in either listing, for an address no peer routes through as for the
 /// hop's own, and behind an entry that refuses the hop by itself, in the
-/// same listing or in the one read ahead of it. The first listing is the
+/// same listing or in the one read ahead of it. An entry that names
+/// another device stands outside the ordinary listing alone: in the proxy
+/// listing it is an entry of that device, which the read passes over. The
+/// first listing is the
 /// control: the same read with every entry inside its row resolves the
 /// hop.
 #[test]
@@ -284,6 +289,10 @@ fn an_entry_outside_its_row_refuses_the_read() {
             own.replace('}', ",\"protocol\":null}"),
         ),
         ("a dev that is a number", own.replace('}', ",\"dev\":6}")),
+    ];
+    // A `dev` of another name than the one asked by stands outside the ordinary listing, which
+    // the tool was asked by a device, and inside the proxy listing, which it was asked by none.
+    let foreign = [
         (
             "a dev of another name",
             own.replace('}', ",\"dev\":\"ens5\"}"),
@@ -297,31 +306,44 @@ fn an_entry_outside_its_row_refuses_the_read() {
     // nothing from, and a proxy entry.
     let noarp = own.replace("REACHABLE", "NOARP");
     let proxy = "{\"dst\":\"10.0.1.9\",\"proxy\":null}";
-    for (what, entry) in &outside {
+    let refuses = |what: &str, proxies: &str, entries: &str| {
+        let (fixture, kernel, eni) = listed(proxies, entries);
+        let runs = kernel.runs.borrow().len();
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[HOP]),
+            Err(EniError::Unverifiable("neighbors")),
+            "{what}: {proxies:?} {entries:?}"
+        );
+        assert!(kernel.solicits.borrow().is_empty(), "{what}");
+        assert_eq!(kernel.runs.borrow()[runs..], READ, "{what}");
+    };
+    // The same entry as one of the proxy listing, which holds `proxy` where it is an object.
+    let marked = |entry: &str| entry.replacen('{', "{\"proxy\":null,", 1);
+    for (what, entry) in outside.iter().chain(&foreign) {
         // The same entry under an address no peer routes through, where it holds an address.
         let moved = entry.replace("10.0.1.9", "10.0.1.40");
-        // The same entry as one of the proxy listing, which holds `proxy` where it is an object.
-        let marked = entry.replacen('{', "{\"proxy\":null,", 1);
         // The entry stands as the hop's own, as another address's behind an entry that refuses
-        // the hop, in the proxy listing, and behind a proxy entry of the hop in the listing read
-        // ahead of its own.
-        let places = [
-            ("[]\n".to_owned(), format!("[{entry}]\n")),
-            ("[]\n".to_owned(), format!("[{noarp},{moved}]\n")),
-            (format!("[{marked}]\n"), format!("[{own}]\n")),
-            (format!("[{proxy}]\n"), format!("[{moved}]\n")),
-        ];
-        for (proxies, entries) in places {
-            let (fixture, kernel, eni) = listed(&proxies, &entries);
-            assert_eq!(
-                fixture.host.next_hops(&kernel, &eni, &[HOP]),
-                Err(EniError::Unverifiable("neighbors")),
-                "{what}: {proxies:?} {entries:?}"
-            );
-            assert!(kernel.solicits.borrow().is_empty(), "{what}");
-            let runs = kernel.runs.borrow();
-            assert_eq!(runs[runs.len() - 2..], READ, "{what}");
-        }
+        // the hop, and behind a proxy entry of the hop in the listing read ahead of its own.
+        refuses(what, "[]\n", &format!("[{entry}]\n"));
+        refuses(what, "[]\n", &format!("[{noarp},{moved}]\n"));
+        refuses(what, &format!("[{proxy}]\n"), &format!("[{moved}]\n"));
+    }
+    // In the proxy listing, beside the hop's own entry in the ordinary one.
+    for (what, entry) in &outside {
+        refuses(
+            what,
+            &format!("[{}]\n", marked(entry)),
+            &format!("[{own}]\n"),
+        );
+    }
+    for (what, entry) in &foreign {
+        let (fixture, kernel, eni) =
+            listed(&format!("[{}]\n", marked(entry)), &format!("[{own}]\n"));
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[HOP]),
+            Ok(vec![(HOP, MAC)]),
+            "{what}"
+        );
     }
     // The controls of the two entries that refuse the hop: with every entry inside its row each
     // refuses its hop by name.
@@ -519,4 +541,55 @@ fn an_address_twice_in_one_listing_refuses_the_read() {
         Err(EniError::Neighbor(HOP))
     );
     assert_eq!(resolved(&pair(&own, &elsewhere)), (Ok(vec![(HOP, MAC)]), 0));
+}
+
+/// The proxy listing holds the proxy entries of every device and of none,
+/// each of a device with the member `dev`. An entry of no device and one
+/// of the ENI's device each refuse the hop beside its reachable entry,
+/// alone and beside an entry of another device, with nothing flushed or
+/// solicited. An entry of another device, one whose name only opens with
+/// the ENI's among them, leaves the hop its MAC. One address under two
+/// devices is no address twice, and one address twice under one device
+/// refuses the read.
+#[test]
+fn a_proxy_entry_refuses_its_hop_where_it_names_the_eni_s_device_or_none() {
+    let own = json(&table(&[reachable()]));
+    let unbound = table(&[Entry::at("10.0.1.9").flag("proxy")]);
+    let of = |device: &str| of_device(unbound.trim_end(), device);
+    assert_eq!(
+        of("ens6"),
+        "{\"dst\":\"10.0.1.9\",\"dev\":\"ens6\",\"proxy\":null}\n"
+    );
+    let refusing = [
+        unbound.clone(),
+        of("ens6"),
+        of("ens7") + &unbound,
+        of("ens6") + &of("ens7"),
+        unbound.clone() + &of("ens6"),
+    ];
+    for proxies in refusing {
+        let (fixture, kernel, eni) = listed(&json(&proxies), &own);
+        let runs = kernel.runs.borrow().len();
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[HOP]),
+            Err(EniError::Neighbor(HOP)),
+            "{proxies}"
+        );
+        assert!(kernel.solicits.borrow().is_empty(), "{proxies}");
+        assert_eq!(kernel.runs.borrow()[runs..], READ, "{proxies}");
+    }
+    for proxies in [String::new(), of("ens7"), of("ens60") + &of("ens7")] {
+        let (fixture, kernel, eni) = listed(&json(&proxies), &own);
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[HOP]),
+            Ok(vec![(HOP, MAC)]),
+            "{proxies}"
+        );
+        assert!(kernel.solicits.borrow().is_empty(), "{proxies}");
+    }
+    let (fixture, kernel, eni) = listed(&json(&(of("ens7") + &of("ens7"))), &own);
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &[HOP]),
+        Err(EniError::Unverifiable("neighbors"))
+    );
 }

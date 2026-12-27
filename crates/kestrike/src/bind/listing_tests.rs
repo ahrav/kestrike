@@ -10,6 +10,7 @@
 
 use super::listing::{
     FLOOR, Neighbor, Refusal, Value, Version, admitted, arrays, device_at, links, neighbors,
+    proxies,
 };
 
 /// The link listing of iproute2 6.1.0 for a host with a loopback device
@@ -527,5 +528,60 @@ fn a_neighbor_entry_gives_its_address_its_hardware_address_its_states_and_its_pr
     for second in again {
         let entries = format!("{reachable},{{\"dst\":\"10.0.1.20\"}},{second}");
         assert_eq!(read(&entries), Err(Refusal::Neighbor("dst")), "{entries}");
+    }
+}
+
+/// The listing of every device's proxy entries gives each entry's device,
+/// `None` for an entry of no device, under any name: one address may
+/// stand once for each device and once for none. An entry without the
+/// member `proxy` is refused by that word, a `dev` that is no string by
+/// `dev`, and an address that stands twice for one device, or twice for
+/// none, by `dst`.
+#[test]
+fn a_proxy_listing_gives_each_entry_s_device_and_holds_each_to_the_proxy_member() {
+    let read = |entries: &str| {
+        let [listed] = arrays(&format!("[{entries}]\n")).unwrap();
+        let fields = |entry: &Neighbor<'_>| {
+            let device = entry.device.map(str::to_owned);
+            (entry.address.to_string(), device)
+        };
+        proxies(&listed).map(|entries| entries.iter().map(fields).collect::<Vec<_>>())
+    };
+    let entry = |address: &str, device: Option<&str>| {
+        let device = device.map(str::to_owned);
+        (address.to_owned(), device)
+    };
+    assert_eq!(read(""), Ok(vec![]));
+    assert_eq!(
+        read(
+            "{\"dst\":\"10.0.1.9\",\"proxy\":null},\
+             {\"dst\":\"10.0.1.9\",\"dev\":\"ens6\",\"proxy\":null},\
+             {\"dst\":\"10.0.1.9\",\"dev\":\"ens7\",\"proxy\":null},\
+             {\"dst\":\"10.0.1.40\",\"dev\":\"a b\",\"proxy\":7}"
+        ),
+        Ok(vec![
+            entry("10.0.1.9", None),
+            entry("10.0.1.9", Some("ens6")),
+            entry("10.0.1.9", Some("ens7")),
+            entry("10.0.1.40", Some("a b")),
+        ])
+    );
+    let unbound = "{\"dst\":\"10.0.1.9\",\"proxy\":null}";
+    let bound = "{\"dst\":\"10.0.1.9\",\"dev\":\"ens7\",\"proxy\":null}";
+    let refused = [
+        ("{\"dst\":\"10.0.1.9\"}".to_owned(), "proxy"),
+        (
+            format!("{unbound},{{\"dst\":\"10.0.1.40\",\"dev\":\"ens6\"}}"),
+            "proxy",
+        ),
+        (
+            "{\"dst\":\"10.0.1.9\",\"dev\":6,\"proxy\":null}".to_owned(),
+            "dev",
+        ),
+        (format!("{unbound},{bound},{unbound}"), "dst"),
+        (format!("{bound},{unbound},{bound}"), "dst"),
+    ];
+    for (entries, member) in refused {
+        assert_eq!(read(&entries), Err(Refusal::Neighbor(member)), "{entries}");
     }
 }

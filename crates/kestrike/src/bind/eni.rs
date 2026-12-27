@@ -1788,7 +1788,8 @@ impl Host {
     }
 }
 
-/// Reads every proxy entry on `netdev`, then every neighbor entry on it in
+/// Reads every proxy entry of the network namespace, then every neighbor
+/// entry on `netdev` in
 /// any state (`nud all`), no earlier than `at`, and updates each unresolved
 /// hop of `hops` from its ordinary entries. Both listings come from one
 /// `ip IP_NEIGHBORS` as JSON and are read as members, in the closed form
@@ -1798,7 +1799,12 @@ impl Host {
 /// runs first in the same batch: a hop with a proxy entry refuses before an
 /// ordinary entry could resolve it, and a proxy entry that a later read of
 /// the same resolution lists refuses a hop an earlier read resolved. A
-/// proxy entry added behind the resolution's last read is not seen. A hop
+/// proxy entry added behind the resolution's last read is not seen. The
+/// proxy listing is asked by no device: the kernel holds a proxy entry of
+/// no device for every device, and a listing asked by a device leaves it
+/// out. A proxy entry refuses its hop where it names `netdev` or no
+/// device, and one that names another device is held to its row and
+/// passed over. A hop
 /// absent from both listings stays
 /// unresolved, as does one whose
 /// entry is `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or in the
@@ -1822,7 +1828,7 @@ fn read_neighbors(
     at: Instant,
 ) -> Result<(), EniError> {
     let unreadable = || EniError::Unverifiable("neighbors");
-    let proxies = ["neigh", "show", "proxy", "dev", netdev];
+    let proxies = ["neigh", "show", "proxy"];
     let entries = ["neigh", "show", "dev", netdev, "nud", "all"];
     let show = batch([&proxies[..], &entries[..]].map(|command| command.iter().copied()))
         .ok_or_else(unreadable)?;
@@ -1830,9 +1836,12 @@ fn read_neighbors(
         .list_at("ip", &IP_NEIGHBORS, &show, at)
         .map_err(|_| unreadable())?;
     let [proxies, entries] = listing::arrays(&output).map_err(|_| unreadable())?;
-    let proxies = listing::proxies(&proxies, netdev).map_err(|_| unreadable())?;
+    let proxies = listing::proxies(&proxies).map_err(|_| unreadable())?;
     let entries = listing::neighbors(&entries, netdev).map_err(|_| unreadable())?;
-    for entry in proxies.iter().chain(&entries) {
+    // A proxy entry of no device answers on every device, and one of another device on none of
+    // this one's addresses.
+    let answers = |entry: &&listing::Neighbor<'_>| entry.device.is_none_or(|named| named == netdev);
+    for entry in proxies.iter().filter(answers).chain(&entries) {
         let address = entry.address;
         let Some(hop) = hops.iter_mut().find(|hop| hop.address == address) else {
             continue;

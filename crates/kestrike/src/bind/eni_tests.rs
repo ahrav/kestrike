@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
-use super::fake_neighbors::{Entry, READ};
+use super::fake_neighbors::{Entry, PROXIES_OF_NO_DEVICE, READ};
 use super::fixture::{
     ENI, ENI_BDF, ENS6_LINK, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK_LOCAL,
     LOOPBACK6_LOCAL, NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line,
@@ -2039,6 +2039,40 @@ fn a_proxy_entry_refuses_its_hop_beside_or_without_an_ordinary_entry() {
     let entries = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE");
     let (fixture, kernel, eni) = resolving(&entries);
     proxy(&fixture, &listed("10.0.1.40"));
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &[hop]),
+        Ok(vec![(hop, [0x0a, 0, 0, 0, 1, 9])])
+    );
+}
+
+/// The kernel holds a proxy entry of no device for every device, and a
+/// proxy listing asked by the ENI's device leaves it out. The read asks
+/// the listing by no device: a proxy entry of no device refuses its hop
+/// beside the hop's reachable entry, with nothing flushed or solicited,
+/// as an entry of the ENI's device does, and an entry of another device
+/// leaves the hop its MAC.
+#[test]
+fn a_proxy_entry_of_no_device_refuses_its_hop_and_one_of_another_device_does_not() {
+    let hop = Ipv4Addr::new(10, 0, 1, 9);
+    let entries = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE");
+    let proxied = Entry::at("10.0.1.9").flag("proxy").line();
+    for table in [PROXIES_OF_NO_DEVICE, "proxy/ens6"] {
+        let (fixture, kernel, eni) = resolving(&entries);
+        fs::create_dir_all(fixture.root.join("proxy")).unwrap();
+        fs::write(fixture.root.join("proxy/ens7"), &proxied).unwrap();
+        fs::write(fixture.root.join(table), &proxied).unwrap();
+        let runs = kernel.runs.borrow().len();
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[hop]),
+            Err(EniError::Neighbor(hop)),
+            "{table}"
+        );
+        assert!(kernel.solicits.borrow().is_empty(), "{table}");
+        assert_eq!(kernel.runs.borrow()[runs..], READ, "{table}");
+    }
+    let (fixture, kernel, eni) = resolving(&entries);
+    fs::create_dir_all(fixture.root.join("proxy")).unwrap();
+    fs::write(fixture.root.join("proxy/ens7"), &proxied).unwrap();
     assert_eq!(
         fixture.host.next_hops(&kernel, &eni, &[hop]),
         Ok(vec![(hop, [0x0a, 0, 0, 0, 1, 9])])
