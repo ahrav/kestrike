@@ -220,6 +220,9 @@ pub(crate) struct Telemetry {
     run_bound: AtomicU64,
     /// The largest `units` passed to [`keep_run`](Self::keep_run), zero before the first call.
     kept_run: AtomicU64,
+    /// The kept run's remaining sweep evictions. A refused run raises the count to its units only when they exceed the
+    /// remaining count.
+    run_victims: AtomicU64,
 }
 
 impl Telemetry {
@@ -280,6 +283,19 @@ impl Telemetry {
         if self.kept_run.load(Ordering::Relaxed) < units {
             self.kept_run.store(units, Ordering::Relaxed);
         }
+        self.run_victims.fetch_max(units, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    pub(crate) fn run_victims(&self) -> u64 {
+        self.run_victims.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    pub(crate) fn spend_run_victim(&self) {
+        let _ = (self.run_victims).try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+            left.checked_sub(1)
+        });
     }
 }
 
@@ -1106,6 +1122,7 @@ impl TableImage {
                 refunded: AtomicU64::new(0),
                 run_bound: AtomicU64::new(u64::MAX),
                 kept_run: AtomicU64::new(0),
+                run_victims: AtomicU64::new(0),
             });
             self.retired.init(control, |_| 0);
             self.retired_summary.init(control, |_| 0);

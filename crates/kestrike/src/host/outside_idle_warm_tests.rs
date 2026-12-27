@@ -8,6 +8,7 @@ const TENURES: usize = 14;
 const LARGE: u32 = KEYS - 1;
 const FILLERS: std::ops::Range<u32> = 1_000_000..1_000_015;
 const PROBE: u32 = 2_000_000;
+const LATE: u32 = 3_000_000;
 const LIFE_MS: u32 = 3_600_000;
 const SETTLE: u64 = 8_000;
 const QUIET: u64 = 4_000;
@@ -16,7 +17,7 @@ const FILLER_UNITS: u64 = 20;
 
 fn object_of(index: u32) -> Vec<u8> {
     let len = match index {
-        LARGE => LARGEST,
+        LARGE | LATE => LARGEST,
         index if FILLERS.contains(&index) => (FILLER_UNITS as usize - 1) * IO_UNIT - 64,
         _ => 1024,
     };
@@ -82,10 +83,10 @@ fn pool() -> (Config, Plan) {
     (config, plan)
 }
 
-fn built(fillers: bool) -> (Config, Plan, Volume, Snap) {
+fn built(seed: u64, fillers: bool) -> (Config, Plan, Volume, Snap) {
     let (config, plan) = pool();
     let mut volume = Volume::fresh(&plan, config.volume_bytes);
-    let mut stream = SplitMix64::new(14);
+    let mut stream = SplitMix64::new(seed);
     let mut scripted: std::collections::VecDeque<u32> = std::iter::once(LARGE)
         .chain(FILLERS.filter(|_| fillers))
         .collect();
@@ -291,7 +292,7 @@ fn answered(config: &Config, plan: &Plan, volume: &Volume) -> (u64, u64) {
 #[test]
 fn an_idle_warm_tenure_whose_free_run_covers_its_largest_resident_evicts_nothing_and_serves_each_key()
  {
-    let (config, plan, mut volume, _) = built(false);
+    let (config, plan, mut volume, _) = built(14, false);
     let mut seen = Vec::new();
     let mut members = 0;
     for _ in 0..3 {
@@ -320,37 +321,131 @@ fn an_idle_warm_tenure_whose_free_run_covers_its_largest_resident_evicts_nothing
 
 #[test]
 fn an_idle_warm_tenure_evicts_no_more_units_than_the_run_its_load_keeps_and_takes_a_put() {
-    let (config, plan, mut volume, stopped) = built(true);
-    let bound = delta_blocks(&plan.layout());
-    let idle = idle_tenure(&config, &plan, &mut volume, true);
-    let first = idle.first;
-    let scripted = LARGE_UNITS - 1 + FILLERS.len() as u64 * (FILLER_UNITS - 1);
-    assert_eq!(
-        (
-            beyond_one_unit(&first),
-            stopped.kept,
-            stopped.free >= stopped.low,
-            first.longest < LARGE_UNITS
-        ),
-        (Some(scripted), 1, true, true),
-        "premise: the load's residents take {scripted} units beyond one each, which the object of \
-         {LARGE_UNITS} units and the {} of {FILLER_UNITS} account for; the stopped tenure kept a run of one \
+    for seed in [14, 15] {
+        let (config, plan, mut volume, stopped) = built(seed, true);
+        let bound = delta_blocks(&plan.layout());
+        let idle = idle_tenure(&config, &plan, &mut volume, true);
+        let first = idle.first;
+        let scripted = LARGE_UNITS - 1 + FILLERS.len() as u64 * (FILLER_UNITS - 1);
+        assert_eq!(
+            (
+                beyond_one_unit(&first),
+                stopped.kept <= 1,
+                stopped.free >= stopped.low,
+                first.longest < LARGE_UNITS
+            ),
+            (Some(scripted), true, true, true),
+            "premise: the load's residents take {scripted} units beyond one each, which the object of \
+         {LARGE_UNITS} units and the {} of {FILLER_UNITS} account for; the stopped tenure kept a run of at most one \
          unit with its free units at the low-unit mark; and the load finds a longest free run of {} units",
-        FILLERS.len(),
-        first.longest
-    );
-    let blocks = idle
-        .end
-        .head
-        .checked_sub(stopped.head)
-        .expect("the suffix log's head only rises");
-    assert_eq!(
-        (idle.end.units <= LARGE_UNITS, blocks < bound, idle.probe),
-        (true, true, Some(UploadOutcome::Published)),
-        "with no request the tenure behind the load evicted {} of {} residents, {} units, where its largest \
+            FILLERS.len(),
+            first.longest
+        );
+        let blocks = idle
+            .end
+            .head
+            .checked_sub(stopped.head)
+            .expect("the suffix log's head only rises");
+        assert_eq!(
+            (idle.end.units <= LARGE_UNITS, blocks < bound, idle.probe),
+            (true, true, Some(UploadOutcome::Published)),
+            "seed {seed}: with no request the tenure behind the load evicted {} of {} residents, {} units, where its largest \
          resident takes {LARGE_UNITS}, and wrote {blocks} of its journal's {bound} blocks ahead of a PUT of one unit",
-        idle.end.evicted,
-        first.members,
-        idle.end.units
+            idle.end.evicted,
+            first.members,
+            idle.end.units
+        );
+    }
+}
+
+struct Tried {
+    outcome: UploadOutcome,
+    /// Residents evicted from the PUT to the rest behind it.
+    evicted: u64,
+}
+
+fn put_at_rest(config: &Config, plan: &Plan, volume: &Volume, puts: &[u32]) -> (Vec<Tried>, Snap) {
+    let (mut rounds, mut seen, mut quiet, mut from) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let (mut upload, mut answered) = (None, None::<UploadOutcome>);
+    let (mut tried, mut end) = (Vec::new(), None::<Snap>);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        let now = snap(round);
+        let flight = round
+            .storage
+            .domain_report()
+            .expect("a live storage")
+            .in_flight_units;
+        quiet = if now.evicted == seen && flight == 0 {
+            quiet + 1
+        } else {
+            0
+        };
+        seen = now.evicted;
+        if rounds == CEILING_ROUNDS {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+        if upload.is_none() && (rounds < SETTLE || quiet < QUIET) {
+            return;
+        }
+        if let Some(outcome) = answered.take() {
+            let evicted = now.evicted - from;
+            tried.push(Tried { outcome, evicted });
+        }
+        let Some(&index) = puts.get(tried.len()) else {
+            end = Some(now);
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        };
+        if upload.is_none() {
+            from = now.evicted;
+        }
+        let bytes = object_of(index);
+        answered = put_for(
+            &mut round.clients[0],
+            &mut upload,
+            (turning_key(index), 0),
+            (bytes.as_slice(), LIFE_MS),
+            round.now,
+        )
+        .0;
+        if answered.is_some() {
+            quiet = 0;
+        }
+    };
+    let (_exit, warm) = tenure(
+        plan,
+        config.volume_bytes,
+        (Role::Restart, volume),
+        (1, true),
+        script,
     );
+    assert!(warm, "premise: the restart is warm");
+    (tried, end.expect("the tenure came to rest behind each PUT"))
+}
+
+#[test]
+fn a_large_put_refused_behind_an_idle_warm_load_costs_at_most_its_units_in_residents_at_each_try_and_a_small_put_publishes()
+ {
+    for seed in [14, 15] {
+        let (config, plan, volume, stopped) = built(seed, true);
+        let bound = delta_blocks(&plan.layout());
+        let (tried, end) = put_at_rest(&config, &plan, &volume, &[LATE, LATE, LATE, PROBE]);
+        let seen: Vec<_> = (tried.iter())
+            .map(|tried| (tried.outcome, tried.evicted <= LARGE_UNITS))
+            .collect();
+        let refused = (UploadOutcome::Failed(Status::StoragePressure), true);
+        let evicted: Vec<_> = tried.iter().map(|tried| tried.evicted).collect();
+        assert_eq!(
+            seen,
+            [refused, refused, refused, (UploadOutcome::Published, true)],
+            "seed {seed}: each PUT of {LARGE_UNITS} units over a longest free run of 16 is refused and costs at \
+             most {LARGE_UNITS} residents, and the PUT of one unit behind them publishes: {evicted:?}"
+        );
+        let blocks = end.head - stopped.head;
+        assert!(
+            blocks < bound,
+            "seed {seed}: the three refusals leave the journal short of its {bound} blocks: {blocks}"
+        );
+    }
 }

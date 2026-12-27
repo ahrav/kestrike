@@ -2683,6 +2683,52 @@ fn a_refused_claim_s_run_is_made_and_made_again_when_a_claim_takes_it() {
     drop(taken);
 }
 
+#[test]
+fn a_refused_claim_s_sweep_evicts_no_more_residents_than_its_units_and_rests_until_the_next_refusal()
+ {
+    let storage = storage_capped(UNITS, Some(watermarks(3, 1)), crate::storage::IO_UNIT + 1);
+    let keys = fill_big(&storage);
+    for n in [2, 4, 6] {
+        super::attempt_tests::invalidate(&storage, &key(n)).unwrap();
+    }
+    let _ = storage.certify(&mut generous()).unwrap();
+    storage.service(&mut generous()).unwrap();
+    let mut reader = storage.register().unwrap();
+    for n in keys
+        .into_iter()
+        .filter(|n| ![2, 4, 6, 9, 11, 13].contains(n))
+    {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+    drop(reader);
+    let read = || {
+        let domain = storage.domain_report().unwrap();
+        (domain.free_units, domain.longest_run, domain.run_victims)
+    };
+    let two_units = || storage.reserve(Some(4), Some(crate::storage::IO_UNIT + 1), &mut generous());
+    assert_eq!(read(), (4, 1, 0), "units 1, 3, 5 and 15 are free");
+    assert_eq!(two_units().map(drop), Err(ReserveError::PayloadFull));
+    assert_eq!(
+        read(),
+        (4, 1, 2),
+        "the refused claim leaves its two units in evictions"
+    );
+    assert_eq!(
+        (evicted_by(&storage, 20), evicted_by(&storage, 20), read()),
+        (2, 0, (6, 1, 0)),
+        "the residents of units 8 and 10 go, no two free units touch, and the sweep rests"
+    );
+    assert_eq!(two_units().map(drop), Err(ReserveError::PayloadFull));
+    assert_eq!(
+        (evicted_by(&storage, 20), read()),
+        (2, (8, 2, 0)),
+        "behind the second refusal the residents of units 12 and 0 go, and unit 0 joins unit 1"
+    );
+    let taken = two_units().expect("units 0 and 1 hold the claim");
+    assert_eq!((evicted_by(&storage, 20), read()), (0, (6, 1, 0)));
+    drop(taken);
+}
+
 /// Fills the empty `storage` with a 16-unit resident at the volume's start
 /// and a held filler, then one-unit walls that cut the rest of the free
 /// space into `holes` in address order; the last hole joins the clean

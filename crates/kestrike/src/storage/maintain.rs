@@ -82,17 +82,24 @@
 //! in_flight` reaches `min_free_slots`.
 //!
 //! KEPT-RUN. The kept run is a high-water mark that starts at zero with the
-//! storage's tables and lives in memory alone. Three operations raise it
+//! storage's tables and lives in memory alone. Two operations raise it
 //! under the pool gate: a claim of one extent that the allocator refuses for
-//! no fit raises it to the claim's units and returns `PayloadFull`, a
+//! no fit raises it to the claim's units and returns `PayloadFull`, and a
 //! builder's placement that finds no free run before moving any units raises
-//! it to the units of the extent it waits for, and a warm load's fold raises
-//! it to the units of the longest one-extent object it installed. While
+//! it to the units of the extent it waits for. A warm load leaves it at
+//! zero. While
 //! KEPT-RUN reads short, each successful Headroom eviction returns one
 //! policy-selected victim. Returned units satisfy KEPT-RUN when they form a
 //! contiguous free run at least as long as the target. After a claim,
 //! KEPT-RUN reads short only if the longest remaining free run is shorter
-//! than the target. Warm loading sets the target before the first claim.
+//! than the target.
+//!
+//! RUN-BUDGET. KEPT-RUN reads short only with a sweep eviction left or a
+//! builder's promise outstanding. A claim refused for no fit raises the
+//! count of sweep evictions to the claim's units when they exceed it, and
+//! each eviction whose domain read shows LOW-UNITS and FREE-SLOTS covered
+//! takes one. Without a promise, a refusal of `c` units therefore costs at
+//! most `c` residents, and the run may stay unmade behind them.
 //!
 //! FREE-SLOTS. A claim moves one slot from free to `Filling`, which leaves
 //! the reading unchanged, and its publication moves the slot out of the
@@ -341,14 +348,25 @@ pub struct DomainReport {
     pub longest_run: u64,
     /// Minimum run length in units, including credit for in-flight evictions.
     pub kept_run: u64,
+    /// Remaining sweep evictions for the kept run.
+    pub run_victims: u64,
 }
 
 impl DomainReport {
     /// Both thresholds count units that in-flight evictions will return. The free-unit threshold treats units
     /// promised to builders as consumed.
     fn units_short(&self) -> bool {
+        self.low_short() || self.run_short()
+    }
+
+    fn low_short(&self) -> bool {
         self.free_units.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
-            || self.longest_run + self.in_flight_units < self.kept_run
+    }
+
+    /// A remaining sweep eviction or an outstanding promise enables the KEPT-RUN check (RUN-BUDGET).
+    fn run_short(&self) -> bool {
+        (self.run_victims > 0 || self.escrow_units > 0)
+            && self.longest_run + self.in_flight_units < self.kept_run
     }
 
     /// A claim preserves free-slot headroom by moving one slot from free to `Filling`; publication consumes
@@ -1056,13 +1074,16 @@ impl<P: Platform> Storage<P> {
                     ..
                 })
             );
-            if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
-                saturating_add(&self.maintain.evicted_units, evicted.units);
-            }
             let domain = report
                 .domain
                 .as_ref()
                 .expect("the selection hold read the domain");
+            if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
+                saturating_add(&self.maintain.evicted_units, evicted.units);
+                if !domain.low_short() && !domain.slots_short() {
+                    self.pool.telemetry().spend_run_victim();
+                }
+            }
             // When `claimable_units == 0`, evictions in flight keep `units_short` false
             // and certification stalls, only readers leaving grace can recover capacity.
             let only_in_flight =
@@ -1207,6 +1228,7 @@ impl<P: Platform> Storage<P> {
             read_limit: marks.read_units,
             longest_run: tables.longest_free_run(),
             kept_run: self.pool.telemetry().kept_run(),
+            run_victims: self.pool.telemetry().run_victims(),
         }
     }
 }

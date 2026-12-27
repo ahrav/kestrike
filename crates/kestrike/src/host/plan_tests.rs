@@ -2731,7 +2731,7 @@ fn an_owner_of_one_unit_objects_under_the_largest_cap_holds_its_units_to_the_low
 }
 
 #[test]
-fn an_owner_with_one_key_in_a_thousand_at_the_cap_keeps_a_run_from_each_load_and_refuses_its_largest_puts_at_most_once_a_tenure()
+fn an_owner_with_one_key_in_a_thousand_at_the_cap_starts_each_warm_tenure_with_no_kept_run_and_refuses_its_largest_puts_at_most_once()
  {
     let counts = churned(&Mix {
         payload: 8192,
@@ -2748,9 +2748,9 @@ fn an_owner_with_one_key_in_a_thousand_at_the_cap_keeps_a_run_from_each_load_and
         counts.kept.len()
     );
     assert!(
-        counts.kept.iter().all(|kept| *kept == 63),
-        "the most-read key is at the cap and resident at each load, so each warm tenure starts with a kept \
-         run of its 63 units: {:?}",
+        counts.kept.iter().all(|kept| *kept == 0),
+        "a load raises no kept run, so each warm tenure starts with none beside its resident at the cap; the run \
+         made by place takes this back to 63 units: {:?}",
         counts.kept
     );
     assert!(
@@ -2761,8 +2761,10 @@ fn an_owner_with_one_key_in_a_thousand_at_the_cap_keeps_a_run_from_each_load_and
     );
 }
 
+/// The spread-size workload recorded 44 refusals among 278 largest PUTs, with a maximum of three refusals in a single
+/// tenure.
 #[test]
-fn an_owner_of_sizes_spread_to_the_cap_refuses_at_most_one_in_fifty_of_its_largest_puts() {
+fn an_owner_of_sizes_spread_to_the_cap_refuses_at_most_one_in_six_of_its_largest_puts() {
     let counts = churned(&Mix {
         payload: 8192,
         keys: 16384,
@@ -2780,9 +2782,9 @@ fn an_owner_of_sizes_spread_to_the_cap_refuses_at_most_one_in_fifty_of_its_large
         "premise: {sent} PUTs at the cap behind the first tenth of their tenure"
     );
     assert!(
-        counts.most <= 2 && lost * 50 <= sent,
+        counts.most <= 3 && lost * 6 <= sent,
         "{lost} of {sent} PUTs at the cap behind the first tenth of their tenure were refused a run, {} in \
-         one tenure at the most",
+         one tenure at the most; the run made by place takes the bounds back to one in fifty and two",
         counts.most
     );
 }
