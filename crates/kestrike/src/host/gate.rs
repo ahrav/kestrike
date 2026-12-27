@@ -1,7 +1,7 @@
 //! HOST-GATE: the private tuple field of [`HostGate`] confines direct construction to the `host::gate` module and
 //! its descendants. Crate tests can call `HostGate::qualified`, whose gate admits every attach shape, and
 //! `HostGate::serving`, whose gate requires admission by the shape the device's grant selects
-//! ([`AttachShape::admit_granted`]).
+//! ([`AttachShape::admit_serving`]).
 //! A build under the lab cfg can call `HostGate::lab`
 //! with a `LabQualification`, which names the instance and the volume of an assignment whose tag
 //! `failover::assignment::verify` accepted under the key its caller passed. No
@@ -125,7 +125,7 @@ impl HostGate {
     /// # Errors
     ///
     /// A gate from `HostGate::qualified` always returns `Ok(())`. All other gates propagate any [`ShapeRefusal`]
-    /// from [`AttachShape::admit_granted`].
+    /// from [`AttachShape::admit_serving`].
     pub(super) fn admit<P: Platform, D: Disk>(
         &self,
         storage: &Storage<P>,
@@ -134,12 +134,12 @@ impl HostGate {
         depth: u16,
     ) -> Result<(), ShapeRefusal> {
         match self.shaped() {
-            true => AttachShape::admit_granted(storage, arena, disk, depth).map(|_| ()),
+            true => AttachShape::admit_serving(storage, arena, disk, depth).map(|_| ()),
             false => Ok(()),
         }
     }
 
-    /// `shaped` returns whether [`admit`](Self::admit) requires [`AttachShape::admit_granted`]: `false` for a gate
+    /// `shaped` returns whether [`admit`](Self::admit) requires [`AttachShape::admit_serving`]: `false` for a gate
     /// from `HostGate::qualified`, and `true` for every other gate.
     pub(super) fn shaped(&self) -> bool {
         #[cfg(test)]

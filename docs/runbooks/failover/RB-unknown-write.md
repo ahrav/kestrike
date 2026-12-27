@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 25 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` decides every step; every step is READ-ONLY. |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` executes; a second engineer may observe. |
-| Verification | A shard-record read issued after the unknown reply, and a later host report that shows the end the record decides: the restart's outcome; after a restart's bump or coverage fence whose held shard the former standby took over, the record naming that host owner and its entry reading `serving`; after a takeover write that did not commit, the writer in its standby wait; for a fresh acquisition's unknown first bump on a shard record of shared reach, the handoff to [RB-retirement](RB-retirement.md) with the entry still parked on its request, or, for a `retention` refusal whose bump committed, the restart of step 4's first branch or its `local` refusal; for a fresh acquisition's unknown first bump on a shard record of single reach, a record read that holds `E = 0` beside the outcome of the fresh acquisition the host runs again, or a record read that names this host owner at `E = 1` or above beside the outcome of its same-host restart, which bumps again, with no retirement request in either case; for a fresh acquisition's unknown enrollment write, the outcome of the fresh acquisition the host runs again; for a later tenure (step 3's deviation), the record read that names a third host or a later generation, and the writer's entry in its standby wait (`entries.phase` `standby`) under a third host, reading `entries.ended` `retired` under a later generation, still parked where a fresh acquisition parked on its request, or reading `entries.ended` `deposed` where one of its sequences was already running or its tenure had withdrawn for a transfer of unknown outcome. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the record read stands as evidence, the entry reads as step 1 read it, and the handoff to [RB-blocker](RB-blocker.md) or the escalation is recorded. |
+| Verification | A shard-record read issued after the unknown reply, and a later host report that shows the end the record decides: the restart's outcome; where step 3 or step 4's watch established that the writer's former standby took the shard over, behind a restart's unknown bump, a restart that step 4's first branch watched or a fresh acquisition's unknown confirm, the record naming that host owner and its entry reading `serving`; after a takeover write that did not commit, the writer in its standby wait; for a fresh acquisition's unknown first bump on a shard record of shared reach, the handoff to [RB-retirement](RB-retirement.md), with the entry still parked on its request while the record holds the read `E`, or with a record read that names this host owner at `E + 1`, behind which the park ends and the restart's retained refusal is RB-retirement's to rule; for a `retention` refusal whose bump committed, the restart of step 4's first branch or its `local` refusal; for a fresh acquisition's unknown first bump on a shard record of single reach, a record read that holds `E = 0` beside the outcome of the fresh acquisition the host runs again, or a record read that names this host owner at `E = 1` or above beside the outcome of its same-host restart, which bumps again, with no retirement request in either case; for a fresh acquisition's unknown enrollment write, the outcome of the fresh acquisition the host runs again; for a later tenure (step 3's deviation), the record read that names a third host or a later generation, and the writer's entry in its standby wait (`entries.phase` `standby`) under a third host, reading `entries.ended` `retired` under a later generation, still parked where a fresh acquisition parked on its request, or reading `entries.ended` `deposed` where one of its sequences was already running or its tenure had withdrawn for a transfer of unknown outcome. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the record read stands as evidence, the entry reads as step 1 read it, and the handoff to [RB-blocker](RB-blocker.md) or the escalation is recorded. |
 | Escalation | `{escalation_store}` |
 | Entry points | `unknown-recovery-write` (page); the blocker `RestartHeld` in `status.json`, a held restart's diagnostic entry; `entries.exit.status` `restarting-transfer-unknown` (seen through `exit-restarting`, the deploy route's row). |
 | Evidence | What opened the procedure, as it was read (the alarm record, the blocker's row or the report entry that was seen); the shard record's raw item with its `ver` and its read time, for each read of it, or the reply as it came with its read time and any `ver` where it held no usable item; and the host report entry where it was read, all kept with step 1's operator times and order of observations, request issues and replies in `{evidence_store}`. |
@@ -51,8 +51,8 @@ this runbook reads exists before the change that ships one ([RB-activation](RB-a
 with check `bump`, next `hold`, store class `unknown`, and holds. Nothing in the host or the reconciler runs the
 restart again: the rerun is the supervisor's, and no supervisor ships on this tree
 ([RB-activation](RB-activation.md)). The host agent latches the held incarnation's final status
-(HELD-RESTART-LATCH in `host/agent.rs`): each host report seals one diagnostic entry for it, with `entries.phase`
-held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages on it, and while the
+(HELD-RESTART-LATCH in `host/agent.rs`), through the next incarnation's `Starting` status for at most the restart grace: each host report seals one diagnostic entry for it, with `entries.phase`
+held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages once for a fault that stands across reruns shorter than that grace, and while the
 owner reads live the reconciler shows the blocker `RestartHeld` on the shard's row (HELD-RESTART in
 `failover/zone_loop/plan.rs`), except on a row that carries a blocker the plan names ahead of the owner's hold.
 `StandbySilent` is one, on the row of a shard whose named standby the loop reads silent. The loop makes that
@@ -253,7 +253,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   or returns a takeover not linked to the held attempt, use the fallback below unless the evidence proves one
   of the preceding routes. Keep an unlinked entry apart and the supplied row as read. The lookup does not
   establish that the published blocker cleared. A later row could differ for several reasons:
-  the agent's latch cleared (an agent restart, or a new incarnation's start),
+  the agent's latch cleared (an agent restart, or the end of the next incarnation),
   the record names another owner, the owner no longer reads live,
   or a blocker the plan prints first hides this one. Record the current owner from the shard record.
   Name the writer only from evidence of that held attempt: the held restart's entry or the alarm's series.
@@ -346,20 +346,30 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
 - **Effect:** READ-ONLY
 - **Precondition:** step 2's record.
 - **Target proof:** the record's shard is the shard of step 1.
-- **Action:** for a coverage fence (`check` `coverage` of a restart or a takeover, `check` `fence` of a fresh
-  acquisition), compare nothing with the write: the unknown request is a coverage-page write that followed the
-  sequence's acknowledged ownership write. It carries the sequence's session as the page's fence and leaves the
-  shard record's `(g, owner, E)` as that ownership write left it. Read whom step 2's record names owner:
-  - the writer, at the attempt that ownership write acknowledged: record it and go to step 4's first branch. The
-    rerun bumps from the next `E` and fences the pages again (NoEpochReuse;
+- **Action:** a coverage fence brings no unknown write to this step. The fencing loop takes a coverage-page
+  write of unknown outcome into its next round, which reads the page and writes it again under that read, up
+  to its bound of rounds; only an acknowledged write fences a page. A page that stays unfenced behind the last
+  round reads `check` `coverage` of a restart, a takeover or a single-reach sequence, which
+  [RB-blocker](RB-blocker.md#a-coverage-fencing-refusal) rules, or `check` `unresolved-page` of a shared-reach
+  fresh acquisition, which
+  [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) carries; neither has
+  a store class. An entry that reads `check` `coverage` or
+  `fence` with a store class reads another class than `unknown`, and step 1's Deviation sends it to the store
+  hold. For a fresh acquisition's confirm (`check` `confirm`), compare nothing with the write: the unknown
+  request followed the sequence's acknowledged bump and leaves the shard record's `(g, owner, E)` as that bump
+  left it. Read whom step 2's record names owner:
+  - the writer, on the same generation and active volume, at the attempt that bump acknowledged or a later
+    one: record it and go to step 4's first branch. A later attempt is a restart's own bump and shows nothing
+    of the confirm. A rerun that reaches its bump takes the next `E` and fences the pages behind it (NoEpochReuse;
     [RB-blocker](RB-blocker.md#a-coverage-fencing-refusal));
-  - the writer's former standby, at a later `E`: a restart that holds on its coverage fence ends its incarnation
-    and latches no entry, the host's health bit reads false once that process is silent past the restart grace
-    (`host/agent.rs`), and a standby the record named on another host then takes the shard over. Go to step 4's
-    branch for the former standby;
+  - the writer's former standby, at a later `E`: a standby the record named on another host took the shard
+    over. Go to step 4's branch for the former standby;
   - a third host, or a later generation: this step's deviation.
 
-  For every other check, compare the record with the tenure the write named. The record shows which tenure
+  For every other check of a restart, a takeover or a planned transfer, compare the record with the tenure the
+  write named. A fresh acquisition's other checks (`bump`, `retention` and `enroll-write`) and the checks of a
+  single-reach sequence take the paragraphs below, which name this comparison where they use it. The record
+  shows which tenure
   exists now, not which request wrote it: a takeover, a planned transfer over the same read, or a rerun's bump
   can each write the same successor. Record the current `(g, owner, E)`, standby and `ver`, and go to step 4 by
   the role the record names:
@@ -378,8 +388,13 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   its basis, go to step 4's owner watch without attributing a change in the record to the bump.
 
   For a fresh acquisition on a shard record of shared reach: an unknown first bump (`check` `bump`, `next` `flip`)
-  keeps its refusal and parks with a retirement request that holds whether or not the bump committed; open [RB-retirement](RB-retirement.md) and do
-  not wait for a same-host restart. Where the write of the local retention marker failed too (`check`
+  keeps its refusal and parks with a retirement request that holds whether or not the bump committed; open
+  [RB-retirement](RB-retirement.md). Once the record names this host owner at `E + 1` the bump committed, and
+  the park ends there, also where the marker was written: the parked process reads the restart role at its
+  next role read and ends as a rerun ([RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) names
+  the code). The restart that follows reads the marker and
+  refuses `local` with `next` `flip`, a retained refusal that RB-retirement rules, so wait for no tenure from
+  it. Where the write of the local retention marker failed too (`check`
   `retention`, `next` `flip`), the request names the tenure the bump read and no later one
   (`Refused::retirement` in `failover/fresh.rs`), so the record of step 2 decides: while it still holds that `E`,
   open RB-retirement; once it names this host owner at `E + 1` the bump committed and the request is stale, so go
@@ -389,10 +404,9 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   (RetainedRefusal in `failover/fresh.rs`). A confirm that followed the acknowledged bump and
   returned unknown refuses under its own check, retains nothing, carries no retirement request and ends the
   incarnation `Rerun::Unactivated` (`host/exit.rs`), so do not open RB-retirement on it:
-  read the record's owner as for a coverage fence above, and where it names this host at the bumped `E` go to
-  step 4's first branch. A coverage-page write that returned unknown is reconciled inside the fencing loop;
-  where it stays unresolved the entry reads `unresolved-page` with no store class, which
-  [RB-blocker](RB-blocker.md#a-coverage-fencing-refusal) rules. An unknown enrollment write
+  read the record's owner as the opening of this Action states, and where it names this host at the bumped `E`
+  or a later one go to
+  step 4's first branch. An unknown enrollment write
   (`check` `enroll-write`) leaves the shard record at `E = 0`; read the volume record (`volume#<volume id>`) for
   this host's enrollment, and the host runs its fresh acquisition again. Its confirm and fence follow the bump
   and end in a same-host restart: step 4 applies.
@@ -411,10 +425,10 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   `E = 1` and runs the same-host restart, which bumps again: go to step 4's first branch. An unknown
   enrollment write (`check` `enroll-write`, `next` `stop`) leaves the shard record at `E = 0`, as above. An
   unknown confirm of the fresh acquisition (`check` `confirm`, `next` `restart`) followed its acknowledged
-  bump: read the record's owner as for a coverage fence above. An unknown coverage write reaches this step as
+  bump: read the record's owner as the opening of this Action states. An unknown coverage write reaches this step as
   no entry of its own: the fencing loop reads it as an unresolved page (`check` `coverage` with no store
-  class), so `unknown-recovery-write` does not fire for it. The branches above for the shared sequences name a
-  coverage fence in the same form and stand as they are. A `confirm` that parks
+  class), so `unknown-recovery-write` does not fire for it, as the opening of this Action states for the
+  shared sequences. A `confirm` that parks
   (`entries.ended` `refused`, `next` `stop`) is another case: the acquisition's read of the shard record behind
   that write failed, or read a record of its own tenure that breaks a successor rule, and
   [RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused) carries it.
@@ -485,13 +499,15 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
     (TRANSFER-OFF-POLL, `perform` in `host/duties_roll.rs`); the withdrawn owner's next incarnation reads
     `Role::Unnamed` and waits (`entries.phase` `standby`), and a restart of it that was already running refuses
     `Deposed`. The record still names the withdrawn owner: watch its one restart (`restarting-transfer-unknown`).
-  - After a restart's bump or coverage fence, the record names the writer's former standby owner: the standby's
-    takeover ended the hold. On each report read, reread the shard record by the rule above.
+  - The record names the writer's former standby owner at a later `E`, as step 3 or the first branch's watch
+    established: behind a restart's unknown bump, behind a restart that the first branch watched, or behind a
+    fresh acquisition's unknown confirm. Where that restart held, at its bump or at its coverage fence, the
+    standby's takeover ended the hold. On each report read, reread the shard record by the rule above.
     While it still names that successor owner on the same active volume and generation, watch its entry at the
     tenure now read until it passes the serving check. For a third host or later generation take step 3's Deviation;
     for a different role follow step 3 on the new record. Keep the earlier takeover evidence as read.
-    After a bump, the writer's latched entry can stand beside it until its agent's sync lists the
-    moved record (HELD-RESTART-LATCH in `host/agent.rs`); a coverage hold latches none. The writer's next
+    After a bump that held, the writer's latched entry can stand beside it until its agent's sync lists the
+    moved record (HELD-RESTART-LATCH in `host/agent.rs`). The writer's next
     incarnation, which the record no longer names owner, takes no tenure.
   - While watching the writer's restart in the first branch, read the shard record again on each report read: once
     it names the writer's former standby owner at a later `E`, leave the first branch for the branch above.
@@ -547,9 +563,8 @@ fresh host designated over that tenure holds on `Lineage::Full` with no retireme
 `hold-recorded-holder`
 ([RB-hold-device](RB-hold-device.md#step-f0-tell-a-table-at-the-bound-from-one-above-it)). The predecessor
 designated over that tenure while its own pair still holds refuses `unobserved` with no retirement request if its
-checks admit every row. That refusal hands the host agent no final status, so `hold-device` pages on it only where
-the owner binary, which does not ship on this tree ([RB-activation](RB-activation.md)), publishes the refused
-attempt in a status of its own ([RB-hold-device](RB-hold-device.md#a-full-registrant-table)).
+checks admit every row. That refusal hands the host agent its final status, so `hold-device` pages on it
+([RB-hold-device](RB-hold-device.md#a-full-registrant-table)).
 
 A restart asks for retirement on `Excess` at two or more registrants over the bound. At one over the bound its
 parse of Report #1 (`parse_above_bound`) refuses each of these tables, and the restart asks for retirement on

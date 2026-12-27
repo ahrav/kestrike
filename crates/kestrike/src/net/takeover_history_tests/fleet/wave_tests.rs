@@ -517,8 +517,7 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
         "{log:?}"
     );
     assert!(log.unhalted.is_empty() && !log.restarted.iter().any(|&(zone, ..)| zone == 1));
-    // H0's restart and then its successor's takeover hold at the stalled device, and the standbys of H0's other
-    // shards take them over.
+    // H0's restart and then its successor's takeover hold at the stalled device.
     let held: Vec<(u64, u32)> = (report.hosts.held.iter())
         .map(|&(_, host, shard)| (host, shard))
         .collect();
@@ -544,37 +543,17 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
     let (waited, taken): (Vec<&Seen>, Vec<&Seen>) =
         (attempts.iter()).partition(|attempt| attempt.2 == Some("Stopped"));
     let moved: Vec<(u32, u64)> = taken.iter().map(|attempt| (attempt.0, attempt.1)).collect();
-    assert_eq!(moved, [(1, H3), (2, H3), (3, H5)], "{attempts:?}");
-    let first_taken = taken.iter().map(|attempt| attempt.3).min();
+    assert_eq!(moved, [(1, H3)], "{attempts:?}");
     assert!(
         waited
             .iter()
-            .all(|attempt| moved.contains(&(attempt.0, attempt.1))
-                && first_taken.is_some_and(|round| attempt.3 <= round)),
-        "each period that ended Stopped is a standby's wait, its takeover's step 1 refused Unfenced until the fence's mark of H0's entry stands, ahead of its takeover: {attempts:?}"
+            .filter(|attempt| taken[0].3 >= attempt.3)
+            .all(|attempt| (attempt.0, attempt.1) == (1, H3)),
+        "each period that ended Stopped ahead of the takeover is H3's wait for s0, its step 1 refused Unfenced until the fence's mark of H0's entry stands: {attempts:?}"
     );
-    // The takeovers of s1 and s2 load the seeded checkpoint, whose cut captured no FILL, so each sweep counts the
-    // seven seeded objects outside the INVALIDATE. The filled object returns from the suffix the boot tenure's
-    // duties certified, which the World's history does not record: the sweep serves it and does not count it.
-    for (shard, host) in [(2, H3), (3, H5)] {
-        let recoveries = &report.shards[shard - 1].recoveries;
-        let taken = recoveries.last().expect("a takeover");
-        assert_eq!(
-            (taken.host.get(), taken.sweep),
-            (host, Some((7, 7))),
-            "shard {shard}"
-        );
-        // The record's first version names the seeded checkpoint, and the takeover's bump, the first version that
-        // names the taking host, carries the checkpoint the takeover loads.
-        let (_, versions) = &report.evidence.histories[shard - 1];
-        let taking = Host::new(host).expect("a host identity");
-        let bump = versions.iter().find(|version| version.owner == taking);
-        let loaded = bump.expect("the takeover's bump").checkpoint;
-        assert!(loaded.is_some(), "shard {shard} names a checkpoint");
-        assert_eq!(
-            loaded, versions[0].checkpoint,
-            "shard {shard} loads the seeded checkpoint"
-        );
+    for (shard, versions) in &report.evidence.histories[1..3] {
+        let owners: BTreeSet<u64> = versions.iter().map(|version| version.owner.get()).collect();
+        assert_eq!(owners, BTreeSet::from([H0]), "shard {shard:?}");
     }
     assert_eq!(placed(&admitted_in(log, 2)), [(H6, 7)]);
     let restarted =
