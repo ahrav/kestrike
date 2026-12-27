@@ -2943,11 +2943,7 @@ fn a_cut_at_every_round_of_a_warm_restart_and_of_a_cold_open_leaves_a_volume_tha
         unmarked("warm restart", &warm);
         assert_eq!(quiet(&base, &warm), Ok(()), "{:#?}", warm.lines);
         let base = dropped_volume().unwrap_or_else(|failure| panic!("{failure}"));
-        assert_eq!(
-            writes_to_live(&base),
-            Ok(24),
-            "the 22 units of the delta region and the two roots"
-        );
+        assert_eq!(writes_to_live(&base), Ok(2), "the two roots");
         let cold = swept_open("cold", &base, &Held::new());
         unmarked("cold open", &cold);
         for root in ["root:0", "root:1"] {

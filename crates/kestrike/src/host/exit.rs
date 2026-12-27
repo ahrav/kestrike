@@ -122,6 +122,7 @@ pub enum Rerun {
     /// conditions its write on the exact record version, so at most one takeover write can commit against that
     /// version.
     Takeover,
+    Cleared,
     /// A waiting or parked process read a restart or fresh role other than the one it waited in.
     /// Once a park holds its parked status for another shard's name, a successful role read keeps it waiting while `volume_state(record, volume)` returns `Err(VolumeMismatch::ForeignShard)`, and every other `volume_state` result ends it with `RoleChanged`.
     RoleChanged,

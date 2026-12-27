@@ -9318,7 +9318,8 @@ fn a_cycle_at_activation_write_over_a_unit_of_other_bytes_reads_as_its_hold_requ
 /// start ends as `StaleSession` with no write of its state's, whether or not unit 8 was given other
 /// bytes. Over a root area of zeros the start formats anew:
 /// the first root slot's write is held with two images, a cycle of a fill's state opens cold and is held,
-/// and its suffix write is held over the unit the format zeroed.
+/// and the start zeros the earlier cycle's landed suffix block and exits with `Exit::Rerun Cleared` before `RootSlotWrite`;
+/// the next start's suffix write is held over the zeroed unit.
 #[test]
 fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over_zeros() {
     let stale = "MetadataOutcome::StaleSession";
@@ -9340,7 +9341,6 @@ fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over
         (&formatted, Instant::RootSlotWrite, 8..9, true),
         (&formatted, Instant::RootSlotWrite, 0..8, false),
         (&formatted, Instant::SegmentWrite, 0..8, false),
-        (&landed, Instant::SuffixWrite, 0..8, false),
     ];
     for (medium, instant, zeros, refused) in rows {
         let row = format!("{} over units {zeros:?} of zeros", instant.name());
@@ -9363,19 +9363,74 @@ fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over
         if !instant.opens() {
             assert_eq!(held.tenured.open, Opened::Cold, "{row}");
         }
-        if instant == Instant::SuffixWrite {
-            // The format zeroed the earlier cycle's landed block, so this cycle's block is held over a zero unit.
-            let left = block.as_ref().expect("the earlier cycle's trip record");
-            assert_eq!((left.start, left.len), (trip.start, trip.len), "{row}");
-            assert_ne!(
-                left.new, trip.old,
-                "{row}: the earlier cycle's block is gone"
-            );
-            // SHA-256 of 4,096 zero bytes.
-            let zeros = "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7";
-            assert_eq!(trip.old, [zeros], "{row}: the format zeroed the unit");
-        }
     }
+    let left = block.expect("the earlier cycle's trip record");
+    let start_over = |medium: &[u8], instant: Instant| {
+        let wiped = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        rig.media.borrow_mut().clone_from_slice(medium);
+        rig.media.borrow_mut()[..(8 * UNIT) as usize].fill(0);
+        let held = hung(&wiped, &mut rig, instant, true);
+        let medium = rig.media.borrow().clone();
+        (
+            held.tenured,
+            held.at_park.and_then(|park| park.trip),
+            medium,
+        )
+    };
+    let (ended, trip, zeroed) = start_over(&landed, Instant::RootSlotWrite);
+    assert_eq!(trip, None, "the start that zeroed a unit writes no root");
+    assert_eq!(
+        (ended.open, ended.code.as_str(), ended.reason.as_deref()),
+        (
+            Opened::Refused,
+            "MetadataOutcome::Bootstrapping",
+            Some("Exit::Rerun Cleared")
+        ),
+        "{ended:?}"
+    );
+    let block = left.start as usize..left.start as usize + left.len as usize;
+    assert!(
+        zeroed[block.clone()].iter().all(|&byte| byte == 0),
+        "the start zeroed the earlier cycle's landed block"
+    );
+    let layout = shape().layout().expect("the shape lays out");
+    let (prefix, region) = (
+        layout.units as usize,
+        (layout.units - crate::failover::records::delta_blocks(&layout)) as usize,
+    );
+    let units = landed
+        .as_chunks::<{ UNIT as usize }>()
+        .0
+        .iter()
+        .zip(zeroed.as_chunks::<{ UNIT as usize }>().0);
+    let changed: Vec<usize> = (0..prefix)
+        .zip(units)
+        .filter_map(|(unit, (before, after))| (before != after).then_some(unit))
+        .filter(|unit| *unit > 8)
+        .collect();
+    let at = block.start / UNIT as usize;
+    let zero = |unit: &usize| {
+        let at = unit * UNIT as usize;
+        *unit >= region && zeroed[at..at + UNIT as usize].iter().all(|&byte| byte == 0)
+    };
+    assert!(
+        changed.contains(&at) && changed.iter().all(zero),
+        "in the metadata prefix behind its activation unit the start changed units {changed:?}: \
+         each is a unit of the delta region, from unit {region}, that reads zero"
+    );
+    let (_, trip, _) = start_over(&zeroed, Instant::SuffixWrite);
+    let trip = trip.expect("the next start's hold");
+    assert_eq!((left.start, left.len), (trip.start, trip.len));
+    // SHA-256 of 4,096 zero bytes.
+    let zeros = "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7";
+    assert_eq!(
+        trip.old,
+        [zeros],
+        "the next start's block is held over zeros"
+    );
+    assert_ne!(trip.old, trip.new, "two images");
 }
 
 /// The line of an arming that ended with no hold at the write of the piece at `start`.
