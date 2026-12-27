@@ -898,7 +898,7 @@ impl Host {
     /// kernel's text only where no mount covers it, by the calling thread's
     /// mount table. `None` where either file cannot be read, exceeds
     /// `ID_BYTES` bytes or stands under a mount, and where the mount table
-    /// cannot be read.
+    /// cannot be read or fails its check.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
         self.read_instance_and_boot().ok()
     }
