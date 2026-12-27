@@ -78,8 +78,9 @@
 //! the IPv6 listings by a witness of their own, and refuses with
 //! `"tables"` where no route of either, with no `encap` block, lists a
 //! `table`. A namespace with no IPv6 address can hold an IPv6 route all
-//! the same: a device that is up with IPv6 enabled takes one, and holds
-//! the kernel's `multicast ff00::/8` in the local table. On a host with
+//! the same: a device that is up with IPv6 enabled can take one, and
+//! holds the kernel's `multicast ff00::/8` in the local table once its
+//! link is ready. On a host with
 //! IPv6, where the IPv6 listings hold no witness and the namespace no
 //! address, the capture therefore reads, behind both programs' end, the
 //! kernel's own listing of the routes of every IPv6 table, `ipv6_route`
@@ -98,8 +99,9 @@
 //! to forever, the `linkdown` and `dead` route flags, the local table's
 //! `proto kernel` entries of the device's local and broadcast addresses, and
 //! the kernel's own IPv6 entries: `fe80::/64` and the `local` entry of its
-//! one link-local address, and `multicast ff00::/8`, which a device that is
-//! up holds with or without an address. It refuses every other address
+//! one link-local address, and `multicast ff00::/8`, which a device whose
+//! link is up and ready with IPv6 enabled holds with or without an
+//! address. It refuses every other address
 //! word, including another scope, any label other than the device's name,
 //! `peer` and `deprecated`, any other route of the device in either family,
 //! an IPv4 rule naming the device by its name or an altname, or one of its
@@ -2127,7 +2129,7 @@ fn spaced(line: &str) -> bool {
 /// prints one of its own entries: the main table's
 /// `fe80::/64 proto kernel metric 256 pref medium` and the local table's `local`
 /// entry of that link-local address at metric 0, and the local table's
-/// `multicast ff00::/8` at metric 256, which a device holds with or without
+/// `multicast ff00::/8` at metric 256, which a device can hold with or without
 /// an address. A route a user labels `proto kernel` with a gateway, next hops or
 /// another metric causes the check to fail, because the kernel regenerates
 /// only its own entries when the device returns. The check also fails if an
@@ -2250,7 +2252,7 @@ fn ipv6_state<'o>(
 /// an entry of its own for the device: the main table's `fe80::/64` route
 /// and the local table's `local` entry of the device's one link-local
 /// address `link_local`, and the local table's `multicast ff00::/8`, which
-/// a device holds with or without an address.
+/// a device can hold with or without an address.
 fn derived_entry6(listed: &[&str], link_local: Option<Ipv6Addr>) -> bool {
     let words: Vec<&str> = (listed.iter().copied())
         .filter(|word| !matches!(*word, "linkdown" | "dead"))

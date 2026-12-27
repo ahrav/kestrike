@@ -555,7 +555,8 @@ interfaces in one subnet hold prefix routes under one destination, so
 give the ENI's addresses a `metric` of their own. Any other IPv6 route
 of the ENI than its default route and the kernel's own entries, those
 of its link-local address and the local table's `multicast ff00::/8`,
-which an ENI that is up with no IPv6 address holds as well, also
+which an ENI whose link is up and ready with IPv6 enabled holds with no
+IPv6 address as well, also
 refuses with `routes`, and with `tables` where the IPv6 listings are
 those of a table named `all` and leave it out; an IPv4 or IPv6 rule
 naming the ENI, one of its altnames or one of its addresses refuses with
