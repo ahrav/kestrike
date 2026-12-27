@@ -180,6 +180,58 @@ fn a_read_still_out_at_its_deadline_in_the_close_behind_a_sigterm_ends_the_run_s
     keeps_the_volume(ended.failure);
 }
 
+thread_local! {
+    /// The identity of the read a close's cancel met last, and whether it stood Stalled there.
+    static AT_CANCEL: Cell<Option<(u64, bool)>> = const { Cell::new(None) };
+}
+
+/// The close judges its reads at the clock it reads behind its collection, ahead of its cancels. The held read
+/// is one microsecond short of its deadline at the reading of the close's poll and past it at every later
+/// reading, so the cancel meets it Stalled and the run ends with that read's failure. A close that sweeps at its
+/// first reading alone cancels the read unmarked, takes its `Cancelled` outcome and ends with no `Stalled`.
+#[test]
+fn a_read_that_crosses_its_deadline_inside_the_close_s_collection_stands_stalled_at_its_cancel() {
+    let (storage, arena) = fixture();
+    let patience = Duration::from_millis(200);
+    let (mut soak, control) = published(&storage, &arena, patience, Vec::new());
+    let token = held(&mut soak, &control);
+    let read = &soak.reads[0];
+    let (run, id, op, deadline) = (read.run, read.id, read.op, read.deadline);
+    assert_eq!(
+        deadline,
+        NOW + 200_000,
+        "premise: the read was admitted at {NOW} with 200,000 microseconds of patience"
+    );
+    soak.interrupt();
+    soak.clock = Some(super::stepped::Stepped::by(deadline - 1, 1_000));
+    AT_CANCEL.set(None);
+    soak.observe_cancel = Some(|read| AT_CANCEL.set(Some((read.id, read.stalled))));
+    let (device, mut out) = (control.clone(), Some(token));
+    AT_QUIESCE.set(Some(Box::new(move || {
+        if let Some(token) = out.take() {
+            device.release(token);
+        }
+    })));
+    let ended = soak.close();
+    AT_QUIESCE.take();
+    assert_eq!(
+        AT_CANCEL.get(),
+        Some((id, true)),
+        "the close's cancel meets the held read, and meets it Stalled"
+    );
+    let stalled = SoakFailure::Stalled {
+        run,
+        id,
+        op,
+        deadline,
+    };
+    assert_eq!(
+        (ended.failure, ended.replaced),
+        (Some(stalled), Some(SoakFailure::Interrupted))
+    );
+    keeps_the_volume(ended.failure);
+}
+
 fn withdrawn() -> SoakFailure {
     SoakFailure::Withdrawn {
         cause: another_holder(),

@@ -30,7 +30,7 @@ use crate::storage::device::{
     Call, Operation, ReservationLimits, SpdkAttachError, calls, cell_cpus_of, scripted_attached,
     scripted_device_commanded, scripted_registers, scripted_silent, scripted_silent_over,
 };
-use crate::storage::gate_fixture::{self, Reserving, gate_log, reserving};
+use crate::storage::gate_fixture::{self, PickEvent, Reserving, gate_log, reserving};
 use crate::storage::owner_fixture::{
     Device, TestPlatform, arena_on, heap_storage_on, last_read, set_clock, storage_over,
     write_tokens,
@@ -1639,8 +1639,11 @@ fn four_polls_retire_a_read_on_every_read_command_of_the_shape_eight_a_poll() {
 /// What a close records whose read-back reads nine keys back while the device holds every read. Nine keys are
 /// published, and the read-back issues one single-command read for each. The device holds all nine; as the
 /// read-back's patience passes at a pass's head, it releases the first `released` of them and keeps the rest.
-/// Returns the close's failure and whether it drained.
-fn closed_over_nine_held_read_back_reads(released: usize) -> (Option<SoakFailure>, bool) {
+/// Returns the close's failure, whether it drained, and the reads its cancels met, in their order: each read's
+/// identity, its key and whether it stood Stalled at its cancel.
+fn closed_over_nine_held_read_back_reads(
+    released: usize,
+) -> (Option<SoakFailure>, bool, Vec<(u64, u8, bool)>) {
     const KEYS: u8 = 9;
     let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
     let arena = sim_arena();
@@ -1681,6 +1684,8 @@ fn closed_over_nine_held_read_back_reads(released: usize) -> (Option<SoakFailure
             passes.set(true);
         }
     })));
+    CANCELLED.take();
+    soak.observe_cancel = Some(note_cancelled);
     let ended = soak.close();
     super::AT_READ_BACK.take();
     super::AT_EXPIRY.take();
@@ -1688,7 +1693,31 @@ fn closed_over_nine_held_read_back_reads(released: usize) -> (Option<SoakFailure
         passed.get(),
         "premise: the device held nine read-back reads, and the patience passed at a pass's head"
     );
-    (ended.failure, matches!(ended.closed, Closed::Drained(_)))
+    (
+        ended.failure,
+        matches!(ended.closed, Closed::Drained(_)),
+        CANCELLED.take(),
+    )
+}
+
+thread_local! {
+    /// The reads a close's cancels met since the last take, in their order: each read's identity, its key and
+    /// whether it stood Stalled at its cancel.
+    static CANCELLED: std::cell::RefCell<Vec<(u64, u8, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn note_cancelled(read: &super::Read) {
+    CANCELLED.with_borrow_mut(|met| met.push((read.id, read.key, read.stalled)));
+}
+
+/// Lifts the cap on the reserving double's picks where a case ends, by its return or by a failed assertion.
+struct Uncapped;
+
+impl Drop for Uncapped {
+    fn drop(&mut self) {
+        gate_fixture::PICK_CAP.set(None);
+    }
 }
 
 /// The read-back's deadline credits every read whose completion stands ready at the device. The device releases
@@ -1697,20 +1726,33 @@ fn closed_over_nine_held_read_back_reads(released: usize) -> (Option<SoakFailure
 /// its deadline behind one poll marks the ninth read Stalled.
 #[test]
 fn nine_reads_whose_completions_stand_ready_at_the_read_back_s_deadline_are_each_credited() {
-    assert_eq!(closed_over_nine_held_read_back_reads(9), (None, true));
+    assert_eq!(
+        closed_over_nine_held_read_back_reads(9),
+        (None, true, Vec::new())
+    );
 }
 
 /// The read-back's deadline waits for no completion that has not come. The device releases eight of nine
 /// read-back reads as the patience passes and keeps the ninth, whose completion never stands ready, and the close
-/// ends Stalled. A read-back that polls until its ledger holds no read never ends here, and one that credits
-/// every read of its ledger at the deadline ends with no failure.
+/// ends Stalled with that read: the one read its cancels meet is the read of the ninth key, it stands Stalled at
+/// its cancel, and the failure carries its identity. A read-back that polls until its ledger holds no read never
+/// ends here, one that credits every read of its ledger at the deadline ends with no failure, and one that marks
+/// a read it had credited names another identity.
 #[test]
 fn a_read_the_device_keeps_beside_eight_ready_ones_at_the_read_back_s_deadline_ends_the_close_stalled()
  {
-    let (failure, _drained) = closed_over_nine_held_read_back_reads(8);
+    let (failure, _drained, cancelled) = closed_over_nine_held_read_back_reads(8);
+    let [(kept, key, stalled)] = cancelled[..] else {
+        panic!("the close cancels the one read the device kept: {cancelled:?}");
+    };
+    assert_eq!(
+        (key, stalled),
+        (8, true),
+        "the read of the ninth key stands Stalled at its cancel"
+    );
     assert!(
-        matches!(failure, Some(SoakFailure::Stalled { .. })),
-        "{failure:?}"
+        matches!(failure, Some(SoakFailure::Stalled { id, .. }) if id == kept),
+        "{failure:?} names read {kept}"
     );
 }
 
@@ -1815,6 +1857,267 @@ fn the_close_compares_a_workload_read_past_the_eighth_completion_that_stands_rea
         "premise: the device released the nine reads at the head of the read-back's last pass"
     );
     assert_eq!(ended.failure, Some(misread));
+}
+
+/// A completion that first stands ready behind the poll at a read's deadline earns no credit. One read is out
+/// and the device leaves it unrung: the doorbell rings at the pick of the poll that reads the clock at the read's
+/// deadline, that pick hands over nothing, and the device posts the completion at its next tick. The poll ends
+/// with the read Stalled, as a soak that sweeps behind one poll of the volume ends it. A soak that polls the
+/// volume again ahead of its sweep ticks the device, takes the completion and credits a read that was not ready
+/// at its deadline.
+#[test]
+fn a_read_whose_completion_first_stands_ready_behind_the_poll_at_its_deadline_ends_stalled() {
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    registry.borrow_mut().unrung = true;
+    assert_eq!(soak.read(0), Ok(()));
+    registry.borrow_mut().unrung = false;
+    let token = last_read(&control).expect("premise: the read reached the device");
+    assert_eq!(
+        control.unrung(),
+        [token],
+        "premise: the device holds the one read unrung"
+    );
+    let read = &soak.reads[0];
+    let stalled = SoakFailure::Stalled {
+        run: read.run,
+        id: read.id,
+        op: read.op,
+        deadline: read.deadline,
+    };
+    soak.clock = Some(Stepped::by(read.deadline, SOAK_STEP));
+    soak.poll();
+    assert_eq!(
+        (control.unrung(), control.deliverable()),
+        (Vec::new(), 0),
+        "premise: the poll's pick rang the doorbell, and no completion stands posted behind it"
+    );
+    assert_eq!(
+        (soak.reads.len(), soak.stalled, soak.failure()),
+        (1, 1, Some(stalled)),
+        "the read's completion did not stand ready at the poll that read the clock at its deadline"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, Some(stalled));
+}
+
+/// The pair of the case above: a read whose completion stands posted ahead of the poll that reads the clock at
+/// its deadline is credited by that poll.
+#[test]
+fn a_read_whose_completion_stands_posted_ahead_of_the_poll_at_its_deadline_is_credited() {
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let token = held_reads(&mut soak, &control, 0, 1)[0];
+    control.release(token);
+    control.post(token);
+    let due = soak.reads[0].deadline;
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), soak.stalled, soak.failure()),
+        (0, 0, None),
+        "the completion stood posted at the poll that read the clock at the read's deadline"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
+
+/// A count of polls is no proof that what stood ready was taken. Nine workload reads of one key stand posted at
+/// the device as the clock reaches their deadlines, and each pick of the driver hands over one completion of the
+/// device, as a driver may. The poll that reads the clock there ends with no read left and no failure: it goes on
+/// taking while a pick hands a terminal over. A soak that counts its polls from the tick's burst of 8 terminals
+/// stops at six picks and ends the reads behind them Stalled.
+#[test]
+fn nine_posted_workload_reads_are_each_credited_at_their_deadlines_by_picks_of_one_completion() {
+    let _uncapped = Uncapped;
+    let mut storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    {
+        let config = SoakConfig {
+            patience: PATIENT.patience,
+            ..SMALL_BODIES
+        };
+        let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+        publish(&mut soak, 0);
+        let tokens = held_reads(&mut soak, &control, 0, 9);
+        soak.poll();
+        assert_eq!(
+            (soak.reads.len(), soak.failure()),
+            (9, None),
+            "premise: the device holds every read"
+        );
+        let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("nine reads");
+        for token in tokens {
+            control.release(token);
+            control.post(token);
+        }
+        soak.clock = Some(Stepped::by(due, SOAK_STEP));
+        gate_fixture::PICK_CAP.set(Some(1));
+        soak.poll();
+        gate_fixture::PICK_CAP.set(None);
+        assert_eq!(
+            (soak.reads.len(), soak.stalled, soak.failure()),
+            (0, 0, None),
+            "each of the nine completions that stood posted as the deadlines came is credited"
+        );
+        let ended = soak.close();
+        assert_eq!(ended.failure, None);
+        assert!(matches!(ended.closed, Closed::Drained(_)));
+    }
+    assert_eq!(drain(&mut storage), Ok(()));
+}
+
+/// The close compares the ninth of nine posted workload reads where each pick of the driver hands over one
+/// completion of the device. The reads are held through the read-back and posted in the order of their submits
+/// as it ends, and from there on a pick takes one. The soak expects another generation of the last read, so its
+/// bytes fail the compare, and the close ends with that key's `Bytes` failure. A close that counts its polls from
+/// the tick's burst of 8 terminals stops at six picks, cancels the ninth read with its bytes unread, and ends
+/// with no failure.
+#[test]
+fn the_close_compares_the_ninth_posted_workload_read_under_picks_of_one_completion() {
+    let _uncapped = Uncapped;
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    assert!(
+        soak.witnesses.served,
+        "premise: the volume served, so the close reads its key back"
+    );
+    let tokens = held_reads(&mut soak, &control, 0, 9);
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), soak.failure()),
+        (9, None),
+        "premise: the device holds every read"
+    );
+    let last = soak.reads.last_mut().expect("nine reads");
+    last.generation += 1;
+    let misread = SoakFailure::Bytes {
+        key: 0,
+        generation: last.generation,
+    };
+    let passes = Rc::new(Cell::new(0_u32));
+    let (heads, device) = (Rc::clone(&passes), control.clone());
+    super::AT_EXPIRY.set(Some(Box::new(move |head| {
+        let reads = |command: &crate::storage::device::sim::HeldCommand| {
+            command.operation == Operation::Read && !command.posted
+        };
+        // The second pass's head stands behind the read-back's one read, which no hold kept at the device.
+        if head && heads.get() < 2 && device.held().iter().filter(|held| reads(held)).count() == 9 {
+            heads.set(heads.get() + 1);
+            if heads.get() == 2 {
+                for token in &tokens {
+                    device.release(*token);
+                    device.post(*token);
+                }
+                gate_fixture::PICK_CAP.set(Some(1));
+            }
+        }
+    })));
+    let ended = soak.close();
+    super::AT_EXPIRY.take();
+    assert_eq!(
+        passes.get(),
+        2,
+        "premise: the device posted the nine reads at the head of the read-back's last pass"
+    );
+    assert_eq!(ended.failure, Some(misread));
+}
+
+/// The terminal of a cancelled command takes a place of a pick, so the commands the soak abandoned count among
+/// what a deadline's taking must get through. Twenty-five reads of one key are out and the soak cancels the first
+/// twenty-four, whose commands the table keeps abandoned. The device posts those twenty-four completions and
+/// then the last read's, and the poll that reads the clock at that read's deadline credits it. A soak that counts
+/// its polls from the commands the table holds attached, one here, stops at three picks of eight abandoned
+/// terminals and ends the read Stalled.
+#[test]
+fn a_posted_read_behind_the_terminals_of_twenty_four_cancelled_reads_is_credited_at_its_deadline() {
+    const ABANDONED: usize = 24;
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let tokens = held_reads(&mut soak, &control, 0, ABANDONED as u32 + 1);
+    for at in 0..ABANDONED {
+        soak.cancel(at);
+    }
+    soak.poll();
+    let table = soak.volume.table_report();
+    assert_eq!(
+        (soak.reads.len(), table.abandoned, soak.failure()),
+        (1, ABANDONED as u32, None),
+        "premise: the ledger holds the last read, and the table keeps the cancelled reads' commands abandoned"
+    );
+    // Posted in the order of their submits, the abandoned commands' completions stand ahead of the last read's.
+    for token in tokens {
+        control.release(token);
+        control.post(token);
+    }
+    let due = soak.reads[0].deadline;
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), soak.stalled, soak.failure()),
+        (0, 0, None),
+        "the read's completion stood posted at the poll that read the clock at its deadline"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+    assert!(matches!(ended.closed, Closed::Drained(_)));
+}
+
+/// A poll at which no read's deadline has come picks the device's completions once: a further take belongs to a
+/// deadline alone. Nine reads stand posted and none is due: the one pick takes eight, the tick's burst, and the
+/// ninth waits for the next poll.
+#[test]
+fn a_poll_at_which_no_read_is_due_picks_the_device_s_completions_once() {
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let tokens = held_reads(&mut soak, &control, 0, 9);
+    for token in tokens {
+        control.release(token);
+        control.post(token);
+    }
+    let ((), events) = gate_fixture::traced(|| soak.poll());
+    let picks = |event: &&PickEvent| matches!(event, PickEvent::Pick { .. });
+    assert_eq!(
+        (
+            events.iter().filter(picks).count(),
+            soak.reads.len(),
+            soak.failure()
+        ),
+        (1, 1, None),
+        "one pick, which takes eight of the nine completions: {events:?}"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
 }
 
 #[test]

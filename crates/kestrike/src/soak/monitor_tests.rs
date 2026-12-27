@@ -1109,3 +1109,97 @@ fn a_registrant_line_prints_the_host_id_s_bytes_in_order_and_the_key_and_stands_
         assert_eq!(lines(outcome, &[first]), None, "{outcome:?}");
     }
 }
+
+/// Publishes key `n` with a body whose length falls in `lens`, drawn as every fill draws it: the window's chooser
+/// is replaced by the first whose length draw falls there.
+fn publish_sized(soak: &mut SimSoak<'_, '_>, n: u8, lens: std::ops::RangeInclusive<usize>) {
+    let cap = *lens.end() as u64;
+    let drawn = |seed: &u64| {
+        let draw = super::window_chooser(*seed, 0).bounded(super::LENGTH, 0, cap);
+        draw.is_ok_and(|draw| lens.contains(&(1 + draw as usize)))
+    };
+    let seed = (0..4096)
+        .find(drawn)
+        .expect("premise: a seed whose first length falls in the range");
+    soak.config.body_cap = *lens.end();
+    soak.chooser = super::window_chooser(seed, 0);
+    soak.fill(n).unwrap();
+    for _ in 0..2_000 {
+        if soak.published[usize::from(n)].is_some() {
+            break;
+        }
+        soak.poll();
+    }
+    let len = soak.published[usize::from(n)].as_ref().map(|held| held.len);
+    assert!(
+        len.is_some_and(|len| lens.contains(&len)),
+        "premise: key {n} is published with a body in {lens:?}: {len:?}, {:?}",
+        soak.failure()
+    );
+}
+
+/// What the poll at a read's deadline leaves of a read of key 0 whose body falls in `lens`. The device holds the
+/// read's first command until that poll, which reads the clock at the read's deadline, so the poll takes the
+/// first buffer, grants the read's next command and submits it. Returns the reads the ledger holds, the reads it
+/// marked Stalled, the run's failure, the failure that names this read at its deadline, and the read commands
+/// the device accepted for it.
+fn left_at_the_deadline_of_a_read_of(
+    lens: std::ops::RangeInclusive<usize>,
+) -> (usize, u64, Option<SoakFailure>, SoakFailure, usize) {
+    use crate::storage::Operation;
+    let (storage, arena) = fixture();
+    let (mut soak, control) = soak_of(&storage, &arena, 0);
+    publish_sized(&mut soak, 0, lens);
+    let before = control.accepted(Operation::Read);
+    let token = held(&mut soak, &control, 0);
+    let read = &soak.reads[0];
+    let stalled = SoakFailure::Stalled {
+        run: read.run,
+        id: read.id,
+        op: read.op,
+        deadline: read.deadline,
+    };
+    control.release(token);
+    soak.clock = Some(super::stepped::Stepped::by(read.deadline, 1));
+    soak.poll();
+    let left = (
+        soak.reads.len(),
+        soak.stalled,
+        soak.failure(),
+        stalled,
+        control.accepted(Operation::Read) - before,
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, left.2, "the close keeps the poll's verdict");
+    left
+}
+
+/// A read of several commands that is not whole at its deadline ends Stalled. The read takes four commands, and
+/// the poll at its deadline takes its first buffer and submits its second command: the read stands with three
+/// commands to come and no verdict, and the sweep marks it. A soak that credits every read of its ledger at a
+/// deadline ends with no failure.
+#[test]
+fn a_read_of_four_commands_whose_first_buffer_comes_at_its_deadline_ends_stalled() {
+    let (reads, marked, failure, stalled, commands) =
+        left_at_the_deadline_of_a_read_of(60_000..=64_000);
+    assert!(
+        commands >= 2,
+        "premise: the poll took the first buffer and submitted a further command: {commands}"
+    );
+    assert_eq!((reads, marked, failure), (1, 1, Some(stalled)));
+}
+
+/// A read that one more turn of the volume would finish is not whole at its deadline and ends Stalled. The read
+/// takes two commands, and the poll at its deadline takes its first buffer and submits its second and last
+/// command, whose completion the device posts at its next tick. A soak that polls the volume again ahead of its
+/// sweep ticks the device, takes that completion and credits device work that began behind the deadline.
+#[test]
+fn a_read_whose_last_command_the_poll_at_its_deadline_submits_ends_stalled() {
+    let (reads, marked, failure, stalled, commands) =
+        left_at_the_deadline_of_a_read_of(20_000..=21_000);
+    assert_eq!(
+        commands, 2,
+        "premise: the read takes two commands, and the poll submitted the second"
+    );
+    assert_eq!((reads, marked, failure), (1, 1, Some(stalled)));
+}
