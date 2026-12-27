@@ -9964,6 +9964,8 @@
         "bind::release_same_key_tests::a_route_that_stands_leaves_the_routes_behind_it_their_commands",
         "bind::release_same_key_tests::a_failed_bind_s_rollback_restores_beside_another_device_s_route",
         "bind::release_same_key_tests::a_release_holds_the_link_at_its_index_to_the_recorded_mac",
+        "bind::release_same_key_tests::a_release_judges_the_link_listing_of_its_route_read_by_itself",
+        "bind::release_same_key_tests::a_link_of_another_type_at_the_index_fails_a_release_whatever_its_alias_holds",
         "bind::release_replay_tests::a_recorded_word_ip_batch_cannot_pass_fails_the_network_step_with_nothing_replayed"
       ],
       "controls": [],
