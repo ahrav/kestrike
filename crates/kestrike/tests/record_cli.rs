@@ -1043,6 +1043,11 @@ fn asked(stderr: &str) -> String {
         .collect()
 }
 
+/// The decoder writes this line to `stderr` when it rejects `pk` as a store record key.
+fn no_key(pk: &str) -> String {
+    format!("kestrike-record: {pk:?} is no key of a store record")
+}
+
 /// The count of decoder runs the example traced in `dir`. The trace is removed behind the count.
 fn decodes(dir: &Path) -> usize {
     let traced = fs::read_to_string(dir.join("trace")).unwrap_or_default();
@@ -1262,8 +1267,27 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             false => (format!("pk: {pk}\n{outcome}"), request(pk)),
         };
         assert_eq!(text(&output.stdout), printed, "{case}");
-        assert!(!stderr.contains("pasted"), "{case}: {stderr}");
+        assert!(
+            !stderr.lines().any(|line| line == "pasted"),
+            "{case}: {stderr}"
+        );
         assert_eq!(asked(&stderr), read, "{case}");
+        if unasked {
+            let lines: Vec<&str> = stderr.lines().collect();
+            let [line] = lines[..] else {
+                panic!("{case}: {stderr}");
+            };
+            let (said, whole) = match (prefix, pk) {
+                ("set -r", _) => ("restricted: cannot redirect output".to_owned(), false),
+                ("DECODER=/nonexistent", _) => {
+                    ("/nonexistent: No such file or directory".to_owned(), false)
+                }
+                (_, "-h") => (HELP.lines().next().unwrap().to_owned(), true),
+                _ => (no_key(pk), true),
+            };
+            assert!(line.ends_with(&said), "{case}: {stderr}");
+            assert!(!whole || line == said, "{case}: {stderr}");
+        }
         let _ = fs::remove_file(dir.join("trace.b64"));
         let probes = usize::from(prefix != "set -r");
         assert_eq!(decodes(&dir), probes + payload_runs, "{case}");
@@ -1315,6 +1339,12 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         assert_eq!(text(&output.stdout), printed, "{case}");
         assert_eq!(asked(&stderr), read, "{case}");
         assert_eq!(decodes(&dir), runs, "{case}");
+        let refusals: Vec<&str> = (stderr.lines())
+            .filter(|line| line.starts_with("kestrike-record: "))
+            .collect();
+        let said = [no_key(entered.trim_end_matches('\n'))];
+        let wanted: &[String] = if runs == 1 { &said } else { &[] };
+        assert_eq!(refusals, wanted, "{case}");
     }
 }
 
@@ -1818,6 +1848,12 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
         assert_eq!(text(&output.stdout), "key refused\n", "{case}");
         assert_eq!(asked(&stderr), "", "{case}");
         assert_eq!(captures(&dir), kept, "{case}");
+        let refusals: Vec<&str> = (stderr.lines())
+            .filter(|line| line.starts_with("kestrike-record: "))
+            .collect();
+        let said = [no_key("shard#07")];
+        let wanted: &[String] = if entered == "shard#07\n" { &said } else { &[] };
+        assert_eq!(refusals, wanted, "{case}");
         let _ = decodes(&dir);
     }
     let failed = run_script(&dir, "", &capture, b"shard#7\n", "echo partial; exit 254");
