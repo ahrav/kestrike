@@ -39,7 +39,7 @@ use super::hold::{
 use super::instant::Instant;
 use super::instants::Given;
 use super::owner::{BOUNDS, Inside, Tenured};
-use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by, widened};
+use super::owner_tests::{Doubled, Paced, Run, rig, shape, shard_record, tenured_by, widened};
 use super::reading::{
     self, Beneath, CLASSES, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed,
     Prebind, READING, Report, Retained, Road, Settled, Start, UNHELD, UNREAD, UNSTORED, Under,
@@ -8541,6 +8541,7 @@ fn hung_by(
             stop: Some(&stop),
             stops_at_open: instant.opens(),
             patience_us: 200_000,
+            serving_clock: &Paced::open,
             ..Run::of(1)
         };
         let tenured = {

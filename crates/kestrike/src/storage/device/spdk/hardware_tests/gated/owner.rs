@@ -373,6 +373,10 @@ pub(crate) fn boot_ticks() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME)
 }
 
+pub(crate) fn boot_clock() -> Box<dyn ServingClock> {
+    Box::new(BootClock::default())
+}
+
 pub(crate) struct Gated<'g> {
     pub(crate) ordinal: u64,
     pub(crate) pair: Pair,
@@ -398,6 +402,7 @@ pub(crate) struct Gated<'g> {
     /// The serving turn takes requests from the socket only while `intake` returns true.
     pub(crate) intake: &'g dyn Fn() -> bool,
     pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
+    pub(crate) serving_clock: &'g dyn Fn() -> Box<dyn ServingClock>,
     pub(crate) clock_us: &'g dyn Fn() -> Option<u64>,
     pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) time: &'g time_namespace::Source<'g>,
@@ -1795,7 +1800,7 @@ where
             clock: &turns,
             single,
         },
-        clock: Box::new(BootClock::default()),
+        clock: (gated.serving_clock)(),
         recovery: &mut status,
         attachment: Attachment {
             storage,
