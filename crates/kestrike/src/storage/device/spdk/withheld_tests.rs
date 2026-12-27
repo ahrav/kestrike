@@ -10,11 +10,14 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::attach_tests::CONFIG;
+use super::attach_tests::{CONFIG, Live, recorded_attach, stop};
 use super::connect::{ConnectError, Unready};
-use super::connect_tests::{bound, reservation_calls};
-use super::disk::{BoundClaim, HostIdFailure, SpdkAttachError, SpdkDisk, attached};
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, ready_masks};
+use super::connect_tests::{bound, isolated, reservation_calls};
+use super::device_request_tests::attach_under_one_controller;
+use super::disk::{
+    BoundClaim, HostIdFailure, PICKS_PER_REMOVAL_READ, SpdkAttachError, SpdkDisk, attached,
+};
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, device_handle, ready_masks};
 use super::withheld::{Handed, Pending, StopCause};
 use crate::bind::authority_tests::{Placement, Setup};
 use crate::bind::{DEVICE_LOCKS, DeviceLock, INSTANCE_MARK, InstanceMark};
@@ -23,7 +26,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
-use crate::storage::device::disk::{CommandToken, DmaRange};
+use crate::storage::ControllerEvent;
+use crate::storage::device::disk::{CommandToken, CompletionSink, DmaRange};
 use crate::storage::gate_fixture::{Ticking, foreign, limits};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -48,6 +52,9 @@ struct Rig {
     arena: BufferArena<TestPlatform>,
 }
 
+/// The rig of one case at `bdf`. The rig puts nothing into the process's set of attached addresses; the case's
+/// attach does, and the cases of a test process share that set, so `bdf` is an address that no other case of the
+/// process uses. `recorded_attach` of `attach_tests.rs` states the rule, which nothing checks.
 fn rig(bdf: &str) -> Rig {
     let setup = bound(bdf);
     stamp_mark(setup.host(), bdf, MARK);
@@ -526,6 +533,94 @@ fn a_restart_s_install_sets_and_confirms_the_record_s_identifier_on_the_one_atta
     released(Handed::Driver(disk), registration);
 }
 
+/// The one-controller reservation lasts from the withheld attach to the detach behind the driver's stop.
+#[test]
+fn a_device_request_ends_an_installed_driver_and_its_detach_ends_the_one_controller_reservation() {
+    isolated(
+        "storage::device::spdk::withheld_tests::a_device_request_ends_an_installed_driver_and_its_detach_ends_the_one_controller_reservation",
+        requested_then_detached,
+    );
+}
+
+fn requested_then_detached() {
+    let picks = PICKS_PER_REMOVAL_READ as usize;
+    let (bdf, second) = ("0000:bb:01.0", "0000:bb:01.1");
+    let (other_env, other_arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut other_registration = registration_tests::ready(&other_env, &other_arena);
+    let other = recorded_attach(0, Live::Recorded, second);
+
+    let rig = rig(bdf);
+    SCRIPT.with_borrow_mut(|script| script.one_controller = true);
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let pending = rig.checked(&mut registration);
+    let connected = SCRIPT
+        .with_borrow(|script| script.connected_ctrlr)
+        .expect("premise: the withheld attach connected a controller");
+    let refused = |stage: &str, registration: &mut ArenaRegistration<'_>| {
+        let logged = calls().len();
+        let refused = attach_under_one_controller(&other, registration).err();
+        assert_eq!(
+            (refused, calls().len() - logged),
+            (Some(SpdkAttachError::OtherController), 0),
+            "{stage}"
+        );
+    };
+    refused("the attachment is pending", &mut other_registration);
+    let (mut disk, _) = pending
+        .install_restart(&registration, rig.local())
+        .unwrap_or_else(|error| panic!("the install: {error:?}"));
+
+    SCRIPT.with_borrow_mut(|script| script.requested = true);
+    let logged = calls().len();
+    let mut out = Vec::with_capacity(1);
+    let mut pick = |disk: &mut SpdkDisk<'_, Scripted>| {
+        disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
+    };
+    for _ in 1..picks {
+        pick(&mut disk);
+    }
+    assert_eq!(
+        (calls().len() - logged, disk.lost()),
+        (0, false),
+        "the picks ahead of the read make no native call"
+    );
+    pick(&mut disk);
+    let handles = SCRIPT.with_borrow(|script| script.handles[logged..].to_vec());
+    assert_eq!(
+        (calls()[logged..].to_vec(), handles),
+        (vec![Call::Requested], vec![device_handle(connected)]),
+        "pick {picks} reads the flag of the device the attach read"
+    );
+    assert_eq!(
+        (disk.lost(), disk.medium_withheld(), disk.controller_event()),
+        (true, true, Some(ControllerEvent::DeviceRequest)),
+        "the read runs with the medium withheld"
+    );
+    refused("the driver is gone", &mut other_registration);
+
+    let mut stopped = Handed::Driver(disk)
+        .stop(PATIENCE)
+        .unwrap_or_else(|unproven| panic!("the stop stayed unproven: {}", unproven.cause));
+    refused(
+        "the controller is stopped and attached",
+        &mut other_registration,
+    );
+    let proof = stopped.proof().expect("a proven stop holds its proof once");
+    registration.device_stopped(proof).unwrap();
+    let undone = registration_tests::undone(registration);
+    SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::EBUSY));
+    let Err(stopped) = stopped.detach(&undone) else {
+        panic!("premise: the scripted detach is refused");
+    };
+    refused("the detach was refused", &mut other_registration);
+    assert!(stopped.detach(&undone).is_ok(), "the controller detaches");
+    assert!(!attached().contains(bdf));
+    let live = recorded_attach(0, Live::Recorded, second);
+    let disk = attach_under_one_controller(&live, &mut other_registration)
+        .expect("another address attaches behind the detach");
+    stop(disk, other_registration);
+}
+
 /// The wrong fence: an installed driver keeps its medium withheld through a gate pass for another pair, and opens
 /// it at the gate pass for its own.
 #[test]
@@ -627,7 +722,7 @@ fn a_fresh_install_whose_metadata_provider_unwinds_hands_the_driver_back_for_its
             panic!("the metadata provider unwinds at {path}")
         }
     }
-    handed_back_behind_an_unwind("0000:b7:1f.0", &Unwinding);
+    handed_back_behind_an_unwind("0000:b8:17.0", &Unwinding);
 }
 
 /// A metadata provider that unwinds with a payload whose own drop unwinds: the install contains the disposal of
@@ -1227,7 +1322,7 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
     let serial = SpdkAttachError::Identity(IdentityPart::Serial {
         read: Some(format!("X{}", &SERIAL[1..])),
     });
-    let rows: [(&str, Change, bool, SpdkAttachError); 6] = [
+    let rows: [(&str, Change, bool, SpdkAttachError); 8] = [
         ("0000:b7:13.0", shrink, false, SpdkAttachError::Geometry),
         ("0000:b7:14.0", shrink, true, SpdkAttachError::Geometry),
         (
@@ -1253,6 +1348,20 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
             |script| script.facts.as_mut().unwrap().max_queue_size = 128,
             false,
             namespace(),
+        ),
+        (
+            "0000:b8:0b.0",
+            |script| script.pci = None,
+            false,
+            SpdkAttachError::Identity(IdentityPart::Pci { read: None }),
+        ),
+        (
+            "0000:b8:1e.0",
+            |script| script.pci = Some((0x1d0f, 0x0065)),
+            false,
+            SpdkAttachError::Identity(IdentityPart::Pci {
+                read: Some((0x1d0f, 0x0065)),
+            }),
         ),
     ];
     for (bdf, change, noticed, expected) in rows {
@@ -2245,16 +2354,15 @@ fn the_install_and_the_standing_attach_share_one_admission_and_one_mappings_chec
     );
     assert_eq!(disk.matches(".restart_authority(host, record)").count(), 1);
     assert!(disk.contains(
-        "        let authority = fresh_authority(host, lock, metadata, expected, limited)?;\n        Self::connect_admitted("
+        "        let authority = fresh_authority(host, lock, metadata, expected, limited, rule)?;\n        Self::connect_admitted("
     ));
     assert!(
         disk.contains("        let authority = restart_authority(host, lock, record, single)?;\n")
     );
     assert!(withheld.contains("super::disk::restart_authority(&host, lock, record, None)"));
-    assert!(
-        withheld
-            .contains("super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true)")
-    );
+    assert!(withheld.contains(
+        "            let rule = super::disk::Rule::Serving;\n            super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true, rule)"
+    ));
     assert!(!withheld.contains("prepare_authority(") && !withheld.contains(".restart_authority("));
     assert_eq!(disk.matches("Self::current_entry(host, lock, ").count(), 2);
     assert!(disk.contains("        let binding = &Self::current_entry(host, lock, checked)?;\n"));

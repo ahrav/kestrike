@@ -91,8 +91,10 @@
 //!   retained evidence bytes as well as the job count. Embedded records
 //!   keep their own encoding, which omits some absent or false keys.
 //! - `failure_groups`: verified findings grouped by failure `kind` and full
-//!   failure `identity`, so findings of one failure under other seeds, runs
-//!   or profiles read as one group; [`Group`] defines its keys.
+//!   failure `identity` across seeds, runs and profiles. For findings
+//!   without an `identity`, `panic` groups use build and `place`, and
+//!   `watchdog` groups use build and profile. Each remaining finding forms
+//!   its own group. [`Group`] defines the joins and the keys.
 //!
 //! Readers keep an unknown branch for every label set. They treat an
 //! unknown `state`, finish `class`, `binding`, finding `kind` or
@@ -123,7 +125,9 @@ use crate::store::{Dir, Name, View};
 /// The snapshot format. A reader refuses a snapshot with another value and
 /// ignores fields it does not read. A field added under one format keeps
 /// the format, as does a new label in a label set; a removed field or a
-/// changed field meaning takes a new format.
+/// changed field meaning takes a new format. A change to the
+/// `failure_groups` joins preserves `FORMAT` if every field retains its
+/// meaning.
 const FORMAT: u64 = 1;
 
 /// Reads the snapshot of the state directory at `path`.

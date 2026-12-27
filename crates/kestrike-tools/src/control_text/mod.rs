@@ -42,10 +42,12 @@ mod walk;
 mod walk_tests;
 
 pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth, cfg_weigh};
-pub(crate) use declarations::{nested, outermost};
+pub(crate) use declarations::{ATTRIBUTE, nested, outermost};
 pub use expected::ExpectedPanic;
-pub(crate) use generated::{attributed, spliced};
-pub(crate) use items::{body_opens_inner, listed_name, live_text};
+pub(crate) use generated::{attributed, spliced, starts_item};
+#[cfg(target_os = "linux")]
+pub(crate) use items::live_text;
+pub(crate) use items::{body_opens_inner, listed_name};
 pub use reader::{Reader, control_text, declares_test};
 pub(crate) use roots::{Root, Siblings, placed_root, source_root};
 pub(crate) use walk::{Declared, Input, gated_listing_walk};

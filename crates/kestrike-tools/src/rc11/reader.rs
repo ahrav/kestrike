@@ -1,5 +1,5 @@
 //! A litmus program is a litmus file's initial state, threads and condition, each line compacted by
-//! [`compact`]. [`program`] reads one narrow shape of litmus text and names the first rule a text
+//! [`compact`]. [`program`] applies the syntax rules of a [`Form`] and names the first rule a text
 //! breaks; [`dropped`] finds the fences whose removal turns one program into another.
 
 use std::collections::BTreeSet;
@@ -14,6 +14,14 @@ use crate::text::{Text, is_space, strip_str, words};
 /// A fence as its thread's name and its statement position, counted from 1, in that thread's body.
 pub type Fence = (String, usize);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// Each thread is a `Pn(...) {` line, one statement a line and a `}` line.
+    C,
+    /// Each thread is a column of a table, one instruction a cell.
+    AArch64,
+}
+
 /// A program's initial state, threads and condition, each line compacted by [`compact`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
@@ -22,7 +30,8 @@ pub struct Program {
     pub condition: String,
 }
 
-/// A thread's name (`Pn`), its compacted header line and its compacted statement lines.
+/// A thread's name (`Pn`), its compacted header line and its compacted statement lines. An AArch64
+/// thread's header is its name, and its statements are the nonempty cells of its column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thread {
     pub name: String,
@@ -55,6 +64,21 @@ static THREAD: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(P{}+)\([^(){{}}/]*\)\{{", *DIGIT)));
 static STATEMENT: LazyLock<Regex> = LazyLock::new(|| compiled(r"[^;{}]*;"));
 
+static TABLE_NAME_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(r"AArch64 [A-Za-z0-9_.+-]+"));
+static TABLE_STATE: LazyLock<Regex> = LazyLock::new(|| {
+    let name = "[A-Za-z_][A-Za-z0-9_]*";
+    let location = format!("(?:{name} )?{name}=(?: ?-)?[0-9]+");
+    let register = format!("[0-9]+:[XW][0-9]+=(?:{name}|(?: ?-)?[0-9]+)");
+    compiled(&format!(r"\{{(?:(?:{location}|{register});)*\}}"))
+});
+static TABLE_THREADS: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"P{0}+(?:\|P{0}+)*;", *DIGIT)));
+static INSTRUCTION: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"([A-Z][A-Z0-9]*)(?: [A-Za-z0-9,\[\]#]+)*"));
+static BARRIER: LazyLock<Regex> = LazyLock::new(|| compiled(r"DMB [A-Z]+"));
+
+const MNEMONICS: [&str; 6] = ["DMB", "LDR", "LDRH", "STR", "STRH", "STLRH"];
+
 /// `compiled` anchors `pattern` at both ends, so a match is Python's `fullmatch`.
 fn compiled(pattern: &str) -> Regex {
     Regex::new(&format!(r"\A(?:{pattern})\z")).expect("a valid pattern")
@@ -78,8 +102,10 @@ fn is_condition(line: &str) -> bool {
     opens_with(line, &["~exists", "exists", "forall"])
 }
 
+/// `is_fence` holds for a C `atomic_thread_fence(ORDER);` statement and for an AArch64 `DMB OPTION`
+/// instruction.
 pub fn is_fence(line: &str) -> bool {
-    FENCE.is_match(line)
+    FENCE.is_match(line) || BARRIER.is_match(line)
 }
 
 /// `compact` joins the whitespace-separated words of `line` with no space between them, except one
@@ -118,9 +144,14 @@ fn repr(line: &str) -> String {
     Text::from(line).repr()
 }
 
-/// `program` reads litmus `text` whose first line is `C NAME`, followed by `(* ... *)` comments, the
-/// initial state on one `{ NAME = INTEGER; ... }` line, each thread as a `Pn(...) {` line, one
-/// straight-line statement a line and a `}` line, and one final `exists`, `~exists` or `forall` line.
+/// `program` reads litmus `text` whose first line is `C NAME` or, for [`Form::AArch64`], `AArch64 NAME`,
+/// followed by `(* ... *)` comments, the initial state, the threads and one final `exists`, `~exists`
+/// or `forall` line. A C text holds its state on one `{ NAME = INTEGER; ... }` line and each thread as
+/// a `Pn(...) {` line, one straight-line statement a line and a `}` line. An AArch64 text holds its
+/// state between a line that opens with `{` and the first line that ends with `}`, as
+/// `NAME=INTEGER;` items, each with an optional type word, and `N:REGISTER=VALUE;` items; its threads
+/// are the columns of a table whose first row is `P0 | P1 | ... ;` and whose cells each hold one
+/// straight-line instruction or nothing.
 /// It rejects a nested or unclosed comment, a brace in a comment, a `KEY=` prefix on a comment line
 /// after the comment's first line, `(*`, `*)`, `/*`, `*/` or `//` in the text behind the comments, and
 /// `<<` in the condition.
@@ -128,10 +159,17 @@ fn repr(line: &str) -> String {
 /// # Errors
 ///
 /// `program` returns the [`Unreadable`] of the first rule `text` breaks.
-pub fn program(text: &str) -> Result<Program, Unreadable> {
+pub fn program(text: &str, form: Form) -> Result<Program, Unreadable> {
     let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-    if !NAME_LINE.is_match(first) {
-        return refused("its first line is no `C NAME` line");
+    let (opening, rule) = match form {
+        Form::C => (&*NAME_LINE, "its first line is no `C NAME` line"),
+        Form::AArch64 => (
+            &*TABLE_NAME_LINE,
+            "its first line is no `AArch64 NAME` line",
+        ),
+    };
+    if !opening.is_match(first) {
+        return refused(rule);
     }
     let mut at = skip_space(rest, 0);
     while rest[at..].starts_with("(*") {
@@ -168,6 +206,36 @@ pub fn program(text: &str) -> Result<Program, Unreadable> {
         return refused("it holds a C comment");
     }
     let lines: Vec<String> = raw.iter().map(|line| compact(line)).collect();
+    let (state, threads, index) = match form {
+        Form::C => statements(&lines)?,
+        Form::AArch64 => table(&lines)?,
+    };
+    let Some(condition) = lines.get(index) else {
+        return refused("it has no condition line");
+    };
+    if index != lines.len() - 1 || !is_condition(condition) {
+        let part = match form {
+            Form::C => "thread header",
+            Form::AArch64 => "table row",
+        };
+        return refused(format!(
+            "{} is neither a {part} nor its one final `exists`, `~exists` or `forall` line",
+            repr(condition)
+        ));
+    }
+    if condition.contains("<<") {
+        return refused("its condition line holds a `<<` trailer");
+    }
+    Ok(Program {
+        state,
+        threads,
+        condition: condition.clone(),
+    })
+}
+
+/// `statements` returns the state line and the threads of a C text, and the index of the line after
+/// the last thread.
+fn statements(lines: &[String]) -> Result<(String, Vec<Thread>, usize), Unreadable> {
     if lines.first().is_none_or(|state| !STATE.is_match(state)) {
         return refused("its initial state is no single `{ NAME = INTEGER; ... }` line");
     }
@@ -179,7 +247,7 @@ pub fn program(text: &str) -> Result<Program, Unreadable> {
             return refused(format!("thread {name} has no closing `}}` line"));
         };
         let body = lines[index + 1..close].to_vec();
-        check_body(&name, &body)?;
+        check_body(&name, &body, Form::C)?;
         threads.push(Thread {
             name,
             header: lines[index].clone(),
@@ -187,38 +255,104 @@ pub fn program(text: &str) -> Result<Program, Unreadable> {
         });
         index = close + 1;
     }
-    let Some(condition) = lines.get(index) else {
-        return refused("it has no condition line");
-    };
-    if index != lines.len() - 1 || !is_condition(condition) {
-        return refused(format!(
-            "{} is neither a thread header nor its one final `exists`, `~exists` or `forall` line",
-            repr(condition)
-        ));
-    }
-    if condition.contains("<<") {
-        return refused("its condition line holds a `<<` trailer");
-    }
-    Ok(Program {
-        state: lines[0].clone(),
-        threads,
-        condition: condition.clone(),
-    })
+    Ok((lines[0].clone(), threads, index))
 }
 
-/// `check_body` rejects a line that holds `atomic_thread_fence` where [`is_fence`] fails on it, a
-/// nonempty line outside [`STATEMENT`] or opening with a control keyword, and a fence written twice
-/// within one run of adjacent fence lines, whose removed positions would be ambiguous.
-fn check_body(name: &str, body: &[String]) -> Result<(), Unreadable> {
+/// `table` returns the state block and the threads of an AArch64 text, and the index of the line
+/// after the last row. Each row ends with `;` and holds one cell for each thread, with `|` between
+/// two cells. `table` normalizes `x = -1;` and `x=-1;` to the same state.
+fn table(lines: &[String]) -> Result<(String, Vec<Thread>, usize), Unreadable> {
+    let block = "its initial state is no `{ ... }` block of `NAME=INTEGER;` and \
+                 `N:REGISTER=VALUE;` items";
+    let Some(close) = lines.iter().position(|line| line.ends_with('}')) else {
+        return refused(block);
+    };
+    let state = compact(&lines[..=close].join(" "));
+    if !TABLE_STATE.is_match(&state) {
+        return refused(block);
+    }
+    let state = state.replace("= -", "=-");
+    let names: Vec<String> = match lines.get(close + 1) {
+        Some(row) if TABLE_THREADS.is_match(row) => cells(row).map(str::to_owned).collect(),
+        _ => Vec::new(),
+    };
+    let numbered = (0..names.len()).map(|number| format!("P{number}"));
+    if names.is_empty() || !names.iter().cloned().eq(numbered) {
+        return refused("its table opens with no `P0 | P1 | ... ;` row of its threads in order");
+    }
+    let mut bodies: Vec<Vec<String>> = vec![Vec::new(); names.len()];
+    let mut index = close + 2;
+    while let Some(row) = lines.get(index).filter(|row| row.ends_with(';')) {
+        let row: Vec<&str> = cells(row).collect();
+        if row.len() != names.len() {
+            return refused(format!(
+                "a table row holds {} cells for {} threads",
+                row.len(),
+                names.len()
+            ));
+        }
+        for (body, cell) in bodies.iter_mut().zip(row) {
+            if !cell.is_empty() {
+                body.push(cell.to_owned());
+            }
+        }
+        index += 1;
+    }
+    let mut threads = Vec::new();
+    for (name, body) in names.into_iter().zip(bodies) {
+        check_body(&name, &body, Form::AArch64)?;
+        threads.push(Thread {
+            header: name.clone(),
+            name,
+            body,
+        });
+    }
+    Ok((state, threads, index))
+}
+
+fn cells(row: &str) -> impl Iterator<Item = &str> {
+    row.strip_suffix(';')
+        .unwrap_or(row)
+        .split('|')
+        .map(str::trim)
+}
+
+/// `check_body` rejects a fence written twice within one run of adjacent fence lines, whose removed
+/// positions would be ambiguous. For [`Form::C`] it rejects a line that holds `atomic_thread_fence`
+/// where [`is_fence`] fails on it, a nonempty line outside [`STATEMENT`] and one that opens with a
+/// control keyword. For [`Form::AArch64`], `check_body` requires each instruction cell to match
+/// [`INSTRUCTION`] with a mnemonic of [`MNEMONICS`], and each `DMB` cell to pass [`is_fence`].
+fn check_body(name: &str, body: &[String], form: Form) -> Result<(), Unreadable> {
     let mut run: Vec<&str> = Vec::new();
     for line in body.iter().map(String::as_str).chain([""]) {
         let fence = is_fence(line);
-        if line.contains("atomic_thread_fence") && !fence {
-            return refused(format!("thread {name} holds a fence that shares its line"));
+        let (holds_fence, straight, kind) = match form {
+            Form::C => (
+                line.contains("atomic_thread_fence"),
+                STATEMENT.is_match(line) && !is_control(line),
+                "statement",
+            ),
+            Form::AArch64 => {
+                let mnemonic = INSTRUCTION.captures(line).map(|found| found[1].to_owned());
+                (
+                    mnemonic.as_deref() == Some("DMB"),
+                    mnemonic.is_some_and(|mnemonic| MNEMONICS.contains(&mnemonic.as_str())),
+                    "instruction of DMB, LDR, LDRH, STR, STRH or STLRH",
+                )
+            }
+        };
+        if holds_fence && !fence {
+            return refused(match form {
+                Form::C => format!("thread {name} holds a fence that shares its line"),
+                Form::AArch64 => format!(
+                    "thread {name} holds {}, which is no `DMB OPTION` fence",
+                    repr(line)
+                ),
+            });
         }
-        if !line.is_empty() && (!STATEMENT.is_match(line) || is_control(line)) {
+        if !line.is_empty() && !straight {
             return refused(format!(
-                "thread {name} holds {}, which is no single straight-line statement",
+                "thread {name} holds {}, which is no single straight-line {kind}",
                 repr(line)
             ));
         }

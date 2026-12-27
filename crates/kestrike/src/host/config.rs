@@ -18,6 +18,7 @@
 //!   value's type.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
@@ -27,7 +28,9 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
-use crate::bind::{Mappings, named_volatile, overflow_uid, private_state_dir};
+use crate::bind::{
+    HeldDirectory, Mappings, named_volatile, opened_path, overflow_uid, private_state_dir,
+};
 use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
@@ -57,8 +60,9 @@ pub const RESERVATION_COMMANDS: u32 = 2;
 pub enum FileError {
     /// The path is not absolute.
     Relative,
-    /// Another user than root and the caller's can write a directory above the file, or retarget an entry the
-    /// path's resolution reads: the first such path, as [`private_state_dir`] returns it for the file's parent.
+    /// A directory above the file, or an entry that the resolution of its path reads, fails the rule of
+    /// [`private_state_dir`]: another user than root and the caller's can write or retarget it, it stands on a
+    /// file system of another type than the rule accepts, or it cannot be read. The path is the entry that failed.
     Above(PathBuf),
     /// The path's last component is a symbolic link, which the loader does not follow.
     Link,
@@ -98,11 +102,22 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     private_state_dir(above, user).map_err(FileError::Above)?;
     // An `O_PATH` open holds the name's file and runs no open of it, a device's driver least of all; on a final
     // link it holds the link itself.
-    let named = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(path)
+    let named =
+        opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(|_| FileError::Open)?;
+    read_named(&named, user)
+}
+
+/// `read_in` reads the entry `name` of `directory` under the file rules of [`read`]. The caller has already
+/// checked `directory` and its ancestors, so `read_in` resolves `name` relative to the checked `directory`.
+pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Vec<u8>, FileError> {
+    let user = user()?;
+    let named = directory
+        .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
         .map_err(|_| FileError::Open)?;
+    read_named(&named, user)
+}
+
+fn read_named(named: &fs::File, user: u32) -> Result<Vec<u8>, FileError> {
     let look = named.metadata().map_err(|_| FileError::Open)?;
     let kind = look.file_type();
     if kind.is_symlink() {
@@ -265,8 +280,8 @@ pub struct Config {
     /// The clock error the bounds were checked under, which they do not keep.
     pub clock_error_us: u64,
     pub periods: Periods,
-    /// The three sizing values are held to their type alone: their ranges are the storage constructors' to
-    /// refuse.
+    /// The loader accepts any `u64` for `volume_bytes`, `keys_max`, and `object_bytes`. The plan and storage
+    /// constructors enforce sizing limits.
     pub volume_bytes: u64,
     pub keys_max: u64,
     pub object_bytes: u64,

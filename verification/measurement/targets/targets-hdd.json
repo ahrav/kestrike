@@ -1,0 +1,945 @@
+{
+ "kind": "hdd",
+ "targets": [
+  {
+   "id": "hdd.hit-latency-p50",
+   "measure": "hit-latency-p50",
+   "unit": "ms",
+   "direction": "below",
+   "value": 2.9,
+   "noise_floor": 0.0987,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-5"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-6"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-7"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-8"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-9"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-10"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-11"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-13"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-16"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-5"
+    },
+    {
+     "copy": "evidence/cells/hdd-start/hdd-draft.json",
+     "sha256": "b541f441757a6310d4165e18233341b4ed21173cd375b64473c122e50f660e80"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "3ee085e767a230a548145f7bf06dc03d22facdab"
+    }
+   ]
+  },
+  {
+   "id": "hdd.hit-latency-p90",
+   "measure": "hit-latency-p90",
+   "unit": "ms",
+   "direction": "below",
+   "value": 26.39,
+   "noise_floor": 0.0599,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-5"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-6"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-7"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-8"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-9"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-10"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-11"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-13"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-16"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-5"
+    },
+    {
+     "copy": "evidence/cells/hdd-start/hdd-draft.json",
+     "sha256": "b541f441757a6310d4165e18233341b4ed21173cd375b64473c122e50f660e80"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "3ee085e767a230a548145f7bf06dc03d22facdab"
+    }
+   ]
+  },
+  {
+   "id": "hdd.hit-latency-p99",
+   "measure": "hit-latency-p99",
+   "unit": "ms",
+   "direction": "below",
+   "value": 28.27,
+   "noise_floor": 0.513,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-5"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-6"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-7"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-8"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-9"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-10"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-11"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-13"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-16"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-5"
+    },
+    {
+     "copy": "evidence/cells/hdd-start/hdd-draft.json",
+     "sha256": "b541f441757a6310d4165e18233341b4ed21173cd375b64473c122e50f660e80"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "3ee085e767a230a548145f7bf06dc03d22facdab"
+    }
+   ]
+  },
+  {
+   "id": "hdd.hit-latency-large-p99",
+   "measure": "hit-latency-large-p99",
+   "unit": "ms",
+   "direction": "below",
+   "value": 18.36,
+   "noise_floor": 0.188,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-5"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-6"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-7"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-8"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-9"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-10"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-11"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-13"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-16"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-5"
+    },
+    {
+     "copy": "evidence/cells/hdd-start/hdd-draft.json",
+     "sha256": "b541f441757a6310d4165e18233341b4ed21173cd375b64473c122e50f660e80"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "3ee085e767a230a548145f7bf06dc03d22facdab"
+    }
+   ]
+  },
+  {
+   "id": "hdd.fill-latency-p99",
+   "measure": "fill-latency-p99",
+   "unit": "ms",
+   "direction": "below",
+   "value": 5.989,
+   "noise_floor": 0.0188,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-5"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-6"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-7"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-8"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-9"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-10"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-11"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-13"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-16"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-5"
+    },
+    {
+     "copy": "evidence/cells/hdd-start/hdd-draft.json",
+     "sha256": "b541f441757a6310d4165e18233341b4ed21173cd375b64473c122e50f660e80"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "3ee085e767a230a548145f7bf06dc03d22facdab"
+    }
+   ]
+  },
+  {
+   "id": "hdd.hit-throughput",
+   "measure": "hit-throughput",
+   "unit": "bytes/s",
+   "direction": "above",
+   "value": 6931000,
+   "noise_floor": 16400,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-5"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-6"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-7"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-8"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-9"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-10"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-11"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-13"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-16"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-5"
+    },
+    {
+     "copy": "evidence/cells/hdd-start/hdd-draft.json",
+     "sha256": "b541f441757a6310d4165e18233341b4ed21173cd375b64473c122e50f660e80"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "3ee085e767a230a548145f7bf06dc03d22facdab"
+    }
+   ]
+  },
+  {
+   "id": "hdd.fill-throughput",
+   "measure": "fill-throughput",
+   "unit": "bytes/s",
+   "direction": "above",
+   "value": 193300000,
+   "noise_floor": 764000,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "device",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-5"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-6"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-7"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-8"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-9"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-10"
+    },
+    {
+     "copy": "evidence/cells/hdd-start/hdd-draft.json",
+     "sha256": "b541f441757a6310d4165e18233341b4ed21173cd375b64473c122e50f660e80"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "`hdd`: one positioning of the disk a hit, and what the cache adds today",
+     "blob": "3ee085e767a230a548145f7bf06dc03d22facdab"
+    }
+   ]
+  },
+  {
+   "id": "hdd.first-recovered-hit",
+   "measure": "first-recovered-hit",
+   "unit": "s",
+   "direction": "below",
+   "value": 15,
+   "noise_floor": 0.318,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "cache",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-5"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-6"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-7"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-8"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-9"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-10"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-11"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-13"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-16"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-5"
+    },
+    {
+     "copy": "evidence/cells/hdd-start/hdd-draft.json",
+     "sha256": "b541f441757a6310d4165e18233341b4ed21173cd375b64473c122e50f660e80"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "3ee085e767a230a548145f7bf06dc03d22facdab"
+    }
+   ]
+  },
+  {
+   "id": "hdd.origin-load",
+   "measure": "origin-load",
+   "unit": "requests",
+   "direction": "below",
+   "value": 1,
+   "noise_floor": 0.5,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "cache",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-5"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-6"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-7"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-8"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-9"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-10"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-11"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-13"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-hdd-closest-16"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-ebs-3-5"
+    },
+    {
+     "copy": "evidence/cells/hdd-start/hdd-draft.json",
+     "sha256": "b541f441757a6310d4165e18233341b4ed21173cd375b64473c122e50f660e80"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "3ee085e767a230a548145f7bf06dc03d22facdab"
+    }
+   ]
+  },
+  {
+   "id": "hdd.refill-time",
+   "measure": "refill-time",
+   "unit": "s",
+   "direction": "below",
+   "value": 145.2,
+   "noise_floor": 0.709,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-3"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-4"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-5"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-6"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-7"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-8"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-9"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "hdd-start-10"
+    },
+    {
+     "copy": "evidence/cells/hdd-start/hdd-draft.json",
+     "sha256": "b541f441757a6310d4165e18233341b4ed21173cd375b64473c122e50f660e80"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "`hdd`: one positioning of the disk a hit, and what the cache adds today",
+     "blob": "3ee085e767a230a548145f7bf06dc03d22facdab"
+    }
+   ]
+  }
+ ]
+}

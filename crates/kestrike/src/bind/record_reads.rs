@@ -129,14 +129,23 @@ pub fn record_reads(
         Err(error) => return said(out, &format!("record: refused: the caller's user: {error}")),
     };
     let walked = Trusted::read(owner)
-        .map_err(|_| dir.to_owned())
+        .map_err(|_| (dir.to_owned(), None))
         .and_then(|owners| match owners.canonical(dir) {
             Ok(_) => Ok(owners),
-            Err(refused) => Err(refused.path),
+            Err(refused) => Err((refused.path, refused.cause)),
         });
     let owners = match walked {
         Ok(owners) => owners,
-        Err(path) => {
+        Err((path, Some(cause))) => {
+            return said(
+                out,
+                &format!(
+                    "record: refused: {path:?} could not be examined: {}",
+                    one_line(&cause.to_string())
+                ),
+            );
+        }
+        Err((path, None)) => {
             return said(
                 out,
                 &format!(

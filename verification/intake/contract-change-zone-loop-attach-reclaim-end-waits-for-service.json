@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-end-waits-for-service",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim gains SERVED-END: the end of a lost, draining or retired host's attach whose enrolled pair the record holds waits until the record's owner reads live with its report entry of the active volume serving at the record's tenure. A draining slot host whose end waits yields its slot. The capacity end is exempt, counts the ended pair's place only where the owner serves, and the clause states its cost. The clause on the first standby record beside an unbound entry of a host in another zone states what the loop does: both writes read every row of the directory. The takeover fence's clause adds what the End refuses for the instance it binds, and states how an End that commits inside a planned transfer ends with three hosts and with two, that the fence needs a loop that reads the standby's report, and that the ended entry's alarm repeats on every tick. The reference names the runs behind these clauses. No other clause changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in the clauses that begin \"SERVED-END\", \"the first standby record and the End of an unbound entry\" and \"an End of the fence that commits between\". failover::zone_loop::tests::unserved_end::a_former_owner_s_attach_stays_live_until_the_transfer_s_target_serves_and_is_detached_behind_it drives the transfer's store write, the loop's ticks and the target's restart, and fails without the wait, where the restart refuses RecordedHolder. failover::zone_loop::tests::survey::a_paired_attach_of_a_host_in_no_role_ends_only_while_the_records_owner_serves holds each clause of the rule at the plan, and failover::zone_loop::tests::survey::the_capacity_end_leaves_the_owners_service_out_and_counts_a_pair_place_only_where_it_serves holds the exemption."
+  }
+}

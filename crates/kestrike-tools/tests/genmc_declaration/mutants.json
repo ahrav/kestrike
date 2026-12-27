@@ -1161,7 +1161,7 @@
      "file": "crates/kestrike/src/storage/reserve.rs",
      "replacements": [
       [
-       "!(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_FAILED),\n        Ordering::Relaxed,",
+       "!(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS),\n        Ordering::Relaxed,",
        "!(FLAGS | VISITED | STATE | POLICY | MARKER),\n        Ordering::Relaxed,"
       ]
      ]
@@ -1171,7 +1171,7 @@
      "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
      "replacements": [
       [
-       "slot_word.fetch_and(\n        !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_FAILED),",
+       "slot_word.fetch_and(\n        !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS),",
        "slot_word.fetch_and(\n        !(FLAGS | VISITED | STATE | POLICY | MARKER),"
       ]
      ]
@@ -1181,7 +1181,7 @@
      "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
      "replacements": [
       [
-       "slot_word.fetch_and(\n        !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_FAILED),\n        Ordering::Relaxed,\n    )",
+       "slot_word.fetch_and(\n        !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS),\n        Ordering::Relaxed,\n    )",
        "slot_word.swap(INCARNATION & 1, Ordering::Relaxed)"
       ]
      ]
@@ -1191,8 +1191,8 @@
      "file": "verification/genmc/packages/kernels/src/grace_kernel.rs",
      "replacements": [
       [
-       "    let previous = slot_word.fetch_and(\n        !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_FAILED),\n        Ordering::Relaxed,\n    );\n",
-       "    // slot_word.fetch_and(!(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_FAILED), Ordering::Relaxed);\n    /* slot_word.fetch_and(!(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_FAILED), Ordering::Relaxed); */\n    let previous = slot_word.swap(1, Ordering::Relaxed);\n"
+       "    let previous = slot_word.fetch_and(\n        !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS),\n        Ordering::Relaxed,\n    );\n",
+       "    // slot_word.fetch_and(!(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS), Ordering::Relaxed);\n    /* slot_word.fetch_and(!(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS), Ordering::Relaxed); */\n    let previous = slot_word.swap(1, Ordering::Relaxed);\n"
       ]
      ]
     }

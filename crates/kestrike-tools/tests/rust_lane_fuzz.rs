@@ -17,7 +17,9 @@ use crate::fis_support::member;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::executable;
 use crate::rust_lane::{Lane, cancelled_workflow_pins};
+use crate::rust_lane_hosts::lane_copy;
 use crate::rust_lane_loom::{library_test_units, record_lines};
+use crate::rust_lane_text::function;
 
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -75,6 +77,9 @@ struct Answers {
     smoke: bool,
     /// A supplied worker sets its own statuses; `worker_exit` and `fuzz_exit` configure the default.
     worker: Option<&'static str>,
+    /// The lane runs a copy of its script whose step `doctests` starts no command. A lane takes one
+    /// such campaign: the copy stands in a directory that the campaign makes.
+    without_doctests: bool,
 }
 
 /// A missing build record returns an empty string. Each campaign uses the caller's evidence
@@ -129,7 +134,25 @@ esac
     );
     let record = lane.path("campaign-build-env.txt");
     let word = if answers.smoke { "fuzz-smoke" } else { "fuzz" };
-    let mut command = lane.lane(top(), Path::new("scripts/rust-lane.sh"), &[word]);
+    // The copy stands in the lane's directory and reads the checkout from the working directory, as
+    // the script does; `:` in the place of the step's opening words takes the step's command as its
+    // arguments and runs nothing.
+    let script = if answers.without_doctests {
+        let committed = fs::read_to_string(top().join("scripts/rust-lane.sh")).unwrap();
+        let step = "  step doctests deadline ";
+        let live = |line: &&str| line.starts_with(step);
+        assert!(
+            committed.matches(step).count() == 1
+                && function(&committed, "fuzz").lines().filter(live).count() == 1,
+            "premise: the lane script holds the step doctests once, on a line of the function fuzz"
+        );
+        let root = lane.path("root");
+        lane_copy(&root, &[(step, "  : ")]);
+        root.join("scripts/rust-lane.sh")
+    } else {
+        "scripts/rust-lane.sh".into()
+    };
+    let mut command = lane.lane(top(), &script, &[word]);
     command
         .envs(env.iter().copied())
         .env("STUB_RUN", run)
@@ -216,9 +239,9 @@ fn a_worker_target_credits_only_with_a_generated_pass() {
 /// target directory, whose name ends in `-fuzz`: the directory the lane holds ahead of
 /// `target_dir fuzz` carries no suffix. A failing run ends the lane ahead of the frame run, behind
 /// the pins' record and the seeds-only `fuzz.json`. A pull request runs `fuzz-smoke` and the
-/// schedule runs `fuzz`, so the case holds the step in both.
-#[test]
-fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run() {
+/// schedule runs `fuzz`, so the case holds the step in both. With `without_doctests` a lane runs from
+/// a copy of its script whose step starts no command.
+fn a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(without_doctests: bool) {
     for smoke in [false, true] {
         let doctests = |lane: &Lane, doctests_exit| {
             campaign(
@@ -226,6 +249,7 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
                 Answers {
                     doctests_exit,
                     smoke,
+                    without_doctests,
                     ..Default::default()
                 },
                 &[
@@ -236,16 +260,23 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
         };
         let lane = Lane::new();
         let (step, recorded) = doctests(&lane, 101);
-        assert_eq!(step.code, Some(1), "smoke={smoke}: {step:?}");
         let took = step
             .stdout
             .lines()
             .find(|line| line.starts_with("doctests took "))
-            .unwrap_or_else(|| panic!("smoke={smoke}: the step states no seconds: {step:?}"));
+            .unwrap_or_else(|| {
+                let called = lane.path("doctests-call.txt").exists();
+                let framed = lane.path("frame-args.txt").exists();
+                panic!(
+                    "smoke={smoke}: the step states no seconds, with a doctest call recorded: {called} and \
+                     the frame run started: {framed}: {step:?}"
+                )
+            });
         assert!(
             took.ends_with(" s of its 6m deadline"),
             "smoke={smoke}: {took:?}"
         );
+        assert_eq!(step.code, Some(1), "smoke={smoke}: {step:?}");
         assert_eq!(
             newlines(lane.read("doctests-call.txt")),
             "+nightly-2026-07-27\ntest\n--locked\n--doc\n-p\nkestrike\n-p\ncampaign-supervisor\n-p\nkestrike-reconciler\n-p\nkestrike-aws\n",
@@ -284,6 +315,25 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
             "smoke={smoke}, doctests_exit=0: {step:?}"
         );
     }
+}
+
+#[test]
+fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run() {
+    a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(false);
+}
+
+/// The planted mutation: the lane's text with a command that does nothing in the place of its step
+/// `doctests`. The copy starts no doctest run, so the failing run that the stand-in Cargo holds ready
+/// ends no lane: the lane `fuzz` records no doctest call, goes on to its frame run and prints no line
+/// of the step's seconds. The assertion of
+/// [`a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run`] on the step's line fails with
+/// both facts.
+#[test]
+#[should_panic(
+    expected = "smoke=false: the step states no seconds, with a doctest call recorded: false and the frame run started: true: "
+)]
+fn negative_control_a_lane_script_without_its_doctest_step_runs_on_behind_a_failing_doctest_run() {
+    a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(true);
 }
 
 /// A fuzz lane's receipt reads `fuzz.json` and `exit.txt` of the evidence. The doctest step stands

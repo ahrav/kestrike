@@ -272,7 +272,7 @@ fn restart_refusals_read_their_check_store_class_and_next_step() {
 
 /// When a fresh refusal requests a flip, the report names the flip as the next step. Without a flip, a refusal of
 /// `Restart` or one after the acknowledged bump names the same-host restart, and each refusal before the bump names
-/// a stop. `Superseded` names a stop too, directly and under a failed retention release: its Confirm reread showed
+/// a stop. `Superseded` names a stop too, directly and under a failed retention: its Confirm reread showed
 /// the shard record naming another tenure or active volume, so the next start runs no same-host restart of this
 /// volume. A coverage page fenced by a later tenure's activated session shows the same and names a stop, while a
 /// fence above the own session that no tenure can activate (an exhausted generation, a candidate epoch) is page
@@ -288,7 +288,6 @@ fn fresh_refusals_read_their_check_store_class_and_next_step() {
         "Acquire",
         "Report",
         "NotSole",
-        "Hold",
         "Write",
         "Read",
         "Activation",
@@ -297,7 +296,6 @@ fn fresh_refusals_read_their_check_store_class_and_next_step() {
         "Fencing",
         "Fence",
         "UnresolvedPage",
-        "Release",
         "Retention",
     ];
     let target = Target::of(&shard_record(0));
@@ -517,6 +515,8 @@ fn the_status_counts_attempts_and_keeps_the_last_outcome() {
         last: None,
         fell_back: None,
         dropped: None,
+        refusals: 0,
+        barrier: None,
     };
     full.start(RecoveryKind::Takeover, 0);
     let saturated = full.recovery(0);
@@ -575,6 +575,13 @@ fn each_check_variant_reads_the_label_of_its_name() {
         ];
         assert_eq!(carriers, [3, 3, 6], "rows carrying a store error");
     }
+    for (check, _) in crate::failover::single_reach::tests::single_exit_samples() {
+        let refused = crate::failover::single_reach::Refused {
+            check,
+            recovery: None,
+        };
+        labels.push(RecoveryRefusal::of_single_reach(&refused, RecoveryNext::Stop).check);
+    }
     for label in super::super::CHECKS {
         assert!(labels.contains(label), "{label:?} has no producing check");
     }
@@ -626,6 +633,15 @@ fn each_check_variant_reads_the_label_of_its_name() {
             "a record past the last LSN reads records and stops"
         );
     }
+    let unvetted = RecoveryRefusal::from(&takeover::Refused {
+        check: takeover::Check::Unvetted("the caller's reason".to_owned()),
+        recovery: None,
+    });
+    assert_eq!(
+        (unvetted.check, unvetted.next, unvetted.store),
+        (RecoveryCheck::Records, RecoveryNext::Stop, None),
+        "a takeover whose vetting step refused its records reads as a record of another reach does"
+    );
 }
 
 fn census<C: core::fmt::Debug>(
@@ -672,6 +688,7 @@ fn restart_checks(
         (restart::Check::Deposed, None),
         (restart::Check::RecordedHolder, None),
         (restart::Check::Unheld, None),
+        (restart::Check::Unfenced, None),
         (restart::Check::Fresh, None),
         (restart::Check::Volume(Trigger::Activation), None),
         (
@@ -811,7 +828,6 @@ fn fresh_checks(
             fresh::Check::NotSole(crate::failover::evidence::NotSole::Excess),
             None,
         ),
-        (fresh::Check::Hold(admission), None),
         (fresh::Check::Write(failed), None),
         (fresh::Check::Read(failed), None),
         (
@@ -832,7 +848,6 @@ fn fresh_checks(
         (fresh::Check::Fence(Withdraw::Malformed { page: 0 }), None),
         (fresh::Check::Fence(Withdraw::Unpaired), None),
         (fresh::Check::UnresolvedPage { page: 0 }, None),
-        (fresh::Check::Release(admission), None),
         (
             fresh::Check::Retention {
                 original: Box::new(fresh::Check::Confirm(store)),
@@ -979,6 +994,7 @@ fn each_single_reach_check_reports_its_label_and_store_class() {
             C::Records(_) => (RecoveryCheck::Records, Some(StoreClass::Unavailable)),
             C::Deposed => (RecoveryCheck::Deposed, None),
             C::Reach(_) | C::PastLimit(_) => (RecoveryCheck::Records, None),
+            C::Window(_) => (RecoveryCheck::Window, None),
             C::Fresh => (RecoveryCheck::Fresh, None),
             C::Restart => (RecoveryCheck::Restart, None),
             C::Volume(_) | C::AttachPending => (RecoveryCheck::Volume, None),
@@ -1164,9 +1180,29 @@ fn a_cold_fallback_record_holds_saved_or_limit_and_a_clock_cause_records_none() 
         let mut status = RecoveryStatus::NO_ATTEMPT;
         status.fell_back(recorded.refusal, cause, target);
         assert_eq!(status.fallen_back(), Some(recorded), "{cause:?}");
+        let behind = Target {
+            attempts: target.attempts + 1,
+            ..target
+        };
+        status.acknowledge(&sealed(behind, recorded));
         let kept = status;
-        status.fell_back(LoadRefusal::Unrestorable, LoadCause::Clock, target);
+        let later = Target {
+            attempts: target.attempts + 2,
+            ..target
+        };
+        status.fell_back(LoadRefusal::Unrestorable, LoadCause::Clock, later);
         assert_eq!(status, kept, "{cause:?}: a clock recording changes nothing");
+        assert_eq!(
+            status.fallen_back_behind(behind),
+            Some(recorded),
+            "{cause:?}: the drop target stands"
+        );
+        status.start(RecoveryKind::Restart, 40);
+        assert_eq!(
+            status.fallen_back(),
+            None,
+            "{cause:?}: the acknowledgment stands"
+        );
         let open = cold_entry(target, Some(recorded));
         assert_eq!(open.fell_back(), Some(recorded), "{cause:?}");
     }

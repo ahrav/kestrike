@@ -75,7 +75,11 @@
 //! and stand in a production file. `check` gives the lister the file's text with each byte
 //! sequence that is no UTF-8 replaced by U+FFFD, and refuses a Rust file whose text, so decoded,
 //! does not parse. `check` reads Rust sources alone and starts no interpreter. It judges the path
-//! and the symbol of such a source in one order: a path or a symbol that is no filled text is
+//! and the symbol of such a source in one order, which begins behind the check of the source's
+//! keys and, for a campaign, of its computation: a source with a path and no `symbol` key is
+//! refused there, a producer with `a producer names other keys than a path and a symbol` and a
+//! campaign with `a campaign source names no computation or more than one anchor`. In that order
+//! a path or a symbol that is no filled text is
 //! refused first, with `names no path and symbol`; then a symbol that has no declaration's or
 //! variant's form; then a cited path that ends in `.py`, with `source <path> is a Python file, and
 //! this check reads Rust sources alone`, whatever the file holds and whether or not it exists;

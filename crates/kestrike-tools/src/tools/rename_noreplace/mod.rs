@@ -1,5 +1,6 @@
-//! `rename-noreplace FROM TO` renames `FROM` to `TO` by one `renameat2` call with the flag
-//! `RENAME_NOREPLACE`, its only call that changes a directory. It exits 0 where that call renamed,
+//! `rename-noreplace FROM TO` renames `FROM` to `TO` by one `renameat2` system call with the flag
+//! `RENAME_NOREPLACE`, its only call that changes a directory. It invokes the system call by its
+//! number through the C library's `syscall`. It exits 0 where that call renamed,
 //! 1 when `renameat2` reports `EEXIST`, and 2 for a usage error and every other error, a kernel or
 //! file system that refuses the flag included. On exit 1 or 2, the command attempts to write one
 //! diagnostic to standard error.
@@ -35,15 +36,24 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     else {
         return said(format!("{shown}: a path holds a NUL byte"), 2);
     };
-    // SAFETY: `source` and `target` are NUL-terminated strings that outlive the call, and
-    // `AT_FDCWD` resolves each relative path from the working directory.
+    type Word = libc::c_long;
+    let (cwd, flags, unused): (Word, Word, Word) = (
+        Word::from(libc::AT_FDCWD),
+        libc::RENAME_NOREPLACE as Word,
+        0,
+    );
+    // SAFETY: `source` and `target` are NUL-terminated strings that live until the call returns,
+    // and `AT_FDCWD` resolves each relative path from the working directory. musl's `syscall`
+    // reads six words behind the number, and the kernel's `renameat2` reads the first five.
     let status = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            source.as_ptr(),
-            libc::AT_FDCWD,
-            target.as_ptr(),
-            libc::RENAME_NOREPLACE,
+        libc::syscall(
+            libc::SYS_renameat2,
+            cwd,
+            source.as_ptr() as Word,
+            cwd,
+            target.as_ptr() as Word,
+            flags,
+            unused,
         )
     };
     if status == 0 {

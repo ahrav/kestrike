@@ -9,11 +9,13 @@ use kestrike_tools::json::Value;
 
 use crate::pre_push_checks::push::{Run, top};
 
-use crate::rust_lane::Lane;
 use crate::rust_lane::receipt::{credit, items, member, parsed, string, words};
+use crate::rust_lane::{LIMIT, Lane};
 use crate::rust_lane_asan_qemu::install_unsanitized;
 use crate::rust_lane_hosts::{new_dir, new_file};
 use crate::rust_lane_workflows::workflow::read;
+
+const STEP: Duration = Duration::from_secs(120);
 
 static FIXTURES: LazyLock<Value> = LazyLock::new(|| parsed(include_str!("fixtures.json")));
 static WITNESSES: LazyLock<Vec<String>> = LazyLock::new(|| {
@@ -211,17 +213,18 @@ impl<'a> Fixture<'a> {
             .env("STUB_RUN_EXIT", exit.to_string())
             .env("STUB_ENV", lane.path("cargo-calls.txt"))
             .env("STUB_ENV_DUMP", lane.path("cargo-env.txt"));
-        let step = lane.run_within(command, Duration::from_secs(120));
+        let step = lane.run_at_work(command, STEP);
         (step, credit(lane, self.job))
     }
 
     pub(super) fn summary(&self) -> String {
         let lane = &self.lane;
-        let step = lane.run(lane.lane(
+        let command = lane.lane(
             lane.dir(),
             Path::new("scripts/rust-lane.sh"),
             &["summary", self.job],
-        ));
+        );
+        let step = lane.run_at_work(command, LIMIT);
         assert_eq!(step.code, Some(0), "{step:?}");
         lane.read("summary.md")
     }

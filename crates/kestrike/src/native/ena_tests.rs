@@ -13,9 +13,9 @@ use super::burst::{Port, PortCounts};
 use super::dataplane::{StopFailure, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
-    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, RESET_CAUSES,
-    Written, all_found, counted, each_found, errno_of, holds_frame, llq, on_reset, qualify,
-    received, reset_due, resolved, rx_ring_for, uncertain,
+    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, PortReading,
+    RESET_CAUSES, Unclosed, Written, all_found, counted, each_found, errno_of, holds_frame, llq,
+    on_reset, qualify, received, reset_due, resolved, rx_ring_for, uncertain,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -56,7 +56,7 @@ fn only_a_started_port_stops_on_drop() {
     ));
     assert_eq!(never_started.command(), COMMAND, "bus mastering stays on");
 
-    let started = Dir::new(COMMAND, None);
+    let started = Dir::new(COMMAND, Some(false));
     drop(EnaPort::detached(
         Function::file_backed(&started.0).unwrap(),
         Some(ptr::NonNull::dangling()),
@@ -88,10 +88,96 @@ fn close_requires_the_leasing_registrations_undo_proof() {
         std::sync::Arc::new(Quiet),
     );
     let other_undone = other.unregister(&watchdog()).unwrap();
-    let (port, error) = *port.close(&other_undone).unwrap_err();
-    assert_eq!(error, PortError::State);
+    let refused = port.close(&other_undone).unwrap_err();
+    assert_eq!(refused.error(), PortError::State);
+    let Unclosed::Refused(port) = refused else {
+        panic!("a refused close hands the port back");
+    };
     let own_undone = own.unregister(&watchdog()).unwrap();
     assert!(port.close(&own_undone).is_ok());
+}
+
+/// Close requires a successful stop and the port's own registration undo proof. A failed precondition returns the port in [`Unclosed::Refused`] with `PortError::State` before driver dispatch. An admitted close calls the driver once: zero yields `Ok`; any nonzero `status` yields [`Unclosed::Failed`] with `PortError::Native("close", status)`.
+#[test]
+fn close_returns_its_driver_s_failure() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let registration = ready(&env, &arena);
+    let id = registration.id();
+    let dir = Dir::new(0x0402, Some(false));
+    let calls = Rc::new(Cell::new(0_u32));
+    let port = |stopped, status: c_int| {
+        let function = Function::file_backed(&dir.0).unwrap();
+        let calls = Rc::clone(&calls);
+        EnaPort::detached(function, None, id, stopped, Arc::new(Quiet)).driver_close(move || {
+            calls.set(calls.get() + 1);
+            status
+        })
+    };
+    let undone = registration.unregister(&watchdog()).unwrap();
+    let failing = [-libc::ENXIO, 1, -1, c_int::MIN, c_int::MAX];
+    for (asked, status) in (1..).zip(failing) {
+        let failed = port(true, status).close(&undone).unwrap_err();
+        assert!(matches!(failed, Unclosed::Failed(_)), "the close failed");
+        assert_eq!(failed.error(), PortError::Native("close", status));
+        assert_eq!(calls.get(), asked, "an admitted close asks once");
+    }
+    assert!(port(true, 0).close(&undone).is_ok());
+    assert_eq!(calls.get(), 6, "an admitted close asks once");
+    let other = ready(&env, &arena).unregister(&watchdog()).unwrap();
+    let mut lost = port(false, 1).driver_stop(|_| -libc::EIO);
+    Port::stop(&mut lost).expect_err("a failed driver stop proves no stop");
+    for (refused, proof) in [
+        (port(false, -libc::ENXIO), &undone),
+        (lost, &undone),
+        (port(true, 1), &other),
+    ] {
+        let refused = refused.close(proof).unwrap_err();
+        assert!(matches!(refused, Unclosed::Refused(_)), "the port is back");
+        assert_eq!(refused.error(), PortError::State);
+        assert_eq!(calls.get(), 6, "a refused close asks no driver");
+    }
+}
+
+/// A strong count of 1 for `calls` while `failed` is alive shows that `port.close` released the driver's `Rc`.
+#[test]
+fn a_failed_driver_close_releases_the_port_s_driver() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let registration = ready(&env, &arena);
+    let dir = Dir::new(0x0402, None);
+    let function = Function::file_backed(&dir.0).unwrap();
+    let calls = Rc::new(Cell::new(0_u32));
+    let asked = Rc::clone(&calls);
+    let port = EnaPort::detached(function, None, registration.id(), true, Arc::new(Quiet))
+        .driver_close(move || {
+            asked.set(asked.get() + 1);
+            -libc::ENXIO
+        });
+    assert_eq!(Rc::strong_count(&calls), 2, "the port owns its driver");
+    let undone = registration.unregister(&watchdog()).unwrap();
+    let failed = port.close(&undone).expect_err("the driver's close failed");
+    let (asks, owners) = (calls.get(), Rc::strong_count(&calls));
+    assert_eq!((asks, owners), (1, 1), "one ask, and the driver released");
+    drop(failed);
+}
+
+/// The native driver's close returns the native close's own status. A detached port's ID names no port of the native layer, and the pinned ethdev library's source states both returns for such an ID: `rte_eth_dev_callback_unregister` returns `-EINVAL` and `rte_eth_dev_close` returns `-ENODEV`. The case reads the unregistration's return itself, so it fails where the two stop differing. The close then returns a native error that names the step `close` and `-ENODEV`: the close's status, and neither the unregistration's nor zero. No environment starts and no device is reached.
+#[test]
+fn a_native_close_returns_the_close_s_own_status_and_not_the_unregistration_s() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let registration = ready(&env, &arena);
+    let dir = Dir::new(0x0402, None);
+    let function = Function::file_backed(&dir.0).unwrap();
+    let port = EnaPort::detached(function, None, registration.id(), true, Arc::new(Quiet));
+    let undone = registration.unregister(&watchdog()).unwrap();
+    let reset = sys::rte_eth_event_type_RTE_ETH_EVENT_INTR_RESET;
+    // SAFETY: the call checks the port ID ahead of the callback's list and returns for `u16::MAX`, which names no port.
+    let unregistered = unsafe {
+        sys::rte_eth_dev_callback_unregister(u16::MAX, reset, Some(on_reset), ptr::null_mut())
+    };
+    assert_eq!(unregistered, -libc::EINVAL, "the unregistration's refusal");
+    let refused = port.native_driver().close(&undone);
+    let failed = refused.expect_err("the native close refuses the ID");
+    assert_eq!(failed.error(), PortError::Native("close", -libc::ENODEV));
 }
 
 fn leased_port(
@@ -114,7 +200,7 @@ fn leased_port(
 fn a_stop_proven_within_its_watchdog_certifies() {
     let (env, arena) = (Environment::detached(), new_arena());
     let mut registration = ready(&env, &arena);
-    let dir = Dir::new(0x0406, None);
+    let dir = Dir::new(0x0406, Some(false));
     let supervisor = Arc::new(Recorder::new());
     let mut port = leased_port(&dir, &mut registration, Arc::clone(&supervisor));
     let deadline = Watchdog::arm(Duration::from_secs(60), supervisor.clone()).unwrap();
@@ -130,7 +216,7 @@ fn a_stop_proven_within_its_watchdog_certifies() {
 fn a_stop_returning_after_its_watchdog_expired_is_late() {
     let (env, arena) = (Environment::detached(), new_arena());
     let mut registration = ready(&env, &arena);
-    let dir = Dir::new(0x0406, None);
+    let dir = Dir::new(0x0406, Some(false));
     let supervisor = Arc::new(Recorder::new());
     let mut port = leased_port(&dir, &mut registration, Arc::clone(&supervisor));
     let deadline = Watchdog::arm(Duration::ZERO, supervisor.clone()).unwrap();
@@ -204,7 +290,7 @@ fn expected(rc: i32) -> StopOutcome {
 fn stop_twice(first: i32, retry: i32) -> StopOutcome {
     let (env, arena) = (Environment::detached(), new_arena());
     let mut registration = ready(&env, &arena);
-    let dir = Dir::new(0x0406, None);
+    let dir = Dir::new(0x0406, Some(false));
     let supervisor = Arc::new(Recorder::new());
     let lease = registration.device_attached();
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -288,7 +374,7 @@ fn a_proven_stop_is_not_repeated_over_a_function_that_stopped_reading_back() {
     for repeat in [false, true] {
         let (env, arena) = (Environment::detached(), new_arena());
         let mut registration = ready(&env, &arena);
-        let dir = Dir::new(0x0406, None);
+        let dir = Dir::new(0x0406, Some(false));
         let supervisor = Arc::new(Recorder::new());
         let lease = registration.device_attached();
         let mut port = EnaPort::detached(
@@ -584,7 +670,7 @@ fn a_configured_or_stopped_port_answers_a_transmit_cleanup_with_zero() {
     }
 }
 
-/// An existing claim makes `attach` return `State` before the port lookup would return `Identity` for this BDF.
+/// An existing claim makes `attach` return `State` before the port lookup would return `Identity` for this BDF. The attach hands out what its own reading of the port shows: no port where the lookup finds none, and nothing where it refused ahead of its reading.
 #[test]
 fn attach_refuses_an_address_a_live_port_holds() {
     // Concurrent tests must leave this BDF free so a competing claim cannot mask the expected `Identity` error.
@@ -596,23 +682,37 @@ fn attach_refuses_an_address_a_live_port_holds() {
         mac: [0; 6],
         rx_buffers: 0,
     };
-    let mut attach =
-        || EnaPort::attach(&env, &mut registration, &host, BDF, config, Arc::new(Quiet)).map(drop);
+    let mut attach = |read: &mut PortReading| {
+        let quiet = Arc::new(Quiet);
+        EnaPort::attach(&env, &mut registration, &host, BDF, config, quiet, read).map(drop)
+    };
+    let mut read = PortReading::Failed;
     assert_eq!(
-        attach(),
+        attach(&mut read),
         Err(PortError::Identity),
         "the lookup finds no port"
     );
     assert_eq!(
-        attach(),
+        read,
+        PortReading::Absent,
+        "a lookup that finds no port reads as no port at the address"
+    );
+    assert_eq!(
+        attach(&mut read),
         Err(PortError::Identity),
         "a failed attach ends its claim"
     );
     let held = PortClaim::take(BDF).expect("the address is free");
+    let mut unread = PortReading::Failed;
     assert_eq!(
-        attach(),
+        attach(&mut unread),
         Err(PortError::State),
         "a claimed address is refused"
+    );
+    assert_eq!(
+        unread,
+        PortReading::Failed,
+        "a refusal ahead of the reading leaves the reading as it stood"
     );
     assert!(
         PortClaim::take(BDF).is_none(),
@@ -620,7 +720,7 @@ fn attach_refuses_an_address_a_live_port_holds() {
     );
     drop(held);
     assert_eq!(
-        attach(),
+        attach(&mut read),
         Err(PortError::Identity),
         "a dropped claim frees the address"
     );
@@ -681,7 +781,7 @@ fn a_receive_burst_keeps_every_written_packet_and_flags_an_undercounted_return()
 }
 
 /// A detached port over `dir`, leased from `registration`, holding a receive pool as `start` leaves it, stopped when `stopped`, whose driver stop returns zero.
-fn restartable(
+pub(super) fn restartable(
     dir: &Dir,
     registration: &mut ArenaRegistration<'_>,
     stopped: bool,
@@ -741,7 +841,7 @@ fn reinitialized_over(log: &str) -> (Result<(), i32>, Option<PortError>, Result<
     (step, error, start)
 }
 
-/// Re-initialization echoes the driver's probe log to standard error and acts on the reset's result, so a standard error that refuses every write changes nothing else: the step returns as it does with a writable one, recording the configure failure of a detached port. Runs in a child of the test executable, whose descriptor 2 the echo writes; the child points it at `/dev/full` for the step and first checks that a write there fails.
+/// A port that was lent no writer echoes the log of its re-initialization to standard error and acts on the reset's result, so a standard error that refuses every write changes nothing else: the step returns as it does with a writable one, recording the configure failure of a detached port. Runs in a child of the test executable, whose descriptor 2 the echo writes; the child points it at `/dev/full` for the step and first checks that a write there fails.
 #[test]
 fn reinitialization_returns_its_result_when_standard_error_cannot_be_written() {
     crate::exact_child::run(
@@ -934,7 +1034,7 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
             let mut registration = register(&env, arena, &fake, IOMMU).unwrap();
             let lease = registration.device_attached();
             let device = lease.device();
-            let dir = Dir::new(0x0406, None);
+            let dir = Dir::new(0x0406, Some(false));
             let supervisor = Arc::new(Recorder::new());
             let mut port = EnaPort::detached(
                 Function::file_backed(&dir.0).unwrap(),

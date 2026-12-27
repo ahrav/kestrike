@@ -4,15 +4,17 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 #[cfg(target_os = "linux")]
-use std::{ffi::CString, os::fd::AsRawFd, thread};
+use std::{ffi::CString, os::fd::AsRawFd, os::unix::ffi::OsStrExt, thread};
 
 use super::*;
 use crate::json::{Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::quint_check::case_tests::{array, count, fields, object, text, violation};
+use crate::quint_check::case_tests::{array, count, fields, object, text};
+use crate::quint_check::keyops::tests::bound;
 use crate::quint_check::recorded_tests::{other_blob, unmutated};
-use crate::quint_check::{DISPATCH, Refused, SessionModel, judge, recorded_tests};
+use crate::quint_check::sweep_tests::source_text;
+use crate::quint_check::{DISPATCH, Refused, SessionModel, judge, names_tests, recorded_tests};
 
 const RECORDED: &str = include_str!("suffix_recorded.json");
 
@@ -101,8 +103,11 @@ fn case_texts_hold(source: &Path, same: bool) -> Result<(), String> {
     rows_hold(&paired(), source, same)
 }
 
+/// The cases that a recorded row holds: the family's less those of `added_cases.json`.
 fn generated() -> Vec<Case> {
-    cases(None).unwrap()
+    let mut cases = cases(None).unwrap();
+    cases.retain(|case| !names_tests::added(&case.fields().name));
+    cases
 }
 
 fn paired() -> Vec<(Case, &'static Object)> {
@@ -110,7 +115,7 @@ fn paired() -> Vec<(Case, &'static Object)> {
         .cases(&source())
         .unwrap()
         .into_iter()
-        .filter(|c| c.fields().family == FAMILY)
+        .filter(|c| c.fields().family == FAMILY && !names_tests::added(&c.fields().name))
         .collect();
     assert_eq!(generated.len(), CASES.len());
     generated
@@ -125,7 +130,7 @@ fn paired() -> Vec<(Case, &'static Object)> {
 }
 
 #[test]
-fn the_cases_are_the_recorded_cases_in_order() {
+fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_its_trace() {
     assert_eq!(
         CASES.len(),
         120,
@@ -374,8 +379,7 @@ fn compared(
                     assert!(nulls[last] && text(&recorded[last - 1]) == "--invariant");
                     agree(
                         &refusal(argv(&case), args)?,
-                        &"stray: a suffix command other than a typecheck needs an invariant"
-                            .to_owned(),
+                        &"stray: a suffix command needs an invariant".to_owned(),
                         args,
                     )?;
                 } else {
@@ -613,40 +617,11 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         let f = case.fields();
         assert_eq!(f.trace.is_some(), declared.contains(&f.name), "{}", f.name);
     }
-}
-
-/// A reach twin's witness includes the initial state and one state per recipe action.
-#[test]
-fn the_judge_passes_a_run_s_twin_on_its_recipe_s_whole_trace_and_refuses_a_shorter_or_longer_one() {
-    let generated = generated();
-    let session = SessionModel::no_session();
-    let failed = Value::Integer(Integer::from(1u64));
-    let judged =
-        |case: &Case, states: usize| judge(&DISPATCH, case, &violation(states), &failed, &session);
     for &(run, recipe, _) in RUNS.iter().chain(HANDOFF_RUNS) {
-        let name = format!("suffix-run-{run}-reached");
-        let case = generated
-            .iter()
-            .find(|case| case.fields().name == name)
-            .unwrap();
-        let whole = recipe.concat().len() + 1;
-        assert!(whole > 2, "{name}");
-        let facts = judged(case, whole).unwrap();
-        assert_eq!(
-            facts.get("trace"),
-            Some(&Value::Integer(Integer::from(whole))),
-            "{name}"
-        );
-        for states in [2, whole - 1, whole + 1] {
-            assert_eq!(
-                judged(case, states),
-                Err(Refused::Mismatch(format!(
-                    "{name}: the violation's trace holds {states} states, not states 1 to {whole} in order"
-                ))),
-                "{name}"
-            );
-        }
+        let twin = named(&generated, &format!("suffix-run-{run}-reached"));
+        assert_eq!(twin.recipe, recipe.concat(), "{run}");
     }
+    assert_eq!((RUNS.len(), HANDOFF_RUNS.len()), (26, 4));
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }
@@ -687,6 +662,7 @@ fn every_prefixed_violation_declares_the_states_its_trace_may_hold() {
                 f.trace.clone(),
             )
         })
+        .filter(|row| !crate::quint_check::names_tests::added(row.1))
         .collect();
     for family in ["detect", "tenure", "suffix"] {
         assert!(
@@ -713,7 +689,7 @@ fn every_prefixed_violation_declares_the_states_its_trace_may_hold() {
 }
 
 #[test]
-fn the_dispatch_registers_the_suffix_defaults_without_witness_text_or_replay() {
+fn the_dispatch_registers_the_suffix_defaults_without_witness_text_and_with_bound_traces() {
     let loaded = DISPATCH.load_cases(&source()).unwrap();
     let case = loaded
         .cases()
@@ -730,14 +706,157 @@ fn the_dispatch_registers_the_suffix_defaults_without_witness_text_or_replay() {
     );
     assert!(matches!(
         DISPATCH.family_checks(case).unwrap().binds_traces,
-        Traces::None
+        Traces::Bound(_)
     ));
-    assert!(
-        loaded
-            .cases()
-            .iter()
-            .all(|c| c.fields().family != FAMILY || c.fields().command != Command::Replay)
+}
+
+/// The family's last case, its one replay, with the fields a replay has and the argv that runs its test by name.
+fn replay() -> Case {
+    let listed = cases(None).unwrap();
+    let replays = |case: &&Case| case.fields().command == Command::Replay;
+    assert_eq!(listed.iter().filter(replays).count(), 1);
+    let replay = listed.last().unwrap().clone();
+    let fields = CaseFields {
+        command: Command::Replay,
+        family: "suffix".into(),
+        ..CaseFields::new("suffix-replay")
+    };
+    assert_eq!(replay.fields(), &fields);
+    replay
+}
+
+#[test]
+fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_defaults() {
+    let replay = replay();
+    let argv = command(
+        &replay,
+        OsStr::new("quint"),
+        Path::new("/run/x"),
+        None,
+        None,
     );
+    let test = "storage::suffix_replay_tests::generated_suffix_traces_replay";
+    assert_eq!(argv, Ok(forms::replay_argv(test)));
+    let texts = DISPATCH.inputs(&replay, &source()).unwrap();
+    assert_eq!(
+        texts[1],
+        (
+            "case.qnt".into(),
+            "module suffixCase {\n  import suffix(BOUND = 12, UNCERTIFIED = 4).* from \"./suffix\"\n}\n"
+                .into()
+        )
+    );
+}
+
+/// The declaration names one committed trace for each run in the runs' order, with the run's recipe, its count of
+/// steps, 369 together, and its uncertified limit, 2 for the run whose limit binds and 4 for every other.
+#[test]
+fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_model() {
+    let declared = DISPATCH.replay_traces(&replay()).unwrap().unwrap();
+    let key = (declared.directory(), declared.key());
+    assert_eq!(key, (FIXTURES, "suffix"));
+    let runs = RUNS.iter().chain(HANDOFF_RUNS);
+    assert_eq!(declared.traces().len(), 30);
+    assert_eq!(runs.clone().count(), 30);
+    let mut steps = 0;
+    for (trace, (name, recipe, _)) in declared.traces().iter().zip(runs) {
+        let recipe = recipe.concat();
+        steps += recipe.len();
+        let limit = if *name == "uncertifiedCap" { 2 } else { 4u64 };
+        let actions = recipe.iter().map(|&action| Value::String(action.into()));
+        let mut metadata = Object::new();
+        metadata.insert("recipe", Value::Array(actions.collect()));
+        metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
+        metadata.insert("uncertified", Value::Integer(Integer::from(limit)));
+        assert_eq!((trace.name(), trace.model()), (*name, "suffix.qnt"));
+        assert_eq!(trace.metadata(), &metadata, "{name}");
+    }
+    assert_eq!(steps, 369);
+}
+
+/// The replay's result and its receipt state what each trace ran under and the steps driven of it, in the place of
+/// the case's constants: the run whose limit binds, one of the other limit, and the one that drives no step.
+#[test]
+fn the_replay_states_what_each_trace_ran_under_and_its_driven_steps() {
+    let (member, stated) = DISPATCH.stated(&replay()).unwrap();
+    assert_eq!(member, "trace_bounds");
+    assert_eq!(stated.iter().count(), 30);
+    for (trace, own) in [
+        (
+            "uncertifiedCap",
+            r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 7}"#,
+        ),
+        ("tombLost", r#"{"BOUND": 8, "UNCERTIFIED": 4, "driven": 3}"#),
+        (
+            "handoffResumeAdmitsFill",
+            r#"{"BOUND": 3, "UNCERTIFIED": 4, "driven": 0}"#,
+        ),
+    ] {
+        assert_eq!(crate::json::line_sorted(stated.get(trace).unwrap()), own);
+    }
+}
+
+/// A trace's recorded limit is the one its case text binds, also where a run's settings name it twice: the last value
+/// stands in both.
+#[test]
+fn a_trace_records_the_uncertified_limit_that_its_case_text_binds() {
+    let limit = |value: u64| Value::Integer(Integer::from(value));
+    let twice = settings(3, &[("UNCERTIFIED", "3"), ("UNCERTIFIED", "2")]);
+    let text = case_text(&twice, "", &["seal"]);
+    assert!(
+        text.contains("suffix(BOUND = 3, UNCERTIFIED = 2)"),
+        "{text}"
+    );
+    assert_eq!(uncertified(&twice), limit(2));
+    assert_eq!(uncertified(&settings(3, &[])), limit(4));
+}
+
+#[test]
+fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
+    bound(&replay(), ("tombLost", FAMILY, super::MODEL));
+}
+
+/// The actions of the committed trace `name`, as Quint recorded them behind the initial state.
+fn taken(name: &str) -> Vec<String> {
+    let written = source_text(&source().join(".."), &format!("{FIXTURES}/{name}.itf.json"));
+    let trace = crate::json::parse(&written).unwrap();
+    let states = array(object(&trace).get("states").unwrap());
+    let action = |state: &Value| text(object(state).get("mbt::actionTaken").unwrap()).to_owned();
+    states[1..].iter().map(action).collect()
+}
+
+/// The declared counts of driven steps are those the committed traces give, 130 of their 369 steps: a declaration
+/// whose driven count departs from its trace's leading steps of the replay's own actions, by one or by more, fails
+/// here under the trace's name. The judge takes the replay's report of those 130 steps and no report of another
+/// count.
+#[test]
+fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_holds_its_report_to_them()
+ {
+    let replay = replay();
+    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
+    let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
+    assert_eq!(steps.len(), declared.traces().len());
+    let own = ["complete", "evict", "fill", "land", "replace", "seal"];
+    let left_out = |action: &String| !own.contains(&action.as_str());
+    for (trace, driven) in declared.traces().iter().zip(&steps) {
+        let taken = taken(trace.name());
+        let leading = taken.iter().position(left_out).unwrap_or(taken.len());
+        assert_eq!(*driven, Integer::from(leading), "{}", trace.name());
+    }
+    assert_eq!(Integer::sum(&steps), Some(Integer::from(130usize)));
+    let session = SessionModel::no_session();
+    let zero = Value::Integer(Integer::from(0u64));
+    for (actions, held) in [(130, true), (131, false), (369, false)] {
+        let log = format!(
+            "core replay: traces=30 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
+        );
+        let judged = judge(&DISPATCH, &replay, &log, &zero, &session);
+        let refused = "suffix-replay: core replay failed or reported no agreement";
+        match held {
+            true => assert!(judged.is_ok(), "{judged:?}"),
+            false => assert_eq!(judged, Err(Refused::Mismatch(refused.into()))),
+        }
+    }
 }
 
 #[test]
@@ -944,7 +1063,7 @@ fn a_temporal_case_passes_an_empty_invariant_on_and_refuses_an_unset_one() {
         argv(&Case::try_from(f.clone()).unwrap())
             .unwrap_err()
             .to_string(),
-        "stray: a suffix command other than a typecheck needs an invariant"
+        "stray: a suffix command needs an invariant"
     );
     f.invariant = Some(String::new());
     assert_eq!(

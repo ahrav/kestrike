@@ -118,8 +118,8 @@ fn member<'a>(
 }
 
 /// `judge_site` returns a verdict entry for `site`: `refused` when `extent` contains a `refused`
-/// member, else `pass` where one of its words is sufficient for the site's order and `fail` where none
-/// is.
+/// member, else `pass` where at least `site.least()` of its words are sufficient for the site's order
+/// and `fail` where fewer are.
 ///
 /// `judge_site` checks these conditions in order and stops at the first failure: an `extent` that
 /// is no object (`TypeError`); a missing `size`, then a missing `address` (`KeyError`); the shape
@@ -236,14 +236,14 @@ fn judged_site(site: &Site, extent: &Value) -> Result<(Verdict, Object), Malform
     let Some(values) = values.into_iter().collect::<Option<Vec<u32>>>() else {
         return Err(count());
     };
-    let mut credited = false;
+    let mut found = 0_usize;
     let barriers: Vec<Value> = values
         .iter()
         .enumerate()
         .filter_map(|(index, &word)| {
             let name = decode(word)?;
             let enough = sufficient(site.order(), word);
-            credited |= enough;
+            found += usize::from(enough);
             let mut barrier = Object::new();
             barrier.insert("offset", Value::Integer(Integer::from(4 * index)));
             barrier.insert("word", Value::String(Text::from(format!("{word:#010x}"))));
@@ -258,15 +258,27 @@ fn judged_site(site: &Site, extent: &Value) -> Result<(Verdict, Object), Malform
     entry.insert("words", Value::Integer(Integer::from(values.len())));
     entry.insert("barriers", Value::Array(barriers));
     entry.insert("calls", Value::Array(calls.clone()));
-    let (verdict, reason) = if credited {
+    let (verdict, reason) = if found >= site.least() {
         (Verdict::Pass, Value::Null)
-    } else {
+    } else if found == 0 {
         let reason = text!(
             "no ",
             site.order().name(),
             " barrier among ",
             count,
             " DMB words"
+        );
+        (Verdict::Fail, Value::String(reason))
+    } else {
+        let reason = text!(
+            found,
+            " ",
+            site.order().name(),
+            " barriers among ",
+            count,
+            " DMB words, and ",
+            site.least(),
+            " are asked"
         );
         (Verdict::Fail, Value::String(reason))
     };

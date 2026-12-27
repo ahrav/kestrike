@@ -192,7 +192,9 @@ pub(super) fn validate(finding: &Finding, id: &str) -> Result<(), Error> {
                 && artifact.archive == Digest::parse(job.experiment().pins.build.as_str())
                 && finding.finished.binding == Binding::Matching
                 && finding.finished.bound.as_ref().is_some_and(|bound| {
-                    bound.attempt.as_str() == parent && bound.bundle == artifact.bundle
+                    bound.attempt.as_str() == parent
+                        && bound.bundle == artifact.bundle
+                        && bound.artifact == crate::record::Record::encoded_digest(artifact)
                 })
         }
         None => {

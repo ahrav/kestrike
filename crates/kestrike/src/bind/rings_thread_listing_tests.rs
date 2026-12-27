@@ -73,6 +73,7 @@ const UNPAIRED: u32 = 1 << 22;
 const SYS_IO_URING_SETUP: libc::c_long = 425;
 const SYS_IO_URING_REGISTER: libc::c_long = 427;
 const IORING_REGISTER_FILES: libc::c_uint = 2;
+const IORING_UNREGISTER_FILES: libc::c_uint = 3;
 
 /// A thread of this process that stays until released.
 struct Staying {
@@ -81,9 +82,9 @@ struct Staying {
     thread: thread::JoinHandle<()>,
 }
 
-/// A ring with the file at `path` registered, and that file.
-fn ring_holding(path: &Path) -> (OwnedFd, File) {
-    let file = File::create(path).unwrap();
+/// A ring of this process with no file registered.
+pub(super) fn ring() -> OwnedFd {
+    crate::exact_child::child_only();
     let mut params = [0u64; 15];
     // SAFETY: `params` is writable for the 120 bytes of `io_uring_params`.
     let ring = unsafe { libc::syscall(SYS_IO_URING_SETUP, 1 as libc::c_uint, params.as_mut_ptr()) };
@@ -93,16 +94,23 @@ fn ring_holding(path: &Path) -> (OwnedFd, File) {
         io::Error::last_os_error()
     );
     // SAFETY: a nonnegative result is a descriptor this thread now owns.
-    let ring = unsafe { OwnedFd::from_raw_fd(libc::c_int::try_from(ring).unwrap()) };
-    let files = [file.as_raw_fd()];
-    // SAFETY: `files` holds the one descriptor the count names.
+    unsafe { OwnedFd::from_raw_fd(libc::c_int::try_from(ring).unwrap()) }
+}
+
+/// Registers `files` with `ring` as its table of registered files, a slot
+/// each in their order.
+pub(super) fn register(ring: &OwnedFd, files: &[&File]) {
+    crate::exact_child::child_only();
+    let files: Vec<_> = files.iter().map(|file| file.as_raw_fd()).collect();
+    let slots = libc::c_uint::try_from(files.len()).unwrap();
+    // SAFETY: `files` holds the descriptors the count names.
     let registered = unsafe {
         libc::syscall(
             SYS_IO_URING_REGISTER,
             ring.as_raw_fd(),
             IORING_REGISTER_FILES,
             files.as_ptr(),
-            1 as libc::c_uint,
+            slots,
         )
     };
     assert_eq!(
@@ -111,13 +119,44 @@ fn ring_holding(path: &Path) -> (OwnedFd, File) {
         "premise: register: {}",
         io::Error::last_os_error()
     );
-    (ring, file)
+}
+
+/// Takes from `ring` its table of registered files, so that the ring can
+/// register another.
+pub(super) fn unregister(ring: &OwnedFd) {
+    crate::exact_child::child_only();
+    // SAFETY: the call reads no memory: its argument is null and its count 0.
+    let unregistered = unsafe {
+        libc::syscall(
+            SYS_IO_URING_REGISTER,
+            ring.as_raw_fd(),
+            IORING_UNREGISTER_FILES,
+            std::ptr::null::<libc::c_void>(),
+            0 as libc::c_uint,
+        )
+    };
+    assert_eq!(
+        unregistered,
+        0,
+        "premise: unregister: {}",
+        io::Error::last_os_error()
+    );
+}
+
+/// A ring with the file at `path` registered, and that file.
+fn ring_holding(path: &Path) -> (OwnedFd, File) {
+    crate::exact_child::child_only();
+    let file = File::create(path).unwrap();
+    let holding = ring();
+    register(&holding, &[&file]);
+    (holding, file)
 }
 
 /// Starts a thread that stays until released. With `registered`, it takes a
 /// descriptor table of its own and holds there a ring with the file of that
 /// name, under `dir`, registered.
 fn staying(registered: Option<&'static str>, dir: &Path) -> Staying {
+    crate::exact_child::child_only();
     let (release, released) = mpsc::channel::<()>();
     let (started, start) = mpsc::channel();
     let dir = dir.to_owned();
@@ -126,11 +165,8 @@ fn staying(registered: Option<&'static str>, dir: &Path) -> Staying {
         .spawn(move || {
             let ring = registered.map(|name| {
                 // SAFETY: `unshare` takes no memory arguments.
-                assert_eq!(
-                    unsafe { libc::unshare(libc::CLONE_FILES) },
-                    0,
-                    "premise: unshare"
-                );
+                let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+                assert_eq!(unshared, 0, "premise: unshare");
                 ring_holding(&dir.join(name))
             });
             // SAFETY: `gettid` takes no arguments.
@@ -227,7 +263,7 @@ fn shows(tid: u32, name: &str) -> bool {
 /// leader and one more, and every listing names a third beside them
 /// through a link. A run of the ring pass that lists the process fails for
 /// want of an exact pair.
-fn unpaired(fixture: &Fixture) {
+pub(in crate::bind) fn unpaired(fixture: &Fixture) {
     fixture.process(UNPAIRED);
     let task = fixture.host.proc.join(format!("{UNPAIRED}/task"));
     symlink(UNPAIRED.to_string(), task.join((UNPAIRED + 1).to_string())).unwrap();

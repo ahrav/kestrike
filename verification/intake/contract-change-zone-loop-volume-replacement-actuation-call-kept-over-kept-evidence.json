@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-call-kept-over-kept-evidence",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation adds one ground on which a created receipt's Replace step keeps a call of the tick from the Attach and Detach steps: on a complete view, the loss evidence that the loop keeps behind its own fence's detach and the receipt's fence mark (ZoneLoop::loss_kept). ZoneLoop::replace goes on to the fence over that evidence, while ZoneLoop::calls asked plan::complete_loss alone. So once the survey stopped reading the loss, as a volume behind its detach can, the attach and detach steps took every call of a tick on which they had enough requests to send, and the fence's next detach waited Budget for as long as they did. A build that writes no fence mark keeps no such evidence, so the change reaches the zone-loop worlds and no step of a shipped build. The record also says that the other shard's replacement flips within twelve ticks beside its fence's wait, the ticks that its case runs, where it said within twelve ticks.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the ground in \"or on a complete view over the loss evidence the loop keeps behind its own fence's detach\" and its history in \"also where the survey ahead of the second detach reads the active volume in use\". failover::zone_loop::tests::replace::fence::a_named_spare_whose_fence_goes_on_over_kept_loss_evidence_keeps_a_call_beside_two_attach_steps runs two attach steps that request on every tick at two calls a tick, lets the active volume read in use behind the fence's first detach, and asserts one attach request and the second bound instance's detach on the next tick. With the ground taken out of ZoneLoop::calls it fails: both attach steps send and the fence step waits Budget with no detach."
+  }
+}

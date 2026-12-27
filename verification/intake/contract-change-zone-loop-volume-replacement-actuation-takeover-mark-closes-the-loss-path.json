@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-takeover-mark-closes-the-loss-path",
+  "kind": "contract-change",
+  "changed": "A Replace step whose witness reads the takeover fence's mark for the shard record's owner on the active volume sends no detach and commits no flip, and raises Alarm(Fence) until a takeover commits. It had gone on to its fence there, whose detaches took the named standby's instance, the host that the mark lets take over.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in \"holds the takeover fence's mark for the owner the shard record names\". failover::zone_loop::tests::replace::barrier::a_takeover_s_mark_on_the_active_volume_closes_the_loss_path_until_that_takeover_commits plants the mark ahead of the fence, on a spent tick and at the flip's tick, and finds no detach, no flip and the alarm for three settle periods, and one flip behind the takeover; without the change the first row's step waits Settling behind its detach."
+  }
+}

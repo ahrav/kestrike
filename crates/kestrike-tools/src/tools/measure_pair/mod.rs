@@ -52,7 +52,9 @@
 //! cap that `cap` derives from that rate and the workload file; [`caps`] is that rule, the one
 //! statement of it in the tools crate.
 //!
-//! Behind the notes of a driver's file that it takes, where the header states no debug build,
+//! Behind the notes of a driver's file that it takes, where the header states no debug build
+//! and the command's two standard streams were compared, as `measure_raw_pair::behind`
+//! compares them,
 //! the command prints on standard error the reading of `arrivals`, each line opened
 //! `measure-pair: observed: `: for each body size how its steady hits arrived, beside a
 //! request in flight, behind a short gap, idle or first, and how long its steady fills were
@@ -80,9 +82,15 @@
 //! With `--record FILE` the command creates one JSON object of the run's counts at `FILE`, which
 //! no line reads, and refuses an entry that stands there; `record` states its members, the
 //! SHA-256 of the samples file's bytes among them. The command's two functions that publish the
-//! record name constants and two calls of the crate `libc` by their paths, for the open of the
-//! record's directory, for the open of a file with no name in it and for the link of that
-//! file at the record's name there: they place the record's bytes and compute none of them.
+//! record name constants, two types and two calls of the crate `libc` by their paths. The
+//! constants are
+//! the flags of the open of the record's directory, which the tools crate's `open_followed`
+//! makes, and of the open of a file with no name in it, the system's bound for a path, its
+//! error numbers for a missing entry and for a name too long, the flags of the two calls and
+//! `AT_FDCWD`, which stands for the working directory in the link's first path; the types are
+//! the system's `int`, for that bound, and its `stat`, for the look;
+//! the calls are the look at the record's name behind the link and the
+//! link of the file at that name. They place the record's bytes and compute none of them.
 //!
 //! The tool runs on Linux, where the hit gate's module is built.
 

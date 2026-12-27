@@ -196,9 +196,13 @@ fn output_admission_distinguishes_path_refusals_from_host_and_store_faults() {
             class
         );
     }
+    let refused = input_store_error(store::Error::Refused(store::Refusal::Mode(0o755)), "mode");
     assert_eq!(
-        input_store_error(store::Error::Refused(store::Refusal::Mode(0o755)), "mode").0,
-        Sim::Rejected
+        (refused.0, refused.1.as_str()),
+        (
+            Sim::Rejected,
+            "mode: its permission bits are 0755, and the store takes 0700"
+        )
     );
     for error in [
         store::Error::Busy,

@@ -17,7 +17,9 @@ use crate::fixtures::tests::script;
 use crate::hardware_lane::ENVELOPE;
 use crate::heap::limited;
 use crate::hit_gate::run_support::{Arranged, EPISODE, client_named, text as gate_text};
-use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, UNFIT_LIMIT, padded, top};
+use crate::hit_gate::test_support::{
+    CANDIDATE, DIGEST, MAIN, REQUESTS, UNFIT_LIMIT, padded, repeated, top,
+};
 use crate::hit_gate::{Form, Lane, ObligationIds, READ_LIMIT, Refusal, read_document, render};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -40,6 +42,7 @@ use crate::measurement_frame::tracked_tree::commit;
 use crate::measurement_frame::{Sources, check, level, load, pin, report, ticket};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
+use crate::sizing_worksheet::check_support::command_support::input as worksheet_input;
 use crate::sizing_worksheet::evaluate_support::self_test_text;
 use crate::text::Text;
 
@@ -542,25 +545,57 @@ fn check_over_the_recorded_inputs_prints_its_open_items_whole() {
     assert!(!items(members(&open).get("open").expect("an open list")).is_empty());
 }
 
-/// `request_tail` and `hit_latency` each anchor a file that the recorded frame names once, so that
-/// field's lookup alone reads the file's reply. The replay of `check` leaves neither reply unread.
+/// The `statistics.rs` reply witnesses the `request_tail` hardware-source lookup. The
+/// `judgment.rs` reply witnesses the `hit_latency` hardware-source lookup. One decoded `path`
+/// among the sources of the frame's fields, stages and calibration terms names each file, so the
+/// replay of `check` reads both replies through those two lookups.
+///
 /// A check that resolves neither field's source leaves both unread; it passes each case that asks
 /// for no unread reply where a third field anchors the same file.
+///
+/// A second citation of the same path fails the uniqueness check even when the JSON whitespace
+/// differs. The case requires byte-for-byte equality between the frame texts of this command file
+/// and the worksheet's.
 #[test]
 fn check_reads_the_reply_of_each_file_that_request_tail_or_hit_latency_alone_anchors() {
     let text = input("frame");
+    assert!(
+        worksheet_input("frame") == text,
+        "the worksheet's command file holds this frame's text"
+    );
     let frame = json::parse_unique(&text).expect("the recorded frame is JSON");
-    let tree = tree(&[]);
-    let replies: Vec<String> = ["request_tail", "hit_latency"]
+    let cited: Vec<&Text> = ["fields", "stages", "calibration"]
         .into_iter()
-        .map(|field| {
-            let source = at(at(at(at(&frame, "fields"), field), "sources"), "hardware");
-            let path = string(at(source, "path")).to_string();
-            let mention = format!("\"path\": \"{path}\"");
-            assert_eq!(text.matches(&mention).count(), 1, "{field}");
-            hexdigest(&std::fs::read(tree.root().join(&path)).expect("the anchor's file reads"))
-        })
+        .flat_map(|section| members(at(&frame, section)).iter())
+        .flat_map(|(_, term)| members(at(term, "sources")).iter())
+        .filter_map(|(_, source)| members(source).get("path").map(string))
         .collect();
+    let tree = tree(&[]);
+    let replies: Vec<String> = [
+        (
+            "request_tail",
+            "crates/kestrike-tools/src/hit_gate/statistics.rs",
+            "pub fn latency_us",
+        ),
+        (
+            "hit_latency",
+            "crates/kestrike-tools/src/hit_gate/judgment.rs",
+            "pub fn judge",
+        ),
+    ]
+    .into_iter()
+    .map(|(field, path, symbol)| {
+        let source = at(at(at(at(&frame, "fields"), field), "sources"), "hardware");
+        assert_eq!(
+            (at(source, "path"), at(source, "symbol")),
+            (&word(path), &word(symbol)),
+            "{field}"
+        );
+        let citing = cited.iter().filter(|cited| ***cited == path).count();
+        assert_eq!(citing, 1, "the sources that cite {path}");
+        hexdigest(&std::fs::read(tree.root().join(path)).expect("the anchor's file reads"))
+    })
+    .collect();
     let unread = tree.unread();
     assert!(
         replies.iter().all(|reply| unread.contains(reply)),
@@ -685,17 +720,28 @@ fn a_negative_request_count_is_refused_as_itself() {
 /// left behind, is an earlier log whose entry the records rewrite: the check refuses it, where the
 /// row records exit 0. The case of the three bases commits the inputs' log for this row and reads
 /// the member of the rewritten row alone, so it passes such a member.
+///
+/// The byte comparison with the inputs' log rejects a member that dropped its last frame entry.
+/// The `a base with a rewritten log` fixture isolates changes to `statistics`.
 #[test]
 fn the_row_of_a_base_with_the_log_checks_over_the_log_its_member_holds() {
     let name = "a base with the log";
-    let committed = match row(name).get("committed") {
+    let member = |name: &str| match row(name).get("committed") {
         Some(Value::String(committed)) => committed.to_string(),
         other => panic!("the row holds its committed log, not {other:?}"),
     };
+    let committed = member(name);
+    assert_eq!(committed, input("log"));
     let tree = tree(&[(LOG, committed.as_bytes())]);
     let base = commit(tree.root(), name);
     let mut sources = tree.sources();
     replayed(name, &mut sources, &base);
+    let parsed = |text: &str| json::parse_unique(text).expect("a log is JSON");
+    let rewritten = parsed(&member("a base with a rewritten log"));
+    let log = parsed(&input("log"));
+    let (rewritten, log) = (members(&rewritten), members(&log));
+    assert_eq!(rewritten.without("statistics"), log.without("statistics"));
+    assert_ne!(rewritten.get("statistics"), log.get("statistics"));
 }
 
 #[test]
@@ -2577,6 +2623,42 @@ fn a_receipt_with_a_hit_gate_part_holds_each_judge_s_own_build_time_digest() {
 }
 
 #[test]
+fn a_campaign_that_repeats_a_key_is_refused_by_the_key_s_name_and_no_receipt_is_written() {
+    let twin = Twin::new(&valued(regressing));
+    let mut args = twin.staged("report");
+    args.extend(["--output".into(), twin.receipt().into()]);
+    let campaign = twin.scratch.0.join("campaign.json");
+    for (text, key) in repeated(&twin.campaign.value) {
+        replaced(&campaign, text.as_bytes());
+        let found = ran_by(&args, &mut twin.tree.sources(), &mut standing);
+        let refusal = format!(
+            "measurement-frame: refused: campaign {} repeats the object key {key}\n",
+            campaign.display()
+        );
+        assert_eq!(
+            found,
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: refusal,
+            },
+            "{text}"
+        );
+        assert!(!twin.receipt().exists(), "{text}");
+    }
+    let found = twin.report(&mut standing);
+    assert_eq!(
+        (found.exit, found.out.as_str(), found.err.as_str()),
+        (1, "", "")
+    );
+    let sound = json::line(&twin.campaign.value);
+    assert_eq!(
+        at(&twin.read_receipt(), "campaign_sha256"),
+        &word(&hexdigest(sound.as_bytes()))
+    );
+}
+
+#[test]
 fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
     let (records, _) = committed();
     let mut campaign = Campaign::new(records);
@@ -2623,14 +2705,19 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
         b"earlier\n"
     );
     assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
-    let passed = ran(&args, &mut tree.sources());
-    assert_eq!(
-        (passed.exit, passed.out.as_str(), passed.err.as_str()),
-        (1, "", "")
+    let whole = ran(&args, &mut tree.sources());
+    let refusal = format!(
+        "measurement-frame: refused: campaign {} repeats the object key 'cells'\n",
+        path.display()
     );
-    let data = std::fs::read_to_string(&output).expect("the receipt reads");
-    let receipt = json::parse(&data).expect("the receipt is JSON");
-    let campaign_sha256 = hexdigest(text.as_bytes());
-    assert_eq!(at(&receipt, "campaign_sha256"), &word(&campaign_sha256));
+    assert_eq!(
+        (whole.exit, whole.out.as_str(), whole.err.as_str()),
+        (2, "", refusal.as_str()),
+        "with room the reader reaches the end of the padded text, whose padding repeats a key"
+    );
+    assert_eq!(
+        std::fs::read(&output).expect("the receipt reads"),
+        b"earlier\n"
+    );
     assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
 }

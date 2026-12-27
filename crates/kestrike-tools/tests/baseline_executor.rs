@@ -58,7 +58,7 @@ fn refused(line: &str) -> (Option<i32>, String, String) {
 /// therefore reaches no Git of the fixture, and that Git reads no configuration of the host's.
 fn git(top: &Path, args: &[&str]) {
     let path = std::env::var_os("PATH").expect("the test process has a PATH");
-    let ran = Command::new("git")
+    let ran = crate::git_support::unmaintained(&mut Command::new("git"))
         .arg("-C")
         .arg(top)
         .args([

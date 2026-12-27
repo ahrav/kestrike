@@ -654,6 +654,12 @@ impl super::Storage<TestPlatform> {
         let record = remove(&wide(0, 8, 1), Cause::Invalidate);
         self.with_suffix(|log| log.append(now, &record)).ok()
     }
+
+    #[cfg(test)]
+    pub(crate) fn probe_widest(&self, now: u64) -> Option<Result<u64, super::SuffixRefusal>> {
+        let record = super::recovery::suffix_tests::widest();
+        self.with_suffix(|log| log.append(now, &record)).ok()
+    }
 }
 
 impl TestPlatform {

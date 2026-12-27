@@ -62,7 +62,7 @@ fn signed() -> Vec<u8> {
         .collect()
 }
 
-fn verified() -> AuthenticatedAssignment {
+pub(crate) fn verified() -> AuthenticatedAssignment {
     assignment::verify(&signed(), &KEY).expect("the stored assignment verifies under its key")
 }
 
@@ -531,11 +531,11 @@ fn fixture_rules() {
     );
 }
 
-/// The bound soak's refusal of a mapping of `kind` whose single reach is `reach`, with its code.
+/// The lab client test uses this string as the expected refusal for a single-reach mapping.
 fn single(kind: &str, reach: Reach) -> String {
     let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
     format!(
-        "the mappings record kind {kind} on single reach, whose store the soak does not open: {code}"
+        "the mappings record kind {kind} on reach {reach:?}, which a lab owner does not open since it fences through reservations: {code}"
     )
 }
 
@@ -750,12 +750,12 @@ const ARMED: &str = "armed";
 static CHILDREN: RwLock<()> = RwLock::new(());
 
 /// Held by a case from ahead of its first owner lock to its end.
-fn locking() -> RwLockReadGuard<'static, ()> {
+pub(crate) fn locking() -> RwLockReadGuard<'static, ()> {
     CHILDREN.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Held across the start of a child process alone.
-fn spawning() -> RwLockWriteGuard<'static, ()> {
+pub(crate) fn spawning() -> RwLockWriteGuard<'static, ()> {
     CHILDREN.write().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -910,7 +910,10 @@ const INSTANCE: &str = "i-0123456789abcdef0";
 /// A lab host's two directories for one case: one that holds the configuration `owner.conf` and, by its
 /// `keys` line, the key file `principals.1`, and a state directory that holds the mappings of an EBS volume
 /// bound on [`INSTANCE`]. `keys` replaces the key file's path where a row names another.
-fn lab_host(row: &str, keys: Option<&dyn Fn(&Path) -> PathBuf>) -> (PathBuf, PathBuf, PathBuf) {
+pub(crate) fn lab_host(
+    row: &str,
+    keys: Option<&dyn Fn(&Path) -> PathBuf>,
+) -> (PathBuf, PathBuf, PathBuf) {
     let (files, state) = (
         state_dir(&format!("{row}-files")),
         state_dir(&format!("{row}-state")),
@@ -942,7 +945,7 @@ fn lab_host(row: &str, keys: Option<&dyn Fn(&Path) -> PathBuf>) -> (PathBuf, Pat
          registrant_max=8\nretry_max=3\nwindow_us=10000000\nreport_deadline_us=100000\n\
          report_period_us=90000\nclock_error_us=1000\npreempt_deadline_us=200000\nview_us=50000\n\
          listing_us=1000000\nstore_deadline_us=5000\nlisting_deadline_us=6000\n\
-         volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=1048576\nattachment={INSTANCE}\n",
+         volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\nattachment={INSTANCE}\n",
         state.display(),
         keys.display()
     );
@@ -958,7 +961,7 @@ fn lab_host(row: &str, keys: Option<&dyn Fn(&Path) -> PathBuf>) -> (PathBuf, Pat
 }
 
 /// Each regular file of `dirs` by path, mode and bytes, in path order, and each other entry by its path.
-fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
+pub(crate) fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
     let mut entries: Vec<_> = dirs
         .iter()
         .flat_map(|dir| std::fs::read_dir(dir).expect("the directory"))
@@ -1013,7 +1016,7 @@ fn invoked_in(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, St
 /// directories of the mount they stand on and no `sysfs` or `proc` mount: the plain reader
 /// (`Host::instance_and_boot`) reads the two files, and the reader the binder stamps by takes neither for
 /// the kernel's text, so an invocation on this host is given its read of the identity ([`invoked_with`]).
-fn identity_host(identity: Option<(&str, &str)>) -> (Host, PathBuf) {
+pub(crate) fn identity_host(identity: Option<(&str, &str)>) -> (Host, PathBuf) {
     let trees = std::fs::canonicalize(state_dir("host")).expect("the trees' directory");
     let (sys, proc) = (trees.join("sys"), trees.join("proc"));
     let texts = [
@@ -1074,7 +1077,8 @@ fn invoked_with(
         out: &mut out,
         err: &mut err,
     };
-    let status = lab.invoked(words.iter().map(OsString::from));
+    let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+    let status = lab.invoked(&words);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("text");
     (status, text(out), text(err))
 }
@@ -1253,18 +1257,24 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 
 /// A bad configuration exits 2 before the owner lock is taken, for `init` and for `reset`: a configuration
 /// file that is absent, and one whose key file is named as a record's staging name, as an entry of the state
-/// directory, as a file of the store directory, which a reset empties, by a path that continues past its
+/// directory, the supervisor's record and the open file among them, as a file of the store directory, which a
+/// reset empties, by a path that continues past its
 /// file's name, by one whose directory is a regular file, which the record writer refuses, by one whose
 /// last component is a link, which no start follows, or by a name whose staging name its directory cannot
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
-/// word is neither word, `run` among them, is left to the binary's refusal and prints nothing.
+/// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
+/// answers `run`, `supervise` and `status` through their own modules and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();
     let staged: &dyn Fn(&Path) -> PathBuf = &|state| state.join("host.key.tmp");
     let entry: &dyn Fn(&Path) -> PathBuf = &|state| state.join("assignment");
+    // A key file under the name of one of the supervisor's two record files, which the owner's list of its
+    // state directory's names reserves.
+    let record: &dyn Fn(&Path) -> PathBuf = &|state| state.join("supervisor");
+    let opened: &dyn Fn(&Path) -> PathBuf = &|state| state.join("open");
     let stored: &dyn Fn(&Path) -> PathBuf = &|state| {
         let store = state.join(kestrike::soak::STORE_DIR);
         let mut private = std::fs::DirBuilder::new();
@@ -1299,7 +1309,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     // A key path whose last component is a link to a file under a directory another user can write: the
     // admission judged the link's own directory, and the loader follows no final link.
     let ended: &dyn Fn(&Path) -> PathBuf = &|state| {
-        let open = state.join("open");
+        let open = state.join("exposed");
         std::fs::create_dir(&open).expect("a directory");
         let wide = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o777);
         std::fs::set_permissions(&open, wide).expect("the directory's mode");
@@ -1317,6 +1327,16 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         (
             "entry",
             Some(entry),
+            "an entry of the owner's state directory",
+        ),
+        (
+            "record",
+            Some(record),
+            "an entry of the owner's state directory",
+        ),
+        (
+            "opened",
+            Some(opened),
             "an entry of the owner's state directory",
         ),
         ("stored", Some(stored), "at or below the store directory"),
@@ -1396,6 +1416,8 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         "1",
         "--ended",
         "none",
+        "--takeover",
+        "unsettled",
     ];
     let lines: [&[&str]; 3] = [&run, &[], &["status"]];
     for line in lines {
@@ -1464,7 +1486,7 @@ fn init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner
     // The read the process's own invocation gives, by the module's text.
     let module = include_str!("lab.rs");
     let invocation = module
-        .split_once("pub(crate) fn invoked() -> Option<ExitCode> {")
+        .split_once("pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {")
         .and_then(|(_, behind)| behind.split_once("\n}\n"))
         .map(|(body, _)| body)
         .expect("the process's own invocation");

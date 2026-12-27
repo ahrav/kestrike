@@ -85,7 +85,7 @@ pub(super) static RUNS: LazyLock<Vec<RunRow>> = LazyLock::new(|| vec![
     // After host 2's takeover of shard 1, host 3 is reserved, recorded, enrolled and designated
     // under the new owner.
     ("reEnrollAfterTakeover", chain(&[&CLAIMED, &attach(0, 1, 3), &designate(0, 1, 3)]),
-        r#"ev.res == "designated" and st.shards.get(1) == {g: 1, owner: 2, e: 2, standby: 3, ver: 3} and st.volumes.get(1).live == Set(1, 2, 3) and st.volumes.get(1).enrolled == Set(1, 2, 3)"#,
+        r#"ev.res == "designated" and st.shards.get(1) == {g: 1, owner: 2, e: 2, standby: 3, ver: 5} and st.volumes.get(1).live == Set(1, 2, 3) and st.volumes.get(1).enrolled == Set(1, 2, 3)"#,
         &[(8, r#"ev.res == "reserved""#), (12, r#"ev.res == "recorded""#), (17, r#"ev.res == "enrolled""#)],
         Some(S2H.clone())),
     // Host 3 takes shard 1 over between a reservation's census read and its volume read: the
@@ -107,7 +107,7 @@ pub(super) static RUNS: LazyLock<Vec<RunRow>> = LazyLock::new(|| vec![
     // the attach stays charged.
     ("renewedEntryKeptWhileRecording", chain(&[&reserve(0, 1, 3), &op(0, "record", 1, 3, 1), &acts(&["bump(1)"]),
         &reserve(1, 1, 3), &acts(&["bump(1)"]), &op(1, "release", 1, 1, 2), &acts(&["request(0)", "request(0)"])]),
-        r#"ev.res == "recorded" and st.census.get(1).slots.get(1) == {on: true, g: 1, owner: 1, e: 2, host: 3} and st.volumes.get(1).live == Set(1, 3)"#,
+        r#"ev.res == "notServing" and st.census.get(1).slots.get(1) == {on: true, g: 1, owner: 1, e: 2, host: 3} and st.volumes.get(1).live == Set(1, 3)"#,
         &[(11, r#"ev.res == "reserved" and st.census.get(1).slots.get(1).e == 2"#),
         (15, r#"ev.res == "keptRecording""#)], Some(overlay(&S2E, &[("USED", "Map(1 -> 0, 2 -> 0, 3 -> 2)")]))),
     // Shard 1's owner and standby are lost; host 3 is reserved, recorded, enrolled and designated.
@@ -173,9 +173,9 @@ pub(super) static RUNS: LazyLock<Vec<RunRow>> = LazyLock::new(|| vec![
     // designation's volume read.
     ("designationBehindRivalRacesEnd", chain(&[&acts(&["endRead(1, 2)"]), &reserve(0, 1, 3),
         &op(0, "designate", 1, 3, 2), &acts(&["suspect(1, 3)"]), &reserve(1, 1, 2),
-        &acts(&[r#"begin(1, "designate", 1, 2)"#, "endWrite(1, 2)", "request(0)"]), &times(&["request(1)"], 3)]),
+        &acts(&[r#"begin(1, "designate", 1, 2)"#, "request(0)", "endWrite(1, 2)"]), &times(&["request(1)"], 3)]),
         r#"ev.note == "replaced" and st.shards.get(1).standby == 2 and not(st.volumes.get(1).live.contains(2)) and en.raced == Set((1, 2))"#,
-        &[(16, r#"ev.note == "named" and st.shards.get(1).standby == 3 and en.raced == Set()"#)], None),
+        &[(15, r#"ev.note == "named" and st.shards.get(1).standby == 3 and en.raced == Set()"#)], None),
 ]);
 
 #[rustfmt::skip]
@@ -299,8 +299,7 @@ pub(super) static MUTANTS: LazyLock<Vec<MutantRecipeRow>> = LazyLock::new(|| vec
         None),
     // The transfer makes a named standby owner though its attach ended in a race with its
     // designation.
-    ("transfer-ignores-target-attach", "OwnerHoldsItsAttach", chain(&[&acts(&["endRead(1, 2)"]), &DESIGNATING,
-        &acts(&["endWrite(1, 2)", "request(0)", "transfer(1)"])]),
+    ("transfer-ignores-target-attach", "OwnerHoldsItsAttach", chain(&[&NAMED_ENDED, &acts(&["transfer(1)"])]),
         &[("r.e + 1 < EMAX, targetReady,", "r.e + 1 < EMAX,")], None),
     // After the owner's bump, the transfer takes the last attempt, which the new owner needs for
     // its own bump.
@@ -308,8 +307,7 @@ pub(super) static MUTANTS: LazyLock<Vec<MutantRecipeRow>> = LazyLock::new(|| vec
         &[("r.e + 1 < EMAX, targetReady,", "r.e < EMAX, targetReady,")], None),
     // The takeover makes a named standby owner though its attach ended in a race with its
     // designation.
-    ("takeover-ignores-end", "OwnerHoldsItsAttach", chain(&[&acts(&["endRead(1, 2)"]), &DESIGNATING,
-        &acts(&["endWrite(1, 2)", "request(0)", "takeover(1)"])]), &[("r.e < EMAX, ready,", "r.e < EMAX,")], None),
+    ("takeover-ignores-end", "OwnerHoldsItsAttach", chain(&[&NAMED_ENDED, &acts(&["takeover(1)"])]), &[("r.e < EMAX, ready,", "r.e < EMAX,")], None),
     // The end lands while a designation of host 2 writes next, and that write is lost. A second
     // designation, begun after the end with no enrollment check, names host 2: its volume read
     // showed no live attach, so the record names a standby whose attach ended in no race with that
@@ -408,7 +406,7 @@ pub(super) static RECIPES: LazyLock<Vec<RecipeRow>> = LazyLock::new(|| vec![
         r#"ev.res == "released" and not(st.census.get(1).slots.get(1).on) and SlotMovesOnlyOnEvidence"#, None),
     // Host 2's end is decided before its reservation; reconciler 0's designation of host 2 has read
     // the volume record when the end lands, and the designation then commits naming host 2.
-    ("designationRacesEnd", chain(&[&acts(&["endRead(1, 2)"]), &DESIGNATING, &acts(&["endWrite(1, 2)", "request(0)"])]),
+    ("designationRacesEnd", NAMED_ENDED.clone(),
         "witnessNamedEnded and st.shards.get(1).standby == 2 and not(st.volumes.get(1).live.contains(2))", None),
     // Host 2's attach of shard 1's volume is decided to end before host 2 holds the slot and ends
     // after; after the owner's bump a release drops the entry, whose host the volume record no

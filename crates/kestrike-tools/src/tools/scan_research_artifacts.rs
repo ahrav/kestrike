@@ -15,10 +15,10 @@ pub const NAME: &str = crate::research_artifacts::TOOL;
 /// [`crate::research_artifacts::command`], which takes SIGPIPE ignored and SIGCHLD as
 /// [`crate::research_artifacts::scan`] states. The caller ignores SIGPIPE for each write of `run`: under
 /// its default action, a write to a pipe with no reader ends the process by the signal.
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
     if let Err(error) = catch_file_size_signal() {
         let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
     }
-    crate::research_artifacts::command(args)
+    crate::research_artifacts::command(top, args)
 }

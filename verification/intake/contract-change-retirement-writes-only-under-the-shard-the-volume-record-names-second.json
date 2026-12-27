@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-retirement-writes-only-under-the-shard-the-volume-record-names-second",
+  "kind": "contract-change",
+  "changed": "The invariant of retirement-writes-only-under-the-shard-the-volume-record-names adds the retired-state write's end of each live attach. The record had Reconciler::retire write the retired state of the displaced volume over the record as read, so a live attach the loss flip's mark left on that record, the displaced owner's among them, stood live on the retired record. The retired-state write that Reconciler::retire and Reconciler::retire_spare share (failover/reconcile.rs) now ends each live attach of the record that binds an instance, its instance kept (RETIRE-ENDS), and the leftover detach of the zone loop detaches a listed attachment of that instance from the retired volume. Both steps keep the shard checks the record states.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "retirement-writes-only-under-the-shard-the-volume-record-names",
+    "reason": "The invariant states the change in the clause \"and the retired-state write it shares with Reconciler::retire_spare ends each live attach of the record that binds an instance, its instance kept (RETIRE-ENDS)\". failover::zone_loop::tests::replace::barrier::a_takeover_between_a_parked_flip_commit_and_the_retirement_refuses_stale asserts the displaced owner's entry Attach on the displaced record after a parked flip commit lands and Ended behind the loop's retirement of that volume; it fails where the retirement writes the record's entries as read."
+  }
+}

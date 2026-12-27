@@ -1,0 +1,8 @@
+diff --git a/crates/kestrike-c/include/kestrike.h b/crates/kestrike-c/include/kestrike.h
+--- a/crates/kestrike-c/include/kestrike.h
++++ b/crates/kestrike-c/include/kestrike.h
+@@ -866,3 +866,3 @@ typedef struct kestrike_put {
+ 	uint32_t body_len;
+-	uint32_t ttl_ms;
++	uint64_t ttl_ms;
+ } kestrike_put;

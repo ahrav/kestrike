@@ -84,7 +84,8 @@ module standbys {
     overturned: bool, reserved: Set[(int, int)], recorded: Set[(int, int)], orphan: {s: int, r: int}
   }
   /// The attach ends, a variable of its own beside `st`: the end a reconciler decided and has not written (`ending`:
-  /// shard, host, the volume version and the standby its reads saw), the attaches that ended (`ended`, by shard and
+  /// shard, host, the volume version and the standby its reads saw, and the shard version), the attaches that ended
+  /// (`ended`, by shard and
   /// host), the named standbys whose attach ended in a race with their designation (`raced`, by shard and host, for
   /// `DesignatedIsEnrolled`, until an enrollment of that host, a designation of another host or a flip), the ends that
   /// landed on the shard's owner (`endedOwners`, for `OwnerHoldsItsAttach`), and for witnesses the shards on which a
@@ -93,8 +94,8 @@ module standbys {
   /// of a host whose attach ended (`releasedEnded`). A flip clears the shard's ends, closures and reopenings with the
   /// displaced volume.
   type Ends = {
-    ending: Set[(int, int, int, int)], ended: Set[(int, int)], raced: Set[(int, int)], endedOwners: Set[(int, int)],
-    closed: Set[int], reopenable: Set[int], releasedEnded: bool
+    ending: Set[(int, int, int, int, int)], ended: Set[(int, int)], raced: Set[(int, int)],
+    endedOwners: Set[(int, int)], closed: Set[int], reopenable: Set[int], releasedEnded: bool
   }
   var st: State
   var en: Ends
@@ -110,12 +111,12 @@ module standbys {
   /// active volume's record before its census write; `release` reads the census, the shard record and the volume
   /// record before its census write; `designate` reads the volume record, the shard record and the census before its
   /// shard write; and `record` and `enroll` read the volume record and the shard record, write the volume record and
-  /// read the shard record again.
+  /// write the shard record back at the version they read.
   pure def order(op: str): List[str] =
     if (op == "reserve") ["census", "shard", "volume", "write"]
     else if (op == "release") ["census", "shard", "volume", "write"]
     else if (op == "designate") ["volume", "shard", "census", "write"]
-    else if (op == "record" or op == "enroll") ["volume", "shard", "write", "shard"]
+    else if (op == "record" or op == "enroll") ["volume", "shard", "write", "back"]
     else []
   pure def keyOf(p: Proc): str = if (p.pc < order(p.op).length()) order(p.op)[p.pc] else ""
   /// Whether an attach record of host `h` on shard `shard` is outstanding: a reconciler records it, at whatever
@@ -232,25 +233,28 @@ module standbys {
   /// record names that volume active, and another owner at `E > 0`.
   pure def tenured(p: Proc): bool = p.rec.g == p.vgen and p.rec.owner != p.h and p.rec.e > 0
   /// The checks of `record_standby` before its write: a shard record that fails STANDBY-TENURE and a volume record
-  /// that admits no new attach refuse, both the code's `Conflict`. The attach record starts only for a host with no
-  /// live attach, so the code's witness of an existing attach is outside the model.
+  /// that admits no new attach refuse, both the code's `Conflict`. A retry whose volume read shows the host's attach
+  /// live skips the volume write and goes on to the shard write-back, as the code's retry over its recorded entry does.
   pure def recordChecks(p: Proc): Proc =
     if (not(tenured(p))) ended(p, "notServing")
+    else if (p.live) {...p, pc: p.pc + 1}
     else if (not(p.open)) ended(p, "attachClosed")
     else p
   /// The checks of `enroll_standby` before its write: `Tenure`, then `Enrollment(Unattached)` for a host whose
   /// attach the volume record does not show live. An end that lands on the owner leaves such a host: the owner keeps
-  /// its attachment, and a later takeover leaves it a host with a completed attach and no live attach. The
-  /// enrollment starts only once the host's attach completed and while it has no pair, so the code's return of an
-  /// enrolled pair is outside the model.
+  /// its attachment, and a later takeover leaves it a host with a completed attach and no live attach. A retry whose
+  /// volume read shows the host's pair enrolled skips the volume write and goes on to the shard write-back, as the
+  /// code's retry over its enrolled pair does.
   pure def enrollChecks(p: Proc): Proc =
     if (not(tenured(p))) ended(p, "tenure")
     else if (not(p.live)) ended(p, "unattached")
+    else if (p.enrolled) {...p, pc: p.pc + 1}
     else p
-  /// The shard read after an attach record's or an enrollment's write: STANDBY-TENURE refuses as before the write,
-  /// and otherwise the operation returns.
-  pure def confirmed(p: Proc): Proc =
-    if (not(tenured(p))) ended(p, if (p.op == "record") "notServing" else "tenure")
+  /// The shard write-back after an attach record's or an enrollment's write, an exact-version write at the shard
+  /// version the operation read: the operation returns where it commits, and refuses as STANDBY-TENURE does where
+  /// any shard write moved that version first.
+  pure def confirmed(p: Proc, landed: bool): Proc =
+    if (not(landed)) ended(p, if (p.op == "record") "notServing" else "tenure")
     else ended(p, if (p.op == "record") "recorded" else "enrolled")
   /// The process after the read it has just made: `designate` refuses `Stale` at a shard record of another tenure
   /// than its slot's and `Conflict` at a census that lists another entry or none for the shard, `release` ends at an
@@ -260,7 +264,6 @@ module standbys {
     if (q.op == "designate" and k == "shard" and not(sameTarget(q.rec, q.slot))) ended(q, "stale")
     else if (q.op == "designate" and k == "census" and q.had != q.slot) ended(q, "conflict")
     else if (q.op == "release" and k == "census" and q.cver == 0) ended(q, "absent")
-    else if (keyOf(q) == "") confirmed(q)
     else if (keyOf(q) != "write") q
     else if (q.op == "reserve") admit(s, r, q)
     else if (q.op == "release") dropOrKeep(s, r, outstandingRecord(s, ps, q.s, q.had.host), q)
@@ -293,9 +296,12 @@ module standbys {
       host: p.had.host, why: p.why}
     if (p.op == "designate") {...w, key: "shard", expect: p.rec.ver, host: p.slot.host,
       why: if (p.live and p.enrolled) "live" else ""}
+    else if (keyOf(p) == "back") {...w, key: "shard", expect: p.rec.ver, entry: OFF, host: p.h, why: "back"}
     else if (p.op == "record" or p.op == "enroll") {...w, key: "volume", expect: p.vver, host: p.h, why: ""}
     else w
   }
+  /// Whether the process's next request is a write: a census, shard or volume write, or a shard write-back.
+  pure def writing(p: Proc): bool = keyOf(p) == "write" or keyOf(p) == "back"
   /// Whether a census write's grounds name the host of the entry `old` it replaces or drops.
   pure def credited(old: Entry, w: Write): bool = w.why != "" and w.host == old.host
   pure def lands(s: State, w: Write): bool =
@@ -325,6 +331,9 @@ module standbys {
         displaced: s.displaced.set(w.s, away.exclude(Set(w.entry.host))),
         barred: s.barred.filter(b => b.s != w.s or b.host != w.entry.host),
         reserved: s.reserved.union(Set((w.s, w.entry.host)))}
+    } else if (w.key == "shard" and w.why == "back") {
+      val r = s.shards.get(w.s)
+      {...s, shards: s.shards.set(w.s, {...r, ver: r.ver + 1})}
     } else if (w.key == "shard") {
       val r = s.shards.get(w.s)
       val named = {s: w.s, g: r.g, owner: r.owner, e: r.e, host: w.host}
@@ -348,6 +357,7 @@ module standbys {
     val old = s.census.get(w.z).slots.get(w.s)
     if (w.key == "census") {...e, releasedEnded: old.on and not(w.entry.on) and w.why == "unattached"
       and e.ended.contains((w.s, old.host))}
+    else if (w.key == "shard" and w.why == "back") e
     else if (w.key == "shard") {
       val v = s.volumes.get(w.s)
       {...e, raced: e.raced.filter(a => a._1 != w.s).union(
@@ -373,14 +383,16 @@ module standbys {
       else "movedOnSuspicion"
     }
     else if (w.key == "volume") w.op
+    else if (w.why == "back") "back"
     else if (s.shards.get(w.s).standby != 0) "replaced"
     else "named"
-  /// The process after its acknowledged write: a reservation returns the slot it wrote, and an attach record and an
-  /// enrollment go on to their last shard read.
+  /// The process after its acknowledged write: a reservation returns the slot it wrote, an attach record and an
+  /// enrollment go on from their volume write to their shard write-back and return behind it.
   pure def acknowledged(p: Proc): Proc =
     if (p.op == "reserve") {...ended(p, "reserved"), slot: p.put, ss: p.s}
     else if (p.op == "release") ended(p, "released")
     else if (p.op == "designate") ended(p, "designated")
+    else if (keyOf(p) == "back") confirmed(p, true)
     else {...p, pc: p.pc + 1}
   pure def event(act: str, key: str, r: int, p: Proc, res: str, note: str): Event =
     {act: act, key: key, proc: r, op: p.op, s: p.s, h: p.h, res: res, note: note}
@@ -416,8 +428,10 @@ module standbys {
   /// shard `s` for host `h` that the reconciler's evidence does not hold lost, a release of shard `s`, the designation
   /// of the slot the reconciler holds, the attach record of that slot for a host with no live attach while the census,
   /// read in this step, lists the slot and no release's decided drop of it is unsent or held, or host `h`'s enrollment
-  /// on shard `s` once its attach completed and while it has no pair. The loop's candidate filter excludes a host that
-  /// gains a role at the host role limit, with no request, over the census this step's read returns.
+  /// on shard `s` once its attach completed and while it has no pair. An attach record of a host whose attach a record
+  /// wrote, and an enrollment of such a host with its pair enrolled, start as retries. The loop's candidate filter
+  /// excludes a host that gains a role at the host role limit, with no request, over the census this step's read
+  /// returns.
   action begin(r: int, op: str, s: int, h: int): bool = {
     val p = procs.get(r)
     val started = {...IDLE, op: op, s: s, h: if (op == "release") 0 else h,
@@ -431,8 +445,9 @@ module standbys {
       op == "designate" implies (p.ss == s and p.slot.host == h),
       op == "record" implies (p.ss == s and p.slot.host == h and e == p.slot),
       op == "record" implies not(dropping(st, procs, s, p.slot)),
-      op == "record" implies not(st.volumes.get(s).live.contains(h)),
-      op == "enroll" implies (st.attached.contains((s, h)) and not(st.volumes.get(s).enrolled.contains(h))),
+      op == "record" implies (not(st.volumes.get(s).live.contains(h)) or st.recorded.contains((s, h))),
+      op == "enroll" implies ((st.attached.contains((s, h)) and not(st.volumes.get(s).enrolled.contains(h)))
+        or (st.attached.contains((s, h)) and st.recorded.contains((s, h)))),
       st' = st, en' = refusedClosed(en, after), procs' = procs.set(r, settled(after)),
       ev' = event(if (excluded) "plan" else "read", if (excluded) "" else keyOf(started), r, started, after.res, "")
     }
@@ -443,9 +458,10 @@ module standbys {
     val k = keyOf(p)
     val w = write(r, p)
     val ok = lands(st, w)
-    val writes = k == "write"
+    val writes = writing(p)
     val commits = writes and ok
-    val after = if (not(writes)) readNext(st, procs, r, p) else if (ok) acknowledged(p) else ended(p, "condition")
+    val after = if (not(writes)) readNext(st, procs, r, p) else if (k == "back" and not(ok)) confirmed(p, false)
+      else if (ok) acknowledged(p) else ended(p, "condition")
     all {count, p.op != "idle",
       st' = if (commits) committed(st, w) else st,
       en' = if (commits) endsAfter(st, en, w) else refusedClosed(en, after), procs' = procs.set(r, settled(after)),
@@ -459,7 +475,7 @@ module standbys {
     val w = write(r, p)
     val ok = fault == "commit" and lands(st, w)
     val stored = if (ok) committed(st, w) else if (fault == "hold") {...st, held: w} else st
-    all {count, FAULTS.contains(fault), p.op != "idle", keyOf(p) == "write", fault == "hold" implies not(st.held.on),
+    all {count, FAULTS.contains(fault), p.op != "idle", writing(p), fault == "hold" implies not(st.held.on),
       st' = stored, en' = if (ok) endsAfter(st, en, w) else en, procs' = procs.set(r, settled(ended(p, "unknown"))),
       ev' = event(fault, w.key, r, p, "unknown", if (ok) note(st, w) else "")
     }
@@ -508,14 +524,14 @@ module standbys {
     procs' = procs, en' = en, ev' = {...env("attachEnds", 0, s, h), res: if (completes) "attached" else "failed"}
   }
   /// The reconciler decides to end host `h`'s live attach of shard `s`'s volume: its shard read names the host
-  /// neither owner nor standby at `E > 0`, and it keeps the volume record's version and the standby it read. The
+  /// neither owner nor standby at `E > 0`, and it keeps the versions of both records and the standby it read. The
   /// decision reads no census, as `Reconciler::end_attach` reads none, so a census entry may name the host. One end decision is open at a time; its write follows at a later
   /// step.
   action endRead(s: int, h: int): bool = {
     val r = st.shards.get(s)
     all {count, SHARDS.contains(s), HOSTS.contains(h), st.volumes.get(s).live.contains(h), r.owner != h,
       r.standby != h, r.e > 0, en.ending == Set(),
-      st' = st, en' = {...en, ending: Set((s, h, st.volumes.get(s).ver, r.standby))}, procs' = procs,
+      st' = st, en' = {...en, ending: Set((s, h, st.volumes.get(s).ver, r.standby, r.ver))}, procs' = procs,
       ev' = env("endRead", 0, s, h)
     }
   }
@@ -527,23 +543,30 @@ module standbys {
   /// the owner's pair drop, the detach and the gone mark are one step here; the tenure model's reclaim schedule
   /// checks their order. The end is in a race with a designation of the host when the shard record names the host
   /// standby though the decision read another standby; a designation that commits after the end is judged at its
-  /// own write.
+  /// own write. Behind the volume write the end writes the shard record back at the version its decision read, and
+  /// returns `ended`; at a moved version it returns `conflict`, and the zone loop writes the shard record back ahead
+  /// of the detach. Either write raises the shard record's version once, so a shard write that read the earlier
+  /// version is refused. The host that became owner takes no detach, and its shard record keeps its version.
   action endWrite(s: int, h: int): bool = {
     val v = st.volumes.get(s)
+    val r = st.shards.get(s)
     val d = en.ending.filter(x => x._1 == s and x._2 == h)
     val lands = d.exists(x => x._3 == v.ver)
-    val owner = st.shards.get(s).owner == h
-    val namedSince = st.shards.get(s).standby == h and d.exists(x => x._4 != h)
+    val owner = r.owner == h
+    val namedSince = r.standby == h and d.exists(x => x._4 != h)
+    val kept = d.exists(x => x._5 == r.ver)
     all {count, d != Set(), v.live.contains(h),
       st' = if (not(lands)) st else {...st,
         volumes: st.volumes.set(s, {live: v.live.exclude(Set(h)), enrolled: v.enrolled.exclude(Set(h)),
-        ver: v.ver + 1}), attached: if (owner) st.attached else st.attached.exclude(Set((s, h)))},
+        ver: v.ver + 1}), shards: if (owner) st.shards else st.shards.set(s, {...r, ver: r.ver + 1}),
+        attached: if (owner) st.attached else st.attached.exclude(Set((s, h)))},
       en' = if (not(lands)) {...en, ending: Set()} else {...en,
         ended: en.ended.union(Set((s, h))), ending: Set(),
         endedOwners: if (owner) en.endedOwners.union(Set((s, h))) else en.endedOwners,
         raced: if (namedSince) en.raced.union(Set((s, h))) else en.raced,
         reopenable: if (en.closed.contains(s)) en.reopenable.union(Set(s)) else en.reopenable},
-      procs' = procs, ev' = env(if (lands) "endWrite" else "endRefused", 0, s, h)
+      procs' = procs, ev' = {...env(if (lands) "endWrite" else "endRefused", 0, s, h),
+        res: if (not(lands)) "" else if (kept) "ended" else "conflict"}
     }
   }
   /// An actor outside the census takes one of host `h`'s attachment slots while the host's attachments plus the
@@ -626,9 +649,9 @@ module standbys {
   }) and st.shards.get(s).standby != st.shards.get(s).owner)
   /// The named standby is live and enrolled, or its attach ended in a race with its designation (`raced`): the end
   /// was decided while the shard record named another standby and landed after a designation named the host, or
-  /// landed between the volume read, which showed the attach live and enrolled, and the shard write of the
-  /// designation that named the host. The end
-  /// conditions on the volume record and the designation on the shard record, so the two commit in either order; the
+  /// landed between the volume read, which showed the attach live and enrolled, and the shard read of the
+  /// designation that named the host. A designation that read the shard record ahead of the end is refused at the
+  /// version the end moved. The
   /// tenure model's `designationRacesEnd` shows such a standby refusing before any device command, and
   /// `designationRacesEndAfterCas` refusing at its reread with no preempt.
   val DesignatedIsEnrolled = SHARDS.forall(s => {

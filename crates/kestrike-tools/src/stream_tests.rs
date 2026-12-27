@@ -653,7 +653,7 @@ const ENTRIES: [(&str, Entered, &str, u8); 4] = [
     ),
     (
         "scan-weakened-tests",
-        |_| crate::tools::scan_weakened_tests::entered(&[], refused),
+        |top| crate::tools::scan_weakened_tests::entered(top, &[], refused),
         "scan-weakened-tests: the SIGXFSZ handler: Invalid argument (os error 22)\n",
         120,
     ),

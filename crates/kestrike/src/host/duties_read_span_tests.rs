@@ -82,16 +82,6 @@ pub(super) fn with_reads<R>(units: u32, run: impl FnOnce() -> R) -> R {
 
 const READS: [u32; 3] = [1, 2, 4];
 
-fn lie(unit: u64, bad: Bad) -> Option<ReadFault> {
-    Some(ReadFault {
-        unit,
-        bad,
-        second: None,
-        times: 1,
-        skip: 0,
-    })
-}
-
 fn covered(hit: (u64, u64), units: &[u64]) -> Vec<u64> {
     let read = hit.0..hit.0 + hit.1;
     units
@@ -114,7 +104,7 @@ fn one_misread_of_a_data_unit_of_a_two_unit_slot_holds_the_start_and_costs_no_ob
             let what = format!("seed {seed} unit {at} {bad:?}");
             let unit = base.slot[at];
             let mut world = base.world.fork();
-            let first = world.incarnate(Identity::owner(), READ, lie(unit, bad));
+            let first = world.incarnate(Identity::owner(), READ, Form::Once(bad).fault(unit, true));
             held_and_nothing_written(&first, &what);
             assert_eq!((first.applied, issues(&first, unit)), (1, 2), "{what}");
             let warm = refusal_of(&first).warm;
@@ -144,7 +134,8 @@ fn one_misread_of_a_slot_read_of_one_two_or_four_units_leaves_each_changed_unit_
             let unit = base.slot[at];
             let mut world = base.world.fork();
             let (first, next) = with_reads(units, || {
-                let first = world.incarnate(Identity::owner(), READ, lie(unit, bad));
+                let first =
+                    world.incarnate(Identity::owner(), READ, Form::Once(bad).fault(unit, true));
                 (first, world.incarnate(Identity::owner(), READ, None))
             });
             let what = format!("reads of {units} units, unit {at}, {bad:?}");
@@ -239,7 +230,8 @@ fn one_misread_of_the_second_issue_of_the_read_that_holds_the_log_s_end_holds_th
 }
 
 #[test]
-fn a_restart_with_no_fault_reads_each_unit_once_and_the_block_of_the_tail_twice() {
+fn a_restart_with_no_fault_reads_each_unit_once_and_each_block_from_the_tail_to_the_recorded_end_twice()
+ {
     let base = base(1);
     let mut reads = base.reads.clone();
     reads.sort_unstable();
@@ -247,8 +239,22 @@ fn a_restart_with_no_fault_reads_each_unit_once_and_the_block_of_the_tail_twice(
         .filter(|pair| pair[0] == pair[1])
         .map(|pair| pair[0])
         .collect();
-    assert_eq!(twice, [base.unwritten], "{reads:?}");
-    assert_eq!(reads.len(), 18, "{reads:?}");
+    assert_eq!(twice, base.tail, "{reads:?}");
+    let suffix = base.certified.len() + base.later.len() + 1 + base.tail.len();
+    let parts = [
+        2,
+        base.slot.len(),
+        suffix,
+        base.world.held.len(),
+        base.tail.len(),
+    ];
+    assert_eq!(
+        parts,
+        [2, 2, 11, 5, 4],
+        "the roots, the slot's units, the suffix's blocks and one payload unit an object, each read once, and the \
+         blocks from the tail to the recorded end, each read once more"
+    );
+    assert_eq!(reads.len(), parts.iter().sum::<usize>(), "{reads:?}");
 }
 
 #[test]
@@ -373,12 +379,277 @@ fn a_replacement_s_block_that_opens_once_with_another_record_behind_a_failed_rea
             .warm;
         assert_eq!((warm.suffix_unread, warm.suffix_damage), (1, 0), "{what}");
         let fired = firing(&first.end().entries);
-        assert!(fired.contains(&("load-refused", 1)), "{what}: {fired:?}");
+        assert_eq!(fired, held_rows(first.end()), "{what}");
         assert_eq!(incs.len(), 2, "{what}");
         assert_eq!(
             tally(incs[1].ran(), &base.world.held, &base.ever),
             whole(&base.world.held),
             "{what}: the next start serves the second publication"
+        );
+    }
+}
+
+struct Capturing;
+
+impl Capturing {
+    fn set() -> Self {
+        crate::host::serve::loop_tests::CAPTURES.set(true);
+        Self
+    }
+}
+
+impl Drop for Capturing {
+    fn drop(&mut self) {
+        crate::host::serve::loop_tests::CAPTURES.set(false);
+    }
+}
+
+const SETTLED: Plan = Plan {
+    keys: WIDE,
+    gets: Gets::Settled,
+    ..VERIFY
+};
+
+fn unreadable(unit: u64) -> Option<ReadFault> {
+    Some(ReadFault {
+        unit,
+        bad: Bad::Unreadable,
+        second: None,
+        times: u64::MAX,
+        skip: 0,
+    })
+}
+
+fn damaged_at_rest(base: &Roomy, unit: u64) -> Tally {
+    let mut world = base.world.fork();
+    damage(&world.volume.1, unit, Rest::Zero);
+    let damaged = world.incarnate(Identity::owner(), READ, None);
+    let cost = tally(damaged.ran(), &base.world.held, &base.ever);
+    let losses = Tally {
+        hits: cost.hits,
+        lost: cost.lost.clone(),
+        ..Tally::default()
+    };
+    assert!(
+        cost == losses && cost.hits > 0 && !cost.lost.is_empty(),
+        "premise: the unit damaged at rest costs the objects with a row on it and no other: {cost:?}"
+    );
+    cost
+}
+
+#[test]
+fn a_data_unit_the_device_cannot_read_costs_what_the_same_unit_damaged_costs_and_its_rows_stay_lost_at_later_starts()
+ {
+    let _capturing = Capturing::set();
+    let base = roomy(1);
+    let held = base.world.held.clone();
+    for at in [1, 2] {
+        let unit = base.slot[at];
+        let cost = damaged_at_rest(&base, unit);
+        for (standby, units) in [(false, 1), (false, 4), (true, 1)] {
+            let what = format!("data unit {at}, standby {standby}, reads of {units} units");
+            let mut world = base.world.fork();
+            let identity = match standby {
+                true => Identity::standby(),
+                false => Identity::owner(),
+            };
+            if standby {
+                world.take_over();
+            }
+            let (first, next) = with_reads(units, || {
+                let first = world.incarnate(identity, SETTLED, unreadable(unit));
+                (first, world.incarnate(identity, READ, None))
+            });
+            let ran = first.ran();
+            let early: Vec<_> = (ran.early.iter())
+                .filter(|(_, got)| !matches!(got, Ok(None)))
+                .map(|(n, got)| (*n, got.clone().map(drop)))
+                .collect();
+            let contended = Err("Pressure(Contended)".to_owned());
+            assert!(
+                !early.is_empty() && early.iter().all(|(_, got)| *got == contended),
+                "{what}: no restored entry is served while the replacement is unpublished: {early:?}"
+            );
+            assert_eq!(
+                tally(ran, &held, &base.ever),
+                cost,
+                "{what}: behind the replacement the tenure serves what the damaged unit leaves"
+            );
+            let named = |record: &ShardRecord| record.checkpoint.map(|named| named.slot);
+            assert!(
+                ran.publications >= 1 && named(&first.after) != named(&first.before),
+                "{what}: the tenure published another slot: {:?}",
+                first.after.checkpoint
+            );
+            let warm = ran.warm.as_ref().expect("the load's report").warm;
+            assert_eq!(
+                (warm.failed_units, warm.unread_units, warm.installed),
+                (0, 1, cost.hits),
+                "{what}"
+            );
+            let fired = firing(&ran.entries);
+            assert!(
+                fired.contains(&("retention-damage", 1)),
+                "{what}: {fired:?}"
+            );
+            assert!(
+                (first.wrote.iter()).all(|(start, units)| !(*start..start + units).contains(&unit)),
+                "{what}: no write reaches the unit"
+            );
+            let again = next.ran();
+            assert_eq!(
+                tally(again, &held, &base.ever),
+                cost,
+                "{what}: the unit reads well at the next start and no row of it returns"
+            );
+            let warm = again.warm.as_ref().expect("the load's report").warm;
+            assert_eq!(
+                (warm.unread_units, warm.installed),
+                (0, cost.hits),
+                "{what}"
+            );
+            assert_eq!(firing(&again.entries), NONE, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_tenure_stopped_before_its_replacement_leaves_the_slot_named_and_an_acknowledged_invalidate_of_a_lost_key_holds()
+ {
+    let _capturing = Capturing::set();
+    let base = roomy(1);
+    let unit = base.slot[1];
+    let invalidated = damaged_at_rest(&base, unit).lost[0];
+    let stopped = Plan {
+        keys: WIDE,
+        gets: Gets::Cut(Some(invalidated)),
+        ..VERIFY
+    };
+    let mut world = base.world.fork();
+    let first = world.incarnate(Identity::owner(), stopped, unreadable(unit));
+    let ran = first.ran();
+    assert_eq!(
+        (ran.cut, ran.publications),
+        (Some((true, Some(true))), 0),
+        "premise: the tenure stops with its replacement unpublished and the INVALIDATE acknowledged"
+    );
+    assert_eq!(
+        first.after.checkpoint, first.before.checkpoint,
+        "the record names the slot the tenure loaded"
+    );
+    let mut ledger = base.world.held.clone();
+    ledger.remove(&invalidated);
+    let next = world.incarnate(Identity::owner(), READ, None);
+    assert_eq!(
+        tally(next.ran(), &ledger, &base.ever),
+        whole(&ledger),
+        "the unit reads well: every row of the slot loads but the invalidated key's"
+    );
+}
+
+#[test]
+fn no_start_serves_a_lost_key_s_row_behind_a_fill_of_the_key_and_no_fill_is_taken_while_the_replacement_is_owed()
+ {
+    let _capturing = Capturing::set();
+    let base = roomy(1);
+    let unit = base.slot[1];
+    let key = *(damaged_at_rest(&base, unit).lost.last()).expect("a lost key");
+    let refilling = Plan {
+        keys: WIDE,
+        gets: Gets::Refill(key),
+        ..VERIFY
+    };
+    let mut world = base.world.fork();
+    let first = world.incarnate(Identity::owner(), refilling, unreadable(unit));
+    let ran = first.ran();
+    let (filled, removed) = (ran.refill.clone()).expect("the tenure reached Live");
+    assert_eq!(
+        (ran.publications, first.after.checkpoint),
+        (0, first.before.checkpoint),
+        "premise: the tenure stops with its replacement unpublished, and the record names the slot it loaded"
+    );
+    let mut ledger = base.world.held.clone();
+    if filled.is_ok() {
+        assert!(removed, "premise: the tenure removed the fill it published");
+        ledger.remove(&key);
+    }
+    let next = world.incarnate(Identity::owner(), READ, None);
+    assert_eq!(
+        tally(next.ran(), &ledger, &base.ever),
+        whole(&ledger),
+        "the unit reads well at the next start: no row returns that a published fill of its key superseded"
+    );
+    assert_eq!(
+        (filled, removed),
+        (Err("Bootstrapping".to_owned()), false),
+        "no fill is taken while the replacement is unacknowledged"
+    );
+}
+
+#[test]
+fn a_capture_start_refused_for_want_of_a_slot_while_the_replacement_is_owed_ends_the_tenure_with_a_rerun()
+ {
+    let _capturing = Capturing::set();
+    let base = roomy(1);
+    let held = base.world.held.clone();
+    let unit = base.slot[1];
+    let cost = damaged_at_rest(&base, unit);
+    let slots = u64::from(layout().slots);
+    let unit_writes = Defect {
+        unit: FIRST_SLOT_UNIT,
+        span: layout().units - region() - FIRST_SLOT_UNIT,
+        reads: false,
+        writes: true,
+        times: u64::MAX,
+    };
+    let owed = Plan {
+        keys: WIDE,
+        gets: Gets::Owed(12_000),
+        ..VERIFY
+    };
+    let mut world = base.world.fork();
+    let faults = (unreadable(unit), Some(unit_writes));
+    let first = world.incarnate_over(Identity::owner(), owed, faults);
+    let ran = first.ran();
+    let captures = ran.entries.last().expect("a report entry").captures;
+    assert_eq!(
+        (captures.abandoned, ran.publications),
+        (Some(slots - 1), 0),
+        "premise: each pass ends abandoned behind a failed unit write until no slot is free: {captures:?}"
+    );
+    assert!(
+        captures.refused >= Some(1),
+        "premise: a start is refused for want of a slot: {captures:?}"
+    );
+    assert_eq!(
+        ran.exit,
+        Exit::Rerun(crate::host::Rerun::Withdrawn),
+        "the tenure ends with a rerun: no start of it can replace the slot"
+    );
+    assert_eq!(first.after.checkpoint, first.before.checkpoint);
+    let next = world.incarnate(Identity::owner(), SETTLED, unreadable(unit));
+    let again = next.ran();
+    let named = |record: &ShardRecord| record.checkpoint.map(|named| named.slot);
+    assert!(
+        again.publications >= 1 && named(&next.after) != named(&next.before),
+        "the next tenure starts with every other slot free and publishes its replacement: {:?}",
+        next.after.checkpoint
+    );
+    assert_eq!(
+        tally(again, &held, &base.ever),
+        cost,
+        "behind the replacement the next tenure serves what the damaged unit leaves"
+    );
+    let spent = [first.after.attempts, next.after.attempts].map(|at| at - first.before.attempts);
+    assert_eq!(spent, [1, 2], "each start spends one attempt of the record");
+    for (ran, what) in [
+        (ran, "the tenure that ends with a rerun"),
+        (again, "the next"),
+    ] {
+        let fired = firing(&ran.entries);
+        assert!(
+            fired.contains(&("retention-damage", 1)),
+            "{what}: {fired:?}"
         );
     }
 }

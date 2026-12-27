@@ -403,7 +403,7 @@ fn hand_off_window() {
     let Parsed::Run(options) = mutants_diff::parse(&args) else {
         panic!("the arguments parse: {args:?}");
     };
-    let prepared = mutants_diff::preflight(options).expect("the input passes");
+    let prepared = mutants_diff::preflight(Path::new("/"), options).expect("the input passes");
     let mut run = Run::new(prepared);
     run.install().expect("the handlers install");
     let executed = run.execute();

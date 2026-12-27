@@ -25,15 +25,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::evidence::Pair;
 use crate::failover::records::{Host, Reach, VolumeId};
-use crate::failover::report::Health;
+use crate::failover::report::{Health, Phase, held_tenure};
+use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
+use crate::failover::zone_loop::config::OWNER_REPORT_US;
 use crate::failover::zone_loop::evidence::HostEvidence;
-use crate::failover::zone_loop::observe::Observation;
+use crate::failover::zone_loop::observe::{Observation, ShardRecords};
+use crate::failover::zone_loop::plan::{refuses, takes_over};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
 
 /// Per shard, the current run of surveys on which the evidence of SILENT-STANDBY stands.
 pub(crate) type Named = BTreeMap<Shard, Run>;
+
+pub(crate) const UNHEALTHY_REPORTS: u32 = 3;
+
+/// NOMINATION-WAIT: each shard maps to the standby and the record's target whose takeover the unhealthy count
+/// waits for, with the loop time of the first survey that waited.
+pub(crate) type Taking = BTreeMap<Shard, (Host, Target, u64)>;
 
 /// A shard starts a new run when its standby, active volume, standby's live attach sequence number, or enrolled
 /// `Pair` changes. When a survey leaves the shard's records unread, `silent` judges `owner` and `standby` by that
@@ -45,29 +54,46 @@ pub(crate) struct Run {
     standby: Host,
     volume: VolumeId,
     enrolled: (u32, Pair),
+    boot: Option<[u8; 16]>,
     since_us: u64,
     stood_us: u64,
-    silenced: bool,
 }
 
 #[cfg(test)]
 thread_local! {
     /// When `OWNER_UNREAD` is true, SILENT-STANDBY treats the owner as live for every verdict.
     pub(crate) static OWNER_UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When `UNCOUNTED` is true, `refuses(stated, &records.record)` alone determines `yields` in SILENT-STANDBY.
+    pub(crate) static UNCOUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When `UNWAITED` is true, `counts` makes `yields` true even during a takeover.
+    pub(crate) static UNWAITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    pub(super) fn silent(&mut self, observation: &Observation, now_us: u64) -> BTreeSet<Shard> {
-        let mut silent = BTreeSet::new();
+    pub(super) fn silent(
+        &mut self,
+        observation: &Observation,
+        now_us: u64,
+    ) -> (BTreeSet<Shard>, BTreeSet<Shard>) {
+        let (mut silent, mut stalled) = (BTreeSet::new(), BTreeSet::new());
         let bound_us = self.bounds.standby_silent_us();
         self.reports.expire_waits(bound_us);
         let Ok(view) = &observation.zone else {
-            return silent;
+            return (silent, stalled);
         };
         #[cfg(test)]
         let owner_unread = OWNER_UNREAD.get();
         #[cfg(not(test))]
         let owner_unread = false;
+        #[cfg(test)]
+        let counted = !UNCOUNTED.get();
+        #[cfg(not(test))]
+        let counted = true;
+        #[cfg(test)]
+        let waited_for = !UNWAITED.get();
+        #[cfg(not(test))]
+        let waited_for = true;
+        let takeover_us = (self.bounds.fence_us()).saturating_add(self.bounds.silent_us());
         let fresh_us = self.bounds.fresh_us();
         let reports = &self.reports;
         let unlisted = !observation.complete.instances;
@@ -82,6 +108,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 .is_ok()
         };
         runs.retain(|shard, _| listed(shard));
+        self.survey.taking.retain(|shard, _| listed(shard));
         let seen = |host: Host| {
             let at = (view.hosts)
                 .binary_search_by_key(&host, |seen| seen.entry.host)
@@ -89,23 +116,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Some(&view.hosts[at])
         };
         let verdict = |host: Host| seen(host).map(|seen| seen.verdict);
-        let owner_of = |host: Host| {
+        let owner_of = |host: Host, serves: bool| {
             if owner_unread {
                 return Some(HostEvidence::Live);
             }
             let seen = seen(host)?;
             let health = seen.report.as_ref().and_then(|report| report.host.health);
-            (health != Some(Health::Unhealthy)).then_some(seen.verdict)
+            (serves || health != Some(Health::Unhealthy)).then_some(seen.verdict)
         };
         let stands = |(verdict, host): (Option<HostEvidence>, Host)| match verdict {
             Some(HostEvidence::Live) => true,
             Some(HostEvidence::Unknown) => unjudged(host),
             _ => false,
         };
+        let lost = |host: Host| !owner_unread && verdict(host) == Some(HostEvidence::Lost);
         for held in &view.shards {
             let Ok(records) = &held.records else {
                 let kept = runs.get(&held.shard).is_some_and(|run| {
-                    stands((owner_of(run.owner), run.owner))
+                    (lost(run.owner) || stands((owner_of(run.owner, false), run.owner)))
                         && stands((verdict(run.standby), run.standby))
                 });
                 if !kept {
@@ -124,14 +152,49 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let run = runs.get(&held.shard).copied();
             let Some((records, standby, enrolled)) = named else {
                 runs.remove(&held.shard);
+                self.survey.taking.remove(&held.shard);
                 continue;
             };
             let (holder, volume) = (records.record.owner, records.record.active);
+            let boot = (self.reports.latest(standby)).map(|report| report.writer.boot);
             let named = (holder, standby, volume, enrolled);
-            let run = run.filter(|run| (run.owner, run.standby, run.volume, run.enrolled) == named);
-            let owner = owner_of(holder);
+            let waited = self.reports.waited(standby, held.shard, volume);
+            let rebooted =
+                |run: &Run| run.boot != boot && waited.is_some_and(|at_us| at_us >= run.stood_us);
+            let run = run.filter(|run| {
+                (run.owner, run.standby, run.volume, run.enrolled) == named && !rebooted(run)
+            });
+            let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
+            let stated = seen(standby).and_then(|seen| seen.report.as_deref());
+            let counts = counted && self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS;
+            let target = Target::of(&records.record);
+            let taking = counts
+                && waited_for
+                && seen(standby).is_some_and(|seen| takes_over(&self.bounds, seen, records));
+            let since_us = (self.survey.taking.get(&held.shard))
+                .filter(|&&(host, of, _)| (host, of) == (standby, target))
+                .map(|&(.., since_us)| since_us)
+                .or(taking.then_some(now_us));
+            match since_us.filter(|_| counts) {
+                Some(since_us) => {
+                    let waited = (standby, target, since_us);
+                    self.survey.taking.insert(held.shard, waited);
+                }
+                None => {
+                    self.survey.taking.remove(&held.shard);
+                }
+            }
+            let waits =
+                taking && since_us.is_some_and(|at_us| now_us.saturating_sub(at_us) <= takeover_us);
+            let yields = (counts && !waits) || refuses(stated, &records.record);
+            if yields && live(holder) && live(standby) {
+                silent.insert(held.shard);
+            }
+            let owner = owner_of(holder, owner_serves(records));
+            let orphaned = lost(holder) && live(standby);
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
+                _ if orphaned => {}
                 (owner, named)
                     if run.is_some() && stands((owner, holder)) && stands((named, standby)) =>
                 {
@@ -144,7 +207,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             let run = run.filter(|run| now_us.saturating_sub(run.stood_us) <= fresh_us);
             let since_us = run.map_or(now_us, |run| run.since_us);
-            let waited = self.reports.waited(standby, held.shard, volume);
             let taken_us = self.reports.taken_us(standby).unwrap_or(0);
             let past = taken_us.saturating_sub(since_us.max(waited.unwrap_or(0))) > bound_us;
             let stood = Run {
@@ -152,25 +214,44 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 standby,
                 volume,
                 enrolled,
+                boot,
                 since_us,
                 stood_us: now_us,
-                silenced: past || run.is_some_and(|run| run.silenced),
             };
             runs.insert(held.shard, stood);
-            if past {
+            if past && orphaned {
+                stalled.insert(held.shard);
+            } else if past {
                 silent.insert(held.shard);
             }
         }
-        silent
+        let named = |host: Host, shard: Shard, volume: VolumeId| {
+            let at = (view.shards).binary_search_by_key(&shard, |held| held.shard);
+            at.is_ok_and(|at| match &view.shards[at].records {
+                Ok(Some(held)) => (held.record.standby, held.record.active) == (Some(host), volume),
+                Ok(None) => false,
+                Err(_) => true,
+            })
+        };
+        self.reports.retain_waits(named);
+        (silent, stalled)
     }
 
     pub(super) fn forget_runs(&mut self, host: Host) {
         let names = |run: &Run| run.owner == host || run.standby == host;
         self.survey.named.retain(|_, run| !names(run));
     }
+}
 
-    pub(super) fn silenced(&self) -> BTreeSet<Shard> {
-        let silenced = (self.survey.named.iter()).filter(|(_, run)| run.silenced);
-        silenced.map(|(shard, _)| *shard).collect()
-    }
+pub(super) fn owner_serves(records: &ShardRecords) -> bool {
+    let (holder, volume) = (records.record.owner, records.record.active);
+    let tenure = held_tenure(Target::of(&records.record));
+    records.entries.iter().any(|(host, entry)| {
+        *host == holder
+            && entry.volume == volume
+            && entry.phase == Some(Phase::Serving)
+            && tenure.is_some()
+            && entry.tenure == tenure
+            && (entry.report_age_us).is_some_and(|age| age <= OWNER_REPORT_US)
+    })
 }

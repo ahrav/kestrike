@@ -1,6 +1,6 @@
 //! The driver's index of its sent pending invalidates, held through the driver over the simulated link: what a deferral test reads, the order of two invalidates of one key and interval beside many pending others, the INVALIDATED that names no pending invalidate, and the build's charge.
 //!
-//! The burst cases each turn one driver beside one owner, as the scenes of the parent module do, with a client batch of 64, so that one turn sends a burst of 64 and one receive has room for as many INVALIDATEDs. The cases hold the offers and the acknowledgments, and not that a burst's INVALIDATEDs arrive in one receive, which the parent module's case of a batch at the inbox bound holds. The case of a shared chain runs the parent module's own scene, and the case of the build's charge builds drivers and turns none. The index's own cases, on its chains alone, stand in its module; the cases that hold one request field, and one key and interval, at two endpoints stand among the cases for several owners.
+//! The burst cases each turn one driver beside one owner, as the scenes of the parent module do, with a client batch of 64, so that one turn sends a burst of 64 and one receive has room for as many INVALIDATEDs. The cases hold the offers and the acknowledgments, and not that a burst's INVALIDATEDs arrive in one receive, which the parent module's case of a batch at the inbox bound holds. The cases of a shared chain and of two chains run the parent module's own scene, and the case of the build's charge builds drivers and turns none. The index's own cases, on its chains alone, stand in its module; the cases that hold one request field, and one key and interval, at two endpoints stand among the cases for several owners.
 
 use crate::net::driver::{DriverConfig, OperationId, Outcome, Request, Taken};
 use crate::net::frame::Kind;
@@ -173,6 +173,16 @@ fn an_invalidated_in_the_pending_invalidate_s_chain_under_another_key_or_interva
             "the premise: {other:?} files in the chain of key 1 under versions 0 to 9"
         );
     }
+}
+
+/// A turn's deferral test reads one chain of the index: the chain in which its waiting invalidate's key and interval file. Beside a sent pending invalidate of key 1 under versions 0 to 9, the test of an invalidate of key 2 under the same versions reads no record. Of the eight buckets that the index has for these scenes' table of six entries, the first files in bucket 2 and the second in bucket 3, each worked apart from the code, by integer arithmetic over the rule that the index states for a bucket; the three rows of the case above file in bucket 2 by the same arithmetic. A deferral test that reads every sent pending invalidate, whatever its bucket, reads the pending one's record here.
+#[test]
+fn a_deferral_test_reads_no_record_of_a_sent_invalidate_that_files_in_another_chain() {
+    let read = an_invalidated_of_another_acknowledges_nothing((0, 9), (key(2), 0, 9));
+    assert_eq!(
+        read, 0,
+        "a deferral test read a sent pending invalidate that files outside its waiting invalidate's chain: key 1 under versions 0 to 9, beside key 2 under them"
+    );
 }
 
 /// A READY's turn fails the earlier of two invalidates of one key and interval and offers the later, beside 30 sent pending invalidates of other keys, which it fails as well. The link holds every INVALIDATED back 50 turns, so none is acknowledged when the READY that replaces the session comes. That turn ends each sent invalidate `Failed` and then offers the one that waited, which leaves under the new session in that same turn and ends `Acknowledged`. The entries of the failed invalidates then take 30 more of the same keys, which leave at once and are each acknowledged: an invalidate the READY's turn ended holds none back. An index that took an ended entry out only where a later deferral test met it would keep each of the 30 others' entries that stands outside key 100's chain, which that turn's one deferral test does not read, and the turn's own count of the invalidates sent and pending fails it.

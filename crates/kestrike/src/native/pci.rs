@@ -1,20 +1,34 @@
 //! One PCI function's configuration space through its sysfs directory: the
-//! bus-master enable, whose clear the function confirms on read-back, and
+//! bus-master enable, whose clear the function confirms on read-back, the
+//! Transactions Pending bit of its PCI Express capability, and
 //! function-level reset.
 //!
 //! A function whose bus-master enable reads back clear issues no further
 //! memory request, so neither DMA nor an interrupt message reaches memory
 //! after it, and the memory writes it issued before land ahead of the
 //! read-back's completion: a configuration completion carries neither
-//! relaxed nor ID-based ordering, so PCIe orders it behind them. That
-//! read-back is the device-stop proof a driver hands its registration.
+//! relaxed nor ID-based ordering, so PCIe orders it behind them. The
+//! read-back covers the requests the function has yet to issue and the
+//! writes it issued before. A memory read it issued before, whose data has
+//! not come back, is still answered from the memory it names. The
+//! function's Device Status holds that state as Transactions Pending, the
+//! bit it keeps set while a non-posted request of its own, a memory read
+//! among them, has no completion. So the device-stop proof a driver hands
+//! its registration is the read-back and, read behind it, Transactions
+//! Pending clear within [`PENDING_READS`] reads
+//! ([`Command::no_request_pending`]). A bit that stays set through those
+//! reads fails the proof, and so does a bit that cannot be read: a function
+//! that lists no PCI Express capability is held as one with a request
+//! pending.
 //!
-//! The proof rests on the register being the function's own, so
-//! [`Function::open`] takes `config` and `reset` through two judgments. The
-//! bind module judges both paths under one read of the calling thread's
-//! mount table and refuses a mount over either, and each descriptor must be
-//! a regular file on sysfs before anything is read from it or written to
-//! it. Every later write and read-back goes through those two descriptors.
+//! The proof rests on the register being the function's own, so both
+//! opens take their paths through two judgments. [`Command::open`] takes
+//! `config`, which is all a clear and its read-back need, and
+//! [`Function::open`] takes `config` and `reset`. The bind module judges
+//! the paths under one read of the calling thread's mount table and refuses
+//! a mount over one of them, and each descriptor must be a regular file on
+//! sysfs before anything is read from it or written to it. Every later
+//! write and read-back goes through those descriptors.
 //! The two judgments rest on two premises. The mount table is the kernel's
 //! own text and lists every mount that stands when the paths are opened.
 //! And the file admitted at each path is the function's attribute: the
@@ -26,17 +40,27 @@
 //! that `config` attribute is the function's own command register, as for a
 //! passed-through function whose hardware enforces bus-master enable, and
 //! requires host evidence that a cleared enable stops receive DMA into
-//! posted buffers.
+//! posted buffers. It assumes as well that the function's Device Status
+//! reads through that attribute and that the function keeps Transactions
+//! Pending set for as long as a read of its own is unanswered. Both are a
+//! device's to show: the cases run over a file and hold the wait's
+//! decisions alone.
 
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsFd;
+#[cfg(any(test, feature = "measure"))]
+use std::os::fd::IntoRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
+use std::time::Duration;
 
 use crate::bind::{Host, local_fs};
 
 const COMMAND: u64 = 0x04;
+/// Memory-space enable: the function decodes its memory registers only while this bit of the command register is set.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) const MEMORY: u16 = 1 << 1;
 pub(crate) const BUS_MASTER: u16 = 1 << 2;
 const STATUS: u64 = 0x06;
 const CAPABILITIES_LISTED: u16 = 1 << 4;
@@ -45,15 +69,29 @@ const PCI_EXPRESS: u8 = 0x10;
 /// Device Capabilities, at this offset in the PCI Express capability, and its function-level-reset bit.
 const DEVICE_CAPABILITIES: u64 = 4;
 const FLR: u32 = 1 << 28;
+/// Device Status, at this offset in the PCI Express capability, and its Transactions Pending bit.
+const DEVICE_STATUS: u64 = 0x0A;
+const TRANSACTIONS_PENDING: u16 = 1 << 5;
+/// The reads of Device Status one wait for Transactions Pending makes at most, and the pause between two of them: a wait that never reads the bit clear ends behind about a second.
+const PENDING_READS: u32 = 100;
+const PENDING_PAUSE: Duration = Duration::from_millis(10);
+
+/// The command register of one PCI function, through the function's `config` alone: the bus-master enable, whose clear the function confirms on read-back, and behind that clear the wait for the function's pending transactions. A clear needs nothing else of the function, so a caller that owes a clear and no reset opens this and not the whole [`Function`].
+#[derive(Debug)]
+pub(crate) struct Command {
+    config: File,
+    #[cfg(test)]
+    stall: Stall,
+    #[cfg(test)]
+    pauses: Pauses,
+}
 
 /// The configuration space and reset control of one PCI function.
 #[derive(Debug)]
 pub struct Function {
-    config: File,
+    command: Command,
     reset: File,
     flr: bool,
-    #[cfg(test)]
-    stall: Stall,
 }
 
 /// A pause the next bus-master clear takes after its write and before its read-back.
@@ -65,6 +103,21 @@ struct Stall(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
 impl std::fmt::Debug for Stall {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Stall")
+    }
+}
+
+/// What a wait for Transactions Pending runs in place of each of its pauses, with the count of the pauses it has run. The waiting thread runs it between two reads of Device Status, so a case orders the function's answers by the wait's own reads and takes no time for a pause. The count fails the case at a pause past [`PENDING_READS`], so a wait with no end ends its case in a panic.
+#[cfg(test)]
+#[derive(Default)]
+struct Pauses {
+    pause: std::sync::Mutex<Option<Box<dyn FnMut() + Send>>>,
+    run: std::sync::atomic::AtomicU32,
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for Pauses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pauses")
     }
 }
 
@@ -81,7 +134,7 @@ impl Function {
         let config = attribute(Access::ReadWrite, &config)?;
         // sysfs exposes `reset` as write-only; requesting read access causes the open to fail.
         let reset = attribute(Access::Write, &reset)?;
-        Self::over(config, reset)
+        Self::over(Command::over(config), reset)
     }
 
     /// Opens the function over the files `config` and `reset` of `dir` by their paths alone: the file-backed function of the unit cases.
@@ -91,29 +144,135 @@ impl Function {
     /// The I/O error of opening or reading `config` or opening `reset`.
     #[cfg(test)]
     pub(crate) fn file_backed(dir: &Path) -> io::Result<Self> {
-        let config = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(dir.join("config"))?;
+        let command = Command::file_backed(dir)?;
         let reset = OpenOptions::new().write(true).open(dir.join("reset"))?;
-        Self::over(config, reset)
+        Self::over(command, reset)
     }
 
-    /// The function over its two descriptors, reading from `config` whether it supports function-level reset.
-    fn over(config: File, reset: File) -> io::Result<Self> {
-        let flr = flr_capable(&config)?;
+    /// The function over its command register and its `reset`, reading from `config` whether it supports function-level reset. A function that shows no PCI Express capability counts as no support, so a reset of such a function is refused.
+    fn over(command: Command, reset: File) -> io::Result<Self> {
+        let flr = flr_capable(&command.config)?.unwrap_or(false);
         Ok(Self {
-            config,
+            command,
             reset,
             flr,
-            #[cfg(test)]
-            stall: Stall::default(),
         })
     }
 
     /// Whether the function advertises function-level reset in its PCI Express capability.
     pub fn flr(&self) -> bool {
         self.flr
+    }
+
+    /// Reads the command register, as [`Command::command`] reads it, for a case's stop certificate.
+    ///
+    /// # Errors
+    ///
+    /// As [`Command::command`].
+    #[cfg(test)]
+    pub(crate) fn command(&self) -> io::Result<u16> {
+        self.command.command()
+    }
+
+    /// Sets or clears bus-master enable, as [`Command::set_bus_master`] does: the port and a caller that holds the command register alone make one and the same clear.
+    ///
+    /// # Errors
+    ///
+    /// As [`Command::set_bus_master`].
+    pub fn set_bus_master(&self, on: bool) -> io::Result<()> {
+        self.command.set_bus_master(on)
+    }
+
+    /// Makes the next bus-master clear run `stall` after its write and before its read-back.
+    #[cfg(test)]
+    pub(crate) fn stall_before_readback(&self, stall: impl FnOnce() + Send + 'static) {
+        self.command.stall_before_readback(stall);
+    }
+
+    /// Makes each wait for Transactions Pending run `pause` in place of its pauses, as [`Command::pause_with`] does.
+    #[cfg(test)]
+    pub(crate) fn pause_with(&self, pause: impl FnMut() + Send + 'static) {
+        self.command.pause_with(pause);
+    }
+
+    /// Resets the function through the kernel, which saves and restores its configuration around the reset.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` without function-level reset, or the I/O error of the write.
+    pub fn reset(&self) -> io::Result<()> {
+        if !self.flr {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.reset.write_all_at(b"1", 0)
+    }
+}
+
+impl Command {
+    /// Opens the `config` of the function at `bdf` under `host`'s sysfs, and no other entry of the function.
+    ///
+    /// [`Host::function_config`] first judges the function's `config` under one read of the calling thread's mount table, and [`attribute`] then admits its descriptor as a regular file on sysfs before anything is read from it or written to it: the judgments [`Function::open`] holds `config` to. The function's `reset` is neither judged nor opened, so a `reset` that is absent, covered or refused refuses nothing here.
+    ///
+    /// # Errors
+    ///
+    /// The bind module's error where it refuses: `InvalidInput` where `bdf` is no canonical PCI address, and `Other` where its rule does not show `config` as the kernel's own or the mount table cannot be read or does not pass that module's check of it. `InvalidInput` as well where the descriptor is no regular file on sysfs. Otherwise the I/O error of opening `config`.
+    pub(crate) fn open(host: &Host, bdf: &str) -> io::Result<Self> {
+        let config = host.function_config(bdf)?;
+        Ok(Self::over(attribute(Access::ReadWrite, &config)?))
+    }
+
+    /// Opens the command register over the file `config` of `dir` by its path alone: the file-backed function of the unit cases.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of opening `config`.
+    #[cfg(test)]
+    pub(crate) fn file_backed(dir: &Path) -> io::Result<Self> {
+        let config = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join("config"))?;
+        Ok(Self::over(config))
+    }
+
+    /// Opens the command register over the file `config` of `dir` for reading alone: an access that reads the register and takes no write, for the cases of a clear that fails at its write.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of opening `config`.
+    #[cfg(test)]
+    pub(crate) fn read_only(dir: &Path) -> io::Result<Self> {
+        Ok(Self::over(File::open(dir.join("config"))?))
+    }
+
+    fn over(config: File) -> Self {
+        Self {
+            config,
+            #[cfg(test)]
+            stall: Stall::default(),
+            #[cfg(test)]
+            pauses: Pauses::default(),
+        }
+    }
+
+    /// Whether the function advertises function-level reset in its PCI Express capability, read through `config` alone.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of a read of `config`, or `InvalidData` where the function shows no PCI Express capability, as [`flr_capable`] judges it: the bit stands in that capability alone, so such a function shows neither answer.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn flr(&self) -> io::Result<bool> {
+        flr_capable(&self.config)?.ok_or_else(|| io::ErrorKind::InvalidData.into())
+    }
+
+    /// Closes `config` and returns the close's own result, as [`closed`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// As [`closed`].
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn close(self) -> io::Result<()> {
+        closed(self.config)
     }
 
     /// Reads the command register, whose [`BUS_MASTER`] bit a stop
@@ -130,12 +289,12 @@ impl Function {
         Ok(command)
     }
 
-    /// Sets or clears bus-master enable, leaving the command register's other bits as they were.
+    /// Sets or clears bus-master enable, leaving the command register's other bits as they were. A clear that reads back then waits until the function has no request pending ([`no_request_pending`](Self::no_request_pending)), so a clear that returns `Ok` is the whole device-stop proof. A set returns once it reads back.
     ///
     /// # Errors
     ///
-    /// An I/O error, or `InvalidData` when the command register reads all zeroes, before the write or on the read-back, or does not read back exactly as written. A clear that wrote zero therefore proves nothing: its read-back is the all-zero read [`command`](Self::command) refuses.
-    pub fn set_bus_master(&self, on: bool) -> io::Result<()> {
+    /// An I/O error, or `InvalidData` when the command register reads all zeroes, before the write or on the read-back, or does not read back exactly as written. A clear that wrote zero therefore proves nothing: its read-back is the all-zero read [`command`](Self::command) refuses. For a clear that read back, the error of [`no_request_pending`](Self::no_request_pending) as well; the register then stays cleared.
+    pub(crate) fn set_bus_master(&self, on: bool) -> io::Result<()> {
         let command = self.command()?;
         let wanted = if on {
             command | BUS_MASTER
@@ -155,11 +314,58 @@ impl Function {
                 stall();
             }
         }
-        if self.command()? == wanted {
+        if self.command()? != wanted {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if on {
             Ok(())
         } else {
-            Err(io::ErrorKind::InvalidData.into())
+            self.no_request_pending()
         }
+    }
+
+    /// Waits until the function has no request pending: reads Device Status of its PCI Express capability until Transactions Pending reads clear, the first read at once and each further one [`PENDING_PAUSE`] behind the last, [`PENDING_READS`] reads at most. The bound counts reads, so a read follows every pause: a thread the host held back reads the bit once more before it gives up. A stop asks this behind the read that shows bus mastering off, so the function issues no new request while it waits.
+    ///
+    /// # Errors
+    ///
+    /// `TimedOut` where the bit read set at every read. `Unsupported` where the function shows no PCI Express capability, each case of which the doc of [`flr_capable`] names, so that its pending transactions cannot be read. Otherwise the I/O error of a read, as of a `config` that ends ahead of the capability.
+    pub(crate) fn no_request_pending(&self) -> io::Result<()> {
+        let Some(express) = pci_express(&self.config)? else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        for read in 0..PENDING_READS {
+            if read > 0 {
+                self.pause();
+            }
+            if read_u16(&self.config, express + DEVICE_STATUS)? & TRANSACTIONS_PENDING == 0 {
+                return Ok(());
+            }
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
+
+    /// One pause of the wait for Transactions Pending: [`PENDING_PAUSE`] of the calling thread, or, in a case that set one, its closure in the pause's place.
+    fn pause(&self) {
+        #[cfg(test)]
+        if let Some(pause) = self
+            .pauses
+            .pause
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            let run = 1 + self
+                .pauses
+                .run
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert!(
+                run <= PENDING_READS,
+                "the wait for Transactions Pending paused {run} times, past its bound of reads"
+            );
+            pause();
+            return;
+        }
+        std::thread::sleep(PENDING_PAUSE);
     }
 
     /// Makes the next bus-master clear run `stall` after its write and before its read-back.
@@ -168,16 +374,13 @@ impl Function {
         *self.stall.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(stall));
     }
 
-    /// Resets the function through the kernel, which saves and restores its configuration around the reset.
-    ///
-    /// # Errors
-    ///
-    /// `Unsupported` without function-level reset, or the I/O error of the write.
-    pub fn reset(&self) -> io::Result<()> {
-        if !self.flr {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-        self.reset.write_all_at(b"1", 0)
+    /// Makes each wait for Transactions Pending run `pause` in place of its pauses, on the waiting thread, and counts them from zero: a pause past [`PENDING_READS`] panics.
+    #[cfg(test)]
+    pub(crate) fn pause_with(&self, pause: impl FnMut() + Send + 'static) {
+        *self.pauses.pause.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(pause));
+        self.pauses
+            .run
+            .store(0, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -185,6 +388,21 @@ fn read_u16(config: &File, at: u64) -> io::Result<u16> {
     let mut bytes = [0; 2];
     config.read_exact_at(&mut bytes, at)?;
     Ok(u16::from_le_bytes(bytes))
+}
+
+/// Closes `file` and returns the close's own result, which a drop of the descriptor discards: a proof that ends with every descriptor of a function closed reads each close.
+///
+/// # Errors
+///
+/// The error `close` reports. The descriptor is released either way: Linux frees the number before it reports a failed close.
+#[cfg(any(test, feature = "measure"))]
+pub(super) fn closed(file: File) -> io::Result<()> {
+    let descriptor = file.into_raw_fd();
+    // SAFETY: `descriptor` is the number `file` owned alone and gave up, so nothing else closes it.
+    match unsafe { libc::close(descriptor) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// How [`attribute`] opens a path: the whole of what its caller chooses of the open.
@@ -229,27 +447,40 @@ pub(super) fn attribute(access: Access, path: &Path) -> io::Result<File> {
     }
 }
 
-/// Walks the capability list to the PCI Express capability and reads its function-level-reset bit.
-fn flr_capable(config: &File) -> io::Result<bool> {
+/// Walks the capability list to the PCI Express capability and reads its function-level-reset bit, which stands in that capability alone: `Some` of the bit where the walk reaches the capability. `None` wherever it does not, so the function shows neither answer: where the status word lists no capabilities, where the list ends, at a next pointer of zero, with no PCI Express capability, and where the list does not read to its end, at a pointer or an entry that reads all ones, as a failed read of the configuration space reaches its reader, at a pointer into the header, or behind 48 entries. A list of 48 entries with no PCI Express capability among them answers `None` whether it ends behind the last of them or goes on.
+fn flr_capable(config: &File) -> io::Result<Option<bool>> {
+    let Some(express) = pci_express(config)? else {
+        return Ok(None);
+    };
+    let mut caps = [0; 4];
+    config.read_exact_at(&mut caps, express + DEVICE_CAPABILITIES)?;
+    Ok(Some(u32::from_le_bytes(caps) & FLR != 0))
+}
+
+/// Walks the capability list to the PCI Express capability and gives its offset in `config`: `None` wherever the walk reaches no such capability, each case of which the doc of [`flr_capable`] names.
+fn pci_express(config: &File) -> io::Result<Option<u64>> {
     if read_u16(config, STATUS)? & CAPABILITIES_LISTED == 0 {
-        return Ok(false);
+        return Ok(None);
     }
     let mut byte = [0; 1];
     config.read_exact_at(&mut byte, CAPABILITIES)?;
-    let mut at = byte[0] & !3;
+    let mut next = byte[0];
     // The 48 dwords past the header bound a well-formed list.
     for _ in 0..48 {
-        if at < 0x40 {
-            return Ok(false);
+        let at = next & !3;
+        // A next pointer of zero ends the list, and any other pointer below 0x40 points into the header.
+        if next == u8::MAX || at < 0x40 {
+            return Ok(None);
         }
         let mut entry = [0; 2];
         config.read_exact_at(&mut entry, u64::from(at))?;
-        if entry[0] == PCI_EXPRESS {
-            let mut caps = [0; 4];
-            config.read_exact_at(&mut caps, u64::from(at) + DEVICE_CAPABILITIES)?;
-            return Ok(u32::from_le_bytes(caps) & FLR != 0);
+        if entry[0] == u8::MAX {
+            return Ok(None);
         }
-        at = entry[1] & !3;
+        if entry[0] == PCI_EXPRESS {
+            return Ok(Some(u64::from(at)));
+        }
+        next = entry[1];
     }
-    Ok(false)
+    Ok(None)
 }

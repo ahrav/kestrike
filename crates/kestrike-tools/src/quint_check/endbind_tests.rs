@@ -105,16 +105,16 @@ fn follows(actual: &[Case], frozen: &[CaseFields]) -> Result<(), String> {
 #[test]
 fn the_cases_are_the_recorded_rows_less_the_replay_in_order() {
     let expected = rows("cases");
-    assert_eq!(expected.len(), 61);
+    assert_eq!(expected.len(), 70);
     assert_eq!(text(get(&expected[1], "name")), "endbind-replay");
     let actual = cases().unwrap();
-    assert_eq!(actual.len(), 60);
+    assert_eq!(actual.len(), 69);
     follows(&actual, &held(&expected)).unwrap();
     let mut with_replay = actual.clone();
     with_replay.insert(1, Case::try_from(fields(&expected[1])).unwrap());
     assert_eq!(
         follows(&with_replay, &held(&expected)),
-        Err("61 cases for 60 frozen rows".into())
+        Err("70 cases for 69 frozen rows".into())
     );
     let mut changed = expected.clone();
     let Value::Object(row) = &mut changed[20] else {
@@ -142,7 +142,7 @@ fn compare(model: &[u8], say: &dyn Fn(&str)) {
     assert_eq!(same, hexdigest(model) == text(&recorded_sha));
     let cases = cases().unwrap();
     let recorded = rows("inputs");
-    assert_eq!(recorded.len(), 60);
+    assert_eq!(recorded.len(), 69);
     fs::write(dir.0.join(MODEL), model).unwrap();
     for (case, input) in cases.iter().zip(&recorded) {
         let name = &case.fields().name;
@@ -222,7 +222,7 @@ fn each_mutation_names_one_unique_text_of_the_model() {
         assert_ne!(texts[0].1, model, "{}", f.name);
         n += 1;
     }
-    assert_eq!(n, 15);
+    assert_eq!(n, 20);
     let case = case_named("endbind-mutant-end-drops-the-binding");
     let altered = Scratch::new("endbind-altered");
     let target = &case.fields().mutations[0].0;
@@ -248,7 +248,7 @@ fn the_declaration_is_the_recorded_one_entry_by_entry_in_order() {
         )
     );
     let recorded = rows("declaration");
-    assert_eq!((recorded.len(), declared.traces().len()), (27, 27));
+    assert_eq!((recorded.len(), declared.traces().len()), (29, 29));
     for (trace, row) in declared.traces().iter().zip(&recorded) {
         let [name, model, metadata] = array(row) else {
             panic!("a declaration row")
@@ -262,7 +262,7 @@ fn the_declaration_is_the_recorded_one_entry_by_entry_in_order() {
 fn the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts() {
     let declared = declaration().unwrap();
     let directory = top().join(declared.directory());
-    assert_eq!(declared.traces().len(), 27);
+    assert_eq!(declared.traces().len(), 29);
     verify_fixtures(&directory, &source(), declared.key(), declared.traces()).unwrap();
     let changed = Scratch::new("endbind-model");
     let mut model = crate::quint_check::sweep_tests::read_bytes(&source(), MODEL).unwrap();
@@ -424,40 +424,62 @@ fn an_empty_invariant_stands_as_an_empty_argument() {
 }
 
 #[test]
-fn the_recorded_replay_row_has_no_command_and_the_dispatch_knows_no_endbind() {
+fn the_recorded_replay_row_has_no_command_and_the_dispatch_gives_the_family_s_inputs_and_argv() {
     let row = rows("cases")
         .into_iter()
         .find(|r| text(get(r, "name")) == "endbind-replay")
         .unwrap();
     let replay = Case::try_from(fields(&row)).unwrap();
+    let refused = "endbind-replay: the endbind replay has no declared command";
+    let (quint, evidence) = (OsStr::new("quint"), Path::new("/evidence"));
     assert_eq!(
-        command(
-            &replay,
-            OsStr::new("quint"),
-            Path::new("/evidence"),
-            Some(9999)
-        )
-        .unwrap_err()
-        .to_string(),
-        "endbind-replay: the endbind replay has no declared command"
-    );
-    let typecheck = case_named("endbind-typecheck");
-    assert_eq!(inputs(&typecheck, &source()).unwrap().len(), 2);
-    assert_eq!(
-        DISPATCH
-            .inputs(&typecheck, &source())
+        command(&replay, quint, evidence, Some(9999))
             .unwrap_err()
             .to_string(),
-        "endbind-typecheck: unknown family endbind"
+        refused
     );
     assert_eq!(
         DISPATCH
-            .family_checks(&typecheck)
-            .err()
-            .unwrap()
+            .command(&replay, quint, evidence, Some(9999), None)
+            .unwrap_err()
             .to_string(),
-        "endbind-typecheck: unknown family endbind"
+        refused
     );
+    let listed = DISPATCH.cases(&source()).unwrap();
+    let own: Vec<&Case> = listed
+        .iter()
+        .filter(|case| case.fields().family == NAME)
+        .collect();
+    assert_eq!(own.len(), 69);
+    assert!(
+        own.iter()
+            .all(|case| case.fields().command != Command::Replay)
+    );
+    for (listed, declared) in own.into_iter().zip(cases().unwrap()) {
+        let name = &declared.fields().name;
+        assert_eq!(&listed.fields().name, name);
+        assert_eq!(
+            DISPATCH.inputs(listed, &source()).unwrap(),
+            inputs(&declared, &source()).unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            DISPATCH
+                .command(listed, quint, evidence, Some(9999), None)
+                .unwrap(),
+            command(&declared, quint, evidence, Some(9999)).unwrap(),
+            "{name}"
+        );
+    }
+    let names: Vec<&str> = listed.iter().map(|c| c.fields().name.as_str()).collect();
+    let first = names.iter().position(|name| *name == "endbind-typecheck");
+    let first = first.unwrap();
+    assert!(
+        names[first - 1].starts_with("creation-"),
+        "{}",
+        names[first - 1]
+    );
+    assert_eq!(names[first + 69], "standbys-typecheck");
 }
 
 #[test]

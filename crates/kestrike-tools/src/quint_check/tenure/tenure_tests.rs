@@ -141,7 +141,8 @@ fn os_texts(argv: &[OsString]) -> Vec<String> {
         .collect()
 }
 
-static ALL: LazyLock<Vec<Case>> = LazyLock::new(|| family_cases().unwrap());
+static ALL: LazyLock<Vec<Case>> =
+    LazyLock::new(|| cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap());
 
 fn subject(row: &Value) -> Case {
     let Value::String(name) = field(row, "case") else {
@@ -250,9 +251,9 @@ fn the_tenure_cases_equal_their_rows() {
     )
     .unwrap();
     assert_eq!(ALL[133..141], arm);
-    assert_eq!(ALL[196..420], reclaim);
-    assert_eq!(ALL[420..492], handoff);
-    let own: Vec<Case> = [&ALL[..133], &ALL[141..196], &ALL[492..]].concat();
+    assert_eq!(ALL[196..425], reclaim);
+    assert_eq!(ALL[425..499], handoff);
+    let own: Vec<Case> = [&ALL[..133], &ALL[141..196], &ALL[499..]].concat();
     let recorded: Vec<Case> = member("cases")
         .iter()
         .map(|row| {
@@ -266,7 +267,7 @@ fn the_tenure_cases_equal_their_rows() {
     }
     let mut listed = DISPATCH.cases(&source()).unwrap();
     listed.retain(|case| case.fields().family == "tenure");
-    assert_eq!(listed, *ALL);
+    assert_eq!(listed, family_cases().unwrap());
 }
 
 #[test]
@@ -298,7 +299,7 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
         .collect();
     assert_eq!(
         (row_names(&rows), read.len()),
-        (read.iter().map(|n| n.to_string()).collect(), 492)
+        (read.iter().map(|n| n.to_string()).collect(), 499)
     );
     for row in &rows {
         let [name, recorded] = array(row) else {
@@ -311,7 +312,7 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
     }
     let replay = named("tenure-replay");
     let declared = DISPATCH.replay_traces(replay).unwrap().unwrap();
-    assert_eq!(declared.traces().len(), 23);
+    assert_eq!(declared.traces().len(), 21);
     assert_eq!(
         DISPATCH.inputs(replay, &source()).unwrap()[0].0,
         "tenure.qnt"
@@ -442,6 +443,24 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
         ),
         "tenure-run-armRegistersOverUnlistedKey-inverted: the checked runs hold no row armRegistersOverUnlistedKey"
     );
+    assert_eq!(
+        refusal(
+            &runs("takeoverPredecessorLanding"),
+            &RUN_MUTATIONS,
+            &MUTANTS
+        ),
+        "tenure-reach-witnessLandAfterTakeoverFb: the checked runs hold no row takeoverPredecessorLanding"
+    );
+    let mut unlanded = RUNS.to_vec();
+    let landing = unlanded
+        .iter_mut()
+        .find(|run| run.0 == "takeoverPredecessorLanding")
+        .unwrap();
+    landing.1.retain(|action| action != "land");
+    assert_eq!(
+        refusal(&unlanded, &RUN_MUTATIONS, &MUTANTS),
+        "tenure-reach-witnessLandAfterTakeoverFb: its recipe holds no action land"
+    );
     let edits: Vec<RunEdits> = RUN_MUTATIONS
         .iter()
         .filter(|row| row.0 != "reusedAttachmentKey")
@@ -470,7 +489,7 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
         refusal(&cut, &RUN_MUTATIONS, &MUTANTS),
         "tenure-run-takeoverLosesToRestart-ignores-e: its recipe holds no action reply(3)"
     );
-    assert_eq!(cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap().len(), 493);
+    assert_eq!(cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap().len(), 500);
 }
 
 fn emptied(name: &str) -> Vec<ModelMutant> {

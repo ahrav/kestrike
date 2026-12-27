@@ -161,7 +161,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// A call with no room for a poll asks the driver here (`CommandTable::lost`), so a call of a turn asks an open table's driver whether or not its output has room.
     #[inline]
     fn lost_at_turn(&self, out: &Vec<ReadEvent<'a>>) -> bool {
-        self.table.recorded_loss() || (spare(out) < 2 && self.table.lost())
+        self.table.recorded_loss()
+            || (((spare(out) < 2) | (spare(&self.scratch) == 0)) && self.table.lost())
     }
 
     /// When `observe_recorded_loss` first observes a recorded loss, it sets `self.lost` and calls `halt_metadata`. Later calls return `true` immediately.
@@ -217,7 +218,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.
-    fn lose(&mut self) {
+    pub(super) fn lose(&mut self) {
         self.lost = true;
         let _ = self
             .storage
@@ -234,15 +235,21 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
     }
 
+    /// `pick` returns `true` when a poll with a positive limit finds zero completions and the driver reports its queue drained.
+    #[inline(always)]
+    pub(super) fn pick(&mut self) -> bool {
+        let picked = self.table.poll(&mut self.scratch);
+        self.report.stale += picked.stale as u64;
+        picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained
+    }
+
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
         let mut drained = false;
         if room {
-            let picked = self.table.poll(&mut self.scratch);
-            self.report.stale += picked.stale as u64;
-            drained = picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained;
+            drained = self.pick();
             self.observe_recorded_loss();
         }
         self.pick_drained.set(drained);
@@ -335,8 +342,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         } else {
             (0, 0)
         };
+        let followed = self.follow(reads - submitted);
         TickReport {
-            submitted: submitted + metadata + reports,
+            submitted: submitted + metadata + reports + followed,
             terminals,
             validated_bytes,
         }
@@ -523,6 +531,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         ReadStatus::ChunkMismatch { .. } => report.chunk_mismatch += 1,
                         ReadStatus::Complete => {
                             report.complete += 1;
+                            let expected = &record.expected;
+                            report.complete_earlier +=
+                                u64::from(expected.identity.session != expected.reader);
                             self.recovery.completed_read(&self.storage.readiness);
                         }
                         _ => {}
@@ -699,6 +710,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             Owner::Write { slot, span } => self.apply_write(slot, Ending::of(&terminal), span),
             Owner::Run(index) => self.apply_run(index, Ending::of(&terminal)),
             Owner::Metadata(cell) => self.apply_metadata(cell, terminal),
+            Owner::Following => self.apply_following(terminal),
         }
     }
 
@@ -751,6 +763,12 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             "a read terminal applies to a command the share counts"
         );
         self.read_free += 1;
+        if let Some(following) = self.following.as_mut()
+            && matches!(record.stage, Stage::Reading)
+            && record.whole()
+        {
+            following.read_ended(record.start_unit, record.command.len);
+        }
         let arrived = matches!(terminal, Terminal::Read { .. });
         self.report.reads_done += u64::from(arrived);
         self.report.reads_failed += u64::from(!arrived);
@@ -843,6 +861,18 @@ pub(super) fn busy(refusal: Refusal) -> bool {
                 reason: RefusalReason::QueueFull,
                 ..
             })
+    )
+}
+
+pub(super) fn for_good(refusal: Refusal) -> bool {
+    matches!(
+        refusal,
+        Refusal::Device(SubmitRefusal {
+            reason: RefusalReason::NotVerified
+                | RefusalReason::InvalidRange
+                | RefusalReason::Unsupported,
+            ..
+        })
     )
 }
 

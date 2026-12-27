@@ -1466,8 +1466,29 @@ pub(super) fn hold_pool_gate_during_commit(
 }
 
 pub(super) fn release_holder(holder: std::thread::JoinHandle<()>) {
-    shared_barrier().wait();
+    let ran = INTERPOSE_BEFORE_COMMIT
+        .with(std::cell::Cell::take)
+        .is_none();
+    let barrier = shared_barrier();
+    if !ran {
+        barrier.wait();
+        barrier.wait();
+    }
+    barrier.wait();
     holder.join().unwrap();
+    assert!(
+        ran,
+        "no commit ran the hook, so the holder never took the pool gate: the step took no victim"
+    );
+}
+
+#[test]
+#[should_panic(expected = "no commit ran the hook")]
+fn a_holder_released_behind_a_step_that_took_no_victim_joins_and_fails() {
+    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(ready(8)));
+    let holder = hold_pool_gate_during_commit(storage);
+    assert_eq!(victim(&evict(storage)), None);
+    release_holder(holder);
 }
 
 /// With the pool gate busy from the commit on, the mark stays pending, the
@@ -2019,14 +2040,14 @@ fn a_reserved_bit_poisons_the_walk_even_during_unwinding() {
 /// `WRITE_FAILED` marks an invalid resident word. Reading it during selection triggers a panic that poisons the pool gate.
 #[test]
 fn a_failed_write_mark_on_a_resident_word_poisons_the_selection_at_each_reading() {
-    use super::word::{REF, WRITE_FAILED};
+    use super::word::{RANGE_DROPPED, REF, WRITE_FAILED, WRITE_MARKS};
     for (reading, hits, held, marked) in [
         ("the hand's candidate", &[][..], false, 0),
         ("the member behind a visited hand", &[1][..], false, 1),
         ("a run of held members", &[][..], true, 1),
         ("a run of visited members", &[1, 2, 3][..], false, 1),
     ] {
-        for planted in [false, true] {
+        for planted in [0, WRITE_FAILED, RANGE_DROPPED, WRITE_MARKS] {
             let storage = hand_layout(hits);
             let live = storage.live_pool().unwrap();
             if held {
@@ -2034,22 +2055,70 @@ fn a_failed_write_mark_on_a_resident_word_poisons_the_selection_at_each_reading(
                     live.edit_word(slot, |word| word + REF);
                 }
             }
-            if planted {
-                live.edit_word(marked, |word| word | WRITE_FAILED);
+            if planted != 0 {
+                live.edit_word(marked, |word| word | planted);
             }
             let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 storage.evict_step(&mut generous(), |_, _| true).map(|_| ())
             }));
             assert_eq!(
                 stepped.is_err(),
-                planted,
-                "{reading}: the selection panics on the marked word alone"
+                planted != 0,
+                "{reading}, {planted:x}: the selection panics on the marked word alone"
             );
             assert_eq!(
                 matches!(live.try_lock_quiet(), Err(GateError::Poisoned)),
-                planted,
-                "{reading}: the panic poisons the gate"
+                planted != 0,
+                "{reading}, {planted:x}: the panic poisons the gate"
             );
         }
     }
+}
+
+thread_local! {
+    static HELD: std::cell::RefCell<Option<super::tables::PoolAccess<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[test]
+fn a_mark_the_commit_parked_applies_at_the_call_s_end_once_the_gate_is_free() {
+    use super::evict::OBSERVE_COMMIT;
+
+    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(ready(8)));
+    let victim_slot = publish(storage, 1);
+    let other = publish(storage, 2);
+    STORAGE.with(|cell| cell.set(Some(storage)));
+    INTERPOSE_BEFORE_COMMIT.with(|hook| {
+        hook.set(Some(|| {
+            let storage = STORAGE.with(std::cell::Cell::get).unwrap();
+            HELD.with(|held| *held.borrow_mut() = storage.live_pool().unwrap().lock());
+        }))
+    });
+    OBSERVE_COMMIT.with(|cell| {
+        cell.set(Some(|_, commit| {
+            if commit.is_some() {
+                HELD.with(|held| drop(held.borrow_mut().take()));
+            }
+        }))
+    });
+    probe::arm();
+    let report = evict(storage);
+    let counts = probe::counts();
+    probe::disarm();
+    OBSERVE_COMMIT.with(|cell| cell.set(None));
+    let hooked = INTERPOSE_BEFORE_COMMIT
+        .with(std::cell::Cell::take)
+        .is_none();
+    assert!(hooked, "the commit ran behind the hook's hold");
+    assert_eq!(victim(&report), Some(victim_slot));
+    assert_eq!(
+        (report.mark_pending, report.stale_marks),
+        (false, 0),
+        "the call's end applied the mark"
+    );
+    assert_eq!((counts.gate_taken, counts.gate_busy), (2, 0));
+    assert_eq!(node(storage, victim_slot).state, DETACHED | EVICTED);
+    let (members, _, _, in_flight) = domain(storage);
+    assert_eq!((members, in_flight), (vec![other], 1));
+    assert_eq!(victim(&evict(storage)), Some(other));
 }

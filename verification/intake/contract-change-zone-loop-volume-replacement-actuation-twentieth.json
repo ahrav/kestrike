@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-twentieth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation adds SPARE-HOST-LOST. A named spare whose attaching host the survey reads lost, with its surveyed record short of retired, goes to the abandon of ABANDON-ENTRY: Reconciler::retire_spare removes it from the spare slot and retires it, and the receipt moves to its next attempt, which asks the loss evidence again, creates a volume under its own token on a live host and takes a fence of its own. The record had the Replace step raise Attacher on every tick over such a spare and leave the replacement as it stood, so a fenced loss flip whose spare's host was lost inside the fence's wait ended with no flip and no named blocker. The new attempt's flip lands a tick and two settle periods or more behind its naming, one fence time more than a flip of one attempt, since the fence's listings and origin start again for another attempt. Each step that writes the flip takes the test-only StandbyGate, so the change reaches the zone-loop and fleet worlds and no step of the shipped reconciler.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in the clause that begins \"a named spare whose attaching host the survey reads lost\" and ends \"raises Alarm(Fence) behind it\". failover::zone_loop::tests::replace_displaced::a_listed_loss_whose_spare_s_host_is_lost_behind_the_fence_s_detach_flips_its_next_attempt_on_a_live_host loses the spare's host once the fence's first detach went out and asserts Alarm(Fence) on each step until the abandon, then the create, the attach record and request and the naming on a live host, Settling waits alone and the flip a tick and two settle periods or more behind the naming, no detach of the displaced volume behind the abandon, the abandoned spare retired, the receipt at its second attempt, the displaced owner's write refused and the new owner's write landing. With the abandon on a lost attaching host taken out it fails with no flip within 400 ticks."
+  }
+}

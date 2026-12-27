@@ -17,7 +17,7 @@ use crate::failover::sim::{FOREIGN, Plane};
 use crate::storage::DeviceStatus;
 use crate::storage::activation::{Activation, Damage};
 use crate::storage::gate_fixture::{bounds_of, encode_report, foreign, limits};
-use crate::storage::store::sim::{Arm, MemLog, Shared};
+use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Shared};
 use crate::storage::store_tests::{SPARE, client, record as shard_of, shard};
 
 pub(crate) type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -110,8 +110,12 @@ pub(crate) fn shard_now(store: &Shared) -> ShardRecord {
 }
 
 pub(crate) fn plane() -> Plane {
+    plane_of(&holder())
+}
+
+pub(crate) fn plane_of(holder: &Holder) -> Plane {
     Plane {
-        listed: BTreeMap::from([(volume_id(), vec![holder().instance.as_str().to_owned()])]),
+        listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
         down: 0,
     }
 }
@@ -144,10 +148,7 @@ pub(crate) struct Records {
     crash: bool,
     pub(crate) refused: bool,
     retain_fails: bool,
-    release_fails: bool,
     after_bump: Option<Box<dyn FnOnce()>>,
-    /// The log's length when the last successful release ran.
-    released_at: Option<usize>,
 }
 
 impl restart::LocalSource for Records {
@@ -202,16 +203,6 @@ impl LocalRecords for Records {
         self.refused = true;
         Ok(())
     }
-
-    fn release_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        assert_eq!(record.binding(), self.record.as_ref().unwrap().binding());
-        if self.release_fails {
-            return Err(AdmissionError::DurableWrite);
-        }
-        self.refused = false;
-        self.released_at = Some(self.log.borrow().len());
-        Ok(())
-    }
 }
 
 pub(crate) struct Card {
@@ -229,6 +220,9 @@ pub(crate) struct Card {
     pub(crate) write_status: Option<DeviceStatus>,
     pub(crate) report_override: Option<Vec<u8>>,
     pub(crate) on: Option<OnCommand>,
+    pub(crate) skip: usize,
+    pub(crate) landing: Option<(&'static str, Pair)>,
+    pub(crate) delivered: Option<bool>,
     /// The pair the activation-unit write and read must carry: [`own`] by default, or with `None` the pair last registered.
     pub(crate) own: Option<Pair>,
     registered: Option<Pair>,
@@ -253,6 +247,9 @@ impl Card {
             write_status: None,
             report_override: None,
             on: None,
+            skip: 0,
+            landing: None,
+            delivered: None,
             own: Some(own()),
             registered: None,
         }
@@ -261,7 +258,21 @@ impl Card {
     fn command(&mut self, name: &'static str) -> Result<(), Failed> {
         self.log.borrow_mut().push(name);
         if self.on.as_ref().is_some_and(|(at, _)| *at == name) {
-            (self.on.take().unwrap().1)();
+            match self.skip {
+                0 => (self.on.take().unwrap().1)(),
+                _ => self.skip -= 1,
+            }
+        }
+        if let Some((_, pair)) = self.landing.take_if(|(at, _)| *at == name) {
+            let registered = self.entries.iter().any(|entry| entry.pair == pair);
+            let other = (self.entries.iter()).any(|entry| entry.holder && entry.pair != pair);
+            self.delivered = Some(registered && !other);
+            if registered && !other {
+                for entry in &mut self.entries {
+                    entry.holder = entry.pair == pair;
+                }
+                self.rtype = 2;
+            }
         }
         let stopped = self.stop_at.is_some_and(|at| self.log.borrow().len() > at);
         if stopped || self.fail == Some(name) {
@@ -390,9 +401,7 @@ pub(crate) fn records(log: &Log) -> Records {
         crash: false,
         refused: false,
         retain_fails: false,
-        release_fails: false,
         after_bump: None,
-        released_at: None,
     }
 }
 
@@ -438,7 +447,7 @@ const FULL: [&str; 8] = [
 
 /// A refused coverage fence refuses the fresh attempt with no flip, whatever its cause: a page past the tenure's
 /// interval bound, entry bytes short of one entry, or a page record that does not decode. A replacement volume
-/// reads the same pages, so the retention releases, no retirement is requested and the bump committed `E = 1`. The
+/// reads the same pages, so nothing is retained, no retirement is requested and the bump committed `E = 1`. The
 /// next start takes the restart sequence on the same volume, which holds at its coverage check with the bumped
 /// tenure as its recovery hint, and the page stays as it was.
 #[test]
@@ -488,11 +497,11 @@ fn a_refused_coverage_fence_requests_no_replacement() {
             (Check::Fence(withdraw), None)
         );
         assert_eq!(
-            refused.retirement(volume_id()),
+            refused.retirement(shard(), volume_id()),
             None,
             "{withdraw:?}: no replacement is requested"
         );
-        assert!(!local.refused, "{withdraw:?}: the retention released");
+        assert!(!local.refused, "{withdraw:?}: nothing is retained");
         assert_eq!(shard_now(&store).attempts, 1);
         let held = restart_run(&store, &local, &mut card).unwrap_err();
         assert_eq!(
@@ -517,7 +526,7 @@ fn a_refused_coverage_fence_requests_no_replacement() {
 }
 
 /// A predecessor's activation record or another volume's landing over the own activation-unit write, a crc-valid record that
-/// `encode` never writes, or two torn read-backs, refuse the attempt with no flip: the retention releases, no
+/// `encode` never writes, or two torn read-backs, refuse the attempt with no flip: nothing is retained, no
 /// retirement is requested, the bump committed `E = 1`, and the next start takes the restart sequence on the same
 /// volume, which activates at `E = 2` with no activation-unit command and leaves the volume active.
 #[test]
@@ -559,11 +568,11 @@ fn a_foreign_activation_read_back_requests_no_replacement() {
             (Check::Activation(fault), None)
         );
         assert_eq!(
-            refused.retirement(volume_id()),
+            refused.retirement(shard(), volume_id()),
             None,
             "no replacement is requested"
         );
-        assert!(!local.refused, "the retention released");
+        assert!(!local.refused, "nothing is retained");
         assert_eq!(shard_now(&store).attempts, 1);
         assert_eq!(
             run(&store, &mut plane(), &mut local, &mut card)
@@ -772,13 +781,18 @@ fn a_retained_refusal_prevents_fresh_rerun_and_restart_activation() {
             assert_eq!(rerun.check, Check::Persist(AdmissionError::Retained));
             assert_eq!(shard_now(&store).attempts, 0);
             assert_eq!(
-                rerun.retirement(volume_id()),
-                Retirement::recovering(volume_id(), rerun.flip.unwrap(), Trigger::Activation),
+                rerun.retirement(shard(), volume_id()),
+                Retirement::recovering(
+                    shard(),
+                    volume_id(),
+                    rerun.flip.unwrap(),
+                    Trigger::Activation
+                ),
                 "the bump behind the marker may still commit"
             );
         }
         assert_eq!(*log.borrow(), before);
-        reconcile(&store, refused.retirement(volume_id()));
+        reconcile(&store, refused.retirement(shard(), volume_id()));
         assert_eq!(
             client(&store)
                 .read::<VolumeRecord>(Key::Volume(volume_id()))
@@ -814,20 +828,21 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
         let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
         assert_eq!(local.refused, !retain_fails);
         if retain_fails {
-            if after_fb {
-                assert_eq!(refused.check, Check::Hold(AdmissionError::DurableWrite));
-                assert!(
-                    !log.borrow().contains(&"write"),
-                    "a failed hold at FB precedes the medium write"
-                );
-            } else {
-                let Check::Retention { original, error } = &refused.check else {
-                    panic!("{:?}", refused.check);
-                };
-                assert_eq!(*error, AdmissionError::DurableWrite);
-                assert_eq!(original.as_ref(), &Check::Bump(StoreError::Unknown));
-            }
-            let request = refused.retirement(volume_id()).unwrap();
+            let Check::Retention { original, error } = &refused.check else {
+                panic!("{:?}", refused.check);
+            };
+            assert_eq!(*error, AdmissionError::DurableWrite);
+            let refusing = match after_fb {
+                true => Check::Write(Failed(None)),
+                false => Check::Bump(StoreError::Unknown),
+            };
+            assert_eq!(original.as_ref(), &refusing);
+            assert_eq!(
+                log.borrow().contains(&"write"),
+                after_fb,
+                "the retention follows the refusal it retains"
+            );
+            let request = refused.retirement(shard(), volume_id()).unwrap();
             assert_eq!(
                 request.admit(&shard_now(&store)).is_err(),
                 !after_fb,
@@ -846,6 +861,7 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
         reconcile(
             &store,
             Retirement::new(
+                shard(),
                 volume_id(),
                 Role::Active,
                 restarted.flip.unwrap(),
@@ -864,50 +880,11 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
 }
 
 #[test]
-fn a_failed_release_keeps_the_retention_and_restart_refusing() {
-    for fenced in [true, false] {
-        let store = store(shard_record(0), volume_record());
-        let log = Log::default();
-        let mut local = records(&log);
-        local.release_fails = true;
-        let mut card = Card::new(&log);
-        let status = DeviceStatus::Nvme(0x83 << 1);
-        if !fenced {
-            card.read_status = Some(status);
-        }
-        let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
-        let expected = if fenced {
-            Refused {
-                check: Check::Release(AdmissionError::DurableWrite),
-                flip: Some(own_target()),
-            }
-        } else {
-            Refused {
-                check: Check::Retention {
-                    original: Box::new(Check::Read(Failed(Some(status)))),
-                    error: AdmissionError::DurableWrite,
-                },
-                flip: None,
-            }
-        };
-        assert_eq!(refused, expected);
-        assert!(local.refused);
-        let before = log.borrow().clone();
-        assert_eq!(
-            restart_run(&store, &local, &mut card)
-                .map(drop)
-                .unwrap_err()
-                .check,
-            restart::Check::Local(Local::Retained)
-        );
-        assert_eq!(*log.borrow(), before);
-    }
-}
-
-#[test]
 fn fresh_activation_preserves_inherited_coverage_and_saturation() {
     use crate::storage::CacheVersion;
     use crate::storage::page_coverage::{Interval, encode_entries};
+    // An inherited page holds an activated predecessor's session: the first attempt of the generation before.
+    let inherited = crate::storage::session_at(2, 0).get();
     for saturated in [false, true] {
         let store = store(shard_record(0), volume_record());
         let mut originals = Vec::new();
@@ -915,7 +892,7 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
             let mut key = [0; 32];
             key[..8].copy_from_slice(&u64::from(page).to_le_bytes());
             let original = CoveragePage {
-                fence: 1,
+                fence: inherited,
                 saturated: saturated && page == 1,
                 entries: if saturated && page == 1 {
                     Vec::new()
@@ -969,14 +946,28 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
 fn flip_for_refuses_spare_roles_and_recognizes_completed_flips() {
     let store = store(shard_record(0), volume_record());
     let target = Target::of(&shard_record(0));
-    let spare = Retirement::new(spare_id(), Role::Spare, target, Trigger::Activation).unwrap();
+    let spare = Retirement::new(
+        shard(),
+        spare_id(),
+        Role::Spare,
+        target,
+        Trigger::Activation,
+    )
+    .unwrap();
     let mut reconciler = Reconciler::new(client(&store));
     assert_eq!(
         reconciler.flip_for(&OperatorRelease::diagnosed(), shard(), &spare),
         Err(ReconcileError::Conflict)
     );
     assert_eq!(shard_now(&store), shard_record(0));
-    let active = Retirement::new(volume_id(), Role::Active, target, Trigger::Activation).unwrap();
+    let active = Retirement::new(
+        shard(),
+        volume_id(),
+        Role::Active,
+        target,
+        Trigger::Activation,
+    )
+    .unwrap();
     assert!(matches!(
         reconciler.flip_for(&OperatorRelease::diagnosed(), shard(), &active),
         Ok(crate::failover::reconcile::Flip::Flipped(_))
@@ -989,13 +980,19 @@ fn flip_for_refuses_spare_roles_and_recognizes_completed_flips() {
     record.attempts = u32::MAX;
     let target = Target::of(&record);
     assert!(
-        Retirement::new(volume_id(), Role::Active, target, Trigger::Activation)
-            .unwrap()
-            .admit(&record)
-            .is_ok()
+        Retirement::new(
+            shard(),
+            volume_id(),
+            Role::Active,
+            target,
+            Trigger::Activation
+        )
+        .unwrap()
+        .admit(&record)
+        .is_ok()
     );
     assert!(
-        Retirement::recovering(volume_id(), target, Trigger::Activation)
+        Retirement::recovering(shard(), volume_id(), target, Trigger::Activation)
             .unwrap()
             .admit(&record)
             .is_ok()
@@ -1037,7 +1034,7 @@ fn fresh_report_refusals_preserve_observed_trigger_evidence() {
         let refused = run(&store, &mut plane(), &mut records(&log), &mut card).unwrap_err();
         assert_eq!(refused.check, Check::NotSole(check));
         assert_eq!(log.borrow().as_slice(), &FULL[..6]);
-        let retirement = refused.retirement(volume_id()).unwrap();
+        let retirement = refused.retirement(shard(), volume_id()).unwrap();
         assert_eq!(retirement.target, own_target());
         assert_eq!(
             retirement.trigger(),
@@ -1071,7 +1068,7 @@ fn successor_before_confirm_refuses_without_a_retirement_or_page_write() {
             flip: None
         }
     );
-    assert_eq!(refused.retirement(volume_id()), None);
+    assert_eq!(refused.retirement(shard(), volume_id()), None);
     assert!(!refused.check.restarts());
     assert_eq!(log.borrow().as_slice(), FULL);
     assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 3);
@@ -1211,6 +1208,7 @@ fn flip_for_exhaustion_is_retryable_after_four_version_losses() {
     let losses = Rc::new(std::cell::Cell::new(0));
     let reads = Rc::new(std::cell::Cell::new(0));
     let request = Retirement::new(
+        shard(),
         volume_id(),
         Role::Active,
         Target::of(&shard_record(0)),
@@ -1672,7 +1670,7 @@ fn refuses_at_each_check_with_no_later_command() {
             case.name
         );
         assert_eq!(*log.borrow(), case.log, "{}", case.name);
-        let retirement = refused.retirement(volume_id());
+        let retirement = refused.retirement(shard(), volume_id());
         assert_eq!(
             retirement.as_ref().map(|request| request.target),
             flip,
@@ -1723,8 +1721,10 @@ fn own_target() -> Target {
 
 #[test]
 fn a_fresh_acquisition_over_a_cut_past_the_last_lsn_refuses_before_the_listing_and_any_write() {
-    use crate::storage::LSN_LIMIT;
-    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
     let store = store(shard_record(0), volume_record());
     let past = ending_at(shard_record(0), LSN_LIMIT + 2);
     plant_chain(&store, &past);
@@ -1739,7 +1739,7 @@ fn a_fresh_acquisition_over_a_cut_past_the_last_lsn_refuses_before_the_listing_a
         (refused.check.clone(), refused.flip),
         (Check::PastLimit(restart::tests::past_limit(0)), None)
     );
-    assert_eq!(refused.retirement(volume_id()), None);
+    assert_eq!(refused.retirement(shard(), volume_id()), None);
     assert_eq!(unlisted.down, 1, "the control plane's listing was not read");
     assert!(
         log.borrow().is_empty(),
@@ -1779,6 +1779,24 @@ fn a_fresh_acquisition_over_a_cut_past_the_last_lsn_refuses_before_the_listing_a
         (refused.check, shard_now(&store).attempts),
         (Check::Named, 1),
         "a cut at the last LSN's successor passes the record checks, and the bump commits"
+    );
+
+    drop(narrow);
+    let store = self::store(shard_record(0), volume_record());
+    plant_chain(&store, &past);
+    let log = Log::default();
+    let (mut local, mut card) = (records(&log), Card::new(&log));
+    let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
+    let bumped = shard_now(&store);
+    assert_eq!(
+        (refused.check, bumped.attempts),
+        (Check::Named, 1),
+        "this build passes the same cut through the record checks, and the bump commits"
+    );
+    assert_eq!(
+        (bumped.version(), bumped.cut),
+        (5, past.cut),
+        "the bump stores the cut in the wide version of its length"
     );
 }
 
@@ -2015,7 +2033,7 @@ fn the_replacement_oracle_refuses_a_suppressed_retirement() {
     };
     let mut local = records(&log);
     let refused = run(&store, &mut plane(), &mut local, &mut card).expect_err("the loss refuses");
-    assert!(refused.retirement(volume_id()).is_some());
+    assert!(refused.retirement(shard(), volume_id()).is_some());
     card.loss = None;
     let unretired = replaced(&store, &local, &mut card);
     assert!(
@@ -2209,7 +2227,7 @@ fn fresh_reservation_loss_before_the_boundary_refuses_and_retires() {
                 .any(|command| ["write", "read"].contains(command)),
             "{step}: no medium command"
         );
-        reconcile(&store, refused.retirement(volume_id()));
+        reconcile(&store, refused.retirement(shard(), volume_id()));
         replaced(&store, &local, &mut card).unwrap_or_else(|error| panic!("{step}: {error}"));
     }
 }
@@ -2238,7 +2256,7 @@ fn fresh_unknown_bump_retires_the_spare_in_both_arms() {
             ["record"],
             "commit {commit}: no device command"
         );
-        reconcile(&store, refused.retirement(volume_id()));
+        reconcile(&store, refused.retirement(shard(), volume_id()));
         replaced(&store, &local, &mut card)
             .unwrap_or_else(|error| panic!("commit {commit}: {error}"));
     }
@@ -2275,6 +2293,7 @@ fn fresh_held_bump_released_after_the_refusal_retires_and_replaces() {
         "the held bump commits after Fresh returned"
     );
     let exact = Retirement::new(
+        shard(),
         volume_id(),
         Role::Active,
         Target::of(&shard_record(0)),
@@ -2293,7 +2312,7 @@ fn fresh_held_bump_released_after_the_refusal_retires_and_replaces() {
             flip: None
         })
     );
-    reconcile(&store, refused.retirement(volume_id()));
+    reconcile(&store, refused.retirement(shard(), volume_id()));
     replaced(&store, &local, &mut card).unwrap();
 }
 
@@ -2301,7 +2320,7 @@ fn fresh_held_bump_released_after_the_refusal_retires_and_replaces() {
 fn fresh_held_bump_is_resolved_after_a_stale_manual_flip() {
     let log = Log::default();
     let (store, local, mut card, refused) = held_bump(&log);
-    let request = refused.retirement(volume_id()).unwrap();
+    let request = refused.retirement(shard(), volume_id()).unwrap();
     let now = shard_now(&store);
     request.admit(&now).unwrap();
     let target = Target::of(&now);
@@ -2320,7 +2339,7 @@ fn fresh_held_bump_is_resolved_after_a_stale_manual_flip() {
 fn a_held_bump_released_between_the_flip_read_and_its_write_is_retried() {
     let log = Log::default();
     let (store, _, _, refused) = held_bump(&log);
-    let request = refused.retirement(volume_id()).unwrap();
+    let request = refused.retirement(shard(), volume_id()).unwrap();
     let now = shard_now(&store);
     request.admit(&now).unwrap();
     let target = Target::of(&now);
@@ -2339,7 +2358,7 @@ fn a_held_bump_released_between_the_flip_read_and_its_write_is_retried() {
 
     let log = Log::default();
     let (store, local, mut card, refused) = held_bump(&log);
-    let request = refused.retirement(volume_id()).unwrap();
+    let request = refused.retirement(shard(), volume_id()).unwrap();
     let mut reconciler = racing(&store, |inner| drop(inner.release()));
     retire_through(&mut reconciler, &request);
     log.borrow_mut().clear();
@@ -2350,7 +2369,7 @@ fn a_held_bump_released_between_the_flip_read_and_its_write_is_retried() {
 fn a_successor_between_the_flip_read_and_its_write_is_not_retired() {
     let log = Log::default();
     let (store, _, _, refused) = held_bump(&log);
-    let request = refused.retirement(volume_id()).unwrap();
+    let request = refused.retirement(shard(), volume_id()).unwrap();
     let mut reconciler = racing(&store, |inner| {
         let now = *client(inner)
             .read::<ShardRecord>(Key::Shard(shard()))
@@ -2375,7 +2394,7 @@ fn a_successor_between_the_flip_read_and_its_write_is_not_retired() {
 fn flip_for_refuses_a_retry_read_that_names_another_spare() {
     let log = Log::default();
     let (store, _, _, refused) = held_bump(&log);
-    let request = refused.retirement(volume_id()).unwrap();
+    let request = refused.retirement(shard(), volume_id()).unwrap();
     let replacement = VolumeId::new("vol-ee").unwrap();
     let mut reconciler = racing(&store, move |inner| {
         let mut writer = client(inner);
@@ -2400,6 +2419,7 @@ fn a_held_bump_without_recovery_leaves_the_spare_unretired() {
     let (store, local, mut card, refused) = held_bump(&log);
     store.release();
     let exact = Retirement::new(
+        shard(),
         volume_id(),
         Role::Active,
         refused.flip.unwrap(),
@@ -2450,7 +2470,7 @@ fn a_bump_that_loses_its_version_condition_to_a_same_tenure_write_requests_nothi
         ))
     );
     assert_eq!(refused.flip, None, "a failed condition committed nothing");
-    assert_eq!(refused.retirement(volume_id()), None);
+    assert_eq!(refused.retirement(shard(), volume_id()), None);
     assert_eq!(*log.borrow(), vec!["record"]);
     assert!(!local.refused);
     assert_eq!(refusals.flip_requests, 0);
@@ -2477,7 +2497,7 @@ fn a_bump_that_returns_unsent_requests_nothing_and_the_rerun_activates() {
         Check::Bump(StoreError::Refused(Refusal::Unsent))
     );
     assert_eq!(refused.flip, None);
-    assert_eq!(refused.retirement(volume_id()), None);
+    assert_eq!(refused.retirement(shard(), volume_id()), None);
     assert_eq!(*log.borrow(), vec!["record"]);
     assert!(!local.refused);
     assert_eq!(refusals.flip_requests, 0);
@@ -2515,7 +2535,7 @@ fn fresh_unknown_bump_after_a_successor_retires_nothing() {
         store.release();
         let successor = shard_now(&store);
         assert_eq!(successor.active, spare_id(), "{arm:?}");
-        let request = refused.retirement(volume_id()).unwrap();
+        let request = refused.retirement(shard(), volume_id()).unwrap();
         assert_eq!(request.admit(&successor), Err(Stale::Target), "{arm:?}");
         reconcile(&store, Some(request));
         assert_eq!(shard_now(&store), successor, "{arm:?}: the successor stays");
@@ -2770,6 +2790,7 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
         down: 0,
     };
     let store = store(shard_record(0), unactivated_record());
+    let received = store.0.borrow().received();
     let log = Log::default();
     let mut local = records(&log);
     let mut traced = fresh_client(&store, &mut local);
@@ -2794,16 +2815,12 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
         "the local record's write, with no bump and no device command behind it"
     );
     assert_eq!(local.record, Some(local_record()));
-    assert_eq!(
-        (local.refused, local.released_at),
-        (false, None),
-        "the refusal retains no marker and releases none"
-    );
+    assert!(!local.refused, "the refusal retains no marker");
     assert_eq!(shard_now(&store).attempts, 0);
     assert_eq!(
-        store.0.borrow().commit_count(&Key::Volume(volume_id())),
-        1,
-        "no enrollment write"
+        store.0.borrow().received(),
+        received,
+        "no enrollment write: the store received no write behind its seeding"
     );
     assert_eq!(
         monitor,
@@ -2885,11 +2902,7 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
         1,
         "the enrollment is the one volume-record write"
     );
-    assert_eq!(
-        local.released_at,
-        Some(log.borrow().len()),
-        "the retention is released after every logged step"
-    );
+    assert!(!local.refused, "the activation retains no marker");
     let enrolled = |store: &Shared| {
         client(store)
             .read::<VolumeRecord>(Key::Volume(volume_id()))
@@ -3137,6 +3150,7 @@ fn a_standby_waits_for_the_fresh_owners_activation() {
                     instance: holder().instance,
                 }],
                 listing: None,
+                stated: &[],
             },
         )
         .unwrap();
@@ -3230,7 +3244,7 @@ fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_ac
     let activated = run(&store, &mut plane(), &mut local, &mut Card::new(&log)).unwrap();
     assert_eq!(*log.borrow(), FULL);
     assert_eq!(activated.session().get(), (4 << 32) | 2);
-    assert!(!local.refused, "the activation released its retention");
+    assert!(!local.refused, "the activation retains nothing");
     let confirmed = ShardRecord {
         attempts: 1,
         ..unnamed
@@ -3248,16 +3262,11 @@ fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_ac
     assert!(warm.is_none(), "the tenure of an unnamed record opens cold");
 }
 
-/// HOLD-UNDER-NAMED-SHARD at the fresh first acquisition, over one shard record and one volume. A volume record that
-/// names another shard refuses at the record checks as a volume contradiction, before the local record, the
-/// enrollment write, the bump and every device command, with the volume record and the shard record at their one
-/// commit. It requests the flip at the read tenure, as each volume contradiction does; the reconciler's flip refuses
-/// a displaced volume whose record names another shard (NAME-UNDER-NAMED-SHARD in `failover::reconcile`). The same
-/// volume with no shard named, as a shard's first volume has it, and with its own shard named activates.
 #[test]
-fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_before_its_enrollment() {
+fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_or_none_before_its_enrollment()
+ {
     let another = Shard::new(shard().get() + 1).unwrap();
-    for (named, activates) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+    for (named, activates) in [(None, false), (Some(shard()), true), (Some(another), false)] {
         let held = VolumeRecord {
             shard: named,
             ..unactivated_record()
@@ -3286,13 +3295,14 @@ fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_before_
             continue;
         }
         let refused = ran.unwrap_err();
-        assert_eq!(
-            (refused.check, refused.flip),
-            (
+        let expected = match named {
+            None => (Check::Deposed, None),
+            Some(_) => (
                 Check::Volume(Trigger::VolumeState),
-                Some(Target::of(&shard_record(0)))
-            )
-        );
+                Some(Target::of(&shard_record(0))),
+            ),
+        };
+        assert_eq!((refused.check, refused.flip), expected, "naming {named:?}");
         assert!(
             log.borrow().is_empty(),
             "no local record, bump or device command: {:?}",
@@ -3310,3 +3320,204 @@ fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_before_
         );
     }
 }
+
+/// The record `Reconciler::create_shard` takes for [`shard`] on [`volume_id`].
+fn created() -> ShardRecord {
+    ShardRecord {
+        spare: None,
+        ..shard_record(0)
+    }
+}
+
+/// `one_host` returns a store in which the reconciler created [`shard`] on [`volume_id`] and recorded the owner's
+/// attach. `one_host` also returns the next shard's record, which names the same owner and active volume.
+fn one_host() -> (Shared, ShardRecord) {
+    let store = Shared::new();
+    let made = provisioner(&store).create_first(created(), volume_record().layout, ERA);
+    assert_eq!(made.map(|read| *read.value()), Ok(created()));
+    let theirs = ShardRecord {
+        shard: Shard::new(shard().get() + 1).unwrap(),
+        ..created()
+    };
+    (store, theirs)
+}
+
+fn provisioner(store: &Shared) -> Reconciler<AsProvisioner<Shared>, MemLog> {
+    Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
+}
+
+#[test]
+fn a_second_shard_s_act_over_a_volume_that_serves_writes_nothing_and_the_owner_s_poll_continues() {
+    use crate::failover::poll::{Reads, Verdict, poll};
+    let (store, theirs) = one_host();
+    let log = Log::default();
+    let (mut local, mut card) = (records(&log), Card::new(&log));
+    let activated = run(&store, &mut plane(), &mut local, &mut card).expect("shard 7 serves");
+    let held = || {
+        let sim = store.0.borrow();
+        let item = |key: &Key| (*key, sim.current(key).cloned());
+        sim.keys().map(item).collect::<Vec<_>>()
+    };
+    let before = held();
+    let refused = provisioner(&store).create_first(theirs, volume_record().layout, ERA);
+    assert_eq!(
+        refused.map(drop),
+        Err(ReconcileError::VolumeRecorded(volume_id()))
+    );
+    assert_eq!(held(), before, "no record of either shard takes a write");
+    let tenure = shard_now(&store);
+    let volume = client(&store).read::<VolumeRecord>(Key::Volume(volume_id()));
+    let volume = volume.unwrap();
+    let listed = vec![holder().instance.as_str().to_owned()];
+    let reads = Reads {
+        shard: Some(&tenure),
+        volume: Some(volume.value()),
+        listed: Some(&listed),
+        peers: &[],
+    };
+    let entries = [registrant(own(), 1, true)];
+    let report = crate::failover::poll_tests::report_of(&entries);
+    let target = activated.session().target();
+    let bounds = bounds_of(limits());
+    let verdict = poll(
+        &holder(),
+        (shard(), target),
+        own(),
+        Some(0),
+        Ok(&report),
+        &reads,
+        &bounds,
+    );
+    assert_eq!(verdict, Verdict::Continue);
+}
+
+#[test]
+fn a_second_shard_of_one_host_takes_no_tenure_on_the_volume_its_first_shard_was_created_on() {
+    let (store, theirs) = one_host();
+    let over = Reconciler::new(client(&store)).provision_first(
+        theirs.shard,
+        theirs.active,
+        volume_record().layout,
+        theirs.owner,
+        ERA,
+    );
+    assert_eq!(over.map(drop), Err(ReconcileError::Conflict));
+    let absent = client(&store).read::<ShardRecord>(Key::Shard(theirs.shard));
+    assert_eq!(absent.map(drop), Err(StoreError::Absent));
+    client(&store).create_shard(theirs).unwrap();
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    let mut local = records(&log);
+    run(&store, &mut plane(), &mut local, &mut card).expect("shard 7 activates");
+    assert_eq!(*log.borrow(), FULL);
+    log.borrow_mut().clear();
+    let commits = crate::failover::restart::tests::commits(&store);
+    let mut second = fresh_client(&store, &mut local);
+    let refused = fresh_of(theirs.shard, holder())
+        .run(
+            &mut second,
+            &mut plane(),
+            &mut local,
+            &mut card,
+            &mut Refusals::default(),
+        )
+        .unwrap_err();
+    drop(second);
+    let asked = Some(Target::of(&theirs));
+    assert_eq!(
+        (refused.check, refused.flip),
+        (Check::Volume(Trigger::VolumeState), asked)
+    );
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    assert!(!local.refused);
+    assert_eq!(crate::failover::restart::tests::commits(&store), commits);
+    assert!(restart_run(&store, &local, &mut card).is_ok());
+}
+
+/// The two starts of an owner process: the fresh first acquisition and the same-host restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Fresh,
+    Restart,
+}
+
+/// Each start of each shard, keyed by the shard's index in [`served`].
+const STARTS: [(usize, Start); 4] = [
+    (0, Start::Fresh),
+    (0, Start::Restart),
+    (1, Start::Fresh),
+    (1, Start::Restart),
+];
+
+/// `served` runs `starts` in order over one local record and one device, for [`shard`] at index 0 and `theirs` at
+/// index 1. A shard holds a right to serve after a step while the stored shard record names the `(g, owner, E)`
+/// of the last session that a start of the shard returned. `served` returns whether [`shard`] held a right after
+/// some step, and whether both shards held one after the same step.
+fn served(store: &Shared, theirs: Shard, starts: &[(usize, Start)]) -> (bool, bool) {
+    let shards = [shard(), theirs];
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    let mut local = records(&log);
+    let mut sessions = [None, None];
+    let (mut first, mut both) = (false, false);
+    for &(at, start) in starts {
+        let granted = match start {
+            Start::Fresh => {
+                let mut client = fresh_client(store, &mut local);
+                let ran = fresh_of(shards[at], holder()).run(
+                    &mut client,
+                    &mut plane(),
+                    &mut local,
+                    &mut card,
+                    &mut Refusals::default(),
+                );
+                ran.ok().map(|activated| activated.session().target())
+            }
+            Start::Restart => {
+                let ran = restart::tests::restart_of(shards[at], holder()).run(
+                    &mut client(store),
+                    &local,
+                    &mut card,
+                );
+                ran.ok().map(|restarted| restarted.session().target())
+            }
+        };
+        if granted.is_some() {
+            sessions[at] = granted;
+        }
+        let serves = [0, 1].map(|at| {
+            let stored = restart::tests::shard_now_of(store, shards[at]);
+            sessions[at] == Some(Target::of(&stored))
+        });
+        first |= serves[0];
+        both |= serves[0] && serves[1];
+    }
+    (first, both)
+}
+
+/// The 5,460 sequences of one to six starts of two shards of one host, `4 + 16 + 64 + 256 + 1024 + 4096`, run
+/// over the store of [`one_host`] after a store writer that reads only shard records created shard 8's record.
+/// Both shards hold a right to serve after the same step in 0 sequences. Shard 7 holds a right in the 4,368
+/// sequences that contain its fresh acquisition: 5,460 less the `3 + 9 + 27 + 81 + 243 + 729 = 1,092` sequences
+/// over the three other starts.
+#[test]
+fn no_sequence_of_starts_of_two_shards_of_one_host_leaves_both_a_right_to_serve_one_volume() {
+    let (mut sequences, mut first, mut both) = (0, 0, 0);
+    for length in 1..=6 {
+        for code in 0..4_usize.pow(length) {
+            let starts: Vec<_> = (0..length)
+                .map(|step| STARTS[code / 4_usize.pow(step) % 4])
+                .collect();
+            let (store, theirs) = one_host();
+            client(&store).create_shard(theirs).unwrap();
+            let (served_first, served_both) = served(&store, theirs.shard, &starts);
+            sequences += 1;
+            first += usize::from(served_first);
+            both += usize::from(served_both);
+        }
+    }
+    assert_eq!((sequences, both, first), (5_460, 0, 4_368));
+}
+
+#[path = "fresh_resume_tests.rs"]
+pub(crate) mod resume;

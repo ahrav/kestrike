@@ -357,7 +357,11 @@ impl Host {
         for _ in 0..LISTINGS {
             // The ring pass reads no ID cursor, so a run ends with its first
             // round that lists no new process.
-            let round = |seen: &mut BTreeSet<Listed>| self.ring_round(kernel, matches, seen, names);
+            let round = |seen: &mut BTreeSet<Listed>| {
+                #[cfg(test)]
+                super::replay_control::act_ahead_of("ringRound");
+                self.ring_round(kernel, matches, seen, names)
+            };
             settled(round, || None)?;
         }
         Ok(())
@@ -1350,7 +1354,7 @@ fn numeric(name: &std::ffi::OsStr) -> bool {
 
 #[cfg(test)]
 #[path = "rings_thread_listing_tests.rs"]
-mod thread_listing_tests;
+pub(super) mod thread_listing_tests;
 
 #[cfg(test)]
 #[path = "rings_record_tests.rs"]

@@ -14,7 +14,9 @@
 //!
 //! The namespace cases run each in a fresh child of the test executable
 //! under `unshare --user --map-root-user --net --mount`, with its own
-//! sysfs mounted, over dummy and veth interfaces. A case captures the ENI's
+//! sysfs mounted and a file system of its own at `/run`, where a replay's
+//! route-step lock lies, over dummy and veth interfaces. A case captures
+//! the ENI's
 //! state with [`Host::net_state`] and the system kernel, recreates the
 //! device as a driver rebind does, with the same MAC, default state and
 //! possibly another name, replays the record with
@@ -60,6 +62,7 @@ use super::binder_tests::{
     ALLOWLISTED, PEERS, bind_eni, neighbors_untouched, new_binder, observed, untouched,
 };
 use super::eni::{Eni, EniError, NetState};
+use super::fake_links;
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME,
     output_quiet, status_quiet, temp_base, tmpfs_or_temp_dir,
@@ -715,7 +718,8 @@ fn supported_bind_and_release() {
     assert_eq!(
         replay,
         [
-            "ip -o link show",
+            fake_links::VERSION,
+            fake_links::LINKS,
             "ip link set dev if6 mtu 9001",
             "ip link set dev if6 up",
             "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
@@ -789,7 +793,7 @@ fn release_restores_what_the_record_holds() {
     assert_eq!(
         shown,
         [
-            "ip -o link show",
+            fake_links::LINKS,
             ROUTE_READ[0],
             ROUTE_READ[1],
             ROUTE_READ[2]
@@ -1070,6 +1074,17 @@ impl Namespace {
         assert!(
             sys.join("class/net/lo").exists(),
             "the namespace's sysfs lists its own devices"
+        );
+        // A replay takes the host's route-step lock in the device lock directory, under `/run`. The
+        // child's root is a mapped user, to whom the host's `/run` need not belong, so the child mounts
+        // a file system of its own there: its lock directory is its own on every host, and it shares no
+        // lock with the host it runs on.
+        let run =
+            output_quiet(Command::new("mount").args(["-t", "tmpfs", "tmpfs", "/run"])).unwrap();
+        assert!(
+            run.status.success(),
+            "mount tmpfs on /run: {}",
+            String::from_utf8_lossy(&run.stderr)
         );
         let mut host = Host::system();
         host.sys = sys.clone();
@@ -1602,7 +1617,9 @@ fn a_namespace_round_trips_onto_a_renamed_device() {
 
 /// A kernel whose next `ip -batch -` applies only its first `keep`
 /// commands and then fails, as `ip` stops at a failed command; every other
-/// call goes to the system kernel.
+/// call goes to the system kernel, but for a run that holds a file, which
+/// the trait's body refuses: no `Partial` reaches one, because its replay
+/// fails at the cut.
 struct Partial {
     real: SysfsKernel,
     keep: Cell<Option<usize>>,

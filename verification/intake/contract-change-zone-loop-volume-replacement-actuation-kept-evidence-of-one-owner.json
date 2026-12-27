@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-kept-evidence-of-one-owner",
+  "kind": "contract-change",
+  "changed": "The loss evidence kept behind the loop's own detach belongs to the target its witness named at that detach: a changed owner, generation or attempt ends it and the flip needs a loss read fresh, while a write-back that moves a version alone keeps it. The clause that bounded the mark's settle origin leaves the invariant, since no step reads that origin. The clause is dormant in this build, whose writer of the mark is held.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in \"is the one the survey's shard record holds\". failover::zone_loop::tests::replace::fence::kept_loss_evidence_ends_with_its_owner_and_stands_across_a_write_back_of_the_version_alone holds both halves: a same-volume takeover behind the detach waits under Alarm(Fence) for a fresh loss, and a version-only write-back flips on the kept evidence."
+  }
+}

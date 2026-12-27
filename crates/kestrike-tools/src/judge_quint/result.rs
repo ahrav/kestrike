@@ -50,6 +50,12 @@ pub trait RunnerView {
     /// Returns the model constants the case runs under.
     fn constants(&self, case: &Case) -> Result<Object, Error>;
 
+    /// Returns the member of the case's bounds that states what the case ran under, with its name: `constants` and
+    /// [`RunnerView::constants`], unless the runner states the case otherwise.
+    fn stated(&self, case: &Case) -> Result<(&'static str, Object), Error> {
+        Ok(("constants", self.constants(case)?))
+    }
+
     /// Returns whether the case replays committed traces.
     fn replays(&self, case: &Case) -> Result<bool, Error>;
 
@@ -57,13 +63,13 @@ pub trait RunnerView {
     fn replay_traces(&self) -> u64;
 
     /// Returns the actions every Connect replay reaches.
-    fn replay_actions(&self) -> Vec<String>;
+    fn replay_actions(&self) -> Result<Vec<String>, Error>;
 
     /// Returns the number of traces a simulation samples, in the runner's decimal text.
     fn samples(&self) -> String;
 
     /// Returns the witnesses a simulation reports.
-    fn witnesses(&self) -> Vec<String>;
+    fn witnesses(&self) -> Result<Vec<String>, Error>;
 }
 
 /// On success, [`common_checks`] returns the log's facts, the recorded `seconds` and the lowercase
@@ -306,8 +312,8 @@ fn returned(error: &Error) -> bool {
 /// `check_result` runs [`common_checks`] on `result` and then the checks of the case's kind. `pin`
 /// is the case's entry of the registry's `cases` map, or `None` for a judgment that leaves the map
 /// out; the other arguments are those of [`common_checks`]. The bounds open with `command`, the
-/// case's command word, `seconds` and `constants`, the view's constants of the case, and the kind
-/// adds its members in this order:
+/// case's command word, `seconds` and the member of [`RunnerView::stated`], which is `constants` unless the
+/// runner states the case otherwise, and the kind adds its members in this order:
 ///
 /// - a case that replays committed traces, by [`RunnerView::replays`]: `traces` and `actions`;
 /// - the Connect replay: `traces`, `actions`, `longest` and `per_action`;
@@ -316,14 +322,14 @@ fn returned(error: &Error) -> bool {
 ///   has none, `trace` for a violation and `lasso` for a case that requires a loop;
 /// - a typecheck returns the opening members `command`, `seconds` and `constants`.
 ///
-/// After `constants`, the bounds take `distinct` from the fact `states`, default a missing `depth`
+/// After the opening members, the bounds take `distinct` from the fact `states`, default a missing `depth`
 /// to null, and copy the remaining values from `result` as they stand; a `per_action` or
 /// `witnessed` that [`truthy`] holds false is an empty object in the checks and in the bounds.
 ///
 /// # Errors
 ///
 /// It returns the first of these, in order: an error of [`common_checks`]; an error of
-/// [`RunnerView::constants`], then of [`RunnerView::replays`]; then by kind.
+/// [`RunnerView::stated`], then of [`RunnerView::replays`]; then by kind.
 ///
 /// A replay of committed traces: [`Error::Key`] for a result without `traces`, then without
 /// `actions`.
@@ -377,7 +383,8 @@ pub fn check_result(
     let command = fields.command.name();
     bounds.insert("command", Value::String(command.into()));
     bounds.insert("seconds", seconds);
-    bounds.insert("constants", Value::Object(view.constants(case)?));
+    let (member, stated) = view.stated(case)?;
+    bounds.insert(member, Value::Object(stated));
     if view.replays(case)? {
         join(&mut bounds, result, &["traces", "actions"])?;
     } else {
@@ -431,7 +438,7 @@ fn connect_replay(
         if below || equal(actions, &count) {
             return Ok(true);
         }
-        for action in view.replay_actions() {
+        for action in view.replay_actions()? {
             if equal(lookup(per_action, &action)?.unwrap_or(&zero), &zero) {
                 return Ok(true);
             }
@@ -452,6 +459,36 @@ fn connect_replay(
     Ok(())
 }
 
+pub(super) fn named(
+    witnessed: &Value,
+    declared: impl FnOnce() -> Result<Vec<String>, Error>,
+) -> Result<bool, Error> {
+    let found = listed(witnessed, "witnessed")?;
+    let mut declared = declared()?;
+    declared.sort_unstable();
+    let texts: Option<Vec<&Text>> = found
+        .iter()
+        .map(|item| match item {
+            Value::String(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    if let Some(mut texts) = texts {
+        if texts.len() != declared.len() {
+            return Ok(false);
+        }
+        texts.sort_unstable();
+        let agree = |(text, name): (&Text, &String)| *text == name.as_str();
+        return Ok(texts.into_iter().zip(&declared).all(agree));
+    }
+    let found = sorted(found.iter().collect()).map_err(|pair| unordered("witnessed", &pair))?;
+    Ok(found.len() == declared.len()
+        && found
+            .iter()
+            .zip(&declared)
+            .all(|(found, name)| matches!(found, Value::String(text) if *text == name.as_str())))
+}
+
 fn simulation(
     view: &impl RunnerView,
     name: &str,
@@ -466,35 +503,7 @@ fn simulation(
     let samples = read(&ascii_digits(&counted))
         .or_else(|_| read(&counted))
         .map_err(Error::Value)?;
-    let names = || -> Result<bool, Error> {
-        let found = listed(witnessed, "witnessed")?;
-        let mut declared = view.witnesses();
-        declared.sort_unstable();
-        let texts: Option<Vec<&Text>> = found
-            .iter()
-            .map(|item| match item {
-                Value::String(text) => Some(text),
-                _ => None,
-            })
-            .collect();
-        if let Some(mut texts) = texts {
-            if texts.len() != declared.len() {
-                return Ok(false);
-            }
-            texts.sort_unstable();
-            let mut wanted: Vec<Text> = declared
-                .iter()
-                .map(|name| Text::from(name.as_str()))
-                .collect();
-            wanted.sort_unstable();
-            return Ok(texts.into_iter().eq(wanted.iter()));
-        }
-        let found = sorted(found.iter().collect()).map_err(|pair| unordered("witnessed", &pair))?;
-        Ok(found.len() == declared.len()
-            && found.iter().zip(&declared).all(
-                |(found, name)| matches!(found, Value::String(text) if *text == name.as_str()),
-            ))
-    };
+    let names = || named(witnessed, || view.witnesses());
     if !equal(stated("traces"), &Value::Integer(samples)) || !names()? {
         return Err(mismatch(format!(
             "{name} records {} traces or other witnesses",

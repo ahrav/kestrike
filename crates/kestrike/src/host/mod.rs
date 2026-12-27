@@ -23,6 +23,10 @@
 //! offers each open's outcome once, as one line, to a writer its caller passes.
 //! [`cycle`] reads from a store client's tally whether a request ended unknown or failed as unavailable, which
 //! ends the cycle of an owner whose store ties a value to no cycle.
+//! [`plan`] builds, from an owner's configuration and ahead of any device, store or port, the values of a start
+//! that have a constructor of their own: the storage's sizing, the arena's pools, the endpoint's fixed memory,
+//! the wire's addressing and the serving values of the start's incarnation, with the capture policy's
+//! configuration and the roll cap.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
@@ -90,6 +94,8 @@
 //!     unwind of the caller's code inside the wait.
 //!   - The admission closure of a single-reach fencer, called or not: at each release of the fencer by
 //!     `recover` and by `stand_by`, and behind an unwind of the caller's code inside the wait.
+//!     When `unserved` returns `Some(fault)`, `incarnate` drops the uncalled admission closure from
+//!     [`incarnation::Single`] through `unsequenced`. `begin` and `standby` also discard it through `unsequenced`.
 //!     [`fencer::Fencer::release`] contains nothing itself: a fencer that another caller releases or drops
 //!     takes both closures with it in that caller's frame. A refused [`fencer::Fencer::single_reach`] built
 //!     no fencer, and its cleanup is the constructor's, at no release of the host's: it drops the two closures
@@ -129,6 +135,7 @@ pub mod keys;
 pub mod lab;
 pub mod lane;
 pub mod link;
+pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
 pub mod recover;
@@ -139,6 +146,7 @@ pub mod supervise;
 mod supervise_kani;
 #[cfg(any(test, kani))]
 mod supervise_rules;
+pub mod time_namespace;
 
 pub use agent::Agent;
 pub use duties::Duties;
@@ -146,12 +154,12 @@ pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;
 #[cfg(kestrike_lab)]
 pub use gate::LabQualification;
-pub use incarnation::{Incarnated, incarnate};
+pub use incarnation::incarnate;
 pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
 pub use recover::{
-    Acquired, Ended, Reached, Recovery, Role, Signals, Sources, Tenure, hand_over,
+    Acquired, Ended, Reached, Recovery, Role, Settling, Signals, Sources, Tenure, hand_over,
     held_load_status, held_status, recover, role, stand_by, survey,
 };
 pub use renewal::Renewal;
@@ -163,13 +171,21 @@ pub use serve::{
 #[cfg(test)]
 mod agent_composed_tests;
 #[cfg(test)]
-mod exit_tests;
+mod agent_hosts_tests;
+#[cfg(test)]
+mod agent_restart_tests;
+#[cfg(test)]
+pub(crate) mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;
 #[cfg(test)]
+mod first_end_tests;
+#[cfg(test)]
+mod held_shape_key_tests;
+#[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
-mod recover_reach_tests;
+pub(crate) mod recover_reach_tests;
 #[cfg(test)]
 mod recover_tests;
 #[cfg(test)]

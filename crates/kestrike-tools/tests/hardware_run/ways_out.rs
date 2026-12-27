@@ -2,20 +2,16 @@ use std::fs;
 
 use kestrike_tools::json::Value;
 
-use super::fixture::{ROW, State, text};
-use super::{RETAINED, first_case, member, package_lines, packages};
+use super::fixture::{ROW, State, at, text};
+use super::{first_case, member, reset_role};
 use crate::restart::executable;
 
 const CHANNEL: &str = "spdk-containment";
 const CHANNEL_CASE: &str = "storage::device::spdk::hardware_tests::\
     a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller";
 
-fn runnable() -> (State, &'static str) {
-    let mut state = State::new();
-    let [reset, _] = packages();
-    state.disposition(reset.profile, "runs");
-    let [residual, persisted] = package_lines();
-    state.plan(&reset.case, &[reset.fault, RETAINED, &residual, &persisted]);
+pub(super) fn runnable() -> (State, &'static str) {
+    let (state, reset, _) = reset_role();
     (state, reset.profile)
 }
 
@@ -248,4 +244,160 @@ fn a_channel_case_that_sends_no_request_is_uncredited_for_its_missing_exchange()
     let sentence =
         format!("{CHANNEL_CASE} made 0 containment exchanges, not one acknowledged with a census");
     assert_eq!(failure(&ran.section()), sentence);
+}
+
+pub(super) const RELEASE: &str = "prerequisites";
+pub(super) const RELEASE_CASE: &str =
+    "bind::group_hardware_tests::a_device_only_holder_refuses_release";
+
+/// The mappings record of the release state's directory.
+const RECORD: &str = "format=4\nnvme.bdf=0000:00:1e.0\nnvme.kind=ebs\n";
+
+/// The SHA-256 of [`RECORD`]'s bytes, as `sha256sum` gives it.
+pub(super) const RECORD_SHA256: &str =
+    "3ce86b42c12d8078c16f6813508b6e414390d675984c614bc299ff01de07da21";
+
+/// The bytes of another record, which a bind behind a release leaves at the same path.
+const OTHER: &str = "format=4\nnvme.bdf=0000:00:1f.0\nnvme.kind=ebs\n";
+
+/// The SHA-256 of [`OTHER`]'s bytes, as `sha256sum` gives it.
+pub(super) const OTHER_SHA256: &str =
+    "a92b3254b33ea492969dfa34efd20863289fe63879c58c278d391cb447426a04";
+
+/// `release_state` returns a state whose profile `prerequisites` runs on [`ROW`] with one role,
+/// `owner`, that holds the committed manifest's release case alone, which names
+/// `KESTRIKE_RELEASE_STATE_DIR` and no `KESTRIKE_MAPPINGS`. The directory `state` holds [`RECORD`]
+/// as its mappings file. Behind a listing, which leaves the file as it stands, the test executable
+/// runs the shell lines `steps`, unlinks the mappings file, as a release that succeeds does, and
+/// prints the case's passing lines. `steps` may call `digest`, which prints the SHA-256 of the
+/// file as it then reads, and `replace`, which writes [`OTHER`] over it, as a release and a bind of
+/// another record do; a step that sets `selected` and `released` has both printed as the case's two
+/// `observe: ` lines on standard error, the second behind the unlink.
+pub(super) fn release_state(steps: &str) -> State {
+    let mut state = State::new();
+    let roles = at(at(at(&mut state.manifest, "profiles"), RELEASE), "roles");
+    let Some(Value::Object(mut owner)) = roles.remove("host") else {
+        panic!("the profile holds its role host")
+    };
+    let Some(Value::Array(cases)) = owner.get_mut("cases") else {
+        panic!("the role holds its cases")
+    };
+    cases.truncate(1);
+    assert!(
+        matches!(&cases[0], Value::Object(case) if member(case, "id") == text(RELEASE_CASE)),
+        "the role's first case is the release case: {cases:?}"
+    );
+    roles.insert("owner", Value::Object(owner));
+    let root = state.path.to_str().expect("UTF-8").to_owned();
+    state.environment = vec![(
+        "KESTRIKE_RELEASE_STATE_DIR".to_owned(),
+        format!("{root}/state"),
+    )];
+    fs::create_dir(state.at("state")).expect("the state directory is made");
+    fs::write(state.at("state/mappings"), RECORD).expect("the record is written");
+    let listing = "if [ \"$1\" = --list ]; then\n    for last; do :; done\n    echo \"$last: test\"\n    exit 0\nfi\n";
+    let other = OTHER.replace('\n', "\\n");
+    let case = format!(
+        "#!/bin/sh\n{listing}\
+         record=\"$KESTRIKE_RELEASE_STATE_DIR/mappings\"\n\
+         digest() {{ /usr/bin/sha256sum \"$record\" | /usr/bin/cut -d' ' -f1; }}\n\
+         replace() {{ printf '{other}' > \"$record\"; }}\n\
+         selected=\nreleased=\n{steps}\
+         [ -z \"$selected\" ] || echo \"observe: mappings-selected $selected\" >&2\n\
+         /usr/bin/unlink \"$record\" || exit 3\n\
+         [ -z \"$released\" ] || echo \"observe: mappings-released $released\" >&2\n\
+         echo 'test {RELEASE_CASE} ... ok'\necho\n\
+         echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s'\n"
+    );
+    fs::remove_file(state.at("kestrike-stand-in")).expect("the stand-in goes");
+    executable(&state.at("kestrike-stand-in"), &case);
+    state
+}
+
+/// The lane reads a release case's mappings file ahead of the case, finds none behind it and
+/// relays the case's `observe: ` lines into the receipt, and the judge takes that null only with
+/// the case's two events of the record the lane read: the digest of the record the case selected
+/// its device from and of the record its release consumed, each of which the stand-in takes from
+/// the file as it reads it. A case that runs on the record the lane read credits. A record
+/// replaced behind the lane's read and ahead of the case's, a record replaced between the case's
+/// read and its release, and a case that prints no line each leave the same null and earn no
+/// credit. A judge that takes the null alone credits all four. Each run keeps its observer's log
+/// in `observer` under the artifacts directory, where a sweep puts it by default: the log then
+/// stands at `observer/<episode>.jsonl` in the directory that holds the receipt's own directory,
+/// where a judge that holds a credited case to its exit event in that log finds it.
+#[test]
+fn a_release_case_credits_only_with_the_two_events_of_the_record_the_lane_read() {
+    let credited = format!("{RELEASE}: credited on platform row {ROW}\n");
+    let refused = format!(
+        "{RELEASE}: not credited: role owner uncredited by its evidence: {RELEASE_CASE} names a \
+         mappings file that has another digest at the case's end than before it, or none\n"
+    );
+    let lines = |selected: &'static str, released: &'static str| {
+        vec![
+            ("mappings-selected", selected),
+            ("mappings-released", released),
+        ]
+    };
+    for (steps, events, code, line) in [
+        (
+            "selected=$(digest)\nreleased=$(digest)\n",
+            lines(RECORD_SHA256, RECORD_SHA256),
+            0,
+            &credited,
+        ),
+        (
+            "replace\nselected=$(digest)\nreleased=$(digest)\n",
+            lines(OTHER_SHA256, OTHER_SHA256),
+            1,
+            &refused,
+        ),
+        (
+            "selected=$(digest)\nreplace\nreleased=$(digest)\n",
+            lines(RECORD_SHA256, OTHER_SHA256),
+            1,
+            &refused,
+        ),
+        ("", Vec::new(), 1, &refused),
+    ] {
+        let mut state = release_state(steps);
+        let observer = state.at("artifacts/observer");
+        let observer = observer.to_str().expect("UTF-8").to_owned();
+        let ran = state.lane(RELEASE, &["--observer", &observer]);
+        if code == 0 {
+            assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+        }
+        let case = first_case(&ran.section());
+        let Value::Object(mappings) = member(&case, "mappings") else {
+            panic!("the case records its mappings file: {case:?}")
+        };
+        assert_eq!(member(&mappings, "sha256"), text(RECORD_SHA256));
+        assert_eq!(
+            case.get("mappings_after"),
+            Some(&Value::Null),
+            "the lane reads no file behind the case"
+        );
+        assert!(!state.at("state/mappings").exists(), "the case unlinked it");
+        let relayed: Vec<(Value, Value)> = match case.get("observed") {
+            None => Vec::new(),
+            Some(Value::Array(relayed)) => relayed
+                .iter()
+                .map(|event| match event {
+                    Value::Object(event) => (member(event, "name"), member(event, "detail")),
+                    other => panic!("an event is an object, not {other:?}"),
+                })
+                .collect(),
+            Some(other) => panic!("the case's observed is a list, not {other:?}"),
+        };
+        let printed: Vec<(Value, Value)> = events
+            .iter()
+            .map(|(name, digest)| (text(name), text(digest)))
+            .collect();
+        assert_eq!(relayed, printed);
+        let receipt = ran.receipt_path();
+        assert_eq!(
+            state.judge(RELEASE, &[&receipt]),
+            (code, line.clone()),
+            "{events:?}"
+        );
+    }
 }

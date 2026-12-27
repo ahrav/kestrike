@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-enrollment-actuation-newest-listing",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-enrollment-actuation names the listing that an attach record is judged on. The step handed Reconciler::record_standby the survey's rows, also where their source reported them late or an earlier step of the call had read newer ones. It now takes the newest listing of the call (ZoneLoop::newest), the selector the two Ends share, and waits Unlisted with no write behind a listing that is late, unread or holds an identifier that is no instance ID. In a zone whose listings are always late no new attach is recorded and no standby enrolls: the shard's row stays Enrolling in phase Reserved, and the alarm row enrolling-past-stuck-bound tickets it once that has lasted longer than attach_stuck_us. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: Reconciler::record_standby refuses a record of Instance or Attached reach SingleReach at its first shard read (SINGLE-REACH-ONE-HOST in failover::reconcile).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-enrollment-actuation",
+    "reason": "The invariant states the rule in \"an attach record reads the newest listing of the call\". failover::zone_loop::tests::first_binding::a_first_record_waits_unlisted_while_each_listing_comes_late_and_the_enrollment_s_bound_tickets_it holds it over late listings alone, with the one firing of that row at the bound and the record that follows the first timely listing."
+  }
+}

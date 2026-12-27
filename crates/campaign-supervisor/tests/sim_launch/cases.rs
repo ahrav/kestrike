@@ -586,8 +586,59 @@ pub(crate) fn the_gate_starts_the_verified_worker_behind_a_replaced_name() {
     );
 }
 
-/// A summary claiming credit with no decision exits 4 although the
-/// worker exits 0.
+pub(crate) fn a_launch_whose_result_line_passes_its_file_size_limit_ends_by_the_signal() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    const LIMIT: u64 = 64 << 20;
+    let case = Case::new("limit-unwritten");
+    let (archive, _) = archive();
+    let manifest = case.manifest();
+    let args = case.run_args(archive, &manifest, &["--run-id", "attempt-1"]);
+    let printed = fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(case.dir.join("printed"))
+        .expect("the output file is made");
+    printed.set_len(LIMIT).expect("the file takes its length");
+    let limit = libc::rlimit {
+        rlim_cur: LIMIT,
+        rlim_max: LIMIT,
+    };
+    let mut command = case.command(&args);
+    // SAFETY: the hook runs in the forked child ahead of its exec. The
+    // closure owns `limit`, so its address stays valid through the
+    // `setrlimit` call. The call takes no lock and allocates nothing,
+    // and the hook builds its `io::Error` from `errno`, stored inline.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let ended = command
+        .stdout(printed)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("campaign starts");
+    assert_eq!(
+        (ended.status.signal(), ended.status.code()),
+        (Some(libc::SIGXFSZ), None),
+        "{}",
+        String::from_utf8_lossy(&ended.stderr)
+    );
+    let dir = case.dir.join("artifacts/attempt-1");
+    let view = View::open(&dir).expect("the artifact directory opens");
+    let name = Name::new("artifact").expect("a name");
+    let stored = view
+        .read_record::<Artifact>(view.root(), &name)
+        .expect("the record reads")
+        .expect("the launch stored its record");
+    assert_eq!(stored.record().class.as_str(), "counts");
+}
+
+/// A launch with a stored `counts` record exits 0 even when standard
+/// output rejects the result line.
 pub(crate) fn a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written() {
     let case = Case::new("counting-unwritten");
     let (archive, _) = archive();
@@ -617,6 +668,9 @@ pub(crate) fn a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_wri
     assert_eq!(stored.record().class.as_str(), "counts");
     assert_eq!(ended.status.code(), Some(0));
 }
+
+/// A summary claiming credit with no decision exits 4 although the
+/// worker exits 0.
 pub(crate) fn counts_with_no_decision_is_incomplete() {
     let one = Case::new("one-decision");
     let printed = summary(&[("decisions: 61", "decisions: 1")]);
@@ -1940,6 +1994,7 @@ pub(crate) fn capabilities_list_the_verified_worker_contract() {
         archive().0.as_os_str(),
     ])));
     let record = ended.class(0, "counts");
+    assert_eq!(ended.stderr, "");
     assert_eq!(case.calls(), ["capabilities"]);
     assert_eq!(
         record.archive_path.as_ref().expect("a path").as_str(),
@@ -1954,6 +2009,31 @@ pub(crate) fn capabilities_list_the_verified_worker_contract() {
         "{}",
         ended.reason()
     );
+}
+
+/// The launcher refuses an archive directory with mode 0755 before it
+/// starts a worker. The refusal's reason is on standard error and in the
+/// JSON line, so a caller can read it when it redirects standard output.
+pub(crate) fn a_refused_archive_states_its_reason_on_standard_error_too() {
+    let case = Case::new("capability-refused");
+    let shared = case.dir.join("archive");
+    copy_tree(&archive().0, &shared);
+    let shared_mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&shared, shared_mode).expect("a shared archive");
+    let ended = case.ended(self::output(case.command(&[
+        OsStr::new("capabilities"),
+        OsStr::new("--archive"),
+        shared.as_os_str(),
+    ])));
+    ended.class(2, "rejected");
+    assert!(case.calls().is_empty(), "{:?}", case.calls());
+    let lines: Vec<&str> = ended.stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "{}", ended.stdout);
+    let line: serde_json::Value = serde_json::from_str(lines[0]).expect("JSON");
+    let reason = line["reason"].as_str().expect("a reason");
+    assert_eq!(reason, ended.reason());
+    assert_eq!(line["class"].as_str(), Some("rejected"));
+    assert_eq!(ended.stderr, format!("campaign sim: {reason}\n"));
 }
 
 /// `capabilities --profile` applies the sweep's profile rule to each name
@@ -1979,6 +2059,7 @@ pub(crate) fn capabilities_refuse_the_first_profile_a_sweep_cannot_freeze() {
     };
     let taken = run("profiles-taken", "upload,planted,upload", None);
     taken.class(0, "counts");
+    assert_eq!(taken.stderr, "");
     let line: serde_json::Value = serde_json::from_str(taken.stdout.trim()).expect("JSON");
     assert_eq!(line["capabilities"].as_str(), Some(LISTING));
     assert!(
@@ -2017,7 +2098,11 @@ pub(crate) fn capabilities_refuse_the_first_profile_a_sweep_cannot_freeze() {
         let refused = run(name, profiles, listing);
         refused.class(2, "rejected");
         assert_eq!(refused.reason(), reason, "{name}");
-        assert_eq!(refused.stderr, "", "{name}");
+        assert_eq!(
+            refused.stderr,
+            format!("campaign sim: {reason}\n"),
+            "{name}"
+        );
         let lines: Vec<&str> = refused.stdout.lines().collect();
         assert_eq!(lines.len(), 1, "{name}: {}", refused.stdout);
         let line: serde_json::Value = serde_json::from_str(lines[0]).expect("JSON");
@@ -3131,7 +3216,8 @@ pub(crate) fn triage_output_paths_admit_printable_ascii_before_workers() {
     ];
     let ended = case.ended(self::output(case.command(&args)));
     ended.class(2, "rejected");
-    assert!(ended.reason().contains("Ancestor"), "{}", ended.reason());
+    let ancestor = "is writable by group or others without the sticky bit";
+    assert!(ended.reason().contains(ancestor), "{}", ended.reason());
     assert!(case.calls().is_empty());
     assert!(!target.exists());
 
@@ -3147,7 +3233,8 @@ pub(crate) fn triage_output_paths_admit_printable_ascii_before_workers() {
     ];
     let ended = case.ended(self::output(case.command(&args)));
     ended.class(2, "rejected");
-    assert!(ended.reason().contains("Filesystem"), "{}", ended.reason());
+    let filesystem = "it lies on a proc filesystem, and the store takes ext4 or xfs";
+    assert!(ended.reason().ends_with(filesystem), "{}", ended.reason());
     assert!(case.calls().is_empty());
     assert!(!target.exists());
 
@@ -4364,7 +4451,11 @@ pub(crate) fn default_acls_preserve_private_worker_evidence_and_refuse_external_
         "acl-refused",
     )));
     refused.class(2, "rejected");
-    assert!(refused.reason().contains("DefaultAcl"));
+    assert!(
+        refused.reason().contains("carries a default ACL"),
+        "{}",
+        refused.reason()
+    );
     assert_eq!(case.calls(), calls);
     assert!(!case.dir.join("reduction").exists());
     assert_eq!(acl(&case.dir), before);

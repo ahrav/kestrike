@@ -11,6 +11,7 @@ use crate::git::{blob_texts, caller_environ, git, git_text, merge_base};
 use crate::json::Integer;
 use crate::stream::{block_file_size_signal, catch_file_size_signal, emit};
 use crate::text::{escaped, strip_str};
+use crate::tools::record_places::top::{Launch, level};
 
 use super::cases::{CASES, removed};
 use super::declarations::{conditions, declarations, plain};
@@ -24,8 +25,12 @@ use super::{Change, Class, Failure, Finding, Shown};
 const TOOL: &str = super::NAME;
 const USAGE: &str = "usage: scan-weakened-tests [-h] --base BASE [--head HEAD]";
 const HELP: &str = "usage: scan-weakened-tests [-h] --base BASE [--head HEAD]\n\nReport changes that weaken \
-                    a Rust test or its budget.\n\noptional arguments:\n  -h, --help   show this help message \
-                    and exit\n  --base BASE\n  --head HEAD\n";
+                    a Rust test or its budget.\nThe tool reads the repository Git finds from the \
+                    working directory. From a\nworking directory at or below the checkout's top, \
+                    Git's search ends at that\ntop, and the tool exits 2 where Git then finds no \
+                    repository, as in a copy of\nthe tree that holds no .git entry inside another \
+                    checkout.\n\noptional arguments:\n  -h, --help   show \
+                    this help message and exit\n  --base BASE\n  --head HEAD\n";
 const TIMEOUT_FILES: [&str; 2] = [".github/workflows/agent-checks.yml", "scripts/rust-lane.sh"];
 const STREAM_FAILED: u8 = 120;
 const LOG_BATCH: usize = 1024;
@@ -333,6 +338,7 @@ struct Scan {
     head: String,
     found: Vec<Finding>,
     reasons: HashMap<String, String>,
+    unheld: Option<String>,
 }
 
 /// `scan` compares `head` with the merge base of `base` and `head`, and reads acknowledgements from the
@@ -353,6 +359,7 @@ fn scan(environ: &Environ, base: &OsStr, head: &OsStr) -> Result<Option<Scan>, F
         )));
     };
     let found = findings(environ, &fork, &head)?;
+    let unheld = super::landed::held(environ, &head)?;
     let mut keys: Vec<String> = Vec::new();
     for key in found
         .iter()
@@ -370,6 +377,7 @@ fn scan(environ: &Environ, base: &OsStr, head: &OsStr) -> Result<Option<Scan>, F
         head,
         found,
         reasons,
+        unheld,
     }))
 }
 
@@ -393,13 +401,13 @@ fn uncaught(error: &io::Error) -> u8 {
 
 /// `run` calls [`catch_file_size_signal`] before it starts a thread or a child. If the installation
 /// fails, `run` returns the exit code of [`uncaught`].
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
-    entered(args, catch_file_size_signal)
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
+    entered(top, args, catch_file_size_signal)
 }
 
 /// `entered` is [`run`] with `catch` as the step that installs the SIGXFSZ handler. Where `catch`
 /// fails, `entered` returns the exit code of [`uncaught`] ahead of the argument read.
-pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
+pub(crate) fn entered(top: &Path, args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     if let Err(error) = catch() {
         return uncaught(&error);
     }
@@ -417,9 +425,17 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
         }
         Parsed::Refused { code, text } => return fail(&text, code),
     };
+    let refused = |sentence: &str| fail(&format!("{TOOL}: {}\n", escaped(sentence)), 2);
+    let launch = match Launch::new(top, caller_environ()) {
+        Ok(launch) => launch,
+        Err(sentence) => return refused(&sentence),
+    };
+    if let Some(sentence) = launch.refused(level) {
+        return refused(&sentence);
+    }
     let rev = |name: &str, absent: &str| values.get(name).unwrap_or(OsStr::new(absent)).to_owned();
     scan_range(
-        &caller_environ(),
+        launch.environ(),
         &rev("--base", ""),
         &rev("--head", "HEAD"),
         io::stdout().as_fd(),
@@ -450,6 +466,9 @@ pub fn scan_range(environ: &Environ, base: &OsStr, head: &OsStr, lines: Borrowed
 /// `report` writes each field of a line through [`escaped`], and the lines to `stream`. It returns `Err` when
 /// standard error cannot be written.
 fn report(scanned: &Scan, stream: BorrowedFd<'_>) -> Result<u8, io::Error> {
+    if let Some(notice) = &scanned.unheld {
+        complain(&format!("{TOOL}: {}\n", escaped(notice)))?;
+    }
     let mut lines = String::new();
     let mut unacknowledged: Vec<String> = Vec::new();
     for found in &scanned.found {

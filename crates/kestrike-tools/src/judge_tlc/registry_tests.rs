@@ -1421,11 +1421,8 @@ fn a_path_below_the_top_holds_names_alone() {
     );
 }
 
-#[test]
-fn the_runner_digest_covers_each_module_the_runner_compiles_on_linux_alone() {
+fn linux_gated(package: &Path, root: &str) -> BTreeSet<String> {
     const GATE: &str = "#[cfg(target_os = \"linux\")]";
-    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let root = fs::read_to_string(package.join("src/tla_check/mod.rs")).expect("the root reads");
     let code = |line: &str| {
         let line = line.trim();
         line.split_once("//")
@@ -1442,7 +1439,7 @@ fn the_runner_digest_covers_each_module_the_runner_compiles_on_linux_alone() {
         );
         if line != GATE {
             assert!(
-                !(line.contains("#[cfg") && line.contains("target_os")),
+                !line.contains("target_os") && (!line.contains("#[cfg") || line.ends_with(")]")),
                 "a platform gate the case does not resolve: {line}"
             );
             continue;
@@ -1486,6 +1483,29 @@ fn the_runner_digest_covers_each_module_the_runner_compiles_on_linux_alone() {
             );
         }
     }
+    gated
+}
+
+#[test]
+fn the_runner_digest_covers_each_module_the_runner_compiles_on_linux_alone() {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = fs::read_to_string(package.join("src/tla_check/mod.rs")).expect("the root reads");
+    let gated = linux_gated(package, &root);
+    for spread in [
+        "#[cfg(\n    target_os = \"linux\"\n)]\nmod command;\n",
+        "#[cfg(\n    unix\n)]\nmod command;\n",
+        "#[cfg(all(unix, target_os = \"linux\"))]\nmod command;\n",
+        "#![cfg(target_os = \"linux\")]\nmod command;\n",
+    ] {
+        let refused = std::panic::catch_unwind(|| linux_gated(package, spread));
+        assert!(
+            refused.is_err(),
+            "a gate the case does not resolve: {spread}"
+        );
+    }
+    let plain = "#[cfg(test)]\nmod made;\n#[cfg(target_os = \"linux\")]\nmod command;\n";
+    let one = BTreeSet::from(["src/tla_check/command.rs".to_owned()]);
+    assert_eq!(linux_gated(package, plain), one);
     assert_eq!(
         gated,
         BTreeSet::from([

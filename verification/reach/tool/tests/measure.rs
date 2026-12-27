@@ -533,6 +533,30 @@ fn send_to_group(signal: i32, leader: &Child) -> bool {
     unsafe { libc::killpg(group, signal) == 0 }
 }
 
+/// `group_of` returns the process-group ID in the `stat` record of `process`, the third field
+/// after the command name.
+fn group_of(process: &Process) -> Option<u32> {
+    let record = process.file("stat")?;
+    let close = record.iter().rposition(|&byte| byte == b')')?;
+    let fields = String::from_utf8_lossy(&record[close + 1..]).into_owned();
+    fields.split_ascii_whitespace().nth(2)?.parse().ok()
+}
+
+/// `supervisor_above` searches up to 16 ancestors of `pid` and returns the nearest one with
+/// `lane-supervise` among its first three arguments.
+fn supervisor_above(pid: &str) -> Option<Process> {
+    let mut process = Process::open(pid.parse().ok()?)?;
+    for _ in 0..16 {
+        process = Process::open(process.parent()?)?;
+        let command = process.file("cmdline")?;
+        let mut words = command.split(|&byte| byte == 0).take(3);
+        if words.any(|word| word == b"lane-supervise") {
+            return Some(process);
+        }
+    }
+    None
+}
+
 /// With `TOSTOP` set, a write to the controlling terminal from a background
 /// process group sends SIGTTOU to that group where the group is not
 /// orphaned and the writer neither blocks nor ignores the signal.
@@ -748,6 +772,7 @@ fn a_script_under_an_exported_monitor_option_leaves_no_batch_worker_at_a_sigint(
     let script = host
         .measure("hold", None)
         .env("SHELLOPTS", "monitor")
+        .env("BASHOPTS", "cmdhist")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -756,6 +781,22 @@ fn a_script_under_an_exported_monitor_option_leaves_no_batch_worker_at_a_sigint(
     host.script = Some(script);
     assert!(until(60, || host.held().len() >= 2), "no batch");
     let held = host.held();
+    for worker in &held {
+        let process = worker.parse().ok().and_then(Process::open);
+        let process = process.filter(|process| host.started(process));
+        let environment = process.and_then(|process| process.file("environ"));
+        let environment = environment.expect("premise: a held worker's environment reads");
+        let options: Vec<String> = environment
+            .split(|&byte| byte == 0)
+            .filter(|entry| entry.starts_with(b"SHELLOPTS=") || entry.starts_with(b"BASHOPTS="))
+            .map(|entry| String::from_utf8_lossy(entry).into_owned())
+            .collect();
+        assert_eq!(
+            options,
+            [] as [&str; 0],
+            "the script's shell options in the environment of the worker {worker}"
+        );
+    }
     assert!(send_to_child(libc::SIGINT, std::process::id(), pid));
     assert!(
         until(10, || !held.iter().any(|pid| running(pid))),
@@ -2162,6 +2203,12 @@ fn a_script_started_with_job_control_on_keeps_its_first_supervisor_in_its_proces
         "premise: job control is on at the script's entry: {options:?}"
     );
     let script = host.script.as_ref().expect("the script");
+    let supervisor = supervisor_above(&held);
+    assert_eq!(
+        supervisor.as_ref().and_then(group_of),
+        Some(script.id()),
+        "the process group of the start's supervisor, which the script leads"
+    );
     assert!(send_to_group(libc::SIGTERM, script));
     assert_eq!(ended(&mut host, 60), Some(143));
     assert_eq!(
@@ -2657,6 +2704,30 @@ fn a_job_that_a_startup_file_leaves_leaves_the_stop_of_a_start_whole() {
 #[test]
 fn a_function_named_kill_leaves_the_stop_of_a_start_whole() {
     stopped_behind("kill() { :; }", "kill-function");
+}
+
+/// The startup file defines functions named `set` and `unset` that record each call. The
+/// script names both commands through `builtin`, so a whole run calls neither function.
+#[test]
+fn a_function_named_set_or_unset_runs_at_no_line_of_the_script() {
+    const LINES: &str = ": > \"$REACH_FIXTURE/entered\"\n\
+        set() { echo set >> \"$REACH_FIXTURE/called\"; builtin set \"$@\"; }\n\
+        unset() { echo unset >> \"$REACH_FIXTURE/called\"; builtin unset \"$@\"; }";
+    let mut host = Host::new("set-function");
+    let mut command = host.measure_behind(LINES);
+    command.env("LD_REACH_FIXTURE", "1");
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    assert!(
+        host.root.join("entered").exists(),
+        "premise: the script's shell read the startup file: {stderr}"
+    );
+    let called = std::fs::read_to_string(host.root.join("called")).unwrap_or_default();
+    assert_eq!(
+        called, "",
+        "the script ran a function of the startup file: {stderr}"
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("upload: 50 of 50 roots pass"), "{stderr}");
 }
 
 /// `set -T` makes Bash functions inherit the `DEBUG` trap so it can match `IFS= builtin read`
@@ -4156,6 +4227,74 @@ fn the_numbers_of_a_reaped_holder_that_other_files_took_give_the_script_no_statu
         "{stderr}"
     );
     assert!(!host.root.join("state").exists());
+}
+
+const HOLDER_REAPED_AT_A_SIGNAL: &str = "set -T\n\
+    trap 'if [[ $BASHPID == $$ && -n ${holder_PID-} && ! -e $REACH_FIXTURE/sent ]]; then\n  \
+    builtin printf \"%s\\n\" \"$holder_PID\" > \"$REACH_FIXTURE/holder\"\n  \
+    builtin kill -0 $$\n  \
+    : > \"$REACH_FIXTURE/sent\"\n  \
+    reach_until=$((SECONDS + 10))\n  \
+    until [[ -z ${holder_PID-} || $SECONDS -ge $reach_until ]]; do :; done\n  \
+    if [[ -z ${holder_PID-} ]]; then : > \"$REACH_FIXTURE/unset\"; fi\n  \
+    reach_until=$((SECONDS + 30))\n  \
+    until [[ -e $REACH_FIXTURE/signalled || $SECONDS -ge $reach_until ]]; do :; done\n\
+    fi' DEBUG";
+
+#[test]
+fn a_signal_behind_bash_s_reap_of_a_start_s_holder_sends_no_signal_to_the_holder_s_id() {
+    const ID: &str =
+        "a_signal_behind_bash_s_reap_of_a_start_s_holder_sends_no_signal_to_the_holder_s_id";
+    if !alone(ID) {
+        return;
+    }
+    let mut host = Host::new("holder-signal");
+    let leaving = "  until [ -e \"$REACH_FIXTURE/sent\" ]; do sleep 0.01; done\n  exit 0";
+    host.ahead_of("hold", leaving);
+    let record = kills(|_| false);
+    let mut command = host.measure_behind(HOLDER_REAPED_AT_A_SIGNAL);
+    let script = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create_new(host.root.join("stderr")).expect("a new log"))
+        .spawn()
+        .expect("the script starts");
+    let id = script.id();
+    host.script = Some(script);
+    let reaped = until(60, || host.root.join("unset").exists());
+    let signalled = reaped && send_to_child(libc::SIGTERM, std::process::id(), id);
+    std::fs::File::create_new(host.root.join("signalled")).expect("a new marker");
+    let code = ended(&mut host, 60);
+    let log = std::fs::read_to_string(host.root.join("stderr")).unwrap_or_default();
+    assert!(
+        signalled,
+        "premise: the SIGTERM went to the script behind Bash's reap of the holder: {log}"
+    );
+    let holder = std::fs::read_to_string(host.root.join("holder")).unwrap_or_default();
+    let holder: i32 = holder.trim().parse().expect("premise: the holder's ID");
+    let shell = i32::try_from(id).expect("a process id fits");
+    let record = {
+        let held = record.lock().expect("the record of `kill` calls");
+        Kills {
+            calls: held.calls.clone(),
+            failed: held.failed.clone(),
+        }
+    };
+    assert_eq!(record.failed, None, "{record:?}");
+    assert!(
+        record
+            .calls
+            .iter()
+            .any(|call| call.thread == id && call.target == shell && call.signal == 0),
+        "premise: the listener reports a `kill` call of the script's shell: {record:?}"
+    );
+    let named: Vec<&Kill> = record
+        .calls
+        .iter()
+        .filter(|call| call.target == holder || call.target == -holder)
+        .collect();
+    assert_eq!(named.len(), 0, "`kill` calls on the holder's ID: {named:?}");
+    assert_eq!(code, Some(143), "{log}");
 }
 
 const FLAGS_SEEN: &str =

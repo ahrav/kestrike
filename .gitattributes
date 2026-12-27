@@ -1,1 +1,2 @@
 verification/obligations.json -text
+crates/kestrike-tools/tests/scan_barriers/replay_recorded.json -text

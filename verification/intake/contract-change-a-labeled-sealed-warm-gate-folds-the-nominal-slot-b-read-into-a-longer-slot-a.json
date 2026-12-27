@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-labeled-sealed-warm-gate-folds-the-nominal-slot-b-read-into-a-longer-slot-a",
+  "kind": "contract-change",
+  "changed": "The item Volume::apply_metadata of crates/kestrike/src/storage/volume/metadata.rs, which one row of verification/models/links.json cites for tla/Recovery.tla: the action PersistFence. Its arm for the terminal of a root probe's read decodes slot A's nominal block once where a warm bootstrap under a label other than shared decoded it twice, keeps the fold that a longer slot A header begins beside the area block of that layout's slot B, and folds the block the nominal slot B read returned into that fold where both nominal slots decode invalid, so the bootstrap issues no second read of area block 1. The arms for a written root, a failed root write, a suffix block write, a slot read and a checkpoint-unit command keep their bytes. The row records the item's new digest. No invariant of verification/obligations.json, no rule text and no model changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The pairing of the row stands. Its note states that Persisted::of turns a root write's Written terminal into persistence evidence, which apply_metadata records; that arm keeps its bytes, and the changed arm takes a probe read's bytes and records no persistence. tla/Recovery.tla states no root probe and no count of reads at the root gate. Two cases of crates/kestrike/src/storage/volume/warm_read_tests.rs hold the changed arm: a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_invalid_slots_as_blank, which with the fold taken out fails on a second read of byte 4096, and a_sealed_warm_attach_under_a_label_decodes_each_nominal_root_block_once, which with the second decode put back counts three decodes where it asks two."
+  }
+}

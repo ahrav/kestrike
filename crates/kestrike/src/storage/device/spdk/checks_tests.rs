@@ -16,7 +16,7 @@ fn field<const N: usize>(text: &str, pad: u8) -> [i8; N] {
     out
 }
 
-const PCI: Option<(u16, u16)> = Some((0x1d0f, 0x8061));
+const PCI: Option<((), (u16, u16))> = Some(((), (0x1d0f, 0x8061)));
 
 fn recorded(serial: &str) -> AcceptedIdentity {
     AcceptedIdentity {
@@ -65,14 +65,14 @@ fn identity_needs_the_serial_model_and_pci_identity_of_the_recorded_volume() {
         ),
         (
             "another PCI pair",
-            identity_matches(&serial, &model, Some((0x1d0f, 0xcd00)), &expected),
+            identity_matches(&serial, &model, Some(((), (0x1d0f, 0xcd00))), &expected),
             Err(IdentityPart::Pci {
                 read: Some((0x1d0f, 0xcd00)),
             }),
         ),
         (
             "another PCI vendor with the recorded device ID",
-            identity_matches(&serial, &model, Some((0x144d, 0x8061)), &expected),
+            identity_matches(&serial, &model, Some(((), (0x144d, 0x8061))), &expected),
             Err(IdentityPart::Pci {
                 read: Some((0x144d, 0x8061)),
             }),
@@ -135,7 +135,7 @@ fn identity_needs_the_serial_model_and_pci_identity_of_the_recorded_volume() {
         ),
         (
             "the PCI pair with its vendor and device swapped",
-            identity_matches(&serial, &model, Some((0x8061, 0x1d0f)), &expected),
+            identity_matches(&serial, &model, Some(((), (0x8061, 0x1d0f))), &expected),
             Err(IdentityPart::Pci {
                 read: Some((0x8061, 0x1d0f)),
             }),
@@ -165,7 +165,7 @@ fn identity_needs_the_serial_model_and_pci_identity_of_the_recorded_volume() {
             identity_matches(
                 &field::<20>("vol0abd", b' '),
                 &other_model,
-                Some((0x1d0f, 0xcd00)),
+                Some(((), (0x1d0f, 0xcd00))),
                 &expected,
             ),
             serial_read("vol0abd"),

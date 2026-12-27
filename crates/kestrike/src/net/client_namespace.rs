@@ -9,6 +9,9 @@
 //!   another operation, reaches no request.
 //! - Release and destruction close the request's slot on the board. Leases the
 //!   application still holds from that request count as orphans until dropped.
+//! - Refusal marks set the selection order for a peer's free wire slots:
+//!   admission takes the lowest free unmarked slot below the cap, else the
+//!   lowest free marked one. Taking a marked slot clears every mark of its peer.
 //! - Construction charges and allocates the wire slots and takes the board.
 //!   Destruction returns the board for a successor namespace.
 
@@ -16,8 +19,10 @@ use crate::storage::EngineBudget;
 
 use super::datagram::PeerId;
 use super::fetch::{Fetch, FetchCoreError, Releases};
+use super::frame::{Header, Status};
 use super::namespace::{Operated, Operation};
 use super::requests::{RequestId, RequestPressure, RequestTable};
+use super::session::Admitted;
 use super::upload::Upload;
 
 /// What the namespace reads from each record it routes and closes.
@@ -36,6 +41,18 @@ pub enum IdentityPressure {
     Requests(RequestPressure),
     /// The board issued its last wire generation.
     Generations,
+}
+
+/// Wire identity for a request the client ended while the owner may still hold it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Left {
+    pub peer: PeerId,
+    pub epoch: u64,
+    pub wire: u64,
+    pub key: [u8; 32],
+    pub serial: u64,
+    pub status: Status,
+    pub operation: Operation,
 }
 
 /// One endpoint's requests of every operation, with their wire identities and their release-board slots.
@@ -94,7 +111,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.cores |= 1 << operation as u8;
     }
 
-    /// Admits the request `build` makes from its wire ID, on the lowest free wire slot of `peer` below `cap`.
+    /// Admission prefers the lowest free unmarked wire slot of `peer` below `cap` and falls back to the lowest free marked slot. `build` receives the selected wire ID.
     ///
     /// # Errors
     ///
@@ -146,6 +163,69 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.wires.release(peer, slot);
         self.releases.close(id, handed);
         true
+    }
+
+    /// Admission considers the marked slot only when every free slot of `peer` below `cap` is marked.
+    pub(super) fn mark_refused(&mut self, peer: PeerId, wire: u64) {
+        self.wires.mark(peer, RequestId::from_wire(wire).slot());
+    }
+
+    pub(super) fn forget_refused(&mut self) {
+        self.wires.refused.fill(0);
+    }
+
+    pub(super) fn leave(&mut self, left: Left) {
+        self.wires.leave(left);
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn answer(&mut self, session: Admitted, header: &Header) {
+        if self.wires.answer(session, header, Operation::Get) {
+            self.releases.mark_left(self.table.slots());
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn answer_upload(&mut self, session: Admitted, header: &Header) {
+        if self.wires.answer(session, header, Operation::Put) {
+            self.releases.mark_left(self.table.slots());
+        }
+    }
+
+    pub(super) fn heard(&mut self) {
+        if self.wires.heard() {
+            self.releases.mark_left(self.table.slots());
+        }
+    }
+
+    pub(super) fn refused(&mut self, peer: PeerId) {
+        if self.wires.refused(peer) {
+            self.releases.mark_left(self.table.slots());
+        }
+    }
+
+    pub(super) fn settle(&mut self, session: Admitted, header: &Header) {
+        self.wires.settle(session, header);
+    }
+
+    pub(super) fn left_due(&self) -> bool {
+        self.wires.dues > 0
+    }
+
+    pub(super) fn take_left(&mut self) -> Option<Left> {
+        self.wires.take()
+    }
+
+    pub(super) fn unsend_left(&mut self, wire: u64) {
+        if self.wires.unsend(wire) {
+            self.releases.mark_left(self.table.slots());
+        }
+    }
+
+    pub(super) fn forget_left(&mut self) {
+        self.wires.forget();
     }
 }
 
@@ -263,7 +343,7 @@ impl ClientRequests<'_> {
     }
 }
 
-/// Each peer's wire slots: which live requests hold them, and the table slot each one last routed to.
+/// Each peer's wire slots: which live requests hold them, which carry a refusal mark, and the table slot each one last routed to.
 struct Wires {
     /// Wire slots per peer.
     width: u32,
@@ -273,6 +353,20 @@ struct Wires {
     routes: Box<[u16]>,
     /// The wire slots live requests hold, one bit each. Each peer occupies `words` words starting at word `peer * words`.
     busy: Box<[u64]>,
+    /// `refused` uses the same bit layout as `busy`. When [`hold`](Self::hold) takes a marked slot, it clears every refusal mark of that peer.
+    refused: Box<[u64]>,
+    left: Box<[[Option<Left>; 2]]>,
+    due: Box<[[u64; 2]]>,
+    armed: Box<[u64]>,
+    uploads: Box<[u64]>,
+    dues: u32,
+}
+
+fn of(operation: Operation) -> usize {
+    match operation {
+        Operation::Get => 0,
+        Operation::Put => 1,
+    }
 }
 
 impl Wires {
@@ -283,7 +377,8 @@ impl Wires {
 
     fn charge(peers: u16, width: u32) -> Option<usize> {
         usize::from(peers).checked_mul(
-            width as usize * size_of::<u16>() + width.div_ceil(64) as usize * size_of::<u64>(),
+            width as usize * (size_of::<u16>() + size_of::<[Option<Left>; 2]>())
+                + 6 * width.div_ceil(64) as usize * size_of::<u64>(),
         )
     }
 
@@ -295,29 +390,63 @@ impl Wires {
             words,
             routes: vec![0; peers * width as usize].into_boxed_slice(),
             busy: vec![0; peers * words].into_boxed_slice(),
+            refused: vec![0; peers * words].into_boxed_slice(),
+            left: vec![[None; 2]; peers * width as usize].into_boxed_slice(),
+            due: vec![[0; 2]; peers * words].into_boxed_slice(),
+            armed: vec![0; peers * words].into_boxed_slice(),
+            uploads: vec![0; peers * words].into_boxed_slice(),
+            dues: 0,
         }
     }
 
-    /// The lowest wire slot of `peer` below `cap` that no live request holds; `None` for a peer outside the table.
+    /// The lowest unmarked wire slot of `peer` below `cap` that no live request holds, else the lowest marked one; `None` for a peer outside the table.
     fn free(&self, peer: PeerId, cap: u32) -> Option<u16> {
         let row = usize::from(peer.0) * self.words;
         let limit = self.width.min(cap);
-        let mut first = 0;
+        let (mut first, mut marked) = (0, None);
         while first < limit {
-            let word = *self.busy.get(row + first as usize / 64)?;
+            let at = row + first as usize / 64;
+            let word = *self.busy.get(at)?;
             if word != u64::MAX {
                 let slot = first + (!word).trailing_zeros();
-                return (slot < limit).then_some(slot as u16);
+                if slot >= limit {
+                    break;
+                }
+                let refused = self.refused[at];
+                if refused & 1 << (slot % 64) == 0 {
+                    return Some(slot as u16);
+                }
+                let below = u64::MAX >> (63 - (limit - first - 1).min(63));
+                let open = !word & !refused & below;
+                if open != 0 {
+                    return Some((first + open.trailing_zeros()) as u16);
+                }
+                marked = marked.or(Some(slot as u16));
             }
             first += 64;
         }
-        None
+        marked
     }
 
+    #[inline]
     fn hold(&mut self, peer: PeerId, slot: u16, table: u16) {
-        let at = usize::from(peer.0) * self.words + usize::from(slot) / 64;
+        let row = usize::from(peer.0) * self.words;
+        let at = row + usize::from(slot) / 64;
         self.busy[at] |= 1 << (slot % 64);
+        if self.refused[at] & 1 << (slot % 64) != 0 {
+            self.refused[row..row + self.words].fill(0);
+        }
         self.routes[usize::from(peer.0) * self.width as usize + usize::from(slot)] = table;
+    }
+
+    /// `mark` sets the refusal bit only when `peer` has a row and `slot` is below `width`.
+    fn mark(&mut self, peer: PeerId, slot: u16) {
+        let at = usize::from(peer.0) * self.words + usize::from(slot) / 64;
+        if u32::from(slot) < self.width
+            && let Some(word) = self.refused.get_mut(at)
+        {
+            *word |= 1 << (slot % 64);
+        }
     }
 
     fn release(&mut self, peer: PeerId, slot: u16) {
@@ -330,5 +459,148 @@ impl Wires {
         self.routes
             .get(usize::from(peer.0) * self.width as usize + usize::from(slot))
             .copied()
+    }
+
+    fn place(&self, peer: PeerId, slot: u16) -> Option<(usize, usize, u64)> {
+        let (peer, slot, width) = (usize::from(peer.0), usize::from(slot), self.width as usize);
+        (slot < width && peer * width + slot < self.left.len()).then(|| {
+            (
+                peer * width + slot,
+                peer * self.words + slot / 64,
+                1 << (slot % 64),
+            )
+        })
+    }
+
+    fn named(
+        &self,
+        session: Admitted,
+        header: &Header,
+        operation: Operation,
+    ) -> Option<(usize, usize, u64)> {
+        let place = self.place(session.peer, RequestId::from_wire(header.request).slot())?;
+        self.left[place.0][of(operation)]
+            .is_some_and(|left| {
+                left.wire == header.request && left.epoch == session.epoch && left.key == header.key
+            })
+            .then_some(place)
+    }
+
+    fn raise(&mut self, operation: Operation, word: usize, bits: u64) -> bool {
+        let due = &mut self.due[word][of(operation)];
+        let fresh = bits & !*due;
+        *due |= bits;
+        self.dues += fresh.count_ones();
+        fresh != 0
+    }
+
+    fn lower(&mut self, operation: Operation, word: usize, bit: u64) {
+        let due = &mut self.due[word][of(operation)];
+        self.dues -= u32::from(*due & bit != 0);
+        *due &= !bit;
+    }
+
+    fn leave(&mut self, left: Left) {
+        let slot = RequestId::from_wire(left.wire).slot();
+        let Some((at, word, bit)) = self.place(left.peer, slot) else {
+            return;
+        };
+        let unanswered = left.operation == Operation::Put && left.serial == 0;
+        if !(unanswered && self.left[at][of(Operation::Put)].is_some()) {
+            self.lower(left.operation, word, bit);
+            self.left[at][of(left.operation)] = Some(left);
+        }
+        if left.operation == Operation::Put {
+            self.armed[word] |= bit;
+            self.uploads[word] |= bit;
+            // The owner may still hold the ended upload on this wire slot, so the next request passes over the slot while another is free and unmarked.
+            self.refused[word] |= bit;
+        }
+    }
+
+    fn answer(&mut self, session: Admitted, header: &Header, operation: Operation) -> bool {
+        match self.named(session, header, operation) {
+            Some((_, word, bit)) => {
+                if operation == Operation::Put {
+                    self.armed[word] &= !bit;
+                }
+                self.raise(operation, word, bit)
+            }
+            None => false,
+        }
+    }
+
+    fn heard(&mut self) -> bool {
+        let mut raised = false;
+        for word in 0..self.armed.len() {
+            let armed = std::mem::take(&mut self.armed[word]);
+            raised |= armed != 0 && self.raise(Operation::Put, word, armed);
+        }
+        raised
+    }
+
+    fn refused(&mut self, peer: PeerId) -> bool {
+        let row = usize::from(peer.0) * self.words;
+        let mut raised = false;
+        for word in row..(row + self.words).min(self.uploads.len()) {
+            let uploads = self.uploads[word];
+            self.armed[word] &= !uploads;
+            raised |= uploads != 0 && self.raise(Operation::Put, word, uploads);
+        }
+        raised
+    }
+
+    fn settle(&mut self, session: Admitted, header: &Header) {
+        if let Some((at, word, bit)) = self.named(session, header, Operation::Put) {
+            self.lower(Operation::Put, word, bit);
+            self.armed[word] &= !bit;
+            self.uploads[word] &= !bit;
+            self.left[at][of(Operation::Put)] = None;
+        }
+    }
+
+    fn take(&mut self) -> Option<Left> {
+        if self.dues == 0 {
+            return None;
+        }
+        let word = self.due.iter().position(|due| due[0] | due[1] != 0)?;
+        let [gets, puts] = self.due[word];
+        let bit = (gets | puts).trailing_zeros() as usize;
+        let kind = usize::from(gets & 1 << bit == 0);
+        self.due[word][kind] &= !(1 << bit);
+        self.dues -= 1;
+        self.left[word / self.words * self.width as usize + word % self.words * 64 + bit][kind]
+    }
+
+    fn unsend(&mut self, wire: u64) -> bool {
+        let (slot, width) = (
+            usize::from(RequestId::from_wire(wire).slot()),
+            self.width as usize,
+        );
+        if slot >= width {
+            return false;
+        }
+        let named = |left: Option<Left>| left.is_some_and(|left| left.wire == wire);
+        let kept = self.left.iter().skip(slot).step_by(width);
+        let found = kept.enumerate().find_map(|(peer, kept)| {
+            let operation = [Operation::Get, Operation::Put]
+                .into_iter()
+                .find(|operation| named(kept[of(*operation)]))?;
+            Some((peer, operation))
+        });
+        match found {
+            Some((peer, operation)) => {
+                self.raise(operation, peer * self.words + slot / 64, 1 << (slot % 64))
+            }
+            None => false,
+        }
+    }
+
+    fn forget(&mut self) {
+        self.left.fill([None; 2]);
+        self.due.fill([0; 2]);
+        self.armed.fill(0);
+        self.uploads.fill(0);
+        self.dues = 0;
     }
 }

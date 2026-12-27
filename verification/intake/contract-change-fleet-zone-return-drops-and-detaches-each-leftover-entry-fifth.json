@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-zone-return-drops-and-detaches-each-leftover-entry-fifth",
+  "kind": "contract-change",
+  "changed": "The transition, the invariant and two of the tests of fleet-zone-return-drops-and-detaches-each-leftover-entry, and the transition of fleet-zone-return-witnesses-fail-their-live-controls. Both leftover entries end behind the return, so the plant at the outage's opening now fails the exact-ends witness, leftover-entries-ended, and the plant between a survey and its actuation runs behind the return and fails the served-ends witness, ends-behind-the-return. The two controls carry the names of those witnesses. The pair-drop controls are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-zone-return-drops-and-detaches-each-leftover-entry",
+    "reason": "The invariant states the change in the two clauses that begin \"with one leftover entry ended by the plant's write\". net::takeover_history_tests::fleet::zone_tests::control_a_leftover_end_while_no_owner_serves_fails_the_exact_ends_witness and net::takeover_history_tests::fleet::zone_tests::control_a_leftover_end_another_writer_committed_fails_the_served_ends_witness each assert the one witness missing."
+  }
+}

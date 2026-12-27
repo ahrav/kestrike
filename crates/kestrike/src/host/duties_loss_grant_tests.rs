@@ -376,6 +376,13 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                 let record = named_by_the_store(&store);
                 if completion != Completion::Polled {
                     let adopted = duties.turn(owner, now);
+                    // The turn that adopts a committed Publish submits a suffix step, which carries the set; the turn
+                    // that adopts the step's completion returns the set to the owner thread.
+                    let stepping = duties.stepping && duties.lane.inline_mut().release_deferred();
+                    let adopted = match stepping {
+                        true => adopted.or(duties.turn(owner, now)),
+                        false => adopted,
+                    };
                     let capture = duties.capture.as_ref()?;
                     let unsettled = (duties.unsettled.as_ref())
                         .map(|unsettled| (unsettled.prior, unsettled.submitted.clone()));

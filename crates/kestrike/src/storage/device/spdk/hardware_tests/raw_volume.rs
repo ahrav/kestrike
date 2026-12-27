@@ -81,13 +81,19 @@
 //!   runs neither write part. Its reads lie in the plan's span as an earlier run left it: a default run of the
 //!   case on this volume, by a plan of this `volume_gib` or of a greater, prefilled every byte of the span. The
 //!   case reads the span as it stands and cannot tell a span that no run filled.
-//! - PAGE: the case asks the driver for the device's statistics page twice for each part, ahead of the part's
-//!   begin and behind its last completion, through the driver's sequenced reading of that page. No page is asked
+//! - PAGE: the case takes a reading of the device's statistics page twice for each part, ahead of the part's
+//!   begin and behind its last completion, through the driver's sequenced reading of that page. Each reading
+//!   is one request of the case, until a reading does not return or comes out of sequence, and none behind
+//!   that, as stated below. Behind its request the case makes one service call of the driver after another,
+//!   with the clock read behind each, until the driver has published the reading or the bound has passed:
+//!   one call at the least and no fixed count, as many as the driver takes to poll its own list read, to
+//!   submit the page command and to find it answered. No page is asked
 //!   with a command outstanding, a row's or the held read, and nothing is asked or looked at inside a part: the
 //!   page command is submitted, polled and answered between the parts, so the prefill stands outside every pair
 //!   of readings and no row's span holds a page command. The driver's own read of the Changed Namespace List,
 //!   which it submits behind each page command that ended, stands outstanding across the part that follows
-//!   and is polled at the next reading's first service call: the case makes no service call inside a part,
+//!   and is polled at the next service call the case makes, the first of a reading it asks or a look's: the
+//!   case makes no service call inside a part,
 //!   so nothing is submitted to the admin queue and nothing is polled there. A pair's two readings stand
 //!   around the part with its
 //!   drain, from ahead of its begin to behind the last completion it picked, and name no narrower span. A
@@ -98,8 +104,11 @@
 //!   the case asks no further page of the attachment, writes each later
 //!   reading as one it did not ask, and looks once at each later part's open, by one service call of the driver
 //!   ahead of the part's begin, whether the unanswered command has ended, by its late return or by the driver's
-//!   abandoning it. A part that began while the page command stood unanswered may hold that one command beside
-//!   its rows, which no row shows.
+//!   abandoning it. The look reads the driver's receipt of the request the case made for that reading, which
+//!   the driver ends where it publishes the outcome of the request's page command, the refusal of that
+//!   command's submit or the loss of its device for the request. The number of a reading orders the driver's
+//!   publications and names no request, so the look reads none. A part that began while the page command
+//!   stood unanswered may hold that one command beside its rows, which no row shows.
 //! - GONE: a data command that the driver refuses for a lost device ends the run with that refusal where no
 //!   other data command is outstanding, as a reading that finds the device lost does: the driver queued nothing
 //!   for the refused command, its queue entry goes back to the free ones, and with every entry free no
@@ -171,18 +180,20 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use super::{AbortOnUnwind, CONFIG, TestPlatform, bound, start_with, stop, teardown};
+use super::super::connect;
+use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
+use crate::native::ArenaRegistration;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
     Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink,
-    DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, NodeMask,
-    PoolKind, PoolSpec, RefusalReason, SpdkConfig, StatisticsError, StatisticsFailure,
-    StatisticsHandle, SubmitRefusal, completion_is_durable,
+    DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, Native, NodeMask,
+    PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure,
+    StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable,
 };
 
 /// The unit every command starts at, in bytes.
@@ -841,13 +852,14 @@ struct Held {
 /// that did not return or came out of sequence leaves behind.
 struct Pages {
     handle: StatisticsHandle,
-    /// Set by the reading that did not return inside [`PAGE_BOUND_US`], to the sequence number of the last
-    /// reading the driver had published at that request, zero for none, and by a reading out of sequence, to
-    /// the number it came under. The look reads the case's unanswered command as ended once the driver
-    /// publishes a reading of a greater number. A reading out of sequence shows a publication the case did
-    /// not ask: a reading behind the number the case saw can be another such publication, and no reading
-    /// tells that from the case's own command's. While this is set the case asks no page.
-    silent: Option<u64>,
+    /// Set by the reading that did not return inside [`PAGE_BOUND_US`] and by a reading out of sequence, to
+    /// the receipt of that reading's request, the last the case makes. While this is set the case asks no
+    /// page, and the look reads the receipt: the request has ended once the driver published the outcome of
+    /// its page command, the refusal of that command's submit or the loss of its device for it. The number
+    /// of the driver's latest reading orders the publications and names no request. A reading the case did
+    /// not ask can stand under any number, ahead of the case's own or behind it, so the look reads no
+    /// number.
+    silent: Option<StatisticsReceipt>,
 }
 
 /// PAGE: the one line of a reading that gave no page, `at` a part's `open` or `close`, with its `state`, one
@@ -1448,10 +1460,12 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// PAGE: takes one reading of the statistics page between two parts, `at` a part's `open` or its `close`,
     /// and returns the reading's lines for the samples file. Behind each page command that ended the driver
     /// submits a read of the Changed Namespace List by a request of its own, which stands outstanding from
-    /// that reading's return to the next reading's first service call. So the driver submits the first
-    /// reading's page command at the first service call behind the request and a later reading's at the
-    /// second, behind the call that polls the list read, and publishes the reading at the service call that
-    /// finds the page command answered;
+    /// that reading's return to the case's next service call, the next reading's first or a look's. So the
+    /// driver submits a reading's page command at the first service call behind the request where no list
+    /// read stands outstanding at the request, as for the first reading and for a reading behind a page
+    /// submit the driver refused, and otherwise at the call behind the one that found the list read
+    /// answered, the second at the earliest, and publishes the reading at the service call that finds the
+    /// page command answered: a reading takes as many calls as that, and no count of them is fixed;
     /// the clock is read ahead of the request and behind each service call, and the reading returned at the
     /// read behind the call that published it.
     ///
@@ -1459,15 +1473,18 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// published at a read below [`PAGE_BOUND_US`] behind its request is written as one that did not return,
     /// one that the call across the bound published among them, since a service call can last as long as the
     /// device takes. Where that call also latched the loss of the driver's device, the reason keeps the
-    /// timeout and states behind it the failure the driver published for the request, which is the latest
-    /// reading under the next number: behind a page, on a running driver or under a later number the reason
-    /// is the timeout alone. A reading the driver
+    /// timeout and states behind it the failure the driver published for the request: the latest reading,
+    /// where the request's receipt reads ended and that reading stands under the next number, the one
+    /// publication behind the number read ahead of the request. With the receipt open, on a running driver
+    /// or under a later number the reason is the timeout alone. A reading under the next number is the
+    /// case's own where the receipt of its request reads ended; one that did not end the request answers
+    /// another, and the wait goes on. A reading the driver
     /// publishes under another sequence number than the next shows a publication the case did not ask, and
     /// is written as out of sequence. The branch is a check on that number alone: it reads no page of the
     /// other publication and says nothing of who asked it, and the case's own command can then
     /// still be outstanding. From either reading on the case asks no page: each later reading is written as
     /// not asked, and ahead of each later `open` reading stands the line of one look, made by one service
-    /// call, at whether the driver has published a reading behind the one the case last saw.
+    /// call, at whether the driver has ended the case's request, by the receipt that request holds.
     ///
     /// # Panics
     ///
@@ -1478,13 +1495,12 @@ impl<D: Disk> Rig<'_, '_, D> {
             self.live == 0 && self.free.len() == self.buffers.len(),
             "a page is asked while a command is outstanding"
         );
-        let published = |pages: &Pages| pages.handle.latest().map_or(0, |reading| reading.sequence);
-        if let Some(before) = pages.silent {
+        if let Some(own) = pages.silent {
             let mut lines = String::new();
             if at == "open" {
                 self.disk.service();
                 let at_us = clock();
-                let command = match published(pages) > before {
+                let command = match pages.handle.ended(own) {
                     true => "ended",
                     false => "not ended",
                 };
@@ -1494,21 +1510,28 @@ impl<D: Disk> Rig<'_, '_, D> {
             lines.push_str(&pageless(at, "unasked", UNASKED));
             return lines;
         }
-        let before = published(pages);
+        let before = pages.handle.latest().map_or(0, |reading| reading.sequence);
         let asked_us = clock();
-        pages.handle.request();
+        let own = pages.handle.request();
         let (returned_us, reading) = loop {
             self.disk.service();
             let now_us = clock();
+            // The receipt is read ahead of the latest reading: a publication between the two reads can only
+            // make the number later, which the checks below take for a publication the case did not ask.
+            let ended = pages.handle.ended(own);
+            let latest = pages.handle.latest();
             if now_us.saturating_sub(asked_us) >= PAGE_BOUND_US {
-                pages.silent = Some(before);
+                pages.silent = Some(own);
                 // The call across the bound can be the one in which the driver latched the loss of its device
                 // and published its failure for this request: the reason then holds that failure behind the
-                // timeout, which the bound still judges first. The failure is the request's under the next
-                // number alone: a latest reading under a later number is a publication the case did not ask.
-                let failed = pages.handle.latest();
-                let failed =
-                    failed.filter(|reading| reading.sequence == before + 1 && self.disk.lost());
+                // timeout, which the bound still judges first. The latest reading is the request's where the
+                // receipt reads ended and the reading stands under the next number: a publication behind the
+                // request ended it, and one publication alone stands behind the number read ahead of the
+                // request. Under a later number the request's own reading is not told from one the case did
+                // not ask, and with the receipt open the latest reading answers another request.
+                let own_reading =
+                    ended && latest.is_some_and(|reading| reading.sequence == before + 1);
+                let failed = latest.filter(|_| own_reading && self.disk.lost());
                 let failed = failed.and_then(|reading| reading.outcome.err());
                 let failed = failed.map_or_else(String::new, |failure| {
                     format!(", and {}", unread(failure).1)
@@ -1521,16 +1544,21 @@ impl<D: Disk> Rig<'_, '_, D> {
                     ),
                 );
             }
-            let latest = pages.handle.latest();
-            if let Some(reading) = latest.filter(|reading| reading.sequence > before) {
+            // A reading under another number than the next shows a publication the case did not ask and
+            // ends the wait. Under the next number the reading is the case's own only where the receipt
+            // reads ended: one that left the receipt open answers another request, and the wait goes on
+            // until the case's request ends or the bound passes.
+            let behind = latest.filter(|reading| reading.sequence > before);
+            if let Some(reading) = behind.filter(|reading| ended || reading.sequence != before + 1)
+            {
                 break (now_us, reading);
             }
         };
         let sequence = reading.sequence;
         if sequence != before + 1 {
-            // The look's baseline is the number seen: a reading behind it is the first that can be the
-            // case's own command's.
-            pages.silent = Some(sequence);
+            // The number seen says that a publication the case did not ask came, and says nothing of the
+            // case's own command: the look reads the receipt of the case's request.
+            pages.silent = Some(own);
             return pageless(
                 at,
                 "out-of-sequence",
@@ -2091,6 +2119,39 @@ fn loaded(name: &str, path: &Path, whole: bool) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("{name}: the file's bytes are no UTF-8 text"))
 }
 
+/// The case's end behind its run: the controller's stop and the attach's teardown, through the driver's own
+/// stop path within `patience`. That path starts the controller's disable and proves it from the
+/// controller's registers before it records the stop in `registration`, unregisters the arena and detaches.
+/// Where the disable stays unproven behind the patience, it parks the calling thread for good behind its
+/// notice on standard error: the call neither returns nor unwinds, so no code behind it hands the arena back
+/// or ends the process while the device may still hold a command, a page command that a reading left
+/// unanswered among them.
+///
+/// Behind the proven disable the path runs its unregistration and its detach under a watchdog of its own, of
+/// thirty seconds, and hands that watchdog back armed. The end takes the watchdog's final checkpoint behind
+/// the detach and then drops it. A teardown that outlived that deadline, with its detach accepted or with a
+/// step refused, therefore parks the calling thread as well: the checkpoint decides the expiry where the
+/// watchdog's worker has not, the worker parks behind one attempt at its own notice, `kestrike: the teardown
+/// watchdog expired; custody stays held until the host is contained`, and the drop waits on that worker for
+/// good. The disable is proven at that park, and what the teardown undid ahead of it stays undone. The
+/// deadline covers the work up to the detach and nothing behind it.
+///
+/// # Errors
+///
+/// The stop's record that the registration refused, the watchdog's start that the system refused, and,
+/// inside the deadline, the unregistration or the detach that failed, each in that path's words and each
+/// behind the proven disable. The controller then stays attached, disabled.
+fn stopped<N: Native>(
+    disk: SpdkDisk<'_, N>,
+    registration: ArenaRegistration<'_>,
+    patience: Duration,
+) -> Result<(), String> {
+    let watchdog = connect::stop(disk, registration, patience)?;
+    let _ = watchdog.disarm();
+    drop(watchdog);
+    Ok(())
+}
+
 /// The volume's raw part of the ceiling run: after one prefill of the span, the tape's open section and the four
 /// rate parts run against the driver alone, and the samples file holds a row for each object and, around each
 /// part, the two readings of the statistics page that PAGE states. The case checks the
@@ -2106,7 +2167,15 @@ fn loaded(name: &str, path: &Path, whole: bool) -> Result<String, String> {
 /// the process, so no code of the case hands a buffer to its next taker or releases the arena while the device
 /// may still read or write it. The abort is no proof that the controller stopped: on a host that runs the driver
 /// without an IOMMU the device may still write into memory the ended process gave back, and what follows an
-/// abort there is the measuring cell's to order. A refusal behind the attach returns with no row's command
+/// abort there is the measuring cell's to order. The case ends through the driver's own stop path, as
+/// [`stopped`] states it. A controller whose disable stays unproven inside the cases' patience parks the
+/// case's thread there, behind the driver's notice on standard error, `kestrike: the controller's stop stayed
+/// unproven; custody stays held until the host is contained`: the controller stays attached and the arena
+/// registered, a page command that a reading left unanswered stays the driver's, and the case neither passes
+/// nor fails while its process lives. The park is no proof that the controller stopped either: the process
+/// keeps its memory only while it lives, and what follows a park, as what follows an abort, is the measuring
+/// cell's to order. A teardown that outlives the stop path's own deadline parks the thread as well, behind
+/// a proven disable, as [`stopped`] states it. A refusal behind the attach returns with no row's command
 /// and no held read
 /// outstanding, and the case stops the controller and tears the attach down before it fails with the refusal's
 /// sentence.
@@ -2153,14 +2222,14 @@ fn the_raw_volume_is_timed() {
     // the teardown as a whole run does; a page request that a reading left with the driver, one that did not
     // return, came out of sequence or found the device lost, holds no buffer of the arena, and the driver
     // keeps it over the stop until the teardown's detach is accepted. The refusal's sentence is written
-    // first, since a stop that fails panics ahead of the report below, and
+    // first, since a stop that stays unproven or a teardown that outlives its deadline parks the thread, and
+    // a step that returns its failure panics, ahead of the report below, and
     // written without a panic of its own: a standard error that takes no write keeps neither the stop nor the
     // teardown from running.
     if let Err(reason) = &ended {
         let _ = writeln!(std::io::stderr(), "the raw volume case ends: {reason}");
     }
-    stop(&mut disk);
-    teardown(registration, disk);
+    stopped(disk, registration, PATIENCE).unwrap_or_else(|reason| panic!("{reason}"));
     // The verdict: the run ended whole, the stop and the teardown passed, and the case's last line is written.
     // The file takes its final name behind all of them, and a refusal of that step fails the case as well.
     let passed = ended.map(|()| eprintln!("observe: raw-volume samples written"));

@@ -36,7 +36,7 @@ pub struct VolumeConfig {
     /// A joined command that fails fails the fill of each of its members, so a payload unit whose writes the device
     /// keeps failing costs every fill of each joined command that covers it, for as long as that unit stands.
     pub write_join: u32,
-    /// The retry budget of a RESET root write and of a suffix block: the failed results one such write or block may take and still be written again with the same bytes. Its failed result number `metadata_retries + 1` records `MetadataFailed` and closes admission, for every value up to `u32::MAX`; attach requires at least one. A queue that refuses a submit as full spends nothing. While the device stays live, a RESET submit refused for good ends the metadata at once and a suffix block's submit refused for good is one failed result. A submit refused `DeviceLost` or `DeviceGone` marks the volume lost and halts its metadata first: the RESET's outcome stays `Bootstrapping` and the block's count of failed results stays as it was. A checkpoint-unit command runs once with no retry. A failed RESET write is staged again at once and root writes run outside the recovery I/O share, so this count alone bounds the failed writes of one RESET slot, `1 + metadata_retries` of them.
+    /// Each first-format clear command, RESET root write, and suffix block permits up to `metadata_retries` retries with identical bytes after failed results. Its failed result number `metadata_retries + 1` records `MetadataFailed` and closes admission, for every value up to `u32::MAX`; attach requires at least one. A queue that refuses a submit as full spends nothing. While the device stays live, a clear or RESET submit refused for good ends the metadata at once and a suffix block's submit refused for good is one failed result. A submit refused `DeviceLost` or `DeviceGone` marks the volume lost and halts its metadata first: the RESET's outcome stays `Bootstrapping` and the block's count of failed results stays as it was. A checkpoint-unit command runs once with no retry. A failed clear or RESET write is staged again at once, and both run outside the recovery I/O share, so this count alone bounds the failed writes of one clear command or one RESET slot, `1 + metadata_retries` of them.
     pub metadata_retries: u32,
     /// The feed whose coverage positions the storage takes and every root records.
     pub feed: super::super::coverage::FeedContract,
@@ -55,6 +55,24 @@ pub struct VolumeConfig {
     pub maintenance: Option<VolumeWatermarks>,
     /// The recovery helpers' thread count and bounds for each warm attempt; attach requires every field positive and the byte bounds to hold one metadata block's window charge, the block's length in input bytes and 24 output bytes per input byte, the helpers' output factor, a validity floor every attach checks whether or not it starts a helper job, and charges both byte bounds to the engine budget.
     pub recovery: super::helpers::RecoveryLimits,
+}
+
+impl VolumeConfig {
+    /// Whether the read, metadata and reservation shares of a command table of `depth` slots leave a write a slot:
+    /// together they stay under the depth. An attach that reaches this check refuses
+    /// [`AttachError::MetadataCommandsOutOfRange`] where they do not; its earlier checks refuse some such shares
+    /// with other values, a read or a reservation share at the depth among them. A read or a metadata share of
+    /// zero passes here and is refused there. Code that sizes a table ahead of an attach holds its shares to
+    /// this rule.
+    pub(crate) fn leaves_writes_a_slot(
+        read_commands: u32,
+        metadata_commands: u32,
+        reservation_commands: u32,
+        depth: u16,
+    ) -> bool {
+        u64::from(read_commands) + u64::from(metadata_commands) + u64::from(reservation_commands)
+            < u64::from(depth)
+    }
 }
 
 /// Validated volume geometry satisfies `payload_units = V - metadata_units` and `1 <= metadata_units < V`, where `V = raw_bytes / IO_UNIT`.
@@ -135,7 +153,13 @@ pub struct VolumeWatermarks {
     /// returned at or above which fills refuse with pressure, and within
     /// which a discretionary victim's whole charge must fit; `T >= Cmax`, so
     /// an empty retired backlog admits one victim of any size.
+    /// At `T = Cmax` a victim of `Cmax` units fills the allowance, and every
+    /// fill refuses with pressure while the retired charge remains at `T`.
     pub retired_units: u64,
+    /// The bound `S` on the domain's `apart_units`. `StorageConfig::validate` requires `S >= Cmax`.
+    pub apart_units: u64,
+    pub read_units: u64,
+    pub spare_rights: usize,
 }
 
 /// Work one [`Volume::poll_storage`](super::Volume::poll_storage) call may do; every field is positive, and both bursts are at most the table depth.

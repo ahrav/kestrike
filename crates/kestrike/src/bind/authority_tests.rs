@@ -1,7 +1,7 @@
 use super::authority::AttachAuthority;
-use super::fixture::Fixture;
+use super::fixture::{Fixture, StandInType};
 use super::mappings_tests;
-use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+use super::record_step::{RecordStep, SCRIPT, Script, Scripted, scripted_run};
 use super::{Mappings, Metadata, OwnerLock};
 use crate::failover::admission::{AdmissionError, FreshError};
 use crate::failover::assignment::{Assignment, AuthenticatedAssignment};
@@ -18,9 +18,8 @@ pub(crate) struct Setup {
     pub(crate) lock: OwnerLock,
     host: Fixture,
     root: PathBuf,
+    parent: PathBuf,
     pub(crate) state: PathBuf,
-    /// When present, `stand_in` holds the calling thread's registration of stand-in volatile roots.
-    stand_in: Option<Roots>,
 }
 impl Setup {
     pub(crate) fn new() -> Self {
@@ -34,10 +33,10 @@ impl Setup {
         let host = Fixture::new(512);
         let root = fs::canonicalize(&host.root).unwrap();
         let owner = fs::metadata("/proc/self").unwrap().uid();
-        let state = crate::scratch::own_dir(&states(owner), "state", 0o700);
+        let parent = crate::scratch::own_dir(&states(owner), "s", 0o700);
+        let state = parent.join("s");
         super::prepare_state_dir(&state, owner).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-        let stand_in = stand_in_roots(&state);
         let mut lock = OwnerLock::acquire(&state).unwrap();
         mappings_tests::sample(None)
             .write(&state.join("mappings"))
@@ -51,9 +50,9 @@ impl Setup {
         Self {
             host,
             root,
+            parent,
             state,
             lock,
-            stand_in,
         }
     }
     pub(crate) fn host(&self) -> &super::Host {
@@ -65,7 +64,7 @@ impl Setup {
     }
     /// Assigning the lock of `root` to `self.lock` drops the setup's lock before `OwnerLock::acquire(&self.state)`
     /// runs.
-    fn relock(&mut self) {
+    pub(crate) fn relock(&mut self) {
         self.lock = OwnerLock::acquire(&self.root).unwrap();
         self.lock = OwnerLock::acquire(&self.state).unwrap();
     }
@@ -73,9 +72,10 @@ impl Setup {
 impl Drop for Setup {
     /// A panicking test keeps its own panic: the removal's error is checked only outside an unwind.
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.state);
+        let state = fs::remove_dir_all(&self.state);
+        let parent = fs::remove_dir_all(&self.parent);
         if !std::thread::panicking() {
-            removed.unwrap();
+            state.and(parent).unwrap();
         }
     }
 }
@@ -86,14 +86,6 @@ pub(crate) fn states(owner: u32) -> PathBuf {
         .join(".tmp/kestrike-authority-tests");
     super::prepare_state_dir(&states, owner).unwrap();
     states
-}
-pub(crate) fn stand_in_roots(state: &Path) -> Option<Roots> {
-    use std::os::fd::AsFd;
-    let held = fs::File::open(state).unwrap();
-    let kind = super::local_fs::type_of(held.as_fd()).unwrap();
-    let named = super::authority::STAND_IN_ROOTS.with_borrow(Option::is_some);
-    (super::authority::tmpfs_or_ramfs(kind) && !named)
-        .then(|| Roots::named(vec![state.parent().unwrap().join("run")]))
 }
 fn private(path: &Path, bytes: &[u8]) {
     let mut f = OpenOptions::new()
@@ -124,6 +116,21 @@ impl Metadata for Placement {
             _ => panic!("unexpected metadata path"),
         })
     }
+}
+#[test]
+fn a_teardown_whose_state_path_holds_no_entry_panics_and_removes_the_setup_s_own_directory() {
+    let setup = Setup::new();
+    let own = setup.parent.clone();
+    let moved = setup.state.with_extension("moved");
+    fs::rename(&setup.state, &moved).unwrap();
+    let torn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(setup)));
+    let left = fs::symlink_metadata(&own).map(drop);
+    assert_eq!(
+        (torn.is_err(), left.map_err(|error| error.kind())),
+        (true, Err(io::ErrorKind::NotFound)),
+        "(the teardown panics, the setup's own directory {})",
+        own.display()
+    );
 }
 #[test]
 fn fresh_records_activate_without_assignment_admission() {
@@ -205,37 +212,6 @@ fn fresh_records_retain_refusal_across_adapter_recreation() {
     local.key = record().pair().key;
     local.binding.attachment = "attach-replacement".into();
     assert_eq!(local.local(), Err(Local::Binding));
-}
-
-#[test]
-fn fresh_records_release_refusal_removes_only_the_own_marker() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
-    let setup = Setup::new();
-    let path = marker_path(&setup, &record());
-    let mut local = fresh_records(&setup);
-    assert_eq!(local.release_refusal(&record()), Ok(()));
-    local.retain_refusal(&record()).unwrap();
-    assert_eq!(
-        local.release_refusal(&other_record()),
-        Err(AdmissionError::Binding)
-    );
-    assert!(path.exists());
-    for step in [RecordStep::Unlink, RecordStep::DirectorySync] {
-        SCRIPT.set(Some(Script {
-            outcomes: vec![(step, Scripted::Errno(libc::EIO))],
-            reached: vec![],
-            observe: Box::new(|_| {}),
-        }));
-        let released = local.release_refusal(&record());
-        SCRIPT.take().unwrap();
-        assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
-        assert!(path.exists(), "{step:?}");
-    }
-    assert_eq!(local.local(), Err(Local::Retained));
-    assert_eq!(local.release_refusal(&record()), Ok(()));
-    assert!(!path.exists());
-    assert_eq!(local.local(), Ok(record()));
 }
 
 /// Each mismatch of the holder, the binding, the instance metadata or the mappings file refuses `persist` with its
@@ -1270,7 +1246,7 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
                 Check::Persist(AdmissionError::Retained)
             }
         );
-        let rerun_request = again.retirement(tests::holder().volume);
+        let rerun_request = again.retirement(shard(), tests::holder().volume);
         assert_eq!(rerun_request.is_some(), !post_fb);
         if !post_fb {
             assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 1);
@@ -1289,7 +1265,7 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
             .unwrap();
         assert_eq!(current.value().attempts, 1);
         assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 2);
-        let request = refused.retirement(tests::holder().volume).unwrap();
+        let request = refused.retirement(shard(), tests::holder().volume).unwrap();
         assert!(request.admit(current.value()).is_ok());
         if let Some(rerun_request) = rerun_request {
             assert!(
@@ -1301,18 +1277,25 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
 }
 
 #[test]
-fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write() {
+fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the_local_record() {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
+    use crate::failover::restart::Failed;
     use crate::storage::store_tests::{client, shard};
     for step in WRITE {
         let setup = owner_setup();
         let store = tests::store(tests::shard_record(0), tests::volume_record());
         let log = Log::default();
         let mut card = Card::new(&log);
+        card.fail = Some("write");
+        let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
+        let mut outcomes = vec![(step, Scripted::Pass), (step, Scripted::Errno(libc::EIO))];
+        if landed {
+            outcomes.push((step, Scripted::Errno(libc::EIO)));
+        }
         SCRIPT.set(Some(Script {
-            outcomes: vec![(step, Scripted::Pass), (step, Scripted::Errno(libc::EIO))],
+            outcomes,
             reached: vec![],
             observe: Box::new(|_| {}),
         }));
@@ -1328,10 +1311,33 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
                 &mut monitor,
             )
             .unwrap_err();
-        SCRIPT.take().unwrap();
+        let script = SCRIPT.take().unwrap();
+        let renames = (script.reached.iter())
+            .filter(|(at, _)| *at == RecordStep::Rename)
+            .count();
         assert_eq!(
-            refused.check,
-            Check::Hold(AdmissionError::DurableWrite),
+            renames,
+            match step {
+                RecordStep::DirectoryOpen | RecordStep::DirectorySync => 3,
+                RecordStep::Rename => 2,
+                _ => 1,
+            },
+            "{step:?}: a marker that landed is staged and renamed a second time, so the row's last fault \
+             falls in the second marker write and none in the local record's removal"
+        );
+        let bumped = crate::failover::retire::Target {
+            attempts: 1,
+            ..crate::failover::retire::Target::of(&tests::shard_record(0))
+        };
+        assert_eq!(
+            (refused.check.clone(), refused.flip),
+            (
+                Check::Retention {
+                    original: Box::new(Check::Write(Failed(None))),
+                    error: AdmissionError::DurableWrite,
+                },
+                Some(bumped)
+            ),
             "{step:?}"
         );
         assert_eq!(
@@ -1340,17 +1346,21 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
         );
         assert_eq!(
             log.borrow().as_slice(),
-            ["host", "register", "acquire", "report"]
+            ["host", "register", "acquire", "report", "write"]
         );
         assert!(!authority.exists());
         let before = log.borrow().clone();
         let restarted = crate::failover::restart::tests::restart_of(shard(), tests::holder())
             .run(&mut client(&store), &local, &mut card)
             .unwrap_err();
-        assert!(matches!(
-            restarted.check,
-            crate::failover::restart::Check::Local(crate::failover::restart::Local::Absent)
-        ));
+        assert_eq!(
+            (restarted.check, restarted.flip),
+            (
+                crate::failover::restart::Check::Local(crate::failover::restart::Local::Absent),
+                None
+            ),
+            "{step:?}"
+        );
         assert_eq!(*log.borrow(), before);
         let current = client(&store)
             .read::<crate::failover::records::ShardRecord>(crate::storage::store::Key::Shard(
@@ -1359,7 +1369,6 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
             .unwrap();
         assert_eq!(current.value().attempts, 1);
         drop(local);
-        let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
         assert_eq!(
             marker_path(&setup, &tests::local_record()).exists(),
             landed,
@@ -1375,16 +1384,385 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
     }
 }
 
-/// After a post-FB refusal, restart stays blocked even when state-file creation and `authority` removal fail with
-/// `EROFS` from the medium write on. Restart leaves `E` unchanged, so the refusal's retirement request stays
-/// admissible.
+/// What a fresh run whose activation write fails leaves under the scripted record steps, and what the restart
+/// behind it returns.
+struct MarkerFault {
+    refused: crate::failover::fresh::Refused,
+    failed: Vec<RecordStep>,
+    /// For each `RecordStep::Rename`, `renamed` identifies which paths changed inode observations: the local
+    /// record, the marker, both, or neither.
+    renamed: Vec<&'static str>,
+    /// `behind` starts after the first step that returned `Scripted::Errno`.
+    behind: Vec<RecordStep>,
+    record: bool,
+    marker: bool,
+    restarted: Option<(
+        crate::failover::restart::Check,
+        Option<crate::failover::retire::Target>,
+    )>,
+    restart_commands: usize,
+    attempts: u32,
+}
+
+fn marker_fault(outcomes: Vec<(RecordStep, Scripted)>) -> MarkerFault {
+    marker_fault_acting(outcomes, |_| {})
+}
+
+/// `marker_fault_acting` calls `act` ahead of each record step of the fresh run and drops it before the restart
+/// runs.
+fn marker_fault_acting(
+    outcomes: Vec<(RecordStep, Scripted)>,
+    mut act: impl FnMut(RecordStep) + 'static,
+) -> MarkerFault {
+    use crate::failover::fresh::Refusals;
+    use crate::failover::fresh::tests::{self, Card, Log};
+    use crate::failover::restart::LocalSource;
+    use crate::storage::store_tests::{client, shard};
+    let setup = owner_setup();
+    let store = tests::store(tests::shard_record(0), tests::volume_record());
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    card.fail = Some("write");
+    let names = [
+        setup.state.join("authority"),
+        marker_path(&setup, &tests::local_record()),
+    ];
+    let look = move || {
+        names
+            .clone()
+            .map(|name| fs::symlink_metadata(name).ok().map(|meta| meta.ino()))
+    };
+    let looks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, looking) = (std::rc::Rc::clone(&looks), look.clone());
+    let observe = move |step| {
+        seen.borrow_mut().push(looking());
+        act(step);
+    };
+    let local = &mut owner_records(&setup);
+    let (refused, reached) = scripted_run(&outcomes, observe, || {
+        tests::fresh_of(shard(), tests::holder())
+            .run(
+                &mut client(&store),
+                &mut tests::plane(),
+                local,
+                &mut card,
+                &mut Refusals::default(),
+            )
+            .unwrap_err()
+    });
+    looks.borrow_mut().push(look());
+    let looks = looks.take();
+    let record = local.local() != Err(crate::failover::restart::Local::Absent);
+    let before = log.borrow().len();
+    let restarted = crate::failover::restart::tests::restart_of(shard(), tests::holder())
+        .run(&mut client(&store), local, &mut card)
+        .map(drop)
+        .err();
+    let errno = |outcome: &Option<Scripted>| matches!(outcome, Some(Scripted::Errno(_)));
+    let first = reached.iter().position(|(_, outcome)| errno(outcome));
+    MarkerFault {
+        refused,
+        failed: (reached.iter())
+            .filter(|(_, outcome)| errno(outcome))
+            .map(|(step, _)| *step)
+            .collect(),
+        renamed: (reached.iter().enumerate())
+            .filter(|(_, (step, _))| *step == RecordStep::Rename)
+            .map(|(at, _)| {
+                let [record, marker] = [0, 1].map(|name| looks[at][name] != looks[at + 1][name]);
+                match (record, marker) {
+                    (true, false) => "the local record",
+                    (false, true) => "the marker",
+                    (false, false) => "neither",
+                    (true, true) => "both",
+                }
+            })
+            .collect(),
+        behind: first.map_or(Vec::new(), |at| {
+            reached[at + 1..].iter().map(|(step, _)| *step).collect()
+        }),
+        record,
+        marker: marker_path(&setup, &tests::local_record()).exists(),
+        restarted: restarted.map(|refused| (refused.check, refused.flip)),
+        restart_commands: log.borrow().len() - before,
+        attempts: tests::shard_now(&store).attempts,
+    }
+}
+
+fn bumped() -> crate::failover::retire::Target {
+    let read = crate::failover::fresh::tests::shard_record(0);
+    crate::failover::retire::Target {
+        attempts: 1,
+        ..crate::failover::retire::Target::of(&read)
+    }
+}
+
+/// The fresh run retries the marker write after directory step `step` fails.
+#[track_caller]
+fn written_once_more(step: RecordStep, fault: MarkerFault) {
+    use crate::failover::fresh::Check;
+    use crate::failover::restart::{self, Failed, Local};
+    assert_eq!(
+        (fault.refused.check, fault.refused.flip),
+        (Check::Write(Failed(None)), Some(bumped())),
+        "{step:?}"
+    );
+    assert_eq!(
+        (fault.failed, fault.renamed, fault.behind),
+        (
+            vec![step],
+            vec!["the local record", "the marker", "the marker"],
+            WRITE.to_vec()
+        ),
+        "{step:?}: (the failed step, the name whose inode each rename changed, the steps behind the failed \
+         one)"
+    );
+    assert_eq!((fault.record, fault.marker), (true, true), "{step:?}");
+    assert_eq!(
+        (fault.restarted, fault.restart_commands, fault.attempts),
+        (
+            Some((restart::Check::Local(Local::Retained), Some(bumped()))),
+            0,
+            1
+        ),
+        "{step:?}"
+    );
+}
+
 #[test]
-fn a_post_fb_refusal_blocks_restart_when_the_filesystem_fails_from_the_medium_write_on() {
+fn a_marker_that_landed_ahead_of_a_failed_directory_step_is_written_once_more() {
+    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        let fault = marker_fault(vec![
+            (step, Scripted::Pass),
+            (step, Scripted::Errno(libc::EIO)),
+        ]);
+        written_once_more(step, fault);
+    }
+}
+
+type MarkerReads = std::rc::Rc<std::cell::RefCell<Vec<bool>>>;
+
+fn marker_reads(refused: usize) -> (MarkerReads, impl FnMut(RecordStep) + 'static) {
+    let record = crate::failover::fresh::tests::local_record();
+    let name = super::authority::refusal_name(record.binding(), record.pair().key.incarnation());
+    let stand_in = super::behind_open_tests::StandIn::not_found("read", &name, refused);
+    let reads = MarkerReads::default();
+    let seen = std::rc::Rc::clone(&reads);
+    (reads, move |_| {
+        let asked = stand_in.asked_of(&name).into_iter();
+        let payload = asked.filter(|(operation, _)| *operation == "read");
+        *seen.borrow_mut() = payload.map(|(_, failed)| failed).collect();
+    })
+}
+
+#[test]
+fn a_landed_marker_s_second_write_follows_the_check_that_found_it_with_no_later_read_of_the_marker()
+{
+    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        let (reads, act) = marker_reads(1);
+        let outcomes = vec![(step, Scripted::Pass), (step, Scripted::Errno(libc::EIO))];
+        let fault = marker_fault_acting(outcomes, act);
+        assert_eq!(
+            *reads.borrow(),
+            [false],
+            "{step:?}: whether each read of the marker's bytes in the fresh run failed: one read, at the \
+             check behind the failed step, where the stand-in refuses a second"
+        );
+        written_once_more(step, fault);
+    }
+}
+
+#[test]
+fn a_landed_marker_whose_read_is_refused_gets_no_second_write_and_the_local_record_is_removed() {
+    use crate::failover::fresh::Check;
+    use crate::failover::restart::{self, Failed, Local};
+    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        let (reads, act) = marker_reads(0);
+        let outcomes = vec![(step, Scripted::Pass), (step, Scripted::Errno(libc::EIO))];
+        let fault = marker_fault_acting(outcomes, act);
+        assert_eq!(
+            *reads.borrow(),
+            [true],
+            "{step:?}: whether each read of the marker's bytes in the fresh run failed: the check behind \
+             the failed step is refused at its read"
+        );
+        assert_eq!(
+            (fault.refused.check, fault.refused.flip),
+            (
+                Check::Retention {
+                    original: Box::new(Check::Write(Failed(None))),
+                    error: AdmissionError::DurableWrite,
+                },
+                Some(bumped())
+            ),
+            "{step:?}: the retention's error is the first write's, where the refused read's is \
+             RecordCodec(Length)"
+        );
+        assert_eq!(
+            (fault.failed, fault.renamed, fault.behind),
+            (
+                vec![step],
+                vec!["the local record", "the marker"],
+                vec![
+                    RecordStep::Unlink,
+                    RecordStep::DirectoryOpen,
+                    RecordStep::DirectorySync
+                ]
+            ),
+            "{step:?}: no second write runs, and the steps behind the failed one are the local record's \
+             removal"
+        );
+        assert_eq!((fault.record, fault.marker), (false, true), "{step:?}");
+        assert_eq!(
+            (fault.restarted, fault.restart_commands, fault.attempts),
+            (Some((restart::Check::Local(Local::Absent), None)), 0, 1),
+            "{step:?}"
+        );
+    }
+}
+
+#[test]
+fn a_retention_whose_second_marker_write_fails_returns_the_first_attempt_s_error() {
+    use crate::failover::fresh::LocalRecords;
+    let setup = owner_setup();
+    let record = crate::failover::fresh::tests::local_record();
+    let marker = marker_path(&setup, &record);
+    owner_records(&setup).retain_refusal(&record).unwrap();
+    let (reads, act) = marker_reads(0);
+    let outcomes = [(RecordStep::Create, Scripted::Errno(libc::EIO))];
+    let (retained, reached) = scripted_run(&outcomes, act, || {
+        owner_records(&setup).retain_refusal(&record)
+    });
+    assert_eq!(
+        *reads.borrow(),
+        [true, false],
+        "whether each read of the marker's bytes failed: the first check is refused at its read, and the \
+         second check reads the marker"
+    );
+    assert_eq!(
+        retained,
+        Err(AdmissionError::RecordCodec(RecordError::Length)),
+        "the retention returns the first check's error, where the second write's is DurableWrite"
+    );
+    assert_eq!(
+        reached,
+        [
+            (RecordStep::Create, Some(Scripted::Errno(libc::EIO))),
+            (RecordStep::Unlink, None),
+            (RecordStep::DirectoryOpen, None),
+            (RecordStep::DirectorySync, None),
+        ],
+        "the second write fails at its create, and the local record's removal follows"
+    );
+    assert_eq!(
+        (
+            fs::read(&marker)
+                .ok()
+                .map(|bytes| LocalRecord::decode(&bytes)),
+            setup.state.join("authority").exists()
+        ),
+        (Some(Ok(record)), false),
+        "(the marker, the local record)"
+    );
+}
+
+#[test]
+fn a_failed_retention_reads_by_the_step_its_marker_write_and_its_removal_failed_at() {
+    use crate::failover::fresh::{Check, tests};
+    use crate::failover::restart::{self, Failed, Local};
+    use RecordStep::{Create, DirectoryOpen, DirectorySync, Unlink};
+    let bumped = crate::failover::retire::Target {
+        attempts: 1,
+        ..crate::failover::retire::Target::of(&tests::shard_record(0))
+    };
+    let io = Scripted::Errno(libc::EIO);
+    let rows = [
+        (
+            "the marker landed, its second write failed and the unlink failed",
+            vec![
+                (DirectorySync, Scripted::Pass),
+                (DirectorySync, io),
+                (DirectorySync, io),
+                (Unlink, io),
+            ],
+            [&WRITE[..], &[Unlink]].concat(),
+            (true, true),
+            (restart::Check::Local(Local::Retained), Some(bumped)),
+        ),
+        (
+            "the marker landed, its second write failed at its create and the removal passed",
+            vec![
+                (DirectorySync, Scripted::Pass),
+                (DirectorySync, io),
+                (Create, Scripted::Pass),
+                (Create, Scripted::Pass),
+                (Create, io),
+            ],
+            vec![Create, Unlink, DirectoryOpen, DirectorySync],
+            (false, true),
+            (restart::Check::Local(Local::Absent), None),
+        ),
+        (
+            "no marker landed and the removal's directory open failed behind its unlink",
+            vec![
+                (Create, Scripted::Pass),
+                (Create, io),
+                (DirectoryOpen, Scripted::Pass),
+                (DirectoryOpen, io),
+            ],
+            vec![Unlink, DirectoryOpen],
+            (false, false),
+            (restart::Check::Local(Local::Absent), None),
+        ),
+        (
+            "no marker landed and the removal's directory sync failed behind its unlink",
+            vec![
+                (Create, Scripted::Pass),
+                (Create, io),
+                (DirectorySync, Scripted::Pass),
+                (DirectorySync, io),
+            ],
+            vec![Unlink, DirectoryOpen, DirectorySync],
+            (false, false),
+            (restart::Check::Local(Local::Absent), None),
+        ),
+    ];
+    for (name, outcomes, behind, stands, restarted) in rows {
+        let scripted: Vec<RecordStep> = (outcomes.iter())
+            .filter(|(_, outcome)| *outcome == io)
+            .map(|(step, _)| *step)
+            .collect();
+        let fault = marker_fault(outcomes);
+        assert_eq!(
+            (fault.refused.check, fault.refused.flip),
+            (
+                Check::Retention {
+                    original: Box::new(Check::Write(Failed(None))),
+                    error: AdmissionError::DurableWrite,
+                },
+                Some(bumped)
+            ),
+            "{name}"
+        );
+        assert_eq!(fault.failed, scripted, "{name}");
+        assert_eq!(
+            fault.behind, behind,
+            "{name}: the steps behind the first marker write's failed step"
+        );
+        assert_eq!((fault.record, fault.marker), stands, "{name}");
+        assert_eq!(
+            (fault.restarted, fault.restart_commands, fault.attempts),
+            (Some(restarted), 0, 1),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_restart_runs() {
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
-    use crate::failover::records::ShardRecord;
-    use crate::failover::restart;
-    use crate::storage::store::Key;
+    use crate::failover::restart::{self, Failed, LocalSource};
     use crate::storage::store_tests::{client, shard};
     let setup = owner_setup();
     let store = tests::store(tests::shard_record(0), tests::volume_record());
@@ -1417,31 +1795,61 @@ fn a_post_fb_refusal_blocks_restart_when_the_filesystem_fails_from_the_medium_wr
             .unwrap_err()
     };
     let script = SCRIPT.take().unwrap();
+    let bumped = crate::failover::retire::Target {
+        attempts: 1,
+        ..crate::failover::retire::Target::of(&tests::shard_record(0))
+    };
     assert_eq!(
-        refused.check,
-        Check::Write(crate::failover::restart::Failed(None))
+        (refused.check.clone(), refused.flip),
+        (
+            Check::Retention {
+                original: Box::new(Check::Write(Failed(None))),
+                error: AdmissionError::DurableWrite,
+            },
+            Some(bumped)
+        )
     );
-    assert!(
-        script.reached.is_empty(),
-        "the refusal reaches no state-directory step"
+    let failed: Vec<RecordStep> = (script.reached.iter())
+        .filter(|(_, outcome)| matches!(outcome, Some(Scripted::Errno(_))))
+        .map(|(step, _)| *step)
+        .collect();
+    assert_eq!(
+        failed,
+        [RecordStep::Create, RecordStep::Unlink],
+        "the marker's write and the local record's removal both failed"
     );
-    let request = refused.retirement(tests::holder().volume).unwrap();
-    let before = log.borrow().clone();
     let local = owner_records(&setup);
+    assert_eq!(
+        (
+            marker_path(&setup, &tests::local_record()).exists(),
+            local.local()
+        ),
+        (false, Ok(tests::local_record()))
+    );
+    let request = refused.retirement(shard(), tests::holder().volume).unwrap();
+    assert!(
+        request.admit(&tests::shard_now(&store)).is_ok(),
+        "at E = 1 the record admits the request"
+    );
+    card.fail = None;
+    log.borrow_mut().clear();
     let restarted = restart::tests::restart_of(shard(), tests::holder())
         .run(&mut client(&store), &local, &mut card)
-        .map(drop)
-        .unwrap_err();
+        .expect("the restart runs on the volume");
     assert_eq!(
-        restarted.check,
-        restart::Check::Local(restart::Local::Retained)
+        *log.borrow(),
+        ["start", "ready", "host", "report", "preempt", "report"]
     );
-    assert_eq!(*log.borrow(), before, "restart issues no device command");
-    let current = client(&store)
-        .read::<ShardRecord>(Key::Shard(shard()))
-        .unwrap();
-    assert_eq!(current.value().attempts, 1);
-    assert!(request.admit(current.value()).is_ok());
+    let current = tests::shard_now(&store);
+    assert_eq!(
+        (current.attempts, restarted.session().epoch().get()),
+        (2, 4)
+    );
+    assert_eq!(
+        request.admit(&current),
+        Err(crate::failover::retire::Stale::Target),
+        "behind the restart's bump the returned request reads stale"
+    );
 }
 
 /// KEY-PER-ATTACH through the adapter: a fresh run whose local record would carry another key than the volume record
@@ -1766,9 +2174,45 @@ fn records_at_e_2() -> [(&'static str, crate::failover::records::ShardRecord); 3
     ]
 }
 
-/// The refusal of the sample holder's restart over `shard`, `volume` and the host-local source `local` of `setup`.
-/// The run sends the store no write request and the device no command, and leaves each entry of the state
-/// directory, a refusal marker among them, with the bytes it held.
+/// The result of `run` over `store` and the state directory of `setup`, where `run` returns its result beside the
+/// device log it left. The run sent the store no write request and the device no command, and left each entry of
+/// the state directory, any refusal marker included, with the bytes it held.
+fn quiet<R>(
+    row: &str,
+    setup: &Setup,
+    store: &crate::storage::store::sim::Shared,
+    run: impl FnOnce() -> (R, Vec<&'static str>),
+) -> R {
+    use crate::failover::restart::tests::writes;
+    let entries = || -> Vec<_> {
+        entry_names(setup)
+            .into_iter()
+            .map(|name| {
+                let path = setup.state.join(&name);
+                let bytes = fs::read(&path).unwrap_or_else(|error| {
+                    panic!(
+                        "{row}: the entry {} cannot be read: {error}",
+                        path.display()
+                    )
+                });
+                (bytes, name)
+            })
+            .collect()
+    };
+    let (unwritten, standing) = (writes(store), entries());
+    let (result, log) = run();
+    assert_eq!(writes(store), unwritten, "{row}: no store write request");
+    assert!(log.is_empty(), "{row}: no device command: {log:?}");
+    assert_eq!(
+        entries(),
+        standing,
+        "{row}: the state directory is unchanged"
+    );
+    result
+}
+
+/// The refusal of the sample holder's restart over `shard`, `volume` and the host-local source `local` of `setup`,
+/// under the conditions of [`quiet`].
 fn refused_at_the_local_step(
     row: &str,
     setup: &Setup,
@@ -1778,53 +2222,58 @@ fn refused_at_the_local_step(
     ),
     local: &impl crate::failover::restart::LocalSource,
 ) -> crate::failover::restart::Refused {
-    use crate::failover::restart::tests::{Card, restart, store, writes};
-    let entries = || -> Vec<_> {
-        entry_names(setup)
-            .into_iter()
-            .map(|name| (fs::read(setup.state.join(&name)).ok(), name))
-            .collect()
-    };
+    use crate::failover::restart::tests::{Card, restart, store};
     let store = store(shard, volume);
-    let (unwritten, standing) = (writes(&store), entries());
-    let mut card = Card::new();
-    let refused = restart()
-        .run(
-            &mut crate::storage::store_tests::client(&store),
-            local,
-            &mut card,
-        )
-        .unwrap_err();
-    assert_eq!(writes(&store), unwritten, "{row}: no store write request");
-    assert!(
-        card.log.is_empty(),
-        "{row}: no device command: {:?}",
-        card.log
-    );
-    assert_eq!(
-        entries(),
-        standing,
-        "{row}: the state directory is unchanged"
-    );
-    refused
+    quiet(row, setup, &store, || {
+        let mut card = Card::new();
+        let refused = restart()
+            .run(
+                &mut crate::storage::store_tests::client(&store),
+                local,
+                &mut card,
+            )
+            .unwrap_err();
+        (refused, card.log)
+    })
 }
 
-/// A restart requests the flip of the tenure it read only on a refusal marker that the attachment it runs for
-/// retained. The state directory holds the sample attachment's record beside the marker that attachment retained,
-/// and the restart reads both through the directory's own fresh records, over each record of [`records_at_e_2`].
-/// The records of the retaining attachment refuse `Local::Retained` with the flip of the read tenure and no
-/// recovery hint, over a record with either defect as over the one the restart completes on. The records of a
-/// replaced binding, of another key incarnation and of both refuse `Local::Binding` with neither target: the
-/// refusal they return for the same stored record with no marker beside it. The fresh records judge the caller's
-/// check ahead of the marker's read as well: the records of the retaining attachment, over a volume record that
-/// enrolls no pair for the host, refuse `Local::Unenrolled` with neither target beside a marker cut short, which a
-/// read of it refuses as `Local::Unreadable`.
+/// The state directory of [`state_of`] for `stored` and its marker, with the marker cut to half its bytes: a read
+/// of that marker refuses `Local::Unreadable`, as the lock's bare read shows.
+fn state_with_the_marker_cut_short(row: &str, stored: &LocalRecord) -> Setup {
+    use crate::failover::restart::LocalSource;
+    let setup = state_of(stored, true);
+    let marker = marker_path(&setup, stored);
+    let whole = fs::read(&marker).unwrap();
+    fs::write(&marker, &whole[..whole.len() / 2]).unwrap();
+    assert_eq!(
+        setup.lock.local(),
+        Err(Local::Unreadable),
+        "{row}: premise: the marker cannot be read"
+    );
+    setup
+}
+
+/// At its local-record step, a restart requests the flip of the tenure it read only on a refusal marker that the
+/// attachment it runs for retained. The state directory holds the sample attachment's record beside the marker
+/// that attachment retained, and the restart reads the directory through its own fresh records, over each record
+/// of [`records_at_e_2`]. The records of the retaining attachment refuse `Local::Retained` with the flip of the
+/// read tenure and no recovery hint, over a record with either defect as over the one the restart completes on,
+/// and so do its records under a key of the same incarnation and another epoch: the records hold the stored record
+/// to the key's incarnation and to no epoch. The records of a replaced binding, of another key incarnation and of
+/// both refuse `Local::Binding` with neither target. They return that refusal for the same stored record with no
+/// marker beside it, and beside a marker cut short, whose read refuses `Local::Unreadable`: the restart returns
+/// the mismatch and not that refusal. They return it as well where the attachment they expect retained a refusal
+/// of its own, whose marker stands beside the stored record's: the stored record's mismatch decides, and no marker
+/// of the expected identity flips. The caller's check decides ahead of the marker as well: the records of the
+/// retaining attachment, over a volume record that enrolls no pair for the host, refuse `Local::Unenrolled` with
+/// neither target beside a marker that reads whole and beside such a marker cut short. The rows hold the refusal
+/// a run returns, and none observes whether a run opens the marker.
 #[test]
 fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_retained() {
-    use crate::failover::identity::{Incarnation, Key};
+    use crate::failover::identity::{Epoch, Incarnation, Key};
     use crate::failover::records::VolumeRecord;
+    use crate::failover::restart::Check;
     use crate::failover::restart::tests::volume_record;
-    use crate::failover::restart::{Check, LocalSource};
     use crate::failover::retire::Target;
     let original = record();
     let replaced = crate::failover::record::Binding {
@@ -1840,6 +2289,12 @@ fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_reta
             "the retaining attachment",
             original.binding().clone(),
             retaining,
+            Local::Retained,
+        ),
+        (
+            "the retaining attachment under a key of another epoch",
+            original.binding().clone(),
+            Key::new(Epoch::new(6).unwrap(), retaining.incarnation()),
             Local::Retained,
         ),
         (
@@ -1885,34 +2340,56 @@ fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_reta
                     marked,
                     "{row}: the refusal of the same record with no marker"
                 );
+                assert_eq!(
+                    run(&state_with_the_marker_cut_short(&row, &original)),
+                    marked,
+                    "{row}: the refusal of the same record beside a marker that cannot be read"
+                );
+                let both = MarkedState {
+                    name: attachment,
+                    stored: original.clone(),
+                    expecting: Some((binding.clone(), *key)),
+                    enrolled: true,
+                    refusal: *refusal,
+                    expected_marked: true,
+                }
+                .directory();
+                assert_eq!(
+                    run(&both),
+                    marked,
+                    "{row}: the refusal of the same record where the attachment the records expect retained a \
+                     refusal as well"
+                );
             }
         }
-        let row =
-            format!("the retaining attachment, unenrolled, beside a marker cut short, over {over}");
-        let setup = state_of(&original, true);
-        let marker = marker_path(&setup, &original);
-        let whole = fs::read(&marker).unwrap();
-        fs::write(&marker, &whole[..whole.len() / 2]).unwrap();
-        assert_eq!(
-            setup.lock.local(),
-            Err(Local::Unreadable),
-            "{row}: premise: the marker cannot be read"
-        );
-        let unenrolled = VolumeRecord {
-            pairs: Vec::new(),
-            ..volume_record()
-        };
-        let local = super::authority::FreshRecords {
-            binding: original.binding().clone(),
-            key: retaining,
-            ..fresh_records(&setup)
-        };
-        let refused = refused_at_the_local_step(&row, &setup, (shard, unenrolled), &local);
-        assert_eq!(
-            (&refused.check, refused.flip, refused.recovery),
-            (&Check::Local(Local::Unenrolled), None, None),
-            "{row}"
-        );
+        for cut in [false, true] {
+            let beside = if cut {
+                "a marker cut short"
+            } else {
+                "a whole marker"
+            };
+            let row = format!("the retaining attachment, unenrolled, beside {beside}, over {over}");
+            let setup = if cut {
+                state_with_the_marker_cut_short(&row, &original)
+            } else {
+                state_of(&original, true)
+            };
+            let unenrolled = VolumeRecord {
+                pairs: Vec::new(),
+                ..volume_record()
+            };
+            let local = super::authority::FreshRecords {
+                binding: original.binding().clone(),
+                key: retaining,
+                ..fresh_records(&setup)
+            };
+            let refused = refused_at_the_local_step(&row, &setup, (shard, unenrolled), &local);
+            assert_eq!(
+                (&refused.check, refused.flip, refused.recovery),
+                (&Check::Local(Local::Unenrolled), None, None),
+                "{row}"
+            );
+        }
     }
 }
 
@@ -1920,9 +2397,14 @@ fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_reta
 /// volume record's enrollment over the stored record ahead of that record's refusal marker. Each state directory
 /// holds one record beside the marker that record's attachment retained, and the restart runs over each record of
 /// [`records_at_e_2`]. The holder's own enrolled record refuses `Local::Retained` with the flip of the read tenure
-/// and no recovery hint. A record bound to another volume or another instance, a record whose pair the volume record
-/// does not enroll or enrolls otherwise, and a record whose live attach entry binds another instance each refuse
-/// as they refuse with no marker, with neither target.
+/// and no recovery hint. So does a record of another attachment ID on the holder's instance and volume that carries
+/// the pair enrolled for the holder's live attach, whose entry binds the holder's instance or none: the holder's
+/// check compares no attachment ID, the live attach entry stands in for it, and the refusal that record retained
+/// reads as the holder's own. A record bound to another volume or another instance, a record whose pair the volume
+/// record does not enroll or enrolls otherwise, and a record whose live attach entry binds another instance each
+/// refuse as they refuse with no marker, with neither target, and refuse the same beside a marker cut short, whose
+/// read refuses `Local::Unreadable`: the restart returns the mismatch and not that refusal. The rows hold the
+/// refusal a run returns, and none observes whether a run opens the marker.
 #[test]
 fn a_restart_over_the_owner_lock_judges_its_holder_and_its_enrollment_ahead_of_a_retained_refusal_marker()
  {
@@ -1954,6 +2436,15 @@ fn a_restart_over_the_owner_lock_judges_its_holder_and_its_enrollment_ahead_of_a
         (
             "the holder's own enrolled record",
             own.clone(),
+            volume_record(),
+            Local::Retained,
+        ),
+        (
+            "a record of another attachment ID on the holder's instance and volume",
+            bound(Binding {
+                attachment: "attach-other".into(),
+                ..own.binding().clone()
+            }),
             volume_record(),
             Local::Retained,
         ),
@@ -2013,8 +2504,374 @@ fn a_restart_over_the_owner_lock_judges_its_holder_and_its_enrollment_ahead_of_a
                     marked,
                     "{row}: the refusal of the same record with no marker"
                 );
+                assert_eq!(
+                    run(&state_with_the_marker_cut_short(&row, stored)),
+                    marked,
+                    "{row}: the refusal of the same record beside a marker that cannot be read"
+                );
             }
         }
+    }
+}
+
+/// One state directory a sequence reads its host-local record from: `stored` beside the refusal marker that the
+/// attachment of `stored` retained. The sequence reads it through the bare owner lock, or through the directory's
+/// fresh records under the binding and the key `expecting` holds. `enrolled` says whether the volume record enrolls
+/// the pair of the sequence's own record for its host, and `refusal` is what the sequence's local read returns.
+/// Where `expected_marked`, the directory also holds a refusal marker of the identity `expecting` holds, which is
+/// another than that of `stored`.
+struct MarkedState {
+    name: &'static str,
+    stored: LocalRecord,
+    expecting: Option<(
+        crate::failover::record::Binding,
+        crate::failover::identity::Key,
+    )>,
+    enrolled: bool,
+    refusal: Local,
+    expected_marked: bool,
+}
+
+impl MarkedState {
+    /// The state directory of [`state_of`] for `stored` and its marker. The marker stands and reads whole: the
+    /// lock's bare read, which applies no holder, enrollment or expected-identity check to the stored record,
+    /// returns `Local::Retained`. Where `expected_marked`, the fresh records of the row retain a refusal for a
+    /// record of the identity they expect, with the pair's host ID of `stored`, and that second marker stands and
+    /// decodes as that record.
+    fn directory(&self) -> Setup {
+        use crate::failover::fresh::LocalRecords;
+        use crate::failover::restart::LocalSource;
+        let setup = state_of(&self.stored, true);
+        assert_eq!(
+            setup.lock.local(),
+            Err(Local::Retained),
+            "{}: premise: the marker stands and reads",
+            self.name
+        );
+        if self.expected_marked {
+            let mut records = self
+                .fresh_records(&setup)
+                .expect("a marker of the expected identity is a row of the fresh records");
+            let exhid = self.stored.pair().exhid.bytes();
+            let expected =
+                LocalRecord::fresh(records.binding.clone(), records.key, || Some(exhid)).unwrap();
+            records.retain_refusal(&expected).unwrap();
+            assert_ne!(
+                marker_path(&setup, &expected),
+                marker_path(&setup, &self.stored),
+                "{}: premise: the expected identity's marker is another file than the stored record's",
+                self.name
+            );
+            assert_eq!(
+                LocalRecord::decode(&fs::read(marker_path(&setup, &expected)).unwrap()),
+                Ok(expected),
+                "{}: premise: the expected identity's marker stands and reads",
+                self.name
+            );
+        }
+        setup
+    }
+
+    /// The fresh records the sequence reads `setup` through, or `None` where it reads through the bare owner lock.
+    fn fresh_records<'a>(&self, setup: &'a Setup) -> Option<super::authority::FreshRecords<'a>> {
+        let (binding, key) = self.expecting.clone()?;
+        Some(super::authority::FreshRecords {
+            binding,
+            key,
+            ..fresh_records(setup)
+        })
+    }
+}
+
+/// The state directories that the takeover's and the single-reach restart's cases read, for a sequence whose own
+/// record is `own`. Each holds one stored record beside the marker that record's attachment retained, and two
+/// hold a second marker.
+///
+/// Four read as a refusal the sequence's attachment retained, `Local::Retained`: `own` under the bare owner lock;
+/// `own` under the fresh records of its binding and key, and of its binding and a key of its incarnation under
+/// another epoch, since the records hold the stored record to the key's incarnation alone; and under the bare
+/// owner lock a record of another attachment ID on the instance and volume of `own` with the pair of `own`, since
+/// the holder's check compares no attachment ID and the live attach entry, which binds the holder's instance or
+/// none, stands in for it.
+///
+/// Four refuse `Local::Binding` as the record and the marker of another attachment: under the bare owner lock a
+/// record bound to another volume and one bound to another instance, and under the fresh records the record of
+/// `own` read for a replaced binding and for another key incarnation under the stored epoch. Two more hold those
+/// two rows of the fresh records again, where the identity the records expect retained a refusal of its own beside
+/// the stored record's: the mismatch of the stored record still refuses `Local::Binding`.
+///
+/// Two hold the record and the marker of `own` where the volume record enrolls no pair for the host, under the
+/// bare owner lock and under the fresh records of its binding and key, and refuse `Local::Unenrolled`: the
+/// caller's enrollment check decides ahead of the marker.
+fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
+    use crate::failover::identity::{Epoch, Incarnation, Key};
+    use crate::failover::record::Binding;
+    let (binding, pair) = (own.binding().clone(), own.pair());
+    let replaced = Binding {
+        attachment: "attach-replacement".into(),
+        ..binding.clone()
+    };
+    let later = Key::new(pair.key.epoch(), Incarnation::new(900).unwrap());
+    let rebound =
+        |binding| LocalRecord::fresh(binding, pair.key, || Some(pair.exhid.bytes())).unwrap();
+    let lock = |name, stored, enrolled, refusal| MarkedState {
+        name,
+        stored,
+        expecting: None,
+        enrolled,
+        refusal,
+        expected_marked: false,
+    };
+    let fresh = |name, binding, key, refusal| MarkedState {
+        name,
+        stored: own.clone(),
+        expecting: Some((binding, key)),
+        enrolled: true,
+        refusal,
+        expected_marked: false,
+    };
+    vec![
+        lock(
+            "the holder's own enrolled record",
+            own.clone(),
+            true,
+            Local::Retained,
+        ),
+        lock(
+            "a record of another attachment ID on the holder's instance and volume",
+            rebound(Binding {
+                attachment: "attach-other".into(),
+                ..binding.clone()
+            }),
+            true,
+            Local::Retained,
+        ),
+        lock(
+            "a record bound to another volume",
+            rebound(Binding {
+                volume: "vol-0fffffffffffffff0".into(),
+                ..binding.clone()
+            }),
+            true,
+            Local::Binding,
+        ),
+        lock(
+            "a record bound to another instance",
+            rebound(Binding {
+                instance: "i-0fffffffffffffff0".into(),
+                ..binding.clone()
+            }),
+            true,
+            Local::Binding,
+        ),
+        lock(
+            "the holder's own record, where the volume record enrolls no pair for the host",
+            own.clone(),
+            false,
+            Local::Unenrolled,
+        ),
+        fresh(
+            "the fresh records of the retaining attachment",
+            binding.clone(),
+            pair.key,
+            Local::Retained,
+        ),
+        fresh(
+            "the fresh records of the retaining attachment under a key of another epoch",
+            binding.clone(),
+            Key::new(Epoch::new(6).unwrap(), pair.key.incarnation()),
+            Local::Retained,
+        ),
+        MarkedState {
+            enrolled: false,
+            ..fresh(
+                "the fresh records of the retaining attachment, where the volume record enrolls no pair for the host",
+                binding.clone(),
+                pair.key,
+                Local::Unenrolled,
+            )
+        },
+        fresh(
+            "the fresh records of a replaced binding",
+            replaced.clone(),
+            pair.key,
+            Local::Binding,
+        ),
+        fresh(
+            "the fresh records of another key incarnation",
+            binding.clone(),
+            later,
+            Local::Binding,
+        ),
+        MarkedState {
+            expected_marked: true,
+            ..fresh(
+                "the fresh records of a replaced binding that retained a refusal as well",
+                replaced,
+                pair.key,
+                Local::Binding,
+            )
+        },
+        MarkedState {
+            expected_marked: true,
+            ..fresh(
+                "the fresh records of another key incarnation that retained a refusal as well",
+                binding,
+                later,
+                Local::Binding,
+            )
+        },
+    ]
+}
+
+/// The refusal of the named standby's takeover over `store` and the host-local source `local` of `setup`, under
+/// the conditions of [`quiet`].
+fn takeover_refused(
+    row: &str,
+    setup: &Setup,
+    store: &crate::storage::store::sim::Shared,
+    local: &impl crate::failover::restart::LocalSource,
+) -> crate::failover::takeover::Refused {
+    use crate::failover::takeover::tests::{
+        Card, a_holds_c_registered, c_host, c_pair, takeover_of,
+    };
+    quiet(row, setup, store, || {
+        let mut card = Card::new(c_pair(), &a_holds_c_registered());
+        let refused = takeover_of(store, c_host())
+            .run(
+                &mut crate::storage::store_tests::client(store),
+                local,
+                &mut card,
+            )
+            .unwrap_err();
+        (refused, card.log)
+    })
+}
+
+/// The takeover's step 2 reads the standby's host-local record as the restart's step 2 does, so the stored
+/// record's judgment decides ahead of that record's refusal marker. Over the record the named standby's takeover
+/// completes on, each state directory of [`marked_states`] refuses as its row says, with no recovery tenure: a
+/// record the judgment passes as `Local::Retained`, for the refusal it retained; the record of another attachment
+/// as `Local::Binding`; and the standby's own record, where the volume record enrolls no pair for the host, as
+/// `Local::Unenrolled`. The marker beside the record reads whole in every row. Over a record with either defect,
+/// a page cap one byte below the empty page or a named checkpoint at the layout's slot count, step 1 refuses the
+/// defect for every directory alike, whatever its local read would return. Every store holds the predecessor's
+/// fence mark, and its volume record names the owner and the standby alone, so a takeover that passed its local
+/// read over the first record would go on to its compare-and-swap. Each run sends the store no write request and
+/// the device no command and leaves the state directory as it stood, the marker among its entries. No directory
+/// holds a signed assignment or a host key, so no refusal rests on a read of either.
+#[test]
+fn a_takeover_refuses_the_stored_record_of_another_attachment_whatever_refusal_marker_stands_beside_it()
+ {
+    use crate::failover::records::{NamedCheckpoint, ShardRecord};
+    use crate::failover::restart::tests::{below_the_empty_page, store};
+    use crate::failover::takeover::Check;
+    use crate::failover::takeover::tests::{
+        c_host, c_record, fence_owner, rewrite_volume, shard_record, with_c,
+    };
+    use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
+    let healthy = shard_record();
+    let records = [
+        ("a record the takeover completes on", healthy, None),
+        (
+            "a page cap below the empty page",
+            ShardRecord {
+                page_cap: below_the_empty_page(),
+                ..healthy
+            },
+            Some(Check::Coverage(FenceRefused::Fencing(
+                FencingRefusal::PageCap,
+            ))),
+        ),
+        (
+            "a checkpoint at the layout's slot count",
+            ShardRecord {
+                checkpoint: healthy.checkpoint.map(|named| NamedCheckpoint {
+                    slot: with_c().layout.slots,
+                    ..named
+                }),
+                ..healthy
+            },
+            Some(Check::Named),
+        ),
+    ];
+    for (over, shard, defect) in records {
+        for state in marked_states(&c_record()) {
+            let row = format!("{} over {over}", state.name);
+            let setup = state.directory();
+            let store = store(shard, with_c());
+            fence_owner(&store);
+            if !state.enrolled {
+                rewrite_volume(&store, |volume| {
+                    volume.pairs.retain(|entry| entry.host != c_host());
+                });
+            }
+            let refused = match state.fresh_records(&setup) {
+                None => takeover_refused(&row, &setup, &store, &setup.lock),
+                Some(local) => takeover_refused(&row, &setup, &store, &local),
+            };
+            let check = defect.clone().unwrap_or(Check::Local(state.refusal));
+            assert_eq!((refused.check, refused.recovery), (check, None), "{row}");
+        }
+    }
+}
+
+/// The refusal of the sample holder's single-reach restart over `store` and the host-local source `local` of
+/// `setup`, under the conditions of [`quiet`].
+fn single_reach_restart_refused(
+    row: &str,
+    setup: &Setup,
+    store: &crate::storage::store::sim::Shared,
+    local: &impl HoldSource,
+) -> crate::failover::single_reach::Refused {
+    quiet(row, setup, store, || {
+        crate::failover::single_reach::tests::restart_refuses(store, local)
+    })
+}
+
+/// The single-reach restart reads its host-local record through the shared restart's `bound_record`, so the
+/// stored record's judgment decides ahead of that record's refusal marker. Over a record it completes on, each
+/// state directory of [`marked_states`] refuses as its row says, with the read tenure as the recovery hint of its
+/// local-record step: a record the judgment passes as `Local::Retained`, for the refusal it retained; the record
+/// of another attachment as `Local::Binding`; and the holder's own record, where the volume record enrolls no pair
+/// for the host, as `Local::Unenrolled`. The marker beside the record reads whole in every row. The rows run over
+/// that one record: the restart's checks of the named checkpoint and the page cap stand ahead of this read and are
+/// held by its own cases, and no row here pairs either defect with a local record that refuses. Each run sends the
+/// store no write request and the device no command of `start`, `ready` or `mint`, the calls its scripted device
+/// logs, and leaves the state directory as it stood, the marker among its entries. No directory holds a signed
+/// assignment or a host key, so no refusal rests on a read of either.
+#[test]
+fn a_single_reach_restart_refuses_the_stored_record_of_another_attachment_whatever_refusal_marker_stands_beside_it()
+ {
+    use crate::failover::restart::tests::{shard_record, store, volume_record};
+    use crate::failover::retire::Target;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::{created, instance, single};
+    let shard = single(shard_record(3), instance());
+    // The tenure of the planted record, written from its fields: the hint the restart builds is compared with
+    // the record and not with the restart's own projection of it.
+    let read = Target {
+        generation: shard.generation,
+        owner: shard.owner,
+        attempts: shard.attempts,
+    };
+    for state in marked_states(&record()) {
+        let row = state.name;
+        let setup = state.directory();
+        let mut volume = volume_record();
+        if !state.enrolled {
+            volume.pairs.clear();
+        }
+        let store = created(shard, |shared| store(shared, volume));
+        let refused = match state.fresh_records(&setup) {
+            None => single_reach_restart_refused(row, &setup, &store, &setup.lock),
+            Some(local) => single_reach_restart_refused(row, &setup, &store, &local),
+        };
+        assert_eq!(
+            (refused.check, refused.recovery),
+            (SingleReachCheck::Local(state.refusal), Some(read)),
+            "{row}"
+        );
     }
 }
 
@@ -2028,7 +2885,7 @@ fn reached(run: impl FnOnce()) -> Vec<RecordStep> {
 }
 
 /// The durable replacement's steps, which a write of the local record takes.
-const WRITE: [RecordStep; 7] = [
+pub(super) const WRITE: [RecordStep; 7] = [
     RecordStep::Create,
     RecordStep::Write,
     RecordStep::FileSync,
@@ -2996,39 +3853,6 @@ fn a_fresh_preparation_under_another_key_refuses_before_any_write() {
     );
 }
 
-/// A release whose marker unlink succeeds and whose directory sync fails returns `DurableWrite`, which
-/// `Fresh::run` reports as `Check::Release` with a flip request. The RetainedRefusal rule keeps the retention
-/// behind a refusal that requests a flip, so the release records the marker again and the restart local-record
-/// read still refuses with `Retained`; when the marker cannot be recorded again, the local record is removed and
-/// that read refuses with `Absent`.
-#[test]
-fn a_release_that_fails_at_the_directory_sync_keeps_the_retention() {
-    use crate::failover::fresh::LocalRecords;
-    use crate::failover::restart::LocalSource;
-    for (rerecord, restart) in [(None, Local::Retained), (Some(libc::EIO), Local::Absent)] {
-        let setup = Setup::new();
-        let mut local = fresh_records(&setup);
-        local.retain_refusal(&record()).unwrap();
-        assert_eq!(local.local(), Err(Local::Retained));
-        let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
-        outcomes.extend(rerecord.map(|errno| (RecordStep::Create, Scripted::Errno(errno))));
-        SCRIPT.set(Some(Script {
-            outcomes,
-            reached: vec![],
-            observe: Box::new(|_| {}),
-        }));
-        let released = local.release_refusal(&record());
-        let script = SCRIPT.take().unwrap();
-        assert!(script.outcomes.is_empty(), "{rerecord:?}");
-        assert_eq!(released, Err(AdmissionError::DurableWrite), "{rerecord:?}");
-        assert_eq!(
-            local.local(),
-            Err(restart),
-            "a failed release left the attachment unretained"
-        );
-    }
-}
-
 /// The standby's persist writes the record it returns on every call. It keeps the key and host ID of a valid
 /// record of the assignment's binding and key, and draws a record over an absent file, a sector that fails
 /// decoding and a record bound to another attachment; a retry keeps the record the first call wrote. A key other
@@ -3898,6 +4722,56 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             );
             assert_eq!(local.held(&own), Ok(false), "{at}");
         }
+    }
+    for through_the_lock in [false, true] {
+        let at = format!("an entry gone ahead of the unlink, through the lock: {through_the_lock}");
+        local.hold(&own).unwrap();
+        fs::write(&path, planted).unwrap();
+        let mut gone = Some(path.clone());
+        SCRIPT.set(Some(Script {
+            outcomes: vec![],
+            reached: vec![],
+            observe: Box::new(move |step| {
+                if step == RecordStep::Unlink
+                    && let Some(gone) = gone.take()
+                {
+                    fs::remove_file(gone).unwrap();
+                }
+            }),
+        }));
+        let released = match through_the_lock {
+            true => setup.lock.release_held(&own),
+            false => local.release_hold(&own),
+        };
+        let script = SCRIPT.take().unwrap();
+        let steps: Vec<_> = script
+            .reached
+            .into_iter()
+            .map(|reached| reached.0)
+            .collect();
+        assert_eq!(released, Err(AdmissionError::DurableWrite), "{at}");
+        assert_eq!(hold_files(&setup), 1, "{at}: the hold stands");
+        assert_eq!(
+            LocalRecord::decode(&fs::read(&path).unwrap()),
+            Ok(own.clone()),
+            "{at}: the release wrote the hold back with its record"
+        );
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600, "{at}");
+        let unlinked = [
+            RecordStep::Probe,
+            RecordStep::DirectoryOpen,
+            RecordStep::Unlink,
+            RecordStep::Probe,
+        ];
+        assert_eq!(
+            steps,
+            [&unlinked[..], &WRITE[..]].concat(),
+            "{at}: the kernel's unlink finds no entry, the probe reads the name absent, and the write-back runs"
+        );
+        assert_eq!(local.held(&own), Ok(true), "{at}");
+        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+        assert_eq!(setup.lock.release_held(&own), Ok(()), "{at}");
+        assert_eq!(local.held(&own), Ok(false), "{at}");
     }
     // If the staged write-back fails before its rename, the exclusively created hold remains at the hold path; if it
     // fails after the rename, the renamed hold remains there.
@@ -4968,9 +5842,8 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
         "the restart's store requests and device commands"
     );
     assert_eq!(
-        steps,
-        [&WRITE[..], &WRITE[..], &REMOVAL[..]].concat(),
-        "the local record's write, the marker's write and the marker's removal, and no step of the restart"
+        steps, WRITE,
+        "the local record's write, and no step of the restart"
     );
 }
 
@@ -5344,12 +6217,12 @@ fn the_directory_check_refuses_a_held_directory_whose_own_descriptor_reads_a_ser
         .expect("premise: the held directory's descriptor number");
     let checked = |answer: Option<Result<super::local_fs::Magic, i32>>| {
         HELD_TYPE.set(answer.map(|answer| (held, answer)));
-        super::binder::STAND_IN_TYPE.set(Some(held_reads));
+        let reader = StandInType::set(held_reads);
         let checked = (
             super::authority_directory(&setup.state),
             setup.lock.check_authority_directory(),
         );
-        super::binder::STAND_IN_TYPE.set(None);
+        drop(reader);
         HELD_TYPE.set(None);
         checked
     };
@@ -5385,9 +6258,9 @@ fn a_retention_behind_a_held_directory_of_a_served_or_unread_type_removes_the_lo
         .expect("premise: the held directory's descriptor number");
     let runs = [Ok(libc::FUSE_SUPER_MAGIC), Err(libc::EIO)].map(|answer| {
         HELD_TYPE.set(Some((held, answer)));
-        super::binder::STAND_IN_TYPE.set(Some(held_reads));
+        let reader = StandInType::set(held_reads);
         let run = cleanup_run(&setup, &locked_record, Some(&stored), vec![]);
-        super::binder::STAND_IN_TYPE.set(None);
+        drop(reader);
         HELD_TYPE.set(None);
         let left = fs::symlink_metadata(&locked_record)
             .err()
@@ -5433,27 +6306,35 @@ fn directory_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::
 /// While `Typed` lives, [`directory_reads`] gives its answer for each descriptor of one directory on the calling
 /// thread, and every other descriptor reads its own type.
 #[must_use]
-pub(crate) struct Typed(std::marker::PhantomData<*const ()>);
+pub(crate) struct Typed(StandInType);
 
 impl Typed {
     pub(crate) fn new(dir: &Path, answer: TypeAnswer) -> Self {
         let meta = fs::metadata(dir).unwrap();
+        let reader = StandInType::set(directory_reads);
         DIRECTORY_TYPE.set(Some(((meta.dev(), meta.ino()), answer)));
-        super::binder::STAND_IN_TYPE.set(Some(directory_reads));
-        Self(std::marker::PhantomData)
+        Self(reader)
     }
 }
 
 impl Drop for Typed {
     fn drop(&mut self) {
-        super::binder::STAND_IN_TYPE.set(None);
         DIRECTORY_TYPE.set(None);
     }
 }
 
+#[test]
+#[should_panic(expected = "a thread holds one stand-in type reader at a time")]
+fn a_second_stand_in_type_reader_on_one_thread_is_refused() {
+    let _first = StandInType::set(directory_reads);
+    let _second = Typed::new(Path::new("/"), Ok(libc::XFS_SUPER_MAGIC));
+}
+
 /// [`directory_reads`] substitutes `FUSE_SUPER_MAGIC` or `EIO` for a descriptor of one private state directory.
 /// `OwnerLock::acquire` returns `PermissionDenied` for either substitution and leaves the directory empty, and
-/// takes the lock where the descriptor reads its real type.
+/// takes the lock where the descriptor reads its real type. Where the descriptor reads `TMPFS_MAGIC` it takes the
+/// lock and makes the lock's entry: `HeldDirectory::is_local` admits `tmpfs`, which `check_authority_directory`
+/// refuses.
 #[test]
 fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_its_lock_entry() {
     let owner = fs::metadata("/proc/self").unwrap().uid();
@@ -5461,11 +6342,11 @@ fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_i
     let meta = fs::metadata(&state).unwrap();
     let acquired = |answer: Option<TypeAnswer>| {
         DIRECTORY_TYPE.set(answer.map(|answer| ((meta.dev(), meta.ino()), answer)));
-        super::binder::STAND_IN_TYPE.set(Some(directory_reads));
+        let reader = StandInType::set(directory_reads);
         let acquired = OwnerLock::acquire(&state)
             .map(drop)
             .map_err(|error| error.kind());
-        super::binder::STAND_IN_TYPE.set(None);
+        drop(reader);
         DIRECTORY_TYPE.set(None);
         let listed: Vec<_> = fs::read_dir(&state)
             .unwrap()
@@ -5473,9 +6354,12 @@ fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_i
             .collect();
         (acquired, listed)
     };
+    // The rows share the directory: the tmpfs row stands ahead of the own-type row, so the entry it lists is
+    // the one its own acquisition made.
     let outcomes = [
         acquired(Some(Ok(libc::FUSE_SUPER_MAGIC))),
         acquired(Some(Err(libc::EIO))),
+        acquired(Some(Ok(libc::TMPFS_MAGIC))),
         acquired(None),
     ];
     fs::remove_dir_all(&state).unwrap();
@@ -5484,10 +6368,11 @@ fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_i
         [
             (Err(std::io::ErrorKind::PermissionDenied), vec![]),
             (Err(std::io::ErrorKind::PermissionDenied), vec![]),
+            (Ok(()), vec!["bind.lock".to_owned()]),
             (Ok(()), vec!["bind.lock".to_owned()])
         ],
         "(the acquisition, the state directory's entries) with the held directory read as FUSE, as a failed read, \
-         and as its own type"
+         as tmpfs, and as its own type"
     );
 }
 
@@ -5509,6 +6394,39 @@ fn the_authority_rule_refuses_a_state_directory_whose_owner_reads_as_the_overflo
         [(Ok(owner), Ok(owner)), (refused, refused)],
         "(authority_directory, check_authority_directory) with the overflow user ID no file carries, then with \
          the state directory's owner"
+    );
+}
+
+#[test]
+fn the_authority_rule_refuses_an_ancestor_whose_owner_reads_as_the_overflow_user_id() {
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let root = fs::symlink_metadata("/").unwrap();
+    assert_eq!(
+        root.uid(),
+        0,
+        "the premise: root owns /, an ancestor of the state directory"
+    );
+    if owner == 0 {
+        super::fixture::not_run(
+            "under root the state directory's own owner reads as the overflow user ID 0, so the walk of its ancestors decides nothing",
+        );
+        return;
+    }
+    let judged = |overflow: u32| {
+        let _overflow =
+            super::fixture::StandInOverflow::holding(&setup.root, &format!("{overflow}\n"));
+        (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        )
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [judged(u32::MAX), judged(0)],
+        [(Ok(owner), Ok(owner)), (refused, refused)],
+        "(authority_directory, check_authority_directory) of a state directory of another user than root, with \
+         the overflow user ID no file carries, then with 0, the owner of / above it"
     );
 }
 
@@ -5712,10 +6630,10 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
  {
     use std::os::unix::fs::DirBuilderExt;
     let owner = fs::metadata("/proc/self").unwrap().uid();
-    let mut elsewhere = Setup::new();
-    drop(elsewhere.stand_in.take());
+    let elsewhere = Setup::new();
     let name = elsewhere.state.file_name().unwrap().to_owned();
-    let base = PathBuf::from(format!("/run/user/{owner}")).join(&name);
+    let own = elsewhere.parent.file_name().unwrap();
+    let base = PathBuf::from(format!("/run/user/{owner}")).join(own);
     if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&base) {
         use std::io::Write;
         let _written = writeln!(
@@ -6444,8 +7362,7 @@ impl StandIn {
 /// The lock's record reads, writes and removals act in the directory the lock holds. Each row re-points the state
 /// path at a stand-in once the directory check has passed and ahead of the act. A retention writes its marker in
 /// the locked directory and leaves the stand-in empty, so a restart on the restored path reads the attachment as
-/// retained. A release removes the locked directory's marker and leaves the stand-in's entry, a marker of the same
-/// name or none. A read of the local record returns the locked directory's record, not the stand-in's.
+/// retained. A local record read returns the locked directory's record.
 #[test]
 fn a_state_path_re_pointed_behind_the_directory_check_leaves_each_record_act_in_the_locked_directory()
  {
@@ -6473,42 +7390,6 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_each_record_act_in_
             Err(Local::Retained),
             "{row}: a restart on the restored path reads the retention"
         );
-
-        for matching in [true, false] {
-            let setup = Setup::new();
-            fresh_records(&setup).retain_refusal(&record()).unwrap();
-            let stand_in = StandIn::new(&setup, link);
-            if matching {
-                private(
-                    &stand_in.stand_in.join(&marker),
-                    &fs::read(setup.state.join(&marker)).unwrap(),
-                );
-            }
-            let ahead = stand_in.behind_the_check();
-            let released = fresh_records(&setup).release_refusal(&record());
-            drop(ahead);
-            let planted = stand_in.names();
-            let locked = fs::symlink_metadata(stand_in.aside.join(&marker))
-                .err()
-                .map(|error| error.kind());
-            stand_in.restore();
-            assert_eq!(released, Ok(()), "{row}, {matching}");
-            assert_eq!(
-                locked,
-                Some(io::ErrorKind::NotFound),
-                "{row}, {matching}: the locked directory's marker is removed"
-            );
-            assert_eq!(
-                planted,
-                if matching {
-                    vec![marker.clone()]
-                } else {
-                    vec![]
-                },
-                "{row}, {matching}: the stand-in keeps its entries"
-            );
-            assert_eq!(setup.lock.local(), Ok(record()), "{row}, {matching}");
-        }
 
         let setup = Setup::new();
         let stand_in = StandIn::new(&setup, link);
@@ -6602,8 +7483,7 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_the_hold_s_acts_in_
 /// A removal counts an absent record as removed only behind a sync of the locked directory, and an open or sync
 /// of that directory that fails refuses with `DurableWrite` whatever its errno. The retention rows fail the
 /// directory check through the directory's mode, so the retention's own error is `StateDirectory` and the cleanup's
-/// is `DurableWrite`. A release whose marker is absent and whose sync fails records the marker again, as a release
-/// that fails behind its unlink does.
+/// is `DurableWrite`.
 #[test]
 fn a_removal_counts_an_absent_record_as_removed_only_behind_a_sync_of_the_locked_directory() {
     use crate::failover::fresh::LocalRecords;
@@ -6641,34 +7521,6 @@ fn a_removal_counts_an_absent_record_as_removed_only_behind_a_sync_of_the_locked
             "{step:?}: the retry, with the record absent, reaches the sync"
         );
     }
-
-    let setup = Setup::new();
-    let mut local = fresh_records(&setup);
-    assert_eq!(
-        scripted(vec![], || local.release_refusal(&record())),
-        (Ok(()), REMOVAL.to_vec()),
-        "an absent marker counts as released behind the sync"
-    );
-    let (released, _) = scripted(
-        vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
-        || local.release_refusal(&record()),
-    );
-    assert_eq!(
-        (released, local.local()),
-        (Err(AdmissionError::DurableWrite), Err(Local::Retained)),
-        "an absent marker whose directory sync fails"
-    );
-    let (released, _) = scripted(
-        vec![(RecordStep::DirectoryOpen, Scripted::Errno(libc::ENOENT))],
-        || local.release_refusal(&record()),
-    );
-    assert_eq!(
-        (released, local.local()),
-        (Err(AdmissionError::DurableWrite), Err(Local::Retained)),
-        "ENOENT at the directory open behind the marker's unlink"
-    );
-    assert_eq!(local.release_refusal(&record()), Ok(()));
-    assert_eq!(local.local(), Ok(record()));
 }
 
 /// The lock reads the mappings record of the directory it holds. The state path is re-pointed, as a link and as a
@@ -6993,8 +7845,7 @@ fn a_lost_authority_record_behind_a_simulated_e_0_commit_refuses_the_connect_and
 /// The type override uses the state directory's device and inode so both checks see the same file system type.
 #[test]
 fn both_state_directory_checks_refuse_a_tmpfs_and_a_ramfs_state_directory() {
-    let mut setup = Setup::new();
-    drop(setup.stand_in.take());
+    let setup = Setup::new();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let checked = |answer: TypeAnswer| {
         let _typed = Typed::new(&setup.state, answer);
@@ -7051,9 +7902,9 @@ fn the_path_rule_refuses_a_state_directory_replaced_between_its_check_and_its_op
     let swapped = |put: Put| {
         let at = (meta.dev(), meta.ino());
         SWAP.set(Some((at, setup.state.clone(), aside.clone(), put)));
-        super::binder::STAND_IN_TYPE.set(Some(swapping_reads));
+        let reader = StandInType::set(swapping_reads);
         let swapped = super::authority_directory(&setup.state);
-        super::binder::STAND_IN_TYPE.set(None);
+        drop(reader);
         assert!(
             SWAP.take().is_none(),
             "premise: the walk read the state directory's type"
@@ -7103,51 +7954,57 @@ fn swapping_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::l
     super::local_fs::type_of(file)
 }
 
-type Counted = ((u64, u64), usize, usize);
+/// The device and inode of a directory, whether a type read of it outside the walk fails, and the number of
+/// such reads so far.
+type Own = ((u64, u64), bool, usize);
 
 thread_local! {
-    static COUNTED: std::cell::Cell<Option<Counted>> = const { std::cell::Cell::new(None) };
+    static OWN: std::cell::Cell<Option<Own>> = const { std::cell::Cell::new(None) };
+    static WALKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn counted_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+/// The test's `OPENED` hook sets `WALKED`, marking the next `own_reads` call as a walk read. `own_reads` counts
+/// every other type read of the tracked directory and returns `EIO` for those reads when `fails` is true.
+fn own_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    let walked = WALKED.replace(false);
     let meta = fs::File::from(file.try_clone_to_owned()?).metadata()?;
-    match COUNTED.get() {
-        Some((at, seen, failing)) if at == (meta.dev(), meta.ino()) => {
-            COUNTED.set(Some((at, seen + 1, failing)));
-            match seen + 1 == failing {
-                true => Err(std::io::Error::from_raw_os_error(libc::EIO)),
-                false => Ok(libc::XFS_SUPER_MAGIC),
-            }
-        }
-        _ => super::local_fs::type_of(file),
+    let Some((at, fails, seen)) = OWN.get().filter(|(at, ..)| *at == (meta.dev(), meta.ino()))
+    else {
+        return super::local_fs::type_of(file);
+    };
+    if walked {
+        return Ok(libc::XFS_SUPER_MAGIC);
+    }
+    OWN.set(Some((at, fails, seen + 1)));
+    match fails {
+        true => Err(std::io::Error::from_raw_os_error(libc::EIO)),
+        false => Ok(libc::XFS_SUPER_MAGIC),
     }
 }
 
 #[test]
 fn the_path_rule_refuses_a_failed_type_read_of_the_descriptor_it_opened() {
-    let mut setup = Setup::new();
-    drop(setup.stand_in.take());
+    let setup = Setup::new();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let meta = fs::metadata(&setup.state).unwrap();
-    let judged = |failing: usize| {
-        COUNTED.set(Some(((meta.dev(), meta.ino()), 0, failing)));
-        super::binder::STAND_IN_TYPE.set(Some(counted_reads));
+    let judged = |fails: bool| {
+        OWN.set(Some(((meta.dev(), meta.ino()), fails, 0)));
+        super::binder::OPENED.set(Some(Box::new(|_: &Path| WALKED.set(true))));
+        let reader = StandInType::set(own_reads);
         let judged = super::authority_directory(&setup.state);
-        super::binder::STAND_IN_TYPE.set(None);
-        let seen = COUNTED.take().map(|(_, seen, _)| seen);
+        drop(reader);
+        super::binder::OPENED.set(None);
+        let seen = OWN.take().map(|(_, _, seen)| seen);
         (judged, seen)
     };
-    let (admitted, reads) = judged(usize::MAX);
-    assert_eq!(admitted, Ok(owner), "premise: every read answered XFS");
-    let reads = reads.expect("premise: the counter stood");
-    assert!(
-        reads >= 2,
-        "premise: the walk and the opened descriptor read the type"
-    );
     assert_eq!(
-        judged(reads),
-        (Err(AdmissionError::StateDirectory), Some(reads)),
-        "(the path rule, the reads seen) with the last read, the opened descriptor's, failed"
+        [judged(false), judged(true)],
+        [
+            (Ok(owner), Some(1)),
+            (Err(AdmissionError::StateDirectory), Some(1))
+        ],
+        "(the path rule, the type reads of the state directory outside the walk) with every read answered \
+         XFS, then with that read failed"
     );
 }
 
@@ -7165,8 +8022,7 @@ fn held_tmpfs_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super:
 
 #[test]
 fn the_held_check_refuses_a_tmpfs_type_its_own_descriptor_reads_behind_a_path_that_reads_xfs() {
-    let mut setup = Setup::new();
-    drop(setup.stand_in.take());
+    let setup = Setup::new();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let held = setup
         .lock
@@ -7176,12 +8032,12 @@ fn the_held_check_refuses_a_tmpfs_type_its_own_descriptor_reads_behind_a_path_th
         .and_then(|number| number.to_str()?.parse::<i32>().ok())
         .expect("premise: the held directory's descriptor number");
     HELD_TMPFS.set(Some(held));
-    super::binder::STAND_IN_TYPE.set(Some(held_tmpfs_reads));
+    let reader = StandInType::set(held_tmpfs_reads);
     let checked = (
         super::authority_directory(&setup.state),
         setup.lock.check_authority_directory(),
     );
-    super::binder::STAND_IN_TYPE.set(None);
+    drop(reader);
     HELD_TMPFS.set(None);
     assert_eq!(
         checked,
@@ -7193,8 +8049,7 @@ fn the_held_check_refuses_a_tmpfs_type_its_own_descriptor_reads_behind_a_path_th
 #[test]
 fn an_unread_overflow_user_id_refuses_ahead_of_the_type_rule_in_both_checks() {
     use super::fixture::StandInOverflow;
-    let mut setup = Setup::new();
-    drop(setup.stand_in.take());
+    let setup = Setup::new();
     let judged = |overflow: StandInOverflow| {
         let typed = Typed::new(&setup.state, Ok(libc::TMPFS_MAGIC));
         let judged = (

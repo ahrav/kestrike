@@ -227,7 +227,7 @@ impl<'a> Run<'a> {
 
     /// `env_with` is the run's environment with `settings` set.
     pub(super) fn env_with(&self, settings: &[(&str, &OsStr)]) -> Environ {
-        let mut env = self.inputs.env().clone();
+        let mut env = self.inputs.given().clone();
         for (name, value) in settings {
             set(&mut env, name, value.to_os_string());
         }

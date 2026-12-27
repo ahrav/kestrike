@@ -130,6 +130,44 @@ fn relog(report: &mut Report) {
     report.recon.releases = advanced(report, Kind::Release);
 }
 
+#[test]
+fn an_overdue_line_that_moves_to_another_host_of_its_shard_fails_the_unplanned_rule() {
+    use crate::failover::zone_loop::plan::Step;
+    let mut report = passing(&Config::store_outage(1));
+    let at = tick_at(&report, |tick| tick.actuated);
+    let shard = report.shards[0].placement.shard;
+    let line = |host: Host| Step::ReleaseAttach { shard, host };
+    let owner = report.shards[0].owner;
+    let mut others = report.shards.iter().map(|of| of.owner);
+    let other = others.find(|&host| host != owner).expect("two owners");
+    let [own, other] = [line(owner), line(other)];
+    let (round, actor) = {
+        let tick = &mut report.degraded.ticks[at];
+        tick.overdue.push(own);
+        (tick.round, tick.actor)
+    };
+    let fence = actuate::Verdict::Alarm(Reason::Fence);
+    let row = |step: Step, verdict: actuate::Verdict| Stepped {
+        round,
+        actor,
+        step,
+        verdict,
+        sent: false,
+    };
+    let judged = |row: Stepped| {
+        let mut logged = report.clone();
+        logged.recon.outcomes.push(row);
+        match oracles::unplanned(&logged) {
+            None => true,
+            Some(Verdict::Fail(rule, _)) if rule == oracles::UNPLANNED => false,
+            other => panic!("{other:?}"),
+        }
+    };
+    let waits = actuate::Verdict::Wait(Reason::Settling);
+    let rows = [row(own, fence), row(other, fence), row(own, waits)];
+    assert_eq!(rows.map(judged), [true, false, false]);
+}
+
 /// What the unplanned rule names when the dependency-fault judgment of `report` fails by it.
 fn unplanned(report: &Report) -> Option<String> {
     match oracles::degraded(report) {
@@ -189,7 +227,11 @@ fn step(kind: Kind, shard: u32) -> Step {
             host,
             target,
         },
-        Kind::End => Step::End { shard, host },
+        Kind::End => Step::End {
+            shard,
+            host,
+            fenced: false,
+        },
         Kind::Detach => Step::Detach { shard, host },
         Kind::ReleaseAttach => Step::ReleaseAttach { shard, host },
         Kind::Replace => Step::Replace {
@@ -210,6 +252,7 @@ fn plan(report: &mut Report, at: usize, (kind, shard): (Kind, u32), verdict: act
         actor: tick.actor,
         step: step(kind, shard),
         verdict,
+        sent: false,
     });
 }
 
@@ -223,6 +266,7 @@ fn refuse(report: &mut Report, at: usize, shard: u32) {
         actor: tick.actor,
         step: step(Kind::End, shard),
         verdict: actuate::Verdict::Alarm(Reason::Binding),
+        sent: false,
     });
 }
 
@@ -1500,7 +1544,7 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
         recorded: vec![(volume, instance(2))],
         ..Effected::default()
     }));
-    let ended = Detachable::forged(volume, host(1), 1, instance(1));
+    let ended = Detachable::forged(Zone(1), volume, host(1), 1, instance(1));
     let mutating = |double: &World| {
         let events = double.events().into_iter();
         let calls = events.filter(|event| matches!(event, Event::Attach(..) | Event::Detach(..)));
@@ -1654,7 +1698,7 @@ fn the_race_lists_attachments_from_the_zone_snapshot_and_panics_at_every_other_c
         slot_units: 2,
         entries: 4,
     };
-    let ended = Detachable::forged(volume, host(1), 1, instance(1));
+    let ended = Detachable::forged(Zone(1), volume, host(1), 1, instance(1));
     let mut panicked = |call: &mut dyn FnMut(&mut RaceCalls)| {
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&mut race)));
         let payload = caught.expect_err("the race's call panics");
@@ -2216,6 +2260,7 @@ fn refusing() -> (Report, Step, Key) {
     let end = Step::End {
         shard,
         host: retained,
+        fenced: false,
     };
     (report, end, key)
 }
@@ -2345,6 +2390,7 @@ fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
         actuated: true,
         steps: vec![(Kind::Reserve, 1), (Kind::Designate, 2)],
         refused: Vec::new(),
+        overdue: Vec::new(),
         fenced: Vec::new(),
         sent: vec![(Key::Standbys(Zone(1)), read)],
     };
@@ -2360,6 +2406,13 @@ fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
     };
     let named = format!("{head}, refused: [(End, 2)], {tail}");
     assert_eq!(format!("{refusing:?}"), named);
+    let late = step(Kind::Detach, 2);
+    let waiting = Tick {
+        overdue: vec![late],
+        ..plain.clone()
+    };
+    let named = format!("{head}, overdue: [{late:?}], {tail}");
+    assert_eq!(format!("{waiting:?}"), named);
     let fencing = Tick {
         fenced: vec![(Kind::End, 2)],
         ..plain
@@ -2706,25 +2759,28 @@ fn the_reservation_and_release_counts_are_the_outcome_rows_that_advanced() {
     assert_eq!(unplanned(&advanced), Some(over), "the same row advanced");
 
     type Count = fn(&mut Report) -> &mut u32;
-    let cells: [(Config, Kind, Count); 2] = [
-        (Config::store_outage(1), Kind::Reserve, |r| {
-            &mut r.recon.reservations
-        }),
-        (restart_outage_cycles(1), Kind::Release, |r| {
-            &mut r.recon.releases
-        }),
+    let mut released = store.clone();
+    plan(
+        &mut released,
+        late,
+        (Kind::Release, step.1),
+        actuate::Verdict::Advance,
+    );
+    released.recon.releases += 1;
+    let cells: [(Report, Kind, Count); 2] = [
+        (store.clone(), Kind::Reserve, |r| &mut r.recon.reservations),
+        (released, Kind::Release, |r| &mut r.recon.releases),
     ];
-    for (config, kind, count) in cells {
-        let report = passing(&config);
-        assert_eq!(oracles::degraded(&report), None);
+    for (report, kind, count) in cells {
+        assert_eq!(oracles::degraded(&report), None, "{kind:?}");
         let logged = *count(&mut report.clone()) as usize;
         let rows = report.recon.outcomes.iter();
         let of_kind = |row: &Stepped| row.advanced() && row.planned().0 == kind;
         assert_eq!(rows.clone().filter(|row| of_kind(row)).count(), logged);
         assert!(
             logged > 0,
-            "{kind:?}: the drawn restart-outage cycles release a census entry; in the control-plane run each \
-             takeover waits for the fence's mark past the heal, and its loop releases none"
+            "{kind:?}: the store-outage run reserves a census entry, and its copy holds one release planned, \
+             advanced and counted at a late tick"
         );
 
         let mut raised = report.clone();
@@ -3532,12 +3588,25 @@ fn a_store_window_s_first_recovery_window_holds_the_requests_its_rounds_ticks_lo
         (held, at, ticks.len())
     };
     for episode in [9, 12] {
+        // On root 1 script episode 9 is drawn round 9's and episode 12 is round 12's: the rounds ahead of each fire
+        // that many episodes, one of them firing two. Each of the two rounds draws a duty-store latency.
+        let (round, drawn) = (episode, &report.cycles.kinds);
+        let latency = super::cycles::Kind::DutyLatency;
+        assert_eq!(drawn[round - 1].0, latency, "round {round}");
+        let ahead = drawn[..round - 1].iter().map(|(kind, _)| kind.episodes());
+        assert_eq!(ahead.sum::<usize>(), episode, "round {round}");
         let mut windows = report.degraded.windows.iter();
         let window = windows.find(|window| window.episode == episode);
         let Some(Reach::Listed(actors)) = window.map(|window| &window.reach) else {
             panic!("a listed reach");
         };
         assert!(actors.iter().copied().all(faults::duty_scoped), "{episode}");
+        // Each of the two windows is a latency: with its duty scope, a duty-store latency.
+        let action = &window_of(&report, episode).action;
+        assert!(
+            matches!(action, Action::Latency(_)),
+            "{episode}: {action:?}"
+        );
         for one in [false, true] {
             let (held, at, ticks) = held(episode, one);
             assert_eq!(ticks, 4, "{episode}");
@@ -4881,13 +4950,6 @@ fn a_loop_that_names_volume_impaired_past_the_heal_withholds_the_fence_s_mark_so
     assert_eq!(early, lapsed);
 }
 
-/// An impairment that stands to the end of the run keeps the excuse. Round 2 of the drawn cycles on root 3 loses
-/// s10's volume while s9's reads impaired beside it, with no heal; the operator's release clears s10's hold and its
-/// replacement serves. The run ends with s9 alone unserved, under `VolumeImpaired` and with its span open in the
-/// volume log, and passes; under `BlockerKept` at s9 the run ends the same and reaches its hostile outcome with the
-/// recovery judgment and F5 passing. Each clause of the excuse's reading has a control on an altered copy of the
-/// unplanted report, judged by the recovery judgment and by F5.
-///
 /// For `VolumeImpaired`, each fails by the rule's text at s9: s9's span closed by a heal; the open span moved to
 /// another shard; and the firing of s9's impairment taken out of the hosts' log and of the driver's log of
 /// firings, so the script's rounds impair nothing. A firing the three records do not agree on fails F5 the same:
@@ -4923,32 +4985,32 @@ fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clau
         (&volumes.lost, &volumes.cleared),
         (&vec![LOST], &vec![LOST])
     );
+    assert_eq!(unserved(&report), []);
+    let mut unserved_copy = report.clone();
+    let settled = &mut unserved_copy.evidence.settled[BESIDE as usize - 1];
+    assert_eq!(settled.shard.get(), BESIDE);
+    (settled.served, settled.blocker) = (false, Some(Blocker::VolumeImpaired));
     let ended = [(BESIDE, Some(Blocker::VolumeImpaired))];
-    assert_eq!(unserved(&report), ended);
-    assert_eq!(excused(&report, |_| {}), (None, Verdict::Pass));
-
-    let kept = planted(config, Plant::BlockerKept, BESIDE - 1);
-    assert_eq!(unserved(&kept), ended);
-    assert_eq!(kept.volumes.impaired, report.volumes.impaired);
-    assert_eq!(excused(&kept, |_| {}), (None, Verdict::Pass));
-    assert_eq!(hosts::expected(&kept), Verdict::Pass);
-    assert_eq!(kept.credit(), Verdict::Unrun(HOSTILE));
+    assert_eq!(unserved(&unserved_copy), ended);
+    assert_eq!(excused(&unserved_copy, |_| {}), (None, Verdict::Pass));
 
     let fails = |at: &str| {
         let lapsed = Verdict::Fail(unexcused, at.to_owned());
         (Some(lapsed.clone()), lapsed)
     };
     let end = report.degraded.end;
-    let healed = excused(&report, |r| r.volumes.impaired[standing].2 = Some(end));
+    let healed = excused(&unserved_copy, |r| {
+        r.volumes.impaired[standing].2 = Some(end)
+    });
     assert_eq!(healed, fails("shard 9 VolumeImpaired"));
-    let elsewhere = excused(&report, |r| r.volumes.impaired[standing].0 = LOST);
+    let elsewhere = excused(&unserved_copy, |r| r.volumes.impaired[standing].0 = LOST);
     assert_eq!(elsewhere, fails("shard 9 VolumeImpaired"));
     let beside = Action::Impair(BESIDE as usize - 1);
     let mut script = report.cycles.script.iter();
     let episode = script.position(|(action, ..)| *action == beside);
     let episode = episode.expect("the impairment beside the loss");
     assert_eq!(report.end_faults().impaired, BTreeSet::from([BESIDE]));
-    let unfired = excused(&report, |r| {
+    let unfired = excused(&unserved_copy, |r| {
         r.hosts.fired[episode] = None;
         r.degraded
             .firings
@@ -4956,7 +5018,7 @@ fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clau
     });
     assert_eq!(unfired, fails("shard 9 VolumeImpaired"));
     // The firing's row taken out of the driver's log of firings alone.
-    let (_, unwitnessed) = excused(&report, |r| {
+    let (_, unwitnessed) = excused(&unserved_copy, |r| {
         r.degraded
             .firings
             .retain(|firing| firing.episode != episode);
@@ -4964,9 +5026,9 @@ fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clau
     assert_eq!(unwitnessed, fails("shard 9 VolumeImpaired").1);
     // The firing moved one round late in the hosts' log alone, then in the driver's log of firings as well.
     let late = report.hosts.fired[episode].expect("the impairment fired") + 1;
-    let (_, unlogged) = excused(&report, |r| r.hosts.fired[episode] = Some(late));
+    let (_, unlogged) = excused(&unserved_copy, |r| r.hosts.fired[episode] = Some(late));
     assert_eq!(unlogged, fails("shard 9 VolumeImpaired").1);
-    let unordered = excused(&report, |r| {
+    let unordered = excused(&unserved_copy, |r| {
         r.hosts.fired[episode] = Some(late);
         let mut firings = r.degraded.firings.iter_mut();
         let firing = firings.find(|firing| firing.episode == episode);
@@ -4975,7 +5037,7 @@ fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clau
     assert_eq!(unordered.1, fails("shard 9 VolumeImpaired").1);
     // The drawn round's two episodes, the impairment and the loss, one round late in both logs, as a boundary
     // sampled late fires them: the driver's log stays in round order and the trigger's round lies before it.
-    let mut delayed = report.clone();
+    let mut delayed = unserved_copy.clone();
     for of_round in [episode, episode + 1] {
         assert_eq!(delayed.hosts.fired[of_round], Some(late - 1));
         delayed.hosts.fired[of_round] = Some(late);

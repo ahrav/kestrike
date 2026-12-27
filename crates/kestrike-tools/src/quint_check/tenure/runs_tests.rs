@@ -68,16 +68,18 @@ fn count(n: usize) -> Value {
     Value::Integer(Integer::from(n))
 }
 
-fn recipes() -> [(&'static str, &'static [String]); 16] {
+fn recipes() -> [(&'static str, &'static [String]); 18] {
     [
         ("DEVICE_FAIL_RERUN", &DEVICE_FAIL_RERUN),
         ("FRESH_H1", &FRESH_H1),
         ("CHAIN", &CHAIN),
         ("INTERRUPTED", &INTERRUPTED),
+        ("INTERRUPTED_ALONE", &INTERRUPTED_ALONE),
         ("THREE_HOP", &THREE_HOP),
         ("PAUSED_SUCCESSOR", &PAUSED_SUCCESSOR),
         ("REUSED_KEY", &REUSED_KEY),
         ("UNKNOWN_RESTART", &UNKNOWN_RESTART),
+        ("UNKNOWN_RESTART_ALONE", &UNKNOWN_RESTART_ALONE),
         ("CRASHED_RESTART", &CRASHED_RESTART),
         ("REGISTERED_CRASH_RESTART", &REGISTERED_CRASH_RESTART),
         ("ARM_BUMP_UNKNOWN_RERUN", &ARM_BUMP_UNKNOWN_RERUN),
@@ -112,7 +114,7 @@ fn replacements() -> [(&'static str, Replacement); 9] {
 }
 
 #[test]
-fn the_recording_holds_the_36_names_in_order_and_the_counts_of_its_tables() {
+fn the_recording_holds_the_38_names_in_order_and_the_counts_of_its_tables() {
     let names: Vec<&str> = VALUES.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
         names,
@@ -123,6 +125,7 @@ fn the_recording_holds_the_36_names_in_order_and_the_counts_of_its_tables() {
             "FRESH_H1",
             "CHAIN",
             "INTERRUPTED",
+            "INTERRUPTED_ALONE",
             "THREE_HOP",
             "PAUSED_SUCCESSOR",
             "REUSED_KEY",
@@ -130,6 +133,7 @@ fn the_recording_holds_the_36_names_in_order_and_the_counts_of_its_tables() {
             "RUN_MUTATIONS",
             "REUSED_KEY_CONTROLS",
             "UNKNOWN_RESTART",
+            "UNKNOWN_RESTART_ALONE",
             "CRASHED_RESTART",
             "REGISTERED_CRASH_RESTART",
             "REGISTER_ISSUES",
@@ -178,17 +182,17 @@ fn the_recording_holds_the_36_names_in_order_and_the_counts_of_its_tables() {
         array(value("ARM_WITNESSES")).len(),
         array(value("ARM_ROOT_MUTANTS")).len(),
     ];
-    assert_eq!(counts, [38, 9, 2, 4, 2]);
+    assert_eq!(counts, [38, 12, 2, 4, 2]);
 }
 
 #[test]
-fn the_16_named_recipes_are_the_recorded_lists() {
+fn the_18_named_recipes_are_the_recorded_lists() {
     for (name, ours) in recipes() {
         assert_eq!(ours, texts(value(name)), "{name}");
     }
     assert!(std::ptr::eq(
         ARM_ROOT.as_slice(),
-        UNKNOWN_RESTART.as_slice()
+        UNKNOWN_RESTART_ALONE.as_slice()
     ));
 }
 
@@ -335,18 +339,17 @@ fn the_38_runs_are_the_recorded_rows_in_order() {
         .iter()
         .filter(|name| !mutated.contains(name))
         .count();
-    assert_eq!(unmutated, 29);
+    assert_eq!(unmutated, 26);
 }
 
 #[test]
-fn each_reclaim_rooted_run_is_a_run_and_each_run_on_the_reused_key_recipe_is_listed() {
-    for name in RECLAIM_ROOTED_RUNS {
-        assert!(RUNS.iter().any(|run| run.0 == name), "{name} names no run");
-    }
-    let on_reused_key: Vec<&str> = RUNS
+fn each_run_is_reclaim_rooted_exactly_where_its_first_action_needs_a_serving_owner() {
+    let from_init = ["start(", "requestFlip", "foreignAttach("];
+    let opens = |first: &str| from_init.iter().any(|action| first.starts_with(action));
+    let rooted: Vec<&str> = RUNS
         .iter()
-        .filter(|(_, recipe, _)| recipe.starts_with(&REUSED_KEY))
+        .filter(|(_, recipe, _)| !opens(&recipe[0]))
         .map(|(name, _, _)| *name)
         .collect();
-    assert_eq!(on_reused_key, RECLAIM_ROOTED_RUNS);
+    assert_eq!(rooted, RECLAIM_ROOTED_RUNS);
 }

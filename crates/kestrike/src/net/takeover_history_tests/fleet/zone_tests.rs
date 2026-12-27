@@ -205,7 +205,7 @@ fn keeps_its_volumes_and_returns_fenced_and_warm(report: &Report) {
     }
     assert_eq!((report.takeovers, report.hosts.nominations), (0, 0));
     assert_eq!((report.crashes, report.hosts.host_losses), (6, 6));
-    assert_eq!(report.evidence.losses.hosts, DOWN);
+    assert_eq!(report.evidence.losses.host_shards(), DOWN);
     assert_eq!(report.verdicts.keeps_volume, Verdict::Pass);
     provisions_nothing(report);
     other_zone_untouched(report, 4..=4);
@@ -275,8 +275,8 @@ fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_no
     assert_eq!(report.takeovers, 1);
     let activations = report.evidence.activations.iter();
     let by_h3: Vec<Tenure> = activations
-        .filter(|(shard, _, host)| shard.get() == 4 && host.get() == H3)
-        .map(|(_, tenure, _)| *tenure)
+        .filter(|(shard, _, host, _)| shard.get() == 4 && host.get() == H3)
+        .map(|(_, tenure, _, _)| *tenure)
         .collect();
     assert_eq!(
         by_h3,
@@ -305,11 +305,13 @@ fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_no
         })
         .collect();
     let shards: BTreeSet<u32> = released.iter().map(|(shard, _)| *shard).collect();
+    let inside = released.iter().filter(|(_, round)| *round == stopped);
     assert!(
-        zones.down_releases == 0
+        zones.down_releases == inside.count()
             && shards == BTreeSet::from([1, 2, 4])
-            && released.iter().all(|(_, round)| *round < stopped),
-        "the loop releases H3's ended attaches on its three shards before the zone stops at round {stopped}: H0's \
+            && released.iter().all(|(_, round)| *round <= stopped),
+        "the loop releases H3's ended attaches on its three shards by the round of the zone's stop, and the outage \
+         counts the ones of that round alone: it opens at round {stopped}: H0's \
          takeover of s3 waits for the fence's mark of H3's entry, and the zone stops once H0 recovered s3: \
          {released:?}"
     );
@@ -396,7 +398,7 @@ fn the_foreign_pre_read_plant_acts_on_a_returning_restart_that_acquires_a_tenure
             let mut store = fleet.faults.store.borrow_mut();
             store.arm_write(member as u32, timeout);
         }
-        let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+        let grounds = [Grounds::shared(fleet.share_on(member))];
         let pools = [Pools::new(&grounds[0])];
         let mut slots = Slots {
             grounds: &grounds,
@@ -467,7 +469,7 @@ fn a_returning_hosts_failed_role_read_under_another_owners_record_leaves_the_cel
             let mut store = fleet.faults.store.borrow_mut();
             store.outage(Some(member as u32), 0, u64::MAX);
         }
-        let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+        let grounds = [Grounds::shared(fleet.share(at))];
         let pools = [Pools::new(&grounds[0])];
         let mut slots = Slots {
             grounds: &grounds,
@@ -912,7 +914,7 @@ fn an_outage_reads_an_ended_tenure_of_another_zone_as_changed() {
     let mut draws = draws::Draws::record(config.root);
     let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
     let owner = fleet.cells[6].placement.owner;
-    let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
+    let grounds = Grounds::shared(fleet.share_on(owner));
     let pools = Pools::new(&grounds);
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
     let _inline = Inline::set();
@@ -944,7 +946,7 @@ fn a_first_admission_is_stamped_with_the_page_counts_at_its_submission() {
     let mut draws = draws::Draws::record(config.root);
     let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
     let owner = fleet.cells[6].placement.owner;
-    let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
+    let grounds = Grounds::shared(fleet.share_on(owner));
     let pools = Pools::new(&grounds);
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
     let _inline = Inline::set();
@@ -1124,7 +1126,15 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
         "{:?} of H5",
         zones.leftover
     );
-    assert_eq!(zones.down_ends, zones.leftover);
+    assert_eq!(
+        zones.down_ends,
+        [],
+        "no owner serves while the zone is down"
+    );
+    assert_eq!(
+        zones.ended, zones.leftover,
+        "each ends once behind the return"
+    );
     assert!(
         zones.end_ticks.iter().all(|tick| tick.3),
         "{:?}",
@@ -1161,7 +1171,7 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
         report.zones.end_ticks = altered;
         assert_eq!(
             hosts::expected(&report),
-            Verdict::Unrun(hosts::HELD_ENDS),
+            Verdict::Unrun(hosts::SERVED_ENDS),
             "{:?}",
             report.zones.end_ticks
         );
@@ -1209,33 +1219,37 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
             }
         };
         zones.leftover.iter_mut().for_each(other);
-        zones.down_ends.iter_mut().for_each(other);
+        zones.ended.iter_mut().for_each(other);
         for tick in &mut zones.end_ticks {
             if (tick.0, tick.1) == (shard, host) {
                 tick.1 = host + 1;
             }
         }
     };
-    let missing: [(Edit, &str); 12] = [
+    let missing: [(Edit, &str); 13] = [
         (
             |zones| {
-                zones.down_ends.pop();
+                zones.ended.pop();
             },
             hosts::LEFTOVER_ENDS,
         ),
         (
             |zones| {
-                let again = zones.down_ends[0];
-                zones.down_ends.push(again);
+                let again = zones.ended[0];
+                zones.ended.push(again);
             },
             hosts::LEFTOVER_ENDS,
         ),
-        (|zones| zones.down_ends.clear(), hosts::LEFTOVER_ENDS),
+        (|zones| zones.ended.clear(), hosts::LEFTOVER_ENDS),
+        (
+            |zones| zones.down_ends.push(zones.leftover[0]),
+            hosts::LEFTOVER_ENDS,
+        ),
         // One leftover entry fewer, with its end, its tick, its drop, its detach and its gone mark.
         (
             |zones| {
                 let last = zones.leftover.pop().expect("a leftover entry");
-                zones.down_ends.retain(|end| *end != last);
+                zones.ended.retain(|end| *end != last);
                 (zones.end_ticks).retain(|tick| (tick.0, tick.1) != last);
                 zones.drops_at_return.pop();
                 zones.dropped -= 1;
@@ -1251,7 +1265,7 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
                 let (_, host) = zones.leftover[0];
                 let (_, _, round, _) = zones.end_ticks[0];
                 zones.leftover.push((4, host));
-                zones.down_ends.push((4, host));
+                zones.ended.push((4, host));
                 zones.end_ticks.push((4, host, round, true));
                 zones.drops_at_return.push(None);
                 zones.dropped += 1;
@@ -1272,14 +1286,14 @@ fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report
             },
             hosts::LEFTOVER_ENDS,
         ),
-        (|zones| zones.end_ticks[0].3 = false, hosts::HELD_ENDS),
-        (|zones| zones.end_ticks.clear(), hosts::HELD_ENDS),
+        (|zones| zones.end_ticks[0].3 = false, hosts::SERVED_ENDS),
+        (|zones| zones.end_ticks.clear(), hosts::SERVED_ENDS),
         (
             |zones| {
-                let first = zones.down_ends[0];
+                let first = zones.ended[0];
                 (zones.end_ticks).retain(|tick| (tick.0, tick.1) != first);
             },
-            hosts::HELD_ENDS,
+            hosts::SERVED_ENDS,
         ),
         (|zones| zones.dropped -= 1, hosts::LEFTOVER_DROPS),
         (|zones| zones.detached -= 1, hosts::LEFTOVER_DETACHES),
@@ -1321,7 +1335,7 @@ fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
     let zones = &report.zones;
     assert_eq!(
         (zones.down_writes, zones.down_calls),
-        (2, 0),
+        (3, 0),
         "{}",
         report.summary()
     );
@@ -1689,53 +1703,47 @@ fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_o
     }
 }
 
-/// The held-ends witness's control: one leftover entry ended at the outage's opening by a write of the plant's own
-/// passes the zone rule and the exact-ends witness. The loop plans and commits the end of the other entry, so its one
-/// tick accounts for only one of the two committed ends.
 #[test]
-fn control_a_leftover_end_the_loop_planned_on_no_tick_fails_the_held_ends_witness() {
+fn control_a_leftover_end_while_no_owner_serves_fails_the_exact_ends_witness() {
     let report = standby_lost_run(Some(Plant::LeftoverEnd));
     assert!(report.planted);
     unfenced(&report);
     let zones = &report.zones;
-    assert_eq!((zones.down_writes, zones.down_ends.len()), (0, 2));
     assert_eq!(zones.leftover, [(3, H5), (5, H5)]);
-    assert_eq!(zones.end_ticks.len(), 1, "{:?}", zones.end_ticks);
+    assert_eq!((zones.down_writes, zones.down_ends.len()), (0, 1));
+    assert_eq!((zones.ended.len(), zones.end_ticks.len()), (1, 1));
     assert_eq!(
         hosts::expected(&report),
-        Verdict::Unrun("witness ends-under-zone-hold missing"),
+        Verdict::Unrun("witness leftover-entries-ended missing"),
         "{}",
         report.summary()
     );
     assert_eq!(
         missing(&report),
-        [hosts::HELD_ENDS],
+        [hosts::LEFTOVER_ENDS],
         "the one witness missing"
     );
 }
 
-/// The held-ends witness's second control: one leftover entry that a survey of the open outage plans to end is ended
-/// by a write of the plant's own ahead of that survey's actuation. The entry passes the zone rule and the exact-ends
-/// witness, and the loop commits the end of the other entry alone, so its one tick accounts for only one of the two
-/// committed ends.
 #[test]
-fn control_a_leftover_end_another_writer_committed_fails_the_held_ends_witness() {
+fn control_a_leftover_end_another_writer_committed_fails_the_served_ends_witness() {
     let report = standby_lost_run(Some(Plant::EndedElsewhere));
     assert!(report.planted);
     unfenced(&report);
     let zones = &report.zones;
-    assert_eq!((zones.down_writes, zones.down_ends.len()), (0, 2));
     assert_eq!(zones.leftover, [(3, H5), (5, H5)]);
+    assert_eq!((zones.down_writes, zones.down_ends.len()), (0, 0));
+    assert_eq!(zones.ended.len(), 2, "{:?}", zones.ended);
     assert_eq!(zones.end_ticks.len(), 1, "{:?}", zones.end_ticks);
     assert_eq!(
         hosts::expected(&report),
-        Verdict::Unrun("witness ends-under-zone-hold missing"),
+        Verdict::Unrun("witness ends-behind-the-return missing"),
         "{}",
         report.summary()
     );
     assert_eq!(
         missing(&report),
-        [hosts::HELD_ENDS],
+        [hosts::SERVED_ENDS],
         "the one witness missing"
     );
 }
@@ -1798,6 +1806,7 @@ fn standby_lost(fleet: &mut Fleet<'_>) {
     ];
     fleet.faults = Faults::new(script, fleet.topology.members.len());
     fleet.alarms.scripted = true;
+    fleet.retires_down = Some(H5);
 }
 
 fn list_h5_running<'w>(fleet: &mut Fleet<'_>, live: &mut Live<'w>, slots: &mut Slots<'w>) {
@@ -2110,7 +2119,9 @@ fn the_fence_ends_a_paused_owners_attach_at_its_standbys_nomination_before_any_l
     let advanced = |shard: u32, mark: bool| -> Vec<u64> {
         let rows = report.recon.outcomes.iter().filter(|row| row.advanced());
         let of_h0 = rows.filter(|row| match row.step {
-            Step::End { shard: of, host } => !mark && (of.get(), host.get()) == (shard, H0),
+            Step::End {
+                shard: of, host, ..
+            } => !mark && (of.get(), host.get()) == (shard, H0),
             Step::ReleaseAttach { shard: of, host } => {
                 mark && (of.get(), host.get()) == (shard, H0)
             }
@@ -2193,8 +2204,6 @@ fn the_fence_ends_a_paused_owners_attach_at_its_standbys_nomination_before_any_l
     );
 }
 
-/// In the unfenced zone-paused run, the zone loop ends H5's two leftover entries under the zone host hold, and after
-/// the return the duties drop their pairs and the loop detaches H5's instances and marks both entries gone.
 #[test]
 fn the_standby_loss_run_ends_drops_detaches_and_reclaims_the_lost_standbys_leftover_entries() {
     let report = standby_lost_run(None);
@@ -2202,7 +2211,15 @@ fn the_standby_loss_run_ends_drops_detaches_and_reclaims_the_lost_standbys_lefto
     unfenced(&report);
     let zones = &report.zones;
     assert_eq!(zones.leftover, [(3, H5), (5, H5)]);
-    assert_eq!(zones.down_ends, zones.leftover);
+    assert_eq!(
+        zones.down_ends,
+        [],
+        "no owner serves while the zone is down"
+    );
+    assert_eq!(
+        zones.ended, zones.leftover,
+        "each ends once behind the return"
+    );
     assert_eq!(
         (zones.down_writes, zones.down_calls, zones.down_requests),
         (0, 0, [0, 0, 0])

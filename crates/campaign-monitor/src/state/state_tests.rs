@@ -1641,3 +1641,27 @@ fn y_copies_the_selected_job_id_and_flashes_when_nothing_is_selected() {
         flashed(&app)
     );
 }
+
+#[test]
+fn groups_whose_places_differ_in_a_sanitized_character_keep_two_keys() {
+    let build = "b".repeat(64);
+    let row = |place: &str, finding: &str| {
+        json!({"kind": "panic", "identity": null, "cause": null, "place": place, "build": build,
+               "reason": "the run panicked", "findings": [finding], "profiles": ["p"],
+               "runs": [0], "unresolved": 1})
+    };
+    let groups = vec![
+        row("src/a\tb.rs:1:1", "x-0001"),
+        row("src/a   b.rs:1:1", "y-0001"),
+    ];
+    let derived = Derived::observe(with_groups(Vec::new(), groups), &mut History::in_memory());
+    let shown: Vec<_> = derived.snapshot.failure_groups.iter().collect();
+    assert_eq!(shown[0].place.as_deref(), Some("src/a   b.rs:1:1"));
+    assert_eq!(shown[0].place, shown[1].place);
+    let keys = &derived.keys[Tab::Findings.index()];
+    let fetched = |place: &str| format!("5:panic@64:{build}{place}");
+    assert_eq!(
+        keys[..],
+        [fetched("src/a\tb.rs:1:1"), fetched("src/a   b.rs:1:1")]
+    );
+}

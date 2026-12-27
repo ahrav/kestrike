@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use super::fixture::Live;
 use super::held_directory::HeldDirectory;
-use super::lock::OwnerLock;
+use super::lock::{DIRECTORY_BYTE, OwnerLock, alone_on};
 use super::replay_control::ahead_of;
 use crate::exact_child;
 
@@ -245,7 +245,11 @@ pub(super) fn keeps_ended_children(action: &libc::sigaction) -> bool {
 ///
 /// `forked` gives `SIGCHLD` its default action, so an ended copy keeps its process ID until the guard reaps
 /// it. Dropping the guard kills and reaps the copy and restores the earlier action.
-struct Sleeper {
+///
+/// At most one `Sleeper` lives in the process at a time, and while it lives nothing else changes the action
+/// of `SIGCHLD` or reaps the copy: each guard restores the action it found, and a guard that finds `SIGCHLD`
+/// ignored at its end kills no copy.
+pub(super) struct Sleeper {
     copy: libc::pid_t,
     earlier: libc::sigaction,
 }
@@ -254,7 +258,8 @@ impl Sleeper {
     /// `forked` returns `Some` after it reads the byte the copy writes once its `prctl` call has succeeded.
     /// `forked` returns `None` if PID conversion, pipe creation, `sigchld`, `fork`, or the readiness read
     /// fails.
-    fn forked() -> Option<Self> {
+    pub(super) fn forked() -> Option<Self> {
+        crate::exact_child::child_only();
         let parent = libc::pid_t::try_from(std::process::id()).ok()?;
         let (mut ready, set) = io::pipe().ok()?;
         let earlier = sigchld(Some(&disposition(libc::SIG_DFL))).ok()?;
@@ -285,7 +290,7 @@ impl Sleeper {
     }
 
     /// Returns `true` when a descriptor of the copy has the device and inode of `file`.
-    fn holds(&self, file: &Path) -> bool {
+    pub(super) fn holds(&self, file: &Path) -> bool {
         let Ok(wanted) = fs::metadata(file) else {
             return false;
         };
@@ -299,17 +304,22 @@ impl Sleeper {
     }
 
     /// `within` sets the polling deadline. `ended` returns `true` once `/proc/<pid>/stat` shows the copy in
-    /// state `Z`, ended and unreaped, and `false` once that file is gone.
+    /// state `Z`, ended and unreaped, whatever the clock read. It returns `false` once a read gives no state,
+    /// as when that file is gone, or once a read behind a clock reading at or past the deadline shows another
+    /// state.
     fn ended(&self, within: Duration) -> bool {
         let until = Instant::now() + within;
         loop {
+            // The clock reading precedes the read of the state, so a copy that ended ahead of `until` is found
+            // before a late reading can end the wait.
+            let late = Instant::now() >= until;
             let stat = fs::read_to_string(format!("/proc/{}/stat", self.copy)).unwrap_or_default();
             // The state is the first field behind the command name, which ends at the last `)`.
             let state =
                 (stat.rsplit_once(')')).and_then(|(_, rest)| rest.trim_start().chars().next());
             match state {
                 Some('Z') => return true,
-                Some(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                Some(_) if !late => std::thread::sleep(Duration::from_millis(10)),
                 _ => return false,
             }
         }
@@ -317,7 +327,7 @@ impl Sleeper {
 
     /// Kills and reaps the copy and restores the earlier action of `SIGCHLD`. Returns `true` when each call
     /// succeeds and `waitpid` reports that `SIGKILL` ended the copy.
-    fn killed(self) -> bool {
+    pub(super) fn killed(self) -> bool {
         let ended = self.end();
         std::mem::forget(self);
         ended
@@ -578,6 +588,82 @@ fn a_refused_acquire_unlocks_the_lock_file_a_forked_copy_holds_open() {
                 (true, Err(io::ErrorKind::NotFound), Entry::Free, true, true),
                 "(the link removed, acquire, the entry, the copy has the lock file open after the entry's probe, \
                  the kill ended the copy)"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_refused_directory_lock_unlocks_the_lock_file_a_forked_copy_holds_open() {
+    exact_child::run(
+        "bind::lock_state_path_tests::a_refused_directory_lock_unlocks_the_lock_file_a_forked_copy_holds_open",
+        CHILD_DEADLINE,
+        || {
+            let scene = Scene::new("forked-directory");
+            let acted = Rc::new(RefCell::new((None, None)));
+            let (ran, state) = (Rc::clone(&acted), scene.state.clone());
+            let ahead = ahead_of("ownerLockDirectory", move || {
+                let copy = Sleeper::forked();
+                let reader = fs::File::open(&state).ok();
+                let reader = reader
+                    .filter(|reader| alone_on(reader, DIRECTORY_BYTE).is_ok_and(|alone| alone));
+                *ran.borrow_mut() = (copy, reader);
+            });
+            let outcome = OwnerLock::acquire(&scene.state)
+                .map(drop)
+                .map_err(|error| error.kind());
+            drop(ahead);
+            let (copy, reader) = acted.take();
+            let entry = probed(&scene.state);
+            let lock_file = scene.state.join("bind.lock");
+            let holds = copy.as_ref().is_some_and(|copy| copy.holds(&lock_file));
+            let killed = copy.is_some_and(Sleeper::killed);
+            fs::remove_dir_all(&scene.dir).unwrap();
+            assert_eq!(
+                (reader.is_some(), outcome, entry, holds, killed),
+                (
+                    true,
+                    Err(io::ErrorKind::WouldBlock),
+                    Entry::Free,
+                    true,
+                    true
+                ),
+                "(another descriptor took the directory's byte alone, acquire, the entry, the copy has the lock \
+                 file open after the entry's probe, the kill ended the copy)"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_forked_copy_keeps_the_lock_file_s_lock_and_no_lock_of_the_directory_behind_its_parent_s_drops()
+{
+    exact_child::run(
+        "bind::lock_state_path_tests::a_forked_copy_keeps_the_lock_file_s_lock_and_no_lock_of_the_directory_behind_its_parent_s_drops",
+        CHILD_DEADLINE,
+        || {
+            let scene = Scene::new("forked-share");
+            let lock = OwnerLock::acquire(&scene.state).unwrap();
+            let share = lock.share().unwrap();
+            let copy = Sleeper::forked();
+            drop(lock);
+            drop(share);
+            let file = probed(&scene.state);
+            let removed = fs::remove_file(scene.state.join("bind.lock")).is_ok();
+            let beside = OwnerLock::acquire(&scene.state)
+                .map(drop)
+                .map_err(|error| error.kind());
+            let forked = copy.is_some();
+            let killed = copy.is_some_and(Sleeper::killed);
+            let behind = OwnerLock::acquire(&scene.state)
+                .map(drop)
+                .map_err(|error| error.kind());
+            fs::remove_dir_all(&scene.dir).unwrap();
+            assert_eq!(
+                (forked, file, removed, beside, killed, behind),
+                (true, Entry::Locked, true, Ok(()), true, Ok(())),
+                "(a copy was forked, the lock file behind the parent's drops, the lock file removed, an acquire \
+                 beside the copy, the kill ended the copy, an acquire behind the copy's end)"
             );
         },
     );

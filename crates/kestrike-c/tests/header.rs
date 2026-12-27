@@ -24,6 +24,9 @@
 //! with the header's names for its parameters in the header's order. The
 //! ladder case holds the four numbers of the fetch ladder to the engine's
 //! own constants, as each of the two compilers reads them from the header. The
+//! members case reads the comment ahead of a put's record for each member's
+//! name. The statuses case checks each header wire status number against
+//! its engine `Status` name. The
 //! control case plants a defect for each check and shows that it then
 //! fails.
 //!
@@ -36,25 +39,17 @@
 //! and the case fails and says so.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
+mod languages;
 mod shipped;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike::net::FetchConfig;
-
-/// The two languages the header is valid as: the host's compiler for each,
-/// and the words that select the language and its standard.
-const LANGUAGES: [(&str, [&str; 3]); 2] = [
-    ("cc", ["-x", "c", "-std=c11"]),
-    ("c++", ["-x", "c++", "-std=c++17"]),
-];
-
-/// The words under which a warning, a pedantic one among them, is an error.
-const STRICT: [&str; 4] = ["-pedantic", "-Wall", "-Wextra", "-Werror"];
+use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 29] = [
+const LINES: [&str; 31] = [
     "version",
     "initializer-size",
     "initializer-version",
@@ -70,6 +65,7 @@ const LINES: [&str; 29] = [
     "handle-nothing",
     "now-nothing",
     "counters-nothing",
+    "peers-nothing",
     "get-nothing",
     "invalidate-nothing",
     "lend-nothing",
@@ -83,6 +79,7 @@ const LINES: [&str; 29] = [
     "submit-entry",
     "lending-slot",
     "written",
+    "count",
     "ended",
 ];
 
@@ -115,16 +112,16 @@ type Script = (
 
 /// What the first program does behind each answer of the start, of the get
 /// and of the stop, read off the header's table "When the process may end".
-/// It holds behind a panicked start, behind a refused stage of the start
-/// that the table reads "stays alive", from the environment's to the port's
-/// attach, behind a stop that panicked or was refused, which shows no
-/// stopped runtime, and behind a stop that left a stage held with no
-/// outcome, and it prints no line between such an answer and its hold.
-/// Behind every other answer it ends: with 0 where each call answered, a
-/// start refused ahead of any native step or at a stage the table reads
-/// "may end" among them, and with 1 behind a get the hosted client refused,
-/// whose cause it prints. The refused stages are the first and the last of
-/// each run of numbers the table reads alike.
+/// It holds behind the answers the table reads "stays alive": a start that
+/// panicked and a stop that panicked. It holds as well behind a stop the
+/// library refused, which shows no stopped runtime. It prints no line
+/// between such an answer and its hold. Behind every other answer it ends:
+/// with 0 where each call answered, a start refused ahead of any native
+/// step or at a stage among them, each of which the table reads "may end",
+/// and a stop that left a stage held, with its outcome or with none; and
+/// with 1 behind a get the hosted client refused, whose cause it prints.
+/// The refused stages are the first and the last number of each row of
+/// stages in the table, and three between.
 const SCRIPTS: [Script; 16] = [
     (&[("KESTRIKE_SCRIPT_START", "panicked")], HELD, &[]),
     (&[("KESTRIKE_SCRIPT_START", "refused")], 0, &["start"]),
@@ -146,8 +143,8 @@ const SCRIPTS: [Script; 16] = [
     ),
     (
         &[("KESTRIKE_SCRIPT_STOP", "held")],
-        HELD,
-        &["start", "get-outcome"],
+        0,
+        &["start", "get-outcome", "stop-outcome-present"],
     ),
     (
         &[("KESTRIKE_SCRIPT_STOP", "held-with-outcome")],
@@ -156,47 +153,13 @@ const SCRIPTS: [Script; 16] = [
     ),
     (&[("KESTRIKE_SCRIPT_START", "thread")], 0, &["start"]),
     (&[("KESTRIKE_SCRIPT_START", "arena")], 0, &["start"]),
-    (&[("KESTRIKE_SCRIPT_START", "environment")], HELD, &[]),
-    (&[("KESTRIKE_SCRIPT_START", "registration")], HELD, &[]),
-    (&[("KESTRIKE_SCRIPT_START", "caller-attach")], HELD, &[]),
-    (&[("KESTRIKE_SCRIPT_START", "port-attach")], HELD, &[]),
+    (&[("KESTRIKE_SCRIPT_START", "environment")], 0, &["start"]),
+    (&[("KESTRIKE_SCRIPT_START", "registration")], 0, &["start"]),
+    (&[("KESTRIKE_SCRIPT_START", "caller-attach")], 0, &["start"]),
+    (&[("KESTRIKE_SCRIPT_START", "port-attach")], 0, &["start"]),
     (&[("KESTRIKE_SCRIPT_START", "map")], 0, &["start"]),
     (&[("KESTRIKE_SCRIPT_START", "driver")], 0, &["start"]),
 ];
-
-/// The directory of the header, which a program names to its compiler.
-fn include() -> PathBuf {
-    shipped::crate_dir().join("include")
-}
-
-/// Compiles `source` alone with `compiler` under `language`'s words and
-/// [`STRICT`], with no output file, and returns the compiler's own words
-/// where it refused the source.
-///
-/// # Panics
-///
-/// Panics, naming the compiler, where it does not start, and where it ended
-/// with no exit status of its own: a compiler that a signal ended refused
-/// no source.
-fn compiled(compiler: &str, language: &[&str], source: &Path) -> Result<(), String> {
-    let run = Command::new(compiler)
-        .args(language)
-        .args(STRICT)
-        .arg("-fsyntax-only")
-        .arg(source)
-        .output()
-        .unwrap_or_else(|error| panic!("{compiler} did not start: {error}"));
-    let code = run.status.code();
-    assert!(
-        code.is_some(),
-        "{compiler} ended with no exit status: {}",
-        run.status
-    );
-    match run.status.success() {
-        true => Ok(()),
-        false => Err(String::from_utf8_lossy(&run.stderr).into_owned()),
-    }
-}
 
 /// What the program at `source` prints, compiled with `compiler` under
 /// `language`'s words and [`STRICT`] and linked against `library`.
@@ -368,9 +331,7 @@ type Call = (String, Vec<String>);
 /// `void` alone holds none. The rule reads names and their order: a
 /// parameter's type and width are the ABI table's to hold.
 fn declared(header: &str) -> Vec<Call> {
-    let code: String = (header.split("/*"))
-        .map(|piece| piece.split_once("*/").map_or(piece, |(_, code)| code))
-        .collect();
+    let code = uncommented(header).expect("the header takes block comments alone");
     let name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
     let named = |parameter: &str| {
         let parameter = parameter.trim();
@@ -447,6 +408,40 @@ fn exported(root: &str) -> Result<Vec<Call>, String> {
     Ok(names)
 }
 
+/// `unnamed` returns the names of undocumented members of `record`.
+fn unnamed(header: &str, record: &str) -> Result<Vec<String>, String> {
+    let other = || format!("no struct `{record}` behind a comment of its own");
+    let opening = format!("typedef struct {record} {{");
+    let (ahead, behind) = header.split_once(&opening).ok_or_else(other)?;
+    let comment = ahead.trim_end().strip_suffix("*/");
+    let (_, comment) = (comment.and_then(|text| text.rsplit_once("/*"))).ok_or_else(other)?;
+    let (body, _) = behind.split_once('}').ok_or_else(other)?;
+    let body = uncommented(body)?;
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let named = |member: &str| {
+        let member = member.split('[').next().unwrap_or_default().trim_end();
+        member[member.rfind(|c| !name(c)).map_or(0, |at| at + 1)..].to_owned()
+    };
+    let members = body
+        .split(';')
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let lacking = |member: &String| !comment.contains(&format!("`{member}`"));
+    Ok(members.map(named).filter(lacking).collect())
+}
+
+fn listed(header: &str) -> Vec<(u16, String)> {
+    let comment = header.split_once("Each row pairs a completion's wire `status` number");
+    let comment = comment.and_then(|(_, behind)| behind.split_once("*/"));
+    let row = |line: &str| {
+        let mut words = line.trim_start_matches(" *").split_whitespace();
+        let (number, name) = (words.next()?.parse().ok()?, words.next()?);
+        let named = words.next().is_none() && name.chars().all(|c| c.is_ascii_alphabetic());
+        named.then(|| (number, name.to_owned()))
+    };
+    comment.map_or_else(Vec::new, |(rows, _)| rows.lines().filter_map(row).collect())
+}
+
 /// The cases stand in a module of their own, so the test inventory names
 /// them as cases the target must hold.
 mod interface {
@@ -454,8 +449,9 @@ mod interface {
 
     use super::{
         FIRST, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, copied, declared,
-        exported, include, ladder, probe, program, scripted, shipped, unbudgeted,
+        exported, include, ladder, listed, probe, program, scripted, shipped, unbudgeted, unnamed,
     };
+    use kestrike::net::Status;
 
     /// The crate's root, as the checkout under test holds it: read where the
     /// header is read, so the rule judges the root of the library the other
@@ -561,6 +557,20 @@ mod interface {
         assert_eq!(ladder(&header), [Ok(()), Ok(())]);
     }
 
+    #[test]
+    fn each_member_of_a_put_is_named_in_the_comment_ahead_of_its_record() {
+        let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
+        assert_eq!(unnamed(&header, "kestrike_put"), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn the_header_s_list_of_wire_statuses_is_the_engine_s_own() {
+        let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
+        let engine = |number| Some((number, format!("{:?}", Status::from_wire(number)?)));
+        let engine: Vec<(u16, String)> = (0..=u16::MAX).filter_map(engine).collect();
+        assert_eq!(listed(&header), engine);
+    }
+
     /// Each check fails on its planted defect. A header with a member named
     /// by a C++ keyword is refused as C++ and taken as C; one with a C++
     /// namespace is refused as C and taken as C++; one with an array of no
@@ -584,12 +594,17 @@ mod interface {
     /// checks, with the constant's name. The first program with one of its
     /// decisions taken out ends with another status than the header's table
     /// asks under the script that decision answers: the one with no hold
-    /// behind a stage the table reads "stays alive" ends with 0 behind a
-    /// refused registration, and each of the four that set no action of one
+    /// behind a panicked start ends with 0 there, the one that ends behind
+    /// a stop that did not answer `KESTRIKE_OK` ends with 0 behind a
+    /// panicked stop, and each of the four that set no action of one
     /// of `SIGPIPE`, `SIGXFSZ`, `SIGTERM` and `SIGINT` begins with its
     /// signal ignored, as every run does, and ends with the stand-in's
     /// status all the same. The copy with no budget of a first program whose
     /// mappings' path counts its NUL prints two numbers that differ.
+    /// `unnamed` counts a member name only in the comment preceding
+    /// `kestrike_put`.
+    /// Renaming a header status row changes the name `listed` reads from that
+    /// row.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -731,21 +746,9 @@ mod interface {
                 0,
             ),
             (
-                "\tif (answer == KESTRIKE_START_STAGE_ENVIRONMENT ||\n\t    answer == KESTRIKE_START_STAGE_REGISTRATION ||\n\t    answer == KESTRIKE_START_STAGE_CALLER_ATTACH ||\n\t    answer == KESTRIKE_START_STAGE_PORT_ATTACH)\n\t\tstay_alive();\n",
-                "",
-                11,
-                0,
-            ),
-            (
                 "\tif (answer != KESTRIKE_OK)\n\t\tstay_alive();\n",
                 "\tif (answer != KESTRIKE_OK)\n\t\treturn failed;\n",
                 4,
-                0,
-            ),
-            (
-                "\tif (report.held_present == KESTRIKE_PRESENT &&\n\t    report.outcome_present == KESTRIKE_ABSENT)\n\t\tstay_alive();\n",
-                "",
-                6,
                 0,
             ),
             ("signal(SIGPIPE, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
@@ -787,5 +790,20 @@ mod interface {
             &unbudgeted(&counted),
         );
         assert!(agreed(&printed, &FIRST).is_err(), "{printed:?}");
+
+        let last = "\tuint32_t ttl_ms;\n} kestrike_put;";
+        assert!(header.contains(last), "the header states `{last}`");
+        assert!(header.contains("`held`"), "a comment names `held`");
+        let more = header.replacen(
+            last,
+            "\tuint32_t ttl_ms;\n\tuint32_t held;\n} kestrike_put;",
+            1,
+        );
+        assert_eq!(unnamed(&more, "kestrike_put"), Ok(vec!["held".to_owned()]));
+
+        let row = " *    3  Contended\n";
+        assert!(header.contains(row), "the header states `{row}`");
+        let renamed = listed(&header.replacen(row, " *    3  Planted\n", 1));
+        assert_eq!(renamed.get(2), Some(&(3, "Planted".to_owned())));
     }
 }

@@ -462,7 +462,12 @@ impl Machine {
     }
 
     pub(crate) fn can_renew(&self, now: u64) -> bool {
-        now < u64::MAX && self.expired_at.is_none_or(|closed| closed < u64::MAX - 1)
+        match self.state {
+            State::PreBoundary | State::Recovering | State::Serving => {
+                now < u64::MAX && self.expired_at.is_none_or(|closed| closed < u64::MAX - 1)
+            }
+            State::Withdrawn | State::Closed => false,
+        }
     }
 
     /// The withdrawing cause, which a later retirement trigger replaces while [`Self::flip_open`] holds.
@@ -534,7 +539,7 @@ impl Machine {
         }
     }
 
-    /// Enters `Recovering` at the fencing boundary from `PreBoundary`; `fenced` is the gate's value, so no other path reaches `Recovering`. A machine without a token issues the tenure's token for the pair `fenced` names. The crossing records `fenced`'s [`Basis`]: a [`Basis::Report`] machine opens its window on an own-holder Report, and a [`Basis::Record`] crossing drops any held window, which then opens on the first [`Event::Refresh`] of a naming shard-record read.
+    /// Enters `Recovering` at the fencing boundary from `PreBoundary`; `fenced` is the gate's value, so no other path reaches `Recovering`. A machine without a token issues the tenure's token for the pair `fenced` names. The crossing records `fenced`'s [`Basis`]: a [`Basis::Report`] machine opens its window on an own-holder Report, and a [`Basis::Record`] crossing drops any held window, which then opens on the first [`Event::Refresh`] of a naming shard-record read sent after the last close.
     pub(crate) fn cross_boundary(&mut self, fenced: &Fenced) -> Outcome {
         let outcome = match (self.state, self.token) {
             (State::PreBoundary, Some(token)) => {

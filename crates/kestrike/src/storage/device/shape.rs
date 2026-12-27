@@ -3,16 +3,23 @@
 //!
 //! DEVICE-GRANTS-SHAPE: [`AttachShape::admit_granted`] requires [`CommandTable::check_driver`] to accept a table
 //! of `table_depth` slots over the device. [`AttachShape::select`] returns a `buffer_bytes` at or below its
-//! `granted` argument, and `admit_granted` checks only the shape [`AttachShape::granted`] selects from the
-//! device's validated `max_transfer`.
+//! `granted` argument, and `admit_granted` checks only the shape [`AttachShape::granted`] returns.
+//! `AttachShape::granted` uses the shape for `facts.kind` when `attach_facts()` returns `Some(facts)` and
+//! `max_transfer >= shape.buffer_bytes`; otherwise it calls `select(max_transfer, chunk)`.
+//! [`AttachShape::expected`] derives the pre-attach shape from the device kind
+//! and the record chunk length.
 
 use super::super::geometry::EXTENT_CHARGE_LIMIT;
 use super::super::os::Platform;
 use super::super::owner::Storage;
+use super::acceptance::serving_selected;
 use super::arena::BufferArena;
 use super::config::PoolKind;
 use super::disk::Disk;
-use super::table::{CommandTable, TableError};
+use super::geometry::DeviceGeometry;
+use super::identify::AttachFacts;
+use super::table::{TableError, check_geometry};
+use crate::bind::DeviceKind;
 
 /// The bounds [`Volume::attach`](crate::storage::Volume::attach) takes from its storage, its arena and its table
 /// depth.
@@ -48,6 +55,8 @@ pub enum ShapeMember {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShapeRefusal {
+    /// The driver's attach facts report `DeviceKind::Nvme` or `DeviceKind::Hdd`.
+    Kind(DeviceKind),
     /// The attach's inputs give `held` for `member`; the shape holds `shape`.
     Departs {
         member: ShapeMember,
@@ -59,6 +68,20 @@ pub enum ShapeRefusal {
     HeaderFit { granted: u32, chunk: u32 },
     /// [`CommandTable::check_driver`] refused a table of the attach's depth over the device.
     Table(TableError),
+}
+
+/// `ShapeHeld` carries the [`ShapeMember`] values supplied by storage and the arena, and the storage's record
+/// chunk length. Callers pass table depth separately as `depth`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShapeHeld {
+    pub(crate) read_ops: u32,
+    pub(crate) read_commands: u32,
+    pub(crate) read_ahead: u8,
+    pub(crate) read_buffer: u32,
+    pub(crate) receive_buffer: u32,
+    pub(crate) metadata_commands: u32,
+    pub(crate) write_join: u32,
+    pub(crate) chunk: u32,
 }
 
 impl AttachShape {
@@ -88,34 +111,28 @@ impl AttachShape {
     ///
     /// [`ShapeRefusal::Departs`] for the first member that differs from the shape, in the order of
     /// [`ShapeMember`]'s variants; then [`ShapeRefusal::Table`].
-    fn admit<P: Platform, D: Disk>(
+    fn admit(
         &self,
-        storage: &Storage<P>,
-        arena: &BufferArena<P>,
-        disk: &D,
+        held: &ShapeHeld,
+        geometry: DeviceGeometry,
         depth: u16,
     ) -> Result<(), ShapeRefusal> {
-        let pools = arena.config();
         let members = [
-            (ShapeMember::ReadOps, storage.read_ops, self.read_ops),
+            (ShapeMember::ReadOps, held.read_ops, self.read_ops),
             (
                 ShapeMember::ReadCommands,
-                storage.read_commands,
+                held.read_commands,
                 self.read_commands,
             ),
             (
                 ShapeMember::ReadAhead,
-                u32::from(storage.read_ahead),
+                u32::from(held.read_ahead),
                 u32::from(self.read_ahead),
             ),
-            (
-                ShapeMember::ReadBuffer,
-                pools.pool(PoolKind::ReadResponse).buffer_len,
-                self.buffer_bytes,
-            ),
+            (ShapeMember::ReadBuffer, held.read_buffer, self.buffer_bytes),
             (
                 ShapeMember::ReceiveBuffer,
-                pools.pool(PoolKind::ReceiveWrite).buffer_len,
+                held.receive_buffer,
                 self.buffer_bytes,
             ),
             (
@@ -125,10 +142,10 @@ impl AttachShape {
             ),
             (
                 ShapeMember::MetadataCommands,
-                storage.metadata_commands,
+                held.metadata_commands,
                 self.metadata_commands,
             ),
-            (ShapeMember::WriteJoin, storage.write_join, self.write_join),
+            (ShapeMember::WriteJoin, held.write_join, self.write_join),
         ];
         if let Some(&(member, held, shape)) = members.iter().find(|(_, held, shape)| held != shape)
         {
@@ -138,7 +155,7 @@ impl AttachShape {
                 shape,
             });
         }
-        CommandTable::<D>::check_driver(disk, depth).map_err(ShapeRefusal::Table)?;
+        check_geometry(geometry, depth).map_err(ShapeRefusal::Table)?;
         Ok(())
     }
 
@@ -173,14 +190,46 @@ impl AttachShape {
         })
     }
 
+    /// When `attach_facts()` returns `None`, `granted` uses `select` after geometry validation. Volume attach returns
+    /// `AttachError::NoAttachFacts` if all earlier attach checks pass.
+    ///
     /// # Errors
     ///
     /// Invalid geometry yields `Table(Geometry(..))`. With valid geometry, [`select`](Self::select) can return
     /// [`ShapeRefusal::HeaderFit`].
     pub fn granted<D: Disk>(disk: &D, chunk: u32) -> Result<Self, ShapeRefusal> {
-        let geometry = (disk.geometry().validate())
+        let kind = disk.attach_facts().map(|facts| facts.kind);
+        Self::granted_over(disk.geometry(), kind, chunk)
+    }
+
+    fn granted_over(
+        geometry: DeviceGeometry,
+        kind: Option<DeviceKind>,
+        chunk: u32,
+    ) -> Result<Self, ShapeRefusal> {
+        let geometry = (geometry.validate())
             .map_err(|error| ShapeRefusal::Table(TableError::Geometry(error)))?;
-        Self::select(geometry.max_transfer(), chunk)
+        let granted = geometry.max_transfer();
+        let of_kind = kind.map(|kind| Self::expected(kind, chunk));
+        match of_kind.filter(|shape| granted >= shape.buffer_bytes) {
+            Some(shape) => Ok(shape),
+            None => Self::select(granted, chunk),
+        }
+    }
+
+    /// The grant is the largest usable transfer expected for `kind`, in bytes.
+    pub(crate) const fn expected_grant(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => 131_072,
+            DeviceKind::Ebs | DeviceKind::Hdd => 262_144,
+        }
+    }
+
+    pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
+        match Self::select(Self::expected_grant(kind), chunk) {
+            Ok(shape) => shape,
+            Err(_) => Self::EBS,
+        }
     }
 
     /// # Errors
@@ -195,8 +244,120 @@ impl AttachShape {
         disk: &D,
         depth: u16,
     ) -> Result<Self, ShapeRefusal> {
-        let shape = Self::granted(disk, storage.record.chunk_len())?;
-        shape.admit(storage, arena, disk, depth)?;
+        let pools = arena.config();
+        let held = ShapeHeld {
+            read_ops: storage.read_ops,
+            read_commands: storage.read_commands,
+            read_ahead: storage.read_ahead,
+            read_buffer: pools.pool(PoolKind::ReadResponse).buffer_len,
+            receive_buffer: pools.pool(PoolKind::ReceiveWrite).buffer_len,
+            metadata_commands: storage.metadata_commands,
+            write_join: storage.write_join,
+            chunk: storage.record.chunk_len(),
+        };
+        let kind = disk.attach_facts().map(|facts| facts.kind);
+        Self::admit_granted_held(&held, disk.geometry(), kind, depth)
+    }
+
+    /// # Errors
+    ///
+    /// `admit_granted_held` returns the errors of [`admit_granted`](Self::admit_granted) in the same order.
+    pub(crate) fn admit_granted_held(
+        held: &ShapeHeld,
+        geometry: DeviceGeometry,
+        kind: Option<DeviceKind>,
+        depth: u16,
+    ) -> Result<Self, ShapeRefusal> {
+        let shape = Self::granted_over(geometry, kind, held.chunk)?;
+        shape.admit(held, geometry, depth)?;
         Ok(shape)
+    }
+
+    /// # Errors
+    ///
+    /// `admit_serving` returns [`ShapeRefusal::Kind`] when the driver's attach facts report `DeviceKind::Nvme`
+    /// or `DeviceKind::Hdd` and `serving_selected(kind)` is `false`, before shape validation. For every other driver it
+    /// returns the refusals of [`admit_granted`](Self::admit_granted).
+    pub fn admit_serving<P: Platform, D: Disk>(
+        storage: &Storage<P>,
+        arena: &BufferArena<P>,
+        disk: &D,
+        depth: u16,
+    ) -> Result<Self, ShapeRefusal> {
+        Self::admit_kind(disk.attach_facts())?;
+        Self::admit_granted(storage, arena, disk, depth)
+    }
+
+    /// # Errors
+    ///
+    /// `admit_kind` returns [`ShapeRefusal::Kind`] when `facts` report `DeviceKind::Nvme` or `DeviceKind::Hdd`
+    /// and `serving_selected(kind)` is `false`.
+    pub(crate) fn admit_kind(facts: Option<&AttachFacts>) -> Result<(), ShapeRefusal> {
+        match facts.map(|facts| facts.kind) {
+            Some(kind @ (DeviceKind::Nvme | DeviceKind::Hdd)) if !serving_selected(kind) => {
+                Err(ShapeRefusal::Kind(kind))
+            }
+            Some(DeviceKind::Ebs | DeviceKind::Nvme | DeviceKind::Hdd) | None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::acceptance_tests::fields_of;
+    use super::{AttachShape, ShapeRefusal};
+    use crate::bind::{DeviceKind, identities};
+
+    const CHUNK: u32 = 8192;
+
+    #[test]
+    fn each_kind_s_expected_grant_is_the_largest_command_of_the_identify_fixture_of_each_of_its_rows()
+     {
+        let rows: Vec<_> = identities().collect();
+        assert_eq!(rows.len(), 4, "premise: the identity table's rows");
+        for (kind, _, pci) in rows {
+            assert_eq!(
+                AttachShape::expected_grant(kind),
+                fields_of(kind, pci).limits.command,
+                "{kind} at {pci:04x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nvme_expects_the_24_command_shape_of_131_072_byte_buffers_and_ebs_and_hdd_the_ebs_shape() {
+        let nvme = AttachShape {
+            read_ops: 8,
+            read_commands: 16,
+            read_ahead: 1,
+            buffer_bytes: 131_072,
+            table_depth: 24,
+            metadata_commands: 1,
+            write_join: 0,
+        };
+        assert_eq!(AttachShape::expected(DeviceKind::Nvme, CHUNK), nvme);
+        for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+            assert_eq!(
+                AttachShape::expected(kind, CHUNK),
+                AttachShape::EBS,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kind_whose_expected_grant_holds_no_chunk_expects_the_ebs_shape() {
+        assert_eq!(
+            AttachShape::select(131_072, 262_144),
+            Err(ShapeRefusal::HeaderFit {
+                granted: 131_072,
+                chunk: 262_144
+            }),
+            "premise: a 131,072-byte grant holds no chunk of 262,144 bytes"
+        );
+        assert_eq!(
+            AttachShape::expected(DeviceKind::Nvme, 262_144),
+            AttachShape::EBS
+        );
     }
 }

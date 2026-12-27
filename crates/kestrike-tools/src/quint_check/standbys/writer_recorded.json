@@ -4,10 +4,36 @@
   "blob": "afe2dd30bec6d7e35e05b71e070a6e8145b364c5",
   "python": "3.9.25",
   "command": "python3 -I -B record-writer.py CHECKOUT",
+  "again": [
+   {
+    "commit": "adf1d3f59a897969daa8a6bac12b4e9b50b29685",
+    "paths": [
+     "quint/standbys.qnt",
+     "crates/kestrike/src/failover/standbys_replay_fixtures"
+    ],
+    "blobs": {
+     "quint/standbys.qnt": "16063ac3d8ff1daa81f2ab6072fab0c02e29d501"
+    },
+    "rows": "the model blob of blobs, the SHA-256 and the blob of each of the 97 traces and each replay input's model digest",
+    "command": "bash scripts/tool.sh standbys_fixtures --quint <quint> --output crates/kestrike/src/failover/standbys_replay_fixtures over the model of commit writes each trace, which differs from the trace the recorder wrote in its model digest, in the records' versions behind an end, and for run_designationBehindRivalRacesEnd and recipe_designationRacesEnd in its recipe, whose rows take that recipe and the SHA-256 of the case module the writer lays for it; each digest and blob is that of the file commit holds, taken by the tree's tools and by no frozen recorder"
+   },
+   {
+    "commit": "adf1d3f59a897969daa8a6bac12b4e9b50b29685",
+    "paths": [
+     "crates/kestrike-tools/src/quint_check/standbys/fixtures.rs",
+     "crates/kestrike/src/failover/standbys_replay_fixtures"
+    ],
+    "blobs": {
+     "quint/standbys.qnt": "16063ac3d8ff1daa81f2ab6072fab0c02e29d501"
+    },
+    "rows": "the rows of the sixteen write-back traces among the traces, each with its metadata, the SHA-256 of its trace and of its case module and its Quint arguments",
+    "command": "bash scripts/tool.sh standbys_fixtures --quint <quint> --output <scratch> over commit with the sixteen write-back recipes that the standbys declaration of crates/kestrike-tools/src/quint_check/standbys/fixtures.rs adds, at their place ahead of the seeded runs, and the sixteen traces that the tree's standbys_fixtures writer wrote for them, as the commit that holds this document holds both; the 97 traces it writes beside them equal commit's byte for byte, and their rows stay as recorded"
+   }
+  ],
   "blobs": {
    "quint/standbys_check.py": "d2058c622258a25b280daa90a234e10b947a906a",
    "quint/standbys_fixtures.py": "afe2dd30bec6d7e35e05b71e070a6e8145b364c5",
-   "quint/standbys.qnt": "c90de63476596bc2981ad0637a4440d7b9250025",
+   "quint/standbys.qnt": "16063ac3d8ff1daa81f2ab6072fab0c02e29d501",
    "quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0"
   },
   "program": "#!/usr/bin/env python3\nimport hashlib\nimport importlib.util\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path(__file__).parent\ncommit = \"7592e8ab22ec6810fe3fce64e2ad1d23224842c1\"\ncheckout = Path(sys.argv[1]).resolve()\ndef git(*args):\n    return subprocess.check_output([\"git\", \"-C\", checkout, *args])\n\ndef sha(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\n\nwith tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'], prefix=\"standbys-recorder-\") as tmp:\n    scratch = Path(tmp)\n    sys.pycache_prefix = tempfile.mkdtemp(dir=scratch)\n    for name in (\"standbys_check.py\", \"standbys_fixtures.py\", \"standbys.qnt\"):\n        (scratch / name).write_bytes(git(\"show\", f\"{commit}:quint/{name}\"))\n    script = scratch / \"standbys_fixtures.py\"\n    spec = importlib.util.spec_from_file_location(\"standbys_fixtures\", script)\n    writer = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(writer)\n    baseline = root / \"python-a-1\"\n    names = list(writer.fixtures())\n    assert len(names) == len(set(names)) == 97\n    traces = []\n    for name, (model, metadata) in writer.fixtures().items():\n        trace = baseline / (name + \".itf.json\")\n        assert json.loads(trace.read_text())[\"#meta\"][\"standbys\"] == dict(model_sha256=sha(scratch / model), **metadata)\n        call = []\n        real = subprocess.run\n        def capture(argv, **options):\n            assert options['cwd'].name == name and options['stdout'] == subprocess.DEVNULL\n            call.extend(str(word) for word in argv[1:-1])\n            call.append(Path(argv[-1]).name)\n            Path(argv[-1]).write_bytes((baseline / name / 'quint.itf.json').read_bytes())\n        subprocess.run = capture\n        try:\n            writer.run('{stand-in}', scratch / name, metadata['steps'], int(metadata['seed'], 16),\n                       metadata['settings'], metadata.get('recipe'), sha(scratch / model), 1)\n        finally:\n            subprocess.run = real\n        traces.append([name, model, metadata, sha(trace), sha(baseline / name / \"case.qnt\"), call])\n    raw = {\n        \"bad-format\": '{\"#meta\":{\"format\":false},\"states\":[]}',\n        \"bad-states\": json.dumps({'#meta': {'format': 'ITF'}, 'states': [\"a nonobject's value\"]}),\n        \"short\": '{\"#meta\":{\"format\":\"ITF\"},\"states\":[{}]}',\n        \"syntax\": '{',\n    }\n    cases = {\n        \"missing-options\": ([], None),\n        \"bad-jobs\": ([\"--jobs\", \"a\"], None),\n        \"bad-limit\": ([\"--timeout\", \"1x\"], None),\n        \"zero-jobs\": ([\"--jobs\", \"0\"], None),\n        \"negative-limit\": ([\"--timeout\", \"-1\"], None),\n        \"missing-name\": ([], 'missing-standbys-quint'),\n        \"missing-path\": ([], '{missing}'),\n        **{name: ([], \"{stand-in}\") for name in (*raw, \"missing-itf\", \"nonzero\", \"timeout\", \"taken-directory\", \"equal\")}, \n    }\n    refusals = []\n    for name, (opts, prog) in cases.items():\n        stub = scratch / name\n        line = 'exit 4' if name == 'nonzero' else 'exec sleep 3' if name == 'timeout' else 'exit 0'\n        if name in raw:\n            (scratch / f'{name}.raw').write_text(raw[name])\n            line = f'cat \"${{0%/*}}/{name}.raw\" > \"${{@: -1}}\"'\n        if name == 'equal':\n            value = json.dumps({'#meta': {'format': 'ITF'}, 'states': [{'x':1,'y':2}] * 25})\n            line = \"printf '%s' '\" + value + \"' > \\\"${@: -1}\\\"\"\n        stub.write_text('#!/bin/bash\\n' + line + '\\n')\n        stub.chmod(0o700)\n        out = scratch / (name + '-out')\n        if name == 'taken-directory':\n            (out / names[0]).mkdir(parents=True)\n        options = [\"--quint\", prog if prog not in (None, \"{stand-in}\") else \"{stand-in}\",\n                   \"--output\", \"{out}\", \"--jobs\", \"1\", \"--timeout\", \"1\"] + opts\n        if name == 'missing-options':\n            options = []\n        args = [str(stub) if v == '{stand-in}' else str(out) if v == '{out}' else str(scratch / 'absent') if v == '{missing}' else v for v in options]\n        if prog is None:\n            invocation = [script, *args]\n        else:\n            program = ('import runpy, sys; from pathlib import Path; '\n                       'module = runpy.run_path(sys.argv[1]); generate = module[\"generate\"]; '\n                       'declared = module[\"fixtures\"](); '\n                       'rows = ({name:declared[name] for name in (\"step_5b00\", \"step_5b01\")} if sys.argv[4] == \"equal\" else dict(list(declared.items())[:1])); '\n                       'generate.__globals__[\"fixtures\"] = lambda: rows; '\n                       'generate(sys.argv[2], Path(sys.argv[3]), jobs=1, timeout=1)')\n            invocation = ['-c', program, script, args[1], args[3], name]\n        done = subprocess.run([sys.executable, '-I', '-B', '-X', f'pycache_prefix={sys.pycache_prefix}', *invocation],\n                              stdin=subprocess.DEVNULL, capture_output=True, timeout=12, text=True)\n        error = done.stderr.replace(str(out), '{out}').replace(str(stub), '{stand-in}').replace(str(scratch), '{scratch}')\n        assert done.returncode in (1, 2) and not done.stdout, (name, done)\n        refusals.append(dict(name=name, args=options, raw=raw.get(name), exit=done.returncode,\n                             stderr=error.splitlines()[-1], published=sorted(p.name for p in out.glob('*.itf.json'))))\n    blobs = {f'quint/{name}': git('rev-parse', f'{commit}:quint/{name}').decode().strip()\n             for name in ('standbys_check.py', 'standbys_fixtures.py', 'standbys.qnt', 'check.py')}\n    header = dict(commit=commit, blob=blobs['quint/standbys_fixtures.py'], python=sys.version.split()[0],\n                  command='python3 -I -B record-writer.py CHECKOUT', blobs=blobs,\n                  program=Path(__file__).read_text(),\n                  normalization='The recorded output already exists in python-a-1. Trace argv uses the basename of the out-itf argument; absolute scratch paths use placeholders. The timeout text carries its observed monotonic interval.')\n    check_spec = importlib.util.spec_from_file_location('check', root / 'quint/check.py')\n    check = importlib.util.module_from_spec(check_spec)\n    sys.modules['check'] = check\n    check_spec.loader.exec_module(check)\n    case, = (case for case in check.cases() if case.name == 'standbys-replay')\n    inputs = [[name, hashlib.sha256(text.encode()).hexdigest()]\n              for name, text in check.inputs(case, root / 'quint').items()]\n    scenario_source = scratch / 'quint'\n    scenario_source.mkdir()\n    scenario_model = scenario_source / 'standbys.qnt'\n    scenario_model.write_bytes((root / 'quint/standbys.qnt').read_bytes())\n    scenario_fixtures = scratch / writer.FIXTURES\n    scenario_fixtures.mkdir(parents=True)\n    for name in names:\n        path = name + '.itf.json'\n        (scenario_fixtures / path).symlink_to(root / writer.FIXTURES / path)\n    first = scenario_fixtures / (names[0] + '.itf.json')\n    first_bytes = first.read_bytes()\n    renamed = scenario_fixtures / 'unexpected.itf.json'\n    binding_refusals = []\n    for name in ('missing', 'extra', 'model-drift', 'settings', 'limits', 'seed', 'steps', 'recipe', 'short', 'malformed'):\n        if name == 'extra':\n            renamed.symlink_to(root / writer.FIXTURES / first.name)\n        elif name == 'model-drift':\n            with scenario_model.open('ab') as file:\n                file.write(b'\\n')\n        else:\n            first.unlink()\n            if name != 'missing':\n                trace = json.loads(first_bytes)\n                if name == 'malformed':\n                    del trace['#meta']\n                elif name == 'short':\n                    trace['states'].pop()\n                else:\n                    trace['#meta']['standbys'][name] = None\n                first.write_text(json.dumps(trace))\n        try:\n            check.inputs(case, scenario_source)\n        except ValueError as error:\n            binding_refusals.append([name, str(error)])\n        else:\n            raise AssertionError(name)\n        if name == 'extra':\n            renamed.unlink()\n        elif name == 'model-drift':\n            scenario_model.write_bytes((root / 'quint/standbys.qnt').read_bytes())\n        else:\n            first.unlink(missing_ok=True)\n            first.symlink_to(root / writer.FIXTURES / first.name)\n    print(json.dumps(dict(recorded=header, traces=traces, refusals=refusals,\n                          replay_inputs=inputs, binding_refusals=binding_refusals), indent=1))\n",
@@ -39,7 +65,7 @@
      "request(1)"
     ]
    },
-   "425b13e80f15295fd708670e5ec5cca7da825decdf8e08803ac8fa0063487374",
+   "d82cde81cc3ec982e329c1c8d9d05c012dab351fb0af1b5ea5fb91e6fce51be4",
    "c3f8e9eeafd02d73703b474131ffbb4666be3c5c21cf3d1af45cacd3491001d7",
    [
     "run",
@@ -90,7 +116,7 @@
      "request(1)"
     ]
    },
-   "7e1cd42d0f5e51d895cca7bb88264d4cfdce59dfea331c54f91c1d58ae6c183d",
+   "7b0bf336e66006a37e1b7a0212e8c13728d035c021efa7a1314a28340246d94d",
    "5ec1bb30e194eae48d9d5682aa9654c4ae30ea0bcb02295a0381125b2bc367b8",
    [
     "run",
@@ -139,7 +165,7 @@
      "request(0)"
     ]
    },
-   "6bad07a1616a286423e32a03b03561b80a9f9d6d5afca30bdf1a62b316957d1e",
+   "e1d85fe48288724cca08b9e9d10b9e42db019810f54b6cf8e20101c98d590f82",
    "b6e91ee8568655e5e52dbb7c789a4b8461bf56d6a4c5c3dab8a948b0438c33cf",
    [
     "run",
@@ -202,7 +228,7 @@
      "request(0)"
     ]
    },
-   "4a1efb08a4526122bde7e38e60d7b8bf1b40cbe70b94201068958bad024b91cd",
+   "13902554ea61f1fd4ebb60e2d8e5f4677d16504498430e003a0c97619a50c52f",
    "235060f8910d0d6b9527396d9ae545a487828e8268f2c942d6f69d73f30e009b",
    [
     "run",
@@ -258,7 +284,7 @@
      "request(0)"
     ]
    },
-   "6000ff062d88a776eed70f9eb7196a68cf67eedec4488f1071931e0eb378bc1b",
+   "f43f4d91f986949f91685df5a24c594c46e20415d7b7185ddca0bc1e499924d4",
    "3a1e1ec8c2c59aae4219818d4e611311c78970c532226c94cc933c7000f7fab5",
    [
     "run",
@@ -312,7 +338,7 @@
      "request(1)"
     ]
    },
-   "fd79475c041c32e539645e41df5a4f2f1b77898bcda39b1c2e78706eeffd890d",
+   "85828c5c8cc0dcc386bc06f0b1affb75dcc02d106aded47676b6ef7341ca3201",
    "2cb1ba758024df57806464f4ba566657df7a89f9371e52721c5aca0dae04bcb4",
    [
     "run",
@@ -367,7 +393,7 @@
      "request(1)"
     ]
    },
-   "712d08b9954fb5bd88596098925c965e1d93b28005376b7c6af2c219978982de",
+   "e148aeff72f167d184240d679a251dbcf3fd4a7e1ee7bf99e1cd0ee748bbd368",
    "6ecb981fdd3f8a7bd39a6cfd2622ec6eae4b96632ef646b7ebeff37db3f6973b",
    [
     "run",
@@ -416,7 +442,7 @@
      "request(0)"
     ]
    },
-   "8a6864783f5975dc783ac428802c49b8677e6e742370d2f57cc4ab27d31a46fa",
+   "e7ffcd722ab00687db1e80f52a50419a7d7a5c678d431b13c20513ae6784eef0",
    "086193129786c6f11aa583af029356a653ef86745659370a512ea18433835b92",
    [
     "run",
@@ -484,7 +510,7 @@
      "request(0)"
     ]
    },
-   "73333a2b20cca05c0a234e97793f0e5556eb678a9af77934bc3c8af12e3964d9",
+   "574367c2b370e398a5f85804ad9e4ee4cd43f1d173c3ff03cf1f374e15130978",
    "6184024ec2fb977c493e803164dc114f1d9a272cef753d10bd6dec82ad93b2b9",
    [
     "run",
@@ -546,7 +572,7 @@
      "request(1)"
     ]
    },
-   "28a1e7ca915522bba82161460125d6783d5877473b06f93789ba91645332e0b4",
+   "9d7f9c1d5c5de6bb8ad40d8b764c74bce7ccd630d582f072b270ebb4877d764c",
    "577955bef099ccfc9c20ae1f47f5dc8f7155e5104995c030df4095ed0aabc03b",
    [
     "run",
@@ -605,7 +631,7 @@
      "request(0)"
     ]
    },
-   "9562f928372f727659758ea56ef55cb37131cffcf84aba95631a7eb43df90335",
+   "0ed7f29951aa2df73098bd5fe7fa5fce05813077ff145c5579ece0008c532f1b",
    "a70dad67cda1fd0a135dca76029af877b01ce66729be99c9300ac830c8174072",
    [
     "run",
@@ -677,7 +703,7 @@
      "request(0)"
     ]
    },
-   "e8254faaf913b52defa344dbc2180040b3168e06a505a0b8b2c960720e1afbf9",
+   "df6b5db481ddcc7b8c1241c1dd18c9d5dcf0603779b718c1d5928f9d22f0f8c7",
    "f108b3603e73320aca386f60aece6a9dd4ffb247dcee630811a832b23cbfe3d4",
    [
     "run",
@@ -735,7 +761,7 @@
      "request(1)"
     ]
    },
-   "376233e86aca6994e2db1d46cbd735727cac2a35d8d116d63e38a772bcd03923",
+   "48cdd9a5dd564ad144c036df7ac20da10a1a1580ce44858cf5a50cb554e4d643",
    "6c0a4a4f2892a6d3cba65101baf22430ba5e4ae7d3db1ffdd416ba732fa81172",
    [
     "run",
@@ -803,7 +829,7 @@
      "request(1)"
     ]
    },
-   "6dee2d71d3f4bc28b132f830946a96fb922d2d34b54f7002f11d35332b8aea50",
+   "5877a4b73bd5e02c377b74011baa84ff61e80ab132b7f731de4daf0d348ac07f",
    "a5d7f7e7b690fc70448892e49d27f346b056a53756ccb14c37d1f66ba4d0f20b",
    [
     "run",
@@ -875,7 +901,7 @@
      "request(0)"
     ]
    },
-   "42f44389110ed621f629cc7542f4adaaba891eb2ba018899c7648faa0e1c7fa2",
+   "711e27b9068b969b63e234ae8e89dfe1354f7d693453dabda525d6aa0ffcec8a",
    "84e50bdf0f710e284946bf81cd77f8cfb595162c803a41665083ccbcc01d1f5c",
    [
     "run",
@@ -932,7 +958,7 @@
      "request(0)"
     ]
    },
-   "fb8583dba8e328d954d6241a51887adb99642e8f890e2047468049caa9db603a",
+   "29211adb6a93b72d8fcc671931312d4ca33045d58c5d78b111cc27d178278e9b",
    "fd2ab7ac22f2252c49aa6922219c2f614260aa00f89313e27a3642ad1b2b5783",
    [
     "run",
@@ -1009,7 +1035,7 @@
      "request(1)"
     ]
    },
-   "82f2ae87021851d7e661730d8732a2c280b622e9244cfca882d01ff7ce8bcf54",
+   "be10c0da611ac8bec4ac82813d2b4d1902989b42e0687f1315af3b7717a23334",
    "7df12954a97ab45431931c7a15d13fc134bae933864766d2f11ee8e954d44681",
    [
     "run",
@@ -1087,7 +1113,7 @@
      "request(1)"
     ]
    },
-   "082e462838203aa625e529e8bc6cf1805a506bf5204f28d9d87c8e8c7e2f8cbe",
+   "ab9252d634dd238d6f1941787d6e4b92aaf9546b9be672b377ae56c6eee88c22",
    "7e6e917826f3927b18ab222892242bfbcc9d06bd80c7ca3004725df77b881f62",
    [
     "run",
@@ -1156,7 +1182,7 @@
      "request(0)"
     ]
    },
-   "7bf14f947c2f2cb1486df99225d33759ca6724bf1313ff6a995ced3e6c64a6c7",
+   "ef4fd9b1d19724a487598bebe871f226b9aedcc4dc7fc94e1521e293aeeabccc",
    "33315031a346e0ebc07ded212d739c8b288667b8c6949c6e775181c524fdefa6",
    [
     "run",
@@ -1224,7 +1250,7 @@
      "request(1)"
     ]
    },
-   "744a790a9a38ac4476ac52cd933cce70357ac91c749620295f7fccd5e410e0c4",
+   "bd2950f97663edd64a86404e503786295267431046d5dc12498f014ea0767161",
    "37fb11166a2b1c3fab16b5082e8f66f1b130ab0a73f95c581e62dfb4d2ea63df",
    [
     "run",
@@ -1306,7 +1332,7 @@
      "request(1)"
     ]
    },
-   "92b11f6e28522ac837f00f69fc27fc753d4c057877bd3f0c49eae0a3e2db232f",
+   "65d158007be3d1343782eb11aeb8423a0733ce16a6c017bdb6bec0bae844c5b2",
    "e08a28dde8ec3288254b7b5a0677f52e3f9c27658a150e481d5e3d17814c4e7a",
    [
     "run",
@@ -1375,7 +1401,7 @@
      "request(1)"
     ]
    },
-   "61d285a14356241f4730964d44992650338860ea4aeb6117eea786c6b25909e8",
+   "b11d00bb0652e27433dbb31ac094d67cfd9a5fbf70099dadf78a8a4fa994058c",
    "ef207f540ff4652b3aea465faf247c103352ddf3f89b20747538316513be503a",
    [
     "run",
@@ -1446,7 +1472,7 @@
      "request(1)"
     ]
    },
-   "fdfeef31bcb13576e4f4eb92444334d686e2434141852b7450eab5a491710738",
+   "fad5b0ecd59789c971b7530b6a575945b38e3052a7c5205204e5ecea442c900a",
    "082f3fe4bfb1912b118334e2de8682e21c83ae83ebc6e819681874fc0bb69352",
    [
     "run",
@@ -1498,15 +1524,15 @@
      "request(1)",
      "request(1)",
      "begin(1, \"designate\", 1, 2)",
-     "endWrite(1, 2)",
      "request(0)",
+     "endWrite(1, 2)",
      "request(1)",
      "request(1)",
      "request(1)"
     ]
    },
-   "fdec0230b640757751babd279c8847e816ec40559f4d3fa0c763196442bfff61",
-   "714abb517aeeb82f868b15e3688873e72178fa56a8cbc16edcce336cae73c681",
+   "0d305c2ea69776ae6ff068d2237e36deeb078657eefcf797b56471e519658a51",
+   "3bc36970d54010a6f90751c2ca02156942c7646e972c7058811153e0b49e9b7b",
    [
     "run",
     "case.qnt",
@@ -1557,7 +1583,7 @@
      "request(0)"
     ]
    },
-   "cc3abe72e2edec2ba18b7c14a84dbe735aac6f83fd34adabf4005f5e094fe56c",
+   "9946655ea9a1ab70243ec689bee375106fe0d28fcfef6cc2035868666288d39b",
    "02088404e51c24222e5f5ed2402614a1d280426db9ea7fc43ec25fb3078a0289",
    [
     "run",
@@ -1614,7 +1640,7 @@
      "request(0)"
     ]
    },
-   "6ab9d6fa39e3a93b9709aade96893b18b407019d510b64239954f4d3e1e33532",
+   "e0eafeddd358db1779dafa1e76ac9896e188d78b3cc7f486da1d74cea7968294",
    "0310e86fa22166f37758b254113ef7f7009a8d180e40b23c23ecb7c1f2517ea6",
    [
     "run",
@@ -1664,7 +1690,7 @@
      "deliver"
     ]
    },
-   "f591ea48b0e16d48a8e33a8ec72b1bd0e20343f94361dc1b1d28ae3c1b31f619",
+   "be0f33428908b17197e36cd2fde2f391bc6d9a4ba26f2e762820816027bba2ed",
    "e33f8ce217c740ac227bc1edba81fcb707a7acf6dbf61a8d4e86b77b5e2e8c1a",
    [
     "run",
@@ -1715,7 +1741,7 @@
      "deliver"
     ]
    },
-   "9c7b5450adb8ae1c820469a018aa0cd7bd14a2a2781ae1d8bebcf33f9518ecc1",
+   "a72cfb5772f65b810b43a9a4f42996eef05ebf8ce0c52a228268de91edcc65fd",
    "223551c78963f4aa8cf7d077c324d1d24bcd5e975453457c1a3904324af68bd0",
    [
     "run",
@@ -1766,7 +1792,7 @@
      "request(1)"
     ]
    },
-   "d06f2488d11c0ef6c876d8e6c480f69f54f8291e3eec904b5a607ee4ba4d8b73",
+   "8e428b7a8637060fb89133e4e0b6fbe15c5214600cd9312f5da7c11bfa1d8bd2",
    "93d3a24e246c53c2ac5d475e2b9893e4faad276619b379958afcf08c141c8dea",
    [
     "run",
@@ -1810,14 +1836,14 @@
      "request(0)",
      "request(0)",
      "begin(0, \"designate\", 1, 2)",
-     "request(0)",
-     "request(0)",
      "endWrite(1, 2)",
+     "request(0)",
+     "request(0)",
      "request(0)"
     ]
    },
-   "d5d33c326fc0341ece58af13a72c0afbf8bbf2ce3d92c7be314b8e6eec48971a",
-   "f2aafdfe6f199ab2193b7fe1aa2e180c652e3444100b4c402fae428e461884b5",
+   "7a46c7d92c57de99affa4fea8e153287da887c5f1e6e8765ad1465a0eecb71aa",
+   "b4d78702d01c8c1d4825800784e28807e0dd39116d8f2caf45d4f5d9a5aed2af",
    [
     "run",
     "case.qnt",
@@ -1867,7 +1893,7 @@
      "request(1)"
     ]
    },
-   "94cb67cd25162addb73b11a4a0959e65f0405729cbd4b2a44830f6e8d402b9e8",
+   "487895ac313f139fdac5dba4b0665b802f0346f79857ef9b5debe013bf117078",
    "785347c1191e670dd848e5a211e871e6f1f33dfbbae610cf1d1a952b6569bdc9",
    [
     "run",
@@ -1923,7 +1949,7 @@
      "request(0)"
     ]
    },
-   "0daf9ad34df3b4ccf3494957b22f6fded63edffdcff7855dd571d56b34e0f1a0",
+   "0daf2eaa9601aff0450a1f56e9fa26ec0b2735b2cfac0fc7bdda6701c7143767",
    "1674aca35a22dd2e3990c0b230954667780447a79cca318b3691757527985242",
    [
     "run",
@@ -1973,7 +1999,7 @@
      "endWrite(1, 2)"
     ]
    },
-   "174abe9a3bcc202e7e2447c38ed4f8b280af5ad47e7bce96e98dd3e92398115b",
+   "5194bb89a73f3b7340d728934ba74b4d3690667c8b34e7bc375cdd02ff55bb51",
    "8672e3a4eea3cff9779e302cbfa3e482009a0d0b8effb6bca7e06862e8b8c865",
    [
     "run",
@@ -2024,7 +2050,7 @@
      "endWrite(1, 2)"
     ]
    },
-   "c3fc62c766cea543b3a3d0404d6e22042f4da3407dbaa4dc07e0be188af4a9c5",
+   "aca449b5d75b2bb8d519fbf692d1aca5f9d8d0e00b8595cfb605188a13c9589c",
    "4008758ba0a388163b4dc75ccfd657db5dde22921fefe6fe9a8b145f4ca24beb",
    [
     "run",
@@ -2074,7 +2100,7 @@
      "endWrite(2, 3)"
     ]
    },
-   "6cd6ea293f27fa43e3df5fd429c950f37ed37b70f31e11c3393955b8f3c7e202",
+   "07800f4fd9470c1970d77988ba2dc5c124b20d93161262fba661c586cddb9ef7",
    "a9c47915aa0d788043fc1ad452e4a612798f3c56f1155168dcfe2459d0e9b399",
    [
     "run",
@@ -2136,7 +2162,7 @@
      "request(0)"
     ]
    },
-   "c522a8af1b6689d73a8473ca8a3f03572343e267957782d2a1a63531bf66303c",
+   "e65cbb5005a7fe54b9359361ca9dd8ad238dfa0a6641a12015a4f9305aafce28",
    "51c0c83258fd8f9761e883eba3e10288ae92ab52bd6eb2c1741761a7a04bc70e",
    [
     "run",
@@ -2188,7 +2214,7 @@
      "request(1)"
     ]
    },
-   "f8e2e9cec6fa6dd6a5c1f0e34efee25c47467e123ad5eddfa5dfe14dd9fd2518",
+   "189d0d9a6f35205eb695db278b739912d7e75376ce2904e11eac5f88fc9c63b4",
    "5ddc23d38ad1d45a2072ae06806ee10d9af2dae89b523b0be935cd7a0f8abaae",
    [
     "run",
@@ -2236,7 +2262,7 @@
      "request(0)"
     ]
    },
-   "c6e438f54b5c7407961faddc53e327f8bd089f53a2c4a77ac1cfd13063394446",
+   "4712607be7e31878366c4a66c2d8b76c5ad425e76e0471df7d722e08d6d23ec6",
    "9e3249baefd2ce8bd44e782734a04b8ebe7e76331694cea7f6ea52c1d2e77591",
    [
     "run",
@@ -2286,7 +2312,7 @@
      "request(0)"
     ]
    },
-   "44654ba5fa3dab219399a849705a67347e5a58088c33d58237838136b1527862",
+   "fef64c9a24436fda53b3a92a7ade5140ff07e601bd658bf0efccdadab9dde267",
    "8002455f07bf3848e7e2d27dc0bf437b1594703ee703aec4a875bc90cb466256",
    [
     "run",
@@ -2339,7 +2365,7 @@
      "request(0)"
     ]
    },
-   "d93f6ae94bc5c64a67d9cd0a156283db027074f63fb37231f40c79c43d28a19f",
+   "7201780ae2bc628c4d80209ec6377cad5429b523900136bd337c06bfc4452383",
    "7d07feaa7c2c2ae6b1e1d12cfd691ac021fbb9f41771a68b5340f8b356b1307e",
    [
     "run",
@@ -2394,7 +2420,7 @@
      "request(0)"
     ]
    },
-   "91e292180a5a275a686d6b01eb339ad9440fe5ae1a1adc12fd7709ffd1be7db0",
+   "dd822c451d7c33f14c2f20e75e33d4c666211e89a7213b2851fab6cc69aab006",
    "793b0afeec275f7729247e11052356a098b6c5cbbf28b9731a79a0f18b245cff",
    [
     "run",
@@ -2447,7 +2473,7 @@
      "request(1)"
     ]
    },
-   "1acacb11a6bda64ec1ba59a423cb01383ae2a1550b4ffd23a9b327cc76c86ee3",
+   "9c7a815704209c9a5f2cbd8e5f55057df13b31358c836ba71b7ce37dfbcbddcf",
    "a69b50e5cca81407935e5abf46f76e1f982579da4e333121ff11b5ba1ea87993",
    [
     "run",
@@ -2509,7 +2535,7 @@
      "request(1)"
     ]
    },
-   "d22783695d2eceb9843bf5bf474ab56d2631a704e091dd2df40b4d9ba377ac27",
+   "ceed22c18bdb3574915bd71104ffbc59995bcce59000afbd13d7af90cfb47a34",
    "2a21f21c471e45495e54e77223afa80c56cc8be573f4e7cc9114a36a7b7468b3",
    [
     "run",
@@ -2560,7 +2586,7 @@
      "request(0)"
     ]
    },
-   "75995aba382fb1885c04dc60f118e88f98dec6ac8f67690f22e40942d32f84ff",
+   "989979a579e08d90bccc727c935229401507932a24ec8b57f7ddf8473c484d76",
    "26be54fdd194ed70397667a382d11c5f6ecb7fda29b5fdfe6f91ebe5c9ba3c8f",
    [
     "run",
@@ -2618,7 +2644,7 @@
      "request(0)"
     ]
    },
-   "aaecda51abe82495ceda58d624679bec0423f1cdba98f0dc54e57d54abc1465e",
+   "7e15d00ee031c1ff673824d0a55eb580acf0d06cf3dfe7efdb7004ac73f675e2",
    "c11ca1b0e1483c8ef2872d4c33eafee62987f97a6f2989c8e44b7694c6bc5c75",
    [
     "run",
@@ -2681,7 +2707,7 @@
      "request(0)"
     ]
    },
-   "2a5ec20b35e737b5de5df1ee72d11799e3ea54fbf58d37df8ece17300bb87df1",
+   "a90554e1d28bf1a1ca20c92c03d78b8654a1bcaf742aaa9d78a5e1a5af91ad39",
    "727382faf80e87ce3f70c1284a2c899f4d0cad69b002a180b18a7bb91d4c64ac",
    [
     "run",
@@ -2728,7 +2754,7 @@
      "request(1)"
     ]
    },
-   "0cc5111cd1e1c2f9f9f7d0d2a51046ec10197b9e9e6ef4eeaad32bcc269f7311",
+   "5bd86b0f4c65efc42c95e06af9dc658452ed18ff1e401586bca9636b186dcaf2",
    "20a83fd97d10b507ccf9eca5d5ce2ff6028a574c03f2b622f85030e60c8e8bd2",
    [
     "run",
@@ -2779,7 +2805,7 @@
      "request(0)"
     ]
    },
-   "a5f689c89c11fee20b9c8985acf70c8ea28983f51a5875c0e9515c7c36840e51",
+   "aa32fc8525480c62e1dd2ddad2f1d4c3ada5ce532005affabf7cc3d4ebed931d",
    "86658cdcbc528d2b2cb1c478e5ec59f3ce4a37ccf8be96cdb0785b24221ffd7c",
    [
     "run",
@@ -2830,7 +2856,7 @@
      "request(0)"
     ]
    },
-   "506ecc331ff560c8cdc8da5aa2d5af899fad5ac80ccba703900c15e8651a61fe",
+   "3ad257d0ee7d74bae76fcdc38c4a7a5bf244b6ec1f8de077ade0af6e20688ec1",
    "82cb106e5ed139705fac26dbcb5d93ee9d92703af01d4e4abeff8ff8304d0cb5",
    [
     "run",
@@ -2877,7 +2903,7 @@
      "request(0)"
     ]
    },
-   "4452a2fba37e836b38c8516d68da6d263f595b68c13976a62b82a6bab1a54641",
+   "6f3d8142f5752ec93defed98dfe7018442be0b166a825f1a4ed5becc5a1863b3",
    "3797f2d9fa5ee252c2f1e838f4426e9f2fb1f08f768d192c9a093d8632c2cb8d",
    [
     "run",
@@ -2944,7 +2970,7 @@
      "begin(0, \"reserve\", 3, 2)"
     ]
    },
-   "0f43a66fea90493446301f0cdab0f3a65c7025f7740aaa28a1f03a80535ecfac",
+   "cda076b9f439c58a5cdc6bf11bf7dceff48d14efe2dc54aacb890f9ec26d3252",
    "49301ce76b969b2e496d43a072b82fd6472959624717b642f3c9755521a48d06",
    [
     "run",
@@ -3002,7 +3028,7 @@
      "unknown(0, \"commit\")"
     ]
    },
-   "2e34f0d7a1b6afb014078945adca0828d9ea3c404309e5b0b297fc77c3354b0f",
+   "a5ca740ac49f9d13bdd8a40c4bdc3d87c5e661005a8aead068860cb593b06b74",
    "31acc1b22a12a678145214afabb6798ed8fc156c534f54ade062edb73fa8ad1f",
    [
     "run",
@@ -3061,7 +3087,7 @@
      "deliver"
     ]
    },
-   "22e42d2eab126c45a0ff07d0fb85fd5982a7e18c773b272abbdf1e66c00572ea",
+   "a8b4e190d82d7d950fdb8893a974740ae34730baa3928d3faa8f2006d77fc90b",
    "e6c78465877b7d312aa9257a4b9f8dc840905078aec0a00ad8d226aeb7b1e5f2",
    [
     "run",
@@ -3124,7 +3150,7 @@
      "unknown(0, \"lost\")"
     ]
    },
-   "86f8442cf105578bb1d1a79a095b73cc696a57dbb3879c71a9a16d11d35bbbd8",
+   "d832439741d282bb752e04f0f43d70a7dbd28fb97d2ed84e81071db4e5003e82",
    "d2638407958723fbbd8813b3184be658e1764672c2cec728f86b37446f4f9dc1",
    [
     "run",
@@ -3190,7 +3216,7 @@
      "request(1)"
     ]
    },
-   "e3753948df975213b1d4e4e4e6d0f530a0cd7794fae57be5ba84d19dde889e7d",
+   "7e3c9868af93719fc2c468500ddb2954c3b048be96d4aee30bace1e8de71dd3f",
    "6102115c830a1db376c445bd0114d74f1320446ed1fe816d5365d874f30b31ac",
    [
     "run",
@@ -3231,7 +3257,7 @@
      "begin(0, \"release\", 1, 1)"
     ]
    },
-   "022d0dd847ec5522f6d7ad5b2e056b23c00c7697c0c294317a9ad042d0b7eff6",
+   "1db046491617cdf0a6bb9bb2e283fcd082b34a9a7647d32582f62108701ffce2",
    "5c0ddca1548ea5c2e57dd1e2cc90969368fb0eb6e693d1e71cc354743591f93c",
    [
     "run",
@@ -3286,7 +3312,7 @@
      "request(0)"
     ]
    },
-   "843e022c417e646f2a8a60c4f5b28c8a3105d5aae38eeb1e8077a7723bdf981f",
+   "dfd2f1cdeeebc2899f5f765008be32563ad78fd267a49b7552a91f66d8a4c7b8",
    "8974c0510fcf26a1cacf20016a6067a5d80cff2018b06dc815d9193634d3e1b4",
    [
     "run",
@@ -3339,7 +3365,7 @@
      "request(1)"
     ]
    },
-   "7c85515e9ba2f15809771bbd911891e4bdcd481f1ae152aabd05782345375d6e",
+   "253bf699b631be4e3c46ac89a520e2cea37c90f34bed17a96f3bbc3c890446e2",
    "9e2eb3b01391232d7990f3667d16e9008d5e20a2350ec1c1fb054419a09e20b7",
    [
     "run",
@@ -3386,7 +3412,7 @@
      "request(0)"
     ]
    },
-   "e5f437d7ce92acfe8196eb505abeb74cd485273281cdb1b4d35621f53495bc9d",
+   "e16b188e6748b05a5aa9da73a5980e02223374b0588e6aab7a8306405fab2d59",
    "205c1adf3bc2f2886c55ae4d03959e7089d2c146dacf2f8e027aa7045356c537",
    [
     "run",
@@ -3439,7 +3465,7 @@
      "request(0)"
     ]
    },
-   "db96ac8357b6da880df9cb4b2e4162b502b9a3a91eb6ab8959abdc56d8dacf78",
+   "175504c4e51af224ec321ad1c55ca5ddb08eedd6f299882707ce69f18e3a882e",
    "91be6210731b0281aa30588c73703b5121bcea4fee3d452d314a91d2dc120b43",
    [
     "run",
@@ -3483,7 +3509,7 @@
      "request(0)"
     ]
    },
-   "b73759b1d618575679f46fff47eeb78498b5e704db80fab449286ba773c9adfd",
+   "7eb6a2d21c43484cea680007566b1496ab3c0cc1a32daa1edb5ddceca4e7c434",
    "81a1d27458e08e977d1fdcedee660a509d85de720ef12ea4a3392c03e2ef28fa",
    [
     "run",
@@ -3535,7 +3561,7 @@
      "deliver"
     ]
    },
-   "5fd65f95439f885262464a51f01dc5e3d698e03d52c9508d3e10946fe4aa8e6f",
+   "483f18b947ff73fc107118727bec4d8d21edb4af20dc878b08a8a1856d7a67ee",
    "8b7fbfe54084a5b2e8e6bbf865e39025b4d26c0242546438f5a1feea42af7cb1",
    [
     "run",
@@ -3596,7 +3622,7 @@
      "endWrite(1, 3)"
     ]
    },
-   "15af7e8625a4152a6d0b92dd1b04a2da13882702ddd18f9441a772002dce8d58",
+   "a347df89728b9fa819da8317e3c3d6da56c5be2262fe5546d22abc217e114e0e",
    "b34d7d48a6a3e1b09f2e7246f82c6707b700052640c926fe945c1705ebd7581a",
    [
     "run",
@@ -3662,7 +3688,7 @@
      "endWrite(1, 3)"
     ]
    },
-   "1fb38b8658d65337e613d4c26806c1f897ae8d47055201e443498003249e3997",
+   "c942ea37b94c24f684f41222279654d4fe627046cce783c2d733cb8dcf818048",
    "fea5deed58fa756c89736da43d27c5b818e40680647740dfa5b459af0f051a73",
    [
     "run",
@@ -3724,7 +3750,7 @@
      "endWrite(1, 3)"
     ]
    },
-   "40be5d3675c055a9d5d1ead8845f03e068ec7fb5e24188d8be0c8d6bac1fbbf5",
+   "a03165075be56be9793094f4287a8026ea8eaf3f8dc34e879398145db424a1be",
    "ace81a81f2306fde5c334f53f2de825341a42bdf8a0ff4ed6f718ee98707211c",
    [
     "run",
@@ -3751,6 +3777,1020 @@
    ]
   ],
   [
+   "replay_recordBackUnknownCommitted",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 8,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"commit\")"
+    ]
+   },
+   "2f331a8e6ca7781221aa1a4c6a4bd6be69997d88f669ea0ba710daa53481c267",
+   "95e056938566dd87f1e34a5a134daf152fad5edf29a85dadfb8b68e4200ce3d8",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "8",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordBackUnknownLost",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 8,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")"
+    ]
+   },
+   "9768b29dbe2de3d3fead5054bf3fa906f2bd92fa18f76fbe6f84ccbc5f74acb3",
+   "67831495dc42d136d709b3fdcf4543674916240dacd7270ff2c8a6e2f572f45e",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "8",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordBackHeldDelivered",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 9,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"hold\")",
+     "deliver"
+    ]
+   },
+   "bdec1b5f0a04879f0d350cdbbf5c9d016f43b8d79b7e7a08c9762afb6855cf08",
+   "4446273ad6b0b617963f245022bc4a82abb42dc078cd8feefee47eaceb6b8b49",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "9",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordBackHeldRefused",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 10,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"hold\")",
+     "bump(1)",
+     "deliver"
+    ]
+   },
+   "99a81876e8da9d653c3cb6d757558bf315c48b759ce10f315cdbafa71fb724bb",
+   "8b53fba6ef599b6126ad3b2a0c21893d417e9a5a734df293b998b0f9938e3a52",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "10",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordBackRefusedAfterBump",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 9,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "bump(1)",
+     "request(0)"
+    ]
+   },
+   "0c3e5597a2afe2d6ed78b83a97a004beedab28173f4ee13d2542a127dd3968f2",
+   "71f4f40c22f9c3eeafd8782a13462fc8a6d5dad51bbf53ee4f4130a5ad3461f1",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "9",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordRetryBackUnknownCommitted",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 11,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "unknown(0, \"commit\")"
+    ]
+   },
+   "168049fc5d9b67d733878de574fc023029aae23fc8f55e913a369a50096c37f1",
+   "dd9451c58a8bbb056b4d822761336d625fcb5b37018e6ee0da07bf6ce976c6dd",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "11",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordRetryBackHeldDelivered",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 12,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "unknown(0, \"hold\")",
+     "deliver"
+    ]
+   },
+   "59dd7f8a5b30197be0fb57df1d6db7287a6a1470080d8831a40bac6e4eb98649",
+   "4a848ccbeda8ec3378285ce60639f912923e8475c931419d322be82318d81f62",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "12",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordRetryBackRefusedAfterBump",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 12,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "bump(1)",
+     "request(0)"
+    ]
+   },
+   "578d020119cbd3ab3dcd2b10b886912b10f75baafa770242f26b12154fb0a109",
+   "cd6764f2ff6238072e5c7af7edbc894dbc2a118354fbff41d89603a0bf752a89",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "12",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollBackUnknownCommitted",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 13,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"commit\")"
+    ]
+   },
+   "8766706ca00fe97b20fdc7dcd7e395804cfd0814e9e405c9044ae262a700e44a",
+   "72f788c1bc3d7a9dd1ba00a2a62f936f04cce714996caf8590019b1d60a685cf",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "13",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollBackUnknownLost",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 13,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")"
+    ]
+   },
+   "c646ce3fc3a53933a55b94b7ce359c34a08cb2e92667afa9dd3697fde065ef7e",
+   "8565d93d82e2494642c011a57427aac4b1512b7ab4b01395b5d88f8daf2436da",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "13",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollBackHeldDelivered",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 14,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"hold\")",
+     "deliver"
+    ]
+   },
+   "7e33e76e9140fa3e135625f280c59d9256068329c4e32486851a2a9cf69ef1de",
+   "460cd6446fb7529ef9fe505c3c7dfe0bb2b13b158920f0242f39e2ff294d4e10",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "14",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollBackHeldRefused",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 15,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"hold\")",
+     "bump(1)",
+     "deliver"
+    ]
+   },
+   "ff9c0504818f97dc5e0ffc9a6ec7ce2f40bdff7e5a3ba5d26606d337eb4882fe",
+   "41174e6e62e15879967f5aa58e57abc9369e4aa63e72d1c6172164637effe445",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "15",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollBackRefusedAfterBump",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 14,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "bump(1)",
+     "request(0)"
+    ]
+   },
+   "92928dcd280240e5b7c0bdb3023119cc47e687e62dab83011ad72dda04ebaf0d",
+   "fb1a751c1d044d1a899c7c9aed197e82222a8363c98f148fa89aa121f2d1db7c",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "14",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollRetryBackUnknownCommitted",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 16,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "unknown(0, \"commit\")"
+    ]
+   },
+   "9cfacb760c23fb01b942e31310f22e87fefa81bdb893d2369589202d9fa1303b",
+   "9499051ccb21628ca998891621da1533ea299a5e4c9a000f9d5a6612cb553e98",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "16",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollRetryBackHeldDelivered",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 17,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "unknown(0, \"hold\")",
+     "deliver"
+    ]
+   },
+   "1eea9c7ba09801efa599449177ac41a88371ec6d7fba944132903fad0ccbada9",
+   "02e3c60480989f3891909ccd5b32355189b1ce9ada16bc581ec088fa905e4027",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "17",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollRetryBackRefusedAfterBump",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 17,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "bump(1)",
+     "request(0)"
+    ]
+   },
+   "2201edca5e7aca8d4dbb7bed59687a1d2c26e99b704cb1420c0fcf3586edda8c",
+   "de8bfae473172400f90a300e8b9cbc2c274c23c5e961a4571485ba8f09efdd6c",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "17",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
    "step_5b00",
    "standbys.qnt",
    {
@@ -3762,7 +4802,7 @@
     "seed": "0x5b00",
     "steps": 24
    },
-   "2c4d08c73c7f2f428e411269d440cea3de07deff8a5d398178514ae8ea67c9fc",
+   "c3e383f4f1d628f8cbbe88703241ccdea24449553883c322315eea6f139fe985",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -3798,7 +4838,7 @@
     "seed": "0x5b01",
     "steps": 24
    },
-   "fad6fd6fc8fccda235a465f73eca6965a048cc3ca849cf58f4e2dfeb2a2b2fdf",
+   "87fdff413f4218613210a442ed9a236776e3a4783cbaf2f2fd579c516e55b87e",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -3834,7 +4874,7 @@
     "seed": "0x5b02",
     "steps": 24
    },
-   "9b328b8fa9da8e8fcf6c5404c40feedda63d284614c9adad077ec62eb1d3206c",
+   "7854655c0e937b2cf3945faeab2d8ac6b61e30c6ef56fd2bd5726d032ce2da76",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -3870,7 +4910,7 @@
     "seed": "0x5b04",
     "steps": 24
    },
-   "47abece732340a7222217a25f81da84a5e52cb1cb7a2f2ccd18bacb0c25b213d",
+   "a50adc65487b86ca1a8a8ca3bc6816c6e44889bc089f1d00299ef245689a09f7",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -3906,7 +4946,7 @@
     "seed": "0x5b05",
     "steps": 24
    },
-   "72aec9907405a878ea2ce0a2e87ea5dfc2568546b44418c38795b280b8f9e83b",
+   "895b0619d6404f31b983cce6338eb71b13cbf1a5657f828011598a555ba3f329",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -3942,7 +4982,7 @@
     "seed": "0x5b06",
     "steps": 24
    },
-   "aef528f5fd3c39726d4569d3632e154083b707506b900ed271d3188c72f70a7f",
+   "f7882922a4d69dfe9fd078b6f2e7e90533626fdf111ce2a747801e987bd158dc",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -3978,7 +5018,7 @@
     "seed": "0x5b07",
     "steps": 24
    },
-   "bff63f71d59028e302dafbbdb2dae368e31bab2b0e09255cdb9b3d49a9e3aaee",
+   "a3ec9bcd5d009a69aecff3284faaac92a9b0b6bac98d73a263fc77c9f241e26e",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -4014,7 +5054,7 @@
     "seed": "0x5b08",
     "steps": 24
    },
-   "169d2d07415a70b543d0f522c70de35f32d9277215f3773294a5f9f2fa0907db",
+   "7a294099bae4e12100a84793f96a17e011307411c68bb5d30f912986d5eccf1d",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -4050,7 +5090,7 @@
     "seed": "0x5b09",
     "steps": 24
    },
-   "c3040ef68f664020d4c558e9532354080545b4c3d11accbf871e4290cdda2b44",
+   "ac0cf263f1a1cbb2ffd01c4cf4e8b9a202543e38b7c968965e8035cfeef6a85e",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -4086,7 +5126,7 @@
     "seed": "0x5b0a",
     "steps": 24
    },
-   "e230b7350461b77c8d9116a11606679e27f99e2eba1ece5c6ca2257be8413fd6",
+   "572d3a1ab8f18b5b59cdfa2967eaa10d724f2047030b35399863807b9c317113",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -4122,7 +5162,7 @@
     "seed": "0x5b0b",
     "steps": 24
    },
-   "ab68ad40bd6412599c2f90e72164ba8405b31fcfa5190750653ec26c470e7a8f",
+   "006c5736d56b1b7479fe46f49a5766c1f90803a0e7cde625770276eaea4916e7",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -4158,7 +5198,7 @@
     "seed": "0x5b0c",
     "steps": 24
    },
-   "c942e59dac1f755e78d0dbea1662b2fc8535eea9307ff23098f8fabcfd3ab08a",
+   "4eefaa641a5e224163982524d7d7d8f2e62808b2486ee3eefc12179fdcfb3782",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -4194,7 +5234,7 @@
     "seed": "0x5b0d",
     "steps": 24
    },
-   "849ae300ae4282e02eed95db0194c95dd18da45bb7b7f25fda5f09d9f3797e18",
+   "6a1067bc3ec0860f30089b5aefe98392437cb3613f63d278b86e8940bcc73534",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -4230,7 +5270,7 @@
     "seed": "0x5b0e",
     "steps": 24
    },
-   "19cc5d6887395c8ce56830f8cc48d91e79637aa282c2b505ad5ec3414de931c2",
+   "940bf6098a6b945cff38058252c3ac244f2800d9f6a8077ebd76f37f1759dae3",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -4266,7 +5306,7 @@
     "seed": "0x5b0f",
     "steps": 24
    },
-   "25ec6a791ffbd17d079145e79b3ccf6924a6ce2c3dd96afabc4931ff6a2cef2f",
+   "bf878f7b77dc1c88b2727a854252dd2d54c4ccc2ba9f6c694bbaa4149e539133",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -4302,7 +5342,7 @@
     "seed": "0x5b10",
     "steps": 24
    },
-   "ac98c3afa7f32774dc6e18dd0cd9b96bfd95417cf99b7940b0c852da1c4fbe75",
+   "e3ec0a9350d157e1550009b802f866ffc08aabd34164c91eb513b45e176fa5d0",
    "d396ca31058fc5e1e40680469b15e806088253eed63b4e266650234dfbe8b7bf",
    [
     "run",
@@ -4349,7 +5389,7 @@
     "seed": "0x5b20",
     "steps": 24
    },
-   "f3d441384f0a7099fe5aa34b5542ee577074a902c6e1408d12b062db00286771",
+   "c50e910474f1e9e0fb38862e8e28fb3d72ac7d0c630a9c2b745f3ab8520eabd3",
    "07497bffd812ae31983cd8a23303507c85d21f3829cf7708848ee8441835a953",
    [
     "run",
@@ -4396,7 +5436,7 @@
     "seed": "0x5b21",
     "steps": 24
    },
-   "870c21a6379dda2506d0e6f1f27fe5043449b9dc192d8057518951b787a06850",
+   "4be8c08633debb0aae82cae0f20761ecfe4b381b099a3c94448cfd50c1d64471",
    "07497bffd812ae31983cd8a23303507c85d21f3829cf7708848ee8441835a953",
    [
     "run",
@@ -4443,7 +5483,7 @@
     "seed": "0x5b22",
     "steps": 24
    },
-   "c3be26b932951fa23a316dbad020c18c46911b2870d1722d47e7380c188d6413",
+   "3d00198c012ebc2937516546c6daa6e1c87ae187ca365d2ffe745ef2758ff2e9",
    "07497bffd812ae31983cd8a23303507c85d21f3829cf7708848ee8441835a953",
    [
     "run",
@@ -4490,7 +5530,7 @@
     "seed": "0x5b23",
     "steps": 24
    },
-   "d5f674bc66c2bf45a70e9cc933709adf092bd14782535bd349d67d5f92e8a2a7",
+   "9015ee5d02c0766b9a7523ae31b0f0ffc5edf6c45d9dd930fe16eae2e3dbd448",
    "07497bffd812ae31983cd8a23303507c85d21f3829cf7708848ee8441835a953",
    [
     "run",
@@ -4537,7 +5577,7 @@
     "seed": "0x5b24",
     "steps": 24
    },
-   "a30e52a32361b636b96fe2b053a5465cfd5e0f2b76ca641e2a74cd940e7ee93b",
+   "a95100e08aba14b79a5d52f4d63f61620099da64df70153d4894b1e6b4384c58",
    "07497bffd812ae31983cd8a23303507c85d21f3829cf7708848ee8441835a953",
    [
     "run",
@@ -4584,7 +5624,7 @@
     "seed": "0x5b25",
     "steps": 24
    },
-   "b21ac542d70e51cdd20f25144ba1b222ce0b21bf1c4873336c351dc1510c768d",
+   "9758c8a5294a06ffce2cc0161cb556fd6e5455677cc003d9d667a33dda586fa5",
    "07497bffd812ae31983cd8a23303507c85d21f3829cf7708848ee8441835a953",
    [
     "run",
@@ -4631,7 +5671,7 @@
     "seed": "0x5b26",
     "steps": 24
    },
-   "7c6dcd76cce4df2f7a5d2b518315db73e9b4c43a199e39a78ec4cf66de59d591",
+   "a42619a6d2fb4ee477e3db8bb87fbe5b4bd2cc845aae049eeebcecf995cb0829",
    "07497bffd812ae31983cd8a23303507c85d21f3829cf7708848ee8441835a953",
    [
     "run",
@@ -4678,7 +5718,7 @@
     "seed": "0x5b27",
     "steps": 24
    },
-   "b8184993126588996a8b72ce902acaedf458658bda2ca2b1e099dc978e9f2762",
+   "8929f88b31eed16205443f547b29c3417219ed6ef546cf7e097018e32e3ccd3f",
    "07497bffd812ae31983cd8a23303507c85d21f3829cf7708848ee8441835a953",
    [
     "run",
@@ -4729,7 +5769,7 @@
     "seed": "0x5b30",
     "steps": 24
    },
-   "d0423f66b8d0460df67cb736b2682479d471f004eef3dbfd8b633f91f09178d3",
+   "82aebf85249fdd6442f972daf737c2482e615b9a26a55e38a15e94c8b19d5ac3",
    "acada8302529fd34241eeac0ae6e37855dceee6111ca4f151f92f9b81602faf5",
    [
     "run",
@@ -4780,7 +5820,7 @@
     "seed": "0x5b31",
     "steps": 24
    },
-   "388dfabda8ba8845d2019e1ff095fadd92ca23db3f058d075a08c6fe83c71fb6",
+   "a9739d51220a04c4f81017b7a93cda19f6aa5ba7454821485bbcb0ad6fb8d23f",
    "acada8302529fd34241eeac0ae6e37855dceee6111ca4f151f92f9b81602faf5",
    [
     "run",
@@ -4831,7 +5871,7 @@
     "seed": "0x5b32",
     "steps": 24
    },
-   "9d19575425724293b83b26c60859542fe97d542b2c6442ec6dab5304c4fb4148",
+   "e5233cb401e87c8cb4dee096b66e1db4b7f5bf487b044b4c56549d01f0463443",
    "acada8302529fd34241eeac0ae6e37855dceee6111ca4f151f92f9b81602faf5",
    [
     "run",
@@ -4882,7 +5922,7 @@
     "seed": "0x5b35",
     "steps": 24
    },
-   "01de5d7d7e09442e74855b14515382efa62aa498415be35886e1c729bfc063a7",
+   "5289636f614fa4e38f283bb56e9df53569753d89c0f400d67db324e615384874",
    "acada8302529fd34241eeac0ae6e37855dceee6111ca4f151f92f9b81602faf5",
    [
     "run",
@@ -4933,7 +5973,7 @@
     "seed": "0x5b36",
     "steps": 24
    },
-   "d3d13e7b29a86cf3b2ad2c1ab60b58395e35f0659d25681390bd56d0f466400f",
+   "8e6185e9cec81a418cbc23e5bd38a65ae3005472d7ae292c0cf489e9633fc8fb",
    "acada8302529fd34241eeac0ae6e37855dceee6111ca4f151f92f9b81602faf5",
    [
     "run",
@@ -4984,7 +6024,7 @@
     "seed": "0x5b37",
     "steps": 24
    },
-   "bc932414df96cc0007ab6fab13da417697cee4446fb3862ba83ac8392c794854",
+   "b3ff2157b09aff5d2fb9c6890f27bef1611b7634a2c88111be24537b97dd23f9",
    "acada8302529fd34241eeac0ae6e37855dceee6111ca4f151f92f9b81602faf5",
    [
     "run",
@@ -5035,7 +6075,7 @@
     "seed": "0x5b38",
     "steps": 24
    },
-   "6ff92b0f8461ffdf6ef48ad7804c9c238491492567071c7914d0d8ec44a31b13",
+   "8a7db572c3aa7ce5af870bbaf4b0b9061fa476879e249c68f419aa63d733adf9",
    "acada8302529fd34241eeac0ae6e37855dceee6111ca4f151f92f9b81602faf5",
    [
     "run",
@@ -5086,7 +6126,7 @@
     "seed": "0x5b39",
     "steps": 24
    },
-   "fed0929318da7cae5ac284a477fb67b567c0c324ab6abf223465b57181d40f51",
+   "a9b7edf3fb220d28dae98d1aac5df5e864554130b5342ef7e94fd264fd37d358",
    "acada8302529fd34241eeac0ae6e37855dceee6111ca4f151f92f9b81602faf5",
    [
     "run",
@@ -5390,7 +6430,7 @@
  "replay_inputs": [
   [
    "standbys.qnt",
-   "c925481a4ac32dd755e50bf0aa6e7c6094a8871fe8fd0d24c9ec246025ac3935"
+   "bb7fb76e01334d705c29705d07f37186b468ea6a47f8dd05afa09811517a86df"
   ],
   [
    "case.qnt",

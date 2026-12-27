@@ -11,15 +11,11 @@ use crate::storage::device::DeviceStatus;
 
 use super::{Fleet, Live, Plant};
 
-/// Rounds from H0's crash to its return in [`Cell::Returning`]. H3's takeovers of s0 and s1 run at round 5, which
-/// opens the store outage of H5's owner process for [`RETURN_OUTAGE_ROUNDS`] rounds, to round 16; H5's takeovers of
-/// s2 run and are refused in rounds 5 to 17. H0 returns at round 15, during that outage and among those takeovers,
-/// on roots 1 to 8.
+/// On roots 1 to 8, H3's takeovers of s0 and s1 trigger the store outage for H5's owner process at round 5. H0
+/// returns 15 rounds after its crash, one round before the outage ends.
 pub(crate) const RETURN_ROUNDS: u64 = 15;
 
-/// The rounds the store outage of H5's owner process lasts in [`Cell::Returning`]. It heals at round 16, after H0's
-/// restart of s2 at round 15 and before H5's last takeovers of s2 in rounds 16 and 17, whose reads of s2's record
-/// return the record H0's bump wrote, on roots 1 to 8.
+/// H5's owner process loses store access for 11 rounds in [`Cell::Returning`].
 pub(crate) const RETURN_OUTAGE_ROUNDS: u64 = 11;
 
 /// In [`Cell::Interrupted`], the reservation double completes the stopped command with Generic Command Status,
@@ -224,7 +220,8 @@ impl Fleet<'_> {
             self.degraded.successive.interrupted = Some(tenure);
             if self.config.planted(Plant::InterruptedActivation) {
                 let host = self.topology.members[member].host;
-                self.activations.push((at, tenure, host));
+                self.activations
+                    .push((at, tenure, host, super::BringUp::Rising));
                 self.planted = true;
             }
         }
@@ -260,10 +257,12 @@ impl Fleet<'_> {
                 pair: serving.own,
             };
             table.entries.push(entry);
+            drop(table);
+            serving.detaches = false;
             self.planted = true;
         }
         if self.config.planted(Plant::StaleDeviceEffect) {
-            serving.scripts_conflict = false;
+            serving.fence(false);
             self.planted = true;
         }
         // The first deposed tenure holds its INVALIDATE before its FILL, while its authority still reads Serving: over
@@ -473,6 +472,28 @@ fn deposed(
 }
 
 impl Fleet<'_> {
+    pub(super) fn outage_holds(
+        &self,
+        member: usize,
+        shard: crate::net::ownership::Shard,
+    ) -> Option<u64> {
+        use super::hosts::{TAKEN, TAKER, Up};
+        if self.successive() != Some(Cell::Returning) || member != TAKER {
+            return None;
+        }
+        let old = &self.hosts[0];
+        let returned = old.boot > 1 && old.up == Up::Running;
+        if shard != self.cells[TAKEN].placement.shard || !returned {
+            return None;
+        }
+        let &(fired, false) = self.faults.fired.get(1)?.as_ref()? else {
+            return None;
+        };
+        let heals = fired + RETURN_OUTAGE_ROUNDS;
+        let since = self.round - self.host_start;
+        heals.checked_sub(since).filter(|rounds| *rounds > 0)
+    }
+
     /// Whether the `DoubleWinner` plant of a successive cell has yet to commit its competing write. The host loop's
     /// settle waits for it, so a run whose last GET ends with the winner's sweep still takes the round the plant
     /// needs. In a stopped-successor cell the plant commits nothing ([`Fleet::successive_round`]), so the settle
@@ -506,7 +527,7 @@ impl Fleet<'_> {
         }
         let at = super::hosts::TAKEN;
         let shard = self.cells[at].placement.shard;
-        let Some(&(_, boot, _)) = self.activations.iter().find(|(of, ..)| *of == at) else {
+        let Some(&(_, boot, _, _)) = self.activations.iter().find(|(of, ..)| *of == at) else {
             return;
         };
         let key = Key::Shard(shard);
@@ -524,7 +545,7 @@ impl Fleet<'_> {
         let (before, winner) = (decoded(base), decoded(&versions[won]));
         let served = 2 * u64::from(winner.attempts);
         let activated =
-            (self.activations.iter()).any(|(of, tenure, _)| *of == at && tenure.a == served);
+            (self.activations.iter()).any(|(of, tenure, _, _)| *of == at && tenure.a == served);
         let due = self.losses.iter().any(|loss| !loss.episode.due.is_empty());
         // The script's faults have settled: the write lands after the cell's heal, so no later episode sends a GET
         // to the tenure it deposes.

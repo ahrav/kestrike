@@ -6,14 +6,16 @@
 //! record before each step and before the ending, so a signal recorded while no child runs interrupts
 //! the run at that check.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 
+use super::build::unchanged;
 use super::{
     Host, Reproduction, Request, Run, Stop, attempt, build, finish, release_units, select,
 };
@@ -21,7 +23,8 @@ use super::{INTERRUPTED, REJECTED, STREAM_FAILED};
 use crate::args::{self, Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::Environ;
 use crate::json::{self, Integer, Object, Value};
-use crate::process::{self, INTERRUPT, Interrupt};
+use crate::kani::top::{LEVEL, below, unredirected};
+use crate::process::{self, INTERRUPT, Interrupt, Overlong};
 use crate::python;
 use crate::red_green::runner::{self, NOT_REPRODUCED, RESULTS};
 use crate::text::{Text, text};
@@ -29,15 +32,17 @@ use crate::text::{Text, text};
 pub const TOOL: &str = "reproduce-test";
 
 const USAGE: &str =
-    "usage: reproduce-test [-h] --package PACKAGE --target TARGET --test TEST --attempts ATTEMPTS
-                      [--watchdog WATCHDOG] [--artifacts ARTIFACTS]
-                      [--run-id RUN_ID] [--lane LANE] [--cargo CARGO]
-                      [--workspace] [--release] [--registry-key]";
+    "usage: reproduce-test [-h] --package PACKAGE (--target TARGET | --bin BIN) --test TEST
+                      --attempts ATTEMPTS [--watchdog WATCHDOG]
+                      [--artifacts ARTIFACTS] [--run-id RUN_ID] [--lane LANE]
+                      [--cargo CARGO] [--workspace] [--release] [--registry-key]";
 
 const OPTIONS: &str = "options:
   -h, --help            show this help message and exit
   --package PACKAGE
   --target TARGET       lib or an integration test target name
+  --bin BIN             a binary of PACKAGE, by Cargo's name of it, whose own
+                        unit tests hold TEST; in the place of --target
   --test TEST           the full test ID as the harness lists it
   --attempts ATTEMPTS
   --watchdog WATCHDOG   seconds per attempt (default 1500)
@@ -66,13 +71,14 @@ const fn value(names: &'static [&'static str], required: bool, check: args::Chec
     }
 }
 
-const TABLE: [Opt; 13] = [
+const TABLE: [Opt; 14] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
     },
     value(&["--package"], true, any),
-    value(&["--target"], true, any),
+    value(&["--target"], false, any),
+    value(&["--bin"], false, any),
     value(&["--test"], true, any),
     value(&["--attempts"], true, args::integer_check),
     value(&["--watchdog"], false, float_check),
@@ -105,6 +111,9 @@ fn unstopped(stopped: &Result<(), Stop>) -> bool {
 const BOUNDS: &str =
     "--attempts must be positive and --watchdog a positive finite number of seconds";
 
+const BOTH: &str = "argument --bin: not allowed with argument --target";
+const NEITHER: &str = "one of the arguments --target --bin is required";
+
 static DOC_TEST: LazyLock<Regex> =
     LazyLock::new(|| crate::classes::compiled(&format!(r" - .*\(line {}+\)", *python::DIGIT)));
 
@@ -119,6 +128,8 @@ pub struct Process<'a> {
     pub fallback: &'a dyn Fn() -> Text,
     /// `host` returns the record's host information or an error message describing the read failure.
     pub host: &'a dyn Fn() -> Result<Host, Text>,
+    /// `below` returns the refusal for a working directory below its repository's top level.
+    pub below: &'a dyn Fn() -> Option<Text>,
 }
 
 /// `run` installs the crate's handlers of SIGINT, SIGTERM and SIGHUP and ignores SIGXFSZ, then runs
@@ -138,8 +149,32 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         quiet: &process::ignore_signals,
         fallback: &local,
         host: &host,
+        below: &|| below_top(&environ, &INTERRUPT),
     };
     reproduce(args, &process, &mut out, &mut err)
+}
+
+const LEVEL_LIMIT: Duration = Duration::from_secs(60);
+
+/// `below_top` returns the refusal for a working directory below its repository's top level, which
+/// Git names from that directory with the repository variables removed. A Git that fails to start,
+/// exits nonzero or runs past [`LEVEL_LIMIT`] gives `None`, and so does a recorded signal.
+fn below_top(environ: &Environ, interrupt: &Interrupt) -> Option<Text> {
+    let here = std::env::current_dir().ok()?;
+    let mut set = |git: &mut Command| {
+        unredirected(git.env("GIT_NO_REPLACE_OBJECTS", "1"));
+        process::session(git);
+        git.args(LEVEL)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    };
+    let git = process::spawned_hooked(OsStr::new("git"), environ, Overlong::Refused, &mut set);
+    match process::captured_within(git.ok()?, LEVEL_LIMIT, interrupt) {
+        Ok(Ok(Some(found))) => below(&here, &found).map(Text::from),
+        _ => None,
+    }
 }
 
 fn local() -> Text {
@@ -151,12 +186,14 @@ fn local() -> Text {
 }
 
 fn host() -> Result<Host, Text> {
-    let words = crate::hardware_host::Kernel::words()
+    let [_, _, release, _, machine, processor] = crate::hardware_host::Kernel::words()
         .map_err(|error| text!("the host's uname: ", error.to_string()))?;
-    let cpu = crate::cpuinfo::cpu_model(None, Path::new("/proc"), &words[4], &words[5])
+    let cpu = crate::cpuinfo::cpu_model(None, Path::new("/proc"), &machine, &processor)
         .map_err(|error| text!("/proc/cpuinfo: ", error.to_string()))?;
     Ok(Host {
-        uname: Text::join(" ", &words),
+        kernel: release,
+        architecture: machine,
+        processors: crate::cpuinfo::online().map(std::num::NonZeroUsize::get),
         cpu,
     })
 }
@@ -185,7 +222,16 @@ pub fn reproduce(
     err: &mut dyn Write,
 ) -> u8 {
     let help = format!("{USAGE}\n\n{}\n{OPTIONS}", include_str!("help.md"));
-    let values = match Reader::new(TOOL, USAGE, &help, Prefixes::Select, &TABLE).parse(args) {
+    let reader = Reader::new(TOOL, USAGE, &help, Prefixes::Select, &TABLE);
+    let parsed = match reader.parse(args) {
+        Parsed::Run(values) => match (values.get("--target"), values.get("--bin")) {
+            (Some(_), Some(_)) => reader.refuse(BOTH.to_owned()),
+            (None, None) => reader.refuse(NEITHER.to_owned()),
+            _ => Parsed::Run(values),
+        },
+        other => other,
+    };
+    let values = match parsed {
         Parsed::Run(values) => values,
         Parsed::Help(help) => return written(out, &help).map_or(STREAM_FAILED as u8, |()| 0),
         Parsed::Refused { code, text } => {
@@ -195,13 +241,16 @@ pub fn reproduce(
     };
     let given = |name| values.get(name).map(Text::from_os);
     let required = |name| given(name).expect("the reader holds each required option");
+    let binary = given("--bin");
+    let target = binary.clone().unwrap_or_else(|| required("--target"));
     if values.flag("--registry-key") {
-        return registry_key(
-            &required("--package"),
-            required("--target"),
-            required("--test"),
-            out,
-        );
+        let dashed = |name: &Text| name.replace(&Text::from("-"), &Text::from("_"));
+        let named = match &binary {
+            Some(binary) => dashed(binary),
+            None if target == "lib" => dashed(&required("--package")),
+            None => target,
+        };
+        return registry_key(named, required("--test"), out);
     }
     let attempts = args::integer(&required("--attempts")).expect("the reader checked --attempts");
     let watchdog = given("--watchdog").map_or(WATCHDOG, |value| {
@@ -221,7 +270,7 @@ pub fn reproduce(
     };
     let test = request.test.clone();
     let reproduction = Reproduction {
-        target: required("--target"),
+        target,
         attempts: attempts.clone(),
         watchdog,
         release,
@@ -236,6 +285,9 @@ pub fn reproduce(
     let mut run = Run::reproducing(request, reproduction, process.interrupt, environ).locked();
     if values.flag("--workspace") {
         run = run.workspace();
+    }
+    if binary.is_some() {
+        run = run.binary();
     }
     let stopped = if attempts < Integer::from(1u64) || !(watchdog.is_finite() && watchdog > 0.0) {
         Err(Stop::Refused {
@@ -286,23 +338,36 @@ fn steps(
             .map_or(Ok(()), |signal| Err(Stop::interrupted(signal)))
     };
     checked()?;
+    if let Some(refusal) = (process.below)() {
+        return Err(Stop::refused(REJECTED, refusal));
+    }
+    checked()?;
     let host = (process.host)().map_err(Stop::Fault)?;
     run.open(&(process.fallback)(), host)?;
     checked()?;
     run.resolve()?;
     checked()?;
     let executable = build(run)?;
-    checked()?;
-    let ignored = select(run, &executable)?;
-    let mut number: usize = 1;
-    while Integer::from(number) <= *attempts {
+    let started = |run: &mut Run<'_>| {
         checked()?;
-        attempt(run, &executable, number, ignored, watchdog)?;
-        number = number
-            .checked_add(1)
-            .ok_or_else(|| Stop::Fault(text!("the count of attempts passes ", usize::MAX)))?;
+        let ignored = select(run, &executable)?;
+        let mut number: usize = 1;
+        while Integer::from(number) <= *attempts {
+            checked()?;
+            attempt(run, &executable, number, ignored, watchdog)?;
+            number = number
+                .checked_add(1)
+                .ok_or_else(|| Stop::Fault(text!("the count of attempts passes ", usize::MAX)))?;
+        }
+        checked()
+    };
+    match started(run) {
+        ended @ Err(Stop::Fault(_))
+        | ended @ Err(Stop::Refused {
+            code: INTERRUPTED, ..
+        }) => ended,
+        ended => unchanged(run, &executable).and(ended),
     }
-    checked()
 }
 
 /// `ending` reads the signal record after `quiet` returns. It passes [`REJECTED`] to [`finish`] if
@@ -343,16 +408,11 @@ fn result(code: i32) -> &'static str {
         .expect("a step refuses with a code of the results")
 }
 
-/// `registry_key` writes one JSON object and a line feed to `out`: `target`, the package with each
-/// `-` as `_` where `target` is `lib`, else `target`; `id`, the test; and `reported`, each exit of
+/// `registry_key` writes one JSON object and a line feed to `out`: `target`, the registry's name of
+/// the run's target; `id`, the test; and `reported`, each exit of
 /// a reported result as a decimal text beside that result's opening words. It returns 0, or
 /// [`STREAM_FAILED`] where the write or the flush fails.
-fn registry_key(package: &Text, target: Text, test: Text, out: &mut dyn Write) -> u8 {
-    let target = if target == "lib" {
-        package.replace(&Text::from("-"), &Text::from("_"))
-    } else {
-        target
-    };
+fn registry_key(target: Text, test: Text, out: &mut dyn Write) -> u8 {
     let mut reported = Object::new();
     for (code, words) in (0..).zip(RESULTS) {
         if runner::reported(code, &Text::from(words)) {

@@ -11,6 +11,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::tests::shard_now;
 use crate::host::fallback::{Fallback, Held, Verdict, fall_back};
 use crate::host::recover_tests::own_holds;
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::storage::device::sim::{Captured, Media, SimControl};
 use crate::storage::device::{BlockWrite, CommandToken, Operation};
@@ -87,7 +88,7 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
     let mut budget = EngineBudget::new(1 << 26);
     let brought = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             attachment(&volume_storage),
             endpoint(&wire, &receive),

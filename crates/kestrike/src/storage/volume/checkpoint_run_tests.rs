@@ -2,7 +2,7 @@
 
 use super::super::checkpoint::tests::{Inline, SESSION, entry, load_limits};
 use super::super::checkpoint::{
-    Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, publish,
+    Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, WINDOWS, publish,
 };
 use super::super::device::sim::{Captured, Event, Fault, QuiesceMode};
 use super::super::device::{BlockWrite, Classification, DeviceStatus, Operation, QuiesceProgress};
@@ -457,7 +457,7 @@ fn read_slot(
         SESSION,
         (load_limits(entries), &EngineBudget::unlimited()),
         routing(4),
-        READ_LEN,
+        (READ_LEN, WINDOWS),
     )
     .unwrap();
     while let Some(range) = reader.next_read() {
@@ -548,13 +548,16 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
     let older = joined(&staged(&mut other, (write, 7), &others), 0..4);
     let tail = 2 * UNIT_LEN + 2048..3 * UNIT_LEN;
     assert!(
-        older[tail.clone()] != joined(&next, 2..3)[2048..],
-        "premise: unit 2's last four sectors differ"
+        older[tail.clone()] != joined(&next, 2..3)[2048..]
+            && older[3 * UNIT_LEN..] != joined(&next, 3..4)[..],
+        "premise: unit 2's last four sectors and unit 3 differ from the device's bytes"
     );
     if landing.is_none() {
         dev.control
             .write_device(slot_start(exposed) as usize, &older);
     }
+    let before = (dev.control).device(0, layout.units as usize * IO_UNIT);
+    dev.control.clear_capture();
     dev.volume
         .stage_unit_run(&possible, &mut next, (0, RUN))
         .unwrap();
@@ -604,6 +607,30 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
     let prefix = (dev.control).device(0, layout.units as usize * IO_UNIT);
     let named_start = slot_start(slot) as usize;
     assert!(prefix[named_start..named_start + JOIN as usize] == named_bytes);
+    let run = slot_start(exposed) as usize..slot_start(exposed) as usize + JOIN as usize;
+    assert!(
+        prefix[..run.start] == before[..run.start] && prefix[run.end..] == before[run.end..],
+        "{write:?} {landing:?}: the prefix keeps its bytes below the run and above it"
+    );
+    let capture = dev.control.capture();
+    assert!(!capture.overflow, "premise: the capture holds every event");
+    let writes: Vec<(u64, u32)> = (capture.events.iter())
+        .filter_map(|event| match event {
+            Captured::Submitted {
+                operation: Operation::Write,
+                device,
+                ..
+            } if (device.start() as usize) < prefix.len() => {
+                Some((device.start(), device.byte_len()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        [(run.start as u64, JOIN)],
+        "{write:?} {landing:?}: the run's write is the one write the device accepted in the prefix"
+    );
     let load = read_slot(write, &prefix, named, entries.len());
     assert_eq!(load.damage, None, "{write:?} {landing:?}: the named slot");
     assert_eq!(load.load(), GuardedLoad::Warm(entries.clone()));
@@ -1205,4 +1232,63 @@ fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its
             }
         }
     }
+}
+
+#[test]
+fn an_encode_whose_input_is_above_its_budget_refuses_memory_with_its_reservation() {
+    use super::super::checkpoint::{Cut, StageRefusal};
+    use super::checkpoint::Encode;
+
+    const LIMIT: usize = 1 << 20;
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session: SESSION,
+        capture: 2,
+    };
+    let mut seen = Vec::new();
+    for (case, input) in [("an input above the budget", LIMIT + 1), ("control", 0)] {
+        let mut possible = PossiblyNamed::new((shard(), SESSION), test_layout(), None);
+        let mut cut = Cut::new();
+        for entry in &entries() {
+            cut.push(entry, &EngineBudget::unlimited()).unwrap();
+        }
+        let reservation = possible.reserve_stage(checkpoint, &cut).unwrap();
+        let encode = Encode {
+            reservation,
+            cut,
+            input,
+            budget: EngineBudget::new(LIMIT),
+            kept: vec![Box::new([0; UNIT_LEN])],
+        };
+        let encoded = encode.run((Crc32c::detect(), BlockWrite::Atomic));
+        let staged = match encoded.staged {
+            Ok(stage) => Ok(stage.units().len()),
+            Err((refusal, reservation)) => {
+                possible.release(reservation);
+                Err(refusal)
+            }
+        };
+        seen.push((
+            case,
+            staged,
+            encoded.kept.len(),
+            encoded.cut.is_empty(),
+            possible.free_slot().is_some(),
+        ));
+    }
+    assert_eq!(
+        seen,
+        [
+            (
+                "an input above the budget",
+                Err(StageRefusal::Memory),
+                0,
+                true,
+                true
+            ),
+            ("control", Ok(RUN as usize), 0, true, false),
+        ],
+        "each case: the stage's units or its refusal, the kept buffers left, whether the cut came back \
+         empty, and whether the set holds a free slot once a returned reservation is released"
+    );
 }

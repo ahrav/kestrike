@@ -39,15 +39,18 @@ pub struct Trace {
     model: String,
     metadata: Object,
     steps: Integer,
+    /// The leading steps the replay drives and compares.
+    driven: Integer,
 }
 
 impl Trace {
-    /// The count of steps is the integer `steps` where `metadata` holds it, else the length of `recipe`.
+    /// The count of steps is the integer `steps` where `metadata` holds it, else the length of `recipe`. The
+    /// replay drives all of them unless [`Trace::driven`] says otherwise.
     ///
     /// # Errors
     ///
     /// `Trace::new` returns a `Refusal` if `steps` is present but not an integer (a float or a boolean
-    /// included), or if `steps` is absent and `recipe` is missing or has no length.
+    /// included) or below 0, or if `steps` is absent and `recipe` is missing or has no length.
     pub fn new(
         name: impl Into<String>,
         model: impl Into<String>,
@@ -71,12 +74,35 @@ impl Trace {
                 )));
             }
         };
+        if steps < Integer::from(0u64) {
+            return Err(Refusal(format!(
+                "{name}: declared steps must not be negative"
+            )));
+        }
         Ok(Self {
             name,
             model: model.into(),
             metadata,
+            driven: steps.clone(),
             steps,
         })
+    }
+
+    /// The replay drives and compares the first `leading` steps alone, which may be all of them, and its report
+    /// counts those.
+    ///
+    /// # Errors
+    ///
+    /// A `Refusal` names a trace that holds fewer steps than `leading`.
+    pub fn driven(mut self, leading: usize) -> Result<Self, Refusal> {
+        self.driven = Integer::from(leading);
+        if self.driven > self.steps {
+            return Err(Refusal(format!(
+                "{}: a replay drives {} steps of a trace of {}",
+                self.name, self.driven, self.steps
+            )));
+        }
+        Ok(self)
     }
 
     pub fn name(&self) -> &str {
@@ -185,8 +211,9 @@ impl Dispatch {
         }
     }
 
-    /// `replay_steps` returns step counts for traces matching `<family>.qnt`, in declaration order, and
-    /// `Ok(None)` wherever [`Dispatch::replay_traces`] returns `Ok(None)`.
+    /// `replay_steps` returns the count of steps the replay drives of each trace matching `<family>.qnt`, in
+    /// declaration order, which the judge holds the replay's report to, and `Ok(None)` wherever
+    /// [`Dispatch::replay_traces`] returns `Ok(None)`.
     ///
     /// # Errors
     ///
@@ -198,7 +225,7 @@ impl Dispatch {
                 .traces
                 .iter()
                 .filter(|t| t.model == model)
-                .map(|t| t.steps.clone())
+                .map(|t| t.driven.clone())
                 .collect()
         }))
     }
@@ -350,10 +377,7 @@ fn classified(
         Ok(_) => return Ok(Vec::new()),
         Err(e) => return Err(failed(e)),
     }
-    match scan() {
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
-        scan => scan.map_err(failed),
-    }
+    scan().map_err(failed)
 }
 
 fn scanned(directory: &Path) -> io::Result<Vec<OsString>> {

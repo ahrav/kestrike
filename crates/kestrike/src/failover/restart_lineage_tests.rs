@@ -2,13 +2,14 @@
 //! record and preempts another host's recorded holder, then reaches its fencing boundary at the bumped tenure.
 
 use super::tests::{
-    ARM, Card, Fault, Plant, holder, host, own, restart, sample, shard_now, shard_record,
+    ARM, Card, Fault, Plant, below_the_empty_page, ending_later_at, fences, holder, host,
+    named_later_at, named_later_of, own, past_limit, restart, sample, shard_now, shard_record,
     standby_host, standby_pair, store as seeded, volume_id, volume_record, with_plant,
     with_standby,
 };
 use super::*;
 use crate::failover::records::{RecordedPair, VolumeState};
-use crate::failover::takeover::tests::lineage_on;
+use crate::failover::takeover::tests::{lineage_on, rewrite};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store_tests::{client, shard};
 
@@ -296,31 +297,14 @@ fn an_end_of_the_own_attach_after_the_register_refuses_the_arm_with_no_preempt()
     }
 }
 
-/// HOLD-UNDER-NAMED-SHARD at the arm's volume read: another shard's name that lands on the volume record after Report
-/// #1's volume reread and before the arm's preempt, here right after the Register, refuses at that read with no
-/// preempt. The read stands behind the arm's bump, so the refusal holds as every refusal there but a deposition
-/// does (DEVICE-FAILURE-HOLD): `Lineage::Confirm` of `Check::Volume(Trigger::VolumeState)`, no flip, and the
-/// bumped target as the recovery hint. The write changes the name alone: the attach entries, the pairs
-/// and the shard record stay as they were. The same write of no name or of the shard's own name preempts the
-/// predecessor and reaches the fencing boundary.
 #[test]
 fn another_shard_s_name_on_the_volume_record_after_the_register_refuses_the_arm_with_no_preempt() {
     let another = Shard::new(shard().get() + 1).unwrap();
-    for (named, preempts) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+    for (named, preempts) in [(None, false), (Some(shard()), true), (Some(another), false)] {
         let store = seeded(shard_record(5), handed());
         let mut card = predecessor_holds();
         let writes = store.clone();
-        card.after_register = Some(Box::new(move |_| {
-            let mut writer = client(&writes);
-            let read = writer
-                .read::<VolumeRecord>(Key::Volume(volume_id()))
-                .unwrap();
-            let next = VolumeRecord {
-                shard: named,
-                ..read.value().clone()
-            };
-            writer.replace(&read, next).unwrap();
-        }));
+        card.after_register = Some(Box::new(move |_| super::tests::rename(&writes, named)));
         let ran = restart().run(&mut client(&store), &sample(), &mut card);
         let stored = client(&store)
             .read::<VolumeRecord>(Key::Volume(volume_id()))
@@ -509,6 +493,160 @@ fn a_takeover_during_the_preempt_refuses_the_arm_after_report_two() {
         result.is_ok(),
         "control: with no reread after Report #2 the superseded arm reaches FB"
     );
+}
+
+/// The handoff target's record at `E = 5`, naming a checkpoint of an earlier session in the layout's slot 1.
+fn named() -> ShardRecord {
+    let generation = shard_record(5).generation.get() as u32;
+    ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            slot: 1,
+            session: crate::net::ownership::session_of(generation, 4),
+            capture: 3,
+            units: 2,
+        }),
+        cut: 5,
+        ..shard_record(5)
+    }
+}
+
+/// The handoff target's restart over [`named`] and a shard record that a writer outside the host replaces with
+/// `replace` of it once the lineage preempt completes: an exact-version write at the tenure the arm's bump made,
+/// behind the bump, the reread ahead of the preempt and the preempt, and ahead of the arm's last shard read. `None`
+/// leaves the record as the bump wrote it.
+fn restarted_with(
+    replace: Option<fn(ShardRecord) -> ShardRecord>,
+) -> (Result<Restarted, Refused>, Card, Shared) {
+    let store = seeded(named(), handed());
+    let mut card = predecessor_holds();
+    if let Some(replace) = replace {
+        let stored = store.clone();
+        card.after_lineage = Some(Box::new(move |_| rewrite(&stored, replace)));
+    }
+    let result = restart().run(&mut client(&store), &sample(), &mut card);
+    (result, card, store)
+}
+
+/// The lineage arm judges the shard record of its last read, the one its completion fences and reads the warm
+/// source from, by step 2's two last checks. A record put in place at the bumped tenure behind the arm's bump that
+/// names a checkpoint of a later identity at the volume layout's slot count refuses as the arm's confirmation of
+/// `Named`, and so does one that names it in the layout's last slot with one unit past a slot's units, which a
+/// judgment by the slot alone would pass. One whose page cap lies one byte below the encoded empty page refuses
+/// `Coverage`. Each refusal holds with no flip and the bumped tenure as the recovery hint, follows Report #2 with
+/// no further command and leaves every coverage page at the fence it was seeded with.
+#[test]
+fn a_lineage_restart_refuses_a_record_replaced_behind_its_bump_ahead_of_its_completion() {
+    let outside: fn(ShardRecord) -> ShardRecord =
+        |record| named_later_at(record, handed().layout.slots);
+    let wide: fn(ShardRecord) -> ShardRecord = |record| {
+        let layout = handed().layout;
+        named_later_of(record, layout.slots - 1, layout.slot_units + 1)
+    };
+    let narrow: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
+        page_cap: below_the_empty_page(),
+        ..record
+    };
+    let confirmed = Check::Lineage(Lineage::Confirm(Box::new(Check::Named)));
+    let page_cap = Check::Coverage(FenceRefused::Fencing(
+        crate::storage::page_coverage::FencingRefusal::PageCap,
+    ));
+    let unfenced = fences(&seeded(named(), handed()));
+    let rows = [
+        (outside, confirmed.clone()),
+        (wide, confirmed),
+        (narrow, page_cap),
+    ];
+    for (at, (replace, check)) in rows.into_iter().enumerate() {
+        let (result, card, store) = restarted_with(Some(replace));
+        let refused =
+            result.expect_err("the last read's record is refused ahead of the completion");
+        let held = Refused {
+            check,
+            flip: None,
+            recovery: Some(Target::of(&shard_record(6))),
+        };
+        assert_eq!(refused, held, "row {at}");
+        assert_eq!(card.log, UNLISTED, "row {at}: no command after Report #2");
+        assert_eq!(
+            fences(&store),
+            unfenced,
+            "row {at}: no coverage page is fenced"
+        );
+    }
+}
+
+/// Control of the last read's judgment: the same restart over a record the layout holds completes through the arm
+/// at the bumped tenure behind the same commands, with every coverage page fenced under its session and the
+/// checkpoint its last read named as the returned read's and the warm source's. Row 0 leaves the record as the bump
+/// wrote it. Row 1 replaces it at the same hook with one that names a later checkpoint in the layout's last slot,
+/// which a judgment that refused every changed checkpoint would refuse and a completion on the record the bump
+/// committed would not return.
+#[test]
+fn control_the_same_lineage_restart_over_a_record_the_layout_holds_completes() {
+    let inside: fn(ShardRecord) -> ShardRecord =
+        |record| named_later_at(record, handed().layout.slots - 1);
+    let later = inside(named()).checkpoint;
+    let rows = [(None, named().checkpoint), (Some(inside), later)];
+    for (at, (replace, checkpoint)) in rows.into_iter().enumerate() {
+        let (result, card, store) = restarted_with(replace);
+        let restarted = result.expect("the arm completes over a record the layout holds");
+        assert!(restarted.lineage(), "row {at}");
+        assert_eq!(
+            restarted.session().target(),
+            Target::of(&shard_record(6)),
+            "row {at}"
+        );
+        assert_eq!(card.log, UNLISTED, "row {at}");
+        let fenced = vec![restarted.session().get(); usize::from(named().pages.get())];
+        assert_eq!(fences(&store), fenced, "row {at}");
+        assert_eq!(restarted.read().value().checkpoint, checkpoint, "row {at}");
+        let warm = restarted.warm().map(|source| source.named());
+        assert_eq!(warm, checkpoint, "row {at}: the warm source");
+    }
+}
+
+/// The lineage arm applies the writer's LSN bound to the record from its last shard read. Under `narrow_writer`
+/// it refuses the replacement, whose first suffix ends at `NARROW_LIMIT + 2`, with `Lineage::Confirm` of
+/// `PastLimit`, `flip` `None` and the bumped tenure as the recovery hint. The device log ends at Report #2 and
+/// every coverage page keeps its seeded fence. With the guard dropped the same restart completes over the same
+/// replacement with every page fenced under its session.
+#[test]
+fn a_lineage_restart_judges_the_final_records_lsn_bound_before_its_warm_source() {
+    use crate::storage::store_tests::{NARROW_LIMIT, narrow_writer};
+    let crossed: fn(ShardRecord) -> ShardRecord =
+        |record| ending_later_at(record, 1, NARROW_LIMIT + 2);
+    let unfenced = fences(&seeded(named(), handed()));
+
+    let narrow = narrow_writer();
+    let (result, card, store) = restarted_with(Some(crossed));
+    let refused = result.expect_err("the narrow writer refuses the last read's record");
+    let confirmed = Check::Lineage(Lineage::Confirm(Box::new(Check::PastLimit(past_limit(6)))));
+    let held = Refused {
+        check: confirmed,
+        flip: None,
+        recovery: Some(Target::of(&shard_record(6))),
+    };
+    assert_eq!(refused, held);
+    assert_eq!(card.log, UNLISTED, "no command after Report #2");
+    assert_eq!(fences(&store), unfenced, "no coverage page is fenced");
+    drop(narrow);
+
+    let (result, card, store) = restarted_with(Some(crossed));
+    let restarted = result.expect("this build's writer completes on the same record");
+    assert!(restarted.lineage());
+    assert_eq!(restarted.session().target(), Target::of(&shard_record(6)));
+    assert_eq!(card.log, UNLISTED);
+    let fenced = vec![restarted.session().get(); usize::from(named().pages.get())];
+    assert_eq!(fences(&store), fenced);
+    let read = *restarted.read().value();
+    assert_eq!(read, shard_now(&store), "the last read's record");
+    assert_eq!(
+        (read.cut, read.ancestry.as_slice()[0].end),
+        (NARROW_LIMIT - 14, NARROW_LIMIT + 2)
+    );
+    assert_eq!(read.checkpoint, crossed(named()).checkpoint);
+    let warm = restarted.warm().map(|source| source.named());
+    assert_eq!(warm, read.checkpoint, "the warm source");
 }
 
 /// A Register, a lineage preempt, a Report #2 command or a Report #2 whose bytes fail the parse in the arm holds

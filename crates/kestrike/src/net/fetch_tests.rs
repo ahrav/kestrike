@@ -1759,6 +1759,7 @@ fn every_client_path_allocates_nothing() {
     let oversize = client
         .fetch(SESSION, [7; 32], 0, 100, 0, 1_000_000)
         .unwrap();
+    client.poll(0, 4, |_| true);
     client.start(
         SESSION,
         &Header {
@@ -2309,6 +2310,145 @@ fn an_owner_s_miss_behind_a_bound_start_ends_the_request_missing_with_its_start_
         (terminal.outcome, terminal.decided_by, admitted),
         (Outcome::Missing, Decider::Owner, Some(1)),
         "the owner's miss ends a request whose START the client admitted and handed no fragment of"
+    );
+}
+
+#[test]
+fn the_count_of_admitted_frames_takes_each_start_and_data_of_an_undecided_get_and_no_other_frame() {
+    #[derive(Clone, Copy)]
+    enum Names {
+        Get,
+        Manifest,
+        Session,
+        Key,
+        Request,
+    }
+    use Names::{Get, Key, Manifest, Request, Session};
+    type Sent = (Kind, u32, Names);
+    type Arm = (&'static str, &'static [Sent], u32);
+    const START: Sent = (Kind::Start, 0, Get);
+    const DATA: Sent = (Kind::Data, 0, Get);
+    const ERROR: Sent = (Kind::Error, 0, Get);
+    let arms: [Arm; 17] = [
+        ("a START sent again", &[START, START], 2),
+        (
+            "a START of another manifest",
+            &[START, (Kind::Start, 0, Manifest)],
+            2,
+        ),
+        ("a DATA ahead of its START", &[DATA], 1),
+        ("a DATA sent again", &[START, DATA, DATA], 3),
+        ("a DATA past the window", &[START, (Kind::Data, 9, Get)], 2),
+        (
+            "a DATA of another manifest",
+            &[START, (Kind::Data, 0, Manifest)],
+            2,
+        ),
+        ("a PARKED", &[(Kind::Parked, 0, Get)], 0),
+        (
+            "a COMPLETE ahead of the last DATA",
+            &[START, (Kind::Complete, 0, Get)],
+            1,
+        ),
+        ("an ERROR", &[ERROR], 0),
+        ("a START behind the GET's end", &[START, ERROR, START], 1),
+        ("a DATA behind the GET's end", &[START, ERROR, DATA], 1),
+        (
+            "a START of another session",
+            &[(Kind::Start, 0, Session)],
+            0,
+        ),
+        ("a DATA of another session", &[(Kind::Data, 0, Session)], 0),
+        ("a START of another key", &[(Kind::Start, 0, Key)], 0),
+        ("a DATA of another key", &[(Kind::Data, 0, Key)], 0),
+        (
+            "a START of another request",
+            &[(Kind::Start, 0, Request)],
+            0,
+        ),
+        ("a DATA of another request", &[(Kind::Data, 0, Request)], 0),
+    ];
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(8, 2).unwrap();
+    for (arm, frames, counted) in arms {
+        let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+        let mut client = client(&releases, 1, 8, 8);
+        let id = client
+            .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+            .expect("an admitted GET");
+        let get = last_sent(&mut client, 0);
+        for &(kind, index, names) in frames {
+            let own = start_for(&get, 10 * 8192);
+            let (session, named) = match names {
+                Get => (SESSION, own),
+                Manifest => (
+                    SESSION,
+                    Header {
+                        allocation: own.allocation + 1,
+                        ..own
+                    },
+                ),
+                Session => (
+                    Admitted {
+                        epoch: SESSION.epoch + 1,
+                        ..SESSION
+                    },
+                    own,
+                ),
+                Key => (
+                    SESSION,
+                    Header {
+                        key: [8; 32],
+                        ..own
+                    },
+                ),
+                Request => (
+                    SESSION,
+                    Header {
+                        request: own.request + 1,
+                        ..own
+                    },
+                ),
+            };
+            let status = Status::Missing as u16;
+            match kind {
+                Kind::Start => client.start(session, &named, 0),
+                Kind::Data => deliver(&mut client, &pool, crc, session, &named, index),
+                Kind::Complete => client.complete(session, &Header { kind, ..named }),
+                Kind::Error => client.error(
+                    session,
+                    &Header {
+                        kind,
+                        status,
+                        ..get
+                    },
+                ),
+                _ => client.parked(session, &Header { kind, ..get }),
+            }
+        }
+        let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+        assert_eq!(admitted, Some(counted), "{arm}");
+    }
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 8, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .expect("an admitted GET");
+    let own = start_for(&last_sent(&mut client, 0), 8192);
+    client.start(SESSION, &own, 0);
+    deliver(&mut client, &pool, crc, SESSION, &own, 0);
+    assert_eq!(client.outcome(id), None, "premise: the GET is undecided");
+    let complete = Header {
+        kind: Kind::Complete,
+        index: own.count,
+        ..own
+    };
+    client.complete(SESSION, &complete);
+    let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+    assert_eq!(
+        (client.outcome(id), admitted),
+        (Some(Outcome::Complete), Some(2)),
+        "the COMPLETE that ends its GET"
     );
 }
 
@@ -4008,6 +4148,40 @@ fn due_frames_timers_and_bulk_endings() {
     assert_eq!(client.deadline(), None);
 }
 
+/// An ERROR `RequestPressure` marks the GET's wire slot, so the session's next GET takes slot 1. `end_session` clears the mark, and the first GET of the session that follows takes slot 0.
+#[test]
+fn a_session_s_end_clears_the_refusal_mark_of_its_refused_get() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 4, 2, 8);
+    let get = |client: &mut Fetcher<'_>, session: Admitted| {
+        let id = client
+            .fetch(session, [7; 32], 0, 1 << 20, 0, 1_000_000)
+            .unwrap();
+        (id, RequestId::from_wire(client.wire(id).unwrap()).slot())
+    };
+    let (refused, slot) = get(&mut client, SESSION);
+    assert_eq!(slot, 0);
+    let error = Header {
+        status: Status::RequestPressure as u16,
+        ..header(Kind::Error, client.wire(refused).unwrap(), [7; 32])
+    };
+    client.error(SESSION, &error);
+    assert_eq!(
+        client.outcome(refused),
+        Some(Outcome::Pressure(Status::RequestPressure))
+    );
+    assert!(client.close(refused));
+    let (passing, slot) = get(&mut client, SESSION);
+    assert_eq!(slot, 1, "premise: the refused GET marked slot 0");
+    client.end_session(SESSION.epoch, Status::SessionMismatch);
+    assert!(client.close(passing));
+    let next = Admitted {
+        epoch: SESSION.epoch + 1,
+        ..SESSION
+    };
+    assert_eq!(get(&mut client, next).1, 0);
+}
+
 /// A frame handed out for a request reaches no successor in its table slot. Request A's GET frame is kept, A is
 /// cancelled, its CANCEL goes out and A retires; request B then takes A's table slot under another wire request ID
 /// and its GET is handed out. Putting A's frame back leaves B with no frame due, and a taken datagram of A's frame
@@ -4539,7 +4713,7 @@ fn a_tick_at_the_last_timestamp_leaves_decided_and_free_slots() {
     client.check_timers();
 }
 
-/// The retry count starts at 0 with the first GET sent and grows by one per retry-timer resend, and a retry timer that finds the count at the limit ends the request `OwnerUnavailable` before counting. At limit 0 the first retry timer ends the request with no resend; at `u32::MAX`, a count seeded one below the limit resends once and the next retry timer ends it.
+/// The retry count starts at 0 with the first GET sent and grows by one per retry-timer resend, and a retry timer that finds the count at the limit ends the request `OwnerUnavailable` before counting. At limit 0 the first retry timer behind the sent first GET ends the request with no resend; at `u32::MAX`, a count seeded one below the limit resends once and the next retry timer ends it.
 #[test]
 fn get_retries_hold_at_zero_and_at_the_largest_limit() {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -4575,7 +4749,7 @@ fn get_retries_hold_at_zero_and_at_the_largest_limit() {
     }
 }
 
-/// A retried GET the transport refuses is due again with its retry still counted, and a START that binds the manifest, a fragment that advances the receipt base and a release folded into the grant each restart the count.
+/// A retried GET the transport refuses is due again with its retry still counted and its next retry armed, since the first GET stays handed over; the resend leaves in a later turn without moving that retry, since the retry clock restarts on a counted retry and not on its frame's hand-over; and a START that binds the manifest, a fragment that advances the receipt base and a release folded into the grant each restart the count and the retry clock, at the time of each: the START comes behind the resend's hand-over, and each later event 300 microseconds behind the retry that precedes it.
 #[test]
 fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
     let pool = pool8();
@@ -4608,15 +4782,34 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
         Some(1),
         "get-retry-unsend: the refusal returns no retry"
     );
-    let start = start_for(&get, 2 * 8192);
-    client.start(SESSION, &start, retry);
     assert_eq!(
-        client.core.attempts(&client.requests, id),
-        Some(0),
-        "get-retry-progress-reset: START restarts the count"
+        client.deadline(),
+        Some(retry + 2_000),
+        "get-retry-unsend: the next retry stays armed one doubled wait behind the counted one"
+    );
+    assert_eq!(
+        last_sent(&mut client, retry + 700).kind,
+        Kind::Get,
+        "get-retry-unsend: the refused resend leaves in a later turn"
+    );
+    assert_eq!(
+        client.deadline(),
+        Some(retry + 2_000),
+        "get-retry-unsend: the late hand-over of the resend leaves the next retry where the counted one put it"
+    );
+    let start = start_for(&get, 2 * 8192);
+    let started = retry + 900;
+    client.start(SESSION, &start, started);
+    assert_eq!(
+        (
+            client.core.attempts(&client.requests, id),
+            client.deadline()
+        ),
+        (Some(0), Some(started + 1_000)),
+        "get-retry-progress-reset: START restarts the count, and the next wait runs from the START"
     );
     let crc = Crc32c::detect();
-    for (event, now) in [("receipt", 2 * retry), ("release", 4 * retry)] {
+    for event in ["receipt", "release"] {
         let due = client.deadline().unwrap();
         client.tick(due);
         assert_eq!(
@@ -4625,6 +4818,7 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
             "{event}"
         );
         client.poll(due, 4, |_| true);
+        let now = due + 300;
         if event == "receipt" {
             deliver_at(&mut client, &pool, crc, SESSION, &start, 0, now);
         } else {
@@ -4632,11 +4826,127 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
             client.poll(now, 4, |_| true);
         }
         assert_eq!(
-            client.core.attempts(&client.requests, id),
-            Some(0),
-            "get-retry-progress-reset: a {event} restarts the count"
+            (
+                client.core.attempts(&client.requests, id),
+                client.deadline()
+            ),
+            (Some(0), Some(now + 1_000)),
+            "get-retry-progress-reset: a {event} restarts the count, and the next wait runs from it"
         );
     }
+    client.check_timers();
+}
+
+/// A request whose first GET is still due waits on its deadline alone. `deadline` names the request's deadline from its admission, the first retry one retry wait behind the turn that hands the first GET over, and the request's deadline again once `unsend` puts that GET back; a tick at the time the put-back GET had armed counts no retry, ends nothing at a limit of zero and leaves the GET due.
+#[test]
+fn a_request_whose_first_get_is_due_waits_on_its_deadline_alone() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, 1_000, 0);
+    let id = client
+        .fetch(SESSION, [7; 32], 16, 1 << 20, 0, 900_000)
+        .unwrap();
+    assert_eq!(
+        client.deadline(),
+        Some(900_000),
+        "no retry is armed ahead of the first hand-over"
+    );
+    let mut handed = None;
+    client.poll(300, 4, |ask| {
+        handed = Some(Asked::from(&ask));
+        true
+    });
+    assert_eq!(
+        client.deadline(),
+        Some(1_300),
+        "the first retry stands one retry wait behind the hand-over at 300"
+    );
+    client.unsend(handed.expect("the first GET"));
+    assert_eq!(
+        client.deadline(),
+        Some(900_000),
+        "the put-back GET leaves no retry armed"
+    );
+    client.tick(1_300);
+    assert_eq!(
+        (
+            client.outcome(id),
+            client.due(),
+            client.report().get_retries
+        ),
+        (None, true, 0),
+        "the tick ends nothing, leaves the GET due and counts no retry"
+    );
+    client.check_timers();
+}
+
+/// A START that arrives while the request's first GET is still due is ignored. The transport refuses the first offer of a request under a limit of zero resends, and a matching START arrives behind the put-back: it binds no manifest and arms no retry, so one retry interval later the request has not ended, no CANCEL is queued and its GET is still the frame it sends. The same START behind the hand-over of that GET is taken: it binds the manifest, the request's ACK leaves and its retry runs from the START.
+#[test]
+fn a_start_ahead_of_the_first_hand_over_is_ignored_and_one_behind_it_is_taken() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, 1_000, 0);
+    let id = client
+        .fetch(SESSION, [7; 32], 16, 1 << 20, 0, 900_000)
+        .unwrap();
+    let mut offered = None;
+    client.poll(0, 4, |ask| {
+        offered = Some(ask);
+        true
+    });
+    let get = offered.expect("the first GET");
+    client.unsend(Asked::from(&get));
+    let start = start_for(&get.header, 2 * 8192);
+    client.start(SESSION, &start, 100);
+    assert_eq!(
+        client.deadline(),
+        Some(900_000),
+        "a START ahead of the first hand-over arms no retry"
+    );
+    client.tick(1_100);
+    assert_eq!(
+        (client.outcome(id), last_sent(&mut client, 1_100).kind),
+        (None, Kind::Get),
+        "one retry interval behind that START the request has not ended, and it sends its GET and no CANCEL"
+    );
+    client.start(SESSION, &start, 1_200);
+    assert_eq!(
+        (last_sent(&mut client, 1_200).kind, client.deadline()),
+        (Kind::Ack, Some(2_200)),
+        "the START behind the hand-over binds the manifest: the ACK leaves and the retry runs from the START"
+    );
+    client.check_timers();
+}
+
+/// The count of GETs handed over stops at its field's end and stays above zero. Behind the first GET and 255 resends, a further resend that the transport refuses leaves the next retry armed one capped wait behind the counted one; a count that wrapped to zero would read the request as one whose first GET is still due and leave it on its deadline alone.
+#[test]
+fn a_refused_resend_behind_256_hand_overs_keeps_its_retry_armed() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, 1_000, u32::MAX);
+    let id = client
+        .fetch(SESSION, [7; 32], 16, 1 << 20, 0, u64::MAX)
+        .unwrap();
+    assert_eq!(last_sent(&mut client, 0).kind, Kind::Get, "the first GET");
+    for resend in 1..=255 {
+        let retry = client.deadline().unwrap();
+        client.tick(retry);
+        assert_eq!(
+            last_sent(&mut client, retry).kind,
+            Kind::Get,
+            "resend {resend}"
+        );
+    }
+    let retry = client.deadline().unwrap();
+    client.tick(retry);
+    let mut refused = None;
+    client.poll(retry, 4, |ask| {
+        refused = Some(Asked::from(&ask));
+        true
+    });
+    client.unsend(refused.expect("resend 256"));
+    assert_eq!(
+        (client.outcome(id), client.deadline()),
+        (None, Some(retry + 8_000)),
+        "the refused resend leaves the next retry armed one capped wait behind the counted one"
+    );
     client.check_timers();
 }
 

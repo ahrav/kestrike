@@ -438,6 +438,9 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
             "tla/Lifecycle.cfg",
             "tla/Lifecycle.tla",
             "tla/LifecycleMC.tla",
+            "tla/LossFence.cfg",
+            "tla/LossFence.tla",
+            "tla/LossFenceMC.tla",
             "tla/Recovery.cfg",
             "tla/Recovery.tla",
             "tla/RecoveryMC.tla",
@@ -1032,7 +1035,7 @@ fn by_hand(row: &str) -> std::collections::BTreeSet<String> {
 
 /// Each file of another case module that a links case or a host stop case names by a `crate::` path
 /// selects that row, or stands in the row's list here: the files whose change runs the row by hand,
-/// which are the checked scratch helper's place for both rows and three more files for the host stop
+/// which are the checked scratch helper's place for both rows and five more files for the host stop
 /// row. The helper's place stands in the lists as `tests/paths/mod.rs`, the file the scan resolves
 /// `crate::paths::tests` to; the helper's text is `tests/paths/scratch.rs` beside it, which selects
 /// neither row either.
@@ -1080,7 +1083,9 @@ fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
     assert_eq!(
         unselected,
         [
+            "crates/kestrike-tools/tests/bounded_start/support.rs",
             "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
+            "crates/kestrike-tools/tests/measure/mod.rs",
             "crates/kestrike-tools/tests/paths/mod.rs",
             "crates/kestrike-tools/tests/pre_push_checks/push.rs",
             "crates/kestrike-tools/tests/scratch_support.rs",
@@ -1221,7 +1226,7 @@ fn the_quint_runner_s_library_and_models_select_the_admission() {
     for path in [
         "crates/kestrike-tools/src/quint_check",
         "crates/kestrike-tools/src/quint_check/command.rs",
-        "crates/kestrike-tools/src/quint_check/names_recorded.json",
+        "crates/kestrike-tools/src/quint_check/added_cases.json",
     ] {
         assert_eq!(selected(path, Held::default()), admission, "{path}");
     }
@@ -1243,7 +1248,7 @@ fn the_quint_judge_s_library_selects_the_admission() {
     for path in [
         "crates/kestrike-tools/src/judge_quint",
         "crates/kestrike-tools/src/judge_quint/command.rs",
-        "crates/kestrike-tools/src/judge_quint/registry_recorded.json",
+        "crates/kestrike-tools/src/judge_quint/registry_tests.rs",
     ] {
         assert_eq!(
             selected(path, Held::default()),

@@ -11,11 +11,6 @@
 //! stages the probe with a metadata step of quota zero. From there the clock moves without an owner turn, so
 //! the latest sample stays inside the window while the submission's own reading does not.
 //!
-//! - `..._held_on_each_refused_reading_and_submitted_just_inside_the_window`: three histories, each trying
-//!   the three refused readings in a different order so that each is once the first one tried. Each
-//!   `Volume::metadata_step(1)` on a refused reading returns 0, leaves the volume's count of submitted
-//!   metadata commands and the driver's count of medium commands unchanged, keeps the probe staged and
-//!   leaves the deadline sample as it was. A reading one microsecond before the window's end then submits it.
 //! - `..._submitted_once_a_report_renewed_the_window`: the same refused readings, then the clock stays at the
 //!   old window's end while owner turns run; a Report submitted at that instant renews the window, whose
 //!   start becomes the old end, and the probe reaches the device.
@@ -34,7 +29,7 @@ use super::super::device::sim::SimControl;
 use super::super::recovery::Slot;
 use super::super::test_platform::TestPlatform;
 use super::Volume;
-use super::authority::ServingClock;
+use super::authority::{AuthorityRefusal, ServingClock};
 use super::gate_fixture::{arena, attach_reserving, limits, medium, own, ticks};
 use super::metadata::{Phase, Target};
 use crate::failover::bounds::Bounds;
@@ -74,6 +69,19 @@ enum Admitted {
     Inside,
     /// A reading at the old window's end, after a Report submitted at that instant renewed the window.
     Renewed,
+    /// A reading one microsecond before the window's exclusive end, taken after a submission read that end.
+    SteppedBack,
+}
+
+/// `Pass` captures the deadline state on the stepped-back reading and the outcome of the next metadata step.
+#[derive(Debug, PartialEq)]
+struct Pass {
+    faulted: bool,
+    refusal: Option<AuthorityRefusal>,
+    /// The window's start, its end and the recorded close.
+    window: (Option<u64>, Option<u64>, Option<u64>),
+    faulted_at: Option<u64>,
+    behind: After,
 }
 
 /// What one metadata step, or the owner turns of a renewal, left behind.
@@ -102,6 +110,8 @@ struct Seen {
     sample: u64,
     refused: Vec<(Refused, After)>,
     admitted: After,
+    /// The deadline pass of an [`Admitted::SteppedBack`] history.
+    pass: Option<Pass>,
 }
 
 type Tested<'s, 'a, D> = Volume<'s, 'a, TestPlatform, D>;
@@ -210,6 +220,7 @@ fn history(refused: &[Refused], admitted: Admitted) -> Result<Seen, String> {
         let step = volume.metadata_step(1);
         seen.push((reading, after(volume, Some(step))));
     }
+    let mut pass = None;
     let admitted = match admitted {
         Admitted::Inside => {
             time.set(Some(end - 1));
@@ -221,18 +232,33 @@ fn history(refused: &[Refused], admitted: Admitted) -> Result<Seen, String> {
             ticks(volume, &control, 8);
             after(volume, None)
         }
+        Admitted::SteppedBack => {
+            time.set(Some(end - 1));
+            let step = volume.metadata_step(1);
+            let before = after(volume, Some(step));
+            let faulted = volume.authority_deadlines();
+            let step = volume.metadata_step(1);
+            pass = Some(Pass {
+                faulted,
+                refusal: volume.authority.refusal,
+                window: volume.serving_window(),
+                faulted_at: volume.authority.faulted_at,
+                behind: after(volume, Some(step)),
+            });
+            before
+        }
     };
     Ok(Seen {
         window: (start, end),
         sample,
         refused: seen,
         admitted,
+        pass,
     })
 }
 
-/// The three refused readings, starting with the one at `first`.
-fn rotated(first: usize) -> [Refused; 3] {
-    let mut readings = [Refused::AtTheEnd, Refused::Absent, Refused::BelowTheSample];
+fn rotated(first: usize) -> [Refused; 2] {
+    let mut readings = [Refused::Absent, Refused::BelowTheSample];
     readings.rotate_left(first);
     readings
 }
@@ -263,7 +289,7 @@ fn held_on_every_refused_reading(seen: &Seen, order: &[Refused]) {
 
 #[test]
 fn a_staged_probe_is_held_on_each_refused_reading_and_submitted_just_inside_the_window() {
-    for first in 0..3 {
+    for first in 0..2 {
         let order = rotated(first);
         let seen = history(&order, Admitted::Inside);
         let seen = seen.expect("premise");
@@ -289,7 +315,8 @@ fn a_staged_probe_is_held_on_each_refused_reading_and_submitted_just_inside_the_
 #[test]
 fn a_staged_probe_is_held_on_each_refused_reading_and_submitted_once_a_report_renewed_the_window() {
     for first in 0..3 {
-        let order = rotated(first);
+        let mut order = [Refused::AtTheEnd, Refused::Absent, Refused::BelowTheSample];
+        order.rotate_left(first);
         let seen = history(&order, Admitted::Renewed);
         let seen = seen.expect("premise");
         held_on_every_refused_reading(&seen, &order);
@@ -304,6 +331,41 @@ fn a_staged_probe_is_held_on_each_refused_reading_and_submitted_once_a_report_re
             seen.admitted
         );
     }
+}
+
+#[test]
+fn a_staged_probe_stays_staged_when_the_clock_steps_back_from_the_window_s_end() {
+    let seen = history(&[Refused::AtTheEnd], Admitted::SteppedBack);
+    let seen = seen.expect("premise");
+    let (start, end) = seen.window;
+    let staged = |sample| After {
+        step: Some(0),
+        submitted: 0,
+        medium: 0,
+        staged: vec![PROBE],
+        sample,
+        window_start: Some(start),
+    };
+    held_on_every_refused_reading(&seen, &[Refused::AtTheEnd]);
+    assert_eq!(
+        seen.admitted,
+        staged(seen.sample),
+        "a reading of {} behind one of {end} keeps the probe staged, above the sample {}",
+        end - 1,
+        seen.sample
+    );
+    assert_eq!(
+        seen.pass,
+        Some(Pass {
+            faulted: true,
+            refusal: Some(AuthorityRefusal::Clock),
+            window: (Some(start), Some(end), Some(end)),
+            faulted_at: Some(seen.sample),
+            behind: staged(end),
+        }),
+        "the deadline pass on that reading records the clock fault, closes the window at the end the submission \
+         read and keeps the probe staged"
+    );
 }
 
 #[test]

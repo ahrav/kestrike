@@ -40,8 +40,8 @@ mod verification {
         for (cell, state) in board.counts.iter().zip(before) {
             cell.set(state);
         }
-        let marked: [bool; SLOTS as usize] = kani::any();
-        for slot in 0..SLOTS as u16 {
+        let marked: [bool; SLOTS as usize + 1] = kani::any();
+        for slot in 0..=SLOTS as u16 {
             if marked[usize::from(slot)] {
                 board.marks.set(slot);
             }
@@ -66,7 +66,7 @@ mod verification {
         board.release(core, id);
 
         let after = [board.counts[0].get(), board.counts[1].get()];
-        for other in 0..SLOTS as u16 {
+        for other in 0..=SLOTS as u16 {
             assert_eq!(
                 board.marks.contains(other),
                 marked[usize::from(other)] || (matched && other == id.slot()),
@@ -75,7 +75,7 @@ mod verification {
         }
         assert_eq!(
             board.marks.maybe_marked(),
-            marked[0] || marked[1] || matched,
+            marked[0] || marked[1] || marked[2] || matched,
             "the board reports a mark exactly when a slot is marked"
         );
         if matched {

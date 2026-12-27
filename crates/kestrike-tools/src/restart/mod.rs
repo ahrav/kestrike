@@ -43,7 +43,9 @@ pub(crate) use token::started_again;
 #[cfg(target_os = "linux")]
 pub(crate) use traced::{trace_me, try_trace_me};
 #[cfg(all(target_os = "linux", not(miri)))]
-pub(crate) use watcher::{exempt, inherited_death_signal};
+pub(crate) use watcher::{
+    exempt, fork_handlers_registered, inherited_death_signal, watcher_answered,
+};
 
 /// Linux builds outside Miri use `watcher::exempt` to exempt the calling thread from the fork
 /// handler for the duration of `start`.
@@ -55,6 +57,16 @@ pub(crate) fn exempt<T>(start: impl FnOnce() -> T) -> T {
 #[cfg(all(target_os = "linux", miri))]
 pub(crate) fn inherited_death_signal() -> libc::c_int {
     -1
+}
+
+#[cfg(all(target_os = "linux", miri))]
+pub(crate) fn watcher_answered() -> bool {
+    false
+}
+
+#[cfg(all(target_os = "linux", miri))]
+pub(crate) fn fork_handlers_registered() -> bool {
+    false
 }
 
 /// # Panics
@@ -96,7 +108,12 @@ impl Start {
         }
     }
 
+    /// On Linux with glibc, outside Miri, `of` first asks the allocator to return free memory to
+    /// the system where a claim of a trim is due (`watcher::trim_ahead_of_a_start`): a start that
+    /// goes through `fork` copies page tables for the memory the process holds resident.
     pub(crate) fn of(command: &mut Command, variable: &str) -> Self {
+        #[cfg(all(target_os = "linux", not(miri), target_env = "gnu"))]
+        watcher::trim_ahead_of_a_start();
         let start = Self::new(variable);
         command.env(variable, start.place());
         start
@@ -502,11 +519,11 @@ fn sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone() {
 #[cfg(target_os = "linux")]
 pub(crate) fn rerun(launcher: Command, module: &str, name: &str, start: &str) {
     let (test, output, start) = reran(launcher, module, name, start);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = decoded(&output.stdout);
     assert!(
         output.status.success(),
         "the child's case passes:\n{}",
-        reported(&test, &stdout, &String::from_utf8_lossy(&output.stderr))
+        reported(&test, &stdout, &decoded(&output.stderr))
     );
     assert!(
         stdout.contains("test result: ok. 1 passed; 0 failed;"),
@@ -532,8 +549,8 @@ pub(crate) fn rerun_failed(
     start: &str,
 ) -> (String, String, String) {
     let (test, output, start) = reran(launcher, module, name, start);
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stdout = decoded(&output.stdout);
+    let stderr = decoded(&output.stderr);
     let report = reported(&test, &stdout, &stderr);
     assert_eq!(
         output.status.code(),
@@ -565,29 +582,122 @@ pub(crate) fn quiet(filter: &str, own: &str, cases: &[&str]) {
     let mut child = Command::new(std::env::current_exe().expect("the test executable"));
     child.args([filter, "--skip", own]).env_remove(CAPTURE);
     let output = bounded(child, RERUN);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let report = reported(own, &stdout, &stderr);
-    assert!(output.status.success(), "the child's cases pass:\n{report}");
-    let summaries: Vec<&str> = stdout
-        .lines()
-        .filter(|line| line.starts_with("test result: "))
-        .collect();
-    assert!(
-        matches!(summaries.as_slice(), [summary] if summary.starts_with("test result: ok. ")),
-        "the child printed one summary, of a passed run:\n{report}"
-    );
+    let stdout = decoded(&output.stdout);
+    let stderr = decoded(&output.stderr);
+    if let Err(broken) = quietly(output.status.success(), &stdout, &stderr, cases) {
+        panic!("{broken}:\n{}", reported(own, &stdout, &stderr));
+    }
+}
+
+/// `quietly` returns `Err` with the first violated requirement of [`quiet`]. A case that
+/// `selector::parse_summaries` records as failed violates [`quiet`] even when the summary
+/// reports success.
+#[cfg(target_os = "linux")]
+fn quietly(success: bool, stdout: &str, stderr: &str, cases: &[&str]) -> Result<(), String> {
+    if cases.is_empty() {
+        return Err("the guard lists a case it requires".to_owned());
+    }
+    if !success {
+        return Err("the child's cases pass".to_owned());
+    }
+    let (run, passed) = (Text::from(stdout), Text::from("test result: ok. "));
+    let summaries = crate::test_run::summaries(&run);
+    if !matches!(summaries.as_slice(), [summary] if summary.starts_with(&passed)) {
+        return Err("the child printed one summary, of a passed run".to_owned());
+    }
+    let read = crate::selector::parse_summaries(&run)
+        .map_err(|error| format!("the child's results are read: {error}"))?;
+    let mut failed = read.iter().flat_map(|(_, target)| target.failed_names());
+    if let Some(failed) = failed.next() {
+        return Err(format!("the child reported no failed case: {failed}"));
+    }
     for case in cases {
         let passed = format!("test {case} ... ok");
-        assert!(
-            stdout.lines().any(|line| line == passed),
-            "the child passed {case}:\n{report}"
-        );
+        if !stdout.lines().any(|line| line == passed) {
+            return Err(format!("the child passed {case}"));
+        }
     }
-    assert_eq!(
-        stderr, "",
-        "the child's cases wrote to its standard error:\n{report}"
+    if !stderr.is_empty() {
+        return Err("the child's cases wrote to its standard error".to_owned());
+    }
+    Ok(())
+}
+
+/// The first run is libtest's output for two passed cases, and `quietly` takes it. Each row
+/// changes one thing in that run and names the rule it breaks. The forged row is the output of
+/// a child in which one case failed and a later case wrote a summary line of a passed run and
+/// exited with status 0.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_is_quiet_only_where_it_passes_with_one_summary_and_no_failed_result_line() {
+    const SUMMARY: &str = "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.01s\n";
+    let results = "\nrunning 2 tests\ntest restart::first ... ok\ntest restart::second ... ok\n\n";
+    let passed = format!("{results}{SUMMARY}\n");
+    let cases = ["restart::first", "restart::second"];
+    assert_eq!(quietly(true, &passed, "", &cases), Ok(()));
+    let forged = passed.replace(
+        "test restart::second",
+        "test restart::other ... FAILED\ntest restart::second",
     );
+    let failed = forged.replace("ok. 2 passed; 0 failed", "FAILED. 2 passed; 1 failed");
+    let split = passed.replace(
+        "test restart::second",
+        "test restart::other ... \na line of the case\nFAILED\ntest restart::second",
+    );
+    let none: [&str; 0] = [];
+    assert_eq!(
+        quietly(true, &passed, "", &none),
+        Err("the guard lists a case it requires".to_owned())
+    );
+    let rows = [
+        (false, &passed, "", "the child's cases pass"),
+        (
+            true,
+            &forged,
+            "",
+            "the child reported no failed case: restart::other",
+        ),
+        (
+            true,
+            &split,
+            "",
+            "the child reported no failed case: restart::other",
+        ),
+        (
+            true,
+            &failed,
+            "",
+            "the child printed one summary, of a passed run",
+        ),
+        (
+            true,
+            &format!("{passed}{SUMMARY}"),
+            "",
+            "the child printed one summary, of a passed run",
+        ),
+        (
+            true,
+            &results.to_owned(),
+            "",
+            "the child printed one summary, of a passed run",
+        ),
+        (
+            true,
+            &passed.replace("restart::second", "restart::third"),
+            "",
+            "the child passed restart::second",
+        ),
+        (
+            true,
+            &passed,
+            "a refusal\n",
+            "the child's cases wrote to its standard error",
+        ),
+    ];
+    for (success, stdout, stderr, broken) in rows {
+        let judged = quietly(success, stdout, stderr, &cases);
+        assert_eq!(judged, Err(broken.to_owned()), "{stdout}{stderr}");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -608,6 +718,19 @@ fn reran(
     let start = Start::of(&mut launcher, start);
     let output = bounded(launcher, RERUN);
     (test, output, start)
+}
+
+pub(crate) fn decoded(stream: &[u8]) -> String {
+    let mut text = String::new();
+    for chunk in stream.utf8_chunks() {
+        text.push_str(chunk.valid());
+        match chunk.invalid() {
+            [] => {}
+            [0x9b] => text.push_str("\u{1b}["),
+            _ => text.push(char::REPLACEMENT_CHARACTER),
+        }
+    }
+    text
 }
 
 /// The report of the test `test`: its standard output and its standard error, each a block of
@@ -918,6 +1041,8 @@ fn red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its
         launcher.env(CAPTURE, "1");
         if unterminated {
             launcher.env(UNTERMINATED, "1");
+        } else {
+            launcher.env_remove(UNTERMINATED);
         }
         let (stdout, _, report) = rerun_failed(launcher, module_path!(), NAME, START);
         assert!(
@@ -936,6 +1061,123 @@ fn red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its
             );
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn terminal(directory: &Path, name: &str, reset: &[u8], select: Option<&[u8]>) {
+    const RESET: usize = 39;
+    const COLORS: usize = 13;
+    const FOREGROUND: usize = 359;
+    let (numbers, strings) = match select {
+        Some(_) => (COLORS + 1, FOREGROUND + 2),
+        None => (0, RESET + 1),
+    };
+    let mut table = Vec::new();
+    let mut offsets = vec![u16::MAX; strings];
+    let mut placed = |at: usize, string: &[u8]| {
+        offsets[at] = u16::try_from(table.len()).expect("a short table");
+        table.extend_from_slice(string);
+        table.push(0);
+    };
+    placed(RESET, reset);
+    for (at, string) in select
+        .into_iter()
+        .flat_map(|select| [select; 2])
+        .enumerate()
+    {
+        placed(FOREGROUND + at, string);
+    }
+    let names = name.len() + 1;
+    let header = [0o432, names, 0, numbers, strings, table.len()];
+    let mut entry: Vec<u8> = header
+        .iter()
+        .flat_map(|word| u16::try_from(*word).expect("a short entry").to_le_bytes())
+        .collect();
+    entry.extend_from_slice(name.as_bytes());
+    entry.resize(entry.len() + 1 + names % 2, 0);
+    let colors = |at: usize| if at == COLORS { 8 } else { u16::MAX };
+    entry.extend((0..numbers).flat_map(|at| colors(at).to_le_bytes()));
+    entry.extend(offsets.iter().flat_map(|offset| offset.to_le_bytes()));
+    entry.extend_from_slice(&table);
+    let initial = directory.join(&name[..1]);
+    std::fs::create_dir_all(&initial).expect("the entry's directory is made");
+    std::fs::write(initial.join(name), entry).expect("the entry is written");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn red_green_frames_the_outcome_libtest_writes_under_a_padded_reset_and_under_the_8_bit_csi() {
+    use crate::red_green::evidence::STREAMS;
+    use crate::red_green::expected::unframed;
+
+    const START: &str = "KESTRIKE_RESTART_TERMINAL_RERUN";
+    const NAME: &str =
+        "red_green_frames_the_outcome_libtest_writes_under_a_padded_reset_and_under_the_8_bit_csi";
+    const PRINTED: &str = "trace hash differs\u{1b}[39m";
+    if started_again(START).is_some() {
+        print!("{PRINTED}");
+        panic!("the child's case fails");
+    }
+    let entries = Scratch::new("terminal-entries");
+    let child = case_id(module_path!(), NAME);
+    type Row<'a> = (&'a str, &'a [u8], Option<&'a [u8]>, &'a [u8]);
+    let rows: [Row; 2] = [
+        (
+            "kestrike-padded",
+            b"\x1b[m\x0f$<2>",
+            None,
+            b"FAILED\x1b[m\x0f$<2>",
+        ),
+        (
+            "kestrike-eight",
+            b"\x9b0m\x1b(B",
+            Some(b"\x9b3%p1%dm"),
+            b"\x9b31mFAILED\x9b0m\x1b(B",
+        ),
+    ];
+    for (name, reset, select, outcome) in rows {
+        terminal(&entries.0, name, reset, select);
+        let mut launcher = Command::new(std::env::current_exe().expect("the test executable"));
+        launcher
+            .args(["--color", "always"])
+            .env(CAPTURE, "1")
+            .env("TERMINFO", &entries.0)
+            .env("TERM", name);
+        let (_, output, start) = reran(launcher, module_path!(), NAME, START);
+        start.expect_taken();
+        let line = [format!("\ntest {child} ... {PRINTED}").as_bytes(), outcome].concat();
+        assert!(
+            output.stdout.windows(line.len()).any(|held| held == line),
+            "{name}: premise: libtest writes the entry's sequences: {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let kept = unframed(&output.stdout, &Text::from(child.as_str()), STREAMS[0]);
+        assert!(
+            kept.contains(&Text::from(format!("\n\0{PRINTED}\0\n"))),
+            "{name}: {kept:?}"
+        );
+        assert!(!kept.contains(&Text::from("FAILED")), "{name}: {kept:?}");
+        let report = reported(&child, &decoded(&output.stdout), &decoded(&output.stderr));
+        let relayed = unframed(report.as_bytes(), &Text::from("a::parent"), STREAMS[0]);
+        assert!(
+            relayed.contains(&Text::from(PRINTED)),
+            "{name}: {relayed:?}"
+        );
+        assert!(
+            !relayed.contains(&Text::from("FAILED")),
+            "{name}: {relayed:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_uncaptured_child_case_passes_where_its_environment_sets_the_unterminated_arm_s_variable() {
+    passes_under(
+        module_path!(),
+        "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line",
+        &["KESTRIKE_RESTART_UNCAPTURED_UNTERMINATED=1"],
+    );
 }
 
 /// The case fails where `rerun` started it and passes where libtest did: `rerun`'s message for the

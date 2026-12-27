@@ -12,9 +12,9 @@
 //! 2. Read the host-local record, and require it present, readable, valid, bound to this instance and this volume,
 //!    and carrying the pair the volume record enrolls for this host's live attach, whose entry binds this instance or
 //!    none (INSTANCE-BOUND in `failover::restart`); the volume rereads after Reports #1 and #2 repeat the check.
-//! 3. The takeover CAS ([`Client::take_over`]): owner `:= this host`, `E: n -> n + 1`, no standby, by an exact-version
-//!    compare-and-swap on the step-1 read, and proceed only on its acknowledged success; the session is
-//!    `g·2^32 + 2n + 2`.
+//! 3. `Client::take_over` uses an exact-version CAS against the version read in step 1 to set `owner` to this host,
+//!    advance `E` from `n` to `n + 1`, and clear the standby. The host proceeds only after the CAS acknowledges
+//!    success. The session is `g·2^32 + 2n + 2`.
 //! 4. Detect the driver, wait for the controller to report ready and set the local record's host ID.
 //! 5. Report #1, judged against a volume record read after it that repeats the volume and own-enrollment checks:
 //!    `LineagePreempt::resolve` admits a type-2 reservation held by a pair the volume record records for another
@@ -34,14 +34,14 @@
 //! 8. Report #2, judged against a volume record read after it that repeats the volume and own-enrollment checks: the
 //!    own pair as the one holder, with one own record and every other registrant a pair of
 //!    `VolumeRecord::admitted`, so the tenure starts with the recorded pairs and those ended-key registrants.
-//!    `Fenced::restarted` reads it as the admission capability; a final shard read must still name this tenure.
 //! 9. Fence every coverage page under the new session (`Fencing::fenced`),
 //!    so the acknowledged invalidations precede the tenure's service; the final shard read names the checkpoint, cut
 //!    and ancestry the tenure's warm bootstrap reads ([`WarmSource`](crate::storage::WarmSource)).
 //!
-//! [`Takeover::nominated`] builds the sequence from the witness this standby's detector minted when it revalidated
-//! a published nomination, while the witness names this shard and `now` lies before its expiry, and
+//! `Takeover::nominated` builds the takeover sequence from a witness that this standby's detector minted by
+//! revalidating a published nomination. The witness must name this shard, and `now` must precede its expiry.
 //! [`Takeover::next`] names the one step after a refusal: this host's same-host restart or nothing.
+//! `Takeover::at_mark` builds the sequence for a target whose owner the takeover fence has marked.
 //!
 //! Invariants:
 //!
@@ -128,6 +128,17 @@
 //!   keeps the volume.
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is the acknowledged CAS on the
 //!   record naming this host as standby, so a predecessor's activation record changes nothing it decides.
+//! - LAST-READ-JUDGED: step 9 fences the pages and reads the warm source of the record the final shard read
+//!   returned, so the two checks step 1 makes of the named checkpoint and of the page cap (`completable`) judge that
+//!   record again ahead of step 9. A record replaced at this tenure behind the CAS that names a checkpoint the
+//!   volume record's layout cannot hold refuses `Named`, and one whose page cap lies below the encoded empty page
+//!   refuses `Coverage`, each with the own tenure as the recovery hint, no page fenced and no warm source; a record
+//!   with both defects refuses by the checkpoint's check, which stands first. The same-host restart that follows,
+//!   where it passes its step 1 and the local record's step, refuses such a record at its step 2, ahead of its
+//!   device and its bump. Neither the refusal nor that restart issues a further device command, so neither
+//!   releases the reservation Report #2 showed this host's pair holding, and the refusal recurs on each such
+//!   restart as `restart::Check::Named` and `restart::Check::Coverage` state for its step 2. The sequence drops the
+//!   record that the shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
@@ -136,15 +147,13 @@
 //! [`Reconciler::designate`]: crate::failover::reconcile::Reconciler::designate
 //! [`MAX_ATTACHED`]: crate::failover::records::MAX_ATTACHED
 //! [`ATTEMPTS_MAX`]: crate::failover::records::ATTEMPTS_MAX
-//!
-//! [`Client::take_over`]: crate::storage::store::Client::take_over
 
-use crate::failover::attachments::InstanceId;
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{NotSole, Pair, Registrant};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, contradiction};
-use crate::failover::records::{PastLimit, ShardRecord, VolumeRecord};
+use crate::failover::records::{Layout, PastLimit, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::restart::{
     Driver, Failed, Local, LocalSource, Restart, Restarted, bound, enrolled, exhausted,
     layout_holds, parse,
@@ -159,6 +168,36 @@ type StepOne = (
     Read<VolumeRecord>,
     Option<(u32, InstanceId)>,
 );
+
+pub const LISTING_BOUND_US: u64 = 1_000_000;
+
+pub(crate) const FENCE: u32 = 2;
+
+/// On the listing path, the takeover lists the active volume once, immediately before the compare-and-swap. If the
+/// call returns [`Unlisted`], the fence's marks determine whether the takeover proceeds.
+#[derive(Clone, Copy)]
+pub struct Attachments<'a>(pub &'a dyn Fn(&VolumeId) -> Result<Vec<String>, Unlisted>);
+
+impl std::fmt::Debug for Attachments<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Attachments")
+    }
+}
+
+/// The caller waits for `plane.attachments` to return before `listed_within` checks [`LISTING_BOUND_US`]. A
+/// successful listing that exceeds the bound yields `Err(Unlisted)`.
+pub(crate) fn listed_within(
+    plane: &mut impl ControlPlane,
+    volume: &VolumeId,
+    mut now: impl FnMut() -> u64,
+) -> Result<Vec<String>, Unlisted> {
+    let asked = now();
+    let listed = plane.attachments(volume)?;
+    let elapsed_us = now().saturating_sub(asked);
+    (elapsed_us <= LISTING_BOUND_US)
+        .then_some(listed)
+        .ok_or(Unlisted)
+}
 
 /// The device half of the sequence. Each method issues its step's commands. An `Ok` return follows every command's
 /// terminal; an `Err` return may come while a command is outstanding, and the implementation keeps its custody.
@@ -217,7 +256,7 @@ pub enum Check {
     /// Step 1: the record names this host owner; the caller runs the same-host restart.
     Restart,
     /// Step 1: the shard record's cut or a suffix end lies past the last LSN this build's journal issues
-    /// (`ShardRecord::within_limit`). The takeover refuses before its compare-and-swap or any device command.
+    /// (`ShardRecord::within_limit`).
     PastLimit(PastLimit),
     /// Step 1: the record admits no further session.
     Exhausted(SessionRefusal),
@@ -226,9 +265,8 @@ pub enum Check {
     /// Step 1: the volume record records no pair for the predecessor (`VolumeRecord::records_pair_of`), so no
     /// Report can resolve its holder.
     Predecessor,
-    /// Step 1, or a volume reread after a Report: `VolumeRecord::deposed` names no `Ended` entry of the predecessor
-    /// behind the fence's mark, or names another entry than step 1 read. Step 1's refusal precedes every write and
-    /// device command.
+    /// At step 1 or on a volume reread, the volume record marks fewer than all displaced hosts (TAKEOVER-FENCE), or
+    /// the takeover's listing identifies an instance other than this host's (LISTED-AT-TAKEOVER).
     Unfenced,
     /// Step 1 or a volume reread after a Report that ends this host's own entry (`Local::Ended`); step 2, or a volume
     /// reread whose entry for this host's live attach binds an instance other than the holder's (`Local::Binding`) or
@@ -256,16 +294,19 @@ pub enum Check {
     Superseded,
     /// Step 1: the shard record's `C_page` lies below the encoded empty page (`Fencing::page_bytes`); the takeover
     /// refuses before its compare-and-swap with no recovery tenure and the record unchanged, so the standby goes
-    /// on waiting and each nomination of the record refuses the same way. Step 9: the coverage pages could not be
-    /// fenced under the new session.
+    /// on waiting and each nomination of the record refuses the same way. The final shard read: its record holds
+    /// such a `C_page` (LAST-READ-JUDGED). Step 9: the coverage pages could not be fenced under the new session.
     Coverage(FenceRefused),
     /// Step 1: the shard record names suffixes and no checkpoint, which the warm read cannot replay; the takeover
     /// refuses before its compare-and-swap with the record unchanged.
     SuffixOnly,
     /// Step 1: the shard record names a checkpoint the volume's layout cannot hold (`restart::layout_holds`), which
     /// the warm load would refuse behind a takeover that deposed its predecessor; the takeover refuses before its
-    /// compare-and-swap with no recovery tenure and the record unchanged.
+    /// compare-and-swap with no recovery tenure and the record unchanged. The final shard read: its record names
+    /// such a checkpoint, and the takeover refuses ahead of step 9 with the own tenure (LAST-READ-JUDGED).
     Named,
+    /// `Unvetted` carries the reason `vet` returned for rejecting the step-1 record pair.
+    Unvetted(String),
 }
 
 /// A refused takeover. `recovery` names this host's tenure `(g, self, E + 1)` after an unknown, `Log` or `Regression`
@@ -283,6 +324,16 @@ impl Refused {
     pub(crate) fn restarts(&self) -> bool {
         self.recovery.is_some() || self.check == Check::Restart
     }
+
+    pub(crate) fn local_check(&self) -> Option<bool> {
+        match self.check {
+            _ if self.recovery.is_some() => Some(true),
+            Check::Unfenced | Check::Unvetted(_) => Some(true),
+            Check::Local(Local::Ended) => None,
+            Check::Local(_) => Some(false),
+            _ => None,
+        }
+    }
 }
 
 /// One takeover of the shard's active volume by this host, the record's standby, for the arbiter's nomination of
@@ -296,6 +347,7 @@ pub struct Takeover<'a> {
     restart: Restart<'a>,
     /// The `(g, owner, E)` the nomination names.
     target: Target,
+    attachments: Attachments<'a>,
 }
 
 /// The standby's one step after a refused takeover. No variant flips or retires, so host loss keeps the volume
@@ -323,18 +375,29 @@ impl<'a> Takeover<'a> {
     /// the CAS of [`Takeover::run`] decides.
     ///
     /// [`Watch::revalidate`]: crate::failover::detect::host::Watch::revalidate
-    pub fn nominated(restart: Restart<'a>, witness: &Revalidated, now: u64) -> Option<Self> {
+    pub(crate) fn nominated(
+        restart: Restart<'a>,
+        witness: &Revalidated,
+        now: u64,
+        attachments: Attachments<'a>,
+    ) -> Option<Self> {
         (witness.shard == restart.shard && now < witness.until_us).then_some(Self {
             restart,
             target: witness.target,
+            attachments,
         })
     }
 
     /// `at_mark` accepts a matching-shard `witness` even at or after `witness.until_us`.
-    pub fn at_mark(restart: Restart<'a>, witness: &Revalidated) -> Option<Self> {
+    pub(crate) fn at_mark(
+        restart: Restart<'a>,
+        witness: &Revalidated,
+        attachments: Attachments<'a>,
+    ) -> Option<Self> {
         (witness.shard == restart.shard).then_some(Self {
             restart,
             target: witness.target,
+            attachments,
         })
     }
 
@@ -348,16 +411,33 @@ impl<'a> Takeover<'a> {
         Next::Restart(self.restart)
     }
 
+    /// # Errors
+    ///
+    /// `run` propagates failures from the built-in checks in [`Takeover::run_vetted`].
+    #[cfg(test)]
+    pub(crate) fn run<S: Store, L: WatermarkLog, D: Device>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &impl LocalSource,
+        device: &mut D,
+    ) -> Result<Restarted, Refused> {
+        self.run_vetted(client, local, device, |_, _, _| Ok(()))
+    }
+
     /// Runs the sequence through `client`, the local record of `local` and `device`.
     ///
     /// # Errors
     ///
     /// [`Refused`] at the first failed check, after which the sequence issued no further device command.
-    pub fn run<S: Store, L: WatermarkLog, D: Device>(
+    /// After step 2, `run_vetted` calls `vet` with the step-1 volume record and shard record. If `vet` returns
+    /// `Err(reason)`, `run_vetted` returns a `Refused` carrying `Check::Unvetted(reason)` before attempting the
+    /// compare-and-swap.
+    pub(crate) fn run_vetted<S: Store, L: WatermarkLog, D: Device>(
         &self,
         client: &mut Client<S, L>,
         local: &impl LocalSource,
         device: &mut D,
+        vet: impl FnOnce(&mut Client<S, L>, &VolumeRecord, &ShardRecord) -> Result<(), String>,
     ) -> Result<Restarted, Refused> {
         let before = |check| Refused {
             check,
@@ -385,6 +465,12 @@ impl<'a> Takeover<'a> {
             own,
             volume.value().pinned_attach(self.restart.holder.host, own),
         );
+        // `vet` judges the shard read the compare-and-swap conditions on.
+        vet(client, volume.value(), shard.value())
+            .map_err(|reason| before(Check::Unvetted(reason)))?;
+        if self.listing_refuses() {
+            return Err(before(Check::Unfenced));
+        }
         let taken = client
             .take_over(&shard, self.target, self.restart.holder.host)
             .map_err(|error| Refused {
@@ -448,6 +534,8 @@ impl<'a> Takeover<'a> {
         let fenced = Fenced::restarted(&report, own, &recorded, &self.restart.bounds)
             .map_err(|refusal| refuse(Check::NotSole(refusal)))?;
         let current = self.current(client, &session).map_err(refuse)?;
+        // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source.
+        completable(current.value(), &volume.value().layout).map_err(refuse)?;
         Restarted::complete(
             client,
             (&current, volume.value()),
@@ -525,15 +613,35 @@ impl<'a> Takeover<'a> {
         if !volume.value().records_pair_of(self.target.owner) {
             return Err(Check::Predecessor);
         }
-        if !layout_holds(record, &volume.value().layout) {
-            return Err(Check::Named);
-        }
-        Fencing::page_bytes(record)
-            .map_err(|refusal| Check::Coverage(FenceRefused::Fencing(refusal)))?;
-        let mark = volume.value().deposed(self.target.owner);
+        completable(record, &volume.value().layout)?;
+        let mark = self.fenced(volume.value());
         #[cfg(test)]
         let mark = mark.or_else(tests::unfenced);
         Ok((shard, volume, mark))
+    }
+
+    /// TAKEOVER-FENCE: the takeover accepts the predecessor's mark only when every host other than
+    /// `self.restart.holder.host` has a latest entry that is gone or marked.
+    fn fenced(&self, volume: &VolumeRecord) -> Option<(u32, InstanceId)> {
+        let set = volume.fenced_beside(self.restart.holder.host);
+        (volume.deposed(self.target.owner)).filter(|_| set.is_ok())
+    }
+
+    fn listing_refuses(&self) -> bool {
+        let holder = &self.restart.holder;
+        let Ok(listed) = (self.attachments.0)(&holder.volume) else {
+            return false;
+        };
+        let mut whole = true;
+        let mut own = false;
+        for id in &listed {
+            match InstanceId::new(id) {
+                Some(id) if id == holder.instance => own = true,
+                Some(_) => return true,
+                None => whole = false,
+            }
+        }
+        whole && !own
     }
 
     /// The poll's OWNER-EVENTS rule for this host over `self.restart.peers`, so the predecessor and each other live
@@ -554,6 +662,7 @@ impl<'a> Takeover<'a> {
         ) {
             None => Ok(()),
             Some(Contradiction::Retire(trigger)) => Err(Check::Volume(trigger)),
+            Some(Contradiction::Unnamed) => Err(Check::Volume(Trigger::VolumeState)),
             Some(Contradiction::Ended) => Err(Check::Local(Local::Ended)),
         }
     }
@@ -571,7 +680,7 @@ impl<'a> Takeover<'a> {
             .read::<VolumeRecord>(Key::Volume(self.restart.holder.volume))
             .map_err(Check::Records)?;
         self.judge(shard, volume.value(), Some((own, attach)))?;
-        let reread = volume.value().deposed(self.target.owner);
+        let reread = self.fenced(volume.value());
         #[cfg(test)]
         let reread = reread.or_else(tests::unfenced);
         if reread != Some(mark) {
@@ -582,6 +691,20 @@ impl<'a> Takeover<'a> {
     }
 }
 
+fn completable(record: &ShardRecord, layout: &Layout) -> Result<(), Check> {
+    record.within_limit().map_err(Check::PastLimit)?;
+    if !layout_holds(record, layout) {
+        return Err(Check::Named);
+    }
+    Fencing::page_bytes(record)
+        .map(drop)
+        .map_err(|refusal| Check::Coverage(FenceRefused::Fencing(refusal)))
+}
+
 #[cfg(test)]
 #[path = "takeover_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "takeover_listing_tests.rs"]
+mod listing_tests;

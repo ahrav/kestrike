@@ -1088,7 +1088,7 @@ fn build(args: &[String], out: &mut File) -> i32 {
         fs::write("Cargo.lock", longer).expect("the lockfile is written");
     }
     if var("STANDIN_COMMIT_IN").is_some_and(|wanted| wanted == mode) {
-        let committed = Command::new("git")
+        let committed = crate::git_support::unmaintained(&mut Command::new("git"))
             .args([
                 "commit",
                 "--quiet",

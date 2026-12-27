@@ -7,7 +7,7 @@ use super::checkpoint_tests::{
 };
 use super::delta::{BlockHole, Cause, Record, identity_of};
 use super::delta_replay::Hole;
-use super::delta_tests::{block, packed_at, packed_sectored_at};
+use super::delta_tests::{block, packed, packed_at, packed_sectored_at, wide};
 use super::{GuardedLoad, LoadCause, LoadRefusal};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::device::BlockWrite;
@@ -31,7 +31,10 @@ pub(super) fn decode_over(units: usize, prefix: Layout, ancestry: &[Suffix]) -> 
 pub(super) fn land(decode: &mut SlotDecode, first: usize, units: &[Unit]) {
     let bytes = units.iter().flat_map(|unit| unit.iter().copied()).collect();
     let job = decode.window(first as u32, units.len() as u32, bytes);
-    settle(decode, Some(job));
+    settle(decode, job);
+    while let Some(job) = decode.resume() {
+        settle(decode, Some(job));
+    }
 }
 
 pub(super) fn torn_at(unit: &Unit, at: usize) -> Unit {
@@ -48,35 +51,74 @@ pub(super) fn header_torn(unit: &Unit) -> Unit {
     torn_at(unit, 0)
 }
 
+fn hundred() -> (Vec<super::CaptureEntry>, Vec<Unit>) {
+    let entries = entries(100);
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    (entries, units)
+}
+
+fn unit_2_read_twice(units: &[Unit], first: Unit, second: &[Unit]) -> SlotLoad {
+    let mut decode = decode_over(units.len(), no_suffix(), &[]);
+    land(&mut decode, 0, &units[..2]);
+    land(&mut decode, 3, &units[3..]);
+    land(&mut decode, 2, &[first]);
+    let again = Reread::Units { first: 2, count: 1 };
+    assert_eq!(decode.pending_reread(), Some(again));
+    assert!(
+        !decode.done(),
+        "the unit's window waits for its second read"
+    );
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    let bytes = second.iter().flat_map(|unit| unit.iter().copied());
+    let job = decode.window(2, 1, bytes.collect());
+    settle(&mut decode, job);
+    assert_eq!(decode.pending_reread(), None, "one second read a window");
+    assert!(decode.done());
+    decode.finish().expect("no helper failed")
+}
+
+fn unit_2_opened_by_its_second_read_alone() -> Result<(), String> {
+    let (entries, units) = hundred();
+    let load = unit_2_read_twice(&units, chunk_torn(&units[2]), &units[2..3]);
+    if load.installable() {
+        assert_eq!(
+            whole(load),
+            GuardedLoad::Warm(canonical(entries)),
+            "the installable load holds every entry, those of unit 2 among them"
+        );
+        return Err(
+            "the load installs unit 2, which failed its first read and opened on its second"
+                .to_string(),
+        );
+    }
+    let (damage, load) = damaged(load);
+    assert_eq!(damage.alarm(), LoadRefusal::Unreadable);
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[][..], &[2][..])
+    );
+    assert_eq!(load, GuardedLoad::Warm(canonical(outside(&entries, 2))));
+    Ok(())
+}
+
+#[test]
+fn control_a_decode_that_keeps_a_unit_its_two_reads_dispute_installs_the_unit_its_first_read_failed()
+ {
+    KEEP_DISPUTED_UNITS.with(|plant| plant.set(true));
+    let refused = unit_2_opened_by_its_second_read_alone();
+    KEEP_DISPUTED_UNITS.with(|plant| plant.set(false));
+    assert_eq!(
+        refused.expect_err("the planted decode installs"),
+        "the load installs unit 2, which failed its first read and opened on its second"
+    );
+}
+
 #[test]
 fn a_unit_that_fails_its_check_waits_for_a_second_read_and_takes_its_class_from_equal_bytes_alone()
 {
-    let entries = entries(100);
-    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    let (entries, units) = hundred();
     assert!(units.len() >= 4, "a slot of several data units");
-    let read_from = |first: Unit, second: &[Unit]| {
-        let mut decode = decode_over(units.len(), no_suffix(), &[]);
-        land(&mut decode, 0, &units[..2]);
-        land(&mut decode, 3, &units[3..]);
-        land(&mut decode, 2, &[first]);
-        let again = Reread::Units { first: 2, count: 1 };
-        assert_eq!(decode.pending_reread(), Some(again));
-        assert!(
-            !decode.done(),
-            "the unit's window waits for its second read"
-        );
-        assert_eq!(decode.take_reread(|_, _| true), Some(again));
-        let bytes = second
-            .iter()
-            .flat_map(|unit| unit.iter().copied())
-            .collect();
-        let job = decode.window(2, 1, bytes);
-        settle(&mut decode, Some(job));
-        assert_eq!(decode.pending_reread(), None, "one second read a window");
-        assert!(decode.done());
-        decode.finish().expect("no helper failed")
-    };
-    let read = |second: &[Unit]| read_from(chunk_torn(&units[2]), second);
+    let read = |second: &[Unit]| unit_2_read_twice(&units, chunk_torn(&units[2]), second);
     let alike = read(&[chunk_torn(&units[2])]);
     let (damage, load) = damaged(alike);
     assert_eq!(damage.first, UnitDamage::Chunk { unit: 2 });
@@ -87,15 +129,16 @@ fn a_unit_that_fails_its_check_waits_for_a_second_read_and_takes_its_class_from_
     assert_eq!(load, GuardedLoad::Warm(canonical(outside(&entries, 2))));
 
     let other = torn_at(&units[2], UNIT_LEN - 2);
-    let (damage, _) = damaged(read_from(other.clone(), std::slice::from_ref(&other)));
+    let twice = unit_2_read_twice(&units, other.clone(), std::slice::from_ref(&other));
+    let (damage, _) = damaged(twice);
     assert_eq!(
         (damage.first, &damage.failed[..], &damage.unread[..]),
         (UnitDamage::Chunk { unit: 2 }, &[2][..], &[][..]),
         "control: the other torn copy fails the chunk check as the first does"
     );
 
+    assert_eq!(unit_2_opened_by_its_second_read_alone(), Ok(()));
     for (what, second) in [
-        ("the whole unit", vec![units[2].clone()]),
         ("another check", vec![header_torn(&units[2])]),
         ("the same check on other bytes", vec![other]),
         ("a short read", Vec::new()),
@@ -140,6 +183,181 @@ fn one_read_that_fails_two_units_is_requested_whole_and_each_unit_that_then_open
         .into_iter()
         .filter(|entry| outside(&entries, 2).contains(entry));
     assert_eq!(load, GuardedLoad::Warm(canonical(rest.collect())));
+}
+
+#[test]
+fn a_repeat_of_a_waiting_window_is_dropped_and_the_issued_reread_decides_the_unit() {
+    let entries = entries(100);
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    let torn = chunk_torn(&units[2]);
+    let mut decode = decode_over(units.len(), no_suffix(), &[]);
+    land(&mut decode, 0, &units[..2]);
+    land(&mut decode, 3, &units[3..]);
+    land(&mut decode, 2, std::slice::from_ref(&torn));
+    land(&mut decode, 2, std::slice::from_ref(&torn));
+    assert!(!decode.done(), "the window waits for its second read");
+    let again = Reread::Units { first: 2, count: 1 };
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    land(&mut decode, 2, &units[2..3]);
+    assert_eq!(decode.take_reread(|_, _| true), None);
+    assert!(decode.done());
+    let (damage, load) = damaged(decode.finish().expect("no helper failed"));
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..], damage.alarm()),
+        (&[][..], &[2][..], LoadRefusal::Unreadable)
+    );
+    assert_eq!(load, GuardedLoad::Warm(canonical(outside(&entries, 2))));
+}
+
+#[test]
+fn a_repeat_of_a_suffix_read_is_dropped_and_the_issued_reread_decides_the_block() {
+    let (_, units, written) = removals(1);
+    let wrong = misread(&written[0][..]);
+    let mut decode = suffix_decode(&units, (0, 1));
+    feed(&mut decode, 0, &wrong);
+    feed(&mut decode, 0, &wrong);
+    assert!(!decode.done(), "the block waits for its second read");
+    let again = Reread::Blocks { lsn: 0, count: 1 };
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    feed(&mut decode, 0, &written[0][..]);
+    assert_eq!(decode.take_reread(|_, _| true), None);
+    assert!(decode.done());
+    let load = decode.finish().expect("no helper failed");
+    assert_eq!(
+        (&load.suffix.unread[..], &load.suffix.disputed[..]),
+        (&[0][..], &[0][..])
+    );
+    assert!(!load.installable());
+}
+
+#[test]
+fn a_repeat_of_a_first_suffix_read_ahead_of_the_replay_keeps_the_first_bytes_and_its_count() {
+    let (entries, units, written) = removals(2);
+    let mut decode = suffix_decode(&units, (2, 2));
+    feed(&mut decode, 0, &written[0][..]);
+    decode.blocks(0, 1, written[0].to_vec());
+    assert!(
+        decode.work().is_none(),
+        "the replay waits for the read of block 1"
+    );
+    feed(&mut decode, 1, &written[1][..]);
+    assert!(decode.done());
+    let load = decode.finish().expect("no helper failed");
+    assert_eq!((&load.suffix.unread[..], load.suffix.missed), (&[][..], 0));
+    let kept = entries[2..].to_vec();
+    assert_eq!(whole(load), GuardedLoad::Warm(canonical(kept)));
+
+    let other = Record::Remove {
+        identity: identity_of(&entries[5]),
+        cause: Cause::Evict,
+    };
+    let other = packed_at(block(0), [(0, &other)]);
+    let mut decode = suffix_decode(&units, (1, 1));
+    decode.blocks(0, 1, written[0].to_vec());
+    decode.blocks(0, 1, other[0].to_vec());
+    settle(&mut decode, None);
+    assert!(decode.done());
+    let load = decode.finish().expect("no helper failed");
+    let kept = entries[1..].to_vec();
+    assert_eq!(
+        whole(load),
+        GuardedLoad::Warm(canonical(kept)),
+        "the first bytes of block 0 decide"
+    );
+}
+
+#[test]
+fn a_completion_of_another_count_leaves_the_issued_reread_for_the_exact_range() {
+    let entries = entries(100);
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    let mut decode = decode_over(units.len(), no_suffix(), &[]);
+    let lied: Vec<Unit> = units[1..3].iter().map(header_torn).collect();
+    land(&mut decode, 0, &units[..1]);
+    land(&mut decode, 1, &lied);
+    land(&mut decode, 3, &units[3..]);
+    let again = Reread::Units { first: 1, count: 2 };
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    land(&mut decode, 1, &lied[..1]);
+    assert!(!decode.done(), "the window waits for its two units");
+    land(&mut decode, 1, &units[1..3]);
+    assert!(decode.done());
+    let (damage, _) = damaged(decode.finish().expect("no helper failed"));
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[][..], &[1, 2][..])
+    );
+
+    let (_, units, written) = removals(2);
+    let first = [misread(&written[0][..]), written[1].to_vec()].concat();
+    let rest = [&written[0][..], &written[1][..]].concat();
+    let mut decode = suffix_decode(&units, (0, 2));
+    decode.blocks(0, 2, first.clone());
+    settle(&mut decode, None);
+    let again = Reread::Blocks { lsn: 0, count: 2 };
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    decode.blocks(0, 1, first[..UNIT_LEN].to_vec());
+    decode.blocks(0, 3, [&first[..], &first[..UNIT_LEN]].concat());
+    assert!(!decode.done(), "the read of two blocks waits");
+    decode.blocks(0, 2, rest);
+    settle(&mut decode, None);
+    assert!(decode.done());
+    let load = decode.finish().expect("no helper failed");
+    assert_eq!(
+        (&load.suffix.unread[..], &load.suffix.disputed[..]),
+        (&[0][..], &[0][..])
+    );
+}
+
+#[test]
+fn a_refused_reservation_of_a_dropped_repeat_leaves_the_decode_running() {
+    use super::checkpoint::CHUNKS_REFUSED;
+    let entries = entries(100);
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    let torn = chunk_torn(&units[2]);
+    let refused = |decode: &mut SlotDecode, first: usize, units: &[Unit]| {
+        CHUNKS_REFUSED.with(|cell| cell.set(true));
+        land(decode, first, units);
+        CHUNKS_REFUSED.with(|cell| cell.set(false));
+    };
+    let mut decode = decode_over(units.len(), no_suffix(), &[]);
+    land(&mut decode, 3, &units[3..]);
+    refused(&mut decode, 3, &units[3..]);
+    land(&mut decode, 0, &units[..2]);
+    land(&mut decode, 2, std::slice::from_ref(&torn));
+    refused(&mut decode, 2, std::slice::from_ref(&torn));
+    assert!(!decode.done(), "the window waits for its second read");
+    let again = Reread::Units { first: 2, count: 1 };
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    land(&mut decode, 2, std::slice::from_ref(&torn));
+    assert!(decode.done());
+    let (damage, load) = damaged(decode.finish().expect("no repeat fails the decode"));
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[2][..], &[][..])
+    );
+    assert_eq!(load, GuardedLoad::Warm(canonical(outside(&entries, 2))));
+}
+
+#[test]
+fn a_repeat_behind_the_issued_reread_is_taken_for_the_second_read_of_its_range() {
+    let entries = entries(100);
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    let torn = chunk_torn(&units[2]);
+    let mut decode = decode_over(units.len(), no_suffix(), &[]);
+    land(&mut decode, 0, &units[..2]);
+    land(&mut decode, 3, &units[3..]);
+    land(&mut decode, 2, std::slice::from_ref(&torn));
+    let again = Reread::Units { first: 2, count: 1 };
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    land(&mut decode, 2, std::slice::from_ref(&torn));
+    land(&mut decode, 2, &units[2..3]);
+    assert!(decode.done());
+    let (damage, _) = damaged(decode.finish().expect("no helper failed"));
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[2][..], &[][..]),
+        "the decode names a read by its range, so the repeat stands for the second read"
+    );
 }
 
 #[test]
@@ -399,6 +617,11 @@ fn a_misread_of_either_issue_of_the_read_that_holds_the_suffix_end_leaves_each_c
                         (unread, unread.len() as u64),
                         "{what}, one {lie} issue"
                     );
+                    assert_eq!(
+                        load.suffix.first_missed,
+                        unread.first().copied(),
+                        "{what}, one {lie} issue: the lowest block that its two reads leave unread"
+                    );
                     assert!(!load.installable(), "{what}, one {lie} issue");
                 }
             }
@@ -559,6 +782,135 @@ fn a_block_of_the_other_encoding_that_its_later_reads_dispute_is_unread() {
 }
 
 #[test]
+fn a_block_of_the_other_encoding_behind_an_earlier_hole_in_a_read_of_its_own_takes_its_own_second_read()
+ {
+    let (entries, units, written) = removals(2);
+    let hole = chunk_torn(&written[0]);
+    let record = Record::Remove {
+        identity: identity_of(&entries[1]),
+        cause: Cause::Evict,
+    };
+    let sealed = packed_sectored_at(block(1), 1, std::slice::from_ref(&record))[0].to_vec();
+    let mut torn = sealed.clone();
+    torn[UNIT_LEN / 2] ^= 1;
+    let ahead: [&[u8]; 2] = [&hole[..], &hole[..]];
+    for (what, second, other, unread) in [
+        ("alike", &sealed, &[1][..], &[][..]),
+        ("torn on its second read", &torn, &[][..], &[1][..]),
+    ] {
+        let behind: [&[u8]; 2] = [&sealed, second];
+        let reads: [(u64, &[&[u8]]); 2] = [(0, &ahead), (1, &behind)];
+        let (load, issues) = read_by_read(&units, (1, 2), &reads);
+        assert_eq!(issues, [2, 2], "{what}: each read is issued twice");
+        assert_eq!(
+            (&load.suffix.other[..], &load.suffix.unread[..]),
+            (other, unread),
+            "{what}"
+        );
+        assert!(!load.installable(), "{what}");
+    }
+}
+
+#[test]
+fn a_record_of_three_blocks_whose_first_block_stands_in_a_read_of_its_own_has_each_of_its_reads_issued_twice()
+ {
+    let (_, units) = hundred();
+    let past = wide(limits().slot_count, 8, 1400);
+    let record = packed(0, &[Record::Insert(past)]);
+    assert_eq!(record.len(), 3, "the insert spans three blocks");
+    let first = record[0].to_vec();
+    let rest: Vec<u8> = record[1..].iter().flat_map(|unit| unit.to_vec()).collect();
+    let content = Hole {
+        lsn: 2,
+        cause: BlockHole::Content,
+    };
+    let other = chunk_torn(&record[0]).to_vec();
+    for (what, again, unread) in [
+        ("alike", &first, &[][..]),
+        ("the first block differs", &other, &[0][..]),
+    ] {
+        let ahead: [&[u8]; 2] = [&first, again];
+        let behind: [&[u8]; 2] = [&rest, &rest];
+        let reads: [(u64, &[&[u8]]); 2] = [(0, &ahead), (1, &behind)];
+        let (load, issues) = read_by_read(&units, (0, 3), &reads);
+        assert_eq!(
+            issues,
+            [2, 2],
+            "{what}: the read of each block the record check read"
+        );
+        assert_eq!(
+            (&load.suffix.damage[..], &load.suffix.unread[..]),
+            (&[content][..], unread),
+            "{what}: the check fails in block 2, whose two reads agree"
+        );
+        assert!(!load.installable(), "{what}");
+    }
+}
+
+#[test]
+fn a_failed_record_check_in_one_read_and_a_block_behind_it_in_a_read_issued_twice_keep_their_own_classes()
+ {
+    let (entries, units) = hundred();
+    let past = wide(limits().slot_count, 8, 1);
+    let failing = packed(0, &[Record::Insert(past)]);
+    assert_eq!(failing.len(), 1, "the insert fills one block");
+    let record = Record::Remove {
+        identity: identity_of(&entries[1]),
+        cause: Cause::Evict,
+    };
+    let sealed = packed_sectored_at(block(1), 1, std::slice::from_ref(&record))[0].to_vec();
+    let mut torn = sealed.clone();
+    torn[UNIT_LEN / 2] ^= 1;
+    let content = Hole {
+        lsn: 0,
+        cause: BlockHole::Content,
+    };
+    let ahead: [&[u8]; 2] = [&failing[0][..], &failing[0][..]];
+    for (what, second, other, unread) in [
+        ("alike", &sealed, &[1][..], &[][..]),
+        ("the block behind differs", &torn, &[][..], &[1][..]),
+    ] {
+        let behind: [&[u8]; 2] = [&sealed, second];
+        let reads: [(u64, &[&[u8]]); 2] = [(0, &ahead), (1, &behind)];
+        let (load, issues) = read_by_read(&units, (0, 2), &reads);
+        assert_eq!(issues, [2, 2], "{what}");
+        assert_eq!(&load.suffix.damage[..], &[content][..], "{what}");
+        assert_eq!(
+            (&load.suffix.other[..], &load.suffix.unread[..]),
+            (other, unread),
+            "{what}"
+        );
+        assert!(!load.installable(), "{what}");
+    }
+}
+
+#[test]
+fn unit_0_whose_second_read_fails_another_check_than_its_first_is_unread_and_raises_unreadable() {
+    let (entries, units) = hundred();
+    let mut decode = decode_over(units.len(), no_suffix(), &[]);
+    land(&mut decode, 1, &units[1..]);
+    land(&mut decode, 0, &[chunk_torn(&units[0])]);
+    let again = Reread::Units { first: 0, count: 1 };
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    land(&mut decode, 0, &[header_torn(&units[0])]);
+    assert_eq!(decode.take_reread(|_, _| true), None);
+    assert!(decode.done());
+    let load = decode.finish().expect("no helper failed");
+    assert!(!load.installable());
+    let (damage, load) = damaged(load);
+    assert_eq!(damage.alarm(), LoadRefusal::Unreadable);
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[][..], &[0][..])
+    );
+    assert_eq!(
+        load,
+        GuardedLoad::Warm(canonical(entries)),
+        "unit 0 holds the counts and no row"
+    );
+}
+
+#[test]
 fn a_replay_runs_once_whatever_the_second_reads_return() {
     let (entries, units, written) = removals(1);
     let unwritten: [&[u8]; 2] = [&[0; UNIT_LEN], &[0; UNIT_LEN]];
@@ -649,4 +1001,107 @@ fn a_slot_of_the_present_form_loads_with_the_same_counts_at_both_strides() {
             "{write:?}: unit 2 fails two reads on other bytes"
         );
     }
+}
+
+#[test]
+fn a_suffix_that_withholds_an_entry_is_read_once_more_and_holds_where_its_two_reads_differ() {
+    let (_, units, ahead) = removals(1);
+    let slot = 200;
+    let a = wide(slot, 1 << 16, 1);
+    let mut b = wide(slot, (1 << 16) + 64, 1);
+    b.key[9] ^= 1;
+    b.allocation += 1;
+    assert_eq!((a.slot(), b.slot()), (slot, slot), "premise: one slot");
+    let bystander = wide(slot + 1, (1 << 16) + 128, 1);
+    let remove = |entry: &super::CaptureEntry| Record::Remove {
+        identity: identity_of(entry),
+        cause: Cause::Evict,
+    };
+    let (first, last) = (Record::Insert(a.clone()), Record::Insert(b.clone()));
+    let one = |lsn: u64, record: &Record| {
+        let packed = packed_at(block(lsn), [(lsn, record)]);
+        assert_eq!(packed.len(), 1, "one block a record");
+        packed[0].to_vec()
+    };
+    let read_of = |from: u64, middle: &Record| {
+        [
+            one(from, &first),
+            one(from + 1, middle),
+            one(from + 2, &last),
+        ]
+        .concat()
+    };
+    let (right, wrong) = (read_of(0, &remove(&a)), read_of(0, &remove(&bystander)));
+    let both = [identity_of(&a), identity_of(&b)];
+    for certified in [0, 3] {
+        let whole = issued(&units, (certified, 3), &[&right]);
+        assert_eq!(
+            (&whole.suffix.withheld[..], &whole.suffix.excluded[..]),
+            (&[][..], &[identity_of(&a)][..]),
+            "certified {certified}, control: the removal excludes the first insert, and one read settles the load"
+        );
+        assert!(whole.installable(), "certified {certified}, control");
+
+        let alike = issued(&units, (certified, 3), &[&wrong, &wrong]);
+        assert_eq!(
+            (&alike.suffix.withheld[..], &alike.suffix.unread[..]),
+            (&both[..], &[][..]),
+            "certified {certified}: two equal reads with no removal between the inserts withhold both"
+        );
+        assert_eq!(alike.suffix.missed, 0, "certified {certified}");
+
+        let differing = issued(&units, (certified, 3), &[&wrong, &right]);
+        assert_eq!(
+            (&differing.suffix.unread[..], &differing.suffix.disputed[..]),
+            (&[1][..], &[1][..]),
+            "certified {certified}: the block whose two reads differ is unread"
+        );
+        assert_eq!(
+            (differing.suffix.missed, differing.installable()),
+            (1, false),
+            "certified {certified}: the load holds for the unread block"
+        );
+    }
+
+    let earlier = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 1,
+        end: 1,
+    };
+    let last = Suffix {
+        session: SESSION,
+        start: 1,
+        certified: 1,
+        end: 4,
+    };
+    let (right, wrong) = (read_of(1, &remove(&a)), read_of(1, &remove(&bystander)));
+    let mut decode = chain_decode(&units, &[earlier, last]);
+    decode.blocks(0, 1, ahead[0].to_vec());
+    decode.blocks(1, 3, wrong);
+    settle(&mut decode, None);
+    assert_eq!(
+        decode.take_reread(|_, _| true),
+        Some(Reread::Blocks { lsn: 1, count: 3 }),
+        "behind an earlier suffix: the second read is the read of the suffix that withholds"
+    );
+    decode.blocks(1, 3, right);
+    settle(&mut decode, None);
+    assert_eq!(
+        decode.take_reread(|_, _| true),
+        None,
+        "behind an earlier suffix: the earlier suffix withholds nothing and is read once"
+    );
+    assert!(decode.done());
+    let behind = decode.finish().expect("no helper failed");
+    assert_eq!(
+        (&behind.suffix.unread[..], &behind.suffix.disputed[..]),
+        (&[2][..], &[2][..]),
+        "behind an earlier suffix: the block whose two reads differ is unread"
+    );
+    assert_eq!(
+        (behind.suffix.missed, behind.installable()),
+        (1, false),
+        "behind an earlier suffix: the load holds for the unread block"
+    );
 }

@@ -74,7 +74,9 @@ pub struct Request {
 
 #[derive(Clone, Debug)]
 pub struct Host {
-    pub uname: Text,
+    pub kernel: Text,
+    pub architecture: Text,
+    pub processors: Option<usize>,
     pub cpu: Text,
 }
 
@@ -102,6 +104,9 @@ pub struct Run<'a> {
     package_id: Option<Text>,
     locked: bool,
     workspace: bool,
+    binary: bool,
+    top: Option<Text>,
+    executable: Option<Text>,
 }
 
 impl<'a> Run<'a> {
@@ -171,6 +176,9 @@ impl<'a> Run<'a> {
             package_id: None,
             locked: false,
             workspace: false,
+            binary: false,
+            top: None,
+            executable: None,
         }
     }
 
@@ -200,6 +208,49 @@ impl<'a> Run<'a> {
 
     pub(super) fn is_workspace(&self) -> bool {
         self.workspace
+    }
+
+    #[must_use]
+    pub fn binary(mut self) -> Self {
+        self.binary = true;
+        self
+    }
+
+    pub(super) fn is_binary(&self) -> bool {
+        self.binary
+    }
+
+    /// The record spells an absolute path below the working directory that [`Run::open`] read by
+    /// its relative path, the directory itself as `.`, and any other absolute path by its last
+    /// name. A relative path stands as given.
+    pub(super) fn public(&self, path: &Text) -> Text {
+        let slash = Text::from("/");
+        if !path.starts_with(&slash) {
+            return path.clone();
+        }
+        if let Some(top) = &self.top {
+            if path == top {
+                return Text::from(".");
+            }
+            let mut lead = top.clone();
+            if !lead.ends_with(&slash) {
+                lead.push_str("/");
+            }
+            if path.starts_with(&lead) {
+                let mut below = Text::new();
+                below.push_range(path, lead.as_bytes().len()..path.as_bytes().len());
+                return below;
+            }
+        }
+        path.rpartition(b'/').1
+    }
+
+    pub(crate) fn executable(&self) -> Option<&Text> {
+        self.executable.as_ref()
+    }
+
+    pub(super) fn set_executable(&mut self, spelled: Text) {
+        self.executable = Some(spelled);
     }
 
     /// `package_id` is Cargo's identifier of the run's package as [`Run::resolve`] read it from
@@ -288,6 +339,9 @@ impl<'a> Run<'a> {
             .unwrap_or_else(|| Text::from("1"));
         let name = leg_directory(&run_id, &attempt, &self.request.lane);
         self.dir = Some(made(&self.request.artifacts, &name)?);
+        self.top = std::env::current_dir()
+            .ok()
+            .map(|here| Text::from_os(here.as_os_str()));
         let status = probe(
             self,
             "git-status",
@@ -334,7 +388,10 @@ impl<'a> Run<'a> {
             recorded.insert(Text::from_os(&name), Value::String(Text::from_os(&value)));
         }
         let mut facts = Object::new();
-        facts.insert("uname", Value::String(host.uname));
+        facts.insert("kernel", Value::String(host.kernel));
+        facts.insert("architecture", Value::String(host.architecture));
+        let processors = host.processors.map(Integer::from);
+        facts.insert("processors", processors.map_or(Value::Null, Value::Integer));
         facts.insert("cpu", Value::String(host.cpu));
         for (key, value) in [
             ("run_id", Value::String(run_id)),
@@ -421,7 +478,8 @@ impl<'a> Run<'a> {
             "dependencies",
             Value::Array(dependencies.into_iter().map(Value::String).collect()),
         );
-        self.record.insert("package_root", Value::String(root));
+        let recorded = self.public(&root);
+        self.record.insert("package_root", Value::String(recorded));
         self.save()
     }
 

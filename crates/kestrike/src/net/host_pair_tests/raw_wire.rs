@@ -63,8 +63,9 @@
 //! at the sender, and no window holds the DATA datagrams it has on the way to the responder, each exchange's
 //! whole run, `d * n` at the most. A transport
 //! that
-//! fails a send or a receive panics inside the turn, ahead of the ordered teardown: the case fails, and the
-//! port's drop stops the port on the unwind.
+//! fails a send or a receive panics inside the turn, ahead of the ordered teardown: the port's drop attempts
+//! the port's stop on the unwind, and the case fails once the shared runner has the function's bus mastering
+//! shown off. Where that is not shown, the case's thread parks for good and the case ends with no verdict.
 //!
 //! The rules the cases keep:
 //!
@@ -257,9 +258,12 @@
 //!   slot's
 //!   exchange, no sequence and no row, and an answer no place of the sending order, so a held run keeps its
 //!   place and its window through both. The pinger hands the transport an ask until it takes it and sends
-//!   none behind that, and a responder whose transport does not take an answer drops it. An ask offered
-//!   again behind a post the device left uncertain can reach the responder twice: each arrival is held to
-//!   the same tests and an answered bound is kept, so the responder answers one of the two at the most.
+//!   none behind that, and a responder whose transport does not take an answer drops it. A transport counts
+//!   an ask or an answer whose post its device left uncertain as taken, so neither is handed over again, and
+//!   it takes no datagram behind such a post until its own turn ran: it answers a send until then that its
+//!   recovery is due, and the end that reads that answer runs the transport's turn at once and keeps what it
+//!   offered. An ask that the path delivers twice is held to the same tests at each arrival and an answered
+//!   bound is kept, so the responder answers one of the two at the most.
 //!   Ahead of a part
 //!   the exchange stands first and the pinger's own read behind it, next to the begin read; behind a part
 //!   the own read stands first, next to the end read. The responder's read for an ask and the send of its
@@ -356,9 +360,11 @@ use sha2::{Digest, Sha256};
 use crate::bind::private_state_dir;
 use crate::native::{Dataplane, PacketMempool, stations};
 use crate::net::REQUEST_AT;
-use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
+use crate::net::datagram::{
+    DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received,
+};
 use crate::net::ena_hardware_tests::{
-    BATCH, CLIENT_PORT, OWNER_PORT, PoolRule, Unexpected, mappings, peer, served_under,
+    BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PoolRule, Unexpected, mappings, peer, served_under,
 };
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::packet::{PacketLease, PacketPool};
@@ -1094,8 +1100,9 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     /// one header under the ask's bound and word, which holds what [`mark`] writes of the read. The header is
     /// the end's first batch header, which the
     /// turn's batch writes anew behind it. An answer the transport does not take is dropped, and the
-    /// transport's own turn follows, so no send stands between a post the device left uncertain and the turn
-    /// that settles it.
+    /// transport's own turn follows: for want of room, and where the transport answers that its recovery is
+    /// due. An answer whose post the device left uncertain counts as taken: the transport sets it aside and
+    /// takes nothing of the turn's batch behind it, whose flush runs the transport's turn.
     ///
     /// # Panics
     ///
@@ -1112,9 +1119,10 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
             header: &self.heads[0],
             payload: [Payload::EMPTY; 2],
         };
-        let sent = self.link.send(&[told]);
-        if sent.unwrap_or_else(|error| panic!("the transport failed a send: {error:?}")) == 0 {
-            self.link.reclaim();
+        match self.link.send(&[told]) {
+            Ok(0) | Err(DatagramError::RecoveryDue) => self.link.reclaim(),
+            Ok(_) => {}
+            Err(error) => panic!("the transport failed a send: {error:?}"),
         }
     }
 
@@ -1137,7 +1145,10 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     /// ones its run has still to send, and the datagram carries the first bytes of the source, [`DATA_LEN`] of
     /// them or the run's rest. A receipt's header names the DATA datagrams its slot has counted. Returns
     /// whether the batch offered a datagram and the transport took every datagram it offered: `false` for a
-    /// batch taken in part, for one of which the transport took none and for one that offered nothing.
+    /// batch taken in part, for one of which the transport took none and for one that offered nothing. The
+    /// count holds a datagram whose post the device left uncertain, the last one the transport took, so such
+    /// a batch can read whole. A transport that answers that its recovery is due took none of the batch, and
+    /// its own turn follows here, ahead of the end's next send.
     ///
     /// # Panics
     ///
@@ -1188,9 +1199,14 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                 datagram.payload[0] = Payload::Retained(range);
             }
         }
-        let sent = self.link.send(&batch[..count]);
-        let mut taken =
-            sent.unwrap_or_else(|error| panic!("the transport failed a send: {error:?}"));
+        let mut taken = match self.link.send(&batch[..count]) {
+            Ok(taken) => taken,
+            Err(DatagramError::RecoveryDue) => {
+                self.link.reclaim();
+                0
+            }
+            Err(error) => panic!("the transport failed a send: {error:?}"),
+        };
         let whole = taken == count;
         let mut ended = 0;
         for &(slot, offers) in &offered[..runs] {
@@ -1439,10 +1455,11 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// Sends the request of one exchange from the lowest free slot and opens its row, or returns `false` with
     /// no row opened and no sequence, slot or row taken while no slot is free, the transport takes no datagram
     /// or the rows' storage is full. A hit of a part that holds its hits is requested as a held exchange. A
-    /// transport that took no datagram may have left its post uncertain, so
-    /// `false` says what the pinger holds and not that no datagram left. The clock is read at the send. A
-    /// request the transport did not take is followed by the transport's own turn, so no send stands between a
-    /// post the device left uncertain and the turn that settles it.
+    /// request whose post the device left uncertain counts as taken: its row opens, and the exchange ends as
+    /// lost where the device did not send it. The clock is read at the send. A request the transport did not
+    /// take is followed by the transport's own turn: for want of room, and where the transport answers that
+    /// its recovery is due, behind such a post of the same turn, so no send stands between that post and the
+    /// turn that settles it.
     ///
     /// # Panics
     ///
@@ -1466,10 +1483,13 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             payload: [Payload::EMPTY; 2],
         };
         let start_us = clock();
-        let sent = self.end.link.send(&[request]);
-        if sent.unwrap_or_else(|error| panic!("the transport failed a send: {error:?}")) == 0 {
-            self.end.link.reclaim();
-            return false;
+        match self.end.link.send(&[request]) {
+            Ok(0) | Err(DatagramError::RecoveryDue) => {
+                self.end.link.reclaim();
+                return false;
+            }
+            Ok(_) => {}
+            Err(error) => panic!("the transport failed a send: {error:?}"),
         }
         let run = &mut self.end.slots[slot as usize];
         (run.sequence, run.total, run.row, run.out) = (sequence, total, self.rows.len(), 0);
@@ -2333,10 +2353,13 @@ fn closing(
 /// Behind the teardown it fails, as [`verdict`] decides, where its transport started a recovery of the port and
 /// where one of its lines did not reach standard error, having served no turn and written no further line where
 /// the readiness line did not. A transport that fails a send or a receive panics inside the turn, ahead of the
-/// ordered teardown, and the port's drop stops the port on the unwind.
+/// ordered teardown, and the port's drop attempts the port's stop on the unwind: the case then fails behind the
+/// function's bus mastering shown off with no request of its own pending, and its thread parks for good where
+/// that is not shown.
 #[test]
 #[ignore = "needs a cell: root, the owner host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, and KESTRIKE_PEER"]
 fn the_owner_answers_prepared_datagrams() {
+    let _term = IgnoredTerm::outside_serving();
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(3600, |text| text.parse().unwrap());
     let (mappings, lock) = mappings();
@@ -2407,7 +2430,8 @@ fn the_owner_answers_prepared_datagrams() {
 /// counters and the pools' ops reports are read behind the last turn while the port still runs, and the
 /// teardown holds the pools' ops reports to [`PoolRule::Pressure`] at the transport's `exhausted` count. A
 /// transport that fails a send or a receive panics inside the turn, ahead of the ordered teardown, and the
-/// port's drop stops the port on the unwind.
+/// port's drop attempts the port's stop on the unwind: the case then fails behind the function's bus mastering
+/// shown off, and its thread parks for good where that is not shown.
 #[test]
 #[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the responder's readiness line and the KESTRIKE_RAW_* values of the module's text"]
 fn the_client_times_prepared_datagrams() {

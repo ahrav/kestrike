@@ -1,15 +1,24 @@
 //! Tests of `Storage::capture_visit`: batch bounds, agreement with single-slot visits, a panicking sink, and extent words across members.
 
-use super::CaptureError;
 use super::gate::GateError;
 use super::publish_tests::{TRIES, budget, completed, index_config, key, storage};
+use super::{CaptureError, SideMark, Unvisited};
+
+/// These tests expect pass 1 refusals to carry `SideMark::Clear`.
+fn refused(error: CaptureError) -> Result<usize, Unvisited> {
+    Err(Unvisited {
+        error,
+        side_list: SideMark::Clear,
+    })
+}
 
 fn finish(s: &super::owner::Storage<super::test_platform::TestPlatform>) {
     drop(s.pool().capture_lock().unwrap().finish());
 }
 
 /// A capture start that reads the epoch before a wholesale replacement and the readiness word after it refuses
-/// `Unavailable`, so no pass starts under a stale epoch; the next start, with no replacement between its reads, runs.
+/// `Unavailable`, so no pass starts under a stale epoch; the refusal follows a try of the capture mutex that landed
+/// and raises nothing in the pool's count of lost tries. The next start, with no replacement between its reads, runs.
 #[test]
 fn a_start_straddling_a_replacement_refuses_unavailable() {
     let s = storage(16, &index_config(&[16], (1, 1), 2));
@@ -17,18 +26,27 @@ fn a_start_straddling_a_replacement_refuses_unavailable() {
     let straddled = s.start_capture(16, true, 16);
     super::capture::REPLACE_AFTER_EPOCH.with(|at| at.set(false));
     assert_eq!(straddled.err(), Some(CaptureError::Unavailable));
+    assert_eq!(
+        s.capture_lost(),
+        0,
+        "the start's try of the capture mutex landed: its refusal is no lost try"
+    );
     s.start_capture(16, true, 16).unwrap();
     finish(&s);
 }
 
 /// When `CaptureBusy` fires, `capture_membership_lock` returns
 /// `GateError::Contended` and leaves the mutex free: `capture_lock` then
-/// takes it, and `capture_membership_lock` takes it after `disarm`.
+/// takes it, and `capture_membership_lock` takes it after `disarm`. The
+/// point is counted: a taker reads a fired point as a lost try, so each
+/// fired point raises the pool's count of lost tries by one, as the try
+/// that finds the mutex held does.
 #[test]
 fn a_fired_capture_busy_point_leaves_the_mutex_free() {
     use crate::sim::chaos::{acting, arm, sites};
     use std::{cell::RefCell, rc::Rc};
     let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let lost = || s.pool_report().expect("a live pool").capture_lost;
     let chooser = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(
         7,
         &sites(1),
@@ -43,6 +61,11 @@ fn a_fired_capture_busy_point_leaves_the_mutex_free() {
     assert_eq!(armed.disarm(), None);
     assert_eq!(chooser.borrow().decisions(), 1);
     drop(acting(|| s.pool().capture_membership_lock()).expect("a free mutex"));
+    assert_eq!(
+        lost(),
+        1,
+        "the fired point over a free mutex is one lost try"
+    );
 
     let held = s.pool().capture_lock().expect("a free mutex");
     let armed = arm(&chooser, (1, incarnation), [0, 1, 0]);
@@ -62,6 +85,11 @@ fn a_fired_capture_busy_point_leaves_the_mutex_free() {
     );
     assert_eq!(chooser.borrow().decisions(), 2);
     drop(held);
+    assert_eq!(
+        lost(),
+        3,
+        "the fired point over a held mutex and the try that found it held are one lost try each"
+    );
 }
 
 /// Batches of five slots emit the entries a one-slot-per-call pass emits, in slot order, and no batch visits more than five slots.
@@ -98,8 +126,8 @@ fn a_zero_batch_is_refused_and_leaves_the_cursor_in_place() {
     completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
     s.start_capture(4, true, 4).unwrap();
     assert_eq!(
-        s.capture_visit(1, 0, |_| {}),
-        Err(CaptureError::InvalidConfig)
+        s.capture_visit_marked(1, 0, |_| {}),
+        refused(CaptureError::InvalidConfig)
     );
     let mut seen = 0;
     assert_eq!(s.capture_visit(1, 4, |_| seen += 1), Ok(4));
@@ -117,7 +145,10 @@ fn a_panicking_sink_abandons_the_pass_and_keeps_membership_usable() {
         s.capture_visit(1, 4, |_| panic!("sink"))
     }));
     assert!(caught.is_err());
-    assert_eq!(s.capture_visit(1, 4, |_| {}), Err(CaptureError::Abandoned));
+    assert_eq!(
+        s.capture_visit_marked(1, 4, |_| {}),
+        refused(CaptureError::Abandoned)
+    );
     assert!(s.pool().capture_lock().is_ok());
     s.remove(&key(1), a, TRIES, &mut budget()).unwrap();
     completed(&s, key(2)).publish(TRIES, &mut budget()).unwrap();
@@ -172,7 +203,10 @@ fn a_corrupt_member_walked_during_unwinding_poisons_the_gate_and_capture_seriali
     assert_eq!(s.pool().try_lock_quiet().err(), Some(GateError::Poisoned));
     assert_eq!(s.pool().capture_lock().err(), Some(GateError::Poisoned));
     let poisoned = Err(CaptureError::Poisoned);
-    assert_eq!(s.capture_visit(1, 4, |_| {}), poisoned);
+    assert_eq!(
+        s.capture_visit_marked(1, 4, |_| {}),
+        refused(CaptureError::Poisoned)
+    );
     assert_eq!(s.capture_next(1).map(|_| 0), poisoned);
     assert_eq!(s.capture_side_len(1), poisoned);
     assert_eq!(s.capture_saved(1).map(|_| 0), poisoned);
@@ -275,7 +309,10 @@ fn a_removal_walk_panic_during_unwinding_poisons_the_gate_and_capture_serializat
     assert!(outcome.is_err());
     assert_eq!(s.pool().try_lock_quiet().err(), Some(GateError::Poisoned));
     assert_eq!(s.pool().capture_lock().err(), Some(GateError::Poisoned));
-    assert_eq!(s.capture_visit(1, 4, |_| {}), Err(CaptureError::Poisoned));
+    assert_eq!(
+        s.capture_visit_marked(1, 4, |_| {}),
+        refused(CaptureError::Poisoned)
+    );
     assert!(s.pool().capture_membership_guard().is_ok());
 }
 

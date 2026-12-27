@@ -16,7 +16,8 @@
 //!    reads every object.
 //! 2. The reconciler's fresh-host steps name D standby. C's production serving duties are built as the
 //!    `alarm_histories` tenure's are ([`capturing_duties`]), over a store client that records its requests, with a
-//!    view period longer than the window and a capture policy whose time ceiling falls inside it. C turns until its
+//!    view period longer than the window and a capture policy whose time ceiling falls inside it. Each turn of C
+//!    marks a publication due once the ceiling is due ([`owe_when_due`]). C turns until its
 //!    journal is open; the open's one view followed the designation. The record's version, the named slot's bytes
 //!    and the bytes of C's recorded suffix are noted.
 //! 3. D's takeover runs over a device that runs the window before it forwards the preempt ([`Windowed`]), so the
@@ -394,7 +395,7 @@ impl<'a, 'w> Capturing<'a, 'w> {
         let periods = Periods::new(&world.bounds, view_us, view_us, (1, ROUND_US));
         // `policy_bounded` builds the policy at time zero of the turn clock, so its ceiling is a time on that clock.
         let ceiling_ns = (c.time() + ceiling * ROUND_US) * 1_000;
-        let duties = capturing_duties(
+        let mut duties = capturing_duties(
             c,
             c_host(),
             client.expect("the duties' store client"),
@@ -403,12 +404,15 @@ impl<'a, 'w> Capturing<'a, 'w> {
                 policy_bounded(ceiling_ns, 1 << 12),
             ),
         );
+        duties.period_only = true;
         Self { c, duties, sent }
     }
 
-    /// One round of C, then the turn of its duties.
+    /// When C reaches the capture policy's time ceiling, [`owe_when_due`] marks publication due before
+    /// `duties.turn` runs.
     fn turn(&mut self) {
         let now = self.c.step();
+        owe_when_due(&mut self.duties, now);
         let exit = self.duties.turn(&mut self.c.owner, now);
         assert_eq!(exit, None, "C's duties keep the tenure serving");
     }
@@ -520,7 +524,7 @@ impl<'a, 'w> Capturing<'a, 'w> {
     /// submissions its driver keeps, admitted or refused, does not move. The media changes only where the script
     /// is cleared. Under the script C's authority withdraws on the conflict.
     fn fenced(&mut self, world: &World, window: Window, submitted: u64) {
-        self.c.scripts_conflict = window != Window::Unfenced;
+        self.c.fence(window != Window::Unfenced);
         let media = world.a.media.borrow().clone();
         // The driver counts each read and write submitted to it ahead of forwarding it, so the count holds a
         // submission its device refuses.
@@ -673,6 +677,7 @@ struct Ran {
 /// first block where the window holds C's commands, that D's warm load omitted no entry, and that D's device
 /// reads no unit of a checkpoint slot but those of the named checkpoint.
 fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
+    let _owing = Owing::set();
     let mut world = World::new(OBJECTS, false);
     let seeded = world.a.named;
     let served = serve_taken(&mut world, c_host(), |world, c, _| {
@@ -684,8 +689,9 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
         let noted = capturing.open(world);
         let mut held = None;
         let dropped = (carried == Carried::Dropped).then_some(noted.suffix.0.session);
+        capturing.c.detaches = false;
         let taken = takeover_around(world, (d_host(), dropped), |world| {
-            let moved = world.record_version() == noted.version + 1;
+            let moved = world.record_version() == noted.version + 2;
             assert!(
                 moved && !capturing.c.deposed(),
                 "the window lies behind the takeover's write and ahead of its preempt"
@@ -727,7 +733,7 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
         // the certified end included, since C certifies nothing in the window.
         assert_eq!(
             (world.record_version(), world.checkpoint_named()),
-            (noted.version + 1, Some(seeded)),
+            (noted.version + 2, Some(seeded)),
             "the record D takes over is at the version of the takeover's write and names the seeded checkpoint"
         );
         let (suffix, mut journal) = noted.suffix.clone();
@@ -812,8 +818,8 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
         let record = (world.record_version(), world.checkpoint_named());
         assert_eq!(
             record,
-            (noted.version + 1, Some(seeded)),
-            "the store committed the takeover's write alone and the record names the seeded checkpoint"
+            (noted.version + 2, Some(seeded)),
+            "the store committed the fence's write-back and the takeover's write, and the record names the seeded checkpoint"
         );
         assert!(
             slot_bytes(world, seeded.slot) == noted.slot,

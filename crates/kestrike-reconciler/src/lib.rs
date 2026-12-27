@@ -32,6 +32,7 @@ pub mod cli;
 pub mod config;
 pub mod directory;
 pub mod file;
+pub mod install;
 pub mod part;
 pub mod process;
 pub mod run;
@@ -56,6 +57,12 @@ mod fixture_tests;
 )]
 mod scratch;
 
-#[cfg(test)]
 #[path = "../../kestrike/src/bind/local_fs.rs"]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the service reads a link's file system type with `type_of` alone"
+    )
+)]
 mod local_fs;

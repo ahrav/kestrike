@@ -251,7 +251,7 @@ fn score_window() {
                 .all(|own| name != OsStr::new(own))
         })
         .collect();
-    let Outcome::Run(inputs) = prepare(&args, env, std::env::current_dir()) else {
+    let Outcome::Run(inputs) = prepare(Path::new("/"), &args, env, std::env::current_dir()) else {
         panic!("the arguments pass the checks");
     };
     let mut run = Run::new(&inputs, &INTERRUPT).expect("the run starts");

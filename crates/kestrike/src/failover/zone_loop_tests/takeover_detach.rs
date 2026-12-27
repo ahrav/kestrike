@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 
+use crate::failover::attachments::Unlisted;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::identity::Exhid;
@@ -12,7 +13,7 @@ use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId};
 use crate::failover::restart::tests::Stored;
 use crate::failover::restart::{self, Driver, Failed, Restart, Restarted};
 use crate::failover::retire::Target;
-use crate::failover::takeover::{self, Check, Refused, Takeover};
+use crate::failover::takeover::{self, Attachments, Check, Refused, Takeover};
 use crate::storage::page_coverage::{Interval, Progress};
 use crate::storage::store::Client;
 use crate::storage::store::sim::MemLog;
@@ -34,7 +35,7 @@ pub(super) struct Table {
     pub(super) rtype: u8,
 }
 
-fn lists(cell: &Cell, volume: VolumeId, host: Host) -> bool {
+pub(super) fn lists(cell: &Cell, volume: VolumeId, host: Host) -> bool {
     let rows = cell.fixture.world.volumes.iter();
     let mut rows = rows.filter(|row| row.volume == volume);
     let instance = instance(host.get());
@@ -43,13 +44,18 @@ fn lists(cell: &Cell, volume: VolumeId, host: Host) -> bool {
 
 /// Whether the device accepts a medium command of `host` under `pair`: the listing shows its instance, and the
 /// table either has `rtype == 0` or every entry marked `holder` has the supplied `pair`.
-fn lands(cell: &Cell, table: &Table, volume: VolumeId, (host, pair): (Host, Pair)) -> bool {
+pub(super) fn lands(
+    cell: &Cell,
+    table: &Table,
+    volume: VolumeId,
+    (host, pair): (Host, Pair),
+) -> bool {
     let mut holders = table.entries.iter().filter(|entry| entry.holder);
     let admitted = table.rtype == 0 || holders.all(|entry| entry.pair == pair);
     lists(cell, volume, host) && admitted
 }
 
-struct Plane<'a> {
+pub(super) struct Plane<'a> {
     cell: &'a Cell,
     table: &'a RefCell<Table>,
     volume: VolumeId,
@@ -57,7 +63,7 @@ struct Plane<'a> {
     own: Pair,
     exhid: Option<Exhid>,
     /// `log` records host commands in issue order, including those that fail the `lists` check.
-    log: Vec<&'static str>,
+    pub(super) log: Vec<&'static str>,
 }
 
 impl Plane<'_> {
@@ -165,7 +171,7 @@ pub(super) fn local_of(host: Host, volume: VolumeId, pair: Pair) -> Stored {
     Stored(Ok(record.unwrap()))
 }
 
-fn restart_of(cell: &Cell, host: Host) -> Restart<'static> {
+pub(super) fn restart_of(cell: &Cell, host: Host) -> Restart<'static> {
     let holder = Holder {
         volume: cell.shard(1).active,
         host,
@@ -181,7 +187,11 @@ fn restart_of(cell: &Cell, host: Host) -> Restart<'static> {
     }
 }
 
-fn plane<'a>(cell: &'a Cell, table: &'a RefCell<Table>, (host, own): (Host, Pair)) -> Plane<'a> {
+pub(super) fn plane<'a>(
+    cell: &'a Cell,
+    table: &'a RefCell<Table>,
+    (host, own): (Host, Pair),
+) -> Plane<'a> {
     Plane {
         cell,
         table,
@@ -205,11 +215,16 @@ pub(super) fn take_over(
         until_us: u64::MAX,
     };
     let mut client = Client::open(cell.store().clone(), MemLog::default()).unwrap();
-    let takeover = Takeover::nominated(restart_of(cell, host), &witness, 0).unwrap();
+    let listed = |volume: &VolumeId| match takeover::tests::unfenced() {
+        Some(_) => Err(Unlisted),
+        None => cell.fixture.world.next_listing(*volume),
+    };
+    let attachments = Attachments(&listed);
+    let takeover = Takeover::nominated(restart_of(cell, host), &witness, 0, attachments).unwrap();
     takeover.run(&mut client, local, &mut plane(cell, table, (host, own)))
 }
 
-fn invalidate(cell: &Cell, done: Restarted) -> bool {
+pub(super) fn invalidate(cell: &Cell, done: Restarted) -> bool {
     let mut fencing = done.into_parts().fencing;
     let entry = ([0x1d; 32], Interval::new(VERSION, VERSION).unwrap());
     let mut client = Client::open(cell.store().clone(), MemLog::default()).unwrap();
@@ -224,17 +239,17 @@ fn invalidate(cell: &Cell, done: Restarted) -> bool {
 }
 
 /// Shard 1's owner A and named standby C both have enrolled pairs on the active volume.
-struct Roles {
-    record: ShardRecord,
-    owner: Host,
-    standby: Host,
-    volume: VolumeId,
-    a_pair: Pair,
-    c_pair: Pair,
+pub(super) struct Roles {
+    pub(super) record: ShardRecord,
+    pub(super) owner: Host,
+    pub(super) standby: Host,
+    pub(super) volume: VolumeId,
+    pub(super) a_pair: Pair,
+    pub(super) c_pair: Pair,
 }
 
 /// A and C are registrants of the returned table; A holds the type-2 reservation.
-fn seeded() -> (Cell, Roles, RefCell<Table>, Stored) {
+pub(super) fn seeded() -> (Cell, Roles, RefCell<Table>, Stored) {
     let (cell, owner) = fenced_cell();
     let record = cell.shard(1);
     let (standby, volume) = (record.standby.unwrap(), record.active);
@@ -355,7 +370,7 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
     let bounds = cell.bounds.bounds();
     let verdict = poll(
         &holder,
-        Target::of(&record),
+        (record.shard, Target::of(&record)),
         a_pair,
         seq,
         Ok(&report),
