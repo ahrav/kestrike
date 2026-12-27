@@ -3138,18 +3138,20 @@ fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_te
     assert!(published >= 800, "{published} published");
 }
 
+/// `waited` sums the rounds of both clients, so the bound holds it against twice the rounds of the load.
 #[test]
-fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_four_of_two_clients_is_refused_at_the_lab_s_view_period()
+fn on_the_lane_thread_under_a_store_of_ten_milliseconds_two_clients_wait_behind_turned_back_puts_in_fewer_than_one_round_in_four_at_the_lab_s_view_period()
  {
     let stepping = Stepping {
         store_us: 10_000,
         threaded: true,
         ..LAB
     };
-    let (published, refused, _) = loaded(&lab().0, 2, stepping);
+    let (published, refused, _, (waited, rounds)) = loaded_waiting(&lab().0, 2, stepping, None);
     assert!(
-        refused * 4 <= published,
-        "{refused} refused beside {published} published"
+        waited * 4 <= 2 * rounds,
+        "{refused} refused beside {published} published: the two clients waited {waited} rounds behind them, \
+         against twice the load's {rounds} rounds"
     );
     assert!(published >= 800, "{published} published");
 }
