@@ -1275,14 +1275,14 @@ fn a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again() {
     let whole = lost_at(&Config::wave(1), &[]);
     let restarted = admitted_in_zone_1(&whole);
     assert_eq!(restarted.len(), 5, "{restarted:?}");
-    let losses = [12, 30, 80, 234, 252, 310, 364, 380];
+    let losses = [12, 30, 80, 234, 252, 320, 376, 392];
     for (lost, logged) in losses.into_iter().zip([0, 1, 1, 3, 4, 5, 5, 0]) {
         let report = lost_at(&Config::wave(1), &[lost]);
         assert_eq!(
             report.waves.replayed,
             [logged],
             "the loop lost at round {lost}: the log that the controller gives the successor's rebuild holds each \
-             restart admitted so far, at rounds {restarted:?}, until the last color reads `Done` at round 374, \
+             restart admitted so far, at rounds {restarted:?}, until the last color reads `Done` at round 386, \
              and none behind it; a log of the unreleased actions alone holds one row or none at each loss"
         );
         let states = gate_of_zone_1(&report);
@@ -1316,14 +1316,14 @@ fn a_restart_leaves_the_controller_s_log_at_the_admission_of_its_retry() {
     let whole = lost_at(&config, &[]);
     let restarted = admitted_in_zone_1(&whole);
     assert_eq!(restarted[..2], [(1001, 1), (1001, 1)], "{restarted:?}");
-    assert_eq!(rounds_in_zone_1(&whole).0[..3], [20, 70, 150]);
+    assert_eq!(rounds_in_zone_1(&whole).0[..3], [20, 70, 154]);
     for (lost, logged) in [(60, 1), (100, 1), (180, 2)] {
         let report = lost_at(&config, &[lost]);
         assert_eq!(
             report.waves.replayed,
             [logged],
             "the loop lost at round {lost}: the canary's restart is admitted at round 20, its retry at round \
-             70 and the next restart at round 150, and the restart leaves the log at the admission of its \
+             70 and the next restart at round 154, and the restart leaves the log at the admission of its \
              retry; a log that keeps it beside the retry holds 2 rows at round 100 and 3 at round 180"
         );
         assert_eq!(

@@ -2790,6 +2790,7 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
         down: 0,
     };
     let store = store(shard_record(0), unactivated_record());
+    let received = store.0.borrow().received();
     let log = Log::default();
     let mut local = records(&log);
     let mut traced = fresh_client(&store, &mut local);
@@ -2817,9 +2818,9 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
     assert!(!local.refused, "the refusal retains no marker");
     assert_eq!(shard_now(&store).attempts, 0);
     assert_eq!(
-        store.0.borrow().commit_count(&Key::Volume(volume_id())),
-        1,
-        "no enrollment write"
+        store.0.borrow().received(),
+        received,
+        "no enrollment write: the store received no write behind its seeding"
     );
     assert_eq!(
         monitor,
