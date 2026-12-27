@@ -1512,13 +1512,15 @@
     start's opens in `{state_dir}` or at a tick's publish, and the line shows no damage of the directory. Read
     the limit by the `Log` branch's command,
     `systemctl show -p LimitNOFILESoft -p LimitNOFILE kestrike-reconciler`, and the lines of the ended run
-    ahead of the exit. Failed reads that name `(step: lookup)` there show lookups in flight against name
+    ahead of the exit, as the branch below for any other exit status reads a run's own lines, by its
+    `InvocationID` or behind its `Started` line. Failed reads that name `(step: lookup)` there show lookups in flight against name
     servers that did not answer: each holds a socket for each name server it asked until it returns, and
     twelve can be in flight ([the reconciler guide](../../agents/reconciler.md#deployment) counts them and
     gives the limit a site keeps). Repair nothing in `{state_dir}` and change no unit file and no limit under
     this step. Escalate to `{escalation_owner}` with the line, the reply and those lines, and to
     `{escalation_network}` where they name the lookup. Start only once
-    `time getent ahosts dynamodb.{region}.amazonaws.com` answers on `{reconciler_host}`. A start that ends
+    `time getent ahosts dynamodb.{region}.amazonaws.com` answers on `{reconciler_host}` under `timeout 10`,
+    as the exit 1 branch runs that read, and then by the start rule above. A start that ends
     with the same words met the limit at its own opens, and no further start follows. A start that runs can
     end the same way at the name service's next silence while the limit stands.
   - 4 with any other cause: read the cause in the journal's line `state directory <path>: ...`, which names
@@ -1609,7 +1611,7 @@
   status line only behind all three, and a run whose watermark fails one of them ends with exit 4 and its
   `state directory <path>: ...` line. Where the journal of the start is not read, record the reload as unread.
 - **Timeout:** two tick periods (`tick_us`, default 10 s); 10 s for each of the exit 1 branch's two reads
-  on `{reconciler_host}`. A first tick that takes longer than two tick periods
+  on `{reconciler_host}`, and for the same lookup read of the exit 4 branch. A first tick that takes longer than two tick periods
   delays the `status_schema=<n>` line and the first status line past this timeout. While the unit stays active
   that delay is no failure of the restart: wait the time that
   [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives for the zone's tick, from its two
