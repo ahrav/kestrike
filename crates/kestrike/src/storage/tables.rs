@@ -172,8 +172,10 @@ pub(crate) struct PoolState {
     /// `u32::MAX` before any resident and after a wrap over none. The expiry
     /// sweep skips a sample whose whole seconds lie below it.
     pub earliest_deadline: u32,
-    /// The least deadline bound or visited since the expiry cursor last
-    /// wrapped; the wrap publishes it as `earliest_deadline`.
+    /// The least deadline bound since the expiry cursor last wrapped, with
+    /// the least of each zone the cursor left since: its scan's, or its
+    /// bound where the sweep passed it. The wrap publishes it as
+    /// `earliest_deadline`.
     pub pass_earliest: u32,
     /// The least deadline bound or visited in the zone the expiry cursor
     /// stands in since the cursor entered it; the cursor's leaving the zone

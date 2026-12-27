@@ -46,8 +46,9 @@
 //! bound: `bind` and the restored installs fold the deadline they make resident into the bound and
 //! into the running least of the current pass, and the visit that wraps
 //! the cursor publishes that running least as the bound and starts the next
-//! pass at `u32::MAX`. Every resident at a wrap was either visited in the
-//! pass that ended or bound during it, so the published value is at or
+//! pass at `u32::MAX`. Every resident at a wrap was visited in the pass
+//! that ended, bound during it or stood in a zone the pass passed under
+//! that zone's bound (Zones, below), so the published value is at or
 //! below every resident's deadline; a removal never raises it before the
 //! next wrap. The holder that changes the bound also publishes it in the
 //! pool's atomic copy, which the step reads before its sample and its gate
@@ -314,7 +315,7 @@ pub(super) fn sweep(
             }
         }
     }
-    let (visited, passed) = (run - left, count - ahead);
+    let (visited, crossed) = (run - left, count - ahead);
     if candidate.is_some()
         && let Some(after) = records.get(cursor)
         && stop_bit(after, sample) != 0
@@ -326,9 +327,9 @@ pub(super) fn sweep(
     tables.state.pass_earliest = pass_earliest;
     tables.state.zone_earliest = zone_earliest;
     report.visited = visited;
-    // The run passed the table's last slot exactly when it passed a slot
-    // and began within `passed` slots of the end.
-    report.wrapped = passed > 0 && start + passed >= count;
+    // The run passed the table's last slot exactly when it crossed a slot
+    // and began within `crossed` slots of the end.
+    report.wrapped = crossed > 0 && start + crossed >= count;
     report.budget_exhausted = candidate.is_none() && ahead > 0;
     candidate
 }

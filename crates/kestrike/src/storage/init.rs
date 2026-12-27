@@ -891,6 +891,8 @@ mod tests {
             place(0, 64, 0);
             place(8, 8, self.roots * ROOT_WORDS);
             place(8, 8, self.roots * BIT_WORDS);
+            // One deadline bound per expiry zone of 64 slots.
+            place(4, 4, slots.div_ceil(64));
             place(size_of::<Gate>(), align_of::<Gate>(), 1);
             end
         }
