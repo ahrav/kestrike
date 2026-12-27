@@ -1858,17 +1858,33 @@ const UNPROTECTED_CASE: &str = "run::tests::a_lab_word_answered_under_a_file_siz
 /// for command lines that open with no lab word, and for each lab word.
 const UNANSWERED_CASE: &str = "run::tests::a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2";
 
+/// Holds a helper that changes the whole process to a one-case child: `swapped` replaces a standard stream
+/// for every thread, `file_at_its_limit` lowers the process's file size limit, and
+/// `exposed_to_the_size_signal` sets a signal's action. A child that `ExactChild` starts runs its one case
+/// on one test thread. A process that runs several cases, with a case's marker inherited from its
+/// environment, would enter that case's body among the others, which would then write to the replaced
+/// stream or meet the limit. The check reads the marker and the form of the process's arguments
+/// (`child::marked`), and not who started the process.
+#[track_caller]
+fn one_case_child() {
+    assert!(
+        child::marked(),
+        "this helper changes the whole process and runs in a one-case child alone"
+    );
+}
+
 /// The standard stream `stream` of this process as `target` until the guard drops, which puts the process's
 /// own back.
 pub(crate) struct Swapped(OwnedFd, i32);
 
 pub(crate) fn swapped(target: BorrowedFd<'_>, stream: BorrowedFd<'_>) -> Swapped {
+    one_case_child();
     let own = stream.try_clone_to_owned();
     let own = own.expect("the standard stream duplicates");
     let stream = stream.as_raw_fd();
-    // SAFETY: both descriptors are open. The caller is the case's one-test child, in which no other thread
-    // writes to `stream` while the case runs, so no thread uses the stream between this call and the guard's
-    // drop.
+    // SAFETY: both descriptors are open. The process is a one-case child (`one_case_child`), in which no
+    // other thread writes to `stream` while the case runs, so no thread uses the stream between this call
+    // and the guard's drop.
     assert_eq!(unsafe { libc::dup2(target.as_raw_fd(), stream) }, stream);
     Swapped(own, stream)
 }
@@ -1981,6 +1997,7 @@ fn piped() {
 /// A new regular file that holds one line, with the soft file size limit of this one-case child set to the
 /// file's size: a write that would grow it is refused. Returns its path, the file and that size.
 pub(crate) fn file_at_its_limit(tag: &str) -> (PathBuf, std::fs::File, u64) {
+    one_case_child();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
@@ -2044,6 +2061,7 @@ fn limited() {
 /// signal on the calling thread, whatever action and mask the child inherited: an ignored signal stays
 /// ignored across the start of a process, and a blocked one stays blocked on the thread that runs the case.
 pub(crate) fn exposed_to_the_size_signal() {
+    one_case_child();
     // SAFETY: sets one signal's action for this one-case child, which holds no handler of its own.
     let unset = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
     assert_ne!(unset, libc::SIG_ERR, "the signal's default action is set");
