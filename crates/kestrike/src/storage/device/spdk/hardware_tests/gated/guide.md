@@ -1625,6 +1625,12 @@ One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart wher
 point of a crash exercise's kill" state. A word of a state of the write path exits 2 at `start` and at
 `owner`: those states are read on the network disk alone.
 
+**A start behind a stop.** `stop` gives the disk back to the kernel's driver, which makes the disk's block
+node anew, and the host's device manager holds that node open while it reads it. A `start` whose bind finds
+the node open exits 1 with `cell: bind: identity: in-use device=<node>`, ahead of the driver's move. The
+cell runs a `start` behind a `stop` once the device manager's event queue is empty (`udevadm settle`) and
+no process holds the node open.
+
 **The owner.** The shard record states the reach that the bound device's identity gives: the owner seeds
 it so in an empty store and refuses a carried record of another reach ahead of its sequence. The tenure
 runs the cache's single-reach sequences: it sends no reservation command, holds the hold record and the
