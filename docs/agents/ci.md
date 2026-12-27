@@ -514,7 +514,10 @@ Pull requests and pushes to `main` run, in dependency order:
    no limit of the lane, and a build that fails there fails that step
    with the launcher's 127. Three cold builds of the tools from an empty
    build directory at two Cargo jobs on an idle aarch64 host of 32 CPUs,
-   outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
+   outside a runner service's cgroup, took 51, 52 and 54 seconds. Those
+   three builds were taken ahead of `opt-level = 2` for the tools crate
+   in the dev profile, which lengthens the build; no cold build with it
+   was taken at two Cargo jobs on that host. In a
    lane whose target directory holds no tools' binary those seconds
    stand in the line of `fmt`, the lane's first step with a `deadline`,
    ahead of that step's 1 minute; in a hand run at two Cargo jobs in a
