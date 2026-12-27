@@ -131,7 +131,7 @@ fn no_restart_asks_for_a_listing() {
         let mut local = fresh_tests::holding(&fresh_tests::Log::default(), (identity.local)());
         let mut plane = Counted(0);
         let recovery = recover(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             (Role::Restart, reached_over(&store)),
             (&super::super::inputs_tests::inputs_of(identity.host), &[]),
             Sources {

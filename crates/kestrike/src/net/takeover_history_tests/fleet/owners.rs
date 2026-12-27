@@ -34,7 +34,8 @@ use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::host::fencer::{Admitted, Connect};
 use crate::host::incarnation::{Begun, Single};
 use crate::host::link::Run;
-use crate::host::recover_reach_tests::{admission_on, compared, mapped_at};
+use crate::host::recover_reach_tests::{admission_on, compared, mapped_at, past_the_wait};
+use crate::host::time_namespace::Source;
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
 use crate::storage::SpdkAttachError;
@@ -50,7 +51,7 @@ use crate::storage::{EngineBudget, ServingClock};
 
 use super::super::super::link::{Faults, network};
 use super::super::super::owner::Keys;
-use super::super::super::owner_tests::{Mux, OWNER, PRINCIPALS, entries};
+use super::super::super::owner_tests::{Mux, PRINCIPALS, composed_owner, entries};
 use super::super::{Grounds, Pools, ROUND_US, Serving};
 use super::plane::TakeoverPlane;
 use super::supervised::{HAND_OVER_TRIES, Supervised, Wire};
@@ -356,6 +357,12 @@ where
         strategy: cell.world.strategy,
         now: Rc::clone(&now),
     };
+    let clock: Box<dyn ServingClock> = Box::new(clock);
+    let unlabeled = cell.reach != Reach::Shared && cell.record_read().label.is_none();
+    let clock = match unlabeled {
+        true => past_the_wait(clock, control.clone()),
+        false => clock,
+    };
     let released = Released(&grounds.fencer);
     grounds.fencer.drive(&control);
     let gate = HostGate::qualified();
@@ -431,12 +438,12 @@ where
     };
     let (begun, kept) = keeping(cell, || {
         host::incarnation::begin(
-            (&gate, &standby),
+            (&gate, &standby, &Source::INITIAL),
             &announce,
             (&inputs, &fleet_instance, execution, vet),
             sources,
             device,
-            Box::new(clock),
+            clock,
             (&mut recovery, now_us),
             waiting,
         )
@@ -697,7 +704,7 @@ where
         let _planted = host::incarnation::Early::set(early);
         keeping(cell, || {
             host::incarnation::standby(
-                (&gate, &standby),
+                (&gate, &standby, &Source::INITIAL),
                 (&link, run),
                 (&inputs, &fleet_instance),
                 (client, plane, local),
@@ -870,7 +877,7 @@ impl Fleet<'_> {
         };
         let entries = entries();
         let endpoint = host::Endpoint {
-            config: OWNER,
+            config: composed_owner(),
             keys: Keys {
                 principals: &PRINCIPALS[..1],
                 entries: &entries[..1],

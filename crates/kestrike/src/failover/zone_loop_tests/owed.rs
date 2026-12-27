@@ -263,7 +263,7 @@ enum Alternates {
 fn a_failing_owed_write_yields_its_write_while_its_volume_s_row_alternates() {
     for alternates in [Alternates::Attachment, Alternates::Health] {
         let (mut cell, before) = two_shards_at_one_write();
-        let layout = cell.bounds.config().replacement;
+        let layout = crate::failover::sim::layout();
         open_with(&mut cell, &before[0], layout, true);
         cell.fixture.world.volume(before[0].active, error());
         let replacement = attached(&mut cell);
@@ -477,7 +477,7 @@ fn an_owed_step_that_its_receipt_read_stops_leaves_the_tick_s_write_to_the_next_
     let mut rows = Vec::new();
     for since in [Since::Unchanged, Since::Moved, Since::Unread] {
         let (mut cell, before) = two_shards_at_one_write();
-        let layout = cell.bounds.config().replacement;
+        let layout = crate::failover::sim::layout();
         open_with(&mut cell, &before[0], layout, true);
         cell.fixture.world.volume(before[0].active, error());
         let replacement = attached(&mut cell);
@@ -758,7 +758,7 @@ fn waits_for_the_operator(cell: &mut Cell, replacement: VolumeId, ticks: usize) 
 #[test]
 fn a_retirement_that_commits_nothing_keeps_yielding_to_another_shard_s_ready_write() {
     let (mut cell, before) = two_shards_at_one_write();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before[0], layout, true);
     cell.fixture.world.volume(before[0].active, error());
     let replacement = attached(&mut cell);
@@ -846,7 +846,7 @@ fn starved_and_unmarked(turns: &[Turn]) -> [Vec<usize>; 2] {
 #[test]
 fn a_failing_retirement_of_a_retired_spare_keeps_yielding_while_the_spare_s_row_alternates() {
     let (mut cell, before) = two_shards_at_one_write();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before[0], layout, true);
     cell.fixture.world.volume(before[0].active, error());
     let replacement = named(&mut cell);
@@ -909,7 +909,7 @@ fn a_failing_retirement_of_a_retired_spare_keeps_yielding_while_the_spare_s_row_
 fn a_failing_latch_keeps_yielding_while_its_created_volume_s_row_alternates() {
     for alternates in [Alternates::Attachment, Alternates::Health] {
         let (mut cell, before) = two_shards_at_one_write();
-        let layout = cell.bounds.config().replacement;
+        let layout = crate::failover::sim::layout();
         open_with(&mut cell, &before[0], layout, false);
         cell.fixture.world.volume(before[0].active, error());
         let replacement = attached(&mut cell);
@@ -966,7 +966,7 @@ fn a_failing_latch_keeps_yielding_while_its_created_volume_s_row_alternates() {
 #[test]
 fn a_failing_latch_keeps_yielding_while_its_shard_record_s_spare_slot_alternates() {
     let (mut cell, before) = two_shards_at_one_write();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before[0], layout, false);
     cell.fixture.world.volume(before[0].active, error());
     let replacement = attached(&mut cell);
@@ -1017,7 +1017,7 @@ fn plant_receipt(cell: &Cell, number: u32, change: impl FnOnce(&mut Receipt)) {
 #[test]
 fn a_failing_latch_keeps_yielding_while_its_receipt_s_attempt_alternates() {
     let (mut cell, before) = two_shards_at_one_write();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before[0], layout, false);
     cell.fixture.world.volume(before[0].active, error());
     let replacement = attached(&mut cell);
@@ -1526,7 +1526,7 @@ fn a_survey_that_ends_a_stale_entry_admits_another_shard_s_abandon_at_the_bound(
     let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
     cell.run_until(400, Cell::designated);
     let before = [cell.shard(1), cell.shard(2)];
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before[1], layout, true);
     cell.fixture.world.volume(before[1].active, error());
     let recorded_second = Some((Verdict::Advance, Some(Replaced::Recorded)));

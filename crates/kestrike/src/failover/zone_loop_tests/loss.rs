@@ -89,7 +89,8 @@ fn orphan() -> VolumeId {
 }
 
 fn provision(store: &Shared, volume: VolumeId) {
-    reconciler(store).provision(volume, layout()).unwrap();
+    let unnamed = crate::failover::reconcile_tests::unnamed(volume, layout());
+    owner(store).create(Key::Volume(volume), unnamed).unwrap();
 }
 
 fn retire_record(store: &Shared, volume: VolumeId) {
@@ -399,7 +400,7 @@ fn a_census_slot_without_its_shard_record_breaks_the_run() {
     let mut provisioner = Reconciler::new(
         Client::open(AsProvisioner(fixture.store.clone()), MemLog::default()).unwrap(),
     );
-    provisioner.create_shard(third).unwrap();
+    provisioner.create_shard_witnessed(third).unwrap();
     provision(&fixture.store, volume(3));
     let attached = reconciler(&fixture.store).record_attach(volume(3), third.owner, ERA);
     attached.unwrap();
@@ -1776,7 +1777,9 @@ fn third_shard(fixture: &mut Fixture, recorded: bool) {
         ..crate::storage::store_tests::record()
     };
     let open = Client::open(AsProvisioner(fixture.store.clone()), MemLog::default());
-    Reconciler::new(open.unwrap()).create_shard(third).unwrap();
+    Reconciler::new(open.unwrap())
+        .create_shard_witnessed(third)
+        .unwrap();
     if recorded {
         provision(&fixture.store, volume(3));
         let attached = reconciler(&fixture.store).record_attach(volume(3), third.owner, ERA);
@@ -1998,7 +2001,14 @@ fn an_issued_receipt_s_recorded_volume_with_no_status_value_leaves_its_own_shard
 
 fn name_shard_2(store: &Shared, volume: VolumeId, state: VolumeState) {
     let mut reconciler = reconciler(store);
-    reconciler.provision_for(id(2), volume, layout()).unwrap();
+    reconciler
+        .provision(
+            id(2),
+            volume,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
+        .unwrap();
     let mut client = owner(store);
     let read = client.read::<VolumeRecord>(Key::Volume(volume)).unwrap();
     let next = VolumeRecord {
@@ -2021,7 +2031,14 @@ fn every_other_volume_counts_beside_an_issued_receipt_s_recorded_volume() {
             "a record that names another shard",
             |store| {
                 let mut reconciler = reconciler(store);
-                reconciler.provision_for(id(1), orphan(), layout()).unwrap();
+                reconciler
+                    .provision(
+                        id(1),
+                        orphan(),
+                        layout(),
+                        crate::failover::records::Reach::Shared,
+                    )
+                    .unwrap();
             },
             1,
         ),

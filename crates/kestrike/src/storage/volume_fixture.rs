@@ -465,11 +465,18 @@ impl super::ServingClock for ServingTime {
 ///
 /// # Panics
 ///
-/// When the bootstrap refuses or stays unfinished after 64 rounds; the outcome is read once more after the last.
+/// `bootstrap` checks the outcome once more after the final round. It panics if the bootstrap refuses or remains unfinished after 64 rounds plus one round per metadata unit in the prefix.
 #[cfg(test)]
 pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     let mut out = Vec::with_capacity(16);
-    for round in 0..=ROUNDS {
+    let prefix = volume
+        .storage()
+        .pool()
+        .descriptor()
+        .geometry
+        .metadata_units();
+    let rounds = u64::from(ROUNDS) + prefix;
+    for round in 0..=rounds {
         match volume.metadata_outcome() {
             MetadataOutcome::Open => {
                 let feed = volume.storage().feed;
@@ -488,7 +495,7 @@ pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
             MetadataOutcome::Bootstrapping => {}
             outcome => panic!("the bootstrap ended {outcome:?}\n{}", control.describe()),
         }
-        if round == ROUNDS {
+        if round == rounds {
             break;
         }
         // Outside the controller's rounds, so a test's generated schedule orders the same rounds with or without the bootstrap before them.

@@ -35,6 +35,7 @@ use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event as Supervised, Output, PUBLISH_TRIES, Policy, Terms,
     Unpublished,
 };
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
@@ -108,6 +109,7 @@ struct Plan {
     meeting: Option<Meeting>,
     label: Option<Ended>,
     rebase: bool,
+    periodic: bool,
 }
 
 impl Plan {
@@ -124,6 +126,7 @@ impl Plan {
             meeting: None,
             label: None,
             rebase: false,
+            periodic: false,
         }
     }
 
@@ -259,6 +262,7 @@ fn duties_of<'w>(
     if plan.request.is_some() {
         duties = duties.requesting(super::transfer_tests::key(), super::roll_tests::deadline());
     }
+    duties.period_only = plan.periodic;
     duties.linked(Linked {
         link,
         run: crate::host::link::tests::run(42),
@@ -1323,6 +1327,7 @@ fn a_withdrawal_that_waits_beside_the_ended_metadata_keeps_the_tenure_polling_wi
 fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoint() {
     let capturing = Plan {
         cover: true,
+        periodic: true,
         ..Plan::of(1_000, true, 3_000)
     };
     let mut passes = BTreeMap::<&str, u64>::new();
@@ -1506,7 +1511,7 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         start_us: 40 * S,
         tries: PUBLISH_TRIES,
     };
-    let mut core = Core::new(Policy::new(terms, None).unwrap(), None);
+    let mut core = Core::new(Policy::new(terms, None).unwrap(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     let mut world = World::seeded(1);
     let always = ROLLS.failing(Class::Journal, 1, Span::Burst { turns: 1 << 40 });

@@ -1306,7 +1306,6 @@ pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
         format!("us-east-1{letter}"),
         shards,
         owner,
-        crate::storage::warm_sim::layout(),
         PathBuf::from(format!("/etc/kestrike/zone-{}.directory", zone.0)),
         REPORT_ROUNDS * ROUND_US,
         // `Fleet::open_loop` names the controller of a wave's and a planned handoff's loop.

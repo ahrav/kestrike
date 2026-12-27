@@ -75,6 +75,9 @@ pub enum StoreError {
     Refused(Refusal),
     /// The write's outcome is unknown; nothing was adopted.
     Unknown,
+    /// The store class returned [`Outcome::Throttled`] for a write of [`Client::replace_all`], which may have
+    /// committed. Each other write of the client returns [`StoreError::Unknown`] for that reply.
+    Throttled,
     /// The store holds no record under the key, and the watermark holds no mark for it.
     Absent,
     /// The stored bytes, or the encoding of a value to write, did not decode as a record of the key.
@@ -115,7 +118,7 @@ impl StoreError {
     /// Callers must establish that the error came from a write before interpreting `may_commit`.
     pub(crate) fn may_commit(&self) -> bool {
         match self {
-            Self::Unknown | Self::Log | Self::Regression(_) => true,
+            Self::Unknown | Self::Throttled | Self::Log | Self::Regression(_) => true,
             Self::Unavailable
             | Self::Refused(_)
             | Self::Absent
@@ -411,7 +414,7 @@ impl Flipped {
 
 /// The acknowledged success of the client's own `E` bump of `shard` from `attempt` to `attempt + 1` at
 /// `generation`, on a record naming `owner` after the write: the same owner for [`Client::bump`] and
-/// [`Client::bump_bound`], the standby for [`Client::take_over`]. Only these three methods produce [`Bumped`], each
+/// [`Client::bump_bound`], the standby for `Client::take_over`. Only these three methods produce [`Bumped`], each
 /// from an acknowledged commit, and an attempt adopts `n` only from this value.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Bumped {
@@ -634,6 +637,7 @@ impl Tracked for ShardRecord {
         if !self.names_own_session() || !crate::storage::page_coverage::fence_fits(self.pages) {
             return Err(CodecError::Field);
         }
+        self.loadable()?;
         match self.creatable() {
             true => Ok(bytes),
             false => Err(CodecError::Version),
@@ -838,8 +842,6 @@ pub struct Client<S, L> {
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
     tally: Tally,
-    #[cfg(any(test, feature = "measure"))]
-    single_reach_creates: bool,
     /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
     volumes: VolumeMemo,
 }
@@ -867,27 +869,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             mark,
             alarm: Alarm::Clear,
             tally: Tally::default(),
-            #[cfg(any(test, feature = "measure"))]
-            single_reach_creates: false,
             volumes: VolumeMemo::default(),
         })
-    }
-
-    #[cfg(any(test, feature = "measure"))]
-    pub(crate) fn admit_single_reach_creates(&mut self) {
-        self.single_reach_creates = true;
-    }
-
-    fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
-        match value.creation(key) {
-            #[cfg(any(test, feature = "measure"))]
-            Err(CodecError::Version)
-                if self.single_reach_creates && matches!(key, Key::Shard(_)) =>
-            {
-                value.encoded(key)
-            }
-            created => created,
-        }
     }
 
     /// Whether a regression, a namespace mismatch or a log failure withdrew the client, which then refuses every
@@ -1145,7 +1128,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
-        let bytes = self.creation(&key, &value).map_err(StoreError::Codec)?;
+        let bytes = value.creation(&key).map_err(StoreError::Codec)?;
         let version = self.submit(&key, &Write::Create(bytes))?;
         let created = self.adopt(key, version, value);
         self.settle_one(created)
@@ -1169,10 +1152,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// The record's named checkpoint must identify an activated session of the record's generation at or below
     /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
     pub fn create_shard(&mut self, record: ShardRecord) -> Result<Read<ShardRecord>, StoreError> {
-        self.admit()?;
-        self.namespaced(&record)?;
-        self.creation(&Key::Shard(record.shard), &record)
-            .map_err(StoreError::Codec)?;
+        self.check_shard(&record)?;
         let empty = Write::Create(CoveragePage::default().encode());
         for page in 0..record.pages.get() {
             let key = Key::Page(record.shard, page);
@@ -1187,6 +1167,15 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             }
         }
         self.create(Key::Shard(record.shard), record)
+    }
+
+    pub(crate) fn check_shard(&mut self, record: &ShardRecord) -> Result<(), StoreError> {
+        self.admit()?;
+        self.namespaced(record)?;
+        record
+            .creation(&Key::Shard(record.shard))
+            .map(drop)
+            .map_err(StoreError::Codec)
     }
 
     /// Whether the store holds the page of `key` empty at [`Version::FIRST`]. The page is checked against the
@@ -1243,7 +1232,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ///
     /// # Errors
     ///
-    /// Each pair's result carries [`Client::replace`]'s errors. When the log fails to make the raised marks durable,
+    /// Each pair's result carries [`Client::replace`]'s errors, with [`StoreError::Throttled`] for a write the store
+    /// throttled. When the log fails to make the raised marks durable,
     /// the client withdraws and replaces every `Ok` result whose key is among the raised keys with
     /// [`StoreError::Log`]; the store may hold the written value.
     pub fn replace_all<'r, R: Tracked + 'r>(
@@ -1478,7 +1468,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `read` holds another `(g, owner, E)` than
     /// `target`, names no standby or another standby than `successor`, or holds `E = 0`, before
     /// [`StoreError::AttemptsExhausted`]; otherwise the errors of [`Client::bump`].
-    pub fn take_over(
+    pub(crate) fn take_over(
         &mut self,
         read: &Read<ShardRecord>,
         target: Target,
@@ -1698,6 +1688,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     fn submit(&mut self, key: &Key, write: &Write) -> Result<Version, StoreError> {
         let outcome = self.store.write(key, write);
         self.judge(key, write, outcome)
+            .map_err(|error| match error {
+                StoreError::Throttled => StoreError::Unknown,
+                error => error,
+            })
     }
 
     /// If an earlier outcome withdraws the client, the client counts each later commit in the same
@@ -1712,6 +1706,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             Outcome::Committed(_) | Outcome::Unknown => {
                 self.tally.add(key, Tallied::Unknown);
                 return Err(StoreError::Unknown);
+            }
+            Outcome::Throttled => {
+                self.tally.add(key, Tallied::Unknown);
+                return Err(StoreError::Throttled);
             }
         };
         let reused = self.mark.reuses(key, version);

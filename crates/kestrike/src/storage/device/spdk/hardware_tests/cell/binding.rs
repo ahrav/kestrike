@@ -931,7 +931,12 @@ pub(crate) fn records_refused(panic: &(dyn std::any::Any + Send)) -> bool {
     panic.is::<crate::soak::RecordsRefused>()
 }
 
-pub(crate) fn unstaged(_target: &Path) {}
+/// `written` writes `bytes` to `path` through the record writer and returns the written file beside the writer's
+/// answer behind its rename, so the file is handed back also where that answer is an error. An outer error
+/// precedes a completed rename and hands no file back.
+pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {
+    Mappings::write_kept_answered(path, bytes)
+}
 
 pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
     lock.0.directory().anchored()
@@ -2008,7 +2013,7 @@ fn shard_stepped(
             };
             let displaced = Key::Volume(record.active);
             if let Err(StoreError::Absent) = step.read::<VolumeRecord>(displaced) {
-                (step.provision_for(shard, record.active, layout())).map_err(failed)?;
+                (step.provision(shard, record.active, layout(), crate::failover::records::Reach::Shared)).map_err(failed)?;
             }
             let Some(receipt) = step.claim(&gate, shard, &evidence).map_err(failed)? else {
                 return Err(refused(retained.to_owned()));

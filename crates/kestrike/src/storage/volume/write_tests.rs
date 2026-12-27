@@ -13,7 +13,7 @@ use super::super::allocation::AllocationId;
 use super::super::attempt_tests::{departed, records, service};
 use super::super::budget::WorkBudget;
 use super::super::device::sim::{Attempt, Captured, Fault};
-use super::super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation, PoolKind};
+use super::super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation, PoolKind, Refusal};
 use super::super::extent::ExtentLocator;
 use super::super::fill::Record;
 use super::super::free::WINDOW;
@@ -262,6 +262,82 @@ fn the_first_command_installs_one_right_and_the_next_command_adds_none() {
     settle(&mut volume, &control);
     assert_eq!(volume.write_outstanding(set), Some(0));
     assert_eq!(pool.word(slot), clean);
+    volume.end_fill(set);
+    drop(reservation);
+}
+
+/// Slot reuse tests whether the ended handle can write to the live set.
+/// A write through the ended handle leaves the live set's progress, both reservation slot words, the write-set count, and the device's accepted-write count unchanged.
+#[test]
+fn a_write_through_an_ended_set_is_refused_closed_with_its_buffer() {
+    use super::volume_tests::BUFFER;
+    let storage = storage(1);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (first, ended) = write_set(&storage, &mut volume, 12);
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    let written = write(&mut volume, ended, buffer, 0).map_err(|(_, refusal)| refusal);
+    assert_eq!(written, Ok(BUFFER), "the live set takes its write");
+    settle(&mut volume, &control);
+    volume.end_fill(ended);
+    let (second, live) = write_set(&storage, &mut volume, 12);
+    assert_eq!(live.slot, ended.slot, "the slot of the ended set");
+    let pool = storage.live_pool().expect("live");
+    let slots = [first.id().slot_index(), second.id().slot_index()];
+    let standing = |volume: &TestVolume<'_, '_>| {
+        (
+            volume.write_progress(live),
+            volume.write_sets(),
+            control.accepted(Operation::Write),
+            slots.map(|slot| pool.word(slot)),
+        )
+    };
+    let before = standing(&volume);
+
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    let index = buffer.index();
+    let refused = volume
+        .write_at(ended, buffer, 0)
+        .map_err(|(buffer, refusal)| (buffer.index(), refusal));
+    assert_eq!(refused, Err((index, Refusal::Closed)));
+    assert_eq!(standing(&volume), before);
+    volume.end_fill(live);
+    drop((first, second));
+}
+
+/// The set's extent starts on the volume's last payload unit and spans twelve, so its first segment ends past the volume.
+/// The refusal returns the caller's buffer and leaves the slot's word, the set's progress and the device's accepted-write count unchanged.
+#[test]
+fn a_segment_that_ends_past_the_volume_is_refused_out_of_capacity_with_its_buffer() {
+    use super::volume_tests::{ATTEMPT, ATTEMPT_SERIAL};
+    let storage = storage(1);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (reservation, inside) = write_set(&storage, &mut volume, 12);
+    volume.end_fill(inside);
+    let last = storage.pool().descriptor().geometry.payload_units() - 1;
+    let past = ExtentLocator::new(last, 12).expect("a locator");
+    let set = volume
+        .begin_fill(reservation.id(), past, 12, &ATTEMPT, ATTEMPT_SERIAL)
+        .expect("a set");
+    let pool = storage.live_pool().expect("live");
+    let slot = reservation.id().slot_index();
+    let standing = |volume: &TestVolume<'_, '_>| {
+        (
+            volume.write_progress(set),
+            control.accepted(Operation::Write),
+            pool.word(slot),
+        )
+    };
+    let before = standing(&volume);
+
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    let index = buffer.index();
+    let refused = volume
+        .write_at(set, buffer, 0)
+        .map_err(|(buffer, refusal)| (buffer.index(), refusal));
+    assert_eq!(refused, Err((index, Refusal::OutOfCapacity)));
+    assert_eq!(standing(&volume), before);
     volume.end_fill(set);
     drop(reservation);
 }

@@ -1053,7 +1053,7 @@ fn a_receipt_that_another_loop_moved_on_behind_the_survey_keeps_the_shard_until_
                 ..held
             };
             rewrite::<VolumeRecord>(&store, Key::Volume(first.volume), retired);
-            let made = reconciler(&store).provision_for(id(1), second.volume, layout());
+            let made = reconciler(&store).provision_first(id(1), second.volume, layout());
             made.unwrap();
             rewrite::<Receipt>(&store, Key::Replacement(id(1)), |receipt| Receipt {
                 attempt: 2,
@@ -1230,5 +1230,31 @@ fn a_host_under_a_move_or_whose_report_states_another_instance_takes_no_shard_wr
         let four = hosts.find(|seen| seen.entry.host == host(4)).unwrap();
         four.stated = Some(instance(99));
         assert_eq!(read(view, &Moves::NONE), waits, "{reach:?}: a statement");
+    }
+}
+
+#[test]
+fn a_hold_that_latches_behind_the_survey_stops_the_attach_event_of_a_created_disk() {
+    for reach in SINGLE {
+        let mut cell = cell_of(&[reach]);
+        let (own, free) = (own_disk(1, reach), disk(4, "vol-0b1", NEEDED, reach));
+        offer(&mut cell, &[own, free]);
+        ticks(&mut cell, 4);
+        end_owner(&mut cell, 1);
+        cell.run_until(8, |cell| {
+            receipt(cell, 1).is_some_and(|receipt| receipt.phase.volume().is_some())
+        });
+        let made = record_of(&cell, free.volume).unwrap();
+        assert!(made.events.is_empty(), "premise: no attach event yet");
+        let survey = cell.survey();
+        rewrite::<Receipt>(cell.store(), Key::Replacement(id(1)), |receipt| Receipt {
+            held: true,
+            ..receipt
+        });
+        let outcomes = cell.actuate(&survey);
+        let waits = [(Verdict::Wait(Reason::Held), None)];
+        assert_eq!(steps_of(&outcomes, 1), waits, "{reach:?}");
+        assert_eq!(record_of(&cell, free.volume), Some(made), "{reach:?}");
+        cell.clean();
     }
 }

@@ -761,7 +761,7 @@ fn a_receipt_that_opens_beside_a_takeover_s_fence_leaves_the_mark_at_its_time() 
                 return at;
             }
             if !opened && !cell.zone.clean.is_empty() {
-                let (record, layout) = (cell.shard(1), cell.bounds.config().replacement);
+                let (record, layout) = (cell.shard(1), crate::failover::sim::layout());
                 open_with(&mut cell, &record, layout, true);
                 opened = true;
             }

@@ -81,7 +81,17 @@ pub(super) fn sectored(units: u64, format: FormatId, root: &Root, slot: Slot) ->
 }
 
 pub(super) fn place_sectored(store: &Media, format: FormatId, root: &Root, slot: Slot) {
-    let block = sectored(LAYOUT.metadata_units, format, root, slot);
+    place_sectored_over(store, LAYOUT.metadata_units, format, root, slot);
+}
+
+pub(super) fn place_sectored_over(
+    store: &Media,
+    units: u64,
+    format: FormatId,
+    root: &Root,
+    slot: Slot,
+) {
+    let block = sectored(units, format, root, slot);
     let at = slot.block() as usize * 4096;
     store.borrow_mut()[at..at + 4096].copy_from_slice(&block);
 }

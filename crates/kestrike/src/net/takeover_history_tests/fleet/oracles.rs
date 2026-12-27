@@ -2798,7 +2798,8 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
 /// correlated hold the operator has not released.
 fn unserved(report: &super::Report) -> Vec<Verdict> {
     let settled = report.evidence.settled.iter();
-    let unserved = settled.filter(|settled| !settled.served);
+    let unserved = settled
+        .filter(|settled| !settled.served && !super::lost::silent_to_the_end(report, settled));
     let faults = (&report.volumes, &report.end_faults());
     let failed = unserved.filter_map(|settled| {
         let shard = settled.shard.get();

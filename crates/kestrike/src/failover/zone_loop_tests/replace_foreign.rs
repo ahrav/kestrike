@@ -120,7 +120,7 @@ fn a_loss_beside_an_impaired_volume_writes_its_hold_once_the_record_names_its_ow
         let (mut cell, lost) = lost_zone();
         cell.fixture.world.volume(volume(2), warning());
         if stood {
-            let layout = cell.bounds.config().replacement;
+            let layout = crate::failover::sim::layout();
             open_with(&mut cell, &lost, layout, false);
         }
         let run = loss_run(cell.bounds.config().loss_ticks);

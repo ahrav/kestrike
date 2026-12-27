@@ -322,14 +322,14 @@ use crate::failover::loss::{self, Decision, Evidence, Health, Phase, Receipt, Re
 use crate::failover::reconcile::{
     self, Binding, ReconcileError, bind_listed, bind_misstated, bind_stated, bindings_hold, bound,
     detach_ready, end_binds, end_misstated, end_ready, end_refused, exit_slot, exit_unnamed,
-    first_successor, flip_pends, foreign, mark_kept, relist_ready, reservable, shed_of, sheds,
+    flip_pends, foreign, relist_ready, reservable, shed_of, sheds,
 };
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair,
     ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Gauge, Health as HostHealth, HeldShape, HostReport, Metadata, Phase as OwnerPhase,
+    ClockTrust, Gauge, Health as HostHealth, HeldShape, HostReport, Metadata, Phase as OwnerPhase,
     RecordedRole, RecoveryCheck, RecoveryKind, RecoveryOutcome, VolumeEntry, Withdrawal,
     held_tenure,
 };
@@ -469,7 +469,7 @@ impl ShardPlan {
 }
 
 impl ShardPlan {
-    fn name_foreign(&mut self, records: &ShardRecords) {
+    pub(super) fn name_foreign(&mut self, records: &ShardRecords) {
         let named = match self.blocker {
             None
             | Some(
@@ -495,7 +495,8 @@ impl ShardPlan {
                 | Blocker::ReplacementExhausted
                 | Blocker::QuorumUnreachable
                 | Blocker::RestartHeld
-                | Blocker::ForeignVolume,
+                | Blocker::ForeignVolume
+                | Blocker::StandbyStalled,
             ) => false,
         };
         if named && foreign(&records.active, records.record.shard) {
@@ -578,6 +579,7 @@ pub struct Context<'a> {
     pub overdue: &'a BTreeSet<(VolumeId, u32)>,
     /// `ZoneLoop::silent` supplies the survey's silent shards.
     pub silent: &'a BTreeSet<Shard>,
+    pub orphaned: &'a BTreeSet<Shard>,
     pub slots: &'a Slots,
     /// The census slots that held an in-flight unit behind the loop's last survey that read a census: the slots
     /// that survey counted and those the loop reserved behind it (UNITS). Empty for a loop that has read no
@@ -1109,6 +1111,7 @@ pub(super) struct Zone<'a> {
     ordered: &'a [&'a ShardView],
     census: &'a Census,
     bounds: &'a ZoneBounds,
+    warming: bool,
     hosts: BTreeMap<Host, &'a HostView>,
     roles: BTreeMap<Host, Roles>,
     /// The shards whose record names a standby that their census entry does not name, with that standby.
@@ -1127,6 +1130,7 @@ pub(super) struct Zone<'a> {
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     silent: &'a BTreeSet<Shard>,
+    orphaned: &'a BTreeSet<Shard>,
     slots: &'a Slots,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeMap<Shard, Host>,
@@ -1196,6 +1200,7 @@ impl<'a> Zone<'a> {
             ordered,
             census,
             bounds,
+            warming: context.warming,
             hosts,
             roles,
             designations,
@@ -1211,6 +1216,7 @@ impl<'a> Zone<'a> {
             stuck: context.stuck,
             overdue: context.overdue,
             silent: context.silent,
+            orphaned: context.orphaned,
             slots: context.slots,
             units: context.units,
             withheld: context.withheld,
@@ -1377,7 +1383,7 @@ impl<'a> Zone<'a> {
             return None;
         }
         let fill = self.fill(volume, listing);
-        self.parks(&fill, &records.record, row, listing)
+        self.parks(&fill, records, row, listing)
     }
 
     fn fill<'r>(&self, volume: &'r VolumeRecord, listing: &[String]) -> Fill<'r> {
@@ -1421,20 +1427,13 @@ impl<'a> Zone<'a> {
     fn parks(
         &self,
         fill: &Fill<'_>,
-        record: &ShardRecord,
+        records: &ShardRecords,
         row: &HostEntry,
         listing: &[String],
     ) -> Option<Parked> {
         let taken = |filled: &VolumeRecord| {
-            let entry = (row.host, Some(row.instance));
-            let (peers, shown) = (&self.peers[..], Some(listing));
-            let marked = || {
-                let fence = (record, false, peers);
-                let next =
-                    first_successor(filled, entry, MIN_ERA, fence, shown, self.stated.rows());
-                next.is_ok_and(|(next, _)| mark_kept(&next, record, row.host, peers, shown))
-            };
-            let unmarked = filled.live(record.owner).is_none() && !marked();
+            let unmarked =
+                !attaches_alone(records, filled) && self.tight(filled, records, row, listing);
             let taken =
                 bound(filled, row.instance) || !sheds(filled, row.host, listing) || unmarked;
             taken.then_some(Parked::Listed)
@@ -1454,14 +1453,17 @@ impl<'a> Zone<'a> {
     fn tight(
         &self,
         filled: &VolumeRecord,
-        record: &ShardRecord,
+        records: &ShardRecords,
         row: &HostEntry,
         listing: &[String],
     ) -> bool {
         let entry = (row.host, Some(row.instance));
-        let owned = filled.live(record.owner).is_some();
-        let (fence, stated) = ((record, owned, &self.peers[..]), self.stated.rows());
-        let shed = shed_of(filled, entry, fence, Some(listing), stated);
+        let fence = (
+            &records.record,
+            attaches_alone(records, filled),
+            &self.peers[..],
+        );
+        let shed = shed_of(filled, entry, fence, Some(listing), self.stated.rows());
         shed.is_ok_and(|shed| !shed.roomy)
     }
 
@@ -1796,12 +1798,28 @@ impl<'a> Zone<'a> {
         records: &ShardRecords,
         host_side: Option<Blocker>,
     ) -> Option<Blocker> {
-        match self.quorum_unreachable(&records.record) {
-            true => self
-                .standby_side(records)
-                .or(Some(Blocker::QuorumUnreachable)),
-            false => host_side,
+        let record = &records.record;
+        if self.quorum_unreachable(record) {
+            let named = self.standby_side(records);
+            return named.or(Some(Blocker::QuorumUnreachable));
         }
+        if self.orphaned(records) {
+            return Some(Blocker::StandbyStalled);
+        }
+        host_side
+    }
+
+    fn orphaned(&self, records: &ShardRecords) -> bool {
+        let record = &records.record;
+        if self.verdict(record.owner) != HostEvidence::Lost {
+            return false;
+        }
+        let standby = record.standby.and_then(|standby| self.hosts.get(&standby));
+        let live = standby.filter(|view| view.verdict == HostEvidence::Live);
+        let report = live.and_then(|view| view.report.as_ref());
+        let untrusted =
+            report.is_some_and(|report| report.host.detector.clock == Some(ClockTrust::Untrusted));
+        untrusted || self.orphaned.contains(&record.shard)
     }
 
     fn fence_capped(&self, records: &ShardRecords) -> bool {
@@ -2002,6 +2020,12 @@ impl<'a> Zone<'a> {
                 return done(ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired));
             }
             Some(Health::Available) | None => {}
+        }
+        let fresh_us = self.bounds.fresh_us();
+        let fresh = |view: &&HostView| view.advanced_us.is_some() && view.held_us <= fresh_us;
+        let answers = self.hosts.get(&record.owner).is_some_and(fresh);
+        if record.reach != Reach::Shared && !answers && !self.warming {
+            return done(ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
         }
         if record.attempts == 0 {
             return done(ShardState::Initial, None);
@@ -2371,10 +2395,10 @@ impl<'a> Zone<'a> {
             };
             let filled = fill.record();
             let rank = || {
-                if self.parks(fill, record, row, listing).is_some() {
+                if self.parks(fill, records, row, listing).is_some() {
                     return 2;
                 }
-                let tight = |filled| self.tight(filled, record, row, listing);
+                let tight = |filled| self.tight(filled, records, row, listing);
                 u8::from(filled.is_some_and(tight))
             };
             let known = |event: &AttachmentEvent| {
@@ -2662,7 +2686,7 @@ impl<'a> Zone<'a> {
             let row = self.view.directory.host(host);
             row.zip(listing).is_some_and(|(row, listing)| {
                 let fill = self.fill(copy, listing);
-                self.parks(&fill, record, row, listing).is_none()
+                self.parks(&fill, records, row, listing).is_none()
             })
         };
         let failed = |host| self.slot_failed(records, host);
@@ -3688,6 +3712,12 @@ pub(crate) fn pending(records: &ShardRecords) -> Option<&Receipt> {
 
 pub(crate) fn flips(records: &ShardRecords) -> Option<&Receipt> {
     pending(records).filter(|_| records.record.reach == Reach::Shared)
+}
+
+/// Whether the marks' room exempts the attaching host alone, as `Reconciler::record_standby` reads it: the owner holds
+/// a live attach of `volume` and no replacement receipt of a later generation is pending.
+fn attaches_alone(records: &ShardRecords, volume: &VolumeRecord) -> bool {
+    pending(records).is_none() && volume.live(records.record.owner).is_some()
 }
 
 pub(crate) fn marked(records: &ShardRecords) -> Option<loss::FenceMark> {
@@ -4722,7 +4752,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.recall(&observation, (started_us, now_us));
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
-        let silent = self.silent(&observation, now_us);
+        let (silent, orphaned) = self.silent(&observation, now_us);
         let failed = self.slots(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let moving = self.moving();
@@ -4787,6 +4817,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             stuck: &stuck,
             overdue: &overdue,
             silent: &silent,
+            orphaned: &orphaned,
             slots: &memory.slots,
             units: &memory.units,
             withheld: &withheld,

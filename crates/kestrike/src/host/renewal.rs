@@ -227,7 +227,6 @@ impl<'c> Renewal<'c> {
         Ok(())
     }
 
-    #[cfg(test)]
     pub(crate) fn sent_at(&self) -> Option<u64> {
         self.sent_at
     }

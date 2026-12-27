@@ -20,10 +20,11 @@ fn unproved(case: Case) -> Report {
 #[test]
 fn control_a_single_host_shard_that_moves_with_no_lost_disk_fails_by_its_generation_and_by_its_receipt()
  {
+    let host_loss = "a host loss changed a shard's generation or provisioned a volume";
     let cases = [
         (Case::Kept, oracles::GENERATION),
-        (Case::Stopped, oracles::HOST_LOSS),
-        (Case::CutOff, oracles::HOST_LOSS),
+        (Case::Stopped, host_loss),
+        (Case::CutOff, host_loss),
     ];
     for (case, rule) in cases {
         let report = unproved(case);
@@ -162,6 +163,8 @@ fn a_host_that_is_cut_off_or_stopped_moves_nothing_until_its_instance_ends() {
             assert_eq!(generations(report), [3], "{named}");
             assert_eq!(report.evidence.volumes, Volumes::default(), "{named}");
             assert_eq!(report.evidence.receipts[SINGLE], None, "{named}");
+            let named_row = report.evidence.settled[SINGLE].blocker;
+            assert_eq!(named_row, Some(Blocker::LossUnconfirmed), "{named}");
         });
     }
     history(Case::StoppedThenEnded, |report, named| {

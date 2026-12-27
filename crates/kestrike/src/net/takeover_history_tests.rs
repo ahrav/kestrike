@@ -147,7 +147,7 @@ use super::fetch::{Decider, Outcome as Fetched, Releases};
 use super::frame::Status;
 use super::link::{Faults, LinkEnd, Net, network};
 use super::owner::{Bundle, Keys, Owner};
-use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, entries};
+use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, composed_owner, entries};
 use super::requests::RequestId;
 
 mod alarm_histories;
@@ -162,6 +162,7 @@ pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
 mod pair_histories;
+mod purge_above;
 mod readmitted;
 mod report_match;
 mod second_load;
@@ -3832,7 +3833,7 @@ fn open<'w>(
     let transport = Mux::new(vec![owner_end]);
     let mut budget = EngineBudget::new(1 << 26);
     let started = Owner::start_with_nonce(
-        OWNER,
+        composed_owner(),
         bundle,
         keys,
         transport,

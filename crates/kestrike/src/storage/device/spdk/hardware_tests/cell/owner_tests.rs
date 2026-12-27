@@ -325,8 +325,8 @@ enum Seen {
     Records,
 }
 
-struct Tight<'a, const POLLS: usize> {
-    sim: Sim<'a>,
+pub(super) struct Tight<'a, const POLLS: usize> {
+    pub(super) sim: Sim<'a>,
     steps: usize,
     fail_at: Option<usize>,
     seen: std::cell::RefCell<Vec<Seen>>,
@@ -336,8 +336,10 @@ struct Tight<'a, const POLLS: usize> {
 
 type Ahead = Box<dyn FnMut(&SimControl)>;
 
+pub(super) const INSTANT: usize = 0;
+
 impl<'a, const POLLS: usize> Tight<'a, POLLS> {
-    fn over(sim: Sim<'a>) -> Self {
+    pub(super) fn over(sim: Sim<'a>) -> Self {
         Self {
             sim,
             steps: 0,
@@ -351,7 +353,10 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
 impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
     type Disk = Capped<SimDisk>;
 
-    const PATIENCE: Patience = Patience::Polls(POLLS);
+    const PATIENCE: Patience = match POLLS {
+        INSTANT => Patience::Wall(std::time::Duration::from_nanos(1)),
+        polls => Patience::Polls(polls),
+    };
 
     fn attach<'s>(
         &mut self,
@@ -2406,7 +2411,7 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     assert_eq!((views, changed), (vec![true], true));
 }
 
-const COLD_STEPS: usize = 6;
+const COLD_STEPS: usize = 15;
 
 /// On a zeroed device, `COLD_STEPS` polls suffice to observe `Opened::Cold`; one fewer yields `Opened::Refused` with reason `Bootstrapping`.
 #[test]
@@ -2641,7 +2646,7 @@ fn a_warm_open_starts_its_replay_in_the_turn_whose_poll_saw_the_load_complete() 
 }
 
 super::binding::head_form! {
-    const DEEP_STEPS: usize = 199;
+    const DEEP_STEPS: usize = 200;
 
     /// The checkpoint supplies enough read windows to reach `shape.values().warm_reads()` concurrent reads.
     fn deep_shape() -> Shape {

@@ -754,3 +754,10 @@ pub(crate) fn device_parks(
 pub(crate) fn parked_over(report: &Report, bring_up: (Shard, Tenure)) -> bool {
     device_parks(report).any(|(shard, tenure, _)| (shard, tenure) == bring_up)
 }
+
+pub(crate) fn silent_to_the_end(report: &Report, settled: &super::oracles::Settled) -> bool {
+    use crate::failover::zone_loop::status::Blocker;
+    let cut_off = report.config.scenario == super::hosts::Scenario::SingleLoss(Case::CutOff);
+    let shard = report.shards[SINGLE].placement.shard;
+    cut_off && settled.shard == shard && settled.blocker == Some(Blocker::LossUnconfirmed)
+}

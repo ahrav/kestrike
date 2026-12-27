@@ -1,15 +1,21 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io;
+use std::num::NonZeroU64;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use kestrike::bind::HeldDirectory;
 use kestrike::failover::loss::Phase;
-use kestrike::failover::records::{Host, Layout, LayoutRefusal, VolumeId};
-use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm, ZonePart};
+use kestrike::failover::records::{Host, LayoutRefusal, VolumeId};
+use kestrike::failover::report::ReportError;
+use kestrike::failover::report::status::{
+    CLASSES, Class, MAX_LEN, MAX_ROWS, StatusKey, StatusWriter, StoreAlarm, ZonePart,
+};
 use kestrike::failover::retire::Target;
 use kestrike::failover::standbys::{Closed, Need, Zone};
 use kestrike::failover::zone_loop::config::{CapBelowShards, Controller, OwnerBounds, ZoneConfig};
@@ -23,12 +29,16 @@ use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::StoreError;
 use serde_json::{Value, json};
 
-use super::{Context, DirectoryRead, JSON, Run, SEALED, Unread, document, line, name, publish};
+use super::{
+    Context, DirectoryRead, JSON, Run, SEALED, Unread, Unstamped, document, line, name, publish,
+    sealed_stamp,
+};
 use crate::check;
 use crate::directory::DirectoryError;
 use crate::file::FileError;
 use crate::fixture::Scratch;
 use crate::part::view;
+use crate::state::tests::{covered, in_a_mount_namespace};
 
 fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
     ShardStatus {
@@ -96,26 +106,11 @@ fn zone_config() -> ZoneConfig {
         report_period: 20,
         clock_error: 5,
     };
-    let replacement = Layout {
-        units: 64,
-        slots: 3,
-        slot_units: 3,
-        entries: 64,
-    };
     let directory = PathBuf::from(DIRECTORY);
     let (zone, name) = (Zone(1), "us-east-1a".to_owned());
     let period_us = 10_000_000;
     let absent = Controller::Absent;
-    let defaults = ZoneConfig::defaults(
-        zone,
-        name,
-        1,
-        owner,
-        replacement,
-        directory,
-        period_us,
-        absent,
-    );
+    let defaults = ZoneConfig::defaults(zone, name, 1, owner, directory, period_us, absent);
     ZoneConfig {
         debt_max_us: DEBT_MAX_US,
         detach_settle_us: DETACH_SETTLE_US,
@@ -320,11 +315,9 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
             read,
             ..context(StoreAlarm::Clear)
         };
-        let mut rendered = document(&status(), &part(), &context);
-        (
-            rendered["directory_read"].take(),
-            rendered["directory_version"].take(),
-        )
+        let rendered = document(&status(), &part(), &context);
+        let member = |name: &str| rendered.get(name).expect(name).clone();
+        (member("directory_read"), member("directory_version"))
     };
     let refused = |check: &str| (json!({ "outcome": "refused", "check": check }), Value::Null);
     let host = Host::new(12).unwrap();
@@ -1016,12 +1009,13 @@ fn every_state_is_named_by_its_variant() {
     }
 }
 
-fn open(path: &Path) -> File {
-    OpenOptions::new()
+fn open(path: &Path) -> HeldDirectory {
+    let directory = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY)
         .open(path)
-        .unwrap()
+        .unwrap();
+    HeldDirectory::duplicate(directory.as_fd()).unwrap()
 }
 
 fn tick_of(path: &Path) -> Value {
@@ -1117,6 +1111,198 @@ fn a_link_at_a_staged_name_keeps_its_target_bytes() {
             sealed.as_bytes()
         );
     }
+}
+
+#[test]
+fn a_sealed_stamp_is_read_only_from_a_private_file_that_verifies_under_the_writer_and_key() {
+    const STAMP_US: u64 = 1_750_000_000_000_000;
+    let scratch = Scratch::new("sealed-stamp");
+    let directory = open(scratch.path());
+    let (writer, key) = (Host::new(900).unwrap(), StatusKey::derive(&[0x99; 32]));
+    let stamp = |writer, key| sealed_stamp(&directory, writer, key);
+    assert!(matches!(stamp(writer, key), Err(Unstamped::Absent)));
+    let mut sealer = StatusWriter::new(writer, key, NonZeroU64::MIN).unwrap();
+    let sealed = sealer.seal(&[ZonePart::blank(Zone(1))], STAMP_US, 0);
+    let sealed = sealed.unwrap();
+    publish(&directory, &json!({ "tick": 5 }), Some(&sealed)).unwrap();
+    assert_eq!(stamp(writer, key).unwrap(), STAMP_US);
+    let refused = |read: Result<u64, Unstamped>| match read {
+        Err(Unstamped::Refused(error)) => error,
+        other => panic!("{other:?}"),
+    };
+    let other = Host::new(901).unwrap();
+    assert_eq!(refused(stamp(other, key)), ReportError::Writer);
+    let another = StatusKey::derive(&[0x98; 32]);
+    assert_eq!(refused(stamp(writer, another)), ReportError::Tag);
+    let path = scratch.path().join(SEALED);
+    let mut changed = sealed.clone();
+    changed[45] ^= 1;
+    fs::write(&path, &changed).unwrap();
+    assert_eq!(refused(stamp(writer, key)), ReportError::Tag);
+    fs::write(&path, vec![0; MAX_LEN]).unwrap();
+    assert_eq!(refused(stamp(writer, key)), ReportError::Magic);
+    let unread = |read: Result<u64, Unstamped>| match read {
+        Err(Unstamped::Unread(error)) => error.to_string(),
+        other => panic!("{other:?}"),
+    };
+    fs::write(&path, vec![0; MAX_LEN + 1]).unwrap();
+    let longer = format!("larger than {MAX_LEN} bytes");
+    assert_eq!(unread(stamp(writer, key)), longer);
+    fs::write(&path, &sealed).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let shared =
+        "a key file must belong to this process's user and grant no group or other permission";
+    assert_eq!(unread(stamp(writer, key)), shared);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(unread(stamp(writer, key)), "not a regular file");
+}
+
+/// `files` panics if `directory` contains a subdirectory.
+fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
+    let names = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name());
+    names
+        .map(|name| {
+            let bytes = fs::read(directory.join(&name)).unwrap();
+            (name.to_string_lossy().into_owned(), bytes)
+        })
+        .collect()
+}
+
+/// `RLIMIT_NOFILE` belongs to the process, so the case runs alone in a process of this test binary.
+/// The case closes descriptor 0 and sets `RLIMIT_NOFILE` to the lowest free descriptor above 2.
+/// The staged file opens at descriptor 0. Duplication fails with `EMFILE` because `RLIMIT_NOFILE` equals the
+/// lowest free descriptor.
+#[test]
+fn a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate() {
+    const ID: &str = "status::tests::a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate";
+    const MARK: &str = "KESTRIKE_RECONCILER_FULL_TABLE_CASE";
+    if std::env::var(MARK).ok().as_deref() != Some(ID) {
+        crate::fixture_tests::run_alone(
+            std::process::Command::new("timeout")
+                .args(["--kill-after=5s", "90s"])
+                .arg(std::env::current_exe().expect("the test executable has a path"))
+                .env(MARK, ID),
+            ID,
+        );
+        return;
+    }
+    let scratch = Scratch::new("publish-full-table");
+    let directory = open(scratch.path());
+    publish(&directory, &json!({ "tick": 1 }), Some(b"sealed-1")).unwrap();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is writable for one `rlimit`.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    let free = directory.as_fd().try_clone_to_owned().unwrap();
+    let full = libc::rlimit {
+        rlim_cur: libc::rlim_t::try_from(free.as_raw_fd()).unwrap(),
+        ..limit
+    };
+    drop(free);
+    // SAFETY: The isolated case has exclusive use of descriptor 0 and releases it for the staged file.
+    assert_eq!(unsafe { libc::close(0) }, 0);
+    // SAFETY: `full` is one initialized `rlimit`, and the lowered limit stays inside this one-case process.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &full) }, 0);
+    let duplicate = directory.as_fd().try_clone_to_owned().map(drop);
+    let published = publish(&directory, &json!({ "tick": 2 }), Some(b"sealed-2"));
+    // SAFETY: `limit` is one initialized `rlimit`.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    assert_eq!(
+        duplicate.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EMFILE)),
+        "premise: a duplicate finds no free descriptor"
+    );
+    assert_eq!(
+        (
+            published.map_err(|error| error.to_string()),
+            files(scratch.path())
+        ),
+        (
+            Ok(()),
+            BTreeMap::from([
+                (JSON.to_owned(), b"{\n  \"tick\": 2\n}\n".to_vec()),
+                (SEALED.to_owned(), b"sealed-2".to_vec())
+            ])
+        )
+    );
+}
+
+#[test]
+fn a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory() {
+    const ID: &str = "status::tests::a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Scratch::new("covered-publish");
+    let [state, decoy] = ["state", "decoy"].map(|name| scratch.path().join(name));
+    for path in [&state, &decoy] {
+        fs::create_dir(path).unwrap();
+    }
+    let directory = open(&state);
+    let Some(_cover) = covered(directory.as_fd(), &decoy) else {
+        return;
+    };
+    let published = publish(&directory, &json!({ "tick": 1 }), Some(b"sealed-1"));
+    let document = b"{\n  \"tick\": 1\n}\n".to_vec();
+    assert_eq!(
+        (
+            published.map_err(|error| error.to_string()),
+            files(&state),
+            files(&decoy)
+        ),
+        (
+            Ok(()),
+            BTreeMap::from([
+                (JSON.to_owned(), document),
+                (SEALED.to_owned(), b"sealed-1".to_vec())
+            ]),
+            BTreeMap::new()
+        ),
+        "(a publish with a seal, the held directory's files, the files of the directory the descriptor's \
+         path leads to)"
+    );
+    println!("body ran {ID}");
+}
+
+#[test]
+fn a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory() {
+    const ID: &str = "status::tests::a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Scratch::new("covered-unlink");
+    let [state, decoy] = ["state", "decoy"].map(|name| scratch.path().join(name));
+    for path in [&state, &decoy] {
+        fs::create_dir(path).unwrap();
+        fs::write(path.join(".status.json.staged"), b"a stage a run left").unwrap();
+        fs::write(path.join(SEALED), b"sealed-0").unwrap();
+    }
+    let kept = files(&decoy);
+    let directory = open(&state);
+    let Some(_cover) = covered(directory.as_fd(), &decoy) else {
+        return;
+    };
+    let published = publish(&directory, &json!({ "tick": 2 }), None);
+    let document = b"{\n  \"tick\": 2\n}\n".to_vec();
+    assert_eq!(
+        (
+            published.map_err(|error| error.to_string()),
+            files(&state),
+            files(&decoy)
+        ),
+        (Ok(()), BTreeMap::from([(JSON.to_owned(), document)]), kept),
+        "(a publish with no seal over a left stage and an earlier seal, the held directory's files, the \
+         files of the directory the descriptor's path leads to)"
+    );
+    println!("body ran {ID}");
 }
 
 /// The deploy gate renders its state and reason under their variant names, a gate with no reason writes `null` for

@@ -123,6 +123,7 @@ fn picks_of(view: &ZoneView, moving: &Moves, read: &DiskRecords, due: &[Due]) ->
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        orphaned: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
     let zone = Zone::new(view, &ordered, view.census.as_ref().unwrap(), &context);
@@ -416,7 +417,7 @@ fn the_loop_reads_the_record_of_each_listed_disk_past_a_failed_read() {
     let [garbled, unread, recorded, absent] = volumes.map(named);
     garble(cell.store(), Key::Volume(garbled));
     cell.faults.borrow_mut().unread = Some(Key::Volume(unread));
-    let made = reconciler(cell.store()).provision_for(id(1), recorded, layout());
+    let made = reconciler(cell.store()).provision(id(1), recorded, layout(), Reach::Shared);
     let made = made.unwrap().into_value();
     let directory = cell.fixture.directory();
     let read = cell.zone.disk_records(&directory);
@@ -449,7 +450,7 @@ fn the_create_takes_the_disk_picked_for_an_attached_shard_and_the_next_pick_give
     let mut cell = attached_pair(ticks);
     cell.lose(owner_of(1, 6).get());
     list(&mut cell, &[free, neighbors]);
-    let made = reconciler(cell.store()).provision_for(id(2), neighbors.volume, layout());
+    let made = reconciler(cell.store()).provision(id(2), neighbors.volume, layout(), Reach::Shared);
     made.unwrap();
     let mut survey = cell.tick().0;
     for _ in 1..ticks {

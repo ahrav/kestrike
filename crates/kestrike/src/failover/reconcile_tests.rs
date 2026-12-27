@@ -93,10 +93,14 @@ fn commits(store: &Shared, key: Key) -> usize {
 
 /// Replaces the volume record of `id` with `edit` of it, as another writer.
 fn edit_volume(store: &Shared, id: VolumeId, edit: impl FnOnce(&VolumeRecord) -> VolumeRecord) {
-    let mut other = client(store);
-    let read = other.read::<VolumeRecord>(Key::Volume(id)).unwrap();
-    let next = edit(read.value());
-    other.replace(&read, next).unwrap();
+    let held = store.0.borrow().current(&Key::Volume(id)).cloned().unwrap();
+    let next = edit(&VolumeRecord::decode(&held.value).unwrap());
+    let write = crate::storage::store::Write::Exact {
+        expect: held.version,
+        value: next.encode(),
+    };
+    let written = crate::storage::store::Store::write(&mut store.clone(), &Key::Volume(id), &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
 }
 
 /// `held` with host `h`'s live entry ended in place, as the reconciler's end write leaves it.
@@ -172,19 +176,30 @@ fn attach_for(
     id: VolumeId,
     holder: u64,
 ) -> AttachRecorded {
-    reconciler.provision_for(shard, id, layout()).unwrap();
+    reconciler
+        .provision(shard, id, layout(), crate::failover::records::Reach::Shared)
+        .unwrap();
     reconciler.record_attach(id, host(holder), ERA).unwrap()
 }
 
-/// Provisions `id` through [`Reconciler::provision`], which names no shard on its record, and records its attach to
-/// `holder`: a shard's first volume.
-fn attach_unnamed(
-    reconciler: &mut Reconciler<AsReconciler<Shared>, MemLog>,
-    id: VolumeId,
-    holder: u64,
-) -> AttachRecorded {
-    reconciler.provision(id, layout()).unwrap();
-    reconciler.record_attach(id, host(holder), ERA).unwrap()
+fn attach_unnamed(store: &Shared, id: VolumeId, holder: u64) -> AttachRecorded {
+    provision_unnamed(store, id);
+    reconciler(store)
+        .record_attach(id, host(holder), ERA)
+        .unwrap()
+}
+
+fn provision_unnamed(store: &Shared, id: VolumeId) -> Read<VolumeRecord> {
+    client(store)
+        .create(Key::Volume(id), unnamed(id, layout()))
+        .unwrap()
+}
+
+pub(in crate::failover) fn unnamed(id: VolumeId, layout: Layout) -> VolumeRecord {
+    VolumeRecord {
+        shard: None,
+        ..creation_replay::provisioning(id, layout)
+    }
 }
 
 /// Names `id`, attached to host `holder`, the spare of `shard` by an exact-version write of the shard record, as
@@ -199,12 +214,24 @@ fn name_spare(store: &Shared, shard: Shard, id: VolumeId, holder: u64) {
     writer.replace(&read, next).unwrap();
 }
 
-/// A store holding the shard created from [`empty`] and its active volume, provisioned and attached to the
-/// owner.
+/// `world` returns a store where `OWNER` holds the first volume of the shard from [`empty`].
 fn world() -> Shared {
     let store = Shared::new();
-    provisioner(&store).create_shard(empty()).unwrap();
-    attach_unnamed(&mut reconciler(&store), record().active, OWNER);
+    create_first(&store, empty()).unwrap();
+    reconciler(&store)
+        .record_attach(record().active, host(OWNER), ERA)
+        .unwrap();
+    store
+}
+
+fn create_first(store: &Shared, record: ShardRecord) -> Result<Read<ShardRecord>, ReconcileError> {
+    provisioner(store).create_first(record, layout(), ERA)
+}
+
+fn unnamed_world() -> Shared {
+    let store = Shared::new();
+    provisioner(&store).create_shard_witnessed(empty()).unwrap();
+    attach_unnamed(&store, record().active, OWNER);
     store
 }
 
@@ -391,14 +418,14 @@ fn unknown_outcome_adopts_nothing() {
         let commit = committed(arm);
         let store = Shared::new();
         unknown_then_retry(&store, shard_create(), arm, || {
-            provisioner(&store).create_shard(empty())
+            provisioner(&store).create_shard_witnessed(empty())
         })
         .unwrap();
         assert_eq!(commits(&store, Key::Shard(sid())), 1, "{arm:?}");
         let paged = Shared::new();
         let mut paging = provisioner(&paged);
         unknown_then_retry(&paged, FIRST_PAGE_CREATE, arm, || {
-            paging.create_shard(empty())
+            paging.create_shard_witnessed(empty())
         })
         .unwrap();
         for page in 0..empty().pages.get() {
@@ -411,7 +438,15 @@ fn unknown_outcome_adopts_nothing() {
         assert_eq!(commits(&paged, Key::Shard(sid())), 1, "{arm:?}");
 
         let mut reconciler = reconciler(&store);
-        unknown_then_retry(&store, 0, arm, || reconciler.provision(active, layout())).unwrap();
+        unknown_then_retry(&store, 0, arm, || {
+            reconciler.provision(
+                sid(),
+                active,
+                layout(),
+                crate::failover::records::Reach::Shared,
+            )
+        })
+        .unwrap();
         unknown_then_retry(&store, ATTACH_WRITE, arm, || {
             reconciler.record_attach(active, host(OWNER), ERA)
         })
@@ -498,7 +533,7 @@ fn unknown_outcome_adopts_nothing() {
                 SPARE_REWRITE => 1 + usize::from(committed),
                 _ => 2,
             };
-            assert_eq!((spare, mark), (2 + rewrites, 3), "{arm:?} at {requests}");
+            assert_eq!((spare, mark), (2 + rewrites, 2), "{arm:?} at {requests}");
         }
     }
 }
@@ -540,7 +575,7 @@ fn create_shard_adopts_only_its_own_records() {
     ] {
         store.schedule(Arm::Unavailable);
         assert_eq!(
-            provisioner.create_shard(unclean).map(drop),
+            provisioner.create_shard_witnessed(unclean).map(drop),
             Err(ReconcileError::Unclean)
         );
         assert_eq!(
@@ -553,11 +588,11 @@ fn create_shard_adopts_only_its_own_records() {
     }
     assert_eq!(commits(&store, Key::Page(sid(), 0)), 0);
 
-    provisioner.create_shard(empty()).unwrap();
+    provisioner.create_shard_witnessed(empty()).unwrap();
     bump(&store);
     store.schedule(Arm::Pass);
     store.schedule(Arm::Unavailable);
-    let replay = provisioner.create_shard(empty()).unwrap();
+    let replay = provisioner.create_shard_witnessed(empty()).unwrap();
     assert_eq!(replay.value().attempts, 1);
     assert_eq!(
         client(&store)
@@ -594,7 +629,7 @@ fn create_shard_adopts_only_its_own_records() {
         },
     ] {
         assert_eq!(
-            provisioner.create_shard(other).map(drop),
+            provisioner.create_shard_witnessed(other).map(drop),
             Err(ReconcileError::Conflict),
             "{other:?}"
         );
@@ -615,7 +650,9 @@ fn create_shard_adopts_only_its_own_records() {
         let store = Shared::new();
         client(&store).create(Key::Page(sid(), 1), page).unwrap();
         assert_eq!(
-            self::provisioner(&store).create_shard(empty()).map(drop),
+            self::provisioner(&store)
+                .create_shard_witnessed(empty())
+                .map(drop),
             Err(ReconcileError::Conflict)
         );
         assert_eq!(commits(&store, Key::Shard(sid())), 0);
@@ -627,7 +664,9 @@ fn create_shard_adopts_only_its_own_records() {
         .unwrap();
     host.replace(&read, CoveragePage::default()).unwrap();
     assert_eq!(
-        self::provisioner(&store).create_shard(empty()).map(drop),
+        self::provisioner(&store)
+            .create_shard_witnessed(empty())
+            .map(drop),
         Err(ReconcileError::Conflict),
         "an empty page past its first version was written"
     );
@@ -654,7 +693,10 @@ fn create_shard_race_compares_the_winner() {
             client(&inner).create(Key::Shard(sid()), winner).unwrap();
         });
         let mut provisioner = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
-        assert_eq!(provisioner.create_shard(empty()).map(drop), expected);
+        assert_eq!(
+            provisioner.create_shard_witnessed(empty()).map(drop),
+            expected
+        );
         assert_eq!(commits(&store, Key::Shard(sid())), 1);
         assert_eq!(stored(&store).1, winner);
     }
@@ -667,27 +709,20 @@ fn provision_creates_one_provisioning_record() {
     let store = world();
     let mut reconciler = reconciler(&store);
     let id = vol("vol-0c");
-    let expected = VolumeRecord {
-        volume: id,
-        state: VolumeState::Provisioning,
-        source: CreationSource::Provisioned,
-        lineage: Lineage::None,
-        modification: None,
-        layout: layout(),
-        next: 0,
-        forced: false,
-        fence: 0,
-        pairs: Vec::new(),
-        events: Vec::new(),
-        shard: None,
-    };
+    let expected = creation_replay::provisioning(id, layout());
     assert_eq!(
-        reconciler.provision(id, layout()).unwrap().value(),
+        reconciler
+            .provision(sid(), id, layout(), crate::failover::records::Reach::Shared)
+            .unwrap()
+            .value(),
         &expected
     );
     assert_eq!(stored_volume(&store, id), expected);
     assert_eq!(
-        reconciler.provision(id, layout()).unwrap().value(),
+        reconciler
+            .provision(sid(), id, layout(), crate::failover::records::Reach::Shared)
+            .unwrap()
+            .value(),
         &expected
     );
     let other = Layout {
@@ -695,7 +730,9 @@ fn provision_creates_one_provisioning_record() {
         ..layout()
     };
     assert_eq!(
-        reconciler.provision(id, other).map(drop),
+        reconciler
+            .provision(sid(), id, other, crate::failover::records::Reach::Shared)
+            .map(drop),
         Err(ReconcileError::Conflict)
     );
     assert_eq!(stored_volume(&store, id), expected);
@@ -706,7 +743,9 @@ fn provision_creates_one_provisioning_record() {
         ..layout()
     };
     assert_eq!(
-        reconciler.provision(below, small).map(drop),
+        reconciler
+            .provision(sid(), below, small, crate::failover::records::Reach::Shared)
+            .map(drop),
         Err(ReconcileError::Layout(LayoutRefusal::BelowFloor {
             units: 9,
             floor: 18
@@ -722,7 +761,9 @@ fn record_attach_refuses_another_record() {
     let store = world();
     let mut reconciler = reconciler(&store);
     let id = vol("vol-0c");
-    reconciler.provision(id, layout()).unwrap();
+    reconciler
+        .provision(sid(), id, layout(), crate::failover::records::Reach::Shared)
+        .unwrap();
     reconciler.record_attach(id, host(15), ERA).unwrap();
     let held = stored_volume(&store, id);
     for (holder, era) in [(SPARE, ERA), (15, ERA + 1)] {
@@ -1105,9 +1146,16 @@ fn add_spare_refuses_a_stale_tenure() {
 #[test]
 fn flip_marks_a_provisioning_active_volume() {
     let store = Shared::new();
-    provisioner(&store).create_shard(empty()).unwrap();
+    provisioner(&store).create_shard_witnessed(empty()).unwrap();
     let mut reconciler = reconciler(&store);
-    reconciler.provision(record().active, layout()).unwrap();
+    reconciler
+        .provision(
+            sid(),
+            record().active,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
+        .unwrap();
     let spare = attach(&mut reconciler, vol("vol-0b"), SPARE);
     let target = Target::of(&empty());
     reconciler.add_spare(sid(), target, &spare).unwrap();
@@ -1144,7 +1192,7 @@ type FlipStep = fn(
 /// version (ACTIVATION-FENCE), and names its shard on the active volume it displaces, which it marks active by
 /// one write: the flip makes four reads and three writes, and both stored records are format 4 after it.
 fn assert_a_flip_names_its_shard(flip: FlipStep) {
-    let store = world();
+    let store = unnamed_world();
     let other = extra_shard(&store, 1);
     let flips = [
         (sid(), record().active, vol("vol-0b")),
@@ -1230,6 +1278,7 @@ fn a_flip_writes_the_displaced_record_for_an_earlier_state_or_a_missing_shard_an
     type Edit = fn(&VolumeRecord) -> VolumeRecord;
     let marked: Edit = |held| VolumeRecord {
         state: VolumeState::Active,
+        shard: None,
         ..held.clone()
     };
     let named: Edit = |held| VolumeRecord {
@@ -1285,9 +1334,9 @@ fn a_flip_writes_the_displaced_record_exactly_where_its_next_value_differs_in_ev
     for state in states {
         for shard in [None, Some(sid())] {
             let store = Shared::new();
-            provisioner(&store).create_shard(empty()).unwrap();
+            provisioner(&store).create_shard_witnessed(empty()).unwrap();
             let mut steps = reconciler(&store);
-            steps.provision(active, layout()).unwrap();
+            provision_unnamed(&store, active);
             let spare = attach(&mut steps, vol("vol-0b"), SPARE);
             steps
                 .add_spare(sid(), Target::of(&empty()), &spare)
@@ -1391,7 +1440,7 @@ fn a_flip_refuses_a_volume_by_the_shard_its_record_names(
     let (active, spare) = (record().active, vol("vol-0b"));
     let store = world();
     if foreign == spare {
-        attach_unnamed(&mut reconciler(&store), spare, SPARE);
+        attach_unnamed(&store, spare, SPARE);
     } else {
         attach(&mut reconciler(&store), spare, SPARE);
     }
@@ -1587,7 +1636,7 @@ fn of_two_shards_that_name_one_spare_whose_record_names_no_shard_neither_flips()
     let store = world();
     let other = extra_shard(&store, 1);
     let spare = vol("vol-0b");
-    attach_unnamed(&mut reconciler(&store), spare, SPARE);
+    attach_unnamed(&store, spare, SPARE);
     name_spare(&store, sid(), spare, SPARE);
     name_spare(&store, other, spare, SPARE);
     for (what, shard) in [("shard 7", sid()), ("shard 8", other)] {
@@ -2281,7 +2330,9 @@ fn stale_first_read_refuses_and_a_fresh_retry_converges() {
     let store = world();
     let mut reconciler = reconciler(&store);
     let id = vol("vol-0b");
-    reconciler.provision_for(sid(), id, layout()).unwrap();
+    reconciler
+        .provision(sid(), id, layout(), crate::failover::records::Reach::Shared)
+        .unwrap();
     park(&store, ATTACH_WRITE, Arm::Timeout { commit: true });
     assert_eq!(
         reconciler.record_attach(id, host(SPARE), ERA).map(drop),
@@ -2357,8 +2408,8 @@ fn principal_restrictions() {
 
     let store = Shared::new();
     let mut provisioner = provisioner(&store);
-    provisioner.create_shard(empty()).unwrap();
-    provisioner.create_shard(empty()).unwrap();
+    provisioner.create_shard_witnessed(empty()).unwrap();
+    provisioner.create_shard_witnessed(empty()).unwrap();
     let mut shards = Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap();
     for key in [Key::Standbys(ZONE), Key::Replacement(sid())] {
         assert_eq!(
@@ -2419,15 +2470,37 @@ fn principal_restrictions() {
         ),
         (0, 0)
     );
+    let first = vol("vol-0d");
     assert_eq!(
-        provisioner.provision(vol("vol-0c"), layout()).map(drop),
-        Err(ReconcileError::Store(StoreError::Refused(Refusal::Denied)))
+        provisioner
+            .provision_first(sid(), first, layout(), host(OWNER), ERA)
+            .map(drop),
+        Ok(()),
+        "the provisioning principal's conditional create of a volume record"
     );
-    assert_eq!(commits(&store, Key::Volume(vol("vol-0c"))), 0);
+    let rewrite = crate::storage::store::Write::Exact {
+        expect: crate::storage::store::Version::FIRST,
+        value: stored_volume(&store, first).encode(),
+    };
+    assert_eq!(
+        crate::storage::store::Store::write(
+            &mut AsProvisioner(store.clone()),
+            &Key::Volume(first),
+            &rewrite
+        ),
+        Outcome::NotCommitted(Refusal::Denied)
+    );
+    assert_eq!(
+        provisioner
+            .read::<VolumeRecord>(Key::Volume(first))
+            .map(drop),
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(commits(&store, Key::Volume(first)), 1);
 
     let fresh = Shared::new();
     assert_eq!(
-        reconciler(&fresh).create_shard(empty()).map(drop),
+        reconciler(&fresh).create_shard_witnessed(empty()).map(drop),
         Err(ReconcileError::Store(StoreError::Refused(Refusal::Denied))),
         "the long-running principal creates no shard's pages"
     );
@@ -2818,7 +2891,9 @@ fn a_page_zero_fence_of_the_exhausted_generation_records_no_standby() {
         generation: last,
         ..empty()
     };
-    provisioner(&store).create_shard(exhausted).unwrap();
+    provisioner(&store)
+        .create_shard_witnessed(exhausted)
+        .unwrap();
     attach(&mut reconciler(&store), active, OWNER);
     edit_volume(&store, active, |held| {
         held.enroll(
@@ -3250,7 +3325,7 @@ fn a_standby_attach_conflicts_before_any_write_once_no_sequence_number_is_left()
         held.events[0].seq = next - 1;
         held.pairs[0].attach = next - 1;
         let store = Shared::new();
-        provisioner(&store).create_shard(empty()).unwrap();
+        provisioner(&store).create_shard_witnessed(empty()).unwrap();
         client(&store)
             .create(Key::Volume(held.volume), held)
             .unwrap();
@@ -3432,7 +3507,7 @@ fn a_derived_key_a_recorded_pair_holds_opens_no_attach() {
     assert_eq!(held.next, 1);
     held.pairs[0].pair.key = ReservationKey::decode((1 << 32) | 2).unwrap();
     let store = Shared::new();
-    provisioner(&store).create_shard(empty()).unwrap();
+    provisioner(&store).create_shard_witnessed(empty()).unwrap();
     client(&store)
         .create(Key::Volume(active), held.clone())
         .unwrap();
@@ -4020,8 +4095,6 @@ fn a_standby_pair_pinned_under_a_retained_key_replays_under_that_key() {
     assert_eq!(commits(&store, Key::Volume(active)), before);
 }
 
-/// Provisioning, the attach record and the owner's enrollment store format 2; a standby's attach entry binds its
-/// instance (BIND-AT-ATTACH), which only format 3 expresses, so the record is format 3 from that write on.
 #[test]
 fn the_provisioning_writers_store_format_2_and_a_bound_standby_format_3() {
     use crate::failover::evidence_tests::pair;
@@ -4030,8 +4103,8 @@ fn the_provisioning_writers_store_format_2_and_a_bound_standby_format_3() {
     let gate = StandbyGate::qualified();
     let active = record().active;
     let store = Shared::new();
-    provisioner(&store).create_shard(empty()).unwrap();
-    reconciler(&store).provision(active, layout()).unwrap();
+    provisioner(&store).create_shard_witnessed(empty()).unwrap();
+    provision_unnamed(&store, active);
     assert_eq!(stored_format(&store, active), 2, "provisioned");
     reconciler(&store)
         .record_attach(active, host(OWNER), ERA)
@@ -4079,8 +4152,8 @@ fn a_stored_format_2_volume_takes_a_format_3_successor() {
     let active = record().active;
     let seeded = || {
         let store = Shared::new();
-        provisioner(&store).create_shard(empty()).unwrap();
-        reconciler(&store).provision(active, layout()).unwrap();
+        provisioner(&store).create_shard_witnessed(empty()).unwrap();
+        provision_unnamed(&store, active);
         reconciler(&store)
             .record_attach(active, host(OWNER), ERA)
             .unwrap();
@@ -4131,8 +4204,8 @@ fn a_stored_volume_that_names_a_shard_keeps_it_through_this_build_s_writers() {
     use crate::failover::records::SuccessorRule;
     let active = record().active;
     let store = Shared::new();
-    provisioner(&store).create_shard(empty()).unwrap();
-    reconciler(&store).provision(active, layout()).unwrap();
+    provisioner(&store).create_shard_witnessed(empty()).unwrap();
+    provision_unnamed(&store, active);
     assert_eq!(
         (
             stored_format(&store, active),
@@ -4741,7 +4814,7 @@ fn the_standby_gate_refuses_store_failures_and_unserved_volumes() {
     let held = stored_volume(&attached, active);
     for (name, edit) in rows {
         let store = Shared::new();
-        provisioner(&store).create_shard(empty()).unwrap();
+        provisioner(&store).create_shard_witnessed(empty()).unwrap();
         client(&store)
             .create(Key::Volume(active), edit(&held))
             .unwrap();
@@ -5147,6 +5220,7 @@ fn a_designation_names_an_enrolled_standby_and_replaces_it() {
     // A retained format-2 record: the standby's attach and enrollment, then the owner's detach, each format 2.
     let detached = activated();
     bump(&detached);
+    name_the_active_volume(&detached, None);
     edit_volume(&detached, active, |held| {
         let mut next = held.clone();
         next.push(EventKind::Attach, host(first), ERA);
@@ -6105,7 +6179,7 @@ fn a_designation_replay_refuses_a_volume_that_no_longer_serves() {
 fn extra_shard(store: &Shared, n: u32) -> crate::net::ownership::Shard {
     let other = crate::net::ownership::Shard::new(sid().get() + n).unwrap();
     let active = vol(&format!("vol-0d{n}"));
-    attach_unnamed(&mut reconciler(store), active, OWNER);
+    attach_unnamed(store, active, OWNER);
     let created = ShardRecord {
         shard: other,
         active,
@@ -6423,7 +6497,12 @@ fn conflicted_world() -> Shared {
     bump(&conflicted);
     let replacement = vol("vol-0c0");
     reconciler(&conflicted)
-        .provision(replacement, layout())
+        .provision(
+            sid(),
+            replacement,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
         .unwrap();
     edit_volume(&conflicted, replacement, |held| {
         let mut next = VolumeRecord {
@@ -6634,7 +6713,12 @@ fn a_failed_create_raises_the_attempt_and_the_next_token_creates_the_volume() {
 
     let stray = vol("vol-0e");
     reconciler(&store)
-        .provision_for(sid(), stray, layout())
+        .provision(
+            sid(),
+            stray,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
         .unwrap();
     let before = stored_receipt(&store);
     let earlier = Receipt {
@@ -6731,7 +6815,7 @@ fn a_loss_at_the_last_generation_refuses_exhausted() {
         generation: ShardGeneration::new(u64::from(u32::MAX - 1)).unwrap(),
         ..empty()
     };
-    provisioner(&store).create_shard(last).unwrap();
+    provisioner(&store).create_shard_witnessed(last).unwrap();
     attach(&mut reconciler(&store), record().active, OWNER);
     bump(&store);
     for others in [0, 1] {
@@ -6938,7 +7022,12 @@ fn the_last_attempt_refuses_another() {
             .map(drop),
             _ => {
                 reconciler(&store)
-                    .provision_for(sid(), vol("vol-0c0"), layout())
+                    .provision(
+                        sid(),
+                        vol("vol-0c0"),
+                        layout(),
+                        crate::failover::records::Reach::Shared,
+                    )
                     .unwrap();
                 let witness = retired(&store, vol("vol-0c0"));
                 reconciler(&store)
@@ -7091,9 +7180,15 @@ fn a_stored_volume_of_five_delta_blocks_is_read_and_its_loss_starts_and_creates_
         ..layout()
     };
     let store = Shared::new();
-    provisioner(&store).create_shard(empty()).unwrap();
+    provisioner(&store).create_shard_witnessed(empty()).unwrap();
     let mut step = reconciler(&store);
-    step.provision(record().active, narrow).unwrap();
+    step.provision(
+        sid(),
+        record().active,
+        narrow,
+        crate::failover::records::Reach::Shared,
+    )
+    .unwrap();
     step.record_attach(record().active, host(OWNER), ERA)
         .unwrap();
     let active = Key::Volume(record().active);
@@ -8100,8 +8195,7 @@ fn assert_a_create_names_its_receipt_s_shard(create: CreateStep) {
     );
 }
 
-/// A create under a shard's replacement receipt names the receipt's shard on the volume record it creates, and two
-/// shards' creates name each its own shard. `provision`, which takes no shard, names none and stores format 2.
+/// For each of two shards' replacement receipts, the new volume record names the receipt's shard.
 #[test]
 fn a_create_under_a_receipt_names_the_receipt_s_shard_on_its_volume() {
     assert_a_create_names_its_receipt_s_shard(|store, shard, provider| {
@@ -8111,14 +8205,21 @@ fn a_create_under_a_receipt_names_the_receipt_s_shard_on_its_volume() {
     });
     let store = world();
     let first = vol("vol-0e");
-    let provisioned = reconciler(&store).provision(first, layout()).unwrap();
-    assert_eq!(provisioned.value().shard, None);
+    let provisioned = reconciler(&store)
+        .provision(
+            sid(),
+            first,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
+        .unwrap();
+    assert_eq!(provisioned.value().shard, Some(sid()));
     assert_eq!(
         (
             stored_volume(&store, first).shard,
             stored_format(&store, first)
         ),
-        (None, 2),
+        (Some(sid()), 4),
         "a volume provisioned under no receipt"
     );
 }
@@ -8138,7 +8239,9 @@ fn negative_control_a_create_that_names_no_shard_fails_the_naming_check() {
         let issued = writer.replace(&open, issue).unwrap();
         let (token, layout) = (issued.value().token(), issued.value().layout);
         let volume = provider.create(&token, layout).unwrap();
-        let record = reconciler(store).provision(volume, layout).unwrap();
+        let record = client(store)
+            .create(Key::Volume(volume), unnamed(volume, layout))
+            .unwrap();
         let created = Receipt {
             phase: Phase::Created(volume),
             ..issued.value().clone()
@@ -8180,7 +8283,7 @@ fn issued_world() -> (Shared, Provisioner) {
 fn a_create_s_retry_names_the_shard_on_the_record_another_create_left_without_one() {
     let (store, mut provider) = issued_world();
     let made = first_created();
-    let unnamed = reconciler(&store).provision(made, layout()).unwrap();
+    let unnamed = provision_unnamed(&store, made);
     assert_eq!(
         (unnamed.value().shard, stored_format(&store, made)),
         (None, 2),
@@ -8210,7 +8313,7 @@ fn a_create_s_retry_names_the_shard_on_the_record_another_create_left_without_on
 fn a_create_s_retry_refuses_a_record_that_differs_by_more_than_a_missing_shard() {
     let made = first_created();
     let other = crate::net::ownership::Shard::new(sid().get() + 1);
-    let created = creation_replay::provisioning;
+    let created = unnamed;
     let attached = {
         let mut next = VolumeRecord {
             state: VolumeState::Fresh,
@@ -8258,13 +8361,8 @@ fn a_create_s_retry_refuses_a_record_that_differs_by_more_than_a_missing_shard()
     }
 }
 
-/// A create that names no shard refuses the record a create under a receipt named. The record stands as that
-/// create stored it, naming the receipt's shard, while the receipt still reads issued: the create stopped short of
-/// the receipt's volume write. `provision`, the volume write of a create that names none, refuses `Conflict` on
-/// every repeat and changes neither record. The create under the receipt then takes the record as its own with no
-/// further volume write and records the volume in the receipt.
 #[test]
-fn a_create_that_names_no_shard_refuses_the_record_a_create_under_a_receipt_named() {
+fn a_create_that_names_another_shard_refuses_the_record_a_create_under_a_receipt_named() {
     let (store, mut provider) = issued_world();
     let made = first_created();
     let named = VolumeRecord {
@@ -8274,11 +8372,19 @@ fn a_create_that_names_no_shard_refuses_the_record_a_create_under_a_receipt_name
     let wrote = client(&store).create(Key::Volume(made), named.clone());
     assert_eq!(wrote.map(drop), Ok(()));
     assert_eq!(stored_format(&store, made), 4);
+    let other = second_shard(&store);
     for repeat in 0..2 {
         assert_eq!(
-            reconciler(&store).provision(made, layout()).map(drop),
+            reconciler(&store)
+                .provision(
+                    other,
+                    made,
+                    layout(),
+                    crate::failover::records::Reach::Shared
+                )
+                .map(drop),
             Err(ReconcileError::Conflict),
-            "a create that names no shard, repeat {repeat}"
+            "a create that names another shard, repeat {repeat}"
         );
         assert_eq!(stored_receipt(&store).phase, Phase::Issued);
         assert_eq!(stored_volume(&store, made), named);
@@ -8302,7 +8408,7 @@ fn a_create_that_names_no_shard_refuses_the_record_a_create_under_a_receipt_name
 fn a_create_over_a_receipt_that_records_its_volume_names_no_shard_on_the_stored_record() {
     let (store, mut provider) = issued_world();
     let made = first_created();
-    let unnamed = reconciler(&store).provision(made, layout()).unwrap();
+    let unnamed = provision_unnamed(&store, made);
     let mut writer = client(&store);
     let issued = writer.read::<Receipt>(Key::Replacement(sid())).unwrap();
     let created = Receipt {
@@ -9019,7 +9125,7 @@ fn retire_spare_refuses_a_volume_in_no_role_whose_record_names_another_shard() {
 /// before any write named the volume: the receipt does not stand in for the name. A volume provisioned with shard
 /// 7 named on its record retires under shard 7.
 fn a_retirement_refuses_a_volume_whose_record_names_no_shard(step: RetireStep) {
-    let store = world();
+    let store = unnamed_world();
     let other = second_shard(&store);
     let active = record().active;
     let held = stored_volume(&store, active);
@@ -9038,7 +9144,7 @@ fn a_retirement_refuses_a_volume_whose_record_names_no_shard(step: RetireStep) {
     );
 
     let stray = vol("vol-0c");
-    attach_unnamed(&mut reconciler(&store), stray, SPARE);
+    attach_unnamed(&store, stray, SPARE);
     refuses_a_foreign_volume(
         "a volume no shard record names",
         &store,
@@ -9102,7 +9208,7 @@ fn a_retirement_refuses_a_retired_volume_whose_record_does_not_name_the_shard(st
         let other = second_shard(&store);
         let (named, unnamed) = (vol("vol-0c"), vol("vol-0e"));
         attach(&mut reconciler(&store), named, SPARE);
-        attach_unnamed(&mut reconciler(&store), unnamed, SPARE);
+        attach_unnamed(&store, unnamed, SPARE);
         for volume in [named, unnamed] {
             edit_volume(&store, volume, |held| VolumeRecord {
                 state,
@@ -9178,7 +9284,7 @@ fn retire_refuses_a_retired_spare_whose_record_names_no_shard() {
     let store = world();
     let other = second_shard(&store);
     let spare = vol("vol-0b");
-    attach_unnamed(&mut reconciler(&store), spare, SPARE);
+    attach_unnamed(&store, spare, SPARE);
     name_spare(&store, sid(), spare, SPARE);
     edit_volume(&store, spare, |held| VolumeRecord {
         state: VolumeState::Retired,
@@ -9201,7 +9307,7 @@ fn retire_spare_refuses_a_spare_whose_record_names_no_shard() {
     let store = world();
     let other = second_shard(&store);
     let spare = vol("vol-0b");
-    attach_unnamed(&mut reconciler(&store), spare, SPARE);
+    attach_unnamed(&store, spare, SPARE);
     name_spare(&store, sid(), spare, SPARE);
     let stale = Target::of(&stored(&store).1);
     bump(&store);
@@ -9240,7 +9346,7 @@ fn retire_spare_refuses_a_spare_whose_record_names_no_shard() {
 /// its spare slot.
 fn a_spare_removal_refuses_a_first_volume_that_another_shard_names_spare(step: RetireStep) {
     for holder in [OWNER, SPARE] {
-        let store = world();
+        let store = unnamed_world();
         let other = second_shard(&store);
         let first = record().active;
         name_spare(&store, other, first, holder);
@@ -9315,7 +9421,7 @@ const FAILING_FLIPS: [FailingFlip; 3] = [
 #[test]
 fn a_flip_leaves_no_name_on_another_shard_s_first_volume_and_the_removal_refuses_it() {
     for (what, fault) in FAILING_FLIPS {
-        let store = world();
+        let store = unnamed_world();
         let other = extra_shard(&store, 1);
         let first = record().active;
         name_spare(&store, other, first, OWNER);
@@ -9474,7 +9580,7 @@ const REMOVE_A_SPARE_THAT_NAMES_NO_SHARD: RetireStep = |mut writer, shard, volum
 #[should_panic(expected = "shard 7's first volume as shard 8's spare: the step's result")]
 fn negative_control_a_spare_removal_that_passes_no_name_retires_another_shard_s_first_volume() {
     for holder in [OWNER, SPARE] {
-        let store = world();
+        let store = unnamed_world();
         let other = second_shard(&store);
         let first = record().active;
         name_spare(&store, other, first, holder);
@@ -9503,7 +9609,7 @@ fn retire_spare_clears_a_retired_spare_whatever_shard_its_record_names() {
         let store = world();
         let other = second_shard(&store);
         let (unnamed, named) = (vol("vol-0b"), vol("vol-0c"));
-        attach_unnamed(&mut reconciler(&store), unnamed, SPARE);
+        attach_unnamed(&store, unnamed, SPARE);
         attach(&mut reconciler(&store), named, SPARE);
         for volume in [unnamed, named] {
             edit_volume(&store, volume, |held| VolumeRecord {
@@ -9556,7 +9662,7 @@ fn retire_spare_clears_a_retired_spare_whatever_shard_its_record_names() {
 fn a_retired_unnamed_spare_s_settling_write_is_not_replayed_after_a_lost_reply() {
     let store = world();
     let spare = vol("vol-0b");
-    attach_unnamed(&mut reconciler(&store), spare, SPARE);
+    attach_unnamed(&store, spare, SPARE);
     edit_volume(&store, spare, |held| VolumeRecord {
         state: VolumeState::Retired,
         ..held.clone()
@@ -9872,7 +9978,7 @@ fn a_naming_refuses_a_volume_whose_record_names_no_shard(step: NameStep) {
     );
 
     let stray = (vol("vol-0c"), SPARE);
-    let attached = attach_unnamed(&mut reconciler(&store), stray.0, stray.1);
+    let attached = attach_unnamed(&store, stray.0, stray.1);
     refuses_to_name_a_foreign_volume(
         "a volume no shard record names",
         &store,
@@ -9950,7 +10056,7 @@ fn add_spare_returns_a_shard_record_that_already_names_the_spare_whatever_shard_
     for (what, shard) in [("no shard", None), ("another shard", other)] {
         let store = world();
         let spare = (vol("vol-0b"), SPARE);
-        let attached = attach_unnamed(&mut reconciler(&store), spare.0, spare.1);
+        let attached = attach_unnamed(&store, spare.0, spare.1);
         edit_volume(&store, spare.0, |held| VolumeRecord {
             shard,
             ..held.clone()
@@ -10024,6 +10130,209 @@ fn two_shards_cannot_both_name_and_activate_one_volume() {
         "shard 8's record stands as it was, and names the volume in no role"
     );
     assert_eq!(stored_volume(&store, spare).shard, Some(sid()));
+}
+
+/// Creating shard 8 with shard 7's active volume, under another host, preserves shard 7's ownership. `flip_for`
+/// under shard 8 returns `ForeignVolume` and `retire` returns `Named`. The volume record still names shard 7 and
+/// keeps its value, shard 7's poll continues, and shard 7's flip commits.
+#[test]
+fn a_shard_created_over_another_shard_s_first_volume_takes_nothing_from_it_through_its_flip() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::poll::{Holder, Reads, Verdict, fresh};
+    use crate::failover::poll_tests::{listed, owner, polled};
+    let other = Shard::new(sid().get() + 1).unwrap();
+    let first = record().active;
+    let serving = owner();
+    let second_owner = Holder {
+        volume: first,
+        host: host(SPARE),
+        instance: InstanceId::new("i-0aaaaaaaaaaaaaaa0").unwrap(),
+    };
+    let store = world();
+    let mut reconciler = reconciler(&store);
+    bump(&store);
+    let created = ShardRecord {
+        shard: other,
+        active: first,
+        owner: host(SPARE),
+        ..empty()
+    };
+    client(&store).create_shard(created).unwrap();
+    let provisioned = stored_volume(&store, first);
+    let both = listed(&[serving.instance.as_str(), second_owner.instance.as_str()]);
+    let second = stored_shard(&store, other);
+    let asked = fresh(
+        &second_owner,
+        &Reads {
+            shard: Some(&second),
+            volume: Some(&provisioned),
+            listed: Some(&both),
+            peers: &[],
+        },
+    );
+    let Verdict::Retire(request) = asked else {
+        panic!("the fresh checks of shard 8's owner answered {asked:?}");
+    };
+    assert!(
+        matches!(request.trigger(), Trigger::Attachment(Mismatch::Foreign(_))),
+        "{:?}",
+        request.trigger()
+    );
+    let spare = attach_for(&mut reconciler, other, vol("vol-0e"), SPARE);
+    reconciler
+        .add_spare(other, Target::of(&second), &spare)
+        .unwrap();
+    let flipped = reconciler
+        .flip_for(&OperatorRelease::diagnosed(), other, &request)
+        .map(|flip| matches!(flip, Flip::Flipped(_)));
+    let retired = reconciler.retire(other, first).map(drop);
+    assert_eq!(
+        (flipped, retired),
+        (
+            Err(ReconcileError::ForeignVolume),
+            Err(ReconcileError::Named)
+        ),
+        "shard 8's flip and retirement"
+    );
+    let displaced = stored_volume(&store, first);
+    assert_eq!(
+        (displaced.shard, &displaced),
+        (Some(sid()), &provisioned),
+        "the volume record names shard 7 and takes no write"
+    );
+    let tenure = stored_shard(&store, sid());
+    let own = listed(&[serving.instance.as_str()]);
+    let verdict = polled(
+        &serving,
+        Target::of(&tenure),
+        Ok(()),
+        &Reads {
+            shard: Some(&tenure),
+            volume: Some(&displaced),
+            listed: Some(&own),
+            peers: &[],
+        },
+    );
+    assert_eq!(verdict, Verdict::Continue, "shard 7's poll");
+    let mine = attach(&mut reconciler, vol("vol-0b"), 21);
+    reconciler
+        .add_spare(sid(), Target::of(&tenure), &mine)
+        .unwrap();
+    let own_flip = reconciler
+        .flip(&StandbyGate::qualified(), sid(), Target::of(&tenure))
+        .map(|flip| matches!(flip, Flip::Flipped(_)));
+    assert_eq!(
+        (own_flip, stored_shard(&store, sid()).active),
+        (Ok(true), vol("vol-0b")),
+        "shard 7's own flip"
+    );
+}
+
+#[test]
+fn the_operator_s_naming_names_an_unnamed_active_volume_under_the_one_shard_that_names_it() {
+    use crate::failover::poll::{Reads, Verdict, fresh};
+    use crate::failover::poll_tests::{listed, owner};
+    let release = OperatorRelease::diagnosed();
+    let store = unnamed_world();
+    let other = second_shard(&store);
+    let first = record().active;
+    let unnamed = stored_volume(&store, first);
+    let key = Key::Volume(first);
+    let holder = owner();
+    let own = listed(&[holder.instance.as_str()]);
+    let tenure = stored_shard(&store, sid());
+    let judged = |volume: &VolumeRecord| {
+        let reads = Reads {
+            shard: Some(&tenure),
+            volume: Some(volume),
+            listed: Some(&own),
+            peers: &[],
+        };
+        fresh(&holder, &reads)
+    };
+    let mut reconciler = reconciler(&store);
+    assert_eq!((unnamed.shard, judged(&unnamed)), (None, Verdict::Deposed));
+    assert_eq!(
+        reconciler.name_active(&release, other, first).map(drop),
+        Err(ReconcileError::Conflict),
+        "a shard whose record names another active volume"
+    );
+    assert_eq!(
+        (stored_volume(&store, first), commits(&store, key)),
+        (unnamed.clone(), 2),
+        "the refusal writes nothing"
+    );
+    let named = VolumeRecord {
+        shard: Some(sid()),
+        ..unnamed
+    };
+    for repeat in 0..2 {
+        let returned = reconciler.name_active(&release, sid(), first);
+        assert_eq!(
+            returned.map(Read::into_value),
+            Ok(named.clone()),
+            "repeat {repeat}"
+        );
+        assert_eq!(
+            (stored_volume(&store, first), commits(&store, key)),
+            (named.clone(), 3),
+            "repeat {repeat}: one naming write"
+        );
+    }
+    assert_eq!(judged(&named), Verdict::Continue);
+    let twice = ShardRecord {
+        shard: Shard::new(other.get() + 1).unwrap(),
+        ..empty()
+    };
+    client(&store).create_shard(twice).unwrap();
+    assert_eq!(
+        reconciler
+            .name_active(&release, twice.shard, first)
+            .map(drop),
+        Err(ReconcileError::ForeignVolume),
+        "a second shard record that names the volume active"
+    );
+    assert_eq!(
+        (stored_volume(&store, first), commits(&store, key)),
+        (named, 3)
+    );
+}
+
+#[test]
+fn the_record_a_cut_create_left_retires_under_the_shard_it_names_and_is_taken_by_no_create() {
+    let store = Shared::new();
+    let left = vol("vol-0c");
+    let cut = provisioner(&store).provision_first(sid(), left, layout(), host(OWNER), ERA);
+    assert_eq!(cut.map(drop), Ok(()), "the cut create's volume record");
+    assert_eq!(
+        reconciler(&store).retire(sid(), left).map(drop),
+        Err(ReconcileError::Store(StoreError::Absent)),
+        "ahead of the shard record"
+    );
+    create_first(&store, empty()).unwrap();
+    let other = second_shard(&store);
+    let stood = stored_volume(&store, left);
+    assert_eq!(
+        reconciler(&store).retire(other, left).map(drop),
+        Err(ReconcileError::ForeignVolume),
+        "under another shard"
+    );
+    assert_eq!(
+        (stored_volume(&store, left), stored(&store).1.active),
+        (stood.clone(), record().active),
+        "the record stands, and the shard stands on another volume"
+    );
+    reconciler(&store).retire(sid(), left).unwrap();
+    let retired = VolumeRecord {
+        state: VolumeState::Retired,
+        ..stood
+    };
+    assert_eq!(stored_volume(&store, left), retired);
+    for shard in [sid(), other] {
+        let taken = provisioner(&store).provision_first(shard, left, layout(), host(OWNER), ERA);
+        assert_eq!(taken.map(drop), Err(ReconcileError::Conflict), "{shard:?}");
+    }
+    assert_eq!(stored_volume(&store, left), retired);
 }
 
 /// The retry of `create_replacement` over an issued receipt: receipt read, shard read, provider call, the volume
@@ -10155,7 +10464,12 @@ fn a_retirement_passes_a_receipt_that_does_not_read_issued(step: RetireStep) {
     let absent = || {
         let store = world();
         let volume = vol("vol-0c");
-        let made = reconciler(&store).provision_for(sid(), volume, layout());
+        let made = reconciler(&store).provision(
+            sid(),
+            volume,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        );
         assert_eq!(made.map(drop), Ok(()));
         assert_eq!(commits(&store, Key::Replacement(sid())), 0);
         (store, None)
@@ -10298,7 +10612,7 @@ fn a_retirement_refuses_an_issued_create_s_volume_that_names_no_shard(step: Reti
     let (store, mut provider) = issued_world();
     let other = second_shard(&store);
     let made = first_created();
-    reconciler(&store).provision(made, layout()).unwrap();
+    provision_unnamed(&store, made);
     assert_eq!(stored_receipt(&store).phase, Phase::Issued);
     refuses_a_foreign_volume(
         "the volume of an issued create that names no shard",
@@ -10496,11 +10810,6 @@ fn owner_peer() -> [crate::failover::attachments::Peer; 1] {
     }]
 }
 
-/// BIND-AT-ATTACH: a standby's attach entry takes `seq = next` and the host's instance, the owner's live entry,
-/// recorded without one, gains its instance in the same write, and the record is format 3; a retry writes nothing
-/// and returns the witness, and a retry under another instance conflicts. The owner's poll, with no caller-bound
-/// peer, then continues over a listing that shows the standby's instance. Control: the same entry recorded without
-/// its instance retires that poll on the standby's listed attachment.
 #[test]
 fn a_standby_attach_entry_binds_its_instance_and_the_owners() {
     use crate::failover::poll::{Holder, Reads, Verdict, poll};
@@ -10567,7 +10876,7 @@ fn a_standby_attach_entry_binds_its_instance_and_the_owners() {
         )
     );
     assert_eq!(after.events[0].instance, Some(owner[0].instance));
-    assert_eq!(stored_format(&store, active), 3);
+    assert_eq!(stored_format(&store, active), 4);
     let written = commits(&store, Key::Volume(active));
     assert!(
         reconciler(&store)
@@ -11050,7 +11359,7 @@ fn a_standby_attach_at_the_cap_sheds_its_own_gone_entry_behind_its_mark_ahead_of
 /// `E = 1`.
 fn seeded_with(held: VolumeRecord) -> Shared {
     let store = Shared::new();
-    provisioner(&store).create_shard(empty()).unwrap();
+    provisioner(&store).create_shard_witnessed(empty()).unwrap();
     client(&store)
         .create(Key::Volume(held.volume), held)
         .unwrap();
@@ -12317,6 +12626,7 @@ fn a_host_whose_latest_event_is_a_detach_or_force_detach_takes_no_new_entry() {
     let (paired, unpaired, forced) = (SPARE + 1, SPARE + 2, SPARE + 3);
     let store = activated();
     bump(&store);
+    name_the_active_volume(&store, None);
     edit_volume(&store, active, |held| {
         let mut next = held.clone();
         next.push(EventKind::Attach, host(paired), ERA);
@@ -15584,7 +15894,7 @@ fn names_on_the_active_volume() -> [(Option<Shard>, bool); 3] {
 /// Names `named` on the stored record of the active volume, as another writer does; `None` writes nothing. The
 /// stored record then names `named`.
 fn name_the_active_volume(store: &Shared, named: Option<Shard>) {
-    if named.is_some() {
+    if stored_volume(store, record().active).shard != named {
         edit_volume(store, record().active, |held| VolumeRecord {
             shard: named,
             ..held.clone()

@@ -157,8 +157,15 @@ impl Fixture {
                 spare: None,
                 ..record()
             };
-            provisioner.create_shard(created).unwrap();
-            reconciler.provision(volume(shard), layout()).unwrap();
+            provisioner.create_shard_witnessed(created).unwrap();
+            reconciler
+                .provision(
+                    id(shard),
+                    volume(shard),
+                    layout(),
+                    crate::failover::records::Reach::Shared,
+                )
+                .unwrap();
             let attached = reconciler.record_attach(volume(shard), created.owner, ERA);
             attached.unwrap();
             let read = owner
@@ -369,7 +376,14 @@ impl Fixture {
     pub(crate) fn spare(&mut self) -> VolumeId {
         let spare = VolumeId::new("vol-0f").unwrap();
         let mut reconciler = reconciler(&self.store);
-        reconciler.provision_for(id(2), spare, layout()).unwrap();
+        reconciler
+            .provision(
+                id(2),
+                spare,
+                layout(),
+                crate::failover::records::Reach::Shared,
+            )
+            .unwrap();
         let attached = reconciler.record_attach(spare, host(1), ERA).unwrap();
         let held = owner(&self.store).read::<ShardRecord>(Key::Shard(id(2)));
         let target = Target::of(held.unwrap().value());
@@ -409,7 +423,7 @@ fn records(observation: &Observation, at: usize) -> &ShardRecords {
     records.unwrap().as_ref().unwrap()
 }
 
-fn verdict(observation: &Observation, number: u64) -> HostEvidence {
+pub(super) fn verdict(observation: &Observation, number: u64) -> HostEvidence {
     let hosts = &zone(observation).hosts;
     let view = hosts.iter().find(|view| view.entry.host == host(number));
     view.unwrap().verdict
@@ -879,10 +893,15 @@ fn a_report_entry_counts_for_a_shard_only_at_the_shard_records_tenure() {
     };
     let open = Client::open(AsProvisioner(fixture.store.clone()), MemLog::default());
     Reconciler::new(open.unwrap())
-        .create_shard(unbumped)
+        .create_shard_witnessed(unbumped)
         .unwrap();
     reconciler(&fixture.store)
-        .provision(volume(4), layout())
+        .provision(
+            id(4),
+            volume(4),
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
         .unwrap();
     fixture.shards = 4;
     let generation = record().generation.get();
@@ -1568,7 +1587,7 @@ fn an_absent_active_volume_record_fails_its_shard() {
         ..record()
     };
     Reconciler::new(open.unwrap())
-        .create_shard(created)
+        .create_shard_witnessed(created)
         .unwrap();
     fixture.shards = 3;
     let observation = fixture.observe(START);

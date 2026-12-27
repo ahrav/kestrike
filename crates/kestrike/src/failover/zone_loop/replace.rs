@@ -510,7 +510,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if !lost || (others == 0 && !admitted) {
                 return (Verdict::Wait(Reason::Unconfirmed), None);
             }
-            return self.decide(gate, (shard, &record), others, (budget, &*effects));
+            let shards = tick.view.directory.shards();
+            let Some(listed) = shards.iter().find(|entry| entry.shard == shard) else {
+                return (Verdict::Wait(Reason::Unreported), None);
+            };
+            let layout = listed.layout;
+            return self.decide(gate, (shard, &record), others, layout, (budget, &*effects));
         };
         if !next_generation(&record, &receipt) {
             return (self.conflicted(), None);
@@ -1082,6 +1087,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (shard, record): (Shard, &ShardRecord),
         others: usize,
+        layout: Layout,
         (budget, provider): (&mut Budget<'_>, &impl Provider),
     ) -> (Verdict, Option<Replaced>) {
         if !budget.spend_write() && others == 0 {
@@ -1089,7 +1095,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let evidence = (record.active, Health::Lost);
         let decision = decide(record, evidence, others);
-        let layout = self.bounds.config().replacement;
         let started = (self.reconciler).replacement(gate, shard, evidence, others, layout);
         if let Ok(Some(read)) = &started {
             self.keep_refusal(shard, read.value(), provider);
