@@ -1178,16 +1178,22 @@ A tick makes at most 16 second sends (`RESENDS_A_TICK` in
 reads, the restart read and the lookups among them. Behind the sixteenth,
 a lost read fails at its first send. The count bounds what the loop adds
 to a store that fails widely: 16 requests a tick, 0.5 % of the 3,001 reads
-of 1,000 shards. Their time has a bound of its own. The loop reads the
-run's clock ahead of the census read, of each shard's records, of the
-lookups and of the restart read, and adds up the time between two such
-readings among whose reads it made a second send, and once that sum
-reaches half of `tick_us` the tick makes no further second send
-(`ZoneLoop::clocked`). Where each lost read runs to its deadline of 1 s
-at both sends, a tick of 10 s makes three second sends, since the third
-shard brings the sum to 6 s, where the count alone allowed 16 s. A read
-that is lost at once adds the time of its shard's few reads to the sum,
-so the bound is met by reads that run long and not by the tick's length.
+of 1,000 shards. Their time has a bound of its own. The loop charges each
+second send with its own time, the run's clock read ahead of that send
+and behind it, and tests the sum ahead of each second send, in every read
+of the tick: the census, the shards' records, the lookups, the count of
+unnamed volumes, the restart read and the disk sweep. A lost read that
+finds the sum at half of `tick_us` or more fails at its first send
+(`Resends` in `crates/kestrike/src/storage/store/client.rs`,
+`ZoneLoop::resending` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`). Where each lost read
+runs to its deadline of 1 s at both sends, a tick of 10 s makes five
+second sends: they start with 0 s to 4 s of second sends behind them, and
+the sixth lost read finds 5 s, where the count alone allowed 16 s. The
+bound holds the second sends' own time: a first send, an answered read
+and a listing leave the sum as it is, so a tick whose first sends alone
+run long still runs over, and a run that gives no reading of its clock is
+bound by the count alone.
 The second sends run inside the tick: its duration, its overrun line and
 its marks of progress hold them, and an overrun line ends with their
 count ([A tick that runs over](#a-tick-that-runs-over)). Each failed send

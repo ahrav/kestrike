@@ -246,6 +246,57 @@ pub enum Alarm {
     Namespace,
 }
 
+/// The client retries [`ReadFailure::Lost`] once when `left > 0` and `took_us < bound_us`.
+pub(crate) struct Resends<'a> {
+    left: u32,
+    took_us: u64,
+    bound_us: u64,
+    /// The caller supplies clock readings in microseconds.
+    clock: Option<&'a mut dyn FnMut() -> Option<u64>>,
+}
+
+impl<'a> Resends<'a> {
+    pub(crate) fn none() -> Self {
+        Self {
+            left: 0,
+            took_us: 0,
+            bound_us: 0,
+            clock: None,
+        }
+    }
+
+    pub(crate) fn timed(
+        left: u32,
+        (took_us, bound_us): (u64, u64),
+        clock: &'a mut dyn FnMut() -> Option<u64>,
+    ) -> Self {
+        Self {
+            left,
+            took_us,
+            bound_us,
+            clock: Some(clock),
+        }
+    }
+
+    pub(crate) fn left(&self) -> u32 {
+        self.left
+    }
+
+    pub(crate) fn took_us(&self) -> u64 {
+        self.took_us
+    }
+
+    fn take(&mut self) -> bool {
+        let left = self.left.checked_sub(1);
+        let left = left.filter(|_| self.took_us < self.bound_us);
+        left.map(|left| self.left = left).is_some()
+    }
+
+    fn now_us(&mut self) -> Option<u64> {
+        self.clock.as_mut().and_then(|clock| clock())
+    }
+}
+
 /// A record value at a version: one the client read, or one its own acknowledged create or exact-version write
 /// committed.
 /// Only the client makes one, so every exact-version write the client issues conditions on a value it knows was
@@ -919,8 +970,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(read)
     }
 
-    /// Reads `key` as [`Client::read`] does. If the first send returns [`ReadFailure::Lost`] and `*resends > 0`,
-    /// the client decrements `*resends` and sends the read once more (RESEND).
+    /// Reads `key` as [`Client::read`] does and retries [`ReadFailure::Lost`] once when `resends` permits.
     ///
     /// # Errors
     ///
@@ -928,7 +978,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub(crate) fn read_resent<R: Tracked>(
         &mut self,
         key: Key,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<Read<R>, StoreError> {
         let read = self.fetch(key, R::decoded, resends);
         self.settle_one(read)
@@ -1053,14 +1103,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         key: Key,
         memo: &Option<Census>,
     ) -> Result<Read<Census>, StoreError> {
-        self.read_census_resent(key, memo, &mut 0)
+        self.read_census_resent(key, memo, &mut Resends::none())
     }
 
     pub(crate) fn read_census_resent(
         &mut self,
         key: Key,
         memo: &Option<Census>,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<Read<Census>, StoreError> {
         let read = self.fetch(key, |bytes| Census::decode_like(bytes, memo), resends);
         self.settle_one(read)
@@ -1076,7 +1126,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// The errors of [`Client::read`].
     pub fn read_volume(&mut self, volume: VolumeId) -> Result<Read<VolumeRecord>, StoreError> {
         let mut memo = std::mem::take(&mut self.volumes);
-        let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes), &mut 0);
+        let none = &mut Resends::none();
+        let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes), none);
         self.volumes = memo;
         self.settle_one(read)
     }
@@ -1136,7 +1187,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     fn read_one<R: Tracked>(&mut self, key: Key) -> Result<(Read<R>, bool), StoreError> {
-        self.fetch(key, R::decoded, &mut 0)
+        self.fetch(key, R::decoded, &mut Resends::none())
     }
 
     /// Reads `key` as [`Client::read`] does, decoding the store's bytes with `decode`, and returns the read and
@@ -1145,7 +1196,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         key: Key,
         decode: impl FnOnce(Vec<u8>) -> Result<R, CodecError>,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.admit()?;
         let read = self.sent(&key, resends);
@@ -1266,7 +1317,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// checked as a read checks it, an absent page regresses under any mark, and a page that does not decode
     /// regresses at or below the mark's version, since every mark was raised over bytes that decoded.
     fn unwritten(&mut self, key: Key) -> Result<bool, StoreError> {
-        let held = self.read_store(&key, &mut 0)?;
+        let held = self.read_store(&key, &mut Resends::none())?;
         let Some(Item { version, value }) = held else {
             self.mark
                 .absent(key)
@@ -1736,19 +1787,26 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// Reads `key` from the store for every client read; a store read error counts as unavailable under the key's
     /// record class. `resends` is the caller's count of second sends (RESEND).
-    fn read_store(&mut self, key: &Key, resends: &mut u32) -> Result<Option<Item>, StoreError> {
+    fn read_store(
+        &mut self,
+        key: &Key,
+        resends: &mut Resends<'_>,
+    ) -> Result<Option<Item>, StoreError> {
         let read = self.sent(key, resends);
         self.available(key, read)
     }
 
-    fn sent(&mut self, key: &Key, resends: &mut u32) -> Result<Option<Item>, Unavailable> {
+    fn sent(&mut self, key: &Key, resends: &mut Resends<'_>) -> Result<Option<Item>, Unavailable> {
         let mut read = self.store.read_cause(key);
-        if read == Err(ReadFailure::Lost)
-            && let Some(left) = resends.checked_sub(1)
-        {
-            *resends = left;
+        if read == Err(ReadFailure::Lost) && resends.take() {
             self.tally.add(key, Tallied::Unavailable);
+            let before_us = resends.now_us();
             read = self.store.read_cause(key);
+            // When both clock readings are available, `took_us` accumulates the elapsed time around the second send.
+            if let Some((before_us, after_us)) = before_us.zip(resends.now_us()) {
+                let took_us = after_us.saturating_sub(before_us);
+                resends.took_us = resends.took_us.saturating_add(took_us);
+            }
         }
         read.map_err(|_| Unavailable)
     }

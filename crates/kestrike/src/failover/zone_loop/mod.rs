@@ -99,7 +99,6 @@ pub struct ZoneLoop<S, L> {
     counted_us: Option<u64>,
     resends: u32,
     resent_us: u64,
-    marked: Option<(u64, u32)>,
     observed_us: Option<u64>,
     /// `ended_us` holds the first end timestamp that `ZoneLoop::ended` accepts for the tick of the last `observe`
     /// call. The next `observe` call consumes the timestamp.
@@ -197,7 +196,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             counted_us: None,
             resends: observe::RESENDS_A_TICK,
             resent_us: 0,
-            marked: None,
             observed_us: None,
             ended_us: None,
             latest: None,

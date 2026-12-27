@@ -337,8 +337,8 @@ use crate::host::gate::LabQualification;
 use crate::net::ownership::Shard;
 use crate::storage::Session;
 use crate::storage::store::{
-    Alarm, Client, Flipped, Key, Read, Refusal, Store, StoreError, Tally, Tracked, Version,
-    WatermarkLog,
+    Alarm, Client, Flipped, Key, Read, Refusal, Resends, Store, StoreError, Tally, Tracked,
+    Version, WatermarkLog,
 };
 
 const CONFLICT: ReconcileError = ReconcileError::Conflict;
@@ -1336,7 +1336,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     pub(crate) fn read_resent<R: Tracked>(
         &mut self,
         key: Key,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<Read<R>, StoreError> {
         self.client.read_resent(key, resends)
     }
@@ -1344,13 +1344,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The reconciler supplies its cached census to `Client::read_census` as the decoding memo and replaces the cache
     /// only on success.
     pub(crate) fn read_census(&mut self, zone: Zone) -> Result<Read<Census>, StoreError> {
-        self.read_census_resent(zone, &mut 0)
+        self.read_census_resent(zone, &mut Resends::none())
     }
 
     pub(crate) fn read_census_resent(
         &mut self,
         zone: Zone,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<Read<Census>, StoreError> {
         let key = Key::Standbys(zone);
         let read = (self.client).read_census_resent(key, &self.census, resends)?;

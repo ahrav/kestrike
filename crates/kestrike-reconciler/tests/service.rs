@@ -2790,8 +2790,8 @@ mod runs {
     /// a tick, and the code behind its namespace; under one whose shard reads end before a request byte it holds
     /// the first shard's key, the fault and the count of both shards' sends; and under zone listings that fail it
     /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
-    /// census read, then one record read per shard. When the first send returns `ReadFailure::Lost` and
-    /// `*resends > 0`, the client decrements `*resends` and retries the census or record read once. Tick `n`
+    /// census read, then one record read per shard. When the first send returns `ReadFailure::Lost`, the client
+    /// retries the census or record read once while the tick's `Resends` permits. Tick `n`
     /// starts at the shard of index `(n - 1) % 2` (READ-ROTATION), so the first failed shard read alternates
     /// between the two shards.
     ///
