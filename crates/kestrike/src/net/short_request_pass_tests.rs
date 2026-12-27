@@ -91,6 +91,10 @@ impl<'a> Datagrams<'a> for Counted<'a> {
         self.mux.rx_ring()
     }
 
+    fn rx_drawn(&self) -> u64 {
+        self.mux.rx_drawn()
+    }
+
     fn reclaim(&mut self) {
         self.mux.reclaim();
     }

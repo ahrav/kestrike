@@ -747,6 +747,79 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
 }
 
 #[test]
+fn a_start_and_a_rollback_across_the_mappings_step_from_3_to_4_are_refused_in_both_directions() {
+    let family = Family::Mappings;
+    let current = FormatSet::current();
+    assert_eq!(current.versions(family), Versions::one(4));
+    let earlier = with_row(current, family, Versions::one(3));
+    let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
+    let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
+    let [c, e] = [current, earlier];
+    let stop = Decision::Refused(Reason::Halted);
+    for (what, command, sets, third, expected) in [
+        ("onto format 4 over format 3", onto, [e, c], None, no),
+        ("onto format 3 over format 4", onto, [c, e], None, no),
+        ("back to format 3 from format 4", back, [c, e], None, no),
+        ("back to format 4 from format 3", back, [e, c], None, no),
+        (
+            "onto format 4, third host of format 3",
+            onto,
+            [c, c],
+            Some(e),
+            no,
+        ),
+        (
+            "back to format 4, third host of format 3",
+            back,
+            [c, c],
+            Some(e),
+            no,
+        ),
+        (
+            "onto format 3, third host of format 4",
+            onto,
+            [e, e],
+            Some(c),
+            no,
+        ),
+        (
+            "back to format 3, third host of format 4",
+            back,
+            [e, e],
+            Some(c),
+            no,
+        ),
+        ("onto format 4 over format 4", onto, [c, c], None, ok),
+        ("back to format 4 from format 4", back, [c, c], None, ok),
+        ("onto format 3 over format 3", onto, [e, e], None, ok),
+        ("back to format 3 from format 3", back, [e, e], None, ok),
+        (
+            "onto format 4, third host of format 4",
+            onto,
+            [c, c],
+            Some(c),
+            ok,
+        ),
+    ] {
+        let outcome = sent(command, sets, third, false);
+        assert_eq!(outcome.decisions, [expected], "{what}");
+        assert_eq!(
+            outcome.admitted.is_empty(),
+            expected == no,
+            "{what}: {:?}",
+            outcome.admitted
+        );
+        let started = matches!(command(release(2, NEW)), Command::Start { .. });
+        let under_halt = if started { stop } else { expected };
+        let halted = sent(command, sets, third, true);
+        assert_eq!(halted.decisions, [under_halt], "{what}, halted");
+        if under_halt != ok {
+            assert_eq!(halted.admitted, [], "{what}, halted");
+        }
+    }
+}
+
+#[test]
 fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_peer() {
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
@@ -805,76 +878,122 @@ fn every_build_declares_writes_of_the_sealed_root_and_is_refused_beside_an_atomi
     assert_eq!(compatible(&landed, &current), Ok(()));
 }
 
-fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
-    let form_0 = with_row(current, Family::CheckpointUnit, Versions::one(0));
-    let version = crate::storage::CHECKPOINT_READ_FORM + 1;
-    let writer = Versions {
-        reads: (0, version),
-        writes: (version, version),
+fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet, FormatSet) {
+    let forms = Family::CheckpointUnit;
+    let form_0 = with_row(current, forms, Versions::one(0));
+    let both_forms = Versions {
+        reads: (0, crate::storage::CHECKPOINT_READ_FORM),
+        writes: (0, 0),
     };
-    (form_0, with_row(current, Family::CheckpointUnit, writer))
+    let version = crate::storage::CHECKPOINT_KEYED_VERSION;
+    let reader = Versions {
+        reads: (0, version),
+        writes: (0, version),
+    };
+    (
+        form_0,
+        with_row(current, forms, both_forms),
+        with_row(current, forms, reader),
+    )
 }
 
 #[test]
-fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_writer_of_family_version_2_is_not()
- {
+fn this_build_declares_writes_of_checkpoint_version_2_and_stands_beside_its_reader_alone() {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
-    assert_eq!((versions.reads, versions.writes), ((0, 1), (0, 0)));
-    let (form_0, writer) = checkpoint_builds(current);
-    for (what, present, target, expected) in [
-        ("this build over a build of form 0", form_0, current, Ok(())),
+    assert_eq!((versions.reads, versions.writes), ((0, 2), (2, 2)));
+    let (form_0, both_forms, reader) = checkpoint_builds(current);
+    let (present, target) = (
+        FormatRefusal::PresentReads(forms),
+        FormatRefusal::TargetReads(forms),
+    );
+    for (what, old, new, expected) in [
+        ("this build over its reader", reader, current, Ok(())),
+        (
+            "this build rolled back to its reader",
+            current,
+            reader,
+            Ok(()),
+        ),
+        (
+            "this build over a reader of both forms",
+            both_forms,
+            current,
+            Err(present),
+        ),
+        (
+            "this build rolled back to a reader of both forms",
+            current,
+            both_forms,
+            Err(target),
+        ),
+        (
+            "this build over a build of form 0",
+            form_0,
+            current,
+            Err(present),
+        ),
         (
             "this build rolled back to a build of form 0",
             current,
             form_0,
-            Ok(()),
+            Err(target),
         ),
         (
-            "a writer of family version 2 over this build",
-            current,
-            writer,
-            Err(FormatRefusal::PresentReads(forms)),
+            "the reader over a reader of both forms",
+            both_forms,
+            reader,
+            Err(present),
         ),
         (
-            "a writer of family version 2 rolled back to this build",
-            writer,
-            current,
-            Err(FormatRefusal::TargetReads(forms)),
+            "the reader rolled back to a reader of both forms",
+            reader,
+            both_forms,
+            Err(target),
         ),
         (
-            "a writer of family version 2 over a build of form 0",
+            "the reader over a build of form 0",
             form_0,
-            writer,
-            Err(FormatRefusal::PresentReads(forms)),
+            reader,
+            Err(present),
         ),
         (
-            "a writer of family version 2 rolled back to a build of form 0",
-            writer,
+            "the reader rolled back to a build of form 0",
+            reader,
             form_0,
-            Err(FormatRefusal::TargetReads(forms)),
+            Err(target),
         ),
     ] {
-        assert_eq!(compatible(&present, &target), expected, "{what}");
+        assert_eq!(compatible(&old, &new), expected, "{what}");
     }
 }
 
 #[test]
-fn a_peer_that_writes_family_version_1_is_admitted_beside_this_build_in_both_orders() {
+fn a_peer_that_writes_family_version_1_is_refused_beside_this_build_in_both_orders() {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
-    assert_eq!(current.versions(forms).reads, (0, 1));
+    assert_eq!(current.versions(forms).reads, (0, 2));
     let peer = Versions {
         reads: (0, 1),
         writes: (1, 1),
     };
     let peer = with_row(current, forms, peer);
-    for (what, present, target) in [
-        ("the peer over this build", current, peer),
-        ("the peer rolled back to this build", peer, current),
+    for (what, present, target, expected) in [
+        (
+            "the peer over this build",
+            current,
+            peer,
+            FormatRefusal::TargetReads(forms),
+        ),
+        (
+            "the peer rolled back to this build",
+            peer,
+            current,
+            FormatRefusal::PresentReads(forms),
+        ),
     ] {
-        assert_eq!(compatible(&present, &target), Ok(()), "{what}");
+        assert_eq!(compatible(&present, &target), Err(expected), "{what}");
     }
 }
 
@@ -931,41 +1050,61 @@ fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_
 }
 
 #[test]
-fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build_and_a_writer_of_family_version_2_is_refused()
+fn the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_reads_through_version_1_alone()
  {
     let current = FormatSet::current();
-    let (form_0, writer) = checkpoint_builds(current);
+    let (form_0, both_forms, reader) = checkpoint_builds(current);
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
     for (what, command, present, target, expected) in [
-        ("onto this build", onto, form_0, current, ok),
-        ("back from this build", back, current, form_0, ok),
+        ("onto this build over its reader", onto, reader, current, ok),
         (
-            "onto a writer of family version 2 over a build of form 0",
+            "back from this build to its reader",
+            back,
+            current,
+            reader,
+            ok,
+        ),
+        (
+            "onto this build over a reader of both forms",
+            onto,
+            both_forms,
+            current,
+            no,
+        ),
+        (
+            "back from this build to a reader of both forms",
+            back,
+            current,
+            both_forms,
+            no,
+        ),
+        (
+            "onto this build over a build of form 0",
             onto,
             form_0,
-            writer,
+            current,
             no,
         ),
         (
-            "back from a writer of family version 2 to a build of form 0",
+            "back from this build to a build of form 0",
             back,
-            writer,
+            current,
             form_0,
             no,
         ),
         (
-            "onto a writer of family version 2 over this build",
-            onto,
-            current,
-            writer,
+            "a second rollback, from the reader to a reader of both forms",
+            back,
+            reader,
+            both_forms,
             no,
         ),
         (
-            "back from a writer of family version 2 to this build",
+            "a second rollback, from the reader to a build of form 0",
             back,
-            writer,
-            current,
+            reader,
+            form_0,
             no,
         ),
     ] {
@@ -978,6 +1117,198 @@ fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build
             outcome.admitted
         );
     }
+}
+
+#[test]
+fn the_gate_starts_no_host_on_a_build_of_today_behind_this_build_where_it_cannot_read_a_host_s_build()
+ {
+    let current = FormatSet::current();
+    let (_, today, reader) = checkpoint_builds(current);
+    type Change = fn(&mut World, &mut Release);
+    let (unread, unlisted) = (
+        Decision::Refused(Reason::Incompatible),
+        Decision::Refused(Reason::Digest),
+    );
+    let rows: [(&str, Change, Decision); 6] = [
+        ("every host reports the floor", |_, _| {}, unread),
+        (
+            "a host is dark",
+            |world, _| world.hosts.get_mut(&host(4)).unwrap().reported = false,
+            unread,
+        ),
+        (
+            "a report is stale",
+            |world, _| world.hosts.get_mut(&host(4)).unwrap().fresh = false,
+            unread,
+        ),
+        (
+            "the floor's set is unknown",
+            |_, release| release.formats.retain(|(listed, _)| *listed != OLD),
+            unlisted,
+        ),
+        (
+            "no host reports a build",
+            |world, _| {
+                world
+                    .hosts
+                    .values_mut()
+                    .for_each(|hosted| hosted.digest = None)
+            },
+            Decision::Accepted,
+        ),
+        (
+            "every report is stale",
+            |world, _| {
+                world
+                    .hosts
+                    .values_mut()
+                    .for_each(|hosted| hosted.fresh = false)
+            },
+            Decision::Accepted,
+        ),
+    ];
+    for (floor, set) in [("this build", current), ("its reader", reader)] {
+        for (what, change, decision) in rows {
+            let (mut gate, mut world) = (gate(), solo());
+            let mut release = release(2, NEW);
+            release.formats = vec![(OLD, set), (NEW, today)];
+            change(&mut world, &mut release);
+            let command = super::baseline::rollback_of(release);
+            let outcome = tick(&mut gate, &mut world, vec![command]);
+            assert_eq!(outcome.decisions, [decision], "{floor}: {what}");
+            assert_eq!(outcome.admitted, [], "{floor}: {what}");
+            if decision != Decision::Accepted {
+                continue;
+            }
+            assert_eq!(
+                (outcome.state, outcome.reason),
+                (State::Held, Some(Reason::Stale)),
+                "{floor}: {what}"
+            );
+            for hosted in world.hosts.values_mut() {
+                (hosted.digest, hosted.fresh) = (Some(OLD), true);
+            }
+            world.later(20);
+            let read = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(
+                (read.state, read.reason),
+                (State::Halted, Some(Reason::Incompatible)),
+                "{floor}: {what}"
+            );
+            assert_eq!(read.admitted, [], "{floor}: {what}");
+        }
+    }
+}
+
+#[test]
+fn the_gate_starts_no_host_on_this_build_beside_a_host_whose_build_it_cannot_hold_to_version_2() {
+    const TODAY: [u8; 32] = [0x3C; 32];
+    let current = FormatSet::current();
+    let (_, today, reader) = checkpoint_builds(current);
+    type Change = fn(&mut World, &mut Release);
+    type Row = (&'static str, Change, Decision, Option<(State, Reason)>);
+    let held = Some((State::Held, Reason::Stale));
+    let rows: [Row; 7] = [
+        (
+            "every host reports the reader",
+            |_, _| {},
+            Decision::Accepted,
+            None,
+        ),
+        (
+            "no host reports a build",
+            |world, _| {
+                world
+                    .hosts
+                    .values_mut()
+                    .for_each(|hosted| hosted.digest = None)
+            },
+            Decision::Accepted,
+            held,
+        ),
+        (
+            "a host is dark",
+            |world, _| world.hosts.get_mut(&host(4)).unwrap().reported = false,
+            Decision::Accepted,
+            held,
+        ),
+        (
+            "a report is stale",
+            |world, _| world.hosts.get_mut(&host(4)).unwrap().fresh = false,
+            Decision::Accepted,
+            held,
+        ),
+        (
+            "a stale report names a build of today",
+            |world, _| {
+                let hosted = world.hosts.get_mut(&host(4)).unwrap();
+                (hosted.fresh, hosted.digest) = (false, Some(TODAY));
+            },
+            Decision::Accepted,
+            held,
+        ),
+        (
+            "a build's set is unknown",
+            |world, release| {
+                world.hosts.get_mut(&host(4)).unwrap().digest = Some(TODAY);
+                release.formats.retain(|(listed, _)| *listed != TODAY);
+            },
+            Decision::Refused(Reason::Digest),
+            None,
+        ),
+        (
+            "a host that holds a returned volume reports a build of today",
+            |world, _| world.hosts.get_mut(&host(4)).unwrap().digest = Some(TODAY),
+            Decision::Refused(Reason::Incompatible),
+            None,
+        ),
+    ];
+    for (what, change, decision, held) in rows {
+        let (mut gate, mut world) = (gate(), solo());
+        let mut release = release(2, NEW);
+        release.formats = vec![(OLD, reader), (NEW, current), (TODAY, today)];
+        change(&mut world, &mut release);
+        let outcome = tick(&mut gate, &mut world, vec![start(A, release)]);
+        assert_eq!(outcome.decisions, [decision], "{what}");
+        let through = decision == Decision::Accepted && held.is_none();
+        assert_eq!(outcome.admitted.is_empty(), !through, "{what}");
+        if let Some((state, reason)) = held {
+            assert_eq!(
+                (outcome.state, outcome.reason),
+                (state, Some(reason)),
+                "{what}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_build_of_today_that_reports_behind_the_start_of_this_build_halts_the_wave_with_no_further_restart()
+ {
+    const TODAY: [u8; 32] = [0x3C; 32];
+    let current = FormatSet::current();
+    let (_, today, reader) = checkpoint_builds(current);
+    let (mut gate, mut world) = (gate(), solo());
+    world.hosts.get_mut(&host(4)).unwrap().reported = false;
+    let mut release = release(2, NEW);
+    release.formats = vec![(OLD, reader), (NEW, current), (TODAY, today)];
+    let held = tick(&mut gate, &mut world, vec![start(A, release)]);
+    assert_eq!(held.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (held.state, held.reason),
+        (State::Held, Some(Reason::Stale))
+    );
+    assert_eq!(held.admitted, []);
+    let returned = world.hosts.get_mut(&host(4)).unwrap();
+    (returned.reported, returned.digest) = (true, Some(TODAY));
+    world.later(20);
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (halted.state, halted.reason),
+        (State::Halted, Some(Reason::Incompatible))
+    );
+    assert_eq!(halted.admitted, []);
+    assert_eq!(gate.halt(), Some(Reason::Incompatible));
 }
 
 #[test]
@@ -1023,7 +1354,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         ),
         (
             Family::CheckpointUnit,
-            one(crate::storage::CHECKPOINT_WRITTEN_FORM),
+            (
+                crate::storage::CHECKPOINT_WRITTEN_VERSION,
+                crate::storage::CHECKPOINT_KEPT_VERSION,
+            ),
         ),
         (
             Family::Watermark,
@@ -1051,8 +1385,11 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let versions = current.versions(family);
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
-            Family::Receipt => (range.0, crate::failover::loss::RECEIPT_FENCE_VERSION.into()),
-            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_READ_FORM),
+            Family::Receipt => (
+                range.0,
+                crate::failover::loss::RECEIPT_JUDGED_VERSION.into(),
+            ),
+            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_KEYED_VERSION),
             Family::Watermark => {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
                 (low.into(), high.into())
@@ -1386,7 +1723,7 @@ fn a_committed_transfer_keeps_its_slot_until_a_standby_is_enrolled_again() {
 #[test]
 fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_action() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, State, Reason); 18] = [
+    let cases: [(&str, Spoil, State, Reason); 22] = [
         (
             "standby enrolling",
             |world| {
@@ -1442,6 +1779,18 @@ fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_acti
             Reason::OwnerNotServing,
         ),
         (
+            "stood-by owner serving under the phase parked",
+            |world| world.entry(3).phase = Some(Phase::Parked),
+            State::Held,
+            Reason::OwnerNotServing,
+        ),
+        (
+            "stood-by owner serving under the phase held",
+            |world| world.entry(3).phase = Some(Phase::Held),
+            State::Held,
+            Reason::OwnerNotServing,
+        ),
+        (
             "stood-by owner rolling",
             |world| world.entry(3).roll_due = Some(true),
             State::Held,
@@ -1462,6 +1811,18 @@ fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_acti
         (
             "own shard not serving",
             |world| world.entry(1).serving = Some(Serving::Recovering),
+            State::Held,
+            Reason::OwnerNotServing,
+        ),
+        (
+            "own host unhealthy",
+            |world| world.unhealthy.push(host(1)),
+            State::Held,
+            Reason::HostUnhealthy,
+        ),
+        (
+            "own shard serving under the phase parked",
+            |world| world.entry(1).phase = Some(Phase::Parked),
             State::Held,
             Reason::OwnerNotServing,
         ),
@@ -3371,19 +3732,46 @@ fn the_state_and_reason_tables_list_each_variant_once() {
 #[test]
 fn a_fleet_of_the_base_beside_the_receipt_reader_first_build_reads_every_receipt_either_stores() {
     let current = FormatSet::current();
-    let receipt = Versions::one(crate::failover::loss::RECEIPT_VERSION.into());
-    let rows: Vec<Versions> = (Family::ALL.iter())
-        .map(|&family| match family {
-            Family::Receipt => receipt,
-            _ => current.versions(family),
-        })
-        .collect();
-    let base = FormatSet::new(rows.try_into().unwrap()).unwrap();
-    assert_eq!(compatible(&base, &current), Ok(()));
-    assert_eq!(compatible(&current, &base), Ok(()));
-    let reads = current.versions(Family::Receipt).reads;
-    assert_eq!(
-        reads.1,
-        u32::from(crate::failover::loss::RECEIPT_FENCE_VERSION)
-    );
+    let receipts = |reads, writes| with_row(current, Family::Receipt, Versions { reads, writes });
+    let writer = receipts((1, 3), (1, 3));
+    assert_eq!(compatible(&current, &writer), Ok(()));
+    assert_eq!(compatible(&writer, &current), Ok(()));
+    for highest in [1, 2] {
+        let base = receipts((1, highest), (1, 1));
+        assert_eq!(compatible(&base, &current), Ok(()), "reads to {highest}");
+        assert_eq!(compatible(&current, &base), Ok(()), "reads to {highest}");
+        let refused = (
+            Err(FormatRefusal::PresentReads(Family::Receipt)),
+            Err(FormatRefusal::TargetReads(Family::Receipt)),
+        );
+        let paired = (compatible(&base, &writer), compatible(&writer, &base));
+        assert_eq!(paired, refused, "reads to {highest}");
+    }
+    let own = Versions {
+        reads: (1, 3),
+        writes: (1, 1),
+    };
+    assert_eq!(current.versions(Family::Receipt), own);
+}
+
+#[test]
+fn a_restart_that_completes_while_its_shard_s_fence_is_capped_is_verified_and_halts_nothing() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let action = first.admitted[0];
+    world.capped.push(action.shard.0);
+    world.complete(&action);
+    world.later(20);
+    let within = tick(&mut gate, &mut world, Vec::new());
+    assert_ne!(within.state, State::Halted, "{:?}", within.reason);
+    world.later(10_001);
+    let capped = tick(&mut gate, &mut world, Vec::new());
+    assert_ne!(capped.state, State::Halted, "{:?}", capped.reason);
+    world.capped.clear();
+    world.later(20);
+    let cleared = tick(&mut gate, &mut world, Vec::new());
+    assert_ne!(cleared.state, State::Halted, "{:?}", cleared.reason);
+    assert_eq!(gate.halt(), None);
 }

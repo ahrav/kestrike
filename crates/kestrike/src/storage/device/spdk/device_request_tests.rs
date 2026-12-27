@@ -581,9 +581,9 @@ fn a_one_controller_layer_connects_another_address_behind_each_release_of_the_fi
 }
 
 /// A kept reservation lasts as long as the process, so each caller runs in a child process.
-fn a_kept_rollback_refuses_another_address(
+fn a_kept_controller_refuses_another_address(
     (first, second): (&str, &str),
-    detaches: usize,
+    (refusal, disconnects, detaches): (SpdkAttachError, usize, usize),
     plant: impl FnOnce(&mut Script),
 ) {
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
@@ -613,8 +613,8 @@ fn a_kept_rollback_refuses_another_address(
             count(Call::Detach),
             attached().contains(first)
         ),
-        (Some(SpdkAttachError::Capture), 1, detaches, true),
-        "premise: the rollback keeps the first controller attached"
+        (Some(refusal), disconnects, detaches, true),
+        "premise: the refused attach keeps the first controller attached"
     );
 
     let (other_env, other_arena) = (Environment::detached(), registration_tests::new_arena());
@@ -633,9 +633,9 @@ fn a_rollback_that_proves_no_disable_keeps_the_one_controller_reservation() {
     isolated(
         "storage::device::spdk::device_request_tests::a_rollback_that_proves_no_disable_keeps_the_one_controller_reservation",
         || {
-            a_kept_rollback_refuses_another_address(
+            a_kept_controller_refuses_another_address(
                 ("0000:5e:18.0", "0000:5e:18.1"),
-                0,
+                (SpdkAttachError::Capture, 1, 0),
                 |script| {
                     let enabled = std::iter::repeat_n(ready_masks(), 4096);
                     script.registers.extend(enabled);
@@ -650,11 +650,28 @@ fn a_rollback_whose_detach_is_refused_keeps_the_one_controller_reservation() {
     isolated(
         "storage::device::spdk::device_request_tests::a_rollback_whose_detach_is_refused_keeps_the_one_controller_reservation",
         || {
-            a_kept_rollback_refuses_another_address(
+            a_kept_controller_refuses_another_address(
                 ("0000:5e:19.0", "0000:5e:19.1"),
-                1,
+                (SpdkAttachError::Capture, 1, 1),
                 |script| {
                     script.detach.push_back(-libc::ENOMEM);
+                },
+            );
+        },
+    );
+}
+
+#[test]
+fn a_null_connect_whose_controller_the_library_kept_keeps_the_one_controller_reservation() {
+    isolated(
+        "storage::device::spdk::device_request_tests::a_null_connect_whose_controller_the_library_kept_keeps_the_one_controller_reservation",
+        || {
+            a_kept_controller_refuses_another_address(
+                ("0000:5e:1a.0", "0000:5e:1a.1"),
+                (SpdkAttachError::Connect, 0, 0),
+                |script| {
+                    script.controller = None;
+                    script.keeps = true;
                 },
             );
         },
