@@ -2030,7 +2030,7 @@ impl Mappings {
     /// decodes, every byte of them as the file held them, and no second read of the file serves it, so a
     /// record and its digest always come from one read. THE RELEASE'S RECORD rests on this pairing. A caller
     /// that wants no digest drops it.
-    fn decoded(bytes: Vec<u8>) -> Result<(Self, String), MappingsError> {
+    pub(crate) fn decoded(bytes: Vec<u8>) -> Result<(Self, String), MappingsError> {
         Self::decoded_with(bytes, |_| MappingsError::Version)
     }
 
