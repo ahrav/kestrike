@@ -255,6 +255,112 @@ fn the_control_that_keeps_the_keys_of_its_first_sync_fails_both_joins() {
     );
 }
 
+fn joined_owner() -> (Mesh, Listed, Vec<ShardRecord>) {
+    let before = Listed::of(1, &placed(&[OWN, 11, 13, 14, 21, 22, 31]));
+    let after = Listed::of(2, &placement());
+    let mut records = zone(Some(OWN)).to_vec();
+    records.push(record(4, OWNER, Some(31)));
+    let mut mesh = Mesh::default();
+    mesh.start(&[OWN, OWNER, PROBERS[0], PROBERS[1], 31]);
+    mesh.run(0..=20, &before, &records);
+    records[0] = record(1, 12, Some(OWN));
+    mesh.start(&[12]);
+    mesh.run(25..=200, &after, &records);
+    (mesh, after, records)
+}
+
+#[test]
+fn a_working_owner_listed_after_its_standby_started_is_nominated_for_no_takeover() {
+    let (mut mesh, after, records) = joined_owner();
+    assert_eq!(
+        mesh.nominated,
+        [],
+        "host 12 owns shard 1 from 25 to 200 and heartbeats"
+    );
+    let watch = mesh.agents[&OWN].watch();
+    assert_eq!(
+        (watch.liveness(host(12)), watch.hears(host(12), 200)),
+        (Some(Liveness::Alive), true),
+        "the standby reads its owner"
+    );
+    assert_eq!(mesh.refused, BTreeSet::new());
+    assert_eq!(mesh.suspecting, BTreeSet::new());
+    mesh.agents.remove(&12);
+    mesh.run(205..=300, &after, &records);
+    let expected = (records[0].active, Target::of(&records[0]));
+    assert!(
+        !mesh.nominated.is_empty() && mesh.nominated.iter().all(|named| *named == expected),
+        "host 12 ended at 200 and the run ends at 300: the standby's agent hands its process {:?}",
+        mesh.nominated
+    );
+}
+
+fn three_joined_beside_a_standby() -> Mesh {
+    let before = Listed::of(1, &placed(&[OWN, 11, 21, 22, 31]));
+    let after = Listed::of(2, &placement());
+    let owned = |standbys: [Option<u64>; 3]| {
+        [
+            record(1, OWNER, Some(OWN)),
+            record(2, PROBERS[0], standbys[0]),
+            record(3, PROBERS[1], standbys[1]),
+            record(4, 31, standbys[2]),
+        ]
+    };
+    let mut mesh = Mesh::default();
+    mesh.start(&[OWN, OWNER, PROBERS[0], PROBERS[1], 31]);
+    mesh.run(0..=20, &before, &owned([None; 3]));
+    let records = owned([12, 13, 14].map(Some));
+    mesh.start(&[12, 13, 14]);
+    mesh.run(25..=100, &after, &records);
+    assert_eq!(mesh.nominated, [], "the owner's heartbeats keep it alive");
+    mesh.agents.remove(&OWNER);
+    mesh.run(105..=300, &after, &records);
+    mesh
+}
+
+#[test]
+fn a_standby_beside_three_hosts_listed_later_is_nominated_when_its_owner_ends() {
+    let mesh = three_joined_beside_a_standby();
+    let record = record(1, OWNER, Some(OWN));
+    let expected = (record.active, Target::of(&record));
+    assert!(
+        !mesh.nominated.is_empty() && mesh.nominated.iter().all(|named| *named == expected),
+        "the owner ended at 100 and the run ends at 300: the standby's agent hands its process {:?}",
+        mesh.nominated
+    );
+    assert_eq!(mesh.refused, BTreeSet::new());
+    assert_eq!(
+        mesh.suspecting,
+        BTreeSet::new(),
+        "no agent returned a repair demand"
+    );
+}
+
+#[test]
+fn the_control_that_keeps_the_keys_of_its_first_sync_nominates_a_working_later_owner_and_no_ended_one()
+ {
+    let (mesh, _, records) = planted("first-keys", joined_owner);
+    assert!(fired(), "the plant changed a sync");
+    let expected = (records[0].active, Target::of(&records[0]));
+    assert!(
+        !mesh.nominated.is_empty() && mesh.nominated.iter().all(|named| *named == expected),
+        "the control's standby and probers read the working host 12 silent: {:?}",
+        mesh.nominated
+    );
+    let mesh = planted("first-keys", three_joined_beside_a_standby);
+    assert!(fired(), "the plant changed a sync");
+    assert_eq!(
+        mesh.nominated,
+        [],
+        "the control's standby suspects itself and takes no nomination"
+    );
+    assert_eq!(
+        mesh.suspecting,
+        BTreeSet::from([OWN, OWNER, PROBERS[0], PROBERS[1], 31]),
+        "each agent built before the three hosts joined suspects itself"
+    );
+}
+
 fn rekeyed(version: u64, changed: u64) -> Listed {
     rekeyed_in(version, &[changed], &[changed])
 }
