@@ -956,7 +956,11 @@ pub(super) fn status(
 /// volume with no enrolled pair ([`Need::Fresh`]). `idle` takes out of the owner's report each final entry of an
 /// incarnation that ended held ([`VolumeEntry::held_shape`]), so a report that holds no other entry of the shard at
 /// the admitted tenure keeps the shard held.
-pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeMap<Shard, Host> {
+pub(super) fn held(
+    deploy: Option<&Deploy>,
+    observation: &Observation,
+    silent: &BTreeSet<Shard>,
+) -> BTreeMap<Shard, Host> {
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
         return BTreeMap::new();
     };
@@ -978,10 +982,9 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeM
             }
             let need = need_of(records, lost);
             let slot = (view.census.as_ref().ok()).and_then(|census| census.slot(shard));
-            let live = |host| reads(host, HostEvidence::Live);
             let unserved = need == Some(Need::Standby)
                 || record.standby != Some(to)
-                || displaced(records, slot, live).is_some();
+                || displaced(view, records, slot, silent.contains(&shard)).is_some();
             let undelivered = unserved && idle(view, action, record.active);
             (need != Some(Need::Fresh) && !undelivered).then_some((shard, to))
         })

@@ -1031,6 +1031,41 @@ host reports while its waiting process is gone keeps its designation,
 and a shard with no other fault reads `Protected` and takes no
 successor for it.
 
+The same run reads a named standby whose host sends no report beside a
+healthy instance (QUIET-HOST in
+`crates/kestrike/src/failover/zone_loop/silent.rs`). Such a host reads
+`Unknown` and never `Lost`. Beside an owner that reads live with its live
+attach of the active volume, and with the instance of the standby's host
+listed `running` with both status checks `ok`, the standby reads silent
+once the loop's own clock stands more than `standby_silent_us`, 93 s at a
+report period of 10 s, behind the latest of three times: the run's first
+survey, the first survey that read the report source whole beside that
+host since the last that did not, and the last read of that host's report
+that returned a report the loop recorded, went unanswered or was refused.
+The plan then reserves another host as it does for a standby with no wait
+entry. Each later step of the reserved host, to its designation, is
+planned only on a survey that reads the standby silent in this way
+(`displaced` in `crates/kestrike/src/failover/zone_loop/plan.rs`), so a
+doubt of the report source behind the reservation pauses them until the
+bound has passed again; the census entry stays, and the clock of a slot
+whose host holds no enrolled pair stands meanwhile. The report source
+reads whole beside a host on a survey that read the directory, whose every
+report read returned a report the loop accepted, the host's last accepted
+bytes again, or no report for a host of which the loop holds none, and on
+which every other host of the zone holds a fresh report or reads lost
+beside a read instance listing (REPORTS-WHOLE, `Reports` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`). One unanswered read,
+one refused reply, a read that returns no report for a host whose report
+the loop holds, a second silent host and a new run each start the bound
+anew, and the shard's row reads `StandbyUnknown` with `LossUnconfirmed`
+meanwhile. Two hosts silent at once therefore move nothing: each shard
+that names one of them standby keeps that row, and `status.json` reads
+`verdicts.unknown` at 2 or above beside a `complete` that lists `reports`.
+A report source that answers a host's old bytes while the host publishes
+new ones reads as a stopped publisher. Under the service's own report
+source, which answers `Unreachable` for every host, no owner reads live
+and the rule never stands.
+
 A dwell of an instance (`stopped_dwell_us`, `impaired_dwell_us`) grows by
 the time between two such listings, at most two tick periods a pair. Under ticks
 longer than two periods a dwell therefore takes longer than its configured

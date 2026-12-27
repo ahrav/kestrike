@@ -5369,7 +5369,8 @@ fn an_unreleased_transfer_holds_its_shard_only_at_its_admitted_tenure() {
 fn held(zone: &mut Zone) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
     let survey = zone.step();
     let deploy = zone.fixture.zone.deploy.as_ref();
-    let held = crate::failover::zone_loop::deploy::held(deploy, survey.observation());
+    let held =
+        crate::failover::zone_loop::deploy::held(deploy, survey.observation(), survey.silent());
     held.into_keys().collect()
 }
 
@@ -5830,7 +5831,8 @@ fn held_on(
     survey: &Survey,
 ) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
     let deploy = zone.fixture.zone.deploy.as_ref();
-    let held = crate::failover::zone_loop::deploy::held(deploy, survey.observation());
+    let held =
+        crate::failover::zone_loop::deploy::held(deploy, survey.observation(), survey.silent());
     held.into_keys().collect()
 }
 
