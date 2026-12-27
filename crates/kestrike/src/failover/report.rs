@@ -82,7 +82,10 @@
 //!   grows nothing on a miss. Each delivered report then costs the reader one key lookup and one HMAC over at most
 //!   `MAX_LEN` bytes, and the transport that carries reports bounds their arrival rate.
 //! - CLOSED-LABELS: every label is a byte that selects from a closed table, code 0 naming an absent or unavailable
-//!   value, and the decoder refuses any other byte. The conversions from the owner's withdrawal and refusal causes
+//!   value, and the decoder refuses any other byte. A label joins a table at its end and with a new schema, so each
+//!   schema of [`READS`] holds a prefix of each table (`Tables`). The decoder selects each label from the tables of
+//!   its report's schema and refuses a code that a later schema added. The conversions from the owner's withdrawal
+//!   and refusal causes
 //!   match exhaustively over their top-level variants, so a new top-level cause compiles only with a label or an
 //!   aggregation into one; the registrant, metadata, store-class and clock-class conversions match the same way.
 //!   An entry names a clock class exactly beside the load cause `clock`: one code holds the cause and the class, and
@@ -234,10 +237,27 @@ const fn host_len(schema: u16) -> Option<usize> {
     }
 }
 
+const fn entry_schema(len: usize) -> u16 {
+    match len {
+        ENTRY_9 => 9,
+        ENTRY_10 => 10,
+        _ => 11,
+    }
+}
+
 const _: () = {
     let mut schema = READS.0;
     while schema <= READS.1 {
         assert!(report_len(0, schema).is_some());
+        let own = match entry_len(schema) {
+            Some(len) => entry_schema(len) == schema,
+            None => false,
+        };
+        assert!(
+            own,
+            "an entry's reader selects its label tables by the entry's length, so each schema of `READS` has an \
+             entry length of its own; a schema that shares a length takes a reader that selects by the schema"
+        );
         schema += 1;
     }
 };
@@ -1350,9 +1370,6 @@ const EXITS: &[ExitStatus] = &[
     ExitStatus::Restarting(Restart::TransferUnknown),
     ExitStatus::Overtaken,
 ];
-const EXITS_6: usize = 15;
-pub(crate) const ENDINGS_6: usize = 8;
-const WITHDRAWALS_10: usize = 18;
 /// The position of `status` in [`EXITS`]. The match names every status with no wildcard arm, so a new status, a
 /// nested one included, compiles only once it has a position, and the assertion below holds each listed status at
 /// its position.
@@ -1418,6 +1435,88 @@ const _: () = assert!(
         && CLOCK as usize + CLOCK_CLASSES.len() == REFUSED as usize,
     "the cause `Clock` with its four classes fills codes 3 to 6, and code 7 stays refused"
 );
+
+const SCHEMAS: usize = (READS.1 - READS.0) as usize + 1;
+
+/// Each `Tables` instance stores one schema's labels in code order.
+pub(crate) struct Tables {
+    roles: &'static [RecordedRole],
+    states: &'static [VolumeState],
+    serving: &'static [ServingState],
+    withdrawals: &'static [Withdrawal],
+    refusals: &'static [Refusal],
+    enumerations: &'static [Enumeration],
+    watermarks: &'static [Watermark],
+    exits: &'static [ExitStatus],
+    registrants: &'static [Registrants],
+    holds: &'static [Hold],
+    readiness: &'static [Readiness],
+    metadata: &'static [Metadata],
+    load_refusals: &'static [LoadRefusal],
+    kinds: &'static [RecoveryKind],
+    outcomes: &'static [RecoveryOutcome],
+    checks: &'static [RecoveryCheck],
+    nexts: &'static [RecoveryNext],
+    stores: &'static [StoreClass],
+    pub(crate) phases: &'static [Phase],
+    pub(crate) endings: &'static [Ended],
+    damages: &'static [Damage],
+    health: &'static [Health],
+    clock_trust: &'static [ClockTrust],
+}
+
+impl Tables {
+    /// Each row lists the table lengths for schemas 9, 10 and 11, in that order. [`first`] requires the final length
+    /// to equal `table.len()`. Each new schema requires one more length in every row.
+    const fn at(schema: u16) -> Self {
+        Self {
+            roles: first(ROLES, schema, [4, 4, 4]),
+            states: first(&STATES, schema, [5, 5, 5]),
+            serving: first(SERVING, schema, [5, 5, 5]),
+            withdrawals: first(WITHDRAWALS, schema, [18, 18, 19]),
+            refusals: first(REFUSALS, schema, [11, 11, 11]),
+            enumerations: first(ENUMERATIONS, schema, [6, 6, 6]),
+            watermarks: first(WATERMARKS, schema, [6, 6, 6]),
+            exits: first(EXITS, schema, [15, 16, 16]),
+            registrants: first(REGISTRANTS, schema, [10, 10, 10]),
+            holds: first(HOLDS, schema, [4, 4, 4]),
+            readiness: first(READINESS, schema, [7, 7, 7]),
+            metadata: first(METADATA, schema, [16, 16, 16]),
+            load_refusals: first(LOAD_REFUSALS, schema, [12, 12, 12]),
+            kinds: first(KINDS, schema, [4, 4, 4]),
+            outcomes: first(OUTCOMES, schema, [3, 3, 3]),
+            checks: first(CHECKS, schema, [48, 48, 48]),
+            nexts: first(NEXTS, schema, [4, 4, 4]),
+            stores: first(STORE_CLASSES, schema, [13, 13, 13]),
+            phases: first(PHASES, schema, [8, 8, 8]),
+            endings: first(ENDINGS, schema, [8, 10, 10]),
+            damages: first(DAMAGES, schema, [5, 5, 5]),
+            health: first(HEALTH, schema, [2, 2, 2]),
+            clock_trust: first(CLOCK_TRUST, schema, [2, 2, 2]),
+        }
+    }
+}
+
+/// `lengths` lists prefix lengths in [`READS`] order; the final length must equal `table.len()`.
+const fn first<T>(table: &'static [T], schema: u16, lengths: [usize; SCHEMAS]) -> &'static [T] {
+    assert!(
+        lengths[SCHEMAS - 1] == table.len(),
+        "a label joins a table with a new schema, which states the table's length"
+    );
+    table.split_at(lengths[(schema - READS.0) as usize]).0
+}
+
+/// A schema outside [`READS`] reads as the last one.
+pub(crate) const fn tables(schema: u16) -> &'static Tables {
+    const NINE: Tables = Tables::at(9);
+    const TEN: Tables = Tables::at(10);
+    const ELEVEN: Tables = Tables::at(11);
+    match schema {
+        9 => &NINE,
+        10 => &TEN,
+        _ => &ELEVEN,
+    }
+}
 
 /// The code of an optional label: 0 for `None`, else one past its position in `table`, or 255, which no table
 /// reaches, for a value `table` lacks.
@@ -2101,10 +2200,7 @@ fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportE
     let (sealed, rest) =
         r.0.split_first_chunk::<SEALED_LEN>()
             .ok_or(ReportError::Length)?;
-    let mut report = HostReport {
-        schema,
-        ..take_host(writer, sealed)?
-    };
+    let mut report = take_host(schema, writer, sealed)?;
     match schema {
         9 => take_entries::<ENTRY_9>(rest.as_chunks().0, entries)?,
         10 => take_entries::<ENTRY_10>(rest.as_chunks().0, entries)?,
@@ -2127,7 +2223,12 @@ fn take_count(bytes: &[u8; 9]) -> Result<Option<u64>, ReportError> {
 /// # Errors
 ///
 /// The first failing check in layout order.
-fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, ReportError> {
+fn take_host(
+    schema: u16,
+    writer: WriterId,
+    sealed: &[u8; SEALED_LEN],
+) -> Result<HostReport, ReportError> {
+    let t = tables(schema);
     let mut f = Fields {
         bytes: sealed,
         at: 0,
@@ -2150,7 +2251,7 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
         workers: f.gauge()?,
         recovery: f.gauge()?,
     };
-    let health = f.label(HEALTH)?;
+    let health = f.label(t.health)?;
     let (peers, self_suspect_us, nominations) = (f.members()?, f.count()?, f.count()?);
     let producer_missing = f.members()?;
     let recovery_io = f.gauge()?;
@@ -2161,12 +2262,12 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
         peers,
         self_suspect_us,
         nominations,
-        clock: f.label(CLOCK_TRUST)?,
+        clock: f.label(t.clock_trust)?,
     };
     let entries_refused = f.count()?;
     debug_assert!(f.at == SEALED_LEN, "the fields cover the host part");
     Ok(HostReport {
-        schema: SCHEMA,
+        schema,
         writer,
         sequence,
         sealed_at_us,
@@ -2370,25 +2471,18 @@ fn take_identity<const N: usize>(e: &[u8; N]) -> Result<VolumeEntry, ReportError
 #[inline(always)]
 fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(), ReportError> {
     const { assert!(N == ENTRY_9 || N == ENTRY_10 || N == ENTRY_11) };
-    let (exits, endings) = match N {
-        ENTRY_9 => (&EXITS[..EXITS_6], &ENDINGS[..ENDINGS_6]),
-        _ => (EXITS, ENDINGS),
-    };
-    let withdrawals = match N {
-        ENTRY_11 => WITHDRAWALS,
-        _ => &WITHDRAWALS[..WITHDRAWALS_10],
-    };
+    let t = const { tables(entry_schema(N)) };
     let mut f = Fields {
         bytes: e,
         at: VOLUME + 4,
     };
-    out.role = f.label(ROLES)?;
+    out.role = f.label(t.roles)?;
     let (g, a) = (f.u32(), f.u32());
     let tenure = ShardGeneration::new(g.into()).zip(ActivatedEpoch::new(a));
     out.tenure = tenure;
     field(tenure.is_some() | ((g, a) == (0, 0)))?;
-    out.volume_state = f.label(&STATES)?;
-    let serving = f.label(SERVING)?;
+    out.volume_state = f.label(t.states)?;
+    let serving = f.label(t.serving)?;
     out.serving = serving;
     let flags = f.u8();
     let cause = (flags >> 3) & 3 | (flags >> 7) << 2;
@@ -2405,7 +2499,7 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
     out.quarantine = flags & 2 != 0;
     out.flip = flags & 4 != 0;
     out.spent = flags & 0x20 != 0;
-    let withdrawal = f.label(withdrawals)?;
+    let withdrawal = f.label(t.withdrawals)?;
     out.withdrawal = withdrawal;
     let withdrawn = matches!(
         serving,
@@ -2413,9 +2507,9 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
     );
     let no_flip = withdrawal.is_some_and(Withdrawal::decodes_withdrawn_unflipped);
     field(!no_flip | (withdrawn & !out.flip))?;
-    out.refusal = f.label(REFUSALS)?;
-    out.enumeration = f.pick(ENUMERATIONS)?;
-    out.watermark = f.pick(WATERMARKS)?;
+    out.refusal = f.label(t.refusals)?;
+    out.enumeration = f.pick(t.enumerations)?;
+    out.watermark = f.pick(t.watermarks)?;
     out.report_age_us = f.count()?;
     out.own_records = flagged(f.u8(), f.u32())?;
     let present = f.u8();
@@ -2438,7 +2532,7 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
         abandoned,
         side_list,
     };
-    let status = f.label(exits)?;
+    let status = f.label(t.exits)?;
     let operation: [u8; 16] = f.bytes();
     flag(status.is_some() | (operation == [0; 16]))?;
     let exit = status
@@ -2457,22 +2551,22 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
         Gauge::Known { limit, .. } => limit.get() == HISTORY_RESOURCES,
         Gauge::Unavailable => true,
     })?;
-    out.registrants = f.label(REGISTRANTS)?;
-    out.hold = f.label(HOLDS)?;
-    out.readiness = f.label(READINESS)?;
-    out.metadata = f.label(METADATA)?;
-    out.load_refusal = f.label(LOAD_REFUSALS)?;
+    out.registrants = f.label(t.registrants)?;
+    out.hold = f.label(t.holds)?;
+    out.readiness = f.label(t.readiness)?;
+    out.metadata = f.label(t.metadata)?;
+    out.load_refusal = f.label(t.load_refusals)?;
     field(out.load_cause.is_none() | out.load_refusal.is_some())?;
-    let kind = f.label(KINDS)?;
-    let outcome = f.label(OUTCOMES)?;
-    let check = f.label(CHECKS)?;
-    let next = f.label(NEXTS)?;
-    let store = f.label(STORE_CLASSES)?;
+    let kind = f.label(t.kinds)?;
+    let outcome = f.label(t.outcomes)?;
+    let check = f.label(t.checks)?;
+    let next = f.label(t.nexts)?;
+    let store = f.label(t.stores)?;
     let refusing = matches!(outcome, None | Some(RecoveryOutcome::Refused));
     field(refusing | ((check, next, store) == (None, None, None)))?;
     field(store.is_none() | check.is_some())?;
-    out.phase = f.label(PHASES)?;
-    out.ended = f.label(endings)?;
+    out.phase = f.label(t.phases)?;
+    out.ended = f.label(t.endings)?;
     let more = f.u8();
     let (values, known) = (more & 0x0F, more >> 4);
     flag(values & !known == 0)?;
@@ -2540,10 +2634,10 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
     out.served = f.count()?;
     out.absent_pairs = f.count()?;
     if N != ENTRY_9 {
-        let status = f.label(EXITS)?;
+        let status = f.label(t.exits)?;
         let operation: [u8; 16] = f.bytes();
         let (g, a) = (f.u32(), f.u32());
-        let withdrawal = f.label(withdrawals)?;
+        let withdrawal = f.label(t.withdrawals)?;
         let rest = (operation == [0; 16]) & ((g, a) == (0, 0)) & withdrawal.is_none();
         flag(status.is_some() | rest)?;
         let tenure = ShardGeneration::new(g.into()).zip(ActivatedEpoch::new(a));
@@ -2592,7 +2686,7 @@ fn take_retention<const N: usize>(
     let witness = (N != ENTRY_9 && first == 3).then_some(true);
     let present = u8::from(first == 1 || witness.is_some());
     flag(present == 1 || (first == 0 && bytes[1..] == [0; RETENTION - 1]))?;
-    let first_damage = f.label(DAMAGES)?;
+    let first_damage = f.label(const { tables(entry_schema(N)).damages })?;
     let (installed, omitted, expired) = match N {
         ENTRY_9 => (Some(f.u64()), Some(f.u64()), None),
         _ => {

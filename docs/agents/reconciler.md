@@ -81,22 +81,22 @@ configuration, and no command ends by that signal.
   and the open refuses with that line. Behind a kept entry the open loads the
   `watermark` once, and that one load picks the line's step. Where the load
   returns a watermark, finds no file, or refuses the file for what it is or
-  holds as this build reads it, the line's act names a move of that
-  entry aside by hand, with the service stopped and no staging entry put in
-  the place of `watermark`.
-  [RB-control-plane](../runbooks/failover/RB-control-plane.md) step 3 holds
-  over that act: it keeps the service stopped, moves nothing and escalates
+  holds as this build reads it, the line's act says to move no kept staging
+  entry, with the service stopped and no file put in the place of
+  `watermark` or under a staging name, and ends `see RB-control-plane step 3`.
+  [RB-control-plane](../runbooks/failover/RB-control-plane.md) step 3 gives
+  that act: it keeps the service stopped, moves nothing and escalates
   with the line, and the entry moves on the escalation's word alone. The
   command of the item on a kept staging entry in
   [RB-bind-volume](../runbooks/failover/RB-bind-volume.md) step 3,
   `kestrike-bind --move-kept`, takes a directory that holds a `bind.lock`,
   and the state directory holds none. A missing or damaged `watermark` is
   restored as
-  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. The
-  move is for a line
-  whose act says to move each kept staging entry aside; a line whose act says
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
+  line whose act says
   to keep the `watermark` and each kept staging entry in place asks for no
-  move, whether or not it names a format version. Behind the move, an `init`
+  move either, whether or not it names a format version. Behind a move that
+  the escalation rules, an `init`
   over a directory that holds no `watermark` still refuses, since the moved
   entry stands in the directory: it ends with the line of a directory that
   holds another entry, which states its own act. Each open also prints one
@@ -113,8 +113,8 @@ configuration, and no command ends by that signal.
   build does not read: run the build that wrote the file
   and restore nothing ([State directory](#state-directory)). A kept
   staging entry beside such a `watermark` stays in place for that build, which
-  reads the `watermark` or names its damage, and only an entry that build
-  keeps as well is moved aside; the line names the version ahead of that
+  reads the `watermark` or names its damage, and an entry that build
+  keeps as well goes by that build's own line; the line names the version ahead of that
   step, also where the entry is kept for its own bytes.
   An entry at `watermark.displaced` beside such a `watermark` stays in place
   for that build as well: this build cannot show what that `watermark` holds,
@@ -2837,8 +2837,8 @@ run the build that wrote it, which reads the file or names its damage. A
 marked `watermark.tmp` beside such a file is kept; where it is kept for the
 log beside it, its line names the same version and its step says to keep
 both files in place and to run the build that wrote the `watermark`, which
-reads it or names its damage: only a stage that build keeps
-as well is moved aside. A `watermark.tmp` that the open keeps for its own
+reads it or names its damage: a stage that build keeps
+as well goes by that build's own line. A `watermark.tmp` that the open keeps for its own
 bytes beside such a file gets the same step from the open's one load of the
 `watermark`, and its line names the version behind the entry's bytes.
 
