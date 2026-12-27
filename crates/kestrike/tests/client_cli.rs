@@ -2754,6 +2754,7 @@ fn stop_holds_the_end_record_to_the_two_counts_of_the_ready_record_it_found() {
 /// `check` exits 0 after writing `RESULT` to standard output even when
 /// standard error is full. It waits two seconds for the diagnostic write
 /// and exits at least two but less than four seconds after spawn.
+/// When standard output also rejects `RESULT`, `check` exits 1 and both diagnostics share that one wait.
 #[test]
 fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
     use std::io::Read;
@@ -2765,9 +2766,29 @@ fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
         Some(_) => result(false, "\"check:record\""),
         None => result(false, "\"check:count\""),
     };
-    for (state, line) in [
-        (&absent, result(false, "\"check:state\"")),
-        (&empty, unjudged),
+    let unwritable = || Stdio::from(fs::File::open("/dev/null").unwrap());
+    let mut control = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+    control
+        .env_clear()
+        .args(["check".as_ref(), "--state".as_ref(), absent.as_os_str()])
+        .stdin(Stdio::null())
+        .stdout(unwritable());
+    let control = ran(&mut control);
+    let said = String::from_utf8_lossy(&control.stderr);
+    assert_eq!(control.status.code(), Some(1), "the control: {said}");
+    let refused = format!(
+        "kestrike-client: check:state: --state: {absent:?} names no entry; no record was read\n"
+    );
+    let unwritten = said.strip_prefix(&refused).unwrap_or_default();
+    assert!(
+        unwritten.starts_with("kestrike-client: standard output: ")
+            && unwritten.lines().count() == 1,
+        "the control's two diagnostics: {said}"
+    );
+    for (state, piped, line) in [
+        (&absent, true, result(false, "\"check:state\"")),
+        (&empty, true, unjudged),
+        (&absent, false, String::new()),
     ] {
         let (mut reader, writer) = full_pipe();
         let (ended, output, waited) = alone(|| {
@@ -2776,7 +2797,7 @@ fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
                 .env_clear()
                 .args(["check".as_ref(), "--state".as_ref(), state.as_os_str()])
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
+                .stdout(if piped { Stdio::piped() } else { unwritable() })
                 .stderr(writer);
             let began = now();
             let check = Started::spawn(&mut command);
@@ -2786,7 +2807,12 @@ fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
             (ended, output, began.elapsed())
         });
         let status = ended.and_then(|ended| ended.code());
-        assert_eq!(status, Some(0), "{state:?}: the check inside the bound");
+        let expected = i32::from(!piped);
+        assert_eq!(
+            status,
+            Some(expected),
+            "{state:?}: the check inside the bound"
+        );
         held_to(STREAM_WAIT, waited);
         assert_eq!(String::from_utf8_lossy(&output.stdout), line, "{state:?}");
         let mut taken = Vec::new();
