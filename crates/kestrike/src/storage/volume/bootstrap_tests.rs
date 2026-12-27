@@ -1140,11 +1140,11 @@ fn a_reset_write_that_fails_once_retries_at_its_slot_and_the_volume_opens() {
 
 /// A RESET write of a root whose first terminal is `Failed` over all new bytes: the device's profile qualifies the root's range, the device moves every byte of the root and posts an error, and the landing rule allows that state behind an error status.
 /// The premise holds first: when the error is posted, slot A's range holds the root's bytes whole.
-/// The failed root then counts one failure and is written again at its own slot with the same bytes, slot B's write is submitted only behind the retry's success, and the volume opens with both slots holding the tenure's RESET root.
+/// The failed root then counts one failure and is written again at its own slot with the same bytes, slot B's write is neither staged nor submitted while that retry has no terminal, though a second metadata command and a second maintenance buffer stand free for it, and goes out only behind the retry's success, and the volume opens with both slots holding the tenure's RESET root.
 #[test]
 fn a_reset_write_that_fails_over_all_new_bytes_retries_at_its_slot_and_the_volume_opens() {
-    let storage = owner_fixture::storage(8);
-    let arena = owner_fixture::arena(4);
+    let storage = storage_changed(2, |volume| volume.metadata_commands = 2).expect("valid");
+    let arena = arena_maintaining(2, 4096);
     let store = media(MEDIA);
     let (disk, control) = over(&store);
     let mut volume = attach(&storage, &arena, disk);
@@ -1193,6 +1193,23 @@ fn a_reset_write_that_fails_over_all_new_bytes_retries_at_its_slot_and_the_volum
         {
             assert_eq!(volume.report().metadata_failed, 1);
             retried = Some((start, control.submitted(token).expect("pending")));
+            // The device holds the retry. Nothing but the rule now keeps slot B's write back: the table takes a
+            // second metadata command and the pool holds a second buffer.
+            control.hold(token);
+            for _ in 0..4 {
+                control.tick(64);
+                let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                assert_eq!(
+                    (
+                        writes(&control),
+                        volume.metadata.staged,
+                        volume.metadata_outcome()
+                    ),
+                    (vec![a, a], 0, MetadataOutcome::Bootstrapping),
+                    "no write of slot B is staged or submitted while slot A's retry has no terminal"
+                );
+            }
+            control.release(token);
         }
         control.tick(64);
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
