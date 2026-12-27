@@ -7,6 +7,12 @@
 mod tests;
 
 #[cfg(test)]
+mod gated;
+
+#[cfg(test)]
+mod gated_tests;
+
+#[cfg(test)]
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
 }
@@ -19,7 +25,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::super::commands::{Owner, owner_of, start_of, stop_of};
-use super::super::device::started;
+use super::super::device::{no_iommu_allowed, pooled, started};
 use super::super::exercise::{USAGE, identity_serial};
 use super::super::inputs::Reader;
 use super::super::measure::{
@@ -30,7 +36,7 @@ use super::super::subcommands::Kinds;
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
     Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, Unshown,
-    discarded, handed, handoff_cleared, held_state, past, shown_by, state_held,
+    discarded, handed, handoff_cleared, held_state, past, quiet, shown_by, state_held,
 };
 #[cfg(test)]
 use super::{Handing, handing};
@@ -535,8 +541,9 @@ impl Steps for Local {
         let serial = binding.serial();
         let nvme = self.admitted(&lock, (&instance, &now), serial, Some(binding));
         let nvme = nvme.map_err(refused)?;
-        marked(&held_state(&lock), boot).map_err(Untenured::marked)?;
-        let env = started(cpus)(&nvme).map_err(refused)?;
+        quiet(self.host(), &nvme, &held_state(&lock), boot).map_err(Untenured::marked)?;
+        let start = pooled(self.host(), no_iommu_allowed(), started(cpus));
+        let env = start(&nvme).map_err(refused)?;
         Ok((lock, env))
     }
 
@@ -588,6 +595,11 @@ impl Owner for Local {
     fn recorded_serial(&self) -> Result<Option<String>, String> {
         let recorded = self.recorded()?;
         Ok(recorded.map(|(nvme, _)| nvme.serial().to_owned()))
+    }
+
+    #[cfg(test)]
+    fn stated_volume(&self) -> Option<String> {
+        Some(self.stated.volume.clone())
     }
 
     fn release_within(
@@ -1007,8 +1019,35 @@ fn owner_command(var: Var<'_>) -> i32 {
     owner_of(var, &|binder, word| owned(var, binder, word))
 }
 
+#[cfg(test)]
+const SUCCESSOR: &str = "SUCCESSOR_VOLUME";
+
+#[cfg(test)]
+fn successor(var: Var<'_>) -> Result<Option<String>, String> {
+    let reader = Reader(var);
+    let replacing = reader.set("EVENT")?.as_deref() == Some("replace");
+    let stated = reader.set(SERIAL)?.is_some();
+    if !(replacing && stated) {
+        return Ok(None);
+    }
+    let rule = "the successor's cache name, vol- and 1 to 17 lowercase hexadecimal digits";
+    let given = reader.set(SUCCESSOR)?.unwrap_or_default();
+    let vol = serial_of(&given).filter(|_| is_cache_volume(&given));
+    vol.map(|vol| Some(format!("vol-{}", &vol["vol".len()..])))
+        .ok_or_else(|| format!("{}: {rule}", Reader::name(SUCCESSOR)))
+}
+
 fn start_command(var: Var<'_>) -> i32 {
-    start_of(var, &|binder, word| owned(var, binder, word))
+    let pass = |var: Var<'_>| {
+        let kind = |binder, word: Option<&str>| owned(var, binder, word);
+        start_of(var, &super::super::holds::owning(var, &kind))
+    };
+    #[cfg(test)]
+    let pass = |var: Var<'_>| {
+        let volume = (Reader::name(VOLUME), successor(var));
+        super::super::replace::started(var, &pass, (&volume.0, volume.1))
+    };
+    pass(var)
 }
 
 /// `stop_by` runs `stopping` before `stop_run` acquires the lifecycle lock. `stop_run` repeats the preflight under the lifecycle lock before listing units. Each preflight reads the mappings record. If `identity_serial` returns a serial for the command's base, which it does for an identity record that is present, well formed and of this run, cycle, size and device, `stopping` requires it to match `local.stated.serial`. Otherwise, `stopping` continues with the remaining checks. If the mappings record is missing or its boot ID differs from the host's, `stopping` passes `local.stated.serial` to `stated_location`, satisfying its serial check. `stopping` rejects the stop on `Mismatch` and permits it on an `Identity` error. `stop_run` chooses between ending the units alone and settling the device by its own reread of the identity record under the lifecycle lock.
@@ -1054,6 +1093,10 @@ with that text's variables and three of its own:
                              directly attached disk. Where unset, a stated serial selects nvme and an unset
                              serial hdd. The workload's kind must be the selected one, and start hands its
                              owner the selected kind
+Under the event replace, start requires one more beside a stated serial: KESTRIKE_CELL_SUCCESSOR_VOLUME, the
+cache's name that a new disk takes, vol- and 1 to 17 lowercase hexadecimal digits. The shared text states
+what start does with it. Behind a start that changed the generation, stop takes the successor's name as
+KESTRIKE_CELL_VOLUME.
 fill and check have one case for every kind, storage::device::spdk::hardware_tests::cell::commands::fill and
 storage::device::spdk::hardware_tests::cell::commands::check, and read the variables of the usage text of owner,
 start, fill, stop and check alone.
@@ -1159,4 +1202,46 @@ fn start() {
 #[ignore = "needs a cell: root, a bound or bindable local NVMe disk, directly attached HDD or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
 fn stop() {
     run("stop", stop_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide with KESTRIKE_CELL_SERIAL for nvme; the exercise's step prepare runs it once a cycle, ahead of the first start"]
+fn gated_prepare() {
+    gated::run("prepare", gated::prepare_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, a state directory whose host-local record holds the fixture pair, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
+fn gated_start() {
+    gated::run("start", gated::start_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a local NVMe disk or st1 volume that this entry's start bound, a state directory whose host-local record holds the fixture pair and the KESTRIKE_CELL_* variables of the usage text; this entry's start runs it as a unit"]
+fn gated_owner() {
+    gated::run("owner", gated::owner_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a local NVMe disk or st1 volume that this entry's start bound, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text, KESTRIKE_CELL_KIND and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme, and the instant and stream variables the start was given"]
+fn gated_fill() {
+    gated::run("fill", gated::fill_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a local NVMe disk or st1 volume whose owner this entry's start launched, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
+fn gated_kill() {
+    gated::run("kill", gated::kill_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a local NVMe disk or st1 volume that this entry's start bound behind a kill, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text, KESTRIKE_CELL_KIND and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme; a cycle runs it at most once behind one start"]
+fn gated_reuse() {
+    gated::run("reuse", gated::reuse_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a local NVMe disk or st1 volume that this entry's start bound behind a kill, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text, KESTRIKE_CELL_KIND and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
+fn gated_check() {
+    gated::run("check", gated::check_command);
 }

@@ -11,6 +11,7 @@ use super::super::*;
 use super::gone;
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Value};
+use crate::measurement_frame::test_support::shell_word;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, object, text};
 use crate::quint_check::{CaseFields, DISPATCH, Settings, recorded_tests};
@@ -823,10 +824,12 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     // well: a runner whose wait reads no signal then returns no sooner than the hour, far past
     // the bound on the return behind the record, where under seconds within that bound it would
     // end the case at them with the signal's code.
-    let quint = format!(
-        "#!/bin/sh\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 3600 &\nwait\n",
-        args.display()
-    );
+    // The mark's path and the path it is staged at each stand in the stand-in's text as one shell
+    // word, so the stand-in writes the file the case reads under a scratch root whose path holds
+    // a space or another character that the shell reads.
+    let (mark, staged) = (shell_word(&args), shell_word(args.with_extension("new")));
+    let quint =
+        format!("#!/bin/sh\necho \"$*\" > {staged}\nmv {staged} {mark}\nsleep 3600 &\nwait\n");
     let case = listed("progress");
     let (ran, returned, (marked, recorded)) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
@@ -877,6 +880,17 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
 }
 
 #[test]
+fn an_interrupt_of_a_running_case_ends_it_with_130() {
+    let interrupt = Interrupt::new();
+    let case = typecheck("interrupted", None);
+    let quint = "#!/bin/sh\nexec sleep 3600\n";
+    let ran = own_behind(&case, quint, 3600, &interrupt, &|_| {
+        interrupt.record(libc::SIGINT);
+    });
+    assert_eq!(ran.end, End::Stopped(130));
+}
+
+#[test]
 fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
     let ran = own(
         &typecheck("plain", None),
@@ -923,6 +937,16 @@ fn a_link_at_the_apalache_directory_is_a_failure_with_its_path() {
     let ran = own(&case, quint, 600, &Interrupt::new());
     let path = ran.output.0.join("linked/_apalache-out");
     let sentence = format!("{}: is a symbolic link", path.display());
+    assert_eq!(ran.end, End::Failed(sentence));
+}
+
+#[test]
+fn an_input_that_the_command_removes_is_a_failure_with_its_path() {
+    let case = typecheck("removed", None);
+    let quint = "#!/bin/sh\nrm session.qnt\n";
+    let ran = own(&case, quint, 600, &Interrupt::new());
+    let path = ran.output.0.join("removed/session.qnt");
+    let sentence = format!("{}: No such file or directory (os error 2)", path.display());
     assert_eq!(ran.end, End::Failed(sentence));
 }
 

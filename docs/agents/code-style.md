@@ -14,6 +14,15 @@ Project conventions:
 - Library code returns `Result<T, E>` with a domain error enum. `panic!` and
   `unreachable!` mark invariants that correct code cannot violate; document the
   invariant at the site.
+- A host program writes each line with `write!` or `writeln!` on a locked
+  standard stream and decides what a failed write means at that site:
+  `println!`, `eprintln!`, `print!` and `eprint!` panic where the stream
+  refuses the write, which ends the program at status 101. A line that
+  standard error refuses leaves the exit status as the program's table gives
+  it. A report that standard output refuses never exits 0: the program
+  writes one line that names the stream on standard error and exits at a
+  nonzero status of its table. A case starts the program over `/dev/full`, a
+  pipe whose reader has gone and a closed descriptor, and reads the status.
 - Every module file opens with a `//!` comment stating its purpose and the
   invariants it owns. Protocol code names the invariant it upholds and cites
   the paper where the mapping is not obvious. `///` comments follow

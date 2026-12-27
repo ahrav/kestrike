@@ -24,8 +24,13 @@ use super::readmitted::{
     told,
 };
 use super::*;
-use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, certify, reserve_unbound};
+use crate::failover::records::{CoveragePage, SuccessorRule};
+use crate::storage::checkpoint::{
+    PossiblyNamed, SuffixBounds, WriteRefused, certify, reserve_unbound,
+};
 use crate::storage::device::sim::Captured;
+use crate::storage::store::StoreError;
+use crate::storage::store_tests::plant_page;
 use crate::storage::volume_fixture::MAINTENANCE_LEN;
 use crate::storage::warm_sim::{Manifest, block_unit, layout, manifest};
 
@@ -147,7 +152,7 @@ fn rewrites_suffix(world: &World, c: &Serving<'_>, end: Option<u64>) {
     let mut possible = PossiblyNamed::new((c.shard, session), layout(), read.value().checkpoint);
     let own = crate::failover::retire::Target::of(read.value());
     let written = match end {
-        None => certify(&mut client, &mut possible, (&read, own), (session, END)),
+        None => certify(&mut client, &mut possible, (&read, own), END),
         Some(end) => {
             let suffix = *(read.value().ancestry.as_slice().last()).expect("premise: C's suffix");
             let longer = crate::failover::records::Suffix { end, ..suffix };
@@ -177,7 +182,7 @@ fn opens(world: &mut World, c: &mut Serving<'_>, outcome: MetadataOutcome) -> (u
         step: BLOCKS,
         ..suffix_bounds()
     };
-    let opened = c.open_suffix_over(&world.records, bounds, &[]);
+    let opened = c.open_suffix_under_refused_bounds(&world.records, bounds);
     assert!(opened, "premise: C's suffix opens");
     assert!(c.fill(world, BELOW), "premise: C publishes its first fill");
     seals(c, END);
@@ -315,6 +320,9 @@ impl Arm {
             _ => (Source::Named, State::Whole),
         };
         world.designate_fresh();
+        let owned: Vec<(u32, Vec<u8>)> = (0..BLOCKS)
+            .map(|lsn| (block_unit(lsn), world.unit(block_unit(lsn))))
+            .collect();
         let taken = tenure(world, d_host());
         serve_reading(world, (taken, source), (END, state), |world, d, outcome| {
             let held = MetadataOutcome::Unloadable(LoadRefusal::Unreadable);
@@ -327,16 +335,20 @@ impl Arm {
             if self.behind == Behind::Held {
                 return None;
             }
+            if self.behind == Behind::Cold {
+                for (unit, bytes) in &owned {
+                    world.land(*unit, bytes);
+                }
+            }
             d.read_all(world);
             if self.behind == Behind::NoSuffix {
                 return None;
             }
-            let ends = d.owner.certified().unwrap_or_default();
             let bounds = SuffixBounds {
                 step: LATER_BLOCKS,
                 ..suffix_bounds()
             };
-            let opened = d.open_suffix_over(&world.records, bounds, &ends);
+            let opened = d.open_suffix_under_refused_bounds(&world.records, bounds);
             assert!(opened, "premise, {self:?}: D's suffix opens");
             if self.behind == Behind::Empty {
                 return None;
@@ -377,6 +389,21 @@ fn judged_start(world: &mut World, path: Path, (at, state): (u64, State), buffer
     MAINTENANCE_LEN.with(|len| len.set(buffer));
     let start = (taken, Source::Named);
     let shown = serve_reading(world, start, (at, state), |world, serving, outcome| {
+        let reads = serving.control.capture().events.into_iter();
+        let widest = reads.filter_map(|event| match event {
+            Captured::Submitted {
+                operation: Operation::Read,
+                device,
+                ..
+            } => Some(device.byte_len()),
+            _ => None,
+        });
+        let asked = buffer.max(IO_UNIT as u32);
+        assert_eq!(
+            widest.max(),
+            Some(asked),
+            "premise: the start's widest read"
+        );
         let wrote = (
             serving.control.accepted(Operation::Write),
             restart_tests::writes(&world.records) - requests,
@@ -551,6 +578,8 @@ fn held(shown: &Shown, (blocks, disputed): (u64, u64)) -> Result<(), &'static st
 
 const PATHS: [Path; 2] = [Path::Restart, Path::Takeover];
 
+/// Maintenance buffers of two units put D's blocks 4 and 5 in one command. A closed suffix's run ends at its
+/// certified end, so the start reads C's block 0 alone.
 const TWO_BLOCKS: u32 = 2 * IO_UNIT as u32;
 
 /// Runs `judge` over each arm on each path and fails with every arm that `judge` refuses.
@@ -574,6 +603,9 @@ fn each(arms: &[(Behind, u64, State, u32)], judge: impl Fn(Arm) -> Result<(), St
 /// D's own suffix ends in one block it never wrote, so each load counts that tail beside C's closed suffix.
 #[test]
 fn a_later_start_serves_nothing_at_or_above_the_end_another_session_closed() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "each arm's later start installs the entries of tenures that reused no slot",
+    );
     let mut arms = Vec::new();
     for state in [State::Unreadable, State::Whole, State::Disputed] {
         for (behind, at) in [
@@ -609,6 +641,9 @@ fn a_start_holds_on_an_unreadable_block_at_an_end_no_other_session_closed() {
 #[test]
 fn a_start_over_the_last_suffix_takes_an_unwritten_block_for_the_tail_and_holds_on_a_disputed_one()
 {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "each arm's later start installs the entries of tenures that reused no slot",
+    );
     let unwritten = (Behind::Nothing, END, State::Unwritten, 0);
     each(&[unwritten], |arm| arm.opens_without_them((1, 0)));
     let disputed = (Behind::Nothing, END, State::Disputed, 0);
@@ -672,4 +707,136 @@ fn a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor
         );
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+fn invalidated_above_a_closed_end() -> World {
+    let arm = Arm {
+        path: Path::Takeover,
+        behind: Behind::Empty,
+        at: END,
+        state: State::Whole,
+        buffer: 0,
+    };
+    let mut world = World::new(CUT, false);
+    let (blocks, _) = arm.predecessor(&mut world);
+    lands(&world, END, &vec![vec![0; IO_UNIT]; blocks.len()]);
+    arm.successor(&mut world);
+    lands(&world, END, &blocks);
+    world
+}
+
+fn start_behind(world: &mut World, path: Path) -> (bool, u64, String) {
+    let shown = judged_start(world, path, (END, State::Whole), 0).tenured;
+    let warm = shown.report.warm;
+    let start = format!("{path:?}: {}", told(&shown));
+    let closed = (shown.outcome, warm.suffix_closed);
+    assert_eq!(closed, (MetadataOutcome::Open, 1), "premise, {start}");
+    let [sweep] = shown.sweeps.as_slice() else {
+        panic!("premise, {start}");
+    };
+    let hit = sweep.hits.iter().any(|(n, _)| *n == INVALIDATED);
+    assert_ne!(hit, sweep.missed.contains(&INVALIDATED), "{start}");
+    (hit, warm.omitted, start)
+}
+
+fn cleared(world: &World) -> (crate::storage::store::Read<CoveragePage>, CoveragePage) {
+    let mut client = store_client(&world.records);
+    let page = client.read::<CoveragePage>(world.page_key(INVALIDATED));
+    let page = page.expect("premise: the coverage page reads");
+    let cleared = CoveragePage {
+        entries: Vec::new(),
+        ..page.value().clone()
+    };
+    (page, cleared)
+}
+
+#[test]
+fn an_invalidate_recorded_above_a_closed_end_misses_across_a_restart_and_a_takeover() {
+    let mut world = invalidated_above_a_closed_end();
+    for path in PATHS {
+        let (hit, omitted, start) = start_behind(&mut world, path);
+        assert!(!hit, "a GET of the invalidated object misses: {start}");
+        assert_eq!(omitted, 1, "the page alone keeps its entry out: {start}");
+        let (page, cleared) = cleared(&world);
+        let refused = store_client(&world.records).replace(&page, cleared);
+        let blocked = StoreError::Successor(SuccessorRule::Blocked);
+        assert_eq!(refused.map(drop), Err(blocked), "a write that clears it");
+    }
+}
+
+#[test]
+fn control_with_the_page_cleared_in_the_store_a_start_serves_the_object_an_invalidate_covered() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the start serves the invalidated object from a payload unit that no tenure returned",
+    );
+    for path in PATHS {
+        let mut standing = invalidated_above_a_closed_end();
+        let (hit, omitted, start) = start_behind(&mut standing, path);
+        assert_eq!(
+            (hit, omitted),
+            (false, 1),
+            "premise: with the page standing the same history misses the invalidated object: {start}"
+        );
+        let mut world = invalidated_above_a_closed_end();
+        let key = world.page_key(INVALIDATED);
+        let (_, cleared) = cleared(&world);
+        plant_page(&world.records, key, &cleared);
+        let (hit, omitted, start) = start_behind(&mut world, path);
+        assert_eq!(
+            (hit, omitted),
+            (true, 0),
+            "with the page cleared in the store the invalidated object is served: {start}"
+        );
+    }
+}
+
+#[test]
+fn a_successor_that_opens_with_its_predecessors_ends_is_refused_and_opens_with_its_own() {
+    let arm = Arm {
+        path: Path::Takeover,
+        behind: Behind::Warm,
+        at: END,
+        state: State::Whole,
+        buffer: 0,
+    };
+    let mut world = World::new(CUT, false);
+    let (blocks, _) = arm.predecessor(&mut world);
+    lands(&world, END, &vec![vec![0; IO_UNIT]; blocks.len()]);
+    world.designate_fresh();
+    let taken = tenure(&world, d_host());
+    let of_d = serve(&mut world, taken, Source::Named, |_, d, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: D loads warm");
+        (d.owner.certified()).expect("premise: D's attach committed")
+    });
+    assert_eq!(of_d.as_slice().len(), 1, "premise: D's load raises C's end");
+    super::cycles::readmit(&mut world, restart_tests::host());
+    let host = Some(restart_tests::host());
+    crate::failover::takeover::tests::designate(&world.records, host);
+    let taken = tenure(&world, restart_tests::host());
+    serve(&mut world, taken, Source::Named, |world, e, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: E loads warm");
+        let own = (e.owner.certified()).expect("premise: E's attach committed");
+        assert_eq!(
+            own.as_slice(),
+            of_d.as_slice(),
+            "premise: both loads raise the same end"
+        );
+        let before = restart_tests::shard_now(&world.records);
+        let writes = restart_tests::writes(&world.records);
+        assert_eq!(
+            e.open_certifying(&world.records, suffix_bounds(), &of_d),
+            Err(WriteRefused::Tenure)
+        );
+        assert_eq!(restart_tests::shard_now(&world.records), before);
+        assert_eq!(restart_tests::writes(&world.records), writes);
+        assert!(e.open_suffix(&world.records), "E opens with its own ends");
+        let behind = restart_tests::shard_now(&world.records).ancestry;
+        let ends: Vec<u64> = (behind.as_slice().iter())
+            .map(|suffix| suffix.certified)
+            .collect();
+        assert_eq!(
+            ends[0], END,
+            "E certified C's suffix to what its load applied"
+        );
+    });
 }

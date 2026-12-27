@@ -197,6 +197,7 @@ has() {
   return 1
 }
 if has worktree "$@" && has add "$@" && [ "$mode" = fail-add ]; then exit 3; fi
+if has status "$@" && [ "$mode" = fail-status ]; then exit 3; fi
 if has show-ref "$@" && { [ "$mode" = fail-main ] || [ "$mode" = fail-hash ]; }; then
   if ! has --quiet "$@"; then
     echo 'fatal: refused' >&2

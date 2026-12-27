@@ -27,7 +27,8 @@ use super::word;
 /// The domain's retired charge.
 fn retired_units(storage: &Storage<TestPlatform>) -> u64 {
     let mut access = storage.live_pool().unwrap().lock().unwrap();
-    access.tables().domain.retired_units
+    let domain = *access.tables().domain;
+    domain.retired_units + domain.apart_units
 }
 
 /// The slot's state and incarnation.
@@ -521,6 +522,9 @@ fn maintenance_reports_more_work_until_the_final_visit() {
             low_units: 200,
             min_free_slots: 1,
             retired_units: u64::MAX,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         }),
     );
     let reservation = storage.reserve(Some(0), Some(100), &mut budget()).unwrap();
@@ -556,6 +560,9 @@ fn a_close_pass_counts_a_partly_returned_sequence_as_held() {
             low_units: 200,
             min_free_slots: 1,
             retired_units: u64::MAX,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         }),
     );
     let reservation = storage.reserve(Some(0), Some(100), &mut budget()).unwrap();

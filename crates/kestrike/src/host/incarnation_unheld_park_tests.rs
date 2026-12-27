@@ -2,7 +2,8 @@ use super::*;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::reconcile::Reconciler;
 use crate::failover::report::{
-    RecordedRole, Recovery as Part, RecoveryCheck, RecoveryNext, RecoveryOutcome, VolumeEntry,
+    RecordedRole, Recovery as Part, RecoveryCheck, RecoveryNext, RecoveryOutcome, StoreClass,
+    VolumeEntry,
 };
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::host::Inbound;
@@ -38,7 +39,7 @@ pub(super) fn watched(
         let took: Vec<Status> = link.status.take().into_iter().collect();
         let synced = Synced {
             records: &[shard_now(&store)],
-            placement: &placement,
+            directory: &directory(1, &placement),
         };
         let inputs = Turn {
             statuses: &took,
@@ -99,7 +100,7 @@ pub(super) fn firings(turns: &Turns) -> Vec<(String, &'static str, u64)> {
 }
 
 /// `fired` maps each firing catalog row to its severity and first firing turn (numbered from 1).
-fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
+pub(super) fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
     let mut fired = BTreeMap::new();
     for (row, severity, at) in firings(turns) {
         let first = fired.entry(row).or_insert((severity, u64::MAX));
@@ -110,13 +111,23 @@ fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
 
 /// `unheld_parked` defines the expected status independently of the builder under test.
 pub(super) fn unheld_parked(holder: &Holder, run: Run) -> Status {
+    let unheld = (RecoveryKind::Restart, RecoveryCheck::Unheld);
+    refused_parked(holder, run, unheld, (RecoveryNext::Hold, None))
+}
+
+pub(super) fn refused_parked(
+    holder: &Holder,
+    run: Run,
+    (kind, check): (RecoveryKind, RecoveryCheck),
+    (next, store): (RecoveryNext, Option<StoreClass>),
+) -> Status {
     let shard = inputs().shard();
     let recovery = Part {
-        kind: Some(RecoveryKind::Restart),
+        kind: Some(kind),
         outcome: Some(RecoveryOutcome::Refused),
-        check: Some(RecoveryCheck::Unheld),
-        next: Some(RecoveryNext::Hold),
-        store: None,
+        check: Some(check),
+        next: Some(next),
+        store,
         attempts: Some(1),
         age_us: None,
     };
@@ -130,6 +141,11 @@ pub(super) fn unheld_parked(holder: &Holder, run: Run) -> Status {
         ended: Some(Label::Refused),
         ..Status::idle(shard, holder.volume, run, Phase::Parked)
     }
+}
+
+pub(super) fn reach_parked(holder: &Holder, run: Run, kind: RecoveryKind) -> Status {
+    let records = (kind, RecoveryCheck::Records);
+    refused_parked(holder, run, records, (RecoveryNext::Stop, None))
 }
 
 #[test]
@@ -248,6 +264,7 @@ enum Publishes {
     StartingAlone,
     EntrylessParked(Label),
     UnheldParked,
+    ReachParked,
     /// The parked status of a fresh acquisition's request to retire, which carries the request's entry and its
     /// target.
     RequestParked,
@@ -363,8 +380,9 @@ type ParkRow = (
 );
 
 #[test]
-fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_its_refusal() {
-    use Publishes::{EntrylessParked, RequestParked, StartingAlone, UnheldParked};
+fn only_a_restart_with_no_holder_and_a_refusal_of_single_reach_park_on_a_status_that_carries_the_refusal()
+ {
+    use Publishes::{EntrylessParked, ReachParked, RequestParked, StartingAlone, UnheldParked};
     let plain: Customize = |_, drive| drive;
     let refused_connect: Customize = |_, drive| Drive {
         refused: Some(SpdkAttachError::Connect),
@@ -404,7 +422,7 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
             single_reach,
             plain,
             "SingleReach(Reach(",
-            StartingAlone,
+            ReachParked,
         ),
         (
             "an unrecorded registrant",
@@ -470,6 +488,7 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
             StartingAlone => vec![vec![starting], vec![], vec![], vec![]],
             EntrylessParked(label) => vec![vec![entryless(label)]; 4],
             UnheldParked => vec![vec![unheld_parked(&holder, run(2))]; 4],
+            ReachParked => vec![vec![reach_parked(&holder, run(2), RecoveryKind::Restart)]; 4],
             RequestParked => vec![vec![refused_connect_request(&world.store)]; 4],
         };
         let took: Vec<Vec<Status>> = (turns.borrow().iter())
@@ -851,7 +870,8 @@ fn zoned(turns: &Turns, store: &Shared, bounds: ZoneBounds) -> Zoned {
             .cloned();
         let volume = VolumeRecord::decode(&item.unwrap().value).unwrap();
         let waiting = (&standby, inputs().shard(), run(1));
-        let status = crate::host::recover::standing(waiting, (&volume, &shard_now(store)), None);
+        let status =
+            crate::host::recover::standing(waiting, (&volume, &shard_now(store)), None, false);
         let entry = VolumeEntry {
             phase: Some(status.phase),
             ..status.entry.unwrap()
