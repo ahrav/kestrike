@@ -6340,8 +6340,8 @@ fn an_atomic_warm_attach_under_a_committed_label_charges_each_later_root_block_o
     );
     assert_eq!(
         peak,
-        6 * 4096,
-        "the share of one owner charges the six root blocks and no read of the load"
+        12 * 4096,
+        "the share of one owner charges the two reads of each of the six root blocks and no read of the load"
     );
 }
 
