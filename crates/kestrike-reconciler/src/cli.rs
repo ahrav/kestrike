@@ -10,10 +10,12 @@ use crate::check::{Prior, Words};
 
 /// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, or `verdict` read
 /// the zone's volumes complete, whatever the verdicts it printed.
+/// `init`, `verdict`, `check` and `install` return [`EXIT_OK`] only if the report write succeeds ([`reported`]).
 pub const EXIT_OK: u8 = 0;
 /// The store table failed to open, the signal handlers failed to install, the boot clock failed to read (`run`,
 /// and `verdict` ahead of its one read), or the status writer's draw from the operating system's entropy failed. A
 /// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`].
+/// On report write failure, [`reported`] maps [`EXIT_OK`] to [`EXIT_OPEN`].
 pub const EXIT_OPEN: u8 = 1;
 /// The command line, the configuration or a file it names failed a check.
 pub const EXIT_CONFIG: u8 = 2;
@@ -42,6 +44,27 @@ pub const GUIDE: &str = "docs/agents/reconciler.md";
 /// `report` ignores stderr write errors so the caller retains control of the exit code.
 pub fn report(message: fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr(), "kestrike-reconciler: {message}");
+}
+
+pub fn print(text: &[u8]) -> std::io::Result<()> {
+    use std::os::fd::AsFd;
+    kestrike::soak::limits_as_errors()?;
+    let duplicate = std::io::stdout().as_fd().try_clone_to_owned()?;
+    std::fs::File::from(duplicate).write_all(text)
+}
+
+/// `reported` preserves the command's exit code when stdout accepts the report. On report write failure it
+/// writes `standard output: <error>` followed by `stands` on standard error, and maps [`EXIT_OK`] to
+/// [`EXIT_OPEN`].
+pub fn reported(text: &[u8], code: u8, stands: fmt::Arguments<'_>) -> u8 {
+    let Err(error) = print(text) else {
+        return code;
+    };
+    report(format_args!("standard output: {error}{stands}"));
+    match code {
+        EXIT_OK => EXIT_OPEN,
+        code => code,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

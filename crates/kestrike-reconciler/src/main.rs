@@ -12,7 +12,6 @@
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
 
 use std::ffi::OsString;
-use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -110,16 +109,12 @@ fn main() -> ExitCode {
 }
 
 fn help() -> u8 {
-    use std::os::fd::AsFd;
     let text = format!(
         "{}guide: {} (in the source repository)\n",
         cli::USAGE,
         cli::GUIDE
     );
-    let written = kestrike::soak::limits_as_errors()
-        .and_then(|()| std::io::stdout().as_fd().try_clone_to_owned())
-        .map(std::fs::File::from)
-        .and_then(|mut out| out.write_all(text.as_bytes()));
+    let written = cli::print(text.as_bytes());
     match written {
         Ok(()) => cli::EXIT_OK,
         Err(error) => {
@@ -133,13 +128,12 @@ fn check(config: &Path, candidate: &Path, words: &Words) -> u8 {
     let shown = candidate.display();
     match check::check(config, candidate, words) {
         Ok(checked) => {
-            let _ = writeln!(
-                std::io::stdout(),
+            let report = format!(
                 "kestrike-reconciler: candidate {shown}: {checked}\nkestrike-reconciler: candidate {shown}: \
-                 SHA-256 of its bytes {}",
+                 SHA-256 of its bytes {}\n",
                 checked.digest
             );
-            cli::EXIT_OK
+            cli::reported(report.as_bytes(), cli::EXIT_OK, format_args!(""))
         }
         Err(Refused::Config(error)) => {
             cli::report(format_args!("{}: {error}", config.display()));
@@ -160,12 +154,12 @@ fn install(order: &Order<'_>) -> u8 {
     let shown = order.candidate.display();
     match install::install(order, &mut Real) {
         Ok(installed) => {
-            let _ = writeln!(
-                std::io::stdout(),
-                "kestrike-reconciler: candidate {shown}: {}\nkestrike-reconciler: candidate {shown}: {installed}",
+            let report = format!(
+                "kestrike-reconciler: candidate {shown}: {}\nkestrike-reconciler: candidate {shown}: {installed}\n",
                 installed.checked
             );
-            cli::EXIT_OK
+            let stands = format_args!("; candidate {shown}: {installed}");
+            cli::reported(report.as_bytes(), cli::EXIT_OK, stands)
         }
         Err(Stopped::Refused(None, Refused::Config(error))) => {
             cli::report(format_args!("{}: {error}", order.config.display()));
@@ -203,13 +197,19 @@ fn init(service: &Service) -> u8 {
         .and_then(|state| state.init())
     {
         Ok(()) => {
-            let _ = writeln!(
-                std::io::stdout(),
-                "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: {}",
-                service.state().display(),
+            let recorded = format!(
+                "recorded the empty watermark in {}",
+                service.state().display()
+            );
+            let report = format!(
+                "kestrike-reconciler: {recorded}\nkestrike-reconciler: {}\n",
                 service.opening()
             );
-            cli::EXIT_OK
+            cli::reported(
+                report.as_bytes(),
+                cli::EXIT_OK,
+                format_args!("; {recorded}"),
+            )
         }
         Err(error) => {
             refused_state(service, &error);
