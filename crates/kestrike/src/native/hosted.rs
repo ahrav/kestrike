@@ -556,7 +556,7 @@ const UNBACKED: &str = "none";
 /// The window of the program's client: the fragments one request holds, in
 /// its session's caps and in its fetch core, whose boxes are the words'
 /// slots times this.
-const WINDOW: u32 = 4;
+const WINDOW: u32 = 16;
 /// The retry time of the program's client for its uploads, with the
 /// resends of an upload's frame, and its retry time for the handshake,
 /// each time in microseconds.
