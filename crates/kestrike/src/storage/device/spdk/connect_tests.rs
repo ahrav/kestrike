@@ -11,6 +11,7 @@ use super::connect::{
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, SCRIPT, Scripted, ready_masks};
 use crate::bind::authority_tests::{Placement, Setup, owner_records, owner_setup_observing};
+use crate::bind::tool_tests::refuse;
 use crate::bind::{Mappings, Metadata, NvmeBinding};
 use crate::exact_child::{self, ExactChild};
 use crate::failover::admission::AdmissionError;
@@ -1099,6 +1100,43 @@ fn the_lines_left_for_a_park_get_one_attempt_and_a_stream_that_refuses_it_holds_
     assert_eq!(kept, NOTICE.repeat(3));
     let kept_at: Vec<usize> = waits.iter().map(|wait| wait.1).collect();
     assert_eq!(kept_at, [1, 2, 3].map(|notices| notices * NOTICE.len()));
+}
+
+/// A park of the storage side whose wait the host refuses stays a park: it reaches its next wait with no
+/// unwind. A filter answers the two sleep calls and `ppoll` of this thread with `EPERM`, as a host's system call
+/// policy can, so each timed wait the park can take fails. The park's hook answers on the parked thread ahead of
+/// each wait: ahead of the first it leaves the thread's unpark token set, so a wait that falls back to
+/// `std::thread::park` returns once, and ahead of the second it ends the case by an unwind of its own. The park
+/// ends by that unwind and no other. A park that waits in the standard library's sleep panics at the refused
+/// call, and that unwind would end a process with the custody the park keeps.
+#[test]
+fn a_park_whose_wait_the_host_refuses_reaches_its_next_wait_with_no_unwind() {
+    struct SecondWait;
+    exact_child::run(
+        "storage::device::spdk::connect_tests::a_park_whose_wait_the_host_refuses_reaches_its_next_wait_with_no_unwind",
+        DEADLINE,
+        || {
+            refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+            refuse(libc::SYS_nanosleep, libc::EPERM);
+            refuse(libc::SYS_ppoll, libc::EPERM);
+            HELD.set(Some(Box::new(|_: &str| {
+                std::thread::current().unpark();
+                HELD.set(Some(Box::new(|_: &str| {
+                    std::panic::resume_unwind(Box::new(SecondWait));
+                })));
+            })));
+            let ended = std::panic::catch_unwind(|| {
+                hold("a case parked its thread behind a refused wait");
+            });
+            let end = ended.expect_err("a park does not return");
+            let told = (end.downcast_ref::<String>().map(String::as_str))
+                .or_else(|| end.downcast_ref::<&str>().copied());
+            assert!(
+                end.is::<SecondWait>(),
+                "the park unwound ahead of its second wait: {told:?}"
+            );
+        },
+    );
 }
 
 /// Instance metadata that rewrites the mappings file to `other` when asked for the availability zone, which the
