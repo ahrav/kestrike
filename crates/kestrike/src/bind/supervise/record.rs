@@ -102,15 +102,6 @@ pub fn word(label: Option<Ended>) -> &'static str {
     listed.map_or("none", |(word, _)| word)
 }
 
-/// The word a child reads for `label` where its table holds `none` and the first eight labels of [`LABELS`]:
-/// `rerun` for `role-changed` and for `takeover`, and the label's own word for every other label.
-pub fn word_of_eight(label: Option<Ended>) -> &'static str {
-    match label {
-        Some(Ended::RoleChanged | Ended::Takeover) => word(Some(Ended::Rerun)),
-        label => word(label),
-    }
-}
-
 pub const TAKEOVERS: [(&str, bool); 2] = [("settled", false), ("unsettled", true)];
 
 pub fn takeover_word(unsettled: bool) -> &'static str {

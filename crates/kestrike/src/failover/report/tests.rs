@@ -683,7 +683,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
 pub(crate) fn view(report: &HostReport) -> Value {
     let (h, d) = (report.host.headroom, report.host.detector);
     json!({
-        "schema": SCHEMA,
+        "schema": report.schema,
         "writer": { "host": report.writer.host.get(), "boot": hex(&report.writer.boot) },
         "sequence": report.sequence,
         "sealed_at_us": report.sealed_at_us,
@@ -6483,43 +6483,20 @@ fn an_entry_serves_from_its_serving_state_under_no_phase_and_under_each_phase_bu
 
 /// The digest of `contract`'s label tables, their first codes and its wire table, in that order.
 pub(crate) fn tables_digest(contract: &Value) -> String {
-    fn canonical(value: &Value, out: &mut String) {
-        match value {
-            Value::Object(map) => {
-                let mut keys: Vec<&String> = map.keys().collect();
-                keys.sort_unstable();
-                out.push('{');
-                for key in keys {
-                    out.push_str(&Value::from(key.as_str()).to_string());
-                    out.push(':');
-                    canonical(&map[key], out);
-                    out.push(',');
-                }
-                out.push('}');
-            }
-            Value::Array(items) => {
-                out.push('[');
-                for item in items {
-                    canonical(item, out);
-                    out.push(',');
-                }
-                out.push(']');
-            }
-            scalar => out.push_str(&scalar.to_string()),
-        }
-    }
-    let mut text = String::new();
-    for part in ["labels", "label_first_code", "wire"] {
-        canonical(&contract[part], &mut text);
-    }
-    (Sha256::digest(text.as_bytes()).iter())
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let text: String = ["labels", "label_first_code", "wire"]
+        .iter()
+        .map(|part| {
+            let mut part = contract[*part].clone();
+            part.sort_all_objects();
+            part.to_string()
+        })
+        .collect();
+    hex(&Sha256::digest(text.as_bytes()))
 }
 
 const TABLES: (u16, &str) = (
     10,
-    "692faaab3b9202e96e7e08b87d985bfb1fc5019c1ae4b701e6ca7225d74e890c",
+    "e3a3374d7b592441a6ec80d43901dae453e3fbfbc1808fe75e072b059520f325",
 );
 
 #[test]

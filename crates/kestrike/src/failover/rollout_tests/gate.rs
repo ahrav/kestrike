@@ -1707,6 +1707,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         (Family::Probe, one(detect::probe::VERSION.into())),
     ];
     let current = FormatSet::current();
+    let wide = |(low, high): (u16, u16)| (low.into(), high.into());
     for (at, (family, range)) in expected.into_iter().enumerate() {
         assert_eq!(Family::ALL[at], family);
         let versions = current.versions(family);
@@ -1714,18 +1715,9 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_CAUSE_VERSION.into()),
             Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_KEYED_VERSION),
-            Family::Watermark => {
-                let (low, high) = crate::storage::store::WATERMARK_READS;
-                (low.into(), high.into())
-            }
-            Family::Link => {
-                let (low, high) = crate::host::link::READS;
-                (low.into(), high.into())
-            }
-            Family::Report => {
-                let (low, high) = report::READS;
-                (low.into(), high.into())
-            }
+            Family::Watermark => wide(crate::storage::store::WATERMARK_READS),
+            Family::Link => wide(crate::host::link::READS),
+            Family::Report => wide(report::READS),
             _ => range,
         };
         let range = match family {

@@ -1522,21 +1522,24 @@ fn a_receipt_counts_only_at_a_later_generation_than_its_record() {
         build(&[], &shards, &mut Memory::default(), &wide(), 5).receipts
     };
     assert_eq!(counted(true, false), [1, 0, 0, 0]);
-    assert_eq!(counted(true, true), [1, 0, 0, 1]);
+    assert_eq!(counted(true, true), [0, 0, 0, 1]);
     assert_eq!(counted(false, false), [0, 0, 0, 0]);
     assert_eq!(counted(false, true), [0, 0, 0, 0]);
-    let in_phase = |phase: crate::failover::loss::Phase| {
+    let in_phase = |phase: crate::failover::loss::Phase, held: bool| {
         let mut records = records(1, v3(), vec![]);
         let mut receipt = crate::failover::loss::tests::receipt();
         receipt.phase = phase;
+        receipt.held = held;
         records.receipt = Some(receipt);
         let shards = [(row(1, ShardState::Protected, None), Some(records))];
         build(&[], &shards, &mut Memory::default(), &wide(), 5).receipts
     };
     use crate::failover::loss::Phase as ReceiptPhase;
-    assert_eq!(in_phase(ReceiptPhase::Issued), [0, 1, 0, 0]);
+    assert_eq!(in_phase(ReceiptPhase::Issued, false), [0, 1, 0, 0]);
+    assert_eq!(in_phase(ReceiptPhase::Issued, true), [0, 0, 0, 1]);
     let created = ReceiptPhase::Created(v3().volume);
-    assert_eq!(in_phase(created), [0, 0, 1, 0]);
+    assert_eq!(in_phase(created, false), [0, 0, 1, 0]);
+    assert_eq!(in_phase(created, true), [0, 0, 0, 1]);
 }
 
 /// An enrollment that holds no census slot reads `enrolling` only on a tick whose plan admitted its reservation;
@@ -2315,7 +2318,7 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
                 r.judgement.health = Some(Health::Lost);
                 r.receipt = Some(own_receipt(r, ReceiptPhase::Open, true));
             },
-            ([1, 0, 0, 1], 0),
+            ([0, 0, 0, 1], 0),
         ),
         (
             "a shard with no candidate",

@@ -2154,7 +2154,7 @@ where
             let publishing = (inputs, cell, status, named);
             let (left, published) = parked(gate, publishing, role, client, stopping, park);
             let left = match left {
-                Exit::Rerun(Rerun::RoleChanged) if unsettled => Exit::Rerun(Rerun::RoleUnsettled),
+                Exit::Rerun(Rerun::RoleChanged) => Exit::Rerun(Settling::new(unsettled).changed()),
                 left => left,
             };
             // A parked status is built on the final status and stands for it: none is left unpublished once

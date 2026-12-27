@@ -1737,6 +1737,34 @@ fn a_loop_rebuilt_inside_each_settle_time_fires_replacement_issued_and_one_run_k
     assert_eq!(fired_on_parts("replacement-issued", &once), 0);
 }
 
+#[test]
+fn a_held_issued_receipt_counts_under_held_alone_and_keeps_replacement_issued_silent() {
+    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    let window = window_of("replacement-issued");
+    let (mut cell, lost) = lost_zone();
+    let layout = crate::failover::sim::layout();
+    let issued = issued_with(&mut cell, &lost, layout);
+    let held = Receipt {
+        held: true,
+        ..issued
+    };
+    let mut client = reconciler_client(cell.store());
+    let read = client.read::<Receipt>(Key::Replacement(shard(1))).unwrap();
+    client.replace(&read, held.clone()).unwrap();
+    let mut parts = Vec::new();
+    for _ in 0..window + 2 {
+        cell.tick();
+        parts.push(part_of(&mut cell));
+    }
+    assert_eq!(receipt(&cell, 1), Some(held));
+    assert_eq!(fired_on_parts("replacement-issued", &parts), 0);
+    assert_eq!(fired_on_parts("replacement-held", &parts), 1);
+    for (at, part) in parts.iter().enumerate() {
+        assert_eq!(part.receipts, [0, 0, 0, 1], "status {at}");
+        assert!(part.flags.store, "status {at}");
+    }
+}
+
 /// The confirming read's raise write leaves the receipt unchanged. The next settling read commits the raise. The
 /// provider then admits the layout, and attempt 2's create follows that read by `create_backoff_us`, the wait
 /// after one failure.

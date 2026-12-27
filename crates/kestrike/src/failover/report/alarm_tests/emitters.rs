@@ -955,6 +955,59 @@ mod survey {
     }
 }
 
+#[test]
+fn need_fresh_fires_on_three_statuses_of_the_zone_s_count_whichever_shard_holds_the_need() {
+    use crate::failover::report::status::need_at;
+    use crate::failover::standbys::Need;
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    use crate::failover::zone_loop::status::{ShardState, ShardStatus};
+    use crate::net::ownership::Shard;
+    let part = |needing: &[u32]| {
+        let shards = [1, 2].map(|number| {
+            let shard = Shard::new(number).unwrap();
+            let (state, owner) = match needing.contains(&number) {
+                true => (ShardState::NoCandidate, 11),
+                false => (ShardState::Protected, 12),
+            };
+            let row = ShardStatus {
+                shard,
+                ..survey::row(state, None, false)
+            };
+            let records = survey::records(|records| {
+                records.record.shard = shard;
+                records.record.owner = crate::failover::sim::host(owner);
+            });
+            (row, Some(records))
+        });
+        let mut memory = Memory::default();
+        Tick {
+            status: survey::zone(Some(0)),
+            hosts: vec![
+                (survey::view(11, HostEvidence::Lost, None), false),
+                (survey::view(12, HostEvidence::Live, None), false),
+            ],
+            shards: shards.to_vec(),
+            store: (
+                crate::storage::store::Alarm::Clear,
+                crate::storage::store::Tally::default(),
+            ),
+            memory: &mut memory,
+            now_us: 5,
+        }
+        .part()
+    };
+    let counted = |parts: &[ZonePart]| -> Vec<u32> {
+        let fresh = need_at(Need::Fresh);
+        parts.iter().map(|part| part.needs[fresh]).collect()
+    };
+    let alone = [part(&[1]), part(&[1]), part(&[])];
+    assert_eq!(counted(&alone), [1, 1, 0]);
+    assert_eq!(super::fired_on_parts("need-fresh", &alone), 0);
+    let beside = [part(&[1]), part(&[1]), part(&[2])];
+    assert_eq!(counted(&beside), [1, 1, 1]);
+    assert_eq!(super::fired_on_parts("need-fresh", &beside), 1);
+}
+
 /// The status rows: each control's injected survey row, record, host view or store outcome, through the status
 /// builder, gives the row's shared control value, and the matched clean input gives the clean value. The survey's
 /// own states reach these inputs in `zone_loop::tests::tick`, which compares its parts with the same controls.

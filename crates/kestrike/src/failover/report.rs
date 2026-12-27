@@ -166,7 +166,10 @@ pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
 pub const ENTRY_9: usize = AUTHORITY_LEN + RECOVERY_LEN;
 pub const ENTRY_10: usize = ENTRY_9 + ENDED_EXIT;
-pub const ENTRY_LEN: usize = entry_len(SCHEMA);
+pub const ENTRY_LEN: usize = match entry_len(SCHEMA) {
+    Some(len) => len,
+    None => panic!("the sealed schema has an entry length"),
+};
 const ENDED_EXIT: usize = 1 + 16 + 8 + 1;
 /// Volume, shard, role, `(g, a)`, the volume-state, serving, flags, withdrawal, refusal, enumeration and watermark
 /// bytes, the flagged Report age (9), the flagged own-record count (5), the flagged checkpoint, the flagged
@@ -201,12 +204,21 @@ const fn report_len(entries: usize, entry: usize) -> usize {
     HEADER_LEN + HOST_LEN + entries * entry + TAG_LEN
 }
 
-const fn entry_len(schema: u16) -> usize {
+const fn entry_len(schema: u16) -> Option<usize> {
     match schema {
-        9 => ENTRY_9,
-        _ => ENTRY_10,
+        9 => Some(ENTRY_9),
+        10 => Some(ENTRY_10),
+        _ => None,
     }
 }
+
+const _: () = {
+    let mut schema = READS.0;
+    while schema <= READS.1 {
+        assert!(entry_len(schema).is_some());
+        schema += 1;
+    }
+};
 
 const _: () = assert!(
     AUTHORITY_LEN == 189
@@ -1305,7 +1317,7 @@ const EXITS: &[ExitStatus] = &[
     ExitStatus::Overtaken,
 ];
 const EXITS_6: usize = 15;
-const ENDINGS_6: usize = 8;
+pub(crate) const ENDINGS_6: usize = 8;
 /// The position of `status` in [`EXITS`]. The match names every status with no wildcard arm, so a new status, a
 /// nested one included, compiles only once it has a position, and the assertion below holds each listed status at
 /// its position.
@@ -1456,7 +1468,8 @@ impl<const N: usize> Wire<'_, N> {
 
 /// The entry count in the header of `bytes`, which hold that many entries and `trailer` more bytes.
 fn layout(bytes: &[u8], trailer: usize) -> Result<usize, ReportError> {
-    let entry = entry_len(schema_of(bytes)?);
+    let found = schema_of(bytes)?;
+    let entry = entry_len(found).ok_or(ReportError::Schema { found })?;
     let count = usize::from(*bytes.get(HEADER_LEN - 2).ok_or(ReportError::Length)?);
     (count <= MAX_ENTRIES && bytes.len() == report_len(count, entry) - TAG_LEN + trailer)
         .then_some(count)
@@ -1685,6 +1698,7 @@ impl VolumeEntry {
             retention: self.retention,
             recovery: self.recovery,
             served: Some(0),
+            ended_exit: self.ended_exit,
             ..Self::unobserved(self.volume, self.shard)
         };
         let bump = self.recovery.unknown_bump_hold() || self.recovery.refused_bump_hold();
@@ -2039,7 +2053,8 @@ fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportE
     };
     match schema {
         9 => take_entries::<ENTRY_9>(rest.as_chunks().0, entries)?,
-        _ => take_entries::<ENTRY_10>(rest.as_chunks().0, entries)?,
+        10 => take_entries::<ENTRY_10>(rest.as_chunks().0, entries)?,
+        found => return Err(ReportError::Schema { found }),
     }
     Ok(report)
 }
@@ -2798,10 +2813,9 @@ impl Writer {
         // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
         // without loss, so a body the decoder accepts decodes to the report it encodes.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
-        let carried = ENTRY_LEN == ENTRY_10 || entries.iter().all(VolumeEntry::fits_6);
         let stated = (entries.iter())
             .all(|e| e.witness != Some(false) && (e.witness.is_none() || e.retention.is_some()));
-        field(carried && stated).map_err(SealError::Field)?;
+        field(stated).map_err(SealError::Field)?;
         let host = self.envelope.id.host;
         self.carried = (entries.iter())
             .filter_map(|entry| Carried::of(host, entry))
