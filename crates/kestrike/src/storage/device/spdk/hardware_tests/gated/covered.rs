@@ -189,6 +189,9 @@ pub(crate) fn covered_as<C: Call>(
             };
         }
     };
+    if let Err(why) = super::crash::ledger_named(&exercise.base.state) {
+        return ended(why);
+    }
     let published = match report {
         Some(report) => state::publish(&exercise.base.state, &name, &report),
         None => Err(std::io::ErrorKind::InvalidData.into()),

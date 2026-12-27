@@ -2010,8 +2010,9 @@ that ended with 0. Where the cell's result passed, the step judges the start the
 The owner states the status of a refused fill in the reply's member `refused_as`. The step appends no row to
 the ledger. Behind the step the case publishes the report `cell-check.<ordinal>` once, under the ledger's
 lock: the cell's report as it was handed over, or, where a rule of the step failed, with that rule's result,
-which also replaces the cell's `RESULT` line. A step that ends with 1 or 2 publishes no report and prints no
-line.
+which also replaces the cell's `RESULT` line. Where the ledger has left its name in the directory the cell
+checked, the step ends with exit 1 ahead of the publication. A step that ends with 1 or 2 publishes no
+report and prints no line.
 
 A cycle whose check ended with 1 or 2 is ended. The cell's check appends a row for each refill ahead of the
 step, so a second check of the same start finds a row under the judged open's session in the ledger and
