@@ -241,6 +241,7 @@ impl DirectoryRead {
             ) => Self::Check(format!("{check:?}")),
             DirectoryError::Syntax(_) => Self::Check("Syntax".to_owned()),
             DirectoryError::Format(_) => Self::Check("Format".to_owned()),
+            DirectoryError::Disks(_) => Self::Check("Disks".to_owned()),
             DirectoryError::Value(_) => Self::Check("Value".to_owned()),
             DirectoryError::Refused(refusal) => Self::Check(format!("{refusal:?}")),
         }

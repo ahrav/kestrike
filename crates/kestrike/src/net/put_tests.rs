@@ -27,8 +27,8 @@ use super::link::{Faults, LinkEnd, Net, network};
 use super::observe::Media;
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError, Refused};
 use super::owner_tests::{
-    Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, TestOwner, client_config, configured_client, drive,
-    entries, key, open, payload, pool,
+    Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, RECLAIM_RECOVERS, TestOwner, client_config,
+    configured_client, drive, entries, key, open, payload, pool,
 };
 use super::packet::PacketPool;
 use super::put::{
@@ -12380,7 +12380,8 @@ fn invalidate_frames_reach_the_owner_and_invalidated_reaches_the_client() {
                 request: resent,
                 key: key(5),
                 low: 3,
-                high: 5
+                high: 5,
+                epoch: scene.clients[0].session_epoch().expect("an active session"),
             })
         );
         assert_eq!(scene.clients[0].take_invalidated(), None);
@@ -13075,6 +13076,11 @@ fn a_receive_refused_for_an_empty_pool_for_the_peer_below_its_share_ends_the_len
 /// third receiving, three buffers. Peer 0's upload of two fragments primes
 /// with the fourth and, in the second poll, copies to the end of its first
 /// segment inside its second fragment.
+///
+/// Peer 0 goes on waiting, so the third poll asks for a further turn that
+/// lends nothing. The fourth poll's reclaim recovers the owner's port, and
+/// that turn ends ahead of its stages and runs no PUT: the turn that lends
+/// nothing is the fifth, the next one that runs the stages.
 #[test]
 fn a_receive_that_stops_for_a_buffer_at_the_end_of_a_first_segment_ends_the_lending() {
     let at = request(1, 1);
@@ -13116,6 +13122,18 @@ fn a_receive_that_stops_for_a_buffer_at_the_end_of_a_first_segment_ends_the_lend
         assert!(
             !scene.owner.put_lends(),
             "the turn after peer 0's receive stopped for a buffer below its share lends nothing"
+        );
+        RECLAIM_RECOVERS.set(true);
+        scene.polls(1);
+        assert_eq!(
+            scene.owner.turn_stages(),
+            (0, 0),
+            "premise: the fourth poll ended behind a recovery, ahead of its stages"
+        );
+        scene.polls(1);
+        assert!(
+            !scene.owner.put_lends(),
+            "the turn behind one that ended behind a recovery lends nothing"
         );
     });
 }

@@ -29,7 +29,7 @@ use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
 use crate::failover::attachments::InstanceId;
 use crate::failover::evidence::Pair;
 use crate::failover::poll::Holder;
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::storage::device::sim::SimDisk;
 use crate::storage::gate_fixture::{self, Control, Reserving, registry, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
@@ -520,9 +520,6 @@ fn seeded_with(
     let (mut shard_record, mut volume_record): (ShardRecord, VolumeRecord) =
         records((shard, &holder, namespace), &sized);
     change(&mut shard_record, &mut volume_record);
-    if shard_record.reach != crate::failover::records::Reach::Shared {
-        client.admit_single_reach_creates();
-    }
     if shard_too {
         client.create_shard(shard_record).unwrap();
     }
@@ -1050,20 +1047,24 @@ fn a_store_with_no_volume_record_of_the_bound_volume_is_refused_absent_with_no_d
 fn a_shard_record_of_another_volume_beside_the_bound_volume_s_record_ends_retired_with_no_driver() {
     let setup = owner_setup();
     let elsewhere = VolumeId::new("vol-0fedcba9876543210").unwrap();
-    seeded_for(&setup, |record| record.active = elsewhere, true);
+    let displaced = |record: &mut ShardRecord, volume: &mut VolumeRecord| {
+        record.active = elsewhere;
+        volume.state = VolumeState::Active;
+    };
+    seeded_with(&setup, displaced, (true, true));
     refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
 
     let setup = owner_setup();
     let small = std::num::NonZeroU32::new(64).unwrap();
-    let paged = |record: &mut ShardRecord| {
-        record.active = elsewhere;
+    let paged = |record: &mut ShardRecord, volume: &mut VolumeRecord| {
+        displaced(record, volume);
         record.page_cap = small;
     };
-    seeded_for(&setup, paged, true);
+    seeded_with(&setup, paged, (true, true));
     refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
 
     let setup = owner_setup();
-    seeded_for(&setup, |record| record.active = elsewhere, true);
+    seeded_with(&setup, displaced, (true, true));
     let run = Run {
         shape: starved(),
         ..Run::of(1)
@@ -1281,9 +1282,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let fenced = "Fencer::new(gate,connect,inputs.limits(),arena,steps)";
     assert_eq!(incarnation.matches(fenced).count(), 2);
     assert_eq!(incarnation.matches("Fencer::new(").count(), 2);
-    let alone = "Fencer::single_reach(gate,&mapped,(connect,admit),arena)";
-    assert_eq!(incarnation.matches(alone).count(), 1);
-    assert_eq!(incarnation.matches("Fencer::single_reach(").count(), 1);
+    assert_eq!(incarnation.matches("Fencer::try_single_reach(").count(), 1);
+    assert_eq!(incarnation.matches("Fencer::single_reach(").count(), 0);
 
     assert!(calls("match rig.borrow_mut().driver() {", "driver"));
     assert!(calls("CellRig::driver(rig)", "driver"));
@@ -4541,15 +4541,11 @@ fn a_directory_put_at_the_state_path_inside_the_first_start_publish_receives_no_
     let tenured = tenured_by(&mut sim, &mut Doubled::new(), &setup, run);
     assert_eq!(
         (tenured.open, tenured.code.as_str(), tenured.record),
-        (
-            Opened::Refused,
-            "Exit::Retire fresh::Check::Persist",
-            Recorded::Written
-        ),
+        (Opened::Refused, "store", Recorded::Written),
         "{tenured:?}"
     );
-    let persist = "RecoveryRefusal { check: Persist, next: Flip, store: None, lineage: false, unsent: false }";
-    assert_eq!(tenured.reason.as_deref(), Some(persist), "{tenured:?}");
+    let replaced = (tenured.reason.as_deref()).is_some_and(|why| why.ends_with(": StateDirectory"));
+    assert!(replaced, "the reopen behind the seed: {tenured:?}");
     assert!(!tenured.start_unsettled, "{tenured:?}");
     assert_eq!((drivers.get(), sim.stops), (0, 0));
     let stand_in = stand_in.get().expect("the stand-in at the start record");
@@ -4572,10 +4568,7 @@ fn a_directory_put_at_the_state_path_inside_the_first_start_publish_receives_no_
     let names: Vec<String> = reference.keys().cloned().collect();
     assert_eq!(seeded, names, "{start}");
     let refused = record_in(&stand_in.held, "cell-open.1");
-    assert_eq!(
-        refused["reason_code"], "Exit::Retire fresh::Check::Persist",
-        "{refused}"
-    );
+    assert_eq!(refused["reason_code"], "store", "{refused}");
     assert_eq!(store_in(&stand_in.held), reference, "the store's entries");
     assert_eq!(
         stand_in.names(),
@@ -6525,7 +6518,7 @@ fn a_retired_volume_the_shard_record_still_names_ends_retired_ahead_of_the_sizin
     let setup = owner_setup();
     let retired = |shard: &mut ShardRecord, volume: &mut VolumeRecord| {
         shard.page_cap = std::num::NonZeroU32::new(64).unwrap();
-        volume.state = crate::failover::records::VolumeState::Retired;
+        volume.state = VolumeState::Retired;
     };
     seeded_with(&setup, retired, (true, true));
     refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
@@ -8466,8 +8459,6 @@ fn named_standby_behind_a_takeover(setup: &Setup) {
     client.designate(&read, target, host).unwrap();
 }
 
-/// The store client's flip write over the record `setup`'s last tenure left: the shard record names a spare
-/// of host 2 as its active volume at the next generation, and the bound volume's record stands.
 fn flipped_to_a_spare(setup: &Setup) {
     let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
     let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
@@ -8477,6 +8468,13 @@ fn flipped_to_a_spare(setup: &Setup) {
         ..*read.value()
     };
     let read = client.replace(&read, spared).unwrap();
+    let displaced = Key::Volume(read.value().active);
+    let displaced = client.read::<VolumeRecord>(displaced).unwrap();
+    let marked = VolumeRecord {
+        state: VolumeState::Active,
+        ..displaced.value().clone()
+    };
+    client.replace(&displaced, marked).unwrap();
     client.flip(&read).unwrap();
 }
 
@@ -8757,10 +8755,8 @@ fn rule_5_passes_a_gated_start_of_a_new_store_over_a_used_medium_once_and_the_ne
     assert_eq!(second.open, Opened::Cold, "{second:?}");
 }
 
-/// Seeding writes the shard record before the volume record. If the volume record write fails, the store holds
-/// the shard record alone, the next start reads `StoreError::Absent`, and rule 5 fails that start.
 #[test]
-fn a_seeding_cut_behind_its_shard_record_reads_absent_at_the_next_start_and_fails_rule_5() {
+fn a_seeding_cut_behind_its_volume_record_is_refused_store_at_the_next_start_and_fails_rule_5() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -8769,7 +8765,7 @@ fn a_seeding_cut_behind_its_shard_record_reads_absent_at_the_next_start_and_fail
         .binding()
         .clone();
     let volume = format!("volume-{}", binding.volume);
-    let obstacle = setup.state.join(crate::soak::STORE_DIR).join(&volume);
+    let obstacle = setup.state.join(crate::soak::STORE_DIR).join("page-1-0");
     let placed = AtomicBool::new(false);
     let publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
         if name.starts_with("cell-gated.") && !placed.swap(true, Ordering::AcqRel) {
@@ -8789,11 +8785,14 @@ fn a_seeding_cut_behind_its_shard_record_reads_absent_at_the_next_start_and_fail
     );
     std::fs::remove_dir(&obstacle).unwrap();
     let names: Vec<String> = store_records(&setup).into_keys().collect();
-    let shards = names.iter().filter(|name| name.starts_with("shard-"));
-    assert_eq!(shards.count(), 1, "the shard record stands: {names:?}");
-    assert!(!names.contains(&volume), "{names:?}");
-    refused_with_no_driver(&setup, Run::of(2), "StoreError::Absent");
+    assert_eq!(names, [volume], "the volume's record stands alone");
+    let refused = refused_with_no_driver(&setup, Run::of(2), "store");
+    let why = refused.reason.as_deref();
+    assert!(
+        why.is_some_and(|why| why.contains("no shard record")),
+        "{refused:?}"
+    );
     let (record, judged, _) = judged_return(&setup, 2);
-    assert_eq!(record, ("StoreError::Absent".to_owned(), None, None));
+    assert_eq!(record, ("store".to_owned(), None, None));
     assert_eq!(judged, (false, "check:5".to_owned(), None));
 }
