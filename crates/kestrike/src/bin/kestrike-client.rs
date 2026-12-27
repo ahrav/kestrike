@@ -112,7 +112,11 @@
 //! `<dir>` it names: it removes no record, reads no count and calls no
 //! stage. No word lifts the mark: the host is rebooted. A mark that holds
 //! no boot's ID refuses the same way, and so does any mark on a host
-//! whose boot ID does not read. A start removes the mark of another boot,
+//! whose boot ID does not read. An entry that a removal of the mark left
+//! at `cell-unstopped.<pid>.aside` is judged as the mark is: it refuses
+//! the same way unless it holds another boot's ID, and a start leaves
+//! such an entry where it stands. A start removes the mark of another
+//! boot,
 //! lays its own ahead of its arena's stage, on every host, whatever
 //! `--no-iommu` reads, and lifts it only behind a release that ran to its
 //! end with its network function out of reach. A start that cannot lay

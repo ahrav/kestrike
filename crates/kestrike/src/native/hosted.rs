@@ -220,8 +220,14 @@
 //!   with a line that names the reboot, removes no record, reads no
 //!   count, calls no stage, keeps the mark and gives both locks back. A
 //!   mark that holds the well-formed ID of another boot is stale, and
-//!   the admission removes it. No word of the program lifts a mark of
-//!   the running boot: the reboot is the operator's act. The start's
+//!   the admission removes it. An entry that a removal of the mark left
+//!   at a process's name, `cell-unstopped.<pid>.aside`, is judged as the
+//!   mark is: it refuses the start the same way unless it is stale, and
+//!   a stale one stays where it stands. A listing of the mappings'
+//!   directory that fails behind the lock refuses the start as well, by
+//!   a line that names the listing and no reboot. No word of the
+//!   program lifts a mark of the running boot: the reboot is the
+//!   operator's act. The start's
 //!   polling thread reads the mark again and lays the start's own ahead
 //!   of the arena's stage, on every host, whatever `--no-iommu` reads,
 //!   and lifts it only behind a release that ran to its end with no
