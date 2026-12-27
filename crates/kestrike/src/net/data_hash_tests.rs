@@ -1,12 +1,17 @@
 //! At each tested length and split, both data-key hash engines must match the `polyval` crate's POLYVAL of the joined, zero-padded body, whether the slices share a buffer or occupy separate buffers.
+//!
+//! `digest_with_crc` must match the reference POLYVAL digest. Any checksum it returns must equal `bitwise_crc32c(body)`.
 
 use std::ops::Range;
 
 use polyval::universal_hash::UniversalHash;
 
 use crate::storage::seeded::SplitMix64;
+use crate::storage::{Crc32c, LinuxPlatform, Platform};
 
 use super::data_hash::DataHash;
+use super::frame_reference::bitwise_crc32c;
+use super::geometry::FRAGMENT_LEN;
 
 /// The `polyval` crate's POLYVAL of `body`, zero-padded to whole blocks, under `key`.
 fn reference(key: [u8; 16], body: &[u8]) -> [u8; 16] {
@@ -138,4 +143,133 @@ fn the_pmull_engine_runs_and_matches_the_reference() {
         || runs(Kernel::PolyvalPmull),
         both_engines_match_the_reference_polyval_at_every_length_and_split,
     );
+}
+
+/// A fragment's longest body, in bytes.
+const FRAGMENT: usize = FRAGMENT_LEN as usize;
+
+/// Entry `len` holds the `polyval` crate's digest and the bitwise crc32c of `source[..len]`.
+fn references(key: [u8; 16], source: &[u8]) -> Vec<([u8; 16], u32)> {
+    (0..=source.len())
+        .map(|len| {
+            let body = &source[..len];
+            (reference(key, body), bitwise_crc32c(body))
+        })
+        .collect()
+}
+
+fn folds_crc() -> bool {
+    crate::isa_witness::detected!(aarch64: "neon", "aes", "sha3", "crc").present
+}
+
+/// When [`folds_crc`] holds, `digest_with_crc` returns a checksum exactly when at least 1,024 bytes remain after the leading blocks.
+fn owes_crc(len: usize) -> bool {
+    let blocks = len.div_ceil(16);
+    blocks >= 64 && (len - blocks % 64 * 16) / 1024 >= 1
+}
+
+/// `digest_with_crc` returns the reference digest for each body length from 1 to 8,192 bytes at each start address from 0 to 63 modulo 64. It returns the bitwise crc32c exactly where [`folds_crc`] and [`owes_crc`] hold. The `0xA5` prefix and source suffix help expose boundary errors: the references cover only `source[..len]`. At alignment 0 the separate digest and crc32c kernels return the same references.
+#[test]
+fn digest_with_crc_matches_the_references_at_every_length_and_alignment() {
+    let mut rng = SplitMix64::new(0x00DA_7A02);
+    let key: [u8; 16] = bytes(&mut rng);
+    let source: Vec<u8> = (0..FRAGMENT).map(|_| rng.next_u64() as u8).collect();
+    let expected = references(key, &source);
+    let (hash, crc, folds) = (DataHash::new(key), Crc32c::detect(), folds_crc());
+    let mut buffer = vec![0xA5u8; FRAGMENT + 4 * 64];
+    let aligned = buffer.as_ptr().align_offset(64) + 64;
+    for alignment in 0..64 {
+        let start = aligned + alignment;
+        buffer.fill(0xA5);
+        buffer[start..start + FRAGMENT].copy_from_slice(&source);
+        for len in 1..=FRAGMENT {
+            let body = &buffer[start..start + len];
+            let (digest, checksum) = expected[len];
+            assert_eq!(
+                hash.digest_with_crc(body),
+                (digest, (folds && owes_crc(len)).then_some(checksum)),
+                "length {len} alignment {alignment}"
+            );
+            if alignment == 0 {
+                assert_eq!(hash.digest([body, &[]]), digest, "length {len}");
+                assert_eq!(crc.checksum(body), checksum, "length {len}");
+            }
+        }
+    }
+}
+
+/// The mutation loop covers 30 leading blocks, three whole steps and a last step of 1,013 bytes. At byte `at` it flips bit `at % 8`, and the digest and, when present, the checksum must each differ from the original's.
+#[test]
+fn a_changed_body_bit_changes_the_digest_and_the_checksum_of_digest_with_crc() {
+    const LEN: usize = 30 * 16 + 3 * 1024 + 1013;
+    let mut rng = SplitMix64::new(0x00DA_7A03);
+    let key: [u8; 16] = bytes(&mut rng);
+    let body: [u8; LEN] = bytes(&mut rng);
+    let hash = DataHash::new(key);
+    let (digest, checksum) = hash.digest_with_crc(&body);
+    assert_eq!(
+        checksum.is_some(),
+        folds_crc(),
+        "premise: a CPU that folds the checksum returns one for this body"
+    );
+    for at in 0..LEN {
+        let mut changed = body;
+        changed[at] ^= 1 << (at % 8);
+        let (moved, moved_checksum) = hash.digest_with_crc(&changed);
+        assert_ne!(moved, digest, "byte {at}");
+        assert_eq!(moved_checksum.is_some(), checksum.is_some(), "byte {at}");
+        assert!(
+            moved_checksum.is_none() || moved_checksum != checksum,
+            "byte {at}"
+        );
+    }
+}
+
+/// `digest_with_crc` returns the references for each body from 1 to 8,192 bytes that ends at the start of an inaccessible page, and for each that starts at the end of one. A load past that edge of the body faults and ends the test process.
+#[cfg(not(miri))]
+#[test]
+fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
+    let mut rng = SplitMix64::new(0x00DA_7A04);
+    let key: [u8; 16] = bytes(&mut rng);
+    let source: Vec<u8> = (0..FRAGMENT).map(|_| rng.next_u64() as u8).collect();
+    let expected = references(key, &source);
+    let (hash, folds) = (DataHash::new(key), folds_crc());
+    let page = LinuxPlatform.page_size().expect("premise: the page size");
+    let span = FRAGMENT.next_multiple_of(page);
+    let total = span + 2 * page;
+    let base = LinuxPlatform
+        .map_inaccessible(total)
+        .expect("premise: the mapping");
+    // SAFETY: `base + page` is inside the mapping of `total` bytes at `base`.
+    let middle = unsafe { base.add(page) };
+    // SAFETY: `middle..middle + span` is a page-aligned range inside the live mapping.
+    unsafe { LinuxPlatform.protect_read_write(middle, span) }.expect("premise: the readable pages");
+    {
+        // SAFETY: the `span` bytes at `middle` are readable, writable and zero-filled, and `readable` is their only reference.
+        let readable = unsafe { std::slice::from_raw_parts_mut(middle.as_ptr(), span) };
+        let want = |len: usize| {
+            let (digest, checksum) = expected[len];
+            (digest, (folds && owes_crc(len)).then_some(checksum))
+        };
+        for len in 1..=FRAGMENT {
+            let body = &mut readable[span - len..];
+            body.copy_from_slice(&source[..len]);
+            assert_eq!(
+                hash.digest_with_crc(body),
+                want(len),
+                "length {len} at the end"
+            );
+        }
+        readable[..FRAGMENT].copy_from_slice(&source);
+        for len in 1..=FRAGMENT {
+            let body = &readable[..len];
+            assert_eq!(
+                hash.digest_with_crc(body),
+                want(len),
+                "length {len} at the start"
+            );
+        }
+    }
+    // SAFETY: `base..base + total` is the whole mapping, and no reference into it is live.
+    unsafe { LinuxPlatform.unmap(base, total) }.expect("premise: the unmapping");
 }

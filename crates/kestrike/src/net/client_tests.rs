@@ -3033,7 +3033,7 @@ fn bootstrap_counts_failed_sends_and_restarts_at_a_challenge() {
 /// Witness `get-altered-same-crc`: an on-path change to a sealed GET DATA frame's body that keeps its crc32c is dropped at the client's receive boundary before any request or session state reads it, and the honest frame at the same send sequence, arriving after it, is admitted and delivered, so the GET completes with the owner's exact bytes.
 #[test]
 fn a_get_data_body_altered_on_path_is_dropped_before_delivery() {
-    let source = object(10_000, 89);
+    let source = object(20_000, 89);
     let pool = receive_pool();
     let releases = releases();
     let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
@@ -3053,7 +3053,7 @@ fn a_get_data_body_altered_on_path_is_dropped_before_delivery() {
         .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
         .unwrap();
     let crc = Crc32c::detect();
-    let (mut altered, mut bytes, mut dropped) = (false, Vec::new(), 0);
+    let (mut altered, mut bytes, mut dropped) = (0, Vec::new(), 0);
     let sessions = client.session_report();
     for turn in start..start + 2_000 {
         net.borrow_mut().advance(turn);
@@ -3066,39 +3066,57 @@ fn a_get_data_body_altered_on_path_is_dropped_before_delivery() {
             break;
         }
         owner.turn(&mut owner_end, turn * 100);
-        if !altered {
-            let mut queued = Vec::new();
-            net.borrow_mut().retain(0, |frame| {
-                queued.push(frame.to_vec());
-                false
-            });
-            for frame in queued {
-                let kind = parse(crc, &frame, false).map(|parsed| parsed.header().kind);
-                if !altered && kind == Ok(Kind::Data) {
-                    let mut changed = frame.clone();
-                    super::auth_tests::crc_preserving_flip(&mut changed, HEADER_LEN + 40);
-                    assert!(parse(crc, &changed, false).unwrap().check_body(crc).is_ok());
-                    net.borrow_mut().inject(0, &changed);
-                    altered = true;
-                }
-                net.borrow_mut().inject(0, &frame);
+        let mut queued = Vec::new();
+        net.borrow_mut().retain(0, |frame| {
+            queued.push(frame.to_vec());
+            false
+        });
+        for frame in queued {
+            let kind = parse(crc, &frame, false).map(|parsed| parsed.header().kind);
+            if kind == Ok(Kind::Data) {
+                let mut changed = frame.clone();
+                super::auth_tests::crc_preserving_flip(&mut changed, HEADER_LEN + 40);
+                assert!(parse(crc, &changed, false).unwrap().check_body(crc).is_ok());
+                net.borrow_mut().inject(0, &changed);
+                altered += 1;
             }
+            net.borrow_mut().inject(0, &frame);
         }
     }
-    assert!(altered, "a sealed GET DATA frame was altered on path");
-    assert_eq!(dropped, 1, "the client dropped one frame");
+    assert_eq!(altered, 3, "premise: each DATA frame was altered once");
+    assert_eq!(dropped, altered, "the client dropped each altered frame");
     assert_eq!(
         client.session_report(),
         sessions,
-        "the altered frame never reached the session table, so the honest one's sequence stayed fresh"
+        "no altered frame reached the session table, so each honest one's sequence stayed fresh"
+    );
+    assert_eq!(
+        client.fetch_report().dropped,
+        0,
+        "no altered frame reached the fetch core"
     );
     assert_eq!(client.outcome(id), Some(Outcome::Complete));
     assert_eq!(bytes, source, "the GET delivered the owner's exact bytes");
 }
 
+/// The caller can supply a mismatched `body_crc` and still produce a valid seal.
+fn sealed_over(
+    crc: Crc32c,
+    ring: &KeyRing,
+    header: &Header,
+    body: &[u8],
+    body_crc: u32,
+) -> Vec<u8> {
+    let mut encoded = [0u8; HEADER_LEN];
+    super::frame::encode_with_body_crc(crc, header, [body, &[]], body_crc, &mut encoded).unwrap();
+    seal_encoded(ring, &mut encoded, [body, &[]], Direction::OwnerToClient);
+    [&encoded[..], body].concat()
+}
+
+/// The session admits the validly sealed DATA frame, but the client drops it on a body crc mismatch. `poll` counts one dropped datagram; `client.admitted(id)` and `client.fetch_report().dropped` remain unchanged.
 #[test]
 fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
-    let source = object(4_000, 89);
+    let source = object(12_000, 89);
     let pool = receive_pool();
     let releases = releases();
     let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
@@ -3120,32 +3138,120 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
             queued.push(frame.to_vec());
             false
         });
-        if queued.len() >= 2 {
+        if queued.len() >= 3 {
             break;
         }
     }
     let kinds = |frame: &Vec<u8>| parse(crc, frame, false).unwrap().header().kind;
     let sent: Vec<Kind> = queued.iter().map(kinds).collect();
-    assert_eq!(sent, [Kind::Start, Kind::Data], "premise: the reply");
-    let honest = parse(crc, &queued[1], false).unwrap();
-    let (header, body) = (honest.header(), [honest.raw_body(), &[]]);
-    let mut encoded = [0u8; HEADER_LEN];
-    let wrong = honest.body_crc() ^ 1;
-    super::frame::encode_with_body_crc(crc, &header, body, wrong, &mut encoded).unwrap();
-    seal_encoded(&owner.ring, &mut encoded, body, Direction::OwnerToClient);
-    let sealed = [&encoded[..], body[0]].concat();
-    let refused = parse(crc, &sealed, false).unwrap().check_body(crc);
-    assert!(refused.is_err(), "premise: the body fails its crc");
+    assert_eq!(
+        sent,
+        [Kind::Start, Kind::Data, Kind::Data],
+        "premise: the reply"
+    );
     let now = (start + 100) * 100;
     net.borrow_mut().inject(0, &queued[0]);
     let report = client.poll(now);
     assert_eq!((report.accepted, client.admitted(id)), (1, 1), "the START");
+    let fragments = client.fetch_report().dropped;
+    for (at, honest) in queued[1..].iter().enumerate() {
+        let honest = parse(crc, honest, false).unwrap();
+        let wrong = honest.body_crc() ^ 1;
+        let sealed = sealed_over(crc, &owner.ring, &honest.header(), honest.raw_body(), wrong);
+        let refused = parse(crc, &sealed, false).unwrap().check_body(crc);
+        assert!(refused.is_err(), "premise: the body fails its crc");
+        net.borrow_mut().inject(0, &sealed);
+        let report = client.poll(now + 100 * (at as u64 + 1));
+        assert_eq!((report.accepted, report.dropped), (0, 1), "DATA {at}");
+        assert_eq!(client.admitted(id), 1, "the count leaves DATA {at} out");
+    }
+    assert_eq!(
+        client.fetch_report().dropped,
+        fragments,
+        "neither frame reached the fetch core"
+    );
+    let duplicates = client.session_report().duplicate;
+    for honest in &queued[1..] {
+        net.borrow_mut().inject(0, honest);
+    }
+    let _ = client.poll(now + 300);
+    assert_eq!(
+        client.session_report().duplicate,
+        duplicates + 2,
+        "premise: the session admitted each sealed frame's sequence"
+    );
+}
+
+#[test]
+fn a_fragment_the_window_refuses_is_dropped_without_a_body_crc_failure() {
+    let source = object(12_000, 89);
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let (link, end) = (&net, &mut owner_end);
+    let start = drive(&mut client, &mut owner, end, link, 0, 1_000, active);
+    let id = client
+        .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
+        .unwrap();
+    let crc = Crc32c::detect();
+    let mut queued = Vec::new();
+    for turn in start..start + 100 {
+        net.borrow_mut().advance(turn);
+        let _ = client.poll(turn * 100);
+        owner.turn(&mut owner_end, turn * 100);
+        net.borrow_mut().retain(0, |frame| {
+            queued.push(frame.to_vec());
+            false
+        });
+        if queued.len() >= 3 {
+            break;
+        }
+    }
+    let kinds = |frame: &Vec<u8>| parse(crc, frame, false).unwrap().header().kind;
+    let sent: Vec<Kind> = queued.iter().map(kinds).collect();
+    assert_eq!(
+        sent,
+        [Kind::Start, Kind::Data, Kind::Data],
+        "premise: the reply"
+    );
+    let now = (start + 100) * 100;
+    net.borrow_mut().inject(0, &queued[0]);
+    net.borrow_mut().inject(0, &queued[1]);
+    let report = client.poll(now);
+    assert_eq!(
+        (report.accepted, client.admitted(id)),
+        (2, 2),
+        "premise: the window took the first fragment"
+    );
+    let taken = parse(crc, &queued[1], false).unwrap();
+    let header = Header {
+        sequence: parse(crc, &queued[2], false).unwrap().header().sequence,
+        ..taken.header()
+    };
+    let wrong = taken.body_crc() ^ 1;
+    let sealed = sealed_over(crc, &owner.ring, &header, taken.raw_body(), wrong);
+    let refused = parse(crc, &sealed, false).unwrap().check_body(crc);
+    assert!(refused.is_err(), "premise: the body fails its crc");
+    let (fragments, duplicates) = (
+        client.fetch_report().dropped,
+        client.session_report().duplicate,
+    );
     net.borrow_mut().inject(0, &sealed);
     let report = client.poll(now + 100);
-    assert_eq!((report.accepted, report.dropped), (0, 1));
-    assert_eq!(client.admitted(id), 1, "the count leaves the DATA out");
-    let duplicates = client.session_report().duplicate;
-    net.borrow_mut().inject(0, &queued[1]);
+    assert_eq!(
+        (report.accepted, report.dropped),
+        (1, 0),
+        "the poll counts no datagram dropped for its body crc"
+    );
+    assert_eq!(
+        client.fetch_report().dropped,
+        fragments + 1,
+        "the fetch core dropped the fragment its window had taken"
+    );
+    net.borrow_mut().inject(0, &queued[2]);
     let _ = client.poll(now + 200);
     assert_eq!(
         client.session_report().duplicate,
