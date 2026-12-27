@@ -1699,8 +1699,9 @@ A `RecordAttach` step also answers `Wait(Budget)` with writes and calls
 left: on the first tick that reads the shard's owner ready behind a tick
 whose record step read it unready (`Wait(OwnerNotReady)`), the step clears
 the slot's mark and writes nothing, since a slot under that mark holds no
-unit of `enroll_inflight_max`, and the next tick's plan counts the slot
-and records the attach (`ZoneLoop::record` in
+unit of `enroll_inflight_max`. The next tick's plan can count the slot
+again, and its attach record waits for a free unit and for the step's
+other gates and budgets (`ZoneLoop::record` in
 `crates/kestrike/src/failover/zone_loop/actuate.rs`).
 Of the `attach_starts_per_window` new attach starts that one
 `attach_window_us` admits (16 in 600 s by default), the shards whose named
@@ -3556,8 +3557,10 @@ tick, and a count follows where more than one read of the source failed
 in it. Where a failed read of the source returned another fault than the
 first one, the words `; the first with another fault: ` and the first
 such read follow the count, as
-`GetItem of shard#2 returned ThrottlingException`, so a read that its
-second send answered hides no error code of a read that stayed failed.
+`GetItem of shard#2 returned ThrottlingException`. The line names that one
+read: a read whose fault is a third one stands in no line, and a shard
+row's `error` names a fault only where every failed store read of the
+tick returned one fault ([Status output](#status-output)).
 A tick with no failed read of the source prints no such line. A store read
 that failed at its first send and answered at its second
 ([Store reads](#store-reads)) counts as one failed read, so a tick that
