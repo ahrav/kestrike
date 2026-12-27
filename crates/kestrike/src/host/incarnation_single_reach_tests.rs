@@ -609,7 +609,7 @@ fn fresh_at(reach: Reach) -> (Shared, Locals) {
     let record = fresh_tests::shard_record(0);
     let store = match reach {
         Reach::Shared => fresh_tests::store(record, fresh_tests::volume_record()),
-        single_reach => fresh_store(single(record, single_reach)),
+        single_reach => fresh_store(first_generation(single(record, single_reach))),
     };
     (store, Locals::default())
 }
@@ -759,6 +759,9 @@ fn refused_under(
                 Exit::Refused(Refusal::SingleReach(
                     SingleReachCheck::Unsupplied | SingleReachCheck::Attach(_),
                 )) => RecoveryCheck::Driver,
+                Exit::Refused(Refusal::SingleReach(SingleReachCheck::Window(_))) => {
+                    RecoveryCheck::Window
+                }
                 _ => RecoveryCheck::Records,
             };
             match (before.reach, before.attempts) {
@@ -786,6 +789,7 @@ fn refused_under(
         Refused::Parks => 1 + PARK_CALLS / 2,
         Refused::Leaves => 1,
     };
+    let role_reads = role_reads + usize::from(matches!(drive, Drive::Window(_)));
     assert_eq!(
         ran.requests,
         vec![role_read; role_reads].concat(),
