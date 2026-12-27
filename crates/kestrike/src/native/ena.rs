@@ -542,11 +542,11 @@ pub(crate) fn metrics<T>(marked: bool, read: impl FnOnce() -> Option<T>) -> Opti
     if marked { read() } else { None }
 }
 
-/// The line a start writes, once it has attached a port, over a linked ENA driver that lacks the statistics mark `mark`, and `None` over one that defines it (`marked`). The attach itself writes nothing: the start's stage puts the line where it puts the environment's native log.
+/// The line a start writes, once it has attached a port, over a linked ENA driver that lacks the statistics mark `mark`, and `None` over one that defines it (`marked`). The line says what such a start loses: the port reads no allowance counter, so the owner's egress shaper, which learns its rate from one of them, learns none. The attach itself writes nothing: the start's stage puts the line where it puts the environment's native log.
 pub(crate) fn unmarked(marked: bool, mark: &str) -> Option<String> {
     (!marked).then(|| {
         format!(
-            "the linked ENA driver lacks {mark}: it predates the repair of its statistics reads, so this port reads no allowance counter; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+            "the linked ENA driver lacks {mark}: it predates the repair of its statistics reads, so this port reads no allowance counter and the owner's egress shaper learns no rate; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
         )
     })
 }

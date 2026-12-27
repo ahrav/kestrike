@@ -18,11 +18,16 @@
 //! cases and reads as neither passed nor run.
 //!
 //! The program runs once a row and ends itself by an alarm of 60 s, so its
-//! thread outlives no case. The driver's longest wait on these paths is the
-//! 200 ms of a register read whose answer does not come; an admin command and
-//! each half of a reset wait the 100 ms the stand-in states. A probe meets a
-//! handful of those waits and ends within about a second, a sixtieth of the
-//! alarm.
+//! thread outlives no case. A wait the driver waits out on these paths is the
+//! 200 ms of a register read whose answer does not come, or the 100 ms the
+//! stand-in states for a reset or an admin command it leaves without an
+//! answer. A probe meets a handful of those waits and ends within about a
+//! second, a sixtieth of the alarm. Where its device answers, the stand-in
+//! states the largest timeouts its capabilities hold, 3.1 s for a reset and
+//! 1.5 s for an admin command: the driver waits neither out, and an answer
+//! that comes late, where the device's thread lost a turn on a loaded host,
+//! still comes inside them. The driver's wait for a register read's answer
+//! is its own 200 ms, which no capability states.
 
 use std::path::Path;
 use std::process::Command;
@@ -212,6 +217,17 @@ const ROWS: [Row; 5] = [
 /// the driver wrote no reset for the device to answer. A driver that holds
 /// the rule only behind the admin queue's setup frees the read response on
 /// that way, and reads as that zone freed and held.
+///
+/// The stand-in `old-version` takes the probe the same way into that label
+/// over a device that answers: it answers every register read and states a
+/// controller version the driver refuses, so the function fails at its check
+/// of the version, behind its first reset and ahead of any queue. The device
+/// takes the label's reset, and behind it the function frees the read
+/// response; the two frees ahead of that one find a host information and
+/// queues that were never set up. So the driver wrote two resets, the device
+/// holds no address at the return, and the one zone it held at the reset is
+/// freed. A label whose frees read through a queue that was never set up
+/// ends the program on this way.
 #[test]
 fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
     let binary = linked("ena_probe.o", "ena-probe", None);
@@ -249,5 +265,18 @@ fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
             reserved_behind_the_reset: 0,
         },
         "the stand-in deaf"
+    );
+    assert_eq!(
+        reading(&binary, "old-version", &["2"]),
+        Reading {
+            probe: -1,
+            resets_seen: 2,
+            resets_taken: 2,
+            freed_at_a_reset: 0,
+            held_at_the_return: 0,
+            freed_at_the_return: 0,
+            reserved_behind_the_reset: 0,
+        },
+        "the stand-in old-version"
     );
 }

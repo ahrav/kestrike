@@ -645,7 +645,7 @@ fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
     assert_eq!(counted(wrote(5)), Some([11, 12, 13, 14, 15]));
 }
 
-/// The port reads a customer metric only over a linked ENA driver that defines the statistics mark of the native install's patch set. Over a driver without the mark the read is never started, so the driver runs no admin command and no value the device did not send comes back, and the start's one line names the mark and the install script's build. Over a driver with the mark the read's own answer stands, a failed read's `None` among them, and the start writes no line.
+/// The port reads a customer metric only over a linked ENA driver that defines the statistics mark of the native install's patch set. The case holds the rule, `metrics`, and the text of the start's line. Over a driver without the mark the read is never started, so the driver runs no admin command and no value the device did not send comes back, and the start's one line names the mark, what the port and the owner's egress shaper lose, and the install script's build. Over a driver with the mark the read's own answer stands, a failed read's `None` among them, and the start writes no line. That each of the port's three reads of a metric, `EnaPort::allowances`, the read of the five behind `Port::counts` and `Port::egress_exceeded`, hands the rule the build's constant is held by reading them: a case cannot turn a constant of its own build.
 #[test]
 fn the_port_reads_a_metric_only_over_a_driver_that_defines_the_statistics_mark() {
     let mut started = false;
@@ -667,7 +667,7 @@ fn the_port_reads_a_metric_only_over_a_driver_that_defines_the_statistics_mark()
     assert_eq!(
         unmarked(false, "the_mark").as_deref(),
         Some(
-            "the linked ENA driver lacks the_mark: it predates the repair of its statistics reads, so this port reads no allowance counter; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+            "the linked ENA driver lacks the_mark: it predates the repair of its statistics reads, so this port reads no allowance counter and the owner's egress shaper learns no rate; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
         )
     );
     assert_eq!(unmarked(true, "the_mark"), None);

@@ -35,7 +35,7 @@
 //! holds it, fails no build: over a driver without the statistics mark the
 //! port of the main crate reads no allowance counter, and a start of the main
 //! crate that attaches a port over a driver without either mark says so in
-//! one line. A
+//! one line for each mark it lacks. A
 //! listing that `nm` cannot give fails the build, as each listing of the
 //! three checks above does.
 //!
@@ -148,7 +148,7 @@
 //! than the build host, the build does none of this: it emits that record's
 //! generated output, `cfg(spdk_sys_asan)` where the record states the
 //! sanitizer, the commit's patch set with no install's, the ENA driver's
-//! mark as absent and a library that does not exist.
+//! two marks as absent and a library that does not exist.
 
 use std::env;
 use std::fmt::Write as _;

@@ -15,7 +15,10 @@
  * no register read once the admin queue's address is written: the driver's
  * reset reads the device's state first, so it writes no second reset. The
  * stand-in `deaf` answers no register read from the start, so the driver
- * writes no reset at all.
+ * writes no reset at all. The stand-in `old-version` answers every register
+ * read and states a controller version below the one the driver asks, so the
+ * probe fails at its check of the version, behind its first reset and ahead
+ * of any queue.
  *
  * The device holds an address from the driver's write of it until a reset
  * the device takes, and lets go of it nowhere else. The program prints, one
@@ -69,10 +72,27 @@ enum {
 	DEV_STS_READY = 0x1,
 	DEV_STS_RESET_IN_PROGRESS = 0x8,
 	/*
-	 * The capabilities the stand-in states: a reset timeout and an admin
-	 * command timeout of one unit of 100 ms each, and 48 address bits.
+	 * The two timeouts the capabilities state, in units of 100 ms. A run
+	 * whose device leaves a reset or an admin command without an answer
+	 * has the driver wait that timeout out, so it states one unit. A run
+	 * whose device answers states the largest value the timeout's field
+	 * holds, 3.1 s for a reset and 1.5 s for a command. The driver waits
+	 * none of it out, and an answer that comes late, where the device's
+	 * thread lost a turn on a loaded host, still comes inside it. The
+	 * driver's wait for a register read's answer is its own 200 ms,
+	 * which no capability states.
 	 */
-	CAPS = 1u << 1 | 48u << 8 | 1u << 16,
+	TIMEOUT_WAITED_OUT = 1,
+	RESET_TIMEOUT_ANSWERED = 31,
+	ADMIN_TIMEOUT_ANSWERED = 15,
+	/* The address bits the capabilities state. */
+	ADDRESS_BITS = 48,
+	/*
+	 * The controller version the driver asks at the least, and the one
+	 * below it, which the driver refuses.
+	 */
+	CONTROLLER_VERSION = 1,
+	CONTROLLER_VERSION_REFUSED = 0,
 	PAGE = 4096,
 	/* The size of an admin command and of its completion. */
 	ENTRY = 64,
@@ -469,6 +489,16 @@ static int refused(const char *reason)
 	return 2;
 }
 
+/*
+ * The capabilities the stand-in states: its address bits, and a reset
+ * timeout and an admin command timeout of `reset` and `admin` units of
+ * 100 ms.
+ */
+static uint32_t capabilities(unsigned reset, unsigned admin)
+{
+	return reset << 1 | ADDRESS_BITS << 8 | admin << 16;
+}
+
 int main(int argc, char **argv)
 {
 	struct spdk_env_opts opts = {.opts_size = sizeof(opts)};
@@ -476,6 +506,8 @@ int main(int argc, char **argv)
 	static struct device device;
 	struct rte_pci_driver *driver;
 	unsigned freed, holding;
+	unsigned reset_timeout, admin_timeout;
+	uint32_t controller = CONTROLLER_VERSION;
 	sigset_t alarms;
 	cpu_set_t cpus;
 	pthread_t thread;
@@ -483,7 +515,7 @@ int main(int argc, char **argv)
 
 	if (argc != 3 && argc != 4) {
 		return refused(
-			"usage: silent|no-queues|no-rss|no-debug-area-answer|no-event-queue|deaf RESETS [mute]");
+			"usage: silent|no-queues|no-rss|no-debug-area-answer|no-event-queue|deaf|old-version RESETS [mute]");
 	}
 	if (argc == 4 && strcmp(argv[3], "mute") != 0) {
 		return refused("the third word is not mute");
@@ -497,17 +529,21 @@ int main(int argc, char **argv)
 		device.admin = ADMIN_NO_DEBUG_AREA_ANSWER;
 	} else if (strcmp(argv[1], "deaf") == 0) {
 		device.deaf = true;
+	} else if (strcmp(argv[1], "old-version") == 0) {
+		controller = CONTROLLER_VERSION_REFUSED;
 	} else if (strcmp(argv[1], "silent") != 0 && strcmp(argv[1], "no-event-queue") != 0) {
 		return refused("the first word names no stand-in");
 	}
 	device.takes = (unsigned)strtoul(argv[2], NULL, 10);
 	/*
 	 * The alarm bounds the program's life: it ends the process, and its
-	 * thread with it, whatever else holds. The driver's longest wait on
+	 * thread with it, whatever else holds. A wait the driver waits out on
 	 * these paths is 200 ms, for a register read whose answer does not
-	 * come; an admin command and each half of a reset wait the 100 ms the
-	 * stand-in's capabilities state. A probe meets a handful of those
-	 * waits and ends within about a second, a sixtieth of the alarm.
+	 * come, or the 100 ms the capabilities state for a reset or an admin
+	 * command the device leaves without an answer. A probe meets a
+	 * handful of those waits and ends within about a second, a sixtieth
+	 * of the alarm. Where the device answers, the capabilities state
+	 * 3.1 s and 1.5 s, and the driver waits neither out.
 	 *
 	 * A disposition that ignores the alarm's signal and a mask that
 	 * blocks it both pass from the process that started this one, so the
@@ -546,8 +582,18 @@ int main(int argc, char **argv)
 	}
 	memset(device.page, 0, PAGE);
 	store(&device, REG_VERSION, 2u << 8);
-	store(&device, REG_CONTROLLER_VERSION, 1);
-	store(&device, REG_CAPS, CAPS);
+	store(&device, REG_CONTROLLER_VERSION, controller);
+	/*
+	 * The device gives a reset no answer where it takes fewer than the
+	 * two a probe writes, and an admin command none where it completes
+	 * none or stops at the debug area's.
+	 */
+	reset_timeout = device.takes < 2 ? TIMEOUT_WAITED_OUT : RESET_TIMEOUT_ANSWERED;
+	admin_timeout = ADMIN_TIMEOUT_ANSWERED;
+	if (device.admin == ADMIN_SILENT || device.admin == ADMIN_NO_DEBUG_AREA_ANSWER) {
+		admin_timeout = TIMEOUT_WAITED_OUT;
+	}
+	store(&device, REG_CAPS, capabilities(reset_timeout, admin_timeout));
 	store(&device, REG_DEV_STS, DEV_STS_READY);
 
 	snprintf(pci.name, sizeof(pci.name), "0000:00:05.0");

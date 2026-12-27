@@ -2376,7 +2376,8 @@ Prepare the host once, as root unless a step says otherwise:
    nothing; an executable that attaches an ENA port over a driver
    without a mark says so in one line of its native log, and over one
    without the mark of the statistics reads it reads no allowance
-   counter. Take the patches from a
+   counter, so the owner's egress shaper learns no rate. Take the
+   patches from a
    clean checkout of the revision the first archive is built at, and
    keep that revision's commit id with the host's records as the
    install's once `make install` has exited 0. A later build of the

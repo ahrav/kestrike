@@ -3,7 +3,7 @@
 //! the environment archive's symbols for evidence that initialization bypasses
 //! SPDK's log, checks the disassembly of the ENA driver's two queue release
 //! functions for a branch on a 64-bit zero test, and reads the ENA driver
-//! archive's symbols for the mark of the patch set's statistics reads.
+//! archive's symbols for the two marks of the patch set.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
