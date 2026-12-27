@@ -640,13 +640,13 @@ the file whole.
 sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq .
 sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '.shards[] | select(.shard == <shard>)'
 sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_at_us, blocked: [.shards[] | select(.class == "Blocked")]}'
-sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, status_schema, zone, tick, observed_at_us, part}'
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, status_schema, invocation: .run.invocation, zone, tick, observed_at_us, part}'
 journalctl -u kestrike-reconciler --since '{since}'
 ```
 
 The third line selects rows of class `Blocked` with their document's `format`, `zone`, `tick` and
 `observed_at_us`; below format 4 its list is empty. The fourth line prints the zone part with the same four
-members and `status_schema`; below format 5 its `part` reads `null`, and below format 13 its `status_schema`. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
+members, `status_schema` and, as `invocation`, the document's `run.invocation`: the run that wrote the document, which is no reading of the unit's present `InvocationID`. Below format 5 its `part` reads `null`, below format 8 its `invocation` and below format 13 its `status_schema`. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
 use the first line once per document for the list, the rows' states, any named row outside the list and the
 document's identity. Below format 4 take `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed` by state.
 A second read can meet the next tick's document. The fifth line reads the unit's journal from `{since}`, the
