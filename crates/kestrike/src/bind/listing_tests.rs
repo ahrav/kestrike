@@ -454,7 +454,9 @@ fn a_bridge_s_timers_and_a_link_netnsid_of_minus_one_leave_the_listing_its_devic
 /// device the listing was asked by, a `protocol` string and a member the
 /// row does not name leave the entry as it is. An entry outside the row is
 /// refused by the member that stands outside it, and an element that is no
-/// object by the word `element`, wherever it stands in the listing.
+/// object by the word `element`, wherever it stands in the listing. An
+/// address that a second entry of the array holds is refused by `dst`,
+/// whatever the two entries hold beside it.
 #[test]
 fn a_neighbor_entry_gives_its_address_its_hardware_address_its_states_and_its_proxy_flag() {
     type Read = (String, Option<String>, Option<Vec<String>>, bool);
@@ -516,5 +518,14 @@ fn a_neighbor_entry_gives_its_address_its_hardware_address_its_states_and_its_pr
         for entries in [outside.to_owned(), format!("{reachable},{outside}")] {
             assert_eq!(read(&entries), Err(Refusal::Neighbor(member)), "{entries}");
         }
+    }
+    let again = [
+        reachable,
+        "{\"dst\":\"10.0.1.9\"}",
+        "{\"dst\":\"10.0.1.9\",\"proxy\":null}",
+    ];
+    for second in again {
+        let entries = format!("{reachable},{{\"dst\":\"10.0.1.20\"}},{second}");
+        assert_eq!(read(&entries), Err(Refusal::Neighbor("dst")), "{entries}");
     }
 }

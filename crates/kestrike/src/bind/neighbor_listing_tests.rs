@@ -475,3 +475,48 @@ fn a_proxy_entry_refuses_a_hop_that_an_earlier_read_resolved() {
         assert_eq!(*kernel.solicits.borrow(), ["10.0.1.1 dev ens6"], "{line}");
     }
 }
+
+/// An address stands once in each listing of a read. Two entries of one
+/// address in one array refuse the whole read with `neighbors`, ahead of
+/// any hop's judgment and with nothing flushed or solicited: two reachable
+/// entries with different MACs and a reachable entry beside a `NOARP` one,
+/// each in both orders, the same entry twice, an address no peer routes
+/// through twice, and a proxy entry twice in the proxy listing. The two
+/// listings are held apart: a proxy entry and an ordinary entry of one
+/// address still refuse that hop as `Neighbor`, and two addresses in one
+/// listing resolve the hop.
+#[test]
+fn an_address_twice_in_one_listing_refuses_the_read() {
+    let own = table(&[reachable()]);
+    let other = table(&[reachable().lladdr("0a:00:00:00:01:0a")]);
+    let noarp = table(&[Entry::at("10.0.1.9").lladdr(LLADDR).state("NOARP")]);
+    let proxied = table(&[Entry::at("10.0.1.9").flag("proxy")]);
+    let elsewhere = own.replace("10.0.1.9", "10.0.1.40");
+    let pair = |first: &str, second: &str| json(&format!("{first}{second}"));
+    let twice = [
+        ("[]\n".to_owned(), pair(&own, &other)),
+        ("[]\n".to_owned(), pair(&other, &own)),
+        ("[]\n".to_owned(), pair(&own, &noarp)),
+        ("[]\n".to_owned(), pair(&noarp, &own)),
+        ("[]\n".to_owned(), pair(&own, &own)),
+        ("[]\n".to_owned(), pair(&elsewhere, &elsewhere)),
+        (pair(&proxied, &proxied), json(&own)),
+    ];
+    for (proxies, entries) in twice {
+        let (fixture, kernel, eni) = listed(&proxies, &entries);
+        let runs = kernel.runs.borrow().len();
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[HOP]),
+            Err(EniError::Unverifiable("neighbors")),
+            "{proxies:?} {entries:?}"
+        );
+        assert!(kernel.solicits.borrow().is_empty(), "{entries:?}");
+        assert_eq!(kernel.runs.borrow()[runs..], READ, "{entries:?}");
+    }
+    let (fixture, kernel, eni) = listed(&json(&proxied), &json(&own));
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &[HOP]),
+        Err(EniError::Neighbor(HOP))
+    );
+    assert_eq!(resolved(&pair(&own, &elsewhere)), (Ok(vec![(HOP, MAC)]), 0));
+}

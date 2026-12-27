@@ -1811,7 +1811,8 @@ impl Host {
 /// unreadable listing, one `ip` flags as
 /// interrupted among them (the read is a listing run, [`Kernel::list_at`]),
 /// an output outside the form, an entry outside its row, an entry of the
-/// proxy listing without the member `proxy`, or a `netdev`
+/// proxy listing without the member `proxy`, an address that two entries
+/// of one listing hold, or a `netdev`
 /// that `batch` cannot pass as one word
 /// returns `Unverifiable("neighbors")`.
 fn read_neighbors(

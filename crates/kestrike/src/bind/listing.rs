@@ -18,7 +18,7 @@
 //! | A listing's output | one array for each command the process was fed, each closed by one newline; arrays, objects, strings, numbers in JSON's form, `true`, `false` and `null`, with no space between them, nested [`DEPTH`] deep at most | a raw control byte in a string; an escape other than the seven the tool prints (`\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`); a member name twice in one object; a number with a leading zero or a plus sign, and a word that is no number, as a bare hexadecimal word; text behind an array's close; deeper nesting; another count of arrays |
 //! | A link object | `ifindex` an unsigned whole number that fits 32 bits, `ifname` a string, `altnames` absent or an array of strings; every other member unread | one of the three of another type, or `ifindex` or `ifname` absent; an `ifindex` with a sign, a fraction or an exponent; an element that is no object; two objects with one `ifindex` |
 //! | The link object at a release's interface index | as every link object, and `link_type` and `address`, each a string | one of the two absent or of another type |
-//! | An entry of a neighbor listing by device | `dst` an IPv4 address in a string; `lladdr` absent or a string; `state` absent or an array of strings; `protocol` absent or a string; `dev` absent, as the tool prints none in a listing by device, or the name the listing was asked by; `proxy` read by its presence, whatever it holds; every other member unread | an element that is no object; `dst` absent, of another type or no IPv4 address; `lladdr`, `state`, `protocol` or `dev` of another type; a `dev` of another name |
+//! | An entry of a neighbor listing by device | `dst` an IPv4 address in a string; `lladdr` absent or a string; `state` absent or an array of strings; `protocol` absent or a string; `dev` absent, as the tool prints none in a listing by device, or the name the listing was asked by; `proxy` read by its presence, whatever it holds; every other member unread | an element that is no object; `dst` absent, of another type or no IPv4 address; `lladdr`, `state`, `protocol` or `dev` of another type; a `dev` of another name; a `dst` that an earlier entry of the same array holds, with the same members or others |
 //! | An entry of a listing of proxy entries | as every entry of a neighbor listing, and with `proxy` | an entry without `proxy` |
 //!
 //! A number the binder reads is an unsigned whole number. A member it does
@@ -619,18 +619,28 @@ impl<'v> Neighbor<'v> {
 }
 
 /// The entries of `listing`, the array `ip -4 -json -N` printed for a
-/// `neigh show` asked by the device name `device`, in listed order.
+/// `neigh show` asked by the device name `device`, in listed order. The
+/// kernel holds one entry for an address of a device, so an address that
+/// stands twice in one array shows a dump that changed while the tool
+/// read it, and no order of its entries is the table's.
 ///
 /// # Errors
 ///
-/// [`Refusal::Neighbor`] for an entry outside its row of the form.
+/// [`Refusal::Neighbor`] for an entry outside its row of the form, and for
+/// an address that two entries of the array hold.
 pub(crate) fn neighbors<'v>(
     listing: &'v [Value],
     device: &str,
 ) -> Result<Vec<Neighbor<'v>>, Refusal> {
-    (listing.iter())
+    let entries: Vec<Neighbor<'v>> = (listing.iter())
         .map(|entry| Neighbor::read(entry, device))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    let mut addresses: Vec<Ipv4Addr> = entries.iter().map(|entry| entry.address).collect();
+    addresses.sort_unstable();
+    match addresses.windows(2).any(|pair| pair[0] == pair[1]) {
+        true => Err(Refusal::Neighbor("dst")),
+        false => Ok(entries),
+    }
 }
 
 /// The entries of `listing`, the array `ip -4 -json -N` printed for a
