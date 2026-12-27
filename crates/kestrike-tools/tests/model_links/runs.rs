@@ -204,6 +204,35 @@ fn the_root_is_read_from_root_its_prefix_and_its_equals_form_and_is_the_top_with
     );
 }
 
+/// An empty `--root`, as an unset shell variable leaves it, is refused in both of its forms. The working
+/// directory is a tree that passes, which the control shows with the root named `.`: a tool that took
+/// the empty value for a path would resolve it to that directory, print the pass line and exit 0.
+#[test]
+fn an_empty_root_is_refused_where_the_working_directory_is_a_tree_that_passes() {
+    let tree = passing("tool-root-empty");
+    let start = |args: &[&str]| {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        command(&tree.scratch.0, &args)
+            .current_dir(&tree.root)
+            .output()
+            .expect("the binary starts")
+    };
+    for args in [&["check", "--root", ""][..], &["check", "--root="][..]] {
+        let output = start(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(text(&output.stdout), "", "{args:?}");
+        assert_eq!(
+            text(&output.stderr),
+            "usage: model-links check [-h] [--root ROOT]\n\
+             model-links check: error: argument --root: an empty value names no root\n",
+            "{args:?}"
+        );
+    }
+    let control = start(&["check", "--root", "."]);
+    assert_eq!(control.status.code(), Some(0), "{}", text(&control.stderr));
+    assert_eq!(text(&control.stdout), PASS);
+}
+
 /// When `check` receives an unresolved root, it classifies every model and anchor as outside the tree.
 #[test]
 fn a_relative_root_and_a_root_behind_a_link_pass_once_resolved() {

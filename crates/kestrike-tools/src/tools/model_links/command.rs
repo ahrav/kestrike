@@ -5,11 +5,12 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 
-use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
+use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word};
 use crate::links::{Outcome, check};
 use crate::paths::{resolve, walks_whole};
 use crate::process::{INTERRUPT, Interrupted, install_handlers};
 use crate::stream::{SLICE, catch_file_size_signal, emit, writable};
+use crate::text::Text;
 
 const USAGE: &str = "usage: model-links [-h] {check} ...";
 const CHECK_USAGE: &str = "usage: model-links check [-h] [--root ROOT]";
@@ -30,13 +31,24 @@ const CHECK: [Opt; 2] = [
         names: &["--root"],
         kind: Kind::Value {
             required: false,
-            check: any,
+            check: nonempty,
         },
     },
 ];
 
+/// `nonempty` refuses the empty value of `--root`, which names no directory: resolved, it is the working
+/// directory, so a caller whose shell variable for the tip's tree is unset would read a pass of the tree
+/// it stands in.
+fn nonempty(root: &Text) -> Result<(), String> {
+    if root.is_empty() {
+        return Err("an empty value names no root".to_owned());
+    }
+    Ok(())
+}
+
 /// `run` reads the command word and `--root` from `args`, then checks the root `--root` names, or `top`
-/// where it names none. A refusal of the arguments returns the reader's code.
+/// where the option is absent. A refusal of the arguments, an empty `--root` among them, returns the
+/// reader's code.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     if let Err(error) = catch_file_size_signal() {
         return written(
