@@ -1739,9 +1739,9 @@ pub(crate) fn chunk_bytes(
     destinations: usize,
     window_len: u128,
 ) -> u128 {
-    let (per, touched) = touched(units, window_len);
+    let (_, touched) = touched(units, window_len);
     let reads = usize::try_from(touched).unwrap_or(usize::MAX);
-    let windows = u128::from(units).div_ceil(per) + split_reads(units, slot_units, reads) as u128;
+    let windows = touched + split_reads(units, slot_units, reads) as u128;
     let chunk = 4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
     // An `Arc` block holds two counts beside its value.
     let stitched = 2 * size_of::<usize>() + size_of::<Entries>();
