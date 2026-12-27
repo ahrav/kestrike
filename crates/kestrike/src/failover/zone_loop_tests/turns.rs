@@ -2758,8 +2758,14 @@ fn a_yielding_step_the_clock_refuses_takes_its_early_turn_within_four_ticks() {
         turns.push((marked, replaced(&outcomes, 3), replaced(&outcomes, 4).0));
     }
     assert!(turns[0].0, "{turns:?}");
-    let sent = turns.iter().any(|(_, third, _)| third.1 == created);
-    assert!(sent, "{turns:?}");
+    let sent = turns.iter().position(|(_, third, _)| third.1 == created);
+    let sent = sent.unwrap_or_else(|| panic!("no create in four ticks: {turns:?}"));
+    assert!(sent > 0, "{turns:?}");
+    let overrun = (Some(Verdict::Wait(Reason::Overrun)), None);
+    for (marked, third, _) in &turns[..sent] {
+        assert!(*marked && *third == overrun, "{turns:?}");
+    }
+    assert!(turns[sent].0, "{turns:?}");
 }
 
 #[test]
@@ -2792,6 +2798,46 @@ fn a_write_back_that_failed_once_takes_the_write_that_the_tick_s_steps_leave() {
         assert!(detaches.contains(&number), "shard {number}: {detaches:?}");
     }
     assert!(!detaches.contains(&5), "{detaches:?}");
+}
+
+#[test]
+fn a_write_back_whose_store_answers_again_goes_ahead_of_a_write_that_fails_on_every_tick() {
+    let mut config = config_of(8);
+    config.detach_settle_us = config.tick_us;
+    config.attach_settle_us = config.tick_us;
+    config.enroll_inflight_max = 1;
+    config.calls_per_tick = 2;
+    let wide = config.clone().validate_under_settle_floor(0).unwrap();
+    config.writes_per_tick = 1;
+    let narrow = config.validate_under_settle_floor(0).unwrap().with_calls(8);
+    let mut cell = five_detaches_listed_under(wide.with_calls(8));
+    cell.bounds = narrow;
+    cell.restart();
+    let record = Key::Shard(shard(1));
+    cell.faults.borrow_mut().unwritten.push(record);
+    let from = cell.fixture.world.events().len();
+    cell.run_until(20, |cell| {
+        let (detaches, _) = calls_since(cell, from);
+        (2..=5).all(|number| detaches.contains(&number))
+    });
+    assert!(cell.zone.retried.contains_key(&(shard(1), volume(1))));
+    let other = cell.shard(2);
+    lose_volume(&mut cell, &other);
+    let receipt = Key::Replacement(shard(2));
+    cell.faults.borrow_mut().unwritten.push(receipt);
+    let unknown = Some(Verdict::Wait(Reason::Unknown));
+    let issue = |outcomes: &[Outcome]| replace_of(outcomes, 2).map(|step| step.verdict);
+    let failing = (0..20).any(|_| issue(&cell.tick().1) == unknown);
+    assert!(failing, "shard 2's issue write fails");
+    (cell.faults.borrow_mut().unwritten).retain(|key| *key != record);
+    let from = cell.fixture.world.events().len();
+    let mut issues = Vec::new();
+    for _ in 0..6 {
+        issues.push(issue(&cell.tick().1));
+    }
+    let (detaches, _) = calls_since(&cell, from);
+    assert!(detaches.contains(&1), "{detaches:?}: {issues:?}");
+    assert!(issues.contains(&unknown), "{issues:?}");
 }
 
 #[test]

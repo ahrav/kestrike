@@ -4244,6 +4244,51 @@ fn a_resend_on_its_last_tick_inside_the_progress_bound_leaves_ahead_of_a_first_c
     assert_eq!(to, [cell.shard(1).owner, cell.shard(1).owner]);
 }
 
+#[test]
+fn a_resend_that_a_late_entry_of_the_next_tick_would_carry_past_the_bound_leaves_ahead_of_a_first_copy()
+ {
+    let mut cell = shared_candidate_under(51 * S);
+    let tick_us = cell.bounds.config().tick_us;
+    cell.fixture.world.deliveries.push_back(Delivery::Unknown);
+    cell.zone.command(handoff_of(&cell, 1)).unwrap();
+    turn_over(&mut cell, None);
+    let admitted_us = cell.now_us - tick_us;
+    turn_over(&mut cell, None);
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    turn_over(&mut cell, None);
+    let second = cell.shard(2);
+    let command = Command::Handoff {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        shard: second.shard,
+        generation: second.generation,
+        attempts: second.attempts,
+    };
+    cell.zone.command(command).unwrap();
+    cell.stall_us = Some(tick_us);
+    turn_over(&mut cell, None);
+    let admitted = cell.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{admitted:?}"
+    );
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    assert_eq!(cell.now_us - admitted_us, 40 * S);
+    cell.stall_us = Some(0);
+    cell.call_us = tick_us;
+    turn_over(&mut cell, None);
+    let to: Vec<_> = (cell.fixture.world.requests.iter())
+        .map(|(to, _)| *to)
+        .collect();
+    assert_eq!(to, [cell.shard(1).owner, cell.shard(1).owner]);
+    cell.call_us = 0;
+    cell.lag_us = 2 * S;
+    turn_over(&mut cell, None);
+    let halted = cell.zone.deployed().unwrap();
+    let halt = (halted.state, halted.reason);
+    assert_eq!(halt, (State::Halted, Some(Reason::ProgressUnverified)));
+    assert_eq!(cell.fixture.world.requests.len(), 2);
+}
+
 /// The owner of shard `number` restarts in place: the record's `E` rises by one and its host reports the build `NEW`.
 fn restart_in_place(cell: &mut Actuated, number: u32) {
     let record = cell.shard(number);

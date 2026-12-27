@@ -958,6 +958,10 @@ impl Budget<'_> {
         }
     }
 
+    pub(super) fn next_entry_us(&self, tick_us: u64) -> u64 {
+        self.ends_us.saturating_add(tick_us).saturating_sub(1)
+    }
+
     pub(super) fn shared_calls_left(&self) -> bool {
         self.calls > self.kept
     }
@@ -1574,7 +1578,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let displaced: Vec<_> = (self.displaced.iter())
             .filter(|&(&pair, _)| due(view, pair))
             .collect();
-        let contended = planned.saturating_add(displaced.len()) > budget;
+        let owed: BTreeSet<(Shard, VolumeId)> = (steps.iter())
+            .filter_map(|step| match *step {
+                Step::Detach { shard, host } => {
+                    let active = &records(view, shard)?.active;
+                    let (seq, _) = active.latest_entry(host)?;
+                    let confirmed = self.confirmed.contains(&(shard, active.volume, seq));
+                    (!confirmed).then_some((shard, active.volume))
+                }
+                _ => None,
+            })
+            .collect();
+        let asked = planned
+            .saturating_add(displaced.len())
+            .saturating_add(owed.len());
+        let contended = asked > budget;
         let mut yields: BTreeMap<Shard, (u64, usize)> = BTreeMap::new();
         for (step, tick, _) in self.tried.iter().filter(|_| contended) {
             let Some(at) = steps.iter().position(|held| tried_key(*held) == *step) else {
@@ -1597,6 +1615,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let volume = records(view, shard)?.active.volume;
             Some(self.retried.get(&(shard, volume))?.failed)
         };
+        let detaches = |shard: Shard| {
+            let of = |step: &Step| matches!(*step, Step::Detach { shard: of, .. } if of == shard);
+            steps.iter().any(of)
+        };
         // A yielding `Replace` step takes its place in `last` from its own mark's tick.
         let turn = |at: usize| {
             let first = yields.get(&steps[at].shard());
@@ -1604,6 +1626,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             match steps[at] {
                 Step::Replace { .. } => first.and(own(at)),
                 Step::Detach { shard, .. } => retried(shard),
+                Step::Release { shard, .. } if detaches(shard) && retried(shard).is_some() => {
+                    retried(shard)
+                }
                 _ => first
                     .filter(|&&(_, first)| at >= first)
                     .map(|&(tick, _)| tick),

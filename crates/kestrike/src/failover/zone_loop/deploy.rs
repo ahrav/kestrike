@@ -528,7 +528,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|action| deploy.resend(action, view, now_us) && deliverable(action))
             .copied()
             .collect();
-        let (next_us, progress_us) = (now_us.saturating_add(tick_us), deploy.gate.progress_us());
+        let next_us = budget.next_entry_us(tick_us);
+        let progress_us = deploy.gate.progress_us();
         let last = |action: &Action| next_us.saturating_sub(action.admitted_us) > progress_us;
         let mut ordered = waiting;
         ordered.sort_by_key(|action| deploy.sent.contains_key(&action.id.bytes()) && !last(action));
