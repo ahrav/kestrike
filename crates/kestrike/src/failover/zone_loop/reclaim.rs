@@ -67,8 +67,8 @@ use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::{
-    Step, flip_awaits, hold_due, last_stated, marked, nominated, owner_serves, peers, pending,
-    stated, takes_mark,
+    Step, exit_hold_due, flip_awaits, hold_due, last_stated, marked, nominated, owner_serves,
+    peers, pending, stated, takes_mark,
 };
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
@@ -1916,8 +1916,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    pub(super) fn hold_due(&self, held: &ShardRecords) -> bool {
+    pub(super) fn hold_due(&self, view: &ZoneView, held: &ShardRecords) -> bool {
         hold_due(held, self.loss_kept(held.record.shard, held))
+            || exit_hold_due(&self.bounds, view, held)
     }
 
     pub(super) fn losses_kept(&self, view: Option<&ZoneView>) -> BTreeSet<Shard> {
