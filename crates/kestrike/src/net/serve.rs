@@ -954,12 +954,11 @@ impl ServeCore {
         }
     }
 
-    /// Passes one sent fragment through the equal sharing: the fair service gains [`FAIR_UNIT`] over the sharing requests, and the shares it reached leave.
+    /// Passes one sent fragment through the equal sharing: the fair service gains [`FAIR_UNIT`] over the sharing requests, one at least, so it gains at every fragment also where more shares stand than the unit divides, and the shares it reached leave.
     #[inline]
     fn share_fragment(&mut self) {
-        self.fair = self
-            .fair
-            .saturating_add(FAIR_UNIT / u64::from(self.sharing.max(1)));
+        let gain = (FAIR_UNIT / u64::from(self.sharing.max(1))).max(1);
+        self.fair = self.fair.saturating_add(gain);
         while self.sharing > 0 && self.shares[0] <= self.fair {
             self.pass_share();
         }
