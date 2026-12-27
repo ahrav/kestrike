@@ -869,52 +869,60 @@ fn a_stream_closed_at_the_start_leaves_help_at_0_and_a_usage_refusal_at_2() {
     }
 }
 
-/// `kestrike-bind format-set` prints the set the binder's build declares, under the SHA-256 of the binder's
-/// own file, and exits 0 ahead of the privilege check, so a user other than root reads it, and the
-/// inspector's `format-compare` reads the set. A copy that may not read its own file prints no set and ends
-/// 2. A word behind `format-set` other than `--version` and `-V`, which answer the version, is a usage
-/// refusal: status 2, no set and the usage line, whose text stands written out here, also where that line
-/// cannot be written, on a device that takes no byte and at the process's file size limit.
-/// `format-set` behind `--release` is an unknown argument. The two refused command lines that name a release
-/// name a state directory of the case's own, which stays absent: a binder that took either for a release
-/// would work on that directory and on no other. The word `build`, which an earlier form of the binder
-/// answered with its set, is an unknown argument as well, with status 2 and no set: a binder that kept the
-/// word beside `format-set` would print one.
-#[test]
-fn format_set_prints_the_binder_s_set_with_no_privilege_and_refuses_a_word_behind_it() {
-    let binder: &Path = env!("CARGO_BIN_EXE_kestrike-bind").as_ref();
-    let set = format_set_word::printed_set(binder, "kestrike-bind");
-    format_set_word::read_by_format_compare(env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(), &set);
-    format_set_word::an_unread_executable_prints_no_set(binder, "kestrike-bind");
-    format_set_refusal::ends_2_where_standard_error_takes_no_byte(binder);
-    let dir = scratch("format-set-refused");
-    let state = dir.join("state");
-    let named: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
-    let word: &OsStr = "format-set".as_ref();
-    let refused = bind(&[word, "--release".as_ref(), named[0], named[1]]);
-    assert_eq!(refused.status.code(), Some(2));
-    assert_eq!(refused.stdout, b"");
-    assert_eq!(
-        String::from_utf8_lossy(&refused.stderr),
-        "kestrike-bind: format-set takes no argument; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements\n"
-    );
-    let behind = bind(&[named[0], named[1], "--release".as_ref(), word]);
-    assert_eq!(behind.status.code(), Some(2));
-    assert_eq!(behind.stdout, b"");
-    assert!(
-        String::from_utf8_lossy(&behind.stderr).contains("unknown argument format-set"),
-        "{behind:?}"
-    );
-    assert!(!state.exists(), "a refused command line made {state:?}");
-    let retired = bind(&["build".as_ref()]);
-    assert_eq!(retired.status.code(), Some(2));
-    assert_eq!(retired.stdout, b"");
-    assert!(
-        String::from_utf8_lossy(&retired.stderr)
-            .starts_with("kestrike-bind: unknown argument build; "),
-        "{retired:?}"
-    );
-    let _ = fs::remove_dir_all(&dir);
+/// `format-set` through the binary.
+mod format_set {
+    use super::*;
+
+    /// `kestrike-bind format-set` prints the set the binder's build declares, under the SHA-256 of the binder's
+    /// own file, and exits 0 ahead of the privilege check, so a user other than root reads it, and the
+    /// inspector's `format-compare` reads the set. A copy that may not read its own file prints no set and ends
+    /// 2. A word behind `format-set` other than `--version` and `-V`, which answer the version, is a usage
+    /// refusal: status 2, no set and the usage line, whose text stands written out here, also where that line
+    /// cannot be written, on a device that takes no byte and at the process's file size limit.
+    /// `format-set` behind `--release` is an unknown argument. The two refused command lines that name a release
+    /// name a state directory of the case's own, which stays absent: a binder that took either for a release
+    /// would work on that directory and on no other. The word `build`, which an earlier form of the binder
+    /// answered with its set, is an unknown argument as well, with status 2 and no set: a binder that kept the
+    /// word beside `format-set` would print one.
+    #[test]
+    fn format_set_prints_the_binder_s_set_with_no_privilege_and_refuses_a_word_behind_it() {
+        let binder: &Path = env!("CARGO_BIN_EXE_kestrike-bind").as_ref();
+        let set = format_set_word::printed_set(binder, "kestrike-bind");
+        format_set_word::read_by_format_compare(
+            env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(),
+            &set,
+        );
+        format_set_word::an_unread_executable_prints_no_set(binder, "kestrike-bind");
+        format_set_refusal::ends_2_where_standard_error_takes_no_byte(binder);
+        let dir = scratch("format-set-refused");
+        let state = dir.join("state");
+        let named: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
+        let word: &OsStr = "format-set".as_ref();
+        let refused = bind(&[word, "--release".as_ref(), named[0], named[1]]);
+        assert_eq!(refused.status.code(), Some(2));
+        assert_eq!(refused.stdout, b"");
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            "kestrike-bind: format-set takes no argument; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements\n"
+        );
+        let behind = bind(&[named[0], named[1], "--release".as_ref(), word]);
+        assert_eq!(behind.status.code(), Some(2));
+        assert_eq!(behind.stdout, b"");
+        assert!(
+            String::from_utf8_lossy(&behind.stderr).contains("unknown argument format-set"),
+            "{behind:?}"
+        );
+        assert!(!state.exists(), "a refused command line made {state:?}");
+        let retired = bind(&["build".as_ref()]);
+        assert_eq!(retired.status.code(), Some(2));
+        assert_eq!(retired.stdout, b"");
+        assert!(
+            String::from_utf8_lossy(&retired.stderr)
+                .starts_with("kestrike-bind: unknown argument build; "),
+            "{retired:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 /// `--release` accepts `--other-state-dir`: the request passes argument

@@ -600,6 +600,8 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "select_tests::the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule",
     "refusal::a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty",
     "refusal::the_refusal_s_check_fails_for_a_program_that_answers_with_a_print_or_another_status",
+    "format_set::format_set_prints_the_reconciler_s_set_and_reads_no_configuration",
+    "format_set::format_set_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_set",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`
