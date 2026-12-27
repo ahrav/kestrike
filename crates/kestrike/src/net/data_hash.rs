@@ -218,6 +218,8 @@ mod pmull {
         vreinterpretq_u8_u64, vreinterpretq_u64_u8, vst1q_u8, vuzp1q_u64, vuzp2q_u64,
     };
 
+    use crate::storage::RunningCrc;
+
     use super::{BLOCK, DATA_DIGEST_LEN};
 
     /// Blocks per step, and powers a hash keeps.
@@ -231,6 +233,9 @@ mod pmull {
 
     /// Pairs of blocks per step, and entries of a hash's table.
     const PAIRS: usize = STEP / 2;
+
+    /// Each 512-byte half-step contains 64 eight-byte CRC words.
+    const HALF_WORDS: usize = STEP_LEN / 16;
 
     /// x^63 + x^62 + x^57: modulo x^128 + x^127 + x^126 + x^121 + 1, x^-64 equals x^64 plus this polynomial.
     const P1: u64 = 0xC200_0000_0000_0000;
@@ -584,6 +589,9 @@ mod pmull {
     }
     // `steps_eor3` uses `no_crc` as the empty expansion for each pair's CRC slot.
     macro_rules! no_crc {
+        (setup) => {
+            ""
+        };
         (first) => {
             ""
         };
@@ -594,21 +602,47 @@ mod pmull {
             $multiply!($sums)
         };
     }
+    // Each step seeds `{lo}` with the incoming `{hi}` for the first 512 bytes and starts `{hi}` at zero for the second 512 bytes. The next step folds in the previous `{lo}` by XORing the low 64 bits of its carry-less product with `v15` into the 8 bytes at offset 128. The two chains then advance independently.
     macro_rules! crc_pair {
+        (setup) => {
+            "fmov d15, {k}\n"
+        };
         (first) => {
             concat!(
                 "add {half}, {data}, #512\n",
-                crc_pair!(half, "{data}", "0", ""),
-                crc_pair!(half, "{data}", "0", "+16"),
+                "str {lo:w}, [{slot}]\n",
+                "ldr s14, [{slot}]\n",
+                "pmull v14.1q, v14.1d, v15.1d\n",
+                "ldp {a}, {b}, [{data}]\n",
+                "crc32cx {lo:w}, {hi:w}, {a}\n",
+                "crc32cx {lo:w}, {lo:w}, {b}\n",
+                crc_pair!(half, "{data}", "{lo:w}", "0", "+16"),
+            )
+        };
+        (front, low, "128") => {
+            concat!(
+                "ldr d24, [{data}, #128]\n",
+                "eor v14.8b, v14.8b, v24.8b\n",
+                "fmov {a}, d14\n",
+                "ldr {b}, [{data}, #136]\n",
+                "crc32cx {lo:w}, {lo:w}, {a}\n",
+                "crc32cx {lo:w}, {lo:w}, {b}\n",
+            )
+        };
+        (front, high, "0") => {
+            concat!(
+                "ldp {a}, {b}, [{half}]\n",
+                "crc32cx {hi:w}, wzr, {a}\n",
+                "crc32cx {hi:w}, {hi:w}, {b}\n",
             )
         };
         (front, low, $off:literal) => {
-            crc_pair!(half, "{data}", $off, "")
+            crc_pair!(half, "{data}", "{lo:w}", $off, "")
         };
         (front, high, $off:literal) => {
-            crc_pair!(half, "{half}", $off, "")
+            crc_pair!(half, "{half}", "{hi:w}", $off, "")
         };
-        (half, $base:literal, $off:literal, $plus:literal) => {
+        (half, $base:literal, $crc:literal, $off:literal, $plus:literal) => {
             concat!(
                 "ldp {a}, {b}, [",
                 $base,
@@ -616,15 +650,23 @@ mod pmull {
                 $off,
                 $plus,
                 "]\n",
-                "crc32cx {crc:w}, {crc:w}, {a}\n",
-                "crc32cx {crc:w}, {crc:w}, {b}\n",
+                "crc32cx ",
+                $crc,
+                ", ",
+                $crc,
+                ", {a}\n",
+                "crc32cx ",
+                $crc,
+                ", ",
+                $crc,
+                ", {b}\n",
             )
         };
         ($multiply:ident, $sums:literal, low, $off:literal) => {
-            $multiply!($sums, crc_pair!(half, "{data}", $off, "+16"))
+            $multiply!($sums, crc_pair!(half, "{data}", "{lo:w}", $off, "+16"))
         };
         ($multiply:ident, $sums:literal, high, $off:literal) => {
-            $multiply!($sums, crc_pair!(half, "{half}", $off, "+16"))
+            $multiply!($sums, crc_pair!(half, "{half}", "{hi:w}", $off, "+16"))
         };
         ($multiply:ident, $sums:literal) => {
             $multiply!($sums, "")
@@ -641,6 +683,7 @@ mod pmull {
                 "mov v9.16b, v3.16b",
                 "mov v10.16b, v3.16b",
                 "fmov d11, {p1}",
+                $crc!(setup),
                 "2:",
                 "add {pair}, {data}, #992",
                 "cmp {count}, #1",
@@ -654,101 +697,101 @@ mod pmull {
                 gather_a!("[{data}, #32]", "[{keys}, #64]", ""),
                 $crc!(first),
                 gather_b!("[{data}, #64]", "[{keys}, #128]", ""),
-                $crc!(front, low, "32"),
-                $crc!(multiply_a, "[{keys}, #96]", low, "32"),
+                $crc!(front, high, "0"),
+                $crc!(multiply_a, "[{keys}, #96]", high, "0"),
                 reduce!(1),
                 gather_a!("[{data}, #96]", "[{keys}, #192]", ""),
-                $crc!(front, low, "64"),
-                $crc!(multiply_b, "[{keys}, #160]", low, "64"),
+                $crc!(front, low, "32"),
+                $crc!(multiply_b, "[{keys}, #160]", low, "32"),
                 reduce!(2),
                 gather_b!("[{data}, #128]", "[{keys}, #256]", ""),
-                $crc!(front, low, "96"),
-                $crc!(multiply_a, "[{keys}, #224]", low, "96"),
+                $crc!(front, high, "32"),
+                $crc!(multiply_a, "[{keys}, #224]", high, "32"),
                 reduce!(3),
                 gather_a!("[{data}, #160]", "[{keys}, #320]", ""),
-                $crc!(front, low, "128"),
-                $crc!(multiply_b, "[{keys}, #288]", low, "128"),
+                $crc!(front, low, "64"),
+                $crc!(multiply_b, "[{keys}, #288]", low, "64"),
                 reduce!(4),
                 gather_b!("[{data}, #192]", "[{keys}, #384]", ""),
-                $crc!(front, low, "160"),
-                $crc!(multiply_a, "[{keys}, #352]", low, "160"),
+                $crc!(front, high, "64"),
+                $crc!(multiply_a, "[{keys}, #352]", high, "64"),
                 reduce!(5),
                 gather_a!("[{data}, #224]", "[{keys}, #448]", ""),
-                $crc!(front, low, "192"),
-                $crc!(multiply_b, "[{keys}, #416]", low, "192"),
+                $crc!(front, low, "96"),
+                $crc!(multiply_b, "[{keys}, #416]", low, "96"),
                 reduce!(6),
                 gather_b!("[{data}, #256]", "[{keys}, #512]", ""),
-                $crc!(front, low, "224"),
-                $crc!(multiply_a, "[{keys}, #480]", low, "224"),
-                gather_a!("[{data}, #288]", "[{keys}, #576]", ""),
-                $crc!(front, low, "256"),
-                $crc!(multiply_b, "[{keys}, #544]", low, "256"),
-                gather_b!("[{data}, #320]", "[{keys}, #640]", ""),
-                $crc!(front, low, "288"),
-                $crc!(multiply_a, "[{keys}, #608]", low, "288"),
-                gather_a!("[{data}, #352]", "[{keys}, #704]", ""),
-                $crc!(front, low, "320"),
-                $crc!(multiply_b, "[{keys}, #672]", low, "320"),
-                gather_b!("[{data}, #384]", "[{keys}, #768]", ""),
-                $crc!(front, low, "352"),
-                $crc!(multiply_a, "[{keys}, #736]", low, "352"),
-                gather_a!("[{data}, #416]", "[{keys}, #832]", ""),
-                $crc!(front, low, "384"),
-                $crc!(multiply_b, "[{keys}, #800]", low, "384"),
-                gather_b!("[{data}, #448]", "[{keys}, #896]", ""),
-                $crc!(front, low, "416"),
-                $crc!(multiply_a, "[{keys}, #864]", low, "416"),
-                gather_a!("[{data}, #480]", "[{keys}, #960]", ""),
-                $crc!(front, low, "448"),
-                $crc!(multiply_b, "[{keys}, #928]", low, "448"),
-                gather_b!("[{data}, #512]", "[{keys_hi}]", ""),
-                $crc!(front, low, "480"),
-                $crc!(multiply_a, "[{keys}, #992]", low, "480"),
-                gather_a!("[{data}, #544]", "[{keys_hi}, #64]", ""),
-                $crc!(front, high, "0"),
-                $crc!(multiply_b, "[{keys_hi}, #32]", high, "0"),
-                gather_b!("[{data}, #576]", "[{keys_hi}, #128]", ""),
-                $crc!(front, high, "32"),
-                $crc!(multiply_a, "[{keys_hi}, #96]", high, "32"),
-                gather_a!("[{data}, #608]", "[{keys_hi}, #192]", ""),
-                $crc!(front, high, "64"),
-                $crc!(multiply_b, "[{keys_hi}, #160]", high, "64"),
-                gather_b!("[{data}, #640]", "[{keys_hi}, #256]", ""),
                 $crc!(front, high, "96"),
-                $crc!(multiply_a, "[{keys_hi}, #224]", high, "96"),
-                gather_a!("[{data}, #672]", "[{keys_hi}, #320]", ""),
+                $crc!(multiply_a, "[{keys}, #480]", high, "96"),
+                gather_a!("[{data}, #288]", "[{keys}, #576]", ""),
+                $crc!(front, low, "128"),
+                $crc!(multiply_b, "[{keys}, #544]", low, "128"),
+                gather_b!("[{data}, #320]", "[{keys}, #640]", ""),
                 $crc!(front, high, "128"),
-                $crc!(multiply_b, "[{keys_hi}, #288]", high, "128"),
-                gather_b!("[{data}, #704]", "[{keys_hi}, #384]", ""),
+                $crc!(multiply_a, "[{keys}, #608]", high, "128"),
+                gather_a!("[{data}, #352]", "[{keys}, #704]", ""),
+                $crc!(front, low, "160"),
+                $crc!(multiply_b, "[{keys}, #672]", low, "160"),
+                gather_b!("[{data}, #384]", "[{keys}, #768]", ""),
                 $crc!(front, high, "160"),
-                $crc!(multiply_a, "[{keys_hi}, #352]", high, "160"),
-                gather_a!("[{data}, #736]", "[{keys_hi}, #448]", ""),
+                $crc!(multiply_a, "[{keys}, #736]", high, "160"),
+                gather_a!("[{data}, #416]", "[{keys}, #832]", ""),
+                $crc!(front, low, "192"),
+                $crc!(multiply_b, "[{keys}, #800]", low, "192"),
+                gather_b!("[{data}, #448]", "[{keys}, #896]", ""),
                 $crc!(front, high, "192"),
-                $crc!(multiply_b, "[{keys_hi}, #416]", high, "192"),
-                gather_b!("[{data}, #768]", "[{keys_hi}, #512]", ""),
+                $crc!(multiply_a, "[{keys}, #864]", high, "192"),
+                gather_a!("[{data}, #480]", "[{keys}, #960]", ""),
+                $crc!(front, low, "224"),
+                $crc!(multiply_b, "[{keys}, #928]", low, "224"),
+                gather_b!("[{data}, #512]", "[{keys_hi}]", ""),
                 $crc!(front, high, "224"),
-                $crc!(multiply_a, "[{keys_hi}, #480]", high, "224"),
-                gather_a!("[{data}, #800]", "[{keys_hi}, #576]", ""),
+                $crc!(multiply_a, "[{keys}, #992]", high, "224"),
+                gather_a!("[{data}, #544]", "[{keys_hi}, #64]", ""),
+                $crc!(front, low, "256"),
+                $crc!(multiply_b, "[{keys_hi}, #32]", low, "256"),
+                gather_b!("[{data}, #576]", "[{keys_hi}, #128]", ""),
                 $crc!(front, high, "256"),
-                $crc!(multiply_b, "[{keys_hi}, #544]", high, "256"),
-                gather_b!("[{data}, #832]", "[{keys_hi}, #640]", ""),
+                $crc!(multiply_a, "[{keys_hi}, #96]", high, "256"),
+                gather_a!("[{data}, #608]", "[{keys_hi}, #192]", ""),
+                $crc!(front, low, "288"),
+                $crc!(multiply_b, "[{keys_hi}, #160]", low, "288"),
+                gather_b!("[{data}, #640]", "[{keys_hi}, #256]", ""),
                 $crc!(front, high, "288"),
-                $crc!(multiply_a, "[{keys_hi}, #608]", high, "288"),
-                gather_a!("[{data}, #864]", "[{keys_hi}, #704]", ""),
+                $crc!(multiply_a, "[{keys_hi}, #224]", high, "288"),
+                gather_a!("[{data}, #672]", "[{keys_hi}, #320]", ""),
+                $crc!(front, low, "320"),
+                $crc!(multiply_b, "[{keys_hi}, #288]", low, "320"),
+                gather_b!("[{data}, #704]", "[{keys_hi}, #384]", ""),
                 $crc!(front, high, "320"),
-                $crc!(multiply_b, "[{keys_hi}, #672]", high, "320"),
-                gather_b!("[{data}, #896]", "[{keys_hi}, #768]", ""),
+                $crc!(multiply_a, "[{keys_hi}, #352]", high, "320"),
+                gather_a!("[{data}, #736]", "[{keys_hi}, #448]", ""),
+                $crc!(front, low, "352"),
+                $crc!(multiply_b, "[{keys_hi}, #416]", low, "352"),
+                gather_b!("[{data}, #768]", "[{keys_hi}, #512]", ""),
                 $crc!(front, high, "352"),
-                $crc!(multiply_a, "[{keys_hi}, #736]", high, "352"),
-                gather_a!("[{data}, #928]", "[{keys_hi}, #832]", ""),
+                $crc!(multiply_a, "[{keys_hi}, #480]", high, "352"),
+                gather_a!("[{data}, #800]", "[{keys_hi}, #576]", ""),
+                $crc!(front, low, "384"),
+                $crc!(multiply_b, "[{keys_hi}, #544]", low, "384"),
+                gather_b!("[{data}, #832]", "[{keys_hi}, #640]", ""),
                 $crc!(front, high, "384"),
-                $crc!(multiply_b, "[{keys_hi}, #800]", high, "384"),
-                gather_b!("[{data}, #960]", "[{keys_hi}, #896]", ""),
+                $crc!(multiply_a, "[{keys_hi}, #608]", high, "384"),
+                gather_a!("[{data}, #864]", "[{keys_hi}, #704]", ""),
+                $crc!(front, low, "416"),
+                $crc!(multiply_b, "[{keys_hi}, #672]", low, "416"),
+                gather_b!("[{data}, #896]", "[{keys_hi}, #768]", ""),
                 $crc!(front, high, "416"),
-                $crc!(multiply_a, "[{keys_hi}, #864]", high, "416"),
-                gather_a!("[{pair}]", "[{keys_hi}, #960]", ""),
+                $crc!(multiply_a, "[{keys_hi}, #736]", high, "416"),
+                gather_a!("[{data}, #928]", "[{keys_hi}, #832]", ""),
+                $crc!(front, low, "448"),
+                $crc!(multiply_b, "[{keys_hi}, #800]", low, "448"),
+                gather_b!("[{data}, #960]", "[{keys_hi}, #896]", ""),
                 $crc!(front, high, "448"),
-                $crc!(multiply_b, "[{keys_hi}, #928]", high, "448"),
+                $crc!(multiply_a, "[{keys_hi}, #864]", high, "448"),
+                gather_a!("[{pair}]", "[{keys_hi}, #960]", ""),
+                $crc!(front, low, "480"),
+                $crc!(multiply_b, "[{keys_hi}, #928]", low, "480"),
                 gather_b!("[{data}]", "[{keys}]", "eor v22.16b, v22.16b, v3.16b\n"),
                 $crc!(front, high, "480"),
                 $crc!(multiply_a, "[{keys_hi}, #992]", high, "480"),
@@ -772,7 +815,6 @@ mod pmull {
                 out("v20") _, out("v21") _, out("v22") _, out("v23") _,
                 out("v24") _, out("v25") _, out("v26") _, out("v27") _,
                 out("v28") _, out("v29") _, out("v30") _, out("v31") _,
-                options(readonly, nostack),
             )
         };
     }
@@ -808,12 +850,13 @@ mod pmull {
                 keys_hi = in(reg) entries.as_ptr().wrapping_add(PAIRS / 2),
                 count = inout(reg) count => _,
                 p1 = in(reg) P1,
+                options(readonly, nostack),
             );
         }
         u128::from(low) | u128::from(high) << 64
     }
 
-    /// Computes the [`steps_eor3`] accumulator over `count` whole steps. After each pair's loads, four CRC instructions update `crc` over the step's next 32 bytes in address order.
+    /// `steps_eor3_crc` returns the [`steps_eor3`] accumulator and the CRC register after `count` whole steps. Each pair's slot folds 32 bytes through four CRC instructions. Separate CRC chains process the two 512-byte halves.
     ///
     /// # Safety
     ///
@@ -828,8 +871,9 @@ mod pmull {
         count: usize,
     ) -> (u128, u32) {
         let (low, high): (u64, u64);
-        let register: u32;
-        // SAFETY: the caller gives `count` steps of 1,024 readable bytes at `steps`. The digest's loads are those of `steps_eor3`, with `last` inside the last step. The CRC loads read 16 bytes at offsets 0 to 496 from `data` and from `half`, which is `data + 512`, so they stay inside the step at `data`. Every register the instructions write is an output or a clobber, and they touch no stack.
+        let (first, second): (u32, u32);
+        let mut slot = 0u32;
+        // SAFETY: The caller supplies `count` readable 1,024-byte steps at `steps`. The digest uses the `steps_eor3` load bounds, with `last` inside the final step. Each 16-byte CRC load starts at an offset from 0 through 496 within its 512-byte half, and the two 8-byte loads read 16 bytes at offset 128. The store writes four bytes to `slot`. The assembly declares every register it writes as an output or clobber and preserves the stack pointer.
         unsafe {
             steps_asm!(
                 crc_pair,
@@ -843,12 +887,18 @@ mod pmull {
                 count = inout(reg) count => _,
                 p1 = in(reg) P1,
                 half = out(reg) _,
-                crc = inout(reg) crc => register,
+                lo = inout(reg) 0u32 => first,
+                hi = inout(reg) crc => second,
+                slot = in(reg) &raw mut slot,
+                k = in(reg) u64::from(RunningCrc::word_shift(HALF_WORDS + 17)),
                 a = out(reg) _,
                 b = out(reg) _,
+                options(nostack),
+                out("v14") _, out("v15") _,
             );
         }
-        (u128::from(low) | u128::from(high) << 64, register)
+        let digest = u128::from(low) | u128::from(high) << 64;
+        (digest, RunningCrc::past_words(first, HALF_WORDS) ^ second)
     }
 
     /// `run` contains 1 to 63 whole blocks. The function returns the [`fold`] accumulator and updates `crc` with both words of each block as part of the fold.

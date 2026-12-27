@@ -299,6 +299,20 @@ impl RunningCrc {
         self.crc.folds_lanes().then_some(&mut self.register)
     }
 
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    pub(crate) fn word_shift(words: usize) -> u32 {
+        WORD_SHIFT[words]
+    }
+
+    /// `past_words` returns the CRC obtained by processing `words` zero words starting from `register`.
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    #[target_feature(enable = "crc,aes")]
+    pub(crate) fn past_words(register: u32, words: usize) -> u32 {
+        shift_mul(register, WORD_SHIFT[words])
+    }
+
     /// `update_words(words)` has the same effect as `update(words.as_flattened())` for `N >= 1`.
     #[inline]
     pub fn update_words<const N: usize>(&mut self, words: &[[u8; 8]; N]) {
