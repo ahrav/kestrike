@@ -24,7 +24,7 @@ for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 Two callers start the binary by its path in place of the launcher: the `workspace` lane names
 `target/tools/<host>/debug/kestrike-tools . peak-rss run` as Cargo's runner, as
 [The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests for binder, capture, creation,
-detect, detect-witness, keyops, loss, route, standbys and tenure start the binary that
+detect, detect-witness, keyops, loss, route, standbys, suffix and tenure start the binary that
 `KESTRIKE_REPLAY_TOOLS` names as
 `<binary> <top> <tool> <arguments>`, which in the `quint` lane is the lane's own
 [fresh build](#a-fresh-build).
@@ -2964,9 +2964,10 @@ The cuts, each a JSON object:
   text. A line left of the item that
   follows text of the item, a nested item's or a nested quote's included, continues that
   paragraph and stays in the item. The cut reads each such lead where it holds, so a lead inside a
-  literal of a `.rs` document changes nothing. The activation-record checker
+  literal of a `.rs` document changes nothing. `field_span` of the activation-record checker
   (`crates/kestrike-tools/src/tools/activation_records/runbook.rs`) still cuts a field at the next
-  line that opens with `- **`.
+  line that opens with `- **`; the checker's own reader calls it no more and takes a runbook in
+  one strict form, which `bash scripts/tool.sh activation-records -h` states.
 - `{"section": "## A heading"}`: from the line that is the heading, a line feed behind it, to the
   next line that opens with `## `, or the end, joined.
 - `{"row": "Verification"}`: the one line that opens with `| Verification |`, which must read
@@ -4177,8 +4178,8 @@ gives it; the first line of `--version` of `LLVM_CONFIG`, `CLANG` and `CXX`; and
 where `ldd` names none, 1 with `genmc-record: <reason>` where a file cannot be read, a command fails
 or prints no line, or `rustc -vV` lacks a field, and 2 with the usage for another count of operands. A
 `RECIPE/patches` whose lookup fails otherwise than with `ENOENT`, `ENOTDIR`, `ELOOP` or `EBADF`, a
-permission error included, ends the record with exit 1, and one whose listing a permission denies holds
-no patch, as under the program; `reach-measure batches` lists `SCRATCH/prof` by the same rule. The
+permission error included, ends the record with exit 1, and so does one whose listing fails;
+`reach-measure batches` lists `SCRATCH/prof` by the same rule. The
 case `tools::genmc_record::tests::each_recorded_prefix_gives_the_program_s_record` compares the printed
 record and the written file with 31 rows recorded from the recipe's inline program over stand-ins for
 `ldd`, the compilers and `rustc`, and the cases of `crates/kestrike-tools/tests/genmc_recipe.rs` run the
