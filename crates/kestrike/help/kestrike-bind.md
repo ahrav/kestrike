@@ -227,20 +227,31 @@ IOMMU, and refuses with `Group` otherwise.
 For an ENI a bind and a release read the host's links and routes as
 `ip` prints them, and refuse the listings they cannot take whole. Both
 need the `ip` of iproute2 6.2.0 or newer: a bind reads `ip -V` ahead of
-its first other `ip` process and refuses an older `ip`, or a version
-line it cannot read, with `version`, and a release reads it ahead of
+its first other `ip` process and refuses an older `ip`, a version
+line it cannot read, or a run of `ip -V` that fails or writes to its
+standard error, with `version`, and a release that restores an
+ENI reads it ahead of
 its first driver write and fails at its `network` step with the
 mappings file kept. The version is compared as three numbers, so 6.10.0
 stands above 6.2.0, and the floor stands above the release that first
-printed a device's alternative names in a link listing. It is the first
-release whose `ip` formats a host route's destination in a buffer of
-its own: the `ip` of iproute2 6.1.0 copies that text onto itself as it
-prints a route, which leaves what it prints undefined. The stock `ip`
+printed a device's alternative names in a link listing. It also stands
+above the releases whose `ip` copies a host route's destination onto
+itself as it prints a route, iproute2 5.12.0 to 6.1.0, which leaves
+what such an `ip` prints there undefined; 6.2.0 formats that text in a
+buffer of its own. The stock `ip`
 of Ubuntu 24.04 and of Debian 12 is iproute2 6.1.0, which a bind and a
 release refuse: a host of either release binds an ENI only with an `ip`
-of 6.2.0 or newer, and a record written under 6.1.0 on such a host is
-released only once the host holds one. A bind and a
-release that name no ENI start no `ip`.
+of 6.2.0 or newer, and a record of this boot that holds an ENI, written
+under 6.1.0 on such a host, is
+released only once the host holds one. The tool starts the first `ip`
+it finds in `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, in that order,
+and reads no `PATH` of its caller: that `ip` is the one held to the
+floor, an older `ip` in an earlier of the four directories hides a
+newer one in a later, and an `ip` in another directory, as
+`/usr/local/sbin`, is never run. A bind and a
+release that name no ENI start no `ip`, and a release that clears the
+record of an earlier boot starts none either: it meets no floor and
+stands under its own checks.
 A listing beside which `ip` writes to its standard error ahead of an
 exit of success is a failed read, as `ip` writes there for a listing
 the kernel flagged as interrupted, for a dump it reports as ended early

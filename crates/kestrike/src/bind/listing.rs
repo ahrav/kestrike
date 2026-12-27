@@ -104,10 +104,11 @@ use super::canonical_number;
 use super::eni::parse_mac;
 
 /// The lowest iproute2 whose `ip` the binder runs under. The three numbers
-/// compare in order, so 6.10.0 stands above 6.2.0: 6 = 6 and 10 > 2. It is
-/// the first release whose `ip` formats a host route's destination in a
-/// buffer of its own: the `ip` of 6.1.0 copies that text onto itself as it
-/// prints a route, which leaves what it prints undefined.
+/// compare in order, so 6.10.0 stands above 6.2.0: 6 = 6 and 10 > 2. It
+/// stands above the releases whose `ip` copies a host route's destination
+/// onto itself as it prints a route, 5.12.0 to 6.1.0 by the upstream
+/// tags, which leaves what such a tool prints there undefined; 6.2.0
+/// formats that text in a buffer of its own.
 pub(crate) const FLOOR: Version = Version(6, 2, 0);
 
 /// The most containers, arrays and objects, a listing nests, the array of
