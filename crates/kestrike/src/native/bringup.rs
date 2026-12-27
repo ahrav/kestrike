@@ -189,8 +189,11 @@ pub struct DataplaneConfig<'a> {
 /// Each variant identifies the field that failed [`DataplaneConfig::check_values`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueError {
+    /// The reserve is at or above the receive count, which the view's stage would refuse.
     Reserve,
+    /// The payload pool is given no descriptor, which its stage would refuse.
     Descriptors,
+    /// The batch is zero, which the burst's stage would refuse.
     Batch,
 }
 
