@@ -198,6 +198,10 @@ impl super::super::ServingClock for Latching {
     fn clear_suspend(&mut self) {
         self.inner.clear_suspend();
     }
+
+    fn suspended(&self) -> bool {
+        self.inner.suspended()
+    }
 }
 
 /// How an [`OwnerClock`] reads the true elapsed microseconds `t` of its tenure.
@@ -487,7 +491,8 @@ thread_local! {
     pub(crate) static SPENT_PICKS: Cell<usize> = const { Cell::new(0) };
     /// When `PICK_CAP` is `Some(cap)`, [`Reserving`] instances on this thread limit the sink passed to `inner.pick_completions` to `cap.min(sink.remaining())` completions.
     pub(crate) static PICK_CAP: Cell<Option<usize>> = const { Cell::new(None) };
-    pub(crate) static PICK_EVENTS: RefCell<Vec<PickEvent>> = const { RefCell::new(Vec::new()) };
+    /// When `PICK_EVENTS` is `Some`, [`Reserving`] instances on this thread append pick and `drained` events to its buffer.
+    pub(crate) static PICK_EVENTS: RefCell<Option<Vec<PickEvent>>> = const { RefCell::new(None) };
     /// While set, `geometry` of each [`Reserving`] instance on this thread unwinds.
     pub(crate) static GEOMETRY_UNWINDS: Cell<bool> = const { Cell::new(false) };
     /// While `Some(passes)`, `reservation_limits` of each [`Reserving`] instance on this thread answers that many
@@ -503,9 +508,30 @@ pub(crate) enum PickEvent {
     Drained(bool),
 }
 
+/// `traced` sets `PICK_EVENTS` to an empty buffer while `act` runs. It returns `act`'s result with the events appended in that span and restores the value `PICK_EVENTS` held at entry.
 #[cfg(test)]
-pub(crate) fn pick_events() -> Vec<PickEvent> {
-    PICK_EVENTS.with_borrow_mut(std::mem::take)
+pub(crate) fn traced<T>(act: impl FnOnce() -> T) -> (T, Vec<PickEvent>) {
+    struct Restored(Option<Vec<PickEvent>>);
+    impl Drop for Restored {
+        fn drop(&mut self) {
+            PICK_EVENTS.set(self.0.take());
+        }
+    }
+    let _restored = Restored(PICK_EVENTS.replace(Some(Vec::new())));
+    let done = act();
+    let events = PICK_EVENTS.take().unwrap_or_default();
+    (done, events)
+}
+
+#[cfg(test)]
+fn trace(event: PickEvent) {
+    crate::instrument::unmeasured(|| {
+        PICK_EVENTS.with_borrow_mut(|events| {
+            if let Some(events) = events {
+                events.push(event);
+            }
+        });
+    });
 }
 
 /// `inner` with an empty registrant table, and the handle on it.
@@ -986,16 +1012,11 @@ unsafe impl Disk for Reserving {
         self.pick_into(sink);
         self.inner.ring();
         let pushed = limit - sink.remaining();
-        crate::instrument::unmeasured(|| {
-            PICK_EVENTS
-                .with_borrow_mut(|events| events.push(PickEvent::Pick { limit, raw: pushed }));
-        });
+        trace(PickEvent::Pick { limit, raw: pushed });
     }
 
     fn drained(&self) -> bool {
-        crate::instrument::unmeasured(|| {
-            PICK_EVENTS.with_borrow_mut(|events| events.push(PickEvent::Drained(self.drained)));
-        });
+        trace(PickEvent::Drained(self.drained));
         self.drained
     }
 

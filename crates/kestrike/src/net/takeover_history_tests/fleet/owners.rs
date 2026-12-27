@@ -362,6 +362,7 @@ where
         link: &wire.link,
         run,
         ended,
+        unsettled: wire.unsettled(),
         tries: HAND_OVER_TRIES,
         taken_us: 1,
     };
@@ -588,7 +589,10 @@ pub(super) enum Stood<'w> {
 /// before its first period, and the period skips the assertion for that exit.
 pub(super) fn stand_by<'w, S, L>(
     (cell, of, pair): (&Cell, Member, Pair),
-    ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
+    ((round, run, settling), store): (
+        (u64, Run, &mut host::Settling),
+        &crate::storage::store::sim::Shared,
+    ),
     grounds: &'w Grounds,
     (client, plane, local): (&mut Client<S, L>, &mut TakeoverPlane, &Stored),
     (witness, early, acked): (
@@ -696,8 +700,8 @@ where
         keeping(cell, || {
             host::incarnation::standby(
                 (&gate, &standby, &Source::INITIAL),
-                (&link, run),
-                (&inputs, &fleet_instance),
+                (&link, run, settling),
+                (&inputs, &fleet_instance, &mut |_, _, _, _| Ok(())),
                 (client, plane, local),
                 device,
                 Box::new(clock),
@@ -858,7 +862,13 @@ impl Fleet<'_> {
         let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
         let clock = match self.clock_clear == Some(at) && tenure.warm().is_some() {
             true => crate::storage::portable::scripted::ScriptedClock::untrusted(),
-            false => crate::storage::portable::scripted::ScriptedClock::trusted(),
+            false => {
+                use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+                let (clock, readings) = ScriptedClock::with_script();
+                let earliest = TEST_EARLIEST + self.clock_ahead_ns;
+                readings.trusted(earliest, earliest + 2_000_000);
+                clock
+            }
         };
         let attachment = host::Attachment {
             storage: &grounds.storage,
@@ -1570,7 +1580,7 @@ impl Wait {
         use crate::host::Rerun;
         let read = matches!(
             exit,
-            Exit::Stopped | Exit::Rerun(Rerun::RoleChanged | Rerun::Records)
+            Exit::Stopped | Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled | Rerun::Records)
         );
         read || match self {
             Self::Idle => matches!(exit, Exit::Fault(_)),
@@ -1658,6 +1668,14 @@ impl Drop for AheadRun {
     fn drop(&mut self) {
         AHEAD.with(|run| *run.borrow_mut() = None);
     }
+}
+
+pub(super) fn refuse_armed(entry: &str) {
+    let armed = AHEAD.with(|run| run.borrow().is_some());
+    assert!(
+        !armed,
+        "a wait-ahead run is armed, and {entry} stands for a run under no case"
+    );
 }
 
 fn unattached(cell: &Cell, host: Host) -> bool {
@@ -1817,14 +1835,16 @@ impl Fleet<'_> {
             };
             let mut plane = self.takeover_plane(at, member);
             let exit = WAITS.with(|grounds| {
+                let (round, run, mut settling) = self.period(member, at);
                 let stood = stand_by(
                     (cell, of, pair),
-                    ((self.round, self.run_or_start(member, at)), &self.store),
+                    ((round, run, &mut settling), &self.store),
                     grounds,
                     (&mut client, &mut plane, &local),
                     (None, early, None),
                     refused,
                 );
+                self.keep_settling(member, at, run, settling);
                 let Stood::Ended(exit, _) = stood else {
                     panic!("a view period with no witness acquired a tenure");
                 };
@@ -1853,12 +1873,12 @@ impl Fleet<'_> {
                 // child's end under that label where the host next runs the process, the wait's next
                 // period or its rerun, which takes a start of its own from the core.
                 self.note_waited(member, at, &exit);
-                let rerun = matches!(
-                    exit,
-                    Exit::Rerun(crate::host::Rerun::RoleChanged | crate::host::Rerun::Records)
-                );
+                use crate::host::Rerun;
+                let changed =
+                    matches!(exit, Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled));
+                let rerun = changed || exit == Exit::Rerun(Rerun::Records);
                 if rerun && after.owner == of.host && !self.refused.contains_key(&(at, member)) {
-                    if exit == Exit::Rerun(crate::host::Rerun::RoleChanged) {
+                    if changed {
                         self.log.role_changes.push((round, shard, of.host.get()));
                     }
                     self.queue_rerun(at, member, &exit, false);
@@ -2014,14 +2034,16 @@ impl Fleet<'_> {
             let persist = |key| Ok(persisted.insert(self.local_record(at, member, key)).clone());
             let mut plane = self.takeover_plane(at, member);
             let exit = WAITS.with(|grounds| {
+                let (round, run, mut settling) = self.period(member, at);
                 let stood = stand_by(
                     (&self.cells[at], of, pair),
-                    ((self.round, self.run_or_start(member, at)), &self.store),
+                    ((round, run, &mut settling), &self.store),
                     grounds,
                     (&mut client, &mut plane, &local),
                     (None, early, None),
                     persist,
                 );
+                self.keep_settling(member, at, run, settling);
                 let Stood::Ended(exit, _) = stood else {
                     panic!("an unnamed host's view period with no witness acquired a tenure");
                 };

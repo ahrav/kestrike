@@ -234,6 +234,10 @@ impl crate::storage::ServingClock for Sampled {
     fn clear_suspend(&mut self) {
         self.clock.clear_suspend();
     }
+
+    fn suspended(&self) -> bool {
+        self.clock.suspended()
+    }
 }
 
 /// How the device answers a quiesce request.
@@ -625,6 +629,15 @@ pub(crate) struct HeldCommand {
     pub posted: bool,
 }
 
+#[derive(Clone)]
+struct AtLossQuery(Rc<dyn Fn()>);
+
+impl std::fmt::Debug for AtLossQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AtLossQuery")
+    }
+}
+
 #[derive(Debug)]
 struct Core {
     config: SimConfig,
@@ -651,6 +664,7 @@ struct Core {
     /// The next refused submit marks the device gone before returning the original refusal.
     latch_refusal: bool,
     latch_read: Option<usize>,
+    at_loss_query: Option<AtLossQuery>,
     /// The act `at_sample` scripted, and whether a pick delivered a device completion after the script.
     at_sample: Option<(AtSample, bool)>,
     /// The last pick delivered every open posted completion.
@@ -1014,6 +1028,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         latch_pick: false,
         latch_refusal: false,
         latch_read: None,
+        at_loss_query: None,
         at_sample: None,
         drained: false,
         // EBS's block size, so reads end at a record's last sector rather than its last unit.
@@ -2110,6 +2125,10 @@ unsafe impl Disk for SimDisk {
     }
 
     fn lost(&self) -> bool {
+        let act = self.0.borrow().at_loss_query.clone();
+        if let Some(AtLossQuery(act)) = act {
+            act();
+        }
         let mut core = self.0.borrow_mut();
         core.loss_queries += 1;
         core.unwind_at(Unwind::LossQuery);
@@ -2878,6 +2897,10 @@ impl SimControl {
     /// Scripts `act` for the first call to [`sampled_now`](Self::sampled_now) after a pick delivers a device completion; a call before that pick leaves it scripted.
     pub(crate) fn at_sample(&self, act: AtSample) {
         self.0.borrow_mut().at_sample = Some((act, false));
+    }
+
+    pub(crate) fn at_loss_query(&self, act: Option<Rc<dyn Fn()>>) {
+        self.0.borrow_mut().at_loss_query = act.map(AtLossQuery);
     }
 
     pub(crate) fn sampled(&self, clock: Box<dyn crate::storage::ServingClock>) -> Sampled {

@@ -2066,6 +2066,7 @@ fn an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_dur
     serve(&storage);
     assert_eq!(log(&storage).0, position(evict_lsn, 0) + 1);
     storage.platform.ticks(&[Some(10 * SECOND)]);
+    storage.pool().ask_sweep();
     let expired = storage.expire_step(&mut generous()).unwrap().commit;
     let expire_lsn = removal(&mut dev, expired, Cause::Expire, 2);
     assert!(expire_lsn > evict_lsn);
@@ -2090,10 +2091,12 @@ fn an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_dur
         .suffix_tail
         .load(std::sync::atomic::Ordering::Relaxed);
     storage.platform.ticks(&[Some(10 * SECOND)]);
+    storage.pool().ask_sweep();
     assert_eq!(
         storage.expire_step(&mut generous()).unwrap().commit,
         Some(Commit::History)
     );
+    storage.pool().ask_sweep();
     let maintained = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
     let super::super::super::Maintained::Open(report) = maintained else {
         panic!("{maintained:?}")
@@ -4498,12 +4501,15 @@ fn a_delta_block_the_device_refuses_counts_in_the_share_window_once_for_each_tak
     );
 }
 
-/// The store step moves the log only after the store committed: with certification and extension both due, a
-/// certification the store leaves unknown moves neither of the log's ends, an extension it leaves unknown leaves the
-/// reserved end where it was while the committed certification reaches the log, each step still returns its
-/// handoff signal, and a later step extends both.
+/// With a certification and an extension both due, the store step sends one write of the record.
+/// A write the store answers `Arm::Unavailable` commits nothing, and the log keeps both ends.
+/// A write the store applies behind `Arm::Timeout` raises both ends in the record, and the log keeps both ends.
+/// The log then refuses the append at the reserved end it holds, which lies below the record's reserved end.
+/// Both refused steps return `handoff`. After a fresh read, the next step brings the log's certified and reserved ends up to the record's ends.
 #[test]
 fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committed_end() {
+    use super::super::super::checkpoint::WriteRefused;
+    use super::super::super::recovery::suffix::SuffixRefusal;
     let storage = atomic(storage(1));
     let (records, mut possible) = named_store();
     let mut host = client(&records);
@@ -4535,61 +4541,187 @@ fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committe
         },
         cause: Cause::Evict,
     };
-    storage
-        .with_suffix(|log| {
-            log.append(1, &remove).unwrap();
+    let block = || {
+        let appended = storage.with_suffix(|log| {
+            let appended = log.append(1, &remove);
             log.seal_cut();
-            let (lsn, _) = take(log).unwrap();
-            log.written(lsn);
-            assert!(log.needs_extension(bounds.margin));
-        })
-        .unwrap();
-    let before = storage.with_suffix(|log| log.recorded()).unwrap();
-    // A certification the store leaves unknown moves neither of the log's ends, and the step keeps its signals.
+            if let Some((lsn, _)) = take(log) {
+                log.written(lsn);
+            }
+            appended.map(|_| (log.head(), log.durable()))
+        });
+        appended.unwrap()
+    };
+    let ends = |suffix: Suffix| (suffix.certified, suffix.end);
+    let logged = || ends(storage.with_suffix(|log| log.recorded()).unwrap());
+    let stored =
+        |read: &crate::storage::store::Read<ShardRecord>| ends(read.value().ancestry.as_slice()[0]);
+    let commits = || records.0.borrow().commit_count(&record);
+    let handoff = Some(SuffixDue {
+        handoff: true,
+        publication: false,
+    });
+    assert_eq!(block(), Ok((1, 1)), "premise: one durable block");
+    let extends = storage.with_suffix(|log| log.needs_extension(bounds.margin));
+    assert_eq!(
+        (extends, logged(), stored(&read)),
+        (Ok(true), (0, 2), (0, 2)),
+        "premise: both ends are due over the opening's reservation"
+    );
+    let before = commits();
+
     records.schedule(Arm::Unavailable);
     let (refused, due) =
         suffix_step_under_refused_bounds(&mut host, &mut possible, (read, own), &storage, bounds);
-    assert!(refused.is_err(), "the certification's write is unknown");
-    assert_eq!(storage.with_suffix(|log| log.recorded()), Ok(before));
-    assert_eq!(
-        due,
-        Some(SuffixDue {
-            handoff: true,
-            publication: false
-        }),
-        "head 1 lies within the margin 21 of start + J = 22"
-    );
-    let read = host.read::<ShardRecord>(record).unwrap();
-    records.schedule(Arm::Pass);
-    records.schedule(Arm::Unavailable);
-    let (refused, due) =
-        suffix_step_under_refused_bounds(&mut host, &mut possible, (read, own), &storage, bounds);
-    assert!(refused.is_err(), "the extension's write is unknown");
-    assert_eq!(
-        due,
-        Some(SuffixDue {
-            handoff: true,
-            publication: false
-        }),
-        "a refused write keeps the signals"
-    );
-    let after = storage.with_suffix(|log| log.recorded()).unwrap();
-    assert_eq!(
-        after.end, before.end,
-        "the log admits nothing the store did not commit"
+    assert!(
+        matches!(refused, Err(WriteRefused::Store(_))),
+        "{refused:?}"
     );
     assert_eq!(
-        after.certified, 1,
-        "the committed certification reached the log"
+        (logged(), commits() - before, due),
+        ((0, 2), 0, handoff),
+        "a write that commits nothing moves neither end, and head 1 lies within the margin 21 of start + J = 22"
     );
 
     let read = host.read::<ShardRecord>(record).unwrap();
+    records.schedule(Arm::Timeout { commit: true });
+    let (refused, due) =
+        suffix_step_under_refused_bounds(&mut host, &mut possible, (read, own), &storage, bounds);
+    assert!(
+        matches!(refused, Err(WriteRefused::Store(_))),
+        "{refused:?}"
+    );
+    let read = host.read::<ShardRecord>(record).unwrap();
+    assert_eq!(
+        (stored(&read), commits() - before),
+        ((1, 3), 1),
+        "the store applied one write that holds both ends"
+    );
+    assert_eq!(
+        (logged(), due),
+        ((0, 2), handoff),
+        "the log takes neither end of a write the store left unknown"
+    );
+    assert_eq!(block(), Ok((2, 2)), "block 1 lies below the log's end 2");
+    assert_eq!(
+        block(),
+        Err(SuffixRefusal::Reserved),
+        "block 2 lies at the log's end 2 and below the record's end 3"
+    );
+
     let read =
         suffix_step_under_refused_bounds(&mut host, &mut possible, (read, own), &storage, bounds)
             .0
             .unwrap();
-    assert_eq!(read.value().ancestry.as_slice()[0].end, 3);
-    assert_eq!(storage.with_suffix(|log| log.recorded().end), Ok(3));
+    assert_eq!(
+        (stored(&read), logged(), commits() - before),
+        ((2, 4), (2, 4), 2),
+        "one more commit raises both ends to the sample's, and the log takes both"
+    );
+}
+
+/// When certification and extension are both due, `reserve_suffix` returns `Chain` because the extension exceeds the record's bound. Only certification issues a request.
+/// The step commits the certification as its sole request, advances the log's certified end to 5, and returns `WriteRefused::Chain`.
+#[test]
+fn a_store_step_whose_reservation_is_refused_before_its_request_sends_the_certification_alone() {
+    use super::super::super::checkpoint::WriteRefused;
+    use super::super::super::device::BlockWrite;
+    use super::super::super::store::Key;
+    let session = predecessor_session().get();
+    let tenure = (shard(), session);
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    let earlier = Suffix {
+        session: session - 2,
+        start: 2,
+        certified: 4,
+        end: 4,
+    };
+    let region = super::super::super::recovery::delta::blocks(&layout());
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: region,
+        margin: 21,
+    };
+    let remove = Record::Remove {
+        identity: super::super::super::recovery::delta::Identity {
+            key: key(1),
+            allocation: 1,
+            session,
+            version: 1,
+        },
+        cause: Cause::Evict,
+    };
+    // The log opens over floor 4, so its capacity is `4 + region`. The record's floor is 2, so it admits a reserved
+    // end up to `2 + region`.
+    let key = Key::Shard(shard());
+    let storage = storage(1);
+    storage.set_attached_pair(tenure).unwrap();
+    storage.set_attached_layout(layout()).unwrap();
+    storage.set_block_write(BlockWrite::Atomic).unwrap();
+    let records = restart_tests::store(
+        ShardRecord {
+            checkpoint: Some(named()),
+            cut: 2,
+            ancestry: Ancestry::new(&[earlier, mine]).unwrap(),
+            ..restart_tests::shard_record(4)
+        },
+        restart_tests::volume_record(),
+    );
+    let sampled = storage.with_suffix(|log| {
+        let identity = (Crc32c::detect(), shard());
+        assert!(log.open(identity, (SUFFIX_LIMITS, &layout()), mine, 4));
+        log.append(1, &remove).unwrap();
+        log.seal_cut();
+        let (lsn, _) = take(log).unwrap();
+        log.written(lsn);
+        (log.durable(), log.extension(bounds.step, bounds.margin))
+    });
+    assert_eq!(
+        sampled,
+        Ok((5, Some(4 + region))),
+        "premise: block 4 is durable past the certified end 4, and the extension to the capacity is due"
+    );
+    let mut host = client(&records);
+    let read = host.read::<ShardRecord>(key).unwrap();
+    let own = Own::of(read.value());
+    let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
+    let sent = || {
+        let store = records.0.borrow();
+        (store.requests(&key), store.commit_count(&key) as u64)
+    };
+    let before = sent();
+    let (stepped, due) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
+    let after = sent();
+    assert_eq!(
+        (stepped.err(), due.is_some()),
+        (Some(WriteRefused::Chain), true),
+        "the step returns the reservation's refusal beside its signals"
+    );
+    assert_eq!(
+        (after.0 - before.0, after.1 - before.1),
+        (1, 1),
+        "the certification is the step's one request, and it commits"
+    );
+    let certified = Suffix {
+        certified: 5,
+        ..mine
+    };
+    let stored = host.read::<ShardRecord>(key).unwrap();
+    assert_eq!(
+        stored.value().ancestry.as_slice(),
+        [earlier, certified],
+        "the record holds the certified end 5 and the reserved end 9"
+    );
+    assert_eq!(
+        storage.with_suffix(|log| log.recorded()),
+        Ok(certified),
+        "the log takes the certified end and keeps its reserved end"
+    );
 }
 
 /// Each arm's boolean gives the expected `inherited` flag: either a checkpoint or a suffix from another session makes the record inherited.
@@ -5456,7 +5588,11 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
                 publication: false,
             };
             assert_eq!(due, Some(signals), "{arm}: the control samples the handoff");
-            assert_eq!(requests(), [sent[0] + 2, sent[1]], "{arm}");
+            assert_eq!(
+                requests(),
+                [sent[0] + 1, sent[1]],
+                "{arm}: one write of both ends"
+            );
             let floor = earlier.map_or(4, |earlier| earlier.start);
             let after = Flags {
                 inherited: derived,

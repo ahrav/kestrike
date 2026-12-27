@@ -6,7 +6,7 @@ use crate::storage::store_tests::record;
 
 /// Every kind of rerun, kept by hand: a new kind enters the list by its author's hand. The case below and the
 /// gated owner's case of a rerun's code walk it.
-pub(crate) const RERUNS: [Rerun; 13] = [
+pub(crate) const RERUNS: [Rerun; 14] = [
     Rerun::ControllerEvent,
     Rerun::Metadata,
     Rerun::PortClosed,
@@ -20,6 +20,7 @@ pub(crate) const RERUNS: [Rerun; 13] = [
     Rerun::Withdrawn,
     Rerun::Planned,
     Rerun::TimeNamespace,
+    Rerun::Cleared,
 ];
 
 /// HOST-LOSS-KEEPS-VOLUME: a retirement request, a refusal and a retired volume park the process, so its supervisor
@@ -56,11 +57,15 @@ fn each_exit_kind_either_parks_or_ends_the_process() {
     }
 }
 
-/// Every kind of rerun converts to the one report label, so a status tells no kind of rerun from another.
 #[test]
 fn every_kind_of_rerun_reports_the_one_label() {
     for cause in RERUNS {
-        assert_eq!(Ended::from(&Exit::Rerun(cause)), Ended::Rerun, "{cause:?}");
+        let label = match cause {
+            Rerun::RoleChanged => Ended::RoleChanged,
+            Rerun::Takeover => Ended::Takeover,
+            _ => Ended::Rerun,
+        };
+        assert_eq!(Ended::from(&Exit::Rerun(cause)), label, "{cause:?}");
     }
 }
 

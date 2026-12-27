@@ -662,6 +662,35 @@ fn table_stop(bdf: &str, withheld: bool) {
     ));
 }
 
+#[test]
+fn a_table_still_unquiesced_at_its_patience_parks_the_table_stop_and_names_the_table() {
+    in_child(
+        "a_table_still_unquiesced_at_its_patience_parks_the_table_stop_and_names_the_table",
+        || {
+            let (parking, parked) = std::sync::mpsc::channel();
+            let stopping = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = parking.send(why.to_owned());
+                })));
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let mut registration = registration_tests::ready(&env, &arena);
+                let (table, _read) =
+                    super::outstanding_tests::scripted_table(&arena, &mut registration);
+                drop(stop_table(table, registration, Duration::ZERO));
+            });
+            assert_eq!(
+                parked.recv_timeout(ATTACHED_WITHIN),
+                Ok("the fencer's table stayed unquiesced".to_owned()),
+                "a table that holds a read the device has not answered parks at its first unproven quiesce"
+            );
+            assert!(
+                !stopping.is_finished(),
+                "the table stop returned with its table unquiesced"
+            );
+        },
+    );
+}
+
 /// A native connect that returns no controller refuses `ConnectError::Attach(Connect)` with the address released,
 /// and the fresh path refuses at its host-ID step with no reservation command and no driver to release.
 #[test]
@@ -760,6 +789,52 @@ fn a_stop_whose_detach_is_refused_reports_the_controller_attached() {
                 Some("the controller stayed attached")
             );
             assert!(super::disk::attached().contains(bdf));
+        },
+    );
+}
+
+#[test]
+fn a_stop_whose_registers_never_read_disabled_parks_at_its_patience_and_names_the_stop() {
+    in_child(
+        "a_stop_whose_registers_never_read_disabled_parks_at_its_patience_and_names_the_stop",
+        || {
+            const BDF: &str = "0000:ab:15.0";
+            let (parking, parked) = std::sync::mpsc::channel();
+            let stopping = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let detaches = (super::disk_tests::calls().iter())
+                        .filter(|call| **call == Call::Detach)
+                        .count();
+                    let _ = parking.send((why.to_owned(), detaches));
+                })));
+                let setup = bound(BDF);
+                let (env, arena) = (
+                    Environment::detached(),
+                    crate::storage::gate_fixture::arena(),
+                );
+                let mut registration = registration_tests::registered(&env, &arena);
+                let (disk, _) = connect_fresh::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    &Placement,
+                    &mut registration,
+                    CONFIG,
+                    limits(),
+                )
+                .expect("the connect reaches a ready driver");
+                SCRIPT.with_borrow_mut(|script| script.registers.extend([ready_masks(); 4096]));
+                drop(stop(disk, registration, Duration::from_micros(1)));
+            });
+            assert_eq!(
+                parked.recv_timeout(ATTACHED_WITHIN),
+                Ok(("the controller's stop stayed unproven".to_owned(), 0)),
+                "(the park's reason, the detaches made ahead of the park)"
+            );
+            assert!(
+                !stopping.is_finished(),
+                "the stop returned with its disable unproven"
+            );
+            assert!(super::disk::attached().contains(BDF));
         },
     );
 }

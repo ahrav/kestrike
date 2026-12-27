@@ -312,11 +312,11 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer, Unlisted};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
-use crate::failover::flip::{flipped, volume_state};
+use crate::failover::flip::{flipped, next_generation as next_generation_of, volume_state};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::loss::{
-    CreateError, Decision, Evidence, FenceMark, Health, JudgedTenure, Phase, Provider, Receipt,
-    Request, SettleError, decide, judged_written, settles_by_read, single_reach,
+    self, Cause, CreateError, Decision, Evidence, FenceMark, Health, JudgedTenure, Phase, Provider,
+    Receipt, Request, SettleError, decide, judged_written, settles_by_read, single_reach,
 };
 use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
@@ -331,6 +331,7 @@ use crate::failover::standbys::{
     ActiveVolume, Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
     own_entry_closed, standby_ended,
 };
+use crate::failover::zone_loop::evidence::HostEvidence;
 #[cfg(kestrike_lab)]
 use crate::host::gate::LabQualification;
 use crate::net::ownership::Shard;
@@ -1012,6 +1013,7 @@ impl StandbyGate {
 /// # use kestrike::failover::reconcile::OperatorRelease;
 /// let diagnosed = OperatorRelease::diagnosed();
 /// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorRelease(());
 
 impl OperatorRelease {
@@ -1598,7 +1600,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The store client's errors; [`ReconcileError::Conflict`] when the shard record fails STANDBY-TENURE, when the
     /// volume record fails the `serving` check, which requires a provisioned, unmodified fresh or active volume whose
     /// record names no other shard, with the owner's pair recorded and coverage page 0 fenced in the shard record's
-    /// generation, when `host`'s live entry
+    /// generation at an attempt at or below the record's `E`, when `host`'s live entry
     /// differs in era or instance or binds none, when a retry's record fails `bindings_hold` or its live entry does
     /// not read [`Attach::Live`], or when a
     /// new attach does not read [`Attach::Open`], at the first check `Closed::of` names: `host` holds an ended entry
@@ -2266,6 +2268,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict.into());
         }
         let (request, attempt) = (receipt.request, receipt.attempt);
+        if receipt.cause != Cause::Loss {
+            let sealed = receipt.cause.names(&record)
+                && PageZero::read(page_fence(&mut self.client, shard)?, &record)
+                    == PageZero::Sealed;
+            #[cfg(test)]
+            let sealed = sealed || loss::tests::planted(loss::tests::Plant::SkipsSeal);
+            if !sealed {
+                return Err(ReconcileError::Conflict.into());
+            }
+        }
         let volume = record.active;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         if read.value().state >= VolumeState::Retired {
@@ -2969,16 +2981,91 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         others: usize,
         layout: Layout,
     ) -> Result<Option<Read<Receipt>>, ReconcileError> {
-        for _ in 0..REPLACEMENT_ROUNDS {
-            let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-            shared(record.value())?;
-            let (request, hold) = match decide(record.value(), evidence, others) {
+        self.start(gate, shard, layout, |_, record| {
+            let (request, hold) = match decide(record, evidence, others) {
                 Decision::Provision(request) => (request, false),
                 Decision::Hold(Some(request)) => (request, true),
                 Decision::Hold(None) => return Err(ReconcileError::Exhausted),
                 Decision::Retain => return Ok(None),
             };
-            let read = self.receipt(shard)?;
+            Ok(Some((request, hold, Cause::Loss, None)))
+        })
+    }
+
+    /// The caller judges `target`'s owner lost; `unfenced_exit` records that judgment as
+    /// [`Cause::OwnerLostUnfenced`] in the replacement receipt. `unfenced_exit` writes only when the shard record
+    /// holds `target`, [`replaced`] admits the shard record, the active volume's record and the receipt, coverage
+    /// page 0 reads [`PageZero::Unfenced`] and [`loss::unfenced`] returns a request. The receipt starts held when
+    /// `hold` is true or its run is above 1.
+    ///
+    /// # Errors
+    ///
+    /// [`ReconcileError::Stale`] when the shard record holds another `(g, owner, E)` than `target`.
+    /// [`loss::unfenced`] returning `Decision::Hold(None)` yields [`ReconcileError::Exhausted`].
+    pub fn unfenced_exit(
+        &mut self,
+        gate: &StandbyGate,
+        _release: &OperatorRelease,
+        (shard, target): (Shard, Target),
+        hold: bool,
+        layout: Layout,
+    ) -> Result<Option<Read<Receipt>>, ReconcileError> {
+        if !loss::causes_written() {
+            return Err(StoreError::Successor(SuccessorRule::State).into());
+        }
+        self.start(gate, shard, layout, |this, record| {
+            if Target::of(record) != target {
+                return Err(ReconcileError::Stale);
+            }
+            let read = this.receipt(shard)?;
+            let active = this
+                .client
+                .read::<VolumeRecord>(Key::Volume(record.active))?;
+            let prior = read.as_ref().map(Read::value);
+            if !replaced(record, active.value(), prior) {
+                return Ok(None);
+            }
+            let page = page_fence(&mut this.client, shard)?;
+            if PageZero::read(page, record) != PageZero::Unfenced {
+                return Ok(None);
+            }
+            let run = prior.map_or(0, |prior| prior.cause.run()).checked_add(1);
+            let run = run.ok_or(ReconcileError::Conflict)?;
+            let cause = Cause::OwnerLostUnfenced {
+                owner: record.owner,
+                attempts: record.attempts,
+                run,
+            };
+            let (request, hold) = match loss::unfenced(record, HostEvidence::Lost, hold || run > 1)
+            {
+                Decision::Provision(request) => (request, false),
+                Decision::Hold(held) => (held.ok_or(ReconcileError::Exhausted)?, true),
+                Decision::Retain => return Ok(None),
+            };
+            Ok(Some((request, hold, cause, Some(read))))
+        })
+    }
+
+    /// `start` runs the rounds of [`Reconciler::replacement`] with the request, hold and cause that `judge`
+    /// returns for each round's shard read. When `judge` returns `Ok(None)`, `start` returns `Ok(None)` and leaves
+    /// the store unchanged.
+    fn start(
+        &mut self,
+        gate: &StandbyGate,
+        shard: Shard,
+        layout: Layout,
+        judge: impl Fn(&mut Self, &ShardRecord) -> Result<Option<Starting>, ReconcileError>,
+    ) -> Result<Option<Read<Receipt>>, ReconcileError> {
+        for _ in 0..REPLACEMENT_ROUNDS {
+            let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+            shared(record.value())?;
+            let Some((request, hold, cause, read)) = judge(self, record.value())? else {
+                return Ok(None);
+            };
+            let read = match read {
+                Some(read) => read,
+                None => self.receipt(shard)?,
+            };
             let next = match &read {
                 Some(read) if read.value().request == request => {
                     let current = read.value();
@@ -3020,6 +3107,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         held: hold,
                         released: false,
                         fence: None,
+                        cause,
                         judged: None,
                     }
                 }
@@ -3447,6 +3535,19 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Stale);
         }
         let next = next_attempt(current, others)?;
+        let ended = current.cause != Cause::Loss && {
+            let fence = page_fence(&mut self.client, shard)?;
+            PageZero::read(fence, record.value()) == PageZero::Fenced
+        };
+        let next = match ended {
+            true => Receipt {
+                held: false,
+                released: false,
+                cause: Cause::Loss,
+                ..next
+            },
+            false => next,
+        };
         Ok(self.client.replace(&read, next)?)
     }
 
@@ -3738,6 +3839,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     released: false,
                     fence: None,
                     judged: Some(judged),
+                    cause: Cause::Loss,
                 }
             }
         };
@@ -3866,6 +3968,66 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let receipt = self.unheld(after.shard, after.active)?;
         self.fence(receipt.as_ref(), read.value().active)?;
         Ok(Flip::Flipped(self.client.flip(&read)?))
+    }
+
+    pub fn seal(
+        &mut self,
+        _gate: &StandbyGate,
+        _release: &OperatorRelease,
+        shard: Shard,
+        target: Target,
+    ) -> Result<PageZero, ReconcileError> {
+        let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        if Target::of(tenure.value()) != target {
+            return Err(ReconcileError::Stale);
+        }
+        shared(tenure.value())?;
+        let page = self.client.read::<CoveragePage>(Key::Page(shard, 0))?;
+        let reading = PageZero::read(page.value().fence, tenure.value());
+        let after = flipped(tenure.value()).map_err(StoreError::Flip)?;
+        if reading != PageZero::Unfenced {
+            return Ok(reading);
+        }
+        let receipt = self.unheld(shard, after.active)?;
+        let stated = receipt.is_some_and(|receipt| {
+            let held = receipt.value();
+            held.request.generation == after.generation
+                && held.phase == Phase::Created(after.active)
+                && held.cause.names(tenure.value())
+        });
+        if !stated {
+            return Err(ReconcileError::Conflict);
+        }
+        #[cfg(test)]
+        if loss::tests::planted(loss::tests::Plant::SkipsSeal) {
+            return Ok(PageZero::Sealed);
+        }
+        let sealed = CoveragePage {
+            fence: after.generation.get() << 32,
+            ..page.value().clone()
+        };
+        self.client.replace(&page, sealed)?;
+        Ok(PageZero::Sealed)
+    }
+
+    pub(crate) fn bar_seal(
+        &mut self,
+        _gate: &StandbyGate,
+        _release: &OperatorRelease,
+        shard: Shard,
+        target: Target,
+    ) -> Result<PageZero, ReconcileError> {
+        let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        if Target::of(tenure.value()) != target {
+            return Err(ReconcileError::Stale);
+        }
+        let page = self.client.read::<CoveragePage>(Key::Page(shard, 0))?;
+        let reading = PageZero::read(page.value().fence, tenure.value());
+        if reading == PageZero::Unfenced {
+            let kept = page.value().clone();
+            self.client.replace(&page, kept)?;
+        }
+        Ok(reading)
     }
 
     /// The replacement receipt of `shard`, or `None` when the shard has none.
@@ -4756,13 +4918,15 @@ pub(crate) fn shed_of(
 }
 
 /// `bind_listed` returns a copy of `held` whose unbound live attaches each bind the instance [`row_of`] gives.
+/// The copy is sound when [`bindings_hold`] passes for it and [`of_another`] reads no given instance as another
+/// host's.
 ///
 /// `bind_listed` returns [`ReconcileError::RowUnlisted`] when:
-/// - [`bindings_hold`] passes for the copy, `held` has an unbound live attach, and `listing`
+/// - the copy is sound, `held` has an unbound live attach, and `listing`
 ///   contains either an invalid ID or a valid ID that neither the copy binds nor [`looked_up`] accepts;
-/// - `bindings_hold` fails for the copy and `listing` holds a row that no attach or ended entry of `held` binds.
+/// - the copy is not sound and `listing` holds a row that no attach or ended entry of `held` binds.
 ///
-/// `bind_listed` returns [`ReconcileError::Conflict`] when `bindings_hold` fails under any other `listing`.
+/// `bind_listed` returns [`ReconcileError::Conflict`] when the copy is not sound under any other `listing`.
 /// Two wrong rows pass when every ID in `listing` is one that those rows or the copy's other bindings name.
 pub(crate) fn bind_listed(
     held: &VolumeRecord,
@@ -4803,7 +4967,7 @@ pub(crate) fn bind_listed(
 /// [`ReconcileError::RowUnlisted`]:
 /// - `listing` holds an invalid ID, or a valid ID that no attach or ended entry of `held` binds and that
 ///   [`looked_up`] rejects;
-/// - [`row_of`] gives `host` the instance it gives the host of another unbound live attach.
+/// - [`row_of`] gives `host` an instance that [`of_another`] reads as another host's.
 pub(crate) fn end_refused(
     held: &VolumeRecord,
     rows: &[Peer],
@@ -5050,6 +5214,69 @@ impl Readiness {
     }
 }
 
+type Starting = (Request, bool, Cause, Option<Option<Read<Receipt>>>);
+
+/// [`PageZero::read`] classifies the coverage page 0 fence against a shard record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageZero {
+    /// The coverage page 0 fence passes the shard record's fence check.
+    Fenced,
+    Unfenced,
+    Sealed,
+    Unjudged,
+}
+
+impl PageZero {
+    pub(crate) fn read(fence: u64, tenure: &ShardRecord) -> Self {
+        let reading = Self::of(fence, tenure);
+        #[cfg(test)]
+        let reading = match loss::tests::planted(loss::tests::Plant::ExitIgnoresFence) {
+            true if reading == Self::Fenced => Self::Unfenced,
+            _ => reading,
+        };
+        match reading {
+            Self::Unfenced | Self::Sealed if !loss::unserved(tenure) => Self::Unjudged,
+            reading => reading,
+        }
+    }
+
+    fn of(fence: u64, tenure: &ShardRecord) -> Self {
+        let generation = tenure.generation.get();
+        let earlier = Session::is_activated(fence) && fence >> 32 < generation;
+        let seal = fence.trailing_zeros() >= 32 && fence >> 32 <= generation;
+        if fences(fence, tenure) {
+            Self::Fenced
+        } else if Some(fence) == seal_over(tenure) {
+            Self::Sealed
+        } else if earlier || seal {
+            Self::Unfenced
+        } else {
+            Self::Unjudged
+        }
+    }
+}
+
+fn seal_over(tenure: &ShardRecord) -> Option<u64> {
+    next_generation_of(tenure).map(|next| next.get() << 32)
+}
+
+pub(crate) fn replaced(
+    record: &ShardRecord,
+    active: &VolumeRecord,
+    receipt: Option<&Receipt>,
+) -> bool {
+    #[cfg(test)]
+    if loss::tests::planted(loss::tests::Plant::ExitIgnoresReplacement) {
+        return true;
+    }
+    let named = active.volume == record.active && active.shard == Some(record.shard);
+    let created = receipt.is_some_and(|receipt| {
+        receipt.request.generation == record.generation
+            && receipt.phase.volume() == Some(record.active)
+    });
+    named && created
+}
+
 /// `standing` returns [`Standing::SingleReach`] for `Instance` or `Attached` reach. For `Shared` reach, it checks
 /// `serving` only if `tenure` passes STANDBY-TENURE for `held.volume` and `host`.
 fn standing<S: Store, L: WatermarkLog>(
@@ -5131,7 +5358,10 @@ fn page_fence<S: Store, L: WatermarkLog>(
 }
 
 fn fences(fence: u64, tenure: &ShardRecord) -> bool {
-    fence >> 32 == tenure.generation.get() && Session::is_activated(fence)
+    let attempt = (fence as u32) / 2;
+    fence >> 32 == tenure.generation.get()
+        && Session::is_activated(fence)
+        && attempt <= tenure.attempts
 }
 
 /// `held` names `shard`: the judgment of a retirement step (RETIRE-UNDER-NAMED-SHARD), and of the spare naming and

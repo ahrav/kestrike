@@ -30,6 +30,10 @@ pub(crate) fn landed<S, L, P: crate::storage::Platform>(lane: &Lane<'_, S, L, P>
     landed_or(lane, || false);
 }
 
+pub(crate) fn threaded<S, L, P: crate::storage::Platform>(lane: &Lane<'_, S, L, P>) -> bool {
+    matches!(lane.mode, Mode::Thread { .. })
+}
+
 /// [`landed`], which also returns once `held` reads true: for a test whose store holds a job's request until the
 /// test releases it.
 ///
@@ -1362,6 +1366,7 @@ fn a_transfer_reads_the_receipt_of_a_named_spare_and_refuses_the_one_that_awaits
         released: false,
         fence: None,
         judged: None,
+        cause: crate::failover::loss::Cause::Loss,
     };
     let awaits = receipt(Phase::Created(spare));
     let another = crate::failover::records::VolumeId::new("vol-0e").unwrap();

@@ -21,10 +21,16 @@ use crate::bind::{
 };
 use crate::net::envelope::{HostBudget, OwnerDemand, Supported, check};
 
+/// The boot ID of the fixtures' host and of the inventory [`mappings`] makes, in the kernel's form of one, so a start over them lays a mark of the boot that a later boot can tell stale.
+pub(super) const BOOT: &str = "3d9a51c4-7e02-4b68-9f1d-c05e8a2b6f47";
+
+/// The well-formed ID of another boot than [`BOOT`].
+pub(super) const OTHER_BOOT: &str = "9c1f0e2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
+
 pub(super) fn mappings(volume: bool) -> Mappings {
     Mappings {
         instance: "i-0123456789abcdef0".into(),
-        boot: "boot".into(),
+        boot: BOOT.into(),
         wc: WcManifest {
             kernel: "6.1.0-wc".into(),
             config_sha256: "aa".into(),
@@ -617,16 +623,17 @@ pub(super) const COVERS: [(&str, &str); 2] = [
 pub(super) const SHARED_ID: &str =
     "23 20 0:23 / /mnt rw - tmpfs tmpfs rw\n23 20 0:24 / /srv rw - tmpfs tmpfs rw\n";
 
-/// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and `boot`, in a directory of the test user's own under the crate's checked scratch base.
+/// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and [`BOOT`], in a directory of the test user's own under the crate's checked scratch base.
 pub(super) fn host() -> (Host, std::path::PathBuf) {
     let base = crate::bind::fixture::temp_base();
     let root = crate::scratch::own_dir(&base, "dataplane-host", 0o700);
+    let boot = format!("{BOOT}\n");
     for (file, text) in [
         (
             "sys/devices/virtual/dmi/id/board_asset_tag",
             "i-0123456789abcdef0\n",
         ),
-        ("proc/sys/kernel/random/boot_id", "boot\n"),
+        ("proc/sys/kernel/random/boot_id", boot.as_str()),
     ] {
         let path = root.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -921,7 +928,7 @@ fn only_a_current_inventory_with_an_eni_attaches() {
         std::fs::write(&table, format!("{MOUNTS}{cover}")).unwrap();
         assert_eq!(
             host.instance_and_boot(),
-            Some(("i-0123456789abcdef0".to_owned(), "boot".to_owned())),
+            Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
             "premise: {file} reads the recorded value under the mount"
         );
         assert_eq!(

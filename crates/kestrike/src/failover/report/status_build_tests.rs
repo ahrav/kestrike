@@ -121,9 +121,11 @@ fn records(number: u32, active: VolumeRecord, entries: Vec<(Host, VolumeEntry)>)
         spare: None,
         receipt: None::<Receipt>,
         replacement: None,
+        page_zero: None,
         entries,
         held: false,
         unsent: false,
+        unformatted: false,
         judgement: VolumeJudgement {
             health: Some(Health::Available),
             others: 0,
@@ -2917,7 +2919,11 @@ fn replaced_at(number: u32, attempts: u32) -> ShardRecords {
     held.active.volume = held.record.active;
     held.active.shard = Some(shard(number));
     let mut receipt = crate::failover::loss::tests::receipt();
-    receipt.request.generation = held.record.generation;
+    receipt.request = crate::failover::loss::Request {
+        namespace: held.record.namespace,
+        shard: held.record.shard,
+        generation: held.record.generation,
+    };
     receipt.phase = crate::failover::loss::Phase::Created(held.record.active);
     held.receipt = Some(receipt);
     held
@@ -2931,7 +2937,11 @@ const COLD: [ShardState; 3] = [
     ShardState::ReplacementExhausted,
 ];
 
-const BLOCKED: [ShardState; 2] = [ShardState::VolumeImpaired, ShardState::LossUnconfirmed];
+const BLOCKED: [ShardState; 3] = [
+    ShardState::VolumeImpaired,
+    ShardState::LossUnconfirmed,
+    ShardState::RetirementRequested,
+];
 
 #[test]
 fn a_record_at_e_0_counts_unfenced_only_under_an_owner_the_tick_reads_lost() {
@@ -3032,6 +3042,11 @@ fn a_record_past_e_0_counts_unfenced_only_at_the_target_the_builder_took_for_its
     }
     for blocked in BLOCKED {
         assert_eq!(count(blocked, &lost, &[(shard(1), read)]), 1, "{blocked:?}");
+        assert_eq!(
+            count(blocked, &lost, &[]),
+            0,
+            "{blocked:?}: a blocked shard past E = 0 whose reading the caller withdrew"
+        );
     }
     for cold in COLD {
         assert_eq!(count(cold, &lost, &[(shard(1), read)]), 0, "{cold:?}");
@@ -3125,7 +3140,7 @@ fn several_shards_under_one_lost_owner_count_once_each_and_a_live_owner_s_shard_
 fn the_part_counts_each_row_that_holds_moved_once() {
     let moved = |count| Some(crate::failover::zone_loop::status::Moved { count, last_us: 7 });
     let held = ShardStatus {
-        moved: moved(3),
+        moved: moved(2),
         ..row(1, ShardState::NoCandidate, Some(0))
     };
     let expired = ShardStatus {
