@@ -305,9 +305,7 @@ status), in either case built from the same process's recovery status for this v
   `duties: the holder names another volume than the bump committed`, the duties' guard ended the incarnation
   ahead of any entry for the shard (`Duties::turn` in `host/duties.rs`): open
   [Withdrawn with no flip request](#a-tenure-withdrawn-with-no-flip-request-and-no-hold) at its `holder-volume`
-  item, which escalates with the fault text, the shard record's `active` volume and the host's mappings file. Where
-  its `open` line reads `SingleReachCheck::Window`, open
-  [A single-reach sequence that refused](#a-single-reach-sequence-that-refused) at its `window` paragraph. The
+  item, which escalates with the fault text, the shard record's `active` volume and the host's mappings file. The
   command that shows an incarnation's exit text reads `TBD - BLOCKS EXECUTION`: where the text is unread, record
   the report with no entry for the shard and escalate to `{escalation_owner}` with it and the shard record.
 - **Retry or reconcile:** none.
@@ -3257,12 +3255,9 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   A `window` park is a setting to correct: `window_us` in the owner's configuration file is above 10,000,000
   microseconds (`SingleReachCheck::Window`, `WINDOW_MAX_US` in `failover/single_reach.rs`). The refusal comes ahead of
   every store write, the host-local record and the connect, so the shard record and the device are as they were, and
-  each start with that setting parks again. The host's report carries the park's entry, of a restart and of a fresh
-  acquisition, with the check `window`, and an absent entry alone does not show that no such park stands. The
-  incarnation's `open` line, which reads `SingleReachCheck::Window` and `window_us=`, states the value where the line
-  matches this host, its boot, the active volume and the incarnation; reading that line on the host:
-  `TBD - BLOCKS EXECUTION`. Where neither the entry nor the line is read, change nothing and escalate to
-  `{escalation_owner}`. Set `window_us` to 10,000,000 or below. The file loads only where that
+  each start with that setting parks again. Its entry reads the check `window` and states no value: the owner's
+  configuration file holds it, and so does the incarnation's `open` line (`window_us=`), whose reading on the host is
+  `TBD - BLOCKS EXECUTION`. Set `window_us` to 10,000,000 or below. The file loads only where that
   window is above `report_period_us` + `report_deadline_us` + `clock_error_us` (`Bounds::new`), and above
   `report_deadline_us` + `view_us` + twice `store_deadline_us` + the longer of `listing_deadline_us` and twice
   `store_deadline_us` (`Periods::within`), and where `view_us` is above twice `store_deadline_us` + the longer of
@@ -3273,7 +3268,7 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   and escalate to `{escalation_owner}`. The loader has further rules: check the whole new file ahead of the stop:
   `TBD - BLOCKS EXECUTION` (no command checks a file without starting an owner). The parked process then has to end,
   since a process reads the file at its start alone. It holds no tenure and serves nothing, so step T2's proofs of a
-  stall and of a standby do not apply: `{oncall}` and `{approver}` agree on the process whose latest `open` line is
+  stall and of a standby do not apply: `{oncall}` and `{approver}` agree on the process whose latest entry reads
   this refusal. Stopping it: `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on this tree). The stop
   leaves its supervisor free to start the next incarnation, which runs the sequence: return to step 2 on the next
   report.
