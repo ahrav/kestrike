@@ -82,7 +82,6 @@ mod verification {
             1 => Event::Status {
                 incarnation: incarnation(),
                 served: kani::any(),
-                stood: kani::any(),
             },
             2 => Event::End {
                 incarnation: incarnation(),
@@ -121,6 +120,7 @@ mod verification {
         // whether a start followed such an end, which the next child's own end stands between.
         let (mut ended, mut repeated, mut outlived) = (None, false, false);
         let (mut kept, mut held, mut settled) = (false, false, false);
+        let (mut faulted, mut unsettled_again) = (false, false);
         // Whether an exit answered the end that names the child a stop request was forwarded to.
         let mut stopped = false;
         for _ in 0..EVENTS {
@@ -179,6 +179,8 @@ mod verification {
                     outlived |= repeated;
                     kept |= label == Some(Ended::Takeover) && core.carry() == Carry::Takeover;
                     held |= label == Some(Ended::Held) && core.carry() == Carry::Takeover;
+                    faulted |= label == Some(Ended::Fault) && core.carry() == Carry::Takeover;
+                    unsettled_again |= settled && unsettled && core.carry() == Carry::Unknown;
                     settled |= !unsettled;
                 }
                 Some(Output::Publish { .. }) => tries += 1,
@@ -215,6 +217,8 @@ mod verification {
         kani::cover!(last.is_some() && starts == 2);
         kani::cover!(kept && starts == 3);
         kani::cover!(held && core.ended() == Some(Ended::Takeover));
+        kani::cover!(faulted && core.ended() == Some(Ended::Takeover));
+        kani::cover!(unsettled_again);
         kani::cover!(settled);
     }
 

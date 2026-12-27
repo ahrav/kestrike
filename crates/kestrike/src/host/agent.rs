@@ -166,7 +166,7 @@ use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, ClockTrust, Detector, Ended, EndedExit, Gauge, Headroom, Health, HeldShape,
     HostState, MAX_ENTRIES, Members, Phase, RecordedRole, RecoveryOutcome, SealError, VolumeEntry,
-    Writer, held_tenure, producer_missing, withdrew,
+    Writer, ended, held_tenure, pending, producer_missing, withdrew,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{Directory, HostEntry, HostProjection, Projection};
@@ -1219,10 +1219,19 @@ impl Agent {
     }
 
     fn leave(&mut self, status: &Status) {
-        let own = (status.entry).filter(|entry| entry.shard == status.shard);
+        let own = Self::own_entry(status);
         let Some((entry, exit)) = own.and_then(|entry| Some((entry, entry.exit?))) else {
             return;
         };
+        let at = (self.left.iter()).position(|kept| kept.volume == status.volume);
+        let kept = at.map(|at| self.left[at]).filter(|kept| {
+            kept.incarnation == status.incarnation
+                && Some(kept.exit.tenure) == entry.tenure
+                && kept.exit.exit.operation == exit.operation
+        });
+        if kept.is_some_and(|kept| ended(&kept.exit.exit) || pending(exit.status)) {
+            return;
+        }
         let left = (entry.tenure)
             .filter(|_| withdrew(exit.status))
             .map(|tenure| Left {
@@ -1235,7 +1244,8 @@ impl Agent {
                     withdrawal: entry.withdrawal,
                 },
             });
-        let at = (self.left.iter()).position(|kept| kept.volume == status.volume);
+        let view = self.synced.as_deref().unwrap_or_default();
+        let left = left.filter(|left| !view.iter().any(|listed| Self::passed(left, listed)));
         match (left, at) {
             (Some(left), Some(at)) => self.left[at] = left,
             (Some(left), None) => self.left.push(left),

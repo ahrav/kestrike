@@ -111,6 +111,12 @@ pub fn word_of_eight(label: Option<Ended>) -> &'static str {
     }
 }
 
+pub const TAKEOVERS: [(&str, bool); 2] = [("settled", false), ("unsettled", true)];
+
+pub fn takeover_word(unsettled: bool) -> &'static str {
+    TAKEOVERS[usize::from(unsettled)].0
+}
+
 /// How a wait through a child's descriptor read its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Waited {

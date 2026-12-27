@@ -366,7 +366,16 @@ fn a_takeover_write_that_applies_in_the_next_wait_keeps_the_label_takeover() {
 
 #[test]
 fn a_takeover_run_that_ends_with_no_label_leaves_no_role_changed_in_either_order() {
-    for within in [false, true] {
+    let rows = [
+        (false, true, None),
+        (true, true, None),
+        (false, false, None),
+        (true, false, None),
+        (false, false, Some(Label::Rerun)),
+        (true, false, Some(Label::Rerun)),
+    ];
+    for (within, seen, ended) in rows {
+        let row = format!("within {within}, seen {seen}, ended {ended:?}");
         let world = World::fenced();
         let link: &'static Link = Box::leak(Box::default());
         let before = shard_now(&world.store);
@@ -386,13 +395,16 @@ fn a_takeover_run_that_ends_with_no_label_leaves_no_role_changed_in_either_order
         assert!(!first.unsettled, "a run that served settles the state");
         let (took, statuses) = takes_over(&world, link, &first, true);
         assert_eq!(took, Exit::Rerun(Rerun::Takeover));
-        supervisor.saw(&statuses);
-        supervisor.ended(first.run, None);
+        assert_eq!(shard_now(&world.store), before, "the write is parked");
+        if seen {
+            supervisor.saw(&statuses);
+        }
+        supervisor.ended(first.run, ended);
         let mut next = supervisor.start();
-        assert_eq!((next.ended, next.unsettled), (None, true));
+        assert_eq!((next.ended, next.unsettled), (ended, true), "{row}");
         if within {
             let (waited, statuses) = waits_while_the_write_applies(&world, link, &next);
-            assert_eq!(waited, Exit::Rerun(Rerun::RoleUnsettled));
+            assert_eq!(waited, Exit::Rerun(Rerun::RoleUnsettled), "{row}");
             supervisor.saw(&statuses);
             supervisor.ended(next.run, Some(Label::from(&waited)));
             next = supervisor.start();
@@ -402,9 +414,12 @@ fn a_takeover_run_that_ends_with_no_label_leaves_no_role_changed_in_either_order
         assert_eq!(shard_now(&world.store), taken(&before, c_host()));
         let (exit, last) = serves(&world, link, &next);
         assert_eq!(exit, Exit::Stopped);
-        let label = within.then_some(Label::Rerun);
+        let label = match within {
+            true => Some(Label::Rerun),
+            false => ended,
+        };
         let lineage = Some(RecoveryKind::Lineage);
-        assert_eq!(label_of(&last), (label, lineage), "within {within}");
+        assert_eq!(label_of(&last), (label, lineage), "{row}");
     }
 }
 

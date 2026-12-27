@@ -544,6 +544,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             .is_some_and(|roll| matches!(roll.certified, Some(Certified::Acknowledged { .. })))
     }
 
+    #[cfg(test)]
+    pub(super) fn roll_certifying(&self) -> bool {
+        (self.rolling.as_ref()).is_some_and(|roll| roll.certifying.is_some())
+    }
+
     /// Whether the roll asked for a capture start that has yet to run.
     pub(super) fn roll_asks_start(&self) -> bool {
         (self.rolling.as_ref()).is_some_and(|roll| roll.capture == Some(Asked::Start))

@@ -95,7 +95,7 @@
 use super::agent::RESTART_GRACE_US;
 use super::link::{Incarnation, Status};
 use super::time_namespace;
-use crate::failover::report::{Ended, Phase};
+use crate::failover::report::Ended;
 
 /// A first backoff of 1 s.
 pub const BACKOFF_US: u64 = 1_000_000;
@@ -298,7 +298,6 @@ pub enum Event {
     Status {
         incarnation: Incarnation,
         served: bool,
-        stood: bool,
     },
     /// The child started as `incarnation` ended, and the caller's clock read `now_us` once it had read that
     /// end; [`Unpublished::end`] builds it.
@@ -330,7 +329,6 @@ impl Event {
         Self::Status {
             incarnation: status.incarnation,
             served: status.served(),
-            stood: matches!(status.phase, Phase::Standby),
         }
     }
 
@@ -555,7 +553,6 @@ pub struct Core {
     streak: u32,
     ended: Option<Ended>,
     carry: Carry,
-    waited: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -581,7 +578,6 @@ impl Core {
             streak: 0,
             ended: None,
             carry: Carry::Unknown,
-            waited: false,
         })
     }
 
@@ -621,10 +617,9 @@ impl Core {
                 Event::Status {
                     incarnation,
                     served,
-                    stood,
                 },
             ) => {
-                self.note(incarnation, served, stood);
+                self.note(incarnation, served);
                 None
             }
             (
@@ -670,7 +665,6 @@ impl Core {
         }
         let incarnation = Incarnation::next(self.last, now_us)?;
         self.last = Some(incarnation);
-        self.waited = false;
         self.state = State::Running {
             incarnation,
             started_us: now_us,
@@ -685,7 +679,7 @@ impl Core {
 
     /// Notes that the running incarnation published a status of a served tenure. The handler drops statuses from
     /// other incarnations as late (STALE-DROPPED).
-    fn note(&mut self, incarnation: Incarnation, served: bool, stood: bool) {
+    fn note(&mut self, incarnation: Incarnation, served: bool) {
         if let State::Running {
             incarnation: running,
             served: noted,
@@ -697,7 +691,6 @@ impl Core {
             if served {
                 self.carry = Carry::Settled;
             }
-            self.waited |= stood;
         }
     }
 
@@ -737,12 +730,12 @@ impl Core {
         self.carry = match (label, self.carry) {
             (Some(Ended::RoleChanged), _) => Carry::Settled,
             (Some(Ended::Takeover), _) => Carry::Takeover,
-            (None, Carry::Settled) if self.waited && !served => Carry::Unknown,
+            (None | Some(Ended::Rerun), Carry::Settled) if !served => Carry::Unknown,
             (_, carry) => carry,
         };
         self.ended = match (self.carry, label) {
-            (Carry::Takeover, Some(Ended::Held)) | (Carry::Settled | Carry::Unknown, _) => label,
-            (Carry::Takeover, _) => Some(Ended::Takeover),
+            (Carry::Takeover, None | Some(Ended::Rerun)) => Some(Ended::Takeover),
+            _ => label,
         };
         let until_us = now_us
             .max(started_us)

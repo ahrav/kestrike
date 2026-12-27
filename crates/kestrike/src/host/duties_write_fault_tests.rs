@@ -1537,7 +1537,6 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
             let _ = core.step(Supervised::Status {
                 incarnation,
                 served,
-                stood: status.phase == crate::failover::report::Phase::Standby,
             });
         }
         now += S / 2;
@@ -1561,7 +1560,6 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         let _ = core.step(Supervised::Status {
             incarnation,
             served: false,
-            stood: false,
         });
         now += S / 2;
         let wake = Some(Output::Wake {

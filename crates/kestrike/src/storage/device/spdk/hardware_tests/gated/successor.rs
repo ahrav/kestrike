@@ -647,7 +647,7 @@ impl Taking {
             (
                 &link,
                 crate::host::link::tests::run(std::process::id()),
-                false,
+                &mut crate::host::Settling::new(false),
             ),
             (inputs, &|_| None),
             (client, &mut plane, local),

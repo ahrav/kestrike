@@ -78,7 +78,6 @@ pub(super) struct Judge {
     label: Option<Ended>,
     sent: bool,
     unknown: bool,
-    stood: bool,
     served: bool,
 }
 
@@ -100,7 +99,6 @@ impl Judge {
             label: None,
             sent: false,
             unknown: true,
-            stood: false,
             served: false,
         }
     }
@@ -124,12 +122,10 @@ impl Judge {
             Event::Status {
                 incarnation,
                 served,
-                stood,
             } if self.running && Some(incarnation) == self.last => {
                 if served {
                     (self.served, self.sent, self.unknown) = (true, false, false);
                 }
-                self.stood |= stood;
             }
             Event::End {
                 incarnation,
@@ -141,12 +137,12 @@ impl Judge {
                 match label {
                     Some(Ended::RoleChanged) => (self.sent, self.unknown) = (false, false),
                     Some(Ended::Takeover) => (self.sent, self.unknown) = (true, false),
-                    None if !self.sent && self.stood && !self.served => self.unknown = true,
+                    None | Some(Ended::Rerun) if !self.sent && !self.served => self.unknown = true,
                     Some(_) | None => {}
                 }
                 self.label = match (self.sent, label) {
-                    (true, Some(Ended::Held)) | (false, _) => label,
-                    (true, _) => Some(Ended::Takeover),
+                    (true, None | Some(Ended::Rerun)) => Some(Ended::Takeover),
+                    _ => label,
                 };
                 self.running = false;
                 self.ended_us = Some(now_us.max(self.started_us));
@@ -236,7 +232,7 @@ impl Judge {
         }
         self.last = Some(incarnation);
         self.running = true;
-        (self.stood, self.served) = (false, false);
+        self.served = false;
         self.started_us = now_us;
         self.ended_us = None;
         Ok(())

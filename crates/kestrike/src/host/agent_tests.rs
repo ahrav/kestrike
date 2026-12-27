@@ -8433,11 +8433,11 @@ fn a_status_whose_account_holds_an_unknown_count_seals_the_count_as_unknown() {
     let past = u64::from(u32::MAX);
     let rows = [
         (Some(5), None, (Some(5), None)),
-        (None, Some(0), (None, Some(0))),
+        (None, Some(3), (None, Some(3))),
         (Some(past), Some(past + 7), (None, None)),
-        (Some(5), Some(0), (Some(5), Some(0))),
+        (Some(5), Some(4), (Some(5), Some(4))),
     ];
-    for (installed, omitted, sealed) in rows {
+    let sealed_with = |installed, omitted| {
         let entry = VolumeEntry {
             retention: Some(account(installed, omitted)),
             ..reporting_status(2).entry.unwrap()
@@ -8452,11 +8452,20 @@ fn a_status_whose_account_holds_an_unknown_count_seals_the_count_as_unknown() {
         let report = Reader::default()
             .accept(out.report.as_ref().unwrap(), reader_key)
             .unwrap();
-        let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
+        report.entries.clone()
+    };
+    for (installed, omitted, sealed) in rows {
+        let entries = sealed_with(installed, omitted);
+        let shards: Vec<_> = entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{installed:?} {omitted:?}");
-        let kept = report.entries[1].retention.unwrap();
+        let kept = entries[1].retention.unwrap();
         assert_eq!((kept.installed, kept.omitted), sealed);
         assert_eq!(kept.expired, Some(3));
+    }
+    for omitted in [0, 2] {
+        let entries = sealed_with(Some(5), Some(omitted));
+        let shards: Vec<_> = entries.iter().map(|e| e.shard.get()).collect();
+        assert_eq!(shards, [1], "3 expired among {omitted} omitted");
     }
 }
 
@@ -8478,6 +8487,53 @@ pub(crate) fn sealed_of(
         .accept(out.report.as_ref()?, reader_key)
         .ok()?;
     (report.entries.into_iter()).find(|entry| entry.shard.get() == 2)
+}
+
+#[test]
+fn a_fault_end_behind_a_kept_takeover_tickets_once_through_its_successor_s_entry() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::host::supervise::{Core, Event, Output, Policy, Terms};
+    const S: u64 = 1_000_000;
+    let terms = Terms {
+        backoff_us: S,
+        cap_us: 8 * S,
+        run_behind_us: 12 * S,
+        start_us: 40 * S,
+        tries: 3,
+    };
+    let mut core = Core::new(Policy::new(terms, None).unwrap(), None, &Source::INITIAL).unwrap();
+    let mut now_us = 5 * S;
+    let mut started = |core: &mut Core, ended: Option<Option<Ended>>| {
+        if let Some(label) = ended {
+            let incarnation = core.last().expect("a run to end");
+            let end = Event::End {
+                incarnation,
+                now_us: now_us + S,
+                label,
+                planned: false,
+                unpublished: None,
+            };
+            let Some(Output::Wake { at_us }) = core.step(end) else {
+                panic!("the end of {incarnation:?} starts no backoff");
+            };
+            now_us = at_us;
+        }
+        let Some(Output::Start { ended, .. }) = core.step(Event::Tick { now_us }) else {
+            panic!("the tick at {now_us} starts no run");
+        };
+        ended
+    };
+    assert_eq!(started(&mut core, None), None);
+    let taken = Some(Ended::Takeover);
+    assert_eq!(started(&mut core, Some(taken)), taken);
+    let behind = started(&mut core, Some(Some(Ended::Fault)));
+    let entry = sealed_of(|_| {}, behind).expect("the successor's entry");
+    assert_eq!(entry.ended, Some(Ended::Fault));
+    let row = "owner-ended-fault";
+    assert_eq!(fired_on_entries(row, &[entry; 3]), 1, "one ticket");
+    let silent = sealed_of(|_| {}, started(&mut core, Some(None))).expect("its entry");
+    assert_eq!(silent.ended, taken, "the takeover stays kept");
+    assert_eq!(fired_on_entries(row, &[silent; 3]), 0, "no fault read");
 }
 
 #[test]
@@ -8695,6 +8751,46 @@ fn a_kept_exit_ends_at_its_volume_s_next_exit_at_a_record_past_the_next_tenure_a
 }
 
 #[test]
+fn an_exit_that_arrives_behind_a_sync_past_its_next_tenure_is_not_kept() {
+    use crate::failover::report::ExitStatus;
+    let records = [record(1, OWN, Some(11))];
+    let exited = records[0].attempts;
+    let at_attempts = |owner: u64, attempts: u32| {
+        [ShardRecord {
+            attempts,
+            ..record(1, owner, Some(11))
+        }]
+    };
+    let (leaving, left) = leaving(1, ExitStatus::Exited);
+    let next = successor(1, 1);
+    let carried = |agent: &mut Agent, now: u64| {
+        let entries = sealed_entries(agent, now, &[next], None);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        entries[0].ended_exit
+    };
+    let rows = [
+        ("the next tenure", at_attempts(OWN, exited + 1), Some(left)),
+        ("one attempt past it", at_attempts(OWN, exited + 2), None),
+        (
+            "another owner past it",
+            at_attempts(11, exited + 2),
+            Some(left),
+        ),
+    ];
+    for (name, later, kept) in rows {
+        let mut agent = synced(&records, &[reporting_status(1)]);
+        sealed_entries(&mut agent, REPORT_US, &[leaving], Some(&later));
+        let read = carried(&mut agent, 2 * REPORT_US);
+        assert_eq!(read, kept, "{name}: the sync and the exit in one turn");
+        let mut agent = synced(&records, &[reporting_status(1)]);
+        sealed_entries(&mut agent, REPORT_US, &[], Some(&later));
+        sealed_entries(&mut agent, 2 * REPORT_US, &[leaving], None);
+        let read = carried(&mut agent, 3 * REPORT_US);
+        assert_eq!(read, kept, "{name}: the exit a turn behind the sync");
+    }
+}
+
+#[test]
 fn a_kept_exit_outlives_a_process_that_ends_with_no_exit_of_its_own_and_seals_in_a_held_restart() {
     use crate::failover::report::{ExitStatus, Restart};
     let records = [record(1, OWN, Some(11))];
@@ -8715,16 +8811,161 @@ fn a_kept_exit_outlives_a_process_that_ends_with_no_exit_of_its_own_and_seals_in
     assert_eq!((entry.exit, entry.ended_exit), (None, Some(left)));
 }
 
+#[test]
+fn an_entry_the_agent_seals_under_no_status_neither_keeps_replaces_nor_ends_an_exit() {
+    use crate::failover::report::{Exit, ExitOperation, ExitStatus, Restart};
+    let records = [record(1, OWN, Some(11))];
+    let (valid, left) = leaving(1, ExitStatus::Exited);
+    let entry = valid.entry.unwrap();
+    let (generation, epoch) = valid.tenure.unwrap();
+    let earlier = Some((generation, ActivatedEpoch::new(epoch.get() - 2).unwrap()));
+    let rows = [
+        (
+            "another volume",
+            VolumeEntry {
+                volume: volume(2),
+                ..entry
+            },
+        ),
+        (
+            "another tenure",
+            VolumeEntry {
+                tenure: earlier,
+                ..entry
+            },
+        ),
+    ];
+    let next = successor(1, 1);
+    let carried = |agent: &mut Agent| {
+        let entries = sealed_entries(agent, 2 * REPORT_US, &[next], None);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        entries[0].ended_exit
+    };
+    let refused = ExitStatus::Restarting(Restart::TransferRefused);
+    for (name, wrong) in rows {
+        for status in [ExitStatus::Received, refused] {
+            let exit = Exit {
+                operation: ExitOperation::new([9; 16]).unwrap(),
+                status,
+            };
+            let wrong = VolumeEntry {
+                exit: Some(exit),
+                ..wrong
+            };
+            assert!(wrong.encode().is_ok(), "{name}: the report codec takes it");
+            let mismatched = Status {
+                entry: Some(wrong),
+                ..valid
+            };
+            let mut agent = synced(&records, &[reporting_status(1)]);
+            let own = sealed_entries(&mut agent, REPORT_US, &[mismatched], None);
+            assert_eq!(own, [], "{name}, {status:?}: the agent seals no such entry");
+            assert_eq!(carried(&mut agent), None, "{name}, {status:?}: none kept");
+            let mut agent = synced(&records, &[valid]);
+            sealed_entries(&mut agent, REPORT_US, &[mismatched], None);
+            let read = carried(&mut agent);
+            assert_eq!(read, Some(left), "{name}, {status:?}: one kept");
+        }
+    }
+    let own = Status {
+        entry: Some(VolumeEntry {
+            exit: Some(Exit {
+                operation: ExitOperation::new([9; 16]).unwrap(),
+                status: refused,
+            }),
+            ..entry
+        }),
+        ..valid
+    };
+    let mut agent = synced(&records, &[valid]);
+    sealed_entries(&mut agent, REPORT_US, &[own], None);
+    let replaced = carried(&mut agent).map(|ended| ended.exit.status);
+    assert_eq!(replaced, Some(refused), "the status's own entry");
+}
+
+#[test]
+fn a_replayed_sample_of_a_kept_exit_s_own_operation_leaves_the_exit_as_the_agent_kept_it() {
+    use crate::failover::report::{Exit, ExitOperation, ExitStatus, Restart};
+    let records = [record(1, OWN, Some(11))];
+    let next = successor(1, 1);
+    let carried = |samples: &[Status]| {
+        let mut agent = synced(&records, &samples[..1]);
+        for (turn, sample) in (1u64..).zip(&samples[1..]) {
+            sealed_entries(&mut agent, turn * REPORT_US, &[*sample], None);
+        }
+        let now = samples.len() as u64 * REPORT_US;
+        let entries = sealed_entries(&mut agent, now, &[next], None);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        entries[0].ended_exit
+    };
+    let ends = [
+        ExitStatus::Exited,
+        ExitStatus::Overtaken,
+        ExitStatus::Restarting(Restart::TransferRefused),
+    ];
+    let earlier = [
+        ExitStatus::Received,
+        ExitStatus::Draining,
+        ExitStatus::Withdrawn,
+        ExitStatus::Waiting,
+    ];
+    for end in ends {
+        let (ended, left) = leaving(1, end);
+        for replay in earlier {
+            let (replayed, _) = leaving(1, replay);
+            let read = carried(&[ended, replayed]);
+            assert_eq!(read, Some(left), "{end:?}, then {replay:?}");
+        }
+    }
+    for kept in [ExitStatus::Withdrawn, ExitStatus::Waiting] {
+        let (withdrawn, left) = leaving(1, kept);
+        for replay in [ExitStatus::Received, ExitStatus::Draining] {
+            let (replayed, _) = leaving(1, replay);
+            let read = carried(&[withdrawn, replayed]);
+            assert_eq!(read, Some(left), "{kept:?}, then {replay:?}");
+        }
+    }
+    let steps = [
+        ExitStatus::Withdrawn,
+        ExitStatus::Waiting,
+        ExitStatus::Exited,
+    ];
+    let forward: Vec<_> = steps.iter().map(|&step| leaving(1, step).0).collect();
+    let (_, exited) = leaving(1, ExitStatus::Exited);
+    assert_eq!(carried(&forward), Some(exited), "the operation's own steps");
+    let (ended, _) = leaving(1, ExitStatus::Exited);
+    let asked = |status: ExitStatus| Status {
+        entry: ended.entry.map(|entry| VolumeEntry {
+            exit: Some(Exit {
+                operation: ExitOperation::new([9; 16]).unwrap(),
+                status,
+            }),
+            ..entry
+        }),
+        ..ended
+    };
+    let read = carried(&[ended, asked(ExitStatus::Received)]);
+    assert_eq!(read, None, "the incarnation's next request");
+    let read = carried(&[ended, asked(ExitStatus::Waiting)]).map(|ended| ended.exit.status);
+    assert_eq!(
+        read,
+        Some(ExitStatus::Waiting),
+        "its next request, withdrawn"
+    );
+}
+
 /// The entries an agent seals of one volume over three reports. The first report holds `last`, the entry of an
 /// owner process at its end. The next two hold the entry of the process that follows it on the volume, which
 /// serves one attempt on and carries no exit request of its own.
 pub(crate) fn sealed_behind(last: VolumeEntry) -> Vec<VolumeEntry> {
+    let (generation, epoch) = last.tenure.expect("the ended process names its tenure");
     let records = [ShardRecord {
         shard: last.shard,
         active: last.volume,
+        generation,
+        attempts: epoch.get() / 2,
         ..record(1, OWN, Some(11))
     }];
-    let (generation, epoch) = last.tenure.expect("the ended process names its tenure");
     let ended = Status {
         tenure: last.tenure,
         entry: Some(last),

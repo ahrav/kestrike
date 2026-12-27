@@ -43,7 +43,6 @@ struct Model {
     stop: Stop,
     sent: bool,
     unknown: bool,
-    stood: bool,
 }
 
 impl Model {
@@ -59,7 +58,6 @@ impl Model {
             stop: Stop::Unasked,
             sent: false,
             unknown: true,
-            stood: false,
         }
     }
 
@@ -86,16 +84,13 @@ impl Model {
             Event::Status {
                 incarnation,
                 served: serves,
-                stood,
             } => {
                 if let Some((running, _, served)) = &mut self.child
                     && *running == incarnation
+                    && serves
                 {
-                    if serves {
-                        *served = true;
-                        (self.sent, self.unknown) = (false, false);
-                    }
-                    self.stood |= stood;
+                    *served = true;
+                    (self.sent, self.unknown) = (false, false);
                 }
                 None
             }
@@ -120,12 +115,11 @@ impl Model {
                 match label {
                     Some(Ended::RoleChanged) => (self.sent, self.unknown) = (false, false),
                     Some(Ended::Takeover) => (self.sent, self.unknown) = (true, false),
-                    None if !self.sent && self.stood && !served => self.unknown = true,
+                    None | Some(Ended::Rerun) if !self.sent && !served => self.unknown = true,
                     _ => {}
                 }
                 self.ended = match label {
-                    Some(Ended::Held) => label,
-                    _ if self.sent => Some(Ended::Takeover),
+                    None | Some(Ended::Rerun) if self.sent => Some(Ended::Takeover),
                     _ => label,
                 };
                 let mut wait_us = self.terms.backoff_us;
@@ -177,7 +171,6 @@ impl Model {
                 let incarnation = Incarnation::new(now_us.max(after))?;
                 self.last = Some(incarnation);
                 self.child = Some((incarnation, now_us, false));
-                self.stood = false;
                 self.due = None;
                 Some(Output::Start {
                     incarnation,
@@ -237,14 +230,10 @@ impl Model {
         let pending = self.handing.map(|(incarnation, _)| incarnation);
         match rng.below(40) {
             0..16 => tick(*now_us),
-            16..22 => {
-                let phase = PHASES[rng.below(PHASES.len() as u64) as usize];
-                Event::Status {
-                    incarnation: named(rng, running),
-                    served: phase == Phase::Serving,
-                    stood: phase == Phase::Standby,
-                }
-            }
+            16..22 => Event::Status {
+                incarnation: named(rng, running),
+                served: PHASES[rng.below(PHASES.len() as u64) as usize] == Phase::Serving,
+            },
             22..30 => {
                 let label = LABELS[rng.below(LABELS.len() as u64) as usize];
                 let of = named(rng, running).get();
@@ -483,7 +472,6 @@ fn an_end_sent_again_behind_the_next_start_leaves_the_running_incarnation_runnin
         let serving = Event::Status {
             incarnation: inc(5 * S),
             served: true,
-            stood: false,
         };
         assert_eq!(run.step(serving), Ok(None));
         assert_eq!(

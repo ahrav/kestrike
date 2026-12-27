@@ -1574,7 +1574,7 @@ fn standby_alone<C: Connect<SimDisk>>(
             &StandbyGate::qualified(),
             &Source::INITIAL,
         ),
-        (&link, run(2), false),
+        (&link, run(2), &mut crate::host::Settling::new(false)),
         (&fixed, &unbound),
         (&mut client, &mut fresh_tests::plane(), &local),
         device,

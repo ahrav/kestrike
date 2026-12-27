@@ -917,6 +917,68 @@ fn starts_that_make_no_child_behind_a_planned_end_double_their_backoff() {
     );
 }
 
+#[test]
+fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
+    exact_child::run(
+        "bind::supervise::tests::each_start_s_words_take_the_core_s_label_and_its_unsettled_state",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-unsettled");
+            let stop = AtomicBool::new(false);
+            let asked = RefCell::new(Vec::new());
+            let acts = ["exit-11", "exit-12", "exit-4", "exit-4"];
+            let labelled = |code: i32, carried: Option<Ended>| {
+                let label = match code {
+                    11 => Some(Ended::RoleChanged),
+                    12 => Some(Ended::Takeover),
+                    code => return exited(code, carried),
+                };
+                Exited {
+                    label,
+                    last: false,
+                    planned: false,
+                }
+            };
+            let words = |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool| {
+                let mut asked = asked.borrow_mut();
+                asked.push((ended, unsettled));
+                if asked.len() == acts.len() {
+                    stop.store(true, Ordering::Release);
+                }
+                let act = acts[asked.len().min(acts.len()) - 1];
+                let dir = stage.dir.as_os_str().to_owned();
+                let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
+                let incarnation = incarnation.get().to_string();
+                let own = [&incarnation, word(ended), act].map(OsString::from);
+                words.chain([dir]).chain(own).collect()
+            };
+            let mut err = Vec::new();
+            let ended = supervise(Supervision {
+                state: &stage.state,
+                volume: VolumeId::new("vol-0a").unwrap(),
+                program: Program {
+                    path: Path::new("/bin/sh"),
+                    words: &words,
+                    exited: &labelled,
+                },
+                policy: policy(),
+                time: &Source::INITIAL,
+                stop: &stop,
+                err: &mut err,
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let expected = [
+                (None, true),
+                (Some(Ended::RoleChanged), false),
+                (Some(Ended::Takeover), true),
+                (Some(Ended::Held), true),
+            ];
+            assert_eq!(asked.into_inner(), expected);
+            assert_eq!(no_child_stands(&stage), Ok(()));
+        },
+    );
+}
+
 /// A `/proc` that cannot pass the descriptor module's checks makes no child (DESCRIPTOR-OR-NO-CHILD). With
 /// `openat2` answered `EACCES` on the case's thread, as a host's system call policy can answer it, the
 /// checks' first lookup beneath `/proc` is refused, and the launch answers as one that made no child: the

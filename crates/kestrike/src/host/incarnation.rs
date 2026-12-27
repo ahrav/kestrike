@@ -133,7 +133,7 @@ use super::inputs::{self, Inputs};
 use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
-    Ended, Reached, Recovery, Role, Signals, Sources, Tenure, device_status, discarded,
+    Ended, Reached, Recovery, Role, Settling, Signals, Sources, Tenure, device_status, discarded,
     fresh_rerun_status, hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
 };
 use super::renewal::Renewal;
@@ -619,7 +619,8 @@ where
             single,
         };
         let records = (&mut *sources.client, sources.plane, &*sources.local);
-        let published = (announce.link, announce.run, announce.unsettled);
+        let mut settling = Settling::new(announce.unsettled);
+        let published = (announce.link, announce.run, &mut settling);
         let selected = (inputs, instance);
         let gates = (gate, enrolling, time);
         return match standby(
@@ -809,7 +810,7 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
 )]
 pub fn standby<'a, P, D, C, S, L, R, K, W, T, F>(
     (gate, enrolling, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
-    (link, run, unsettled): (&Link, Run, bool),
+    (link, run, settling): (&Link, Run, &mut Settling),
     (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
     (client, plane, local): (&mut Client<S, L>, &mut K, &R),
     device: Device<'a, P, C>,
@@ -859,7 +860,7 @@ where
         run,
         window_us,
         recovery,
-        unsettled,
+        settling,
     };
     stand_by(
         (gate, enrolling, time),

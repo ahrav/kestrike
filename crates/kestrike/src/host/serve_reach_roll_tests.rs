@@ -791,7 +791,6 @@ fn the_supervisor_starts_the_volume_again_behind_a_roll_whose_next_starts_fail()
             let serving = Event::Status {
                 incarnation: child,
                 served: true,
-                stood: false,
             };
             assert_eq!(core.step(serving), None);
         }

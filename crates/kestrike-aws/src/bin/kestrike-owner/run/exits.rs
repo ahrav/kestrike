@@ -11,6 +11,8 @@
 //! `main.rs`), and the table's words for 1 do not describe that end.
 
 use kestrike::bind::supervise::Exited;
+pub(crate) use kestrike::bind::supervise::TAKEOVERS;
+pub(crate) use kestrike::bind::supervise::takeover_word;
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::{Exit, Rerun};
 
@@ -205,10 +207,14 @@ pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
 pub(crate) fn usage() -> String {
     let labels: Vec<&str> = LABELS.iter().map(|(word, _)| *word).collect();
     let mut usage = format!(
-        "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL\n  \
+        "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL --takeover STATE\n  \
          N      the incarnation the starter assigns this run, a whole number above zero\n  \
-         LABEL  the label of the volume's last end: {}\nexit status:",
-        labels.join(", ")
+         LABEL  the label of the volume's last end: {}\n  \
+         STATE  the starter's reading of the takeovers of the volume's earlier runs: {}, or {} where it \
+         keeps one or does not know one's outcome\nexit status:",
+        labels.join(", "),
+        takeover_word(false),
+        takeover_word(true)
     );
     for (_, status, words) in ENDS {
         usage.push_str(&format!("\n  {status}  {words}"));

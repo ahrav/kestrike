@@ -2460,6 +2460,9 @@ mod field_by_field {
                 if rest.u32()? != 0 {
                     return Err(ReportError::Flag);
                 }
+                if omitted != u32::MAX && expired != u32::MAX && expired > omitted {
+                    return Err(ReportError::Field);
+                }
                 let retention = Retention {
                     first_damage,
                     installed: counted(installed),
@@ -5572,7 +5575,8 @@ fn a_draining_exit_withdraws_and_a_resumed_one_keeps_its_reason() {
 }
 
 #[test]
-fn a_later_tenure_reads_overtaken_only_behind_a_first_answer_that_refused() {
+fn a_later_tenure_reads_overtaken_behind_a_first_answer_that_refused_and_ahead_of_every_answer() {
+    type Observe = fn(&mut ExitTracker, &AuthorityReport, Option<&ShardRecord>);
     let serving = authority(serving::State::Serving, 2, None);
     let planned = authority(serving::State::Withdrawn, 2, Some(Cause::Planned));
     let later = ShardRecord {
@@ -5580,33 +5584,40 @@ fn a_later_tenure_reads_overtaken_only_behind_a_first_answer_that_refused() {
         ..shard_record(3)
     };
     let status = |tracker: &ExitTracker| tracker.last().map(|exit| exit.status);
-    let rows: [(&[bool], ExitStatus); 5] = [
-        (&[], ExitStatus::Exited),
-        (&[false], ExitStatus::Exited),
-        (&[true], ExitStatus::Overtaken),
-        (&[false, true], ExitStatus::Exited),
-        (&[true, false], ExitStatus::Overtaken),
+    let rows: [(&[bool], ExitStatus, ExitStatus); 5] = [
+        (&[], ExitStatus::Exited, ExitStatus::Overtaken),
+        (&[false], ExitStatus::Exited, ExitStatus::Exited),
+        (&[true], ExitStatus::Overtaken, ExitStatus::Overtaken),
+        (&[false, true], ExitStatus::Exited, ExitStatus::Exited),
+        (&[true, false], ExitStatus::Overtaken, ExitStatus::Overtaken),
     ];
-    for (answers, expected) in rows {
-        let mut tracker = ExitTracker::new(later.shard, later.owner);
-        tracker.received(operation(0xC3), &serving);
-        tracker.observe_handoff(&planned, None);
-        for &refused in answers {
-            tracker.transfer_answered(refused);
+    for (answers, committed, outstanding) in rows {
+        let modes: [(&str, Observe, ExitStatus); 2] = [
+            ("committed", ExitTracker::observe_handoff, committed),
+            ("outstanding", ExitTracker::observe_outstanding, outstanding),
+        ];
+        for (mode, observe, expected) in modes {
+            let mut tracker = ExitTracker::new(later.shard, later.owner);
+            tracker.received(operation(0xC3), &serving);
+            observe(&mut tracker, &planned, None);
+            for &refused in answers {
+                tracker.transfer_answered(refused);
+            }
+            let withdrawn = Some(ExitStatus::Withdrawn);
+            assert_eq!(status(&tracker), withdrawn, "{mode} {answers:?}");
+            observe(&mut tracker, &planned, Some(&later));
+            assert_eq!(status(&tracker), Some(expected), "{mode} {answers:?}");
+            tracker.transfer_answered(true);
+            observe(&mut tracker, &planned, Some(&later));
+            assert_eq!(status(&tracker), Some(expected), "{mode} {answers:?}");
+            tracker.received(operation(0xD4), &serving);
+            tracker.observe_handoff(&planned, Some(&later));
+            assert_eq!(
+                status(&tracker),
+                Some(ExitStatus::Exited),
+                "a second request"
+            );
         }
-        assert_eq!(status(&tracker), Some(ExitStatus::Withdrawn), "{answers:?}");
-        tracker.observe_handoff(&planned, Some(&later));
-        assert_eq!(status(&tracker), Some(expected), "{answers:?}");
-        tracker.transfer_answered(true);
-        tracker.observe_handoff(&planned, Some(&later));
-        assert_eq!(status(&tracker), Some(expected), "{answers:?}");
-        tracker.received(operation(0xD4), &serving);
-        tracker.observe_handoff(&planned, Some(&later));
-        assert_eq!(
-            status(&tracker),
-            Some(ExitStatus::Exited),
-            "a second request"
-        );
     }
 }
 

@@ -2103,6 +2103,40 @@ fn a_later_tenure_reads_overtaken_behind_a_refused_transfer_and_exited_behind_a_
     }
 }
 
+#[test]
+fn a_later_tenure_in_a_view_sent_ahead_of_the_transfer_reads_overtaken_with_no_answer_adopted() {
+    use crate::failover::report::ExitStatus;
+    use crate::failover::takeover::tests::{c_host, rewrite, taken};
+    let volume = warm();
+    let (store, before) = (volume.0.clone(), record_of(&volume.0));
+    let taken_at = Cell::new(None);
+    let left = requested_with(
+        (volume, transfer_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            let duties = slot.as_mut().unwrap();
+            if duties.roll_certifying() && taken_at.get().is_none() {
+                rewrite(&store, |record| taken(&record, record.standby.unwrap()));
+                taken_at.set(Some(duties.views));
+                duties.view_at = 0;
+            }
+        },
+    );
+    assert!(taken_at.get().is_some(), "the certify ran");
+    assert!(left.transfer_entry.is_some(), "the transfer was submitted");
+    assert_eq!(
+        (left.status, &left.exit),
+        (Some(ExitStatus::Overtaken), &Exit::Deposed)
+    );
+    assert_eq!(
+        (left.record.owner, left.record.standby, left.record.attempts),
+        (c_host(), None, before.attempts + 2)
+    );
+}
+
 /// Ends C's latest attach entry in `store`'s volume record by one exact-version write, keeping its pair recorded.
 fn end_c(store: &crate::storage::store::sim::Shared) {
     use crate::failover::records::{EventKind, Record, VolumeRecord};
