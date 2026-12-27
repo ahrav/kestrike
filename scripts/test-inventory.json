@@ -5103,6 +5103,7 @@
             "host::agent::tests::a_final_refusal_taken_with_no_status_of_its_run_leaves_the_row_of_a_starting_status",
             "host::agent::tests::a_final_refusal_published_behind_its_untaken_starting_status_reaches_the_agent_behind_it",
             "host::agent::tests::a_refusal_s_latch_keeps_no_row_of_an_unlisted_role_past_the_restart_grace",
+            "host::agent::tests::a_carried_latch_that_ends_ahead_of_its_grace_leaves_the_next_latch_of_its_volume_its_own",
             "host::incarnation::tests::held_sequence::a_refused_run_longer_than_the_restart_grace_fires_its_page_once_more_at_its_end",
             "failover::zone_loop::tests::survey::a_predecessor_s_sealed_store_refusal_gates_no_standby_reservation",
             "failover::zone_loop::tests::survey::an_owner_s_sealed_store_refusal_beside_a_predecessor_s_device_hold_reserves_the_standby",

@@ -4934,6 +4934,8 @@ fn a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_n
 /// one, a new incarnation's `Starting` status, a sync that no longer names this host owner of the volume at the
 /// read target or one above it, and the agent's restart each clear the latch; a late final status of a process a
 /// successor replaced latches nothing.
+/// A new incarnation's `Starting` status keeps the latch when its exit label is `held` and clears the latch when
+/// its exit label is `rerun`.
 #[test]
 fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_final_status() {
     let records = [record(1, OWN, None)];
@@ -5227,6 +5229,7 @@ fn a_latch_kept_through_an_older_record_keeps_its_row_and_the_health_bit() {
 /// `Starting` status, of a higher incarnation, clears the latch, and its own final status latches, while the
 /// predecessor's late final status leaves the successor's row and the host's health as they were. After a `Closing`
 /// status, a later incarnation that published no `Starting` status still latches.
+/// The successor's `Starting` status labelled `held` keeps the latch and allows its final status to set the latch.
 #[test]
 fn a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_changes_no_row() {
     let records = [record(1, OWN, Some(11))];
@@ -5933,7 +5936,8 @@ fn a_final_status_the_held_cell_refuses_returns_to_its_caller_and_a_free_cell_ta
 /// status is replaced there, so the agent's caller takes the successor's status alone and the cell drops the final
 /// one.
 #[test]
-fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_order_do() {
+fn a_final_status_replaced_untaken_by_a_successor_leaves_the_successor_s_row_and_health_and_no_latch()
+ {
     use super::super::link::StatusCell;
     use super::super::recover::hand_over;
     let records = [record(1, OWN, Some(11))];
@@ -6312,6 +6316,8 @@ pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
 /// `(g, 2E)` its restart's bump wrote and with the load's refusal, in every report while the latch stands, past the
 /// status's freshness bound; it gives no heartbeat entry and no progress credit. The latch clears on the next
 /// incarnation's `Starting` status and on a sync that names another owner.
+/// The `Starting` status labelled `held` keeps the latch; the subsequent incarnation's `Starting` status labelled
+/// `rerun` clears it.
 #[test]
 fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_heartbeat_entry() {
     let records = [record(1, OWN, None), record(2, OWN, None)];
