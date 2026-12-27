@@ -262,7 +262,7 @@ impl PassCount {
         } else {
             covered
         };
-        self.examined.store(examined, Ordering::Relaxed);
+        self.examined.store(examined, Ordering::Release);
         if examined < total {
             self.next
                 .store((first + covered) % total, Ordering::Relaxed);
