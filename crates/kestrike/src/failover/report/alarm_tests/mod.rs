@@ -2475,6 +2475,16 @@ fn a_regression_withdrawal_pages_once_under_each_watermark() {
         });
         assert_eq!(firing, [(row.to_owned(), 1)], "{watermark:?}");
     }
+    let (registrants, _) = controls::registrant_deferred();
+    let (firing, _) = report_rows_firing(VolumeEntry {
+        serving: Some(crate::failover::serving::State::Withdrawn),
+        withdrawal: Some(Withdrawal::Regression),
+        watermark: Watermark::Clear,
+        registrants,
+        ..controls::owner()
+    });
+    let both = ["registrant-foreign", "withdrawn-regression"].map(|row| (row.to_owned(), 1));
+    assert_eq!(firing, both, "beside a deferred registrant's label");
 }
 
 /// Every row fires exactly once on its control history and never on its clean twin, each built with the thresholds
