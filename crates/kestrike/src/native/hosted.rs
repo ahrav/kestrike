@@ -120,7 +120,8 @@
 //!   under that name refuses the start, unchanged. A start
 //!   waits up to `LOCK_WAIT` for the state directory's lock, which a
 //!   `check` beside it holds for one read, and is refused where another
-//!   holder keeps the lock for all of that time; a mappings' directory
+//!   holder makes a try fail with `WouldBlock` and `LOCK_WAIT` has elapsed
+//!   since the first try began; a mappings' directory
 //!   that is another directory has a lock no `check` and no `stop` takes,
 //!   and a start that finds it held is refused at once. Both
 //!   records of one start hold its `run`, a value no other start has. A
