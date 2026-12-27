@@ -3095,10 +3095,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         if current.layout != layout {
                             return Err(ReconcileError::Conflict);
                         }
-                        let created = matches!(current.phase, Phase::Created(_));
-                        if current.held && !current.released && created {
-                            self.bar_hold(gate, request, &mut false)?;
-                        }
+                        self.bar_created(gate, current, &mut false)?;
                         return Ok(Some(read.clone()));
                     }
                     Receipt {
@@ -3133,16 +3130,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     }
                 }
             };
-            let created = (read.as_ref()).is_some_and(|read| {
-                read.value().request == request && matches!(read.value().phase, Phase::Created(_))
-            });
             let written = match read {
                 Some(read) => self.client.replace(&read, next)?,
                 None => self.client.create(Key::Replacement(shard), next)?,
             };
-            if created && written.value().held {
-                self.bar_hold(gate, request, &mut false)?;
-            }
+            self.bar_created(gate, written.value(), &mut false)?;
             return Ok(Some(written));
         }
         Err(ReconcileError::Retry)
@@ -3198,14 +3190,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if current.request != request {
             return Err(ReconcileError::Stale);
         }
-        if current.judged.is_some() {
-            return Err(ReconcileError::SingleReach);
-        }
         if current.released {
             return Ok(read);
         }
         let latched = match current.held {
             true => read,
+            false if current.judged.is_some() => return Err(ReconcileError::SingleReach),
             false => {
                 let next = Receipt {
                     held: true,
@@ -3214,7 +3204,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 self.client.replace(&read, next)?
             }
         };
-        self.bar_hold(gate, request, &mut false)?;
+        self.bar_hold(gate, latched.value(), &mut false)?;
         Ok(latched)
     }
 
@@ -3226,21 +3216,35 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
     ) -> Result<bool, ReconcileError> {
         let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        shared(read.value())?;
         self.write_back(gate, &read)
+    }
+
+    fn bar_created(
+        &mut self,
+        gate: &StandbyGate,
+        receipt: &Receipt,
+        wrote: &mut bool,
+    ) -> Result<(), ReconcileError> {
+        if receipt.held && !receipt.released && matches!(receipt.phase, Phase::Created(_)) {
+            self.bar_hold(gate, receipt, wrote)?;
+        }
+        Ok(())
     }
 
     fn bar_hold(
         &mut self,
         gate: &StandbyGate,
-        request: Request,
+        held: &Receipt,
         wrote: &mut bool,
     ) -> Result<(), ReconcileError> {
+        let request = held.request;
         for _ in 0..HOLD_ROUNDS {
             let read = self.client.read::<ShardRecord>(Key::Shard(request.shard))?;
             if read.value().generation >= request.generation {
                 return Err(ReconcileError::HoldLost);
             }
-            shared(read.value())?;
+            drives(held, read.value())?;
             *wrote = true;
             if self.write_back(gate, &read)? {
                 return Ok(());
@@ -3254,7 +3258,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         _gate: &StandbyGate,
         read: &Read<ShardRecord>,
     ) -> Result<bool, ReconcileError> {
-        shared(read.value())?;
         match self.client.replace(read, *read.value()) {
             Ok(_) => Ok(true),
             Err(StoreError::Refused(Refusal::Condition)) => Ok(false),
@@ -3385,9 +3388,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             None => None,
         };
         if current.held {
-            if !current.released && matches!(current.phase, Phase::Created(_)) {
-                self.bar_hold(gate, current.request, wrote)?;
-            }
+            self.bar_created(gate, current, wrote)?;
             return Err(ReconcileError::Held);
         }
         if others > 0 && !current.released {
@@ -3396,10 +3397,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 held: true,
                 ..current.clone()
             };
-            self.client.replace(&read, next)?;
-            if matches!(current.phase, Phase::Created(_)) {
-                self.bar_hold(gate, current.request, wrote)?;
-            }
+            let latched = self.client.replace(&read, next)?;
+            self.bar_created(gate, latched.value(), wrote)?;
             return Err(ReconcileError::Held);
         }
         let record = match marked {
@@ -3799,7 +3798,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     pub fn claim(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         shard: Shard,
         evidence: &Evidence,
     ) -> Result<Option<Read<Receipt>>, ReconcileError> {
@@ -3824,7 +3823,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 let current = read.value();
                 let latch = hold && !current.released && !current.held;
                 match current.judged {
-                    Some(mark) if mark == judged && !latch => return Ok(Some(read.clone())),
+                    Some(mark) if mark == judged && !latch => {
+                        self.bar_created(gate, current, &mut false)?;
+                        return Ok(Some(read.clone()));
+                    }
                     Some(mark) if mark != judged && !past(&judged, &mark) => {
                         return Err(ReconcileError::Stale);
                     }
@@ -3864,10 +3866,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 }
             }
         };
-        Ok(Some(match read {
+        let written = match read {
             Some(read) => self.client.replace(&read, next)?,
             None => self.client.create(Key::Replacement(shard), next)?,
-        }))
+        };
+        self.bar_created(gate, written.value(), &mut false)?;
+        Ok(Some(written))
     }
 
     pub fn supersede(

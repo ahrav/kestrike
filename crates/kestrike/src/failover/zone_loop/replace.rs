@@ -222,7 +222,8 @@ use crate::failover::loss::{
 };
 use crate::failover::reconcile::{
     DisplacedListing, Displacement, Fence, Flip, Listing, OperatorRelease, PageZero,
-    ReconcileError, Retired, StandbyGate, Unflipped, Unwitnessed, misstated, nameable, unused,
+    ReconcileError, Retired, StandbyGate, Unflipped, Unwitnessed, marks, misstated, nameable,
+    unused,
 };
 use crate::failover::records::{
     EventKind, Host, Layout, LayoutRefusal, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -1909,7 +1910,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let Some(held) = records(tick.view, view.shard) else {
                 continue;
             };
-            let Some(receipt) = flips(held) else {
+            let marked = |receipt: &&Receipt| marks(receipt, &held.record).is_ok();
+            let Some(receipt) = flips(held).or_else(|| pending(held).filter(marked)) else {
                 continue;
             };
             let kept = (receipt.request, receipt.attempt);
