@@ -336,14 +336,16 @@
   name, the path it was given and one of the five labels, and no other part of the file; a line of `sudo`
   ahead of the program's changes nothing of it. One of the first three labels is a
   refused `{config}`: read the file with no further command. `directory file:` or `status key file:` is a
-  line this step reads whole. Where that command prints nothing, two reads that print their exit status and
-  nothing else tell two other lines this step reads whole, each by a 0:
+  line this step reads whole. Where that command prints nothing, three reads that print their exit status and
+  nothing else tell three other lines this step reads whole, each by a 0:
   `grep -a -m 1 '^kestrike-reconciler: ' <capture> | grep -q '^kestrike-reconciler: the boot clock: '; echo $?`,
   a failed clock, by the program's first line as the first read takes it, so that a line of `sudo` ahead of
-  it hides no failed clock; and
+  it hides no failed clock;
+  `grep -a -m 1 '^kestrike-reconciler: ' <capture> | grep -q '^kestrike-reconciler: standard output: '; echo $?`,
+  a standard output that refused the run's lines, by the program's first line as well; and
   `grep -q -x -F 'usage: kestrike-reconciler init --config <file>' <capture>; echo $?`, a refused command
-  line, by the first line of the usage under it. Behind an exit 1 alone, and where neither of the two names
-  its line, a third,
+  line, by the first line of the usage under it. Behind an exit 1 alone, and where none of the three names
+  its line, a fourth,
   `head -n 1 <capture> | grep -q -v '^kestrike-reconciler: '; echo $?`, tells by a 0 a first line that is not
   the program's, which is `sudo`'s own. Behind an exit 2 that read names nothing: a line of `sudo` can stand
   ahead of the program's own, which may be a refused `{config}`. Behind an exit 126,
@@ -359,7 +361,8 @@
   `{config}` as the file stands at the run: at most `pages` pages of each describe action and the listing's one
   deadline for both. It calls the listing once and prints the result on standard output, the first line and
   the volume lines this step reads (`fn report` in `crates/kestrike-reconciler/src/verdict.rs`; `fn verdict`
-  in `crates/kestrike-reconciler/src/process.rs` hands it standard output and prints the line of a failed
+  in `crates/kestrike-reconciler/src/process.rs` hands it a buffer, writes that buffer to standard output
+  once and prints the line of a failed
   clock on standard error). The run is not the
   unit's own read. The unit keeps the `pages`, the zone name and the `loss_ticks` it loaded at its start, and it
   may sign with credentials it holds; a run holds none at its start and reads them from the instance's metadata
@@ -384,7 +387,8 @@
   one line, and for a
   refused command line that line and the usage. A run whose standard output refuses its lines can print nothing
   there as well: it exits 1 behind a complete read and 5 behind an incomplete one, and names standard output on
-  standard error. Behind its exit 1 the Deviation takes that line as an unclassified diagnostic. So a missing
+  standard error. The read of the capture names that line, and behind its exit 1 the Deviation gives one
+  further run with standard output sent to another file. So a missing
   first line alone shows
   no exit 2 and no failed clock. An exit 2 is a
   refused command line or configuration: the line names the file and the failed check as the journal's line of
@@ -569,8 +573,11 @@
   yet and read the unit's next document in its place. Where no document counts inside this step's timeout,
   make no run and escalate to `{escalation_owner}` with the replies and the documents read. Where a finished run has no document read before it that counts, record the run with no
   comparison. In the sixth this step's Precondition no longer holds: the comparison counts for nothing,
-  record the run apart, and take step 1 again to classify the unit before any repair. A run that prints no
-  first line and exits 2 or 1 made no volume read: keep what it printed on standard error, which is one line
+  record the run apart, and take step 1 again to classify the unit before any repair. A run whose capture the
+  read of `standard output:` names made its read and lost its lines: behind its exit 1 the read was complete,
+  the line quotes no file, and the one further run sends standard output to another file of the operator's
+  own and is read by its own status. A run that prints no
+  first line and exits 2, or 1 on a failed clock, made no volume read: keep what it printed on standard error, which is one line
   or, for a refused command line, that line and the usage under it, and which for a refused `{config}`, or an
   exit 2 that may be one, is kept whole and unread for `{escalation_security}` alone, change nothing and
   leave the unit running.
@@ -699,7 +706,8 @@
   does not show, as for a `Permission denied` or the first of those three lines, the line
   goes to `{escalation_owner}`, `{escalation_security}` and `{key_custodian}`.
 - **Retry or reconcile:** one further run of `verdict` for a run that exits 2 or 1 with no line this step
-  names, captured as every run is and never with standard error on the terminal, a further run that
+  names, and for an exit 1 whose line names standard output, that one with standard output sent to another
+  file, each captured as every run is and never with standard error on the terminal, a further run that
   classifies itself taking its own branch, as the Deviation has it, and no run behind that one; none for
   every other branch.
 - **Rollback or roll-forward:** none.

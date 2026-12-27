@@ -159,7 +159,9 @@ production command calls, so the operator retires a stranded volume by the steps
   and the lines name every volume of the account in the zone, as the two listings do. The candidates are the
   lines that read `verdict=Impaired`: one run holds one observation, so a lost volume prints `Impaired` as well
   and no run prints `Lost`. A line that reads `verdict=none` is no candidate. A first line that reads
-  `volumes=incomplete` carries no volume line: it names no candidate and shows no volume healthy. The command
+  `volumes=incomplete` carries no volume line: it names no candidate and shows no volume healthy. Take
+  candidates only from a run that exits 0 and whose volume lines count to the `listed` of its first line: a
+  standard output that took a part of the report can end at a line's end. The command
   opens no store record, so it names candidates and proves no volume unnamed; the store reads below decide
   that. Where the rule is not at hand, leave the run out and class the joined listing by the sentences above.
   Read every shard record and every replacement receipt of the store table once for this pass
