@@ -4145,7 +4145,7 @@
             "host::fallback::tests::a_close_with_no_loss_behind_a_verdict_of_drop_keeps_the_checkpoint_named_also_where_it_unwound",
             "host::fallback::tests::a_device_loss_the_owner_observes_behind_a_verdict_of_drop_keeps_the_checkpoint_named",
             "host::fallback::tests::a_load_that_opens_and_a_record_moved_since_the_read_leave_the_checkpoint_named",
-            "host::fallback::tests::a_load_with_one_entry_refused_for_the_clock_and_one_for_a_limit_holds_or_drops_and_loses_no_invalidation",
+            "host::fallback::tests::a_load_with_one_entry_refused_for_the_clock_and_one_for_a_limit_holds_in_either_order",
             "host::fallback::tests::a_loss_the_serving_clock_latches_at_any_reading_of_a_bring_up_keeps_the_checkpoint_named",
             "host::fallback::tests::a_read_written_ahead_of_the_bring_up_names_another_checkpoint_than_the_load_was_given",
             "host::fallback::tests::a_record_naming_a_checkpoint_of_an_epoch_no_session_holds_refuses_its_load_and_its_drop",
@@ -5018,7 +5018,8 @@
             "sim::cut_tests",
             "sim::ledger_tests",
             "storage::capture_replay_tests",
-            "storage::keyops_replay_tests"
+            "storage::keyops_replay_tests",
+            "storage::suffix_replay_tests"
           ],
           "tests": [
             "bind::eni_tests::a_listing_past_32_interfaces_resolves_with_bounded_requests_in_flight",

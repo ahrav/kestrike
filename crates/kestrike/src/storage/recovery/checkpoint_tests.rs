@@ -2335,8 +2335,8 @@ fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
     let crc = Crc32c::detect();
     let ours = encode(crc, checkpoint(5), &entries(60), u32::MAX).unwrap();
     let longer = encode(crc, checkpoint(5), &entries(100), u32::MAX).unwrap();
-    // Entry 1's first extent overlaps entry 0's and its second stays its own, so the checkpoint's entries still cover
-    // 120 of the 121 available units. Only `Overlap` rejects the checkpoint's entries.
+    // Entries 0 and 1 share their first extent, so the checkpoint's extents total 120 of the 121 available units and
+    // cover 119 distinct units. Only `Overlap` rejects the checkpoint's entries.
     let mut overlapping = entries(60);
     overlapping[1].extents[0] = overlapping[0].extents[0];
     let overlapped = encode(crc, checkpoint(5), &overlapping, u32::MAX).unwrap();

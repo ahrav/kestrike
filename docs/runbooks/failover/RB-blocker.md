@@ -9,7 +9,7 @@
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
 | Entry conditions | One of the entry points below, or a shard that a step or a section of this runbook or of another guide sent to step 1. |
 | Global abort | A step would release a hold, retire a volume, create one or format one: the first three are steps of [RB-correlated-hold](RB-correlated-hold.md) and [RB-retirement](RB-retirement.md), under their approvals, and no procedure formats a volume. |
-| Required access | `{report_viewer}`; read access to `{state_dir}` on `{reconciler_host}`; `{store_read_role}` for the records of `{store_table}`; `{ec2_read_role}` for the volume reads of step 1's deviation and the instance and volume reads of step I1; `{config}` (the zone's `replacements_inflight_max`, for the bound of step M3). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
+| Required access | `{report_viewer}`; read access to `{state_dir}` on `{reconciler_host}`; `{store_read_role}` for the records of `{store_table}`; `{ec2_read_role}` for the volume reads of step 1's deviation and the instance and volume reads of step I1; `{config}` (the zone's `replacements_inflight_max`, for the bound of step M3). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` for the read-only steps; `{oncall}` and `{approver}` for the stop of an owner process, and for the retirement of a refused volume (step M3), which [RB-retirement](RB-retirement.md#step-6-exit-b-declare-the-loss) carries under its own approvals; `{escalation_owner}` and `{approver}` for either way on of [a single-reach device](#a-single-reach-device-that-is-not-the-recorded-one), both of which read `TBD - BLOCKS EXECUTION`. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED among the classified steps (the stop of an owner process, steps T2 and V2, can move the process's shard and each other shard its host owns that names a standby on another host and that the host's unhealthy heartbeat leaves out, and no step returns a committed takeover; the retirement of a refused volume, step M3, discards its cached objects for good) and for the two ways on of [a single-reach device](#a-single-reach-device-that-is-not-the-recorded-one), which end an instance or zero a disk's root area; the effects of steps U2, X2 and N2 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes the stop steps (T2 and V2) and either way on of [a single-reach device](#a-single-reach-device-that-is-not-the-recorded-one), and accepts the loss of step M3. |
@@ -1016,11 +1016,13 @@ the engine budget, whose line reads `OpenReason::Unfit`.
 The drop is issued exactly when all of these hold (`decide` and `fall_back`, module `host::fallback`):
 
 - the recorded cause is `Saved` (the build and configuration that wrote the state can produce the refusal on a
-  healthy device) or `Limit` (another build or a changed limit of this storage can, and so can one build under
-  one engine budget once the warm plan outgrows it:
-  [a warm plan that the engine budget cannot hold](#a-warm-plan-that-the-engine-budget-cannot-hold), and one build
-  whose clock reading restores an entry that an earlier load omitted by its pair, as the evicted or replaced entry
-  below); the cause
+  healthy device) or `Limit` (the state passes a limit of the reader's storage or stands in a form the reader
+  does not restore: another build or a changed limit of this storage can produce it, and so can one build on one
+  storage, under one engine budget once the warm plan outgrows it:
+  [a warm plan that the engine budget cannot hold](#a-warm-plan-that-the-engine-budget-cannot-hold)); the code
+  `units` ends with no cause on sound saved state, where the restored units pass the capacity and fit it once
+  the entries are left out that the load's own clock reading keeps as members that read expired (`Volume::mark`
+  in `storage/volume/warm.rs`); the cause
   `Clock` and an end with no cause, the code `Limits` included, hold;
 - no slot unit and no suffix block went unread: a read that the device fails, a short read and a read that a stop
   ended are no verification refusal and hold. The start issues no such read again, and one failed read of several
@@ -1064,9 +1066,20 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   its pair alone: a load omits it where the pair's deadline lies at or below the earliest bound of the load's
   reading, less one second on a stepped scale, and a later load whose bound so taken lies below that deadline
   restores it as a member that reads expired and holds its units. Where fills that hold none of those units stand
-  beside it and the restored units pass the capacity, that load refuses `Units` with the cause `Limit`. It holds
-  as every refused load does. A later start whose reading omits the entry again opens where the load's other
-  checks pass. A start behind a drop opens cold, where this section's fallback drops the checkpoint: the record
+  beside it and the restored units pass the capacity, that load refuses `Units`: with no cause where the restored
+  units fit the capacity once each member that reads expired is left out, and with the cause `Limit` where they
+  pass it also then. It holds as every refused load does, and under no cause the fallback drops nothing: the
+  storage is sound, and the member is kept, since its value may still be in force while the reading's latest
+  bound alone is past its deadline. The hold ends at a start whose reading omits the entry again, one whose
+  earliest bound has reached the entry's deadline, one second later on a stepped scale. A start that reads the
+  clock later than the deadline by the clock contract's maximum uncertainty, and on a stepped scale by that
+  second as well, takes such a reading, and it opens where the load's other checks pass. The owner's supervisor starts the next incarnation
+  behind a held end, after a backoff of 1 s that doubles to 8 s, with no count of ends (the rule
+  EVERY-END-RESTARTS of the supervisor's policy); it runs in the lab build of `kestrike-owner` alone
+  ([RB-activation](RB-activation.md) states that build), so on a host with no supervisor the hold stands until
+  the deployment starts the owner again. There a person or the deployment starts the owner again, and no other
+  act on the storage is needed: one start suffices where it reads the clock later than the entry's deadline by
+  that much, and a start that ends in the same refusal is repeated later. A start behind a drop opens cold, where this section's fallback drops the checkpoint: the record
   leaves an LSN for a suffix of the refusing tenure, the drop's write commits, and the owner's composition calls
   the fallback. At this head no deployed composition calls it, as the end of this section states;
 - the tenure's authority neither withdrew nor closed;
@@ -1196,7 +1209,9 @@ of that incarnation reads `unloadable`, and the refusal stays with the bring-up'
 composition of the crate's test build alone calls
 the fallback (the production gates stay closed), so a deployed owner holds as the sections above and below state.
 The change that opens a gate for a composition that drops states the order of builds first: every store client
-that can hold a checkpoint as adopted runs the admission of the cleared record before any composition drops
+that can hold a checkpoint as adopted runs the admission of the cleared record before any composition drops,
+and every build that can start warm on a shard of the zone orders the refusals of a warm load's conversion,
+so that a pair the clock withholds holds the load whatever else the conversion refuses
 ([RB-rollback](RB-rollback.md)).
 [RB-activation](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)
 step 9 holds that change to this order and to the other conditions of a composition that drops.
@@ -2356,7 +2371,7 @@ While the remedy is open, the operator does not:
   `entries.retention` reads `first_damage` null and `failed_units` 0 and counts `suffix_damage` above 0 can come
   from a suffix insert, or the new entry of a REPLACE, of the incarnation 0 or of an expiry pair that is neither
   absent nor well-formed: the load refuses it with the cause `saved` where that insert is the first failed record
-  of its block, and its block passes its identity and
+  of its block and that block holds its suffix's first hole, and its block passes its identity and
   checksum checks, so a read of the device shows no damaged block behind it. Read the device's persistence
   unit where it can be read, and escalate to `{escalation_owner}` with the label, both readings and, for a
   `stale-write` entry, `entries.load_cause` and the `entries.retention` account as read or unread. Where the last
