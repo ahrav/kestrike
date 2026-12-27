@@ -1402,9 +1402,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     fn collect(&mut self, records: Option<&mut Renewal<'_>>, maintains: bool) {
-        let now = self.gather(records, maintains);
-        // Terminals retire obligations before the same boundary sweeps deadlines.
-        self.overdue(now);
+        self.collect_ready(records, maintains, None, false);
     }
 
     /// One poll of the volume at one reading of the soak's clock, which it returns: the events the poll gives and
@@ -1450,24 +1448,32 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         now
     }
 
-    /// One poll of the read-back and the sweep of the reads' deadlines, at the later of `limit` and the poll's
-    /// reading of the clock. Where a live read's deadline has come by then, the sweep waits for further polls, up
-    /// to [`ready_polls`](Self::ready_polls) in all, so a read whose completion stood ready at the device is
-    /// credited and its bytes checked. The count is taken ahead of the first poll and no poll waits: a read whose
-    /// completion has not come by the last of them ends Stalled.
-    fn collect_due(&mut self, limit: Option<u64>) {
+    /// One poll and the sweep of the reads' deadlines behind it, at the later of `limit` and the poll's reading of
+    /// the clock. Where a live read's deadline has come by then, or `whole` asks for it, the sweep waits for
+    /// further polls, up to [`ready_polls`](Self::ready_polls) in all, so a read whose completion stood ready at
+    /// the device is credited and its bytes checked. The count is taken ahead of the first poll and no poll waits:
+    /// a read whose completion has not come by the last of them is swept as it stands, and one past its deadline
+    /// ends Stalled.
+    fn collect_ready(
+        &mut self,
+        mut records: Option<&mut Renewal<'_>>,
+        maintains: bool,
+        limit: Option<u64>,
+        whole: bool,
+    ) {
         let polls = self.ready_polls();
-        let now = self.gather(None, false);
+        let now = self.gather(records.as_deref_mut(), maintains);
         let at = limit.map_or(now, |limit| limit.max(now));
         let due = |read: &Read| at >= read.deadline && !read.stalled;
-        if self.reads.iter().any(due) {
+        if whole || self.reads.iter().any(due) {
             for _ in 1..polls {
                 if self.reads.is_empty() {
                     break;
                 }
-                self.gather(None, false);
+                self.gather(records.as_deref_mut(), maintains);
             }
         }
+        // Terminals retire obligations before the same boundary sweeps deadlines.
         self.overdue(at);
     }
 
@@ -1765,7 +1771,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 && (!owed.is_empty() || !(swept || self.reads.is_empty()))
             {
                 swept = true;
-                self.collect_due(Some(limit));
+                self.collect_ready(None, false, Some(limit), false);
                 continue;
             }
             let mut blocked = false;
@@ -1827,14 +1833,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                     hook();
                 }
             });
-            // A read's deadline can come between the pass's check of the patience and this poll's reading of the
-            // clock, so this poll holds its sweep to the same polls.
-            self.collect_due(None);
+            self.collect(None, false);
         }
     }
 
     /// `close` releases every held lease, reads back, and cuts the window when a step ran or an entry settled since the last cut.
-    /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
+    /// Before it requests read cancellation, `close` polls until the completions that stand ready at the device are applied and verified, at most [`ready_polls`](Self::ready_polls) polls, so a read whose bytes had arrived is compared and not cancelled. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     ///
     /// The drain polls while a read is live or the open fill has write
     /// commands outstanding, up to the drain's `patience`.
@@ -1865,7 +1869,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         if self.stepped > 0 || self.settled > 0 {
             self.checkpoint();
         }
-        self.poll();
+        self.collect_ready(None, true, None, true);
         for at in 0..self.reads.len() {
             self.cancel(at);
         }
