@@ -78,6 +78,10 @@
 //!   which is the tenure's own, and those ahead of it, which are the model's chain.
 //! - The slot that record names, against the tenure's possibly named set, which holds it alone. Both are values of the
 //!   code: the model has no slots, so no value of the trace stands behind this comparison.
+//! - The floor that a publish hands the log's `covered`, as `settled_floor` reads it from the record that publish
+//!   committed: the model's cut, from that publish on. The model raises its capacity from the cut and the tenure's
+//!   start, and `covered` from that floor and the start. The start is 0 here, so no driven publish moves the capacity,
+//!   and this comparison alone reads the floor.
 //! - The entries of the named checkpoint, the empty one of the start among them, as the slot reader loads them from the
 //!   image with no suffix behind them and none withheld: they are the driver's entries of the model's `base`, each member
 //!   of which is the mutation that brought its id.
@@ -116,7 +120,9 @@
 //! trace. So the model's chain is empty at every compared state and its record names a checkpoint at each, no publish
 //! reaches the tenure's reserved end and drops its suffix, none raises the capacity, and none finds an earlier
 //! checkpoint with an entry. Each driven publish is the first store write of its trace, so none carries a raised end and
-//! none settles the set over an earlier write. Each `certify` and `extend` finds no block pending, so nothing here tells
+//! none settles the set over an earlier write. No member that joined behind a pass's start leaves while that pass is in
+//! flight, so the pass is shown to save the entry of a snapshot member that leaves and never shown to save no other.
+//! Each `certify` and `extend` finds no block pending, so nothing here tells
 //! the durable prefix from the head there. Every store write is acknowledged. No store step is taken while the open
 //! block holds a record. No driven step completes a block behind a
 //! `land`, replaces with a record that fits one block, or is refused at a `replace`, as a span that never fits, at the
@@ -304,6 +310,8 @@ enum Driver {
     AnotherCapture,
     /// A stage holds one entry more, of a session that the slot reader does not admit.
     EntryWithheld,
+    /// A `publish` hands the log a floor one block past the one its record settles.
+    FloorAhead,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -646,6 +654,8 @@ struct Replay {
     brought: BTreeMap<u64, Mutation>,
     /// The counter of the capture pass in flight, as its start returned it.
     counter: Option<u32>,
+    /// The floor that the last publish handed the log.
+    floor: Option<u64>,
     /// The appends the log took, whose records it numbers from 0.
     appended: u64,
     /// The ids live at this state, which are the capture's members. The driver takes an id as its member's insertion
@@ -672,6 +682,7 @@ impl Replay {
             entries: BTreeMap::new(),
             brought: BTreeMap::new(),
             counter: None,
+            floor: None,
             appended: 0,
             members: BTreeSet::new(),
             open: None,
@@ -953,7 +964,9 @@ impl Replay {
         )
         .map_err(|refused| format!("publish {refused:?}"))?;
         let floor = settled_floor(world.possible, committed.value()).ok_or("unsettled floor")?;
+        let floor = floor + u64::from(matches!(self.driver, Driver::FloorAhead));
         world.log().covered(floor);
+        self.floor = Some(floor);
         Ok(())
     }
 
@@ -1137,7 +1150,8 @@ impl Replay {
 
     /// Compares the block that `log` hands a write attempt with the model's lowest pending block, and each further
     /// pending block with the part sealed under its LSN. The bytes of such a block are read once it is the front, at a
-    /// later state or behind the last one the replay drives ([`drained`](Self::drained)). Where the model has none
+    /// later state or behind the last one the replay drives, where [`drained`](Self::drained) reads each block still
+    /// pending and then a record still open, in no step of the model. Where the model has none
     /// pending, the log hands out a block only behind a split record's append, which queued it at the model's head.
     /// That block is kept, and the unit handed out for its LSN once the model holds the block pending must equal it:
     /// the log encodes the same bytes for every write attempt of a block.
@@ -1241,7 +1255,8 @@ impl Replay {
         self.stored(world, st)
     }
 
-    /// Compares the store's record, the checkpoint it names and the tenure's phase with the model state `st`.
+    /// Compares the store's record, the checkpoint it names, the floor a publish handed the log and the tenure's phase
+    /// with the model state `st`.
     fn stored(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         let record = *read(world.client).value();
         let (chain, own) = st.suffixes();
@@ -1268,6 +1283,10 @@ impl Replay {
         let named = record.checkpoint.ok_or("unnamed record")?;
         if world.possible.slots() != [named.slot] {
             return Err("possibly named slots".into());
+        }
+        // The model raises its capacity from the cut it publishes, as `covered` does from the floor it is handed.
+        if self.floor.is_some_and(|floor| floor != st.cut) {
+            return Err("settled floor".into());
         }
         let base = st.base.iter().map(|m| {
             let brought = self.brought.get(&m.id) == Some(m);
@@ -1450,7 +1469,8 @@ fn region(trace: &mut Value, i: usize, at: usize) -> &mut Value {
 /// store steps: an extension that makes no call; a certified end the log is never told of; a
 /// certification and an extension that reach the log and no record; a pass that starts at its publish, whose cut is the
 /// head; a pass that is not handed the entry a removal takes; a stage under another capture than its pass, and one with
-/// an entry that the slot reader withholds; a set that forgets the named slot ahead of a publish; and behind one, a log
+/// an entry that the slot reader withholds; a set that forgets the named slot ahead of a publish; a publish that hands
+/// the log a floor one block past the one its record settles; and behind a publish, a log
 /// that is closed, a set with one slot more and a set over another slot. A log under an uncertified limit of four blocks
 /// takes the REMOVE that the model refuses under its limit of two, and one under a limit of three refuses the last fill
 /// of `logFull`, which the model takes behind the extension.
@@ -1563,6 +1583,7 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
             Driver::EntryWithheld,
             "state 4: checkpoint entries",
         ),
+        ("tombLost", Driver::FloorAhead, "state 4: settled floor"),
     ] {
         let run = run(name);
         assert_eq!(replay(run, run.json, driver).unwrap_err(), error);

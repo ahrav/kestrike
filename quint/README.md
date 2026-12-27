@@ -4487,7 +4487,10 @@ position, with no right outstanding and admission open. The driver pairs each
 such unit with the position its append returned; no slot is retired, so no
 slot's stored position is read. Of the store's record it compares the cut,
 whether it names a checkpoint, the tenure's own suffix and the chain ahead of
-it. The slot that record names is held to the tenure's possibly named set,
+it. From a publish on it compares the floor that the publish handed
+`SuffixLog::covered`, as `settled_floor` reads it from the record the publish
+committed, with the model's cut. The slot that record names is held to the
+tenure's possibly named set,
 which holds it alone: two values of the code, and no value of the trace, since
 the model has no slots. The entries that the slot reader loads from that slot,
 with none withheld, are compared with the model's `base`, and the model's phase,
@@ -4565,7 +4568,11 @@ or `extend` while a block is pending, so nothing here tells the durable prefix
 from the head at a certification. No store write is refused or of unknown
 outcome. Each driven prefix publishes at most once, as its first store write, so
 no publish carries a raised end or settles the set over an earlier write, and
-none reaches the tenure's reserved end or raises the capacity. The driver has no
+none reaches the tenure's reserved end or raises the capacity: the tenure
+starts at 0, so `covered` leaves the capacity at every driven publish, and of
+its rule nothing more is shown. No member that joined behind a pass's start
+leaves while the pass is in flight, so the pass is shown to save a snapshot
+member's entry and never shown to save no other. The driver has no
 step for
 `corrupt`, for which it plants no fault; `lose`, which ends the tenure and with
 it the live log; `recover`, which opens a successor; `fallBack`, which drops
@@ -4602,7 +4609,9 @@ log closed behind the `publish` of `tombLost` fails at state 4 on the phase, and
 a set with a slot more or over another slot there on the possibly named slots. A
 stage under another capture than its pass, a set that forgets the named slot
 ahead of the stage and a stage with an entry the slot reader withholds fail
-there too, the first two at the publish. Each edit of the case's table to a
+there too, the first two at the publish. A publish that hands the log a floor
+one block past the one its record settles fails there on the settled floor.
+Each edit of the case's table to a
 recorded state, one or more for each compared variable and one of them at the
 initial state, fails its trace at that state. A trace of another model text, step count or stop, one with a
 malformed value, and one that records another action than its recipe's, is
