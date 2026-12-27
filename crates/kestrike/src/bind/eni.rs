@@ -649,8 +649,9 @@ pub enum EniError {
     /// remove, a multipath route with a next hop on the device, a route of
     /// the complete listing that names no device, a route line with
     /// whitespace outside ASCII, or an IPv6 route of the device other than
-    /// the kernel's
-    /// own entries (`"routes"`), a line behind the first address or
+    /// three entries of the kernel's, the main table's `fe80::/64` and the
+    /// local table's `local` entry of its one link-local address and the
+    /// local table's `multicast ff00::/8` (`"routes"`), a line behind the first address or
     /// rule, or behind the first IPv6 rule or the link line, that no index
     /// leads, as the words behind a newline of an address's label, of the
     /// device name a rule selects by or of a
