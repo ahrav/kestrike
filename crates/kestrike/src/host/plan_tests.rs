@@ -1534,7 +1534,12 @@ fn served<D: Disk>(
         transport: Mux::new(owner_ends),
         receive: &receive,
     };
-    let mut budget = EngineBudget::new(BUDGET);
+    let side = serving.map_or(0, |_| {
+        let mut priced = EngineBudget::new(BUDGET);
+        CapturePolicy::new(plan.capture, 0, &mut priced).expect("the plan's side list alone");
+        priced.used()
+    });
+    let mut budget = EngineBudget::new(BUDGET).stating(side);
     let round = || {
         let now = (turn.get() + 1) * ROUND_US;
         turn.set(turn.get() + 1);
@@ -1576,6 +1581,7 @@ fn served<D: Disk>(
         )
     });
     let live = turn.get();
+    budget = budget.stating(0);
     assert_eq!(owner.readiness(), Readiness::Live);
     let write_room = owner.volume_write_room();
     let installed = owner.recovery_report().warm.installed;
@@ -2179,10 +2185,26 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
 /// of its GETs.
 #[test]
 fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects() {
+    at_its_journals_bound(4_096);
+}
+
+#[test]
+fn an_owner_of_the_plan_s_most_keys_restarts_warm_behind_a_full_region_and_builds_its_side_list() {
+    let most = Config {
+        keys_max: 1_834_944,
+        ..configured()
+    };
+    let plan = planned(&most).expect("the largest sizing plans");
+    let mut side = EngineBudget::new(BUDGET);
+    CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
+    assert_eq!(side.used(), 104 * 1_835_008 + 34_032);
+    at_its_journals_bound(most.keys_max);
+}
+
+fn at_its_journals_bound(keys_max: u64) {
     const KEYS: u64 = 8;
-    // The lab configuration at 4,096 keys, under the endpoint identifier that the fixture's client names.
     let config = Config {
-        keys_max: 4_096,
+        keys_max,
         endpoint: OWNER.endpoint,
         ..configured()
     };
@@ -2254,6 +2276,7 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
 
     let (mut fetch, mut served) = (None, Vec::new());
     let (mut upload, mut taken, mut rounds) = (None, false, 0_u64);
+    let walk = u64::from(plan.layout().entries) / 41;
     let script = &mut |round: &mut Round<'_, '_>| {
         if (served.len() as u64) < KEYS {
             let key = object_key(served.len() as u8 + 1);
@@ -2261,9 +2284,9 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
             return;
         }
         // Behind the GETs the first key is PUT at its next version, again behind each refusal for object
-        // pressure, for a thousand rounds.
+        // pressure.
         rounds += 1;
-        if taken || rounds == 1_000 {
+        if taken || rounds == 1_000 + walk {
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
