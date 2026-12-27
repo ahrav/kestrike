@@ -6302,6 +6302,124 @@ fn a_second_owner_is_refused_where_the_start_s_one_owner_record_is_its_endings_e
     );
 }
 
+/// `asked_again` is the entry of an owner of start `ordinal` in a directory that `lay` fills: the entry's
+/// answer, a refusal as its code and reason, and whether the tenure record of that start stands behind it.
+fn asked_again(
+    ordinal: u64,
+    lay: impl FnOnce(&Path),
+) -> (Result<(), (String, Option<String>)>, bool) {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    lay(dir);
+    let lock = OwnerLock::acquire(dir).unwrap();
+    let entry = entered(&base, ordinal, lock).map(drop);
+    let entry = entry.map_err(|refused| (refused.code, refused.reason));
+    (entry, dir.join(record_name("tenure", ordinal)).is_file())
+}
+
+/// The records that an armed owner of a start leaves at its clean end, beside its endings record. Its took
+/// record is gone with its hand-back.
+const LEFT_AT_AN_END: [&str; 4] = ["tenure", "open", "ready", "end"];
+
+/// Start 1 left its start record and failed ahead of its owner's entry, and start 2 ran an armed owner that
+/// ended. The directory then lost the start record of start 2 and each record of its owner but the endings
+/// entry. The start's own read of that history refuses the entry above the last start by its name, and the
+/// entry of an owner asked again for start 1 refuses it as that read does: with the history's code, the
+/// entry's name, and no tenure record of start 1. It reads the name alone: the entry is whole, empty, cut
+/// inside a line or a directory.
+#[test]
+fn an_owner_asked_again_for_a_start_is_refused_where_a_later_start_s_endings_entry_stands() {
+    let _quiet = super::binding::spawn_quiet();
+    let above = "cell-endings.2 stands above the last start 1";
+    let whole = &b"{\"form\":1,\"run\":\"made-run-1\",\"cycle\":4,\"start\":2,\"seq\":0}\n"[..];
+    for (what, held) in [("whole", whole), ("empty", &b""[..]), ("cut", &whole[..17])] {
+        let entry = asked_again(1, |dir| {
+            started(dir, 1);
+            std::fs::write(dir.join(record_name("endings", 2)), held).unwrap();
+            let read = super::units::none_above(dir, 1);
+            assert_eq!(read, Err(above.to_owned()), "the start's read: {what}");
+        });
+        let refused = ("history".to_owned(), Some(above.to_owned()));
+        assert_eq!(entry, (Err(refused), false), "an entry that is {what}");
+    }
+    let (entry, tenured) = asked_again(1, |dir| {
+        started(dir, 1);
+        std::fs::create_dir(dir.join(record_name("endings", 2))).unwrap();
+    });
+    let (code, reason) = entry.expect_err("a directory at the entry's name");
+    assert_eq!((code.as_str(), tenured), ("history", false), "{reason:?}");
+    assert!(
+        reason
+            .as_deref()
+            .is_some_and(|why| why.contains("InvalidData")),
+        "the listing's own refusal of a name that is no regular file: {reason:?}"
+    );
+}
+
+/// The same history with another record of start 2's owner as the one that survives: each of the four that
+/// an ended owner leaves beside its endings record, alone and empty. Each proves, by its name, an owner of
+/// a start above the asked one, and the entry of an owner of start 1 refuses it by that name.
+#[test]
+fn an_owner_asked_again_for_a_start_is_refused_by_each_record_a_later_start_s_owner_left() {
+    let _quiet = super::binding::spawn_quiet();
+    for kind in LEFT_AT_AN_END {
+        let name = record_name(kind, 2);
+        let entry = asked_again(1, |dir| {
+            started(dir, 1);
+            std::fs::write(dir.join(&name), b"").unwrap();
+        });
+        let above = format!("{name} stands above the last start 1");
+        let refused = ("history".to_owned(), Some(above));
+        assert_eq!(entry, (Err(refused), false), "{kind}");
+    }
+}
+
+/// Start 2 was cut while its owner held custody of the device, so its took record stood, which an owner that
+/// ends removes with its hand-back. The directory then lost the start record of start 2 and each record of
+/// its owner but the took entry, alone and empty. The entry of an owner asked again for start 1 refuses the
+/// took entry above the last start by its name, with the line of the start's own read of that history, and
+/// leaves no tenure record of start 1.
+#[test]
+fn an_owner_asked_again_for_a_start_is_refused_where_a_later_start_s_took_entry_stands_alone() {
+    let _quiet = super::binding::spawn_quiet();
+    let above = "cell-took.2 stands above the last start 1";
+    let entry = asked_again(1, |dir| {
+        started(dir, 1);
+        std::fs::write(dir.join(record_name("took", 2)), b"").unwrap();
+    });
+    let refused = ("history".to_owned(), Some(above.to_owned()));
+    assert_eq!(entry, (Err(refused), false));
+}
+
+/// Controls on histories that lost no record. Where the start record of start 2 stands beside its owner's
+/// records, an owner of start 1 is superseded, as before. Where start 1 alone stands, its owner enters. An
+/// owner of the last start enters above the records that an earlier start's owner left: only an entry above
+/// the asked start refuses.
+#[test]
+fn the_owner_s_entry_answers_as_before_where_the_history_lost_no_record() {
+    let _quiet = super::binding::spawn_quiet();
+    let owned = |dir: &Path, ordinal: u64| {
+        for kind in LEFT_AT_AN_END.into_iter().chain(["endings"]) {
+            std::fs::write(dir.join(record_name(kind, ordinal)), b"").unwrap();
+        }
+    };
+    let whole = asked_again(1, |dir| {
+        started(dir, 1);
+        started(dir, 2);
+        owned(dir, 2);
+    });
+    let superseded = ("superseded".to_owned(), None);
+    assert_eq!(whole, (Err(superseded), false), "start 2 with its records");
+    let alone = asked_again(1, |dir| started(dir, 1));
+    assert_eq!(alone, (Ok(()), true), "start 1 alone");
+    let last = asked_again(2, |dir| {
+        started(dir, 1);
+        owned(dir, 1);
+        started(dir, 2);
+    });
+    assert_eq!(last, (Ok(()), true), "the last start above an ended tenure");
+}
+
 #[test]
 fn an_empty_start_history_admits_no_owner_at_its_entry_behind_its_attach_or_at_its_handback() {
     let _quiet = super::binding::spawn_quiet();
