@@ -75,11 +75,12 @@ staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. The two files are published one behind the other: a merge that ends
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
-merge's seventeen keys, in at most 1048576 bytes, of the merge's form, whose compared keys other than form are null
+merge's twenty keys, in at most 1048576 bytes, of the merge's form, whose compared keys other than form are null
 where units lists no unit and, where it lists one, of the type and the form the merge admits in a unit's record: a
 run of 1 to 64 letters, digits, ., _ or -, a kind of 1 to 32 lowercase letters, digits or -, a class of baseline,
 noise, characterization or candidate, a seed under 16777216, a commit of 40 lowercase hexadecimal digits, a
-workload_sha256, an executable_sha256 and a tools_sha256 of 64, and a shape that is null where unit 1's
+workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, a compare of whole or
+edges, a journal of none or open, and a shape that is null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the eight members the record lists for a unit, of their types, each with a
 state that is an absolute path with no .. component, no : or NUL, no other unit's path and, where the unit's
@@ -155,7 +156,10 @@ acknowledged, a load with no fill or a row of more than 536870912 bytes, the obj
 one whose
 share_ppm is not the quotient of its other members or whose span_us and hit_bytes are not the saturation's in
 the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
-or above 0 beside compared_bytes of 0, or a share_ppm at or above the bound; an owner CPU at or past the driver's
+or above 0 beside compared_bytes of 0, one whose compared_bytes stand below its hit_bytes under the whole
+compare, or a share_ppm at or above the bound; a clock other than scripted, a compare other than whole or
+edges, a journal other than none or open, or phases other than the five in order, which a unit that ended
+behind its saturation states; an owner CPU at or past the driver's
 lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0,
 above the unit's share or above 16384 pages, the 32 GiB that the measure command's pools may take, a share
 above its free count, or, beside a shape, an arena other than the pages of 2 MiB that the shape's pools take,
@@ -171,6 +175,7 @@ a run where the merge's read of its own executable fails, where no cell-record t
 run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
+in clock, compare or journal,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -225,7 +230,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-pub(crate) const COMPARED: [&str; 11] = [
+pub(crate) const COMPARED: [&str; 14] = [
     "form",
     "run",
     "cycle",
@@ -237,6 +242,9 @@ pub(crate) const COMPARED: [&str; 11] = [
     "tools_sha256",
     "workload_sha256",
     "shape",
+    "clock",
+    "compare",
+    "journal",
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
 const LOAD: usize = 0;
@@ -647,6 +655,22 @@ pub(crate) struct Shaped {
     sha256: String,
 }
 
+fn clocked(clock: &str) -> bool {
+    clock == "scripted"
+}
+
+fn compared(word: &str) -> bool {
+    ["whole", "edges"].contains(&word)
+}
+
+fn journaled(word: &str) -> bool {
+    ["none", "open"].contains(&word)
+}
+
+fn phased(phases: &[String]) -> bool {
+    phases.iter().map(String::as_str).eq(PHASES)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Owned {
@@ -727,6 +751,10 @@ struct Record {
     io: Option<Map<String, Value>>,
     #[serde(deserialize_with = "stated")]
     shape: Option<Keyed<Shaped>>,
+    clock: String,
+    compare: String,
+    phases: Vec<String>,
+    journal: String,
     cpus: Keyed<Owned>,
     warm: Keyed<Warmed>,
     #[serde(deserialize_with = "stated")]
@@ -844,6 +872,12 @@ struct Merged {
     workload_sha256: Option<String>,
     #[serde(deserialize_with = "stated")]
     shape: Option<Keyed<Shaped>>,
+    #[serde(deserialize_with = "stated")]
+    clock: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    compare: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    journal: Option<String>,
     units: Vec<Keyed<MergedUnit>>,
     phases: Vec<Keyed<MergedPhase>>,
     bound_ppm: u64,
@@ -866,7 +900,8 @@ impl Merged {
             .refusal
             .as_deref()
             .is_none_or(|refusal| self.caused(refusal));
-        let copied = |Keyed(unit): &Keyed<MergedUnit>| unit.copied(self.bound_ppm);
+        let whole = self.compare.as_deref() != Some("edges");
+        let copied = |Keyed(unit): &Keyed<MergedUnit>| unit.copied(self.bound_ppm, whole);
         let mut paths = HashSet::new();
         let units = self.units.len() <= UNITS_MAX
             && self.units.iter().all(copied)
@@ -893,9 +928,18 @@ impl Merged {
                 self.tools_sha256.is_none(),
                 self.workload_sha256.is_none(),
                 self.shape.is_none(),
+                self.clock.is_none(),
+                self.compare.is_none(),
+                self.journal.is_none(),
             ];
             return unstated.iter().all(|&none| none);
         };
+        let owned = self.clock.as_deref().is_some_and(clocked)
+            && self.compare.as_deref().is_some_and(compared)
+            && self.journal.as_deref().is_some_and(journaled);
+        if !owned {
+            return false;
+        }
         let compared = (
             &self.run,
             &self.cycle,
@@ -1044,12 +1088,12 @@ impl Merged {
 }
 
 impl MergedUnit {
-    fn copied(&self, bound_ppm: u64) -> bool {
+    fn copied(&self, bound_ppm: u64, whole: bool) -> bool {
         let (Keyed(cpus), Keyed(generator)) = (&self.cpus, &self.generator);
         let shaped = (self.shape_sha256.as_deref()).is_none_or(|digest| hex(digest, 64));
         let pages = (self.hugepages.as_ref()).is_none_or(|Keyed(pages)| pages.admitted());
         let device = device_named(&self.serial, &self.namespace);
-        let generated = generator.admitted(bound_ppm).is_ok();
+        let generated = generator.admitted(bound_ppm, whole).is_ok();
         listable(&self.state)
             && hex(&self.samples_sha256, 64)
             && shaped
@@ -1069,7 +1113,7 @@ fn device_named(serial: &str, namespace: &str) -> bool {
 }
 
 impl Generated {
-    fn admitted(&self, bound_ppm: u64) -> Result<(), String> {
+    fn admitted(&self, bound_ppm: u64, whole: bool) -> Result<(), String> {
         let (hit_bytes, compared_bytes) = (self.hit_bytes, self.compared_bytes);
         if hit_bytes == u64::MAX || (hit_bytes == 0) != (compared_bytes == 0) {
             return Err(format!(
@@ -1079,7 +1123,7 @@ impl Generated {
         let share = self.share_ppm;
         let stated = self.pattern_bytes == PATTERN_BYTES as u64
             && self.pattern_us > 0
-            && compared_bytes >= hit_bytes
+            && (compared_bytes >= hit_bytes || !whole)
             && share_ppm(compared_bytes, self.pattern_us, self.span_us) == Some(share);
         if !stated {
             return Err(format!(
@@ -1265,7 +1309,10 @@ impl Record {
             .into_iter()
             .all(digest)
             && (self.targets_sha256.as_deref()).is_none_or(|text| hex(text, 64))
-            && (self.shape.as_ref()).is_none_or(|Keyed(shape)| shape.stated(Arena::of(&self.kind)));
+            && (self.shape.as_ref()).is_none_or(|Keyed(shape)| shape.stated(Arena::of(&self.kind)))
+            && clocked(&self.clock)
+            && compared(&self.compare)
+            && journaled(&self.journal);
         held.then(|| header_line(&header, &self.run))
     }
 }
@@ -1300,6 +1347,11 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     if read.failed() {
         return Err(format!("{RECORD} reads exit 0 beside a failure"));
     }
+    if !phased(&read.phases) {
+        return Err(format!(
+            "{RECORD} names other phases than the five, and the merge takes units of five phases"
+        ));
+    }
     let header = read.header().ok_or_else(|| other(RECORD))?;
     let past =
         |why| format!("{RECORD} holds a shape above a byte bound of the merging build: {why}");
@@ -1310,7 +1362,7 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     let Some(Keyed(generator)) = &read.generator else {
         return Err(format!("{RECORD} reads a generator of null"));
     };
-    generator.admitted(bound_ppm)?;
+    generator.admitted(bound_ppm, read.compare != "edges")?;
     let hugepages = match &read.hugepages {
         None => None,
         Some(Keyed(pages)) if pages.admitted() => {

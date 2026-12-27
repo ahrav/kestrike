@@ -18,7 +18,8 @@ use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
 use super::record::{
-    Provenance, Released, Unjudged, busy_relayed, cell_ended, ended, ended_on, identity, membered,
+    Attached, Provenance, Released, Unjudged, busy_relayed, cell_ended, ended, ended_on, identity,
+    membered,
 };
 use super::samples::{FILE_LIMIT, Samples};
 use super::shape::{Arena, TABLE_DEPTH};
@@ -967,9 +968,9 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert!(!wired(&format!(
         "{command}\n    let _ = warm_cycle::install_run();"
     )));
-    let handed = "        provenance,\n    );\n    let locked";
+    let handed = "        provenance,\n        Attached {";
     assert_eq!(command.matches(handed).count(), 1);
-    let updated = "        Provenance { install_run: 16, ..provenance },\n    );\n    let locked";
+    let updated = "        Provenance { install_run: 16, ..provenance },\n        Attached {";
     assert!(!wired(&command.replacen(handed, updated, 1)));
     let call = "    let ended = cell_ended(\n";
     assert_eq!(command.matches(call).count(), 1);
@@ -1211,7 +1212,7 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         "    let kept = copy.as_ref().map(drop).map_err(Clone::clone);\n",
         "    let judge = || {\n        let judge = || {\n",
         "        guarded(kept, judge, &mut after, limit_us)\n    };\n    let ended = cell_ended(\n",
-        "        judge,\n        provenance,\n    );\n",
+        "        judge,\n        provenance,\n        Attached {\n",
     ];
     let places = held.map(|step| command.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
@@ -1313,17 +1314,24 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
         "                let generated = &mut provenance.generator;\n",
         "                let run = |bench: &mut Bound<'_, '_>| {\n",
         "                    drop(cycle.take());\n",
-        "                    let ran = gated(\n",
+        "                    let ran = gated_pooled(\n",
         "                        bench.under(budget),\n",
         "                        &inputs.state,\n",
         "                        &plan,\n",
         "                        tape,\n",
         "                        clock_us,\n",
         "                        step.as_mut(),\n",
+        "                        (pool.as_ref(), end),\n",
         "                    );\n",
         "                    let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);\n",
         "                    let clock: Clock<'_> = (&mut clock_us, plan.limit_us);\n",
-        "                    *generated = generator(&ran.samples, buffer, seed, clock);\n",
+        "                    *generated = match pool.as_ref() {\n",
+        "                        None => generator(&ran.samples, buffer, seed, clock),\n",
+        "                        Some(pool) => {\n",
+        "                            let replay = replay(pool, tape, &plan);\n",
+        "                            generator_pooled(&ran.samples, buffer, replay, clock)\n",
+        "                        }\n",
+        "                    };\n",
         "                    ran\n",
         "                };\n",
     );
@@ -1332,14 +1340,14 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
         run,
         "                tenures(&of, &mut provenance.io, &mut custody, run, last)\n",
         "    let ended = cell_ended(\n",
-        "        judge,\n        provenance,\n    );\n",
+        "        judge,\n        provenance,\n        Attached {\n",
     ];
     let places = order.map(|step| command.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
     let counts = [
         (run, 1),
         ("let run = ", 1),
-        ("generator", 3),
+        ("generator", 4),
         ("generated", 2),
     ];
     for (word, count) in counts {
@@ -2725,7 +2733,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     at(tenures, custody);
     let words = driven.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'));
     assert_eq!(words.filter(|word| *word == "io").count(), 4);
-    let recorded = "\n    let ended = cell_ended(\n        (&inputs, &workload.kind),\n        ran.as_ref().map_err(Clone::clone),\n        released,\n        judge,\n        provenance,\n    );\n";
+    let recorded = "\n    let ended = cell_ended(\n        (&inputs, &workload.kind),\n        ran.as_ref().map_err(Clone::clone),\n        released,\n        judge,\n        provenance,\n        Attached {\n";
     at(body_of("\nunsafe fn measured("), recorded);
     let carried = [
         "\n        driven(of, io, bound, run, last)\n",
@@ -3920,7 +3928,9 @@ fn the_cell_s_record_prints_the_peak_of_warm_reads_beside_its_warm_open_alone() 
     let inputs = inputs(scratch.path());
     let judge = || Ok::<_, Unjudged>(Vec::new());
     let peak = |row: &serde_json::Value| row.get("warm_reads_peak").cloned();
-    let cell = cell_ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    let attached = Attached::scripted();
+    let run = (&inputs, "made");
+    let cell = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
     let rows = cell.record["opens"].as_array().unwrap();
     let peaks: Vec<_> = rows.iter().map(peak).collect();
     let null = serde_json::Value::Null;
@@ -3946,7 +3956,9 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
     let judge = || Ok::<_, Unjudged>(Vec::new());
-    let end = cell_ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    let attached = Attached::scripted();
+    let run = (&inputs, "made");
+    let end = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
     let (e, f, a, b, c) = (
         "e".repeat(64),
         "f".repeat(64),
@@ -3960,11 +3972,11 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let workload = digest();
     let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
+        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
-        r#""hugepages":null,"install_patches":{installed},"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"none","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -4229,7 +4241,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_4224_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_4337_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4295,7 +4307,19 @@ fn the_record_line_stays_within_4224_bytes_with_every_count_and_both_patch_sets_
     let amended = sealed_by(end, None, failing, |_| false, |_| {});
     assert!(amended.record["unsynced"].is_string());
     let line = format!("RECORD {}", amended.record);
-    assert!(line.len() <= 4096 + 2 * PATCH_SET.len(), "{}", line.len());
+    let members = [
+        r#""clock":"scripted""#,
+        r#""compare":"whole""#,
+        r#""journal":"none""#,
+        r#""phases":["load","steady","saturation","restart","refill"]"#,
+    ];
+    let added: usize = members.iter().map(|member| member.len() + 1).sum();
+    assert_eq!(added, 113);
+    for member in members {
+        assert_eq!(line.matches(member).count(), 1, "{member}");
+    }
+    let bound = 4096 + 2 * PATCH_SET.len() + added;
+    assert!(line.len() <= bound, "{}", line.len());
 }
 
 #[test]
@@ -4513,4 +4537,123 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         ..busy
     });
     assert!(text.contains("\"busy_ns\":18446744073709551000,"), "{text}");
+}
+
+#[test]
+fn the_two_words_of_the_cell_read_their_defaults_unset_and_refuse_every_other_word() {
+    use super::ops::Compare;
+    use super::phases::End;
+    let worded = |name: &'static str, word: Option<&'static str>| {
+        move |asked: &str| (asked == name).then_some(word?.into())
+    };
+    let compare = |word| Compare::named(&worded("KESTRIKE_CELL_COMPARE", word));
+    assert_eq!(compare(None), Ok(Compare::Whole));
+    assert_eq!(compare(Some("whole")), Ok(Compare::Whole));
+    assert_eq!(compare(Some("edges")), Ok(Compare::Edges));
+    let ends = |word| End::named(&worded("KESTRIKE_CELL_ENDS", word));
+    assert_eq!(ends(None), Ok(End::Refill));
+    assert_eq!(ends(Some("saturation")), Ok(End::Saturation));
+    for word in ["", "sampled", "Edges", "edges ", "whole,edges"] {
+        let refused = format!("KESTRIKE_CELL_COMPARE: {word}: whole or edges");
+        assert_eq!(compare(Some(word)), Err(refused), "{word:?}");
+    }
+    for word in ["", "refill", "Saturation", "saturation ", "steady"] {
+        let refused = format!("KESTRIKE_CELL_ENDS: {word}: saturation");
+        assert_eq!(ends(Some(word)), Err(refused), "{word:?}");
+    }
+    assert_eq!(
+        (Compare::Whole.word(), Compare::Edges.word()),
+        ("whole", "edges")
+    );
+    let unread = |asked: &str| {
+        asked.ends_with("_COMPARE").then(|| {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![0xff])
+        })
+    };
+    let refused = Compare::named(&unread).unwrap_err();
+    assert!(
+        refused.starts_with("KESTRIKE_CELL_COMPARE: ") && refused.ends_with("a value in UTF-8"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn the_input_check_reads_the_two_words_and_refuses_edges_beside_the_class_candidate() {
+    let scratch = Scratch::new();
+    let whole = super::inputs_tests::admitted(&scratch);
+    let checked = |changes: &[(&str, &str)]| {
+        let changed = super::inputs_tests::given(&whole, changes);
+        on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let read = checked(&[]).unwrap();
+    assert_eq!(read.compare, super::ops::Compare::Whole);
+    assert_eq!(read.end, super::phases::End::Refill);
+    let read = checked(&[("COMPARE", "edges"), ("ENDS", "saturation")]).unwrap();
+    assert_eq!(read.compare, super::ops::Compare::Edges);
+    assert_eq!(read.end, super::phases::End::Saturation);
+    let refusals = [
+        ("COMPARE", "sampled", "whole or edges"),
+        ("ENDS", "refill", "saturation"),
+    ];
+    for (name, word, rule) in refusals {
+        let refused = format!("KESTRIKE_CELL_{name}: {word}: {rule}");
+        assert_eq!(checked(&[(name, word)]).err(), Some(refused), "{name}");
+    }
+    let targets = scratch.path().join("targets.json");
+    std::fs::write(&targets, "{}").unwrap();
+    let candidate = [
+        ("CLASS", "candidate"),
+        ("TARGETS", targets.to_str().unwrap()),
+        ("COMPARE", "edges"),
+    ];
+    let refused = format!(
+        "KESTRIKE_CELL_COMPARE: edges: {}",
+        super::measure::CANDIDATE_WHOLE
+    );
+    assert_eq!(checked(&candidate).err(), Some(refused));
+    let whole_compare = checked(&candidate[..2]).map(drop);
+    let named = whole_compare
+        .as_ref()
+        .err()
+        .map(|why| why.contains("COMPARE"));
+    assert_ne!(named, Some(true), "{whole_compare:?}");
+}
+
+#[test]
+fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let run = (&inputs, "made");
+    let attached = Attached::scripted();
+    let plain = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
+    let member = |end: &super::record::Ended, name: &str| end.record[name].clone();
+    let names = ["clock", "compare", "journal"];
+    let stated: Vec<_> = names.iter().map(|name| member(&plain, name)).collect();
+    let expected = serde_json::json!(["scripted", "whole", "none"]);
+    assert_eq!(serde_json::Value::Array(stated), expected);
+    let five = serde_json::json!(super::phases::PHASES);
+    assert_eq!(member(&plain, "phases"), five);
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let edges = Attached { compare: "edges" };
+    let short = super::phases_tests::short(&scratch);
+    let ended = cell_ended(run, Ok(&short), released(), judge, provenance(), edges);
+    let stated: Vec<_> = names.iter().map(|name| member(&ended, name)).collect();
+    let expected = serde_json::json!(["scripted", "edges", "none"]);
+    assert_eq!(serde_json::Value::Array(stated), expected);
+    let three = serde_json::json!(["load", "steady", "saturation"]);
+    assert_eq!(member(&ended, "phases"), three);
+    let verdict = serde_json::json!("none");
+    assert_eq!((ended.exit, &ended.record["verdict"]), (0, &verdict));
+    let refused = cell_ended(
+        run,
+        Err("the bind was refused".to_owned()),
+        released(),
+        || -> Result<Vec<String>, Unjudged> { panic!("the judge started") },
+        provenance(),
+        Attached::scripted(),
+    );
+    assert_eq!(member(&refused, "phases"), serde_json::json!([]));
 }

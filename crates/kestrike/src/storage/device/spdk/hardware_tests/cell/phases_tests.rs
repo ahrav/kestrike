@@ -13,13 +13,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::measure::{StepEnds, stepping};
-use super::ops::Class;
+use super::measure::{StepEnds, generator_pooled, stepping};
+use super::ops::{Class, Pool};
 use super::owner::{CellRig, Cut, Opened, Refused, Shape, Turn};
 use super::owner_tests::{Exchange, Scratch};
 use super::phases::{
-    Bench, FLOOR, PHASES, Peer, Plan, ROOM_MOST, Ran, Runner, STEP_HELD, Step, Stretch, WATCH,
-    ended_behind, five_phases, gate_turn, gated, read_whole as read_at_once,
+    Bench, End, FLOOR, PHASES, Peer, Plan, ROOM_MOST, Ran, Runner, STEP_HELD, Step, Stretch, WATCH,
+    ended_behind, five_phases, gate_turn, gated, gated_pooled, read_whole as read_at_once,
 };
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
@@ -5088,4 +5088,107 @@ fn a_loop_s_processor_time_is_the_rise_between_its_two_readings_or_none() {
     );
     assert_eq!(spent([None, Some(7)], [Some(9), None]), [None, None]);
     assert_eq!(spent([Some(9), Some(8)], [Some(5), Some(7)]), [None, None]);
+}
+
+fn run_taking(plan: &Plan, scratch: &Scratch, pool: Option<&Pool>, end: End) -> Ran {
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let now = Cell::new(FIRST_US);
+    let mut rig = Watched::new(&arena, &plan.shape, &now);
+    let clock = || {
+        now.set(now.get() + 250);
+        Some(now.get())
+    };
+    let taken = (pool, end);
+    let ran = gated_pooled(&mut rig, scratch.path(), plan, &tape, clock, None, taken);
+    assert_eq!(rig.starts, rig.sim.stops, "every driver started is stopped");
+    ran
+}
+
+fn closed(ran: &Ran) -> Vec<&'static str> {
+    ran.busy.iter().map(|(phase, _)| *phase).collect()
+}
+
+#[test]
+fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_counts_the_bytes_it_read() {
+    let plan = plan();
+    let tape = Tape::parse(TAPE).unwrap();
+    let (whole, _) = ran(&plan, &Scratch::new());
+    let longest = plan.shape.largest().unwrap();
+    let pool = Pool::drawn(tape.header().seed, longest).unwrap();
+    let edges = run_taking(&plan, &Scratch::new(), Some(&pool), End::Refill);
+    assert_eq!((cut_of(&whole), cut_of(&edges)), (None, None));
+    assert_eq!(edges.samples.text(), whole.samples.text());
+    assert_eq!(closed(&edges), PHASES);
+    let (drawn, pooled) = (
+        whole.samples.spanned("saturation").unwrap(),
+        edges.samples.spanned("saturation").unwrap(),
+    );
+    assert_eq!(pooled.hit_bytes, drawn.hit_bytes);
+    let hits = pooled.hit_bytes / plan.shape.classes[1].body as u64;
+    let (read, all) = (
+        pooled.compared_bytes.unwrap(),
+        drawn.compared_bytes.unwrap(),
+    );
+    assert_eq!(all, hits * longest as u64);
+    let wholes = (read - hits * 128) / (longest as u64 - 128);
+    assert_eq!(read, hits * 128 + wholes * (longest as u64 - 128));
+    assert!(
+        hits > 0 && read < pooled.hit_bytes && wholes < hits,
+        "{read} {hits}"
+    );
+
+    let rows = super::measure::replay(&pool, &tape, &plan);
+    assert_eq!(rows.1.len(), tape.saturation().len());
+    let mut readings = [Some(0), Some(100), Some(400)].into_iter();
+    let mut clock = || readings.next().flatten();
+    let figures = generator_pooled(&edges.samples, 16_384, rows, (&mut clock, u64::MAX));
+    let span_us = pooled.end_us - pooled.begin_us;
+    let share = u128::from(read) * 300 * 1_000_000 / (67_108_864 * u128::from(span_us));
+    let stated = serde_json::json!({
+        "pattern_bytes": 67_108_864,
+        "pattern_us": 300,
+        "hit_bytes": pooled.hit_bytes,
+        "compared_bytes": read,
+        "span_us": span_us,
+        "share_ppm": share as u64,
+    });
+    assert_eq!(figures, stated);
+    let failed = generator_pooled(&edges.samples, 16_384, rows, (&mut || None, u64::MAX));
+    assert!(failed.is_null());
+    let mut still = || Some(7);
+    let unmoved = generator_pooled(&edges.samples, 16_384, rows, (&mut still, u64::MAX));
+    assert!(
+        unmoved.is_null(),
+        "a second reading that is not above the first"
+    );
+    let none = (rows.0, &rows.1[..0], rows.2);
+    let mut readings = [Some(0), Some(100), Some(400)].into_iter();
+    let mut clock = || readings.next().flatten();
+    assert!(generator_pooled(&edges.samples, 16_384, none, (&mut clock, u64::MAX)).is_null());
+    let other = Pool::drawn(tape.header().seed ^ 1, longest).unwrap();
+    let mismatched = run_taking(&plan, &Scratch::new(), Some(&other), End::Refill);
+    assert_eq!(cut_of(&mismatched), None);
+    assert_eq!(mismatched.samples.text(), whole.samples.text());
+}
+
+#[test]
+fn a_run_that_ends_behind_its_saturation_closes_three_phases_and_opens_once() {
+    let plan = plan();
+    let (whole, _) = ran(&plan, &Scratch::new());
+    let short = run_taking(&plan, &Scratch::new(), None, End::Saturation);
+    assert_eq!(cut_of(&short), None);
+    assert!(short.samples.whole());
+    assert_eq!(closed(&short), ["load", "steady", "saturation"]);
+    assert_eq!(closed(&whole), PHASES);
+    assert_eq!((short.opens.len(), whole.opens.len()), (1, 3));
+    let text = whole.samples.text();
+    let cut = text.find("{\"phase\":\"restart\"").unwrap();
+    assert_eq!(short.samples.text(), &text[..cut]);
+    assert!(short.samples.spanned("saturation").is_some());
+    assert_eq!(short.samples.spanned("restart"), None);
+}
+
+pub(crate) fn short(scratch: &Scratch) -> Ran {
+    run_taking(&plan(), scratch, None, End::Saturation)
 }

@@ -121,6 +121,22 @@ pub(crate) struct Provenance {
 /// `Ok` contains the post-release kernel read's label; `Err` contains the reason for failure.
 pub(crate) type Released = Result<String, String>;
 
+pub(crate) struct Attached {
+    pub(crate) compare: &'static str,
+}
+
+pub(crate) const CLOCK: &str = "scripted";
+pub(crate) const JOURNAL: &str = "none";
+
+impl Attached {
+    #[cfg(test)]
+    pub(crate) fn scripted() -> Self {
+        Self {
+            compare: super::ops::Compare::Whole.word(),
+        }
+    }
+}
+
 /// A judge error with `late: true` sets `limit_reached` even when `provenance.limit_reached` is false.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unjudged {
@@ -187,7 +203,15 @@ pub(crate) fn ended_on(
     provenance: Provenance,
 ) -> Ended {
     let rows = |ran: &Ran| ran.opens.iter().map(|open| open.json()).collect();
-    ended_with((inputs, kind), ran, released, judge, provenance, rows, sets)
+    ended_with(
+        (inputs, kind),
+        ran,
+        released,
+        judge,
+        (provenance, Attached::scripted()),
+        rows,
+        sets,
+    )
 }
 
 pub(crate) fn cell_ended(
@@ -196,6 +220,7 @@ pub(crate) fn cell_ended(
     released: Released,
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
+    attached: Attached,
 ) -> Ended {
     let sets = super::binding::patch_sets();
     ended_with(
@@ -203,7 +228,7 @@ pub(crate) fn cell_ended(
         ran,
         released,
         judge,
-        provenance,
+        (provenance, attached),
         Ran::rows,
         sets,
     )
@@ -215,7 +240,7 @@ fn ended_with(
     ran: Result<&Ran, String>,
     released: Released,
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
-    provenance: Provenance,
+    (provenance, attached): (Provenance, Attached),
     rows: impl Fn(&Ran) -> Vec<Value>,
     (install_patches, commit_patches): (Option<&str>, &str),
 ) -> Ended {
@@ -308,6 +333,14 @@ fn ended_with(
         "coverage": "harness",
         "exit": exit,
     });
+    let mut record = record;
+    record["clock"] = json!(CLOCK);
+    record["compare"] = json!(attached.compare);
+    record["journal"] = json!(JOURNAL);
+    let closed: Vec<&str> = ran.map_or(Vec::new(), |ran| {
+        ran.busy.iter().map(|(phase, _)| *phase).collect()
+    });
+    record["phases"] = json!(closed);
     Ended {
         exit,
         measures,

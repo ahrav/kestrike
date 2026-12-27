@@ -312,6 +312,15 @@ impl Samples {
         Ok(())
     }
 
+    pub(crate) fn end_counted(&mut self, end_us: u64, compared_bytes: u64) -> Result<(), Cut> {
+        let open = self.open.is_some();
+        self.ended(end_us, None)?;
+        if let (true, Some(span)) = (open, self.spans.last_mut()) {
+            span.compared_bytes = Some(compared_bytes);
+        }
+        Ok(())
+    }
+
     pub(crate) fn spanned(&self, phase: &str) -> Option<&Spanned> {
         self.spans.iter().find(|span| span.phase == phase)
     }

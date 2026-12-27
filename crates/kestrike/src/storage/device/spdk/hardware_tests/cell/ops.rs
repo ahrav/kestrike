@@ -202,6 +202,205 @@ impl Pattern {
     }
 }
 
+pub(crate) const BLOCK: usize = 64;
+pub(crate) const BLOCKS: usize = 8192;
+pub(crate) const VERSIONS: u64 = 4;
+pub(crate) const WHOLE_IN: u64 = 64;
+const POOL_DRAW: u64 = 0x706f_6f6c_0000_0003;
+const WHOLE_DRAW: u64 = 0x7768_6f6c_6500_0004;
+
+pub(crate) struct Pool {
+    seed: u64,
+    heads: Vec<u8>,
+    rests: Vec<u8>,
+    longest: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Slice {
+    head: usize,
+    rest: usize,
+    len: usize,
+}
+
+fn drawn(stream: &mut SplitMix64, len: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    (bytes.try_reserve_exact(len.checked_next_multiple_of(8)?)).ok()?;
+    while bytes.len() < len {
+        bytes.extend_from_slice(&stream.next_u64().to_le_bytes());
+    }
+    bytes.truncate(len);
+    Some(bytes)
+}
+
+impl Pool {
+    pub(crate) fn drawn(seed: u64, longest: usize) -> Option<Self> {
+        let rests = (BLOCKS * BLOCK).checked_add(longest.saturating_sub(BLOCK))?;
+        let mut stream = SplitMix64::new(SplitMix64::new(seed ^ POOL_DRAW).next_u64());
+        let heads = drawn(&mut stream, BLOCKS * BLOCK)?;
+        let rests = drawn(&mut stream, rests)?;
+        Some(Self {
+            seed,
+            heads,
+            rests,
+            longest,
+        })
+    }
+
+    pub(crate) fn twin(&self) -> Option<Self> {
+        let copied = |bytes: &Vec<u8>| {
+            let mut twin = Vec::new();
+            twin.try_reserve_exact(bytes.len()).ok()?;
+            twin.extend_from_slice(bytes);
+            Some(twin)
+        };
+        Some(Self {
+            seed: self.seed,
+            heads: copied(&self.heads)?,
+            rests: copied(&self.rests)?,
+            longest: self.longest,
+        })
+    }
+
+    pub(crate) fn slice(&self, key: u64, version: u64, len: usize) -> Option<Slice> {
+        if len > self.longest {
+            return None;
+        }
+        let pair = key.wrapping_mul(VERSIONS).wrapping_add(version % VERSIONS);
+        let blocks = BLOCKS as u64;
+        let (low, high) = (pair % blocks, pair / blocks % blocks);
+        Some(Slice {
+            head: low as usize * BLOCK,
+            rest: ((high + low) % blocks) as usize * BLOCK,
+            len,
+        })
+    }
+
+    pub(crate) fn whole(&self, id: u64) -> bool {
+        SplitMix64::new(self.seed ^ WHOLE_DRAW ^ id)
+            .next_u64()
+            .is_multiple_of(WHOLE_IN)
+    }
+}
+
+impl Slice {
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn piece<'p>(&self, pool: &'p Pool, at: usize) -> &'p [u8] {
+        let head = self.len.min(BLOCK);
+        if at < head {
+            &pool.heads[self.head + at..self.head + head]
+        } else if at < self.len {
+            &pool.rests[self.rest + (at - BLOCK)..self.rest + (self.len - BLOCK)]
+        } else {
+            &[]
+        }
+    }
+
+    pub(crate) fn equal(&self, pool: &Pool, at: usize, bytes: &[u8]) -> bool {
+        let head = self.len.min(BLOCK);
+        let (first, rest) = bytes.split_at(head.saturating_sub(at).min(bytes.len()));
+        let from = self.head + at.min(head);
+        let mut equal = first == &pool.heads[from..from + first.len()];
+        if !rest.is_empty() {
+            let from = self.rest + (at + first.len() - BLOCK);
+            equal &= rest == &pool.rests[from..from + rest.len()];
+        }
+        equal
+    }
+
+    #[cfg(test)]
+    pub(crate) fn matches(&self, pool: &Pool, at: usize, bytes: &[u8], whole: bool) -> bool {
+        self.compared(pool, at, bytes, whole).0
+    }
+
+    pub(crate) fn compared(
+        &self,
+        pool: &Pool,
+        at: usize,
+        bytes: &[u8],
+        whole: bool,
+    ) -> (bool, usize) {
+        let Some(end) = (at.checked_add(bytes.len())).filter(|&end| end <= self.len) else {
+            return (false, 0);
+        };
+        if whole {
+            return (self.equal(pool, at, bytes), bytes.len());
+        }
+        let head = self.len.min(BLOCK);
+        let tail = self.len.saturating_sub(BLOCK).max(head);
+        let (mut equal, mut read) = (true, 0);
+        if at < head {
+            let first = &bytes[..(head - at).min(bytes.len())];
+            equal &= self.equal(pool, at, first);
+            read += first.len();
+        }
+        if end > tail {
+            let from = tail.max(at);
+            let last = &bytes[from - at..];
+            equal &= self.equal(pool, from, last);
+            read += last.len();
+        }
+        (equal, read)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Compare {
+    Whole,
+    Edges,
+}
+
+impl Compare {
+    pub(crate) const VARIABLE: &'static str = "COMPARE";
+    pub(crate) const RULE: &'static str = "whole or edges";
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Whole => "whole",
+            Self::Edges => "edges",
+        }
+    }
+
+    pub(crate) fn named(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, String> {
+        use super::inputs::Reader;
+        match Reader(var).set(Self::VARIABLE)?.as_deref() {
+            None | Some("whole") => Ok(Self::Whole),
+            Some("edges") => Ok(Self::Edges),
+            Some(other) => Err(Reader::refused(Self::VARIABLE, other, Self::RULE)),
+        }
+    }
+}
+
+pub(crate) enum Body {
+    Drawn(Vec<u8>),
+    Pooled(Slice),
+}
+
+impl Body {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Drawn(bytes) => bytes.len(),
+            Self::Pooled(slice) => slice.len(),
+        }
+    }
+
+    fn piece<'b>(&'b self, pool: Option<&'b Pool>, at: usize) -> &'b [u8] {
+        match (self, pool) {
+            (Self::Drawn(bytes), _) => &bytes[at.min(bytes.len())..],
+            (Self::Pooled(slice), Some(pool)) => slice.piece(pool, at),
+            (Self::Pooled(_), None) => &[],
+        }
+    }
+}
+
+enum Check {
+    Drawn(Pattern),
+    Pooled(Option<Slice>),
+}
+
 pub(crate) fn budget() -> WorkBudget {
     WorkBudget::new(1 << 20)
 }
@@ -209,7 +408,7 @@ pub(crate) fn budget() -> WorkBudget {
 struct Filling<'s, 'a> {
     id: u64,
     fill: WritableFill<'s, 'a, TestPlatform>,
-    bytes: Vec<u8>,
+    body: Body,
     taken: usize,
 }
 
@@ -220,7 +419,11 @@ enum Stage {
 }
 
 impl<'s, 'a> Filling<'s, 'a> {
-    fn stage<D: crate::storage::Disk>(&mut self, volume: &mut RigVolume<'s, 'a, D>) -> Stage {
+    fn stage<D: crate::storage::Disk>(
+        &mut self,
+        volume: &mut RigVolume<'s, 'a, D>,
+        pool: Option<&Pool>,
+    ) -> Stage {
         let progress = self.fill.progress(volume);
         if progress.failed {
             return Stage::Failed;
@@ -230,15 +433,23 @@ impl<'s, 'a> Filling<'s, 'a> {
         }
         if progress.submitted_units < progress.len_units {
             let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-            match (self.fill).receive(volume, &self.bytes[self.taken..], &mut io) {
-                Ok(count) => self.taken += count,
-                Err(
-                    ReceiveError::PoolExhausted
-                    | ReceiveError::TableFull
-                    | ReceiveError::Bootstrapping
-                    | ReceiveError::Budget(_),
-                ) => {}
-                Err(_) => return Stage::Failed,
+            loop {
+                let piece = self.body.piece(pool, self.taken);
+                match (self.fill).receive(volume, piece, &mut io) {
+                    Ok(count) => {
+                        self.taken += count;
+                        if count < piece.len() || count == 0 || self.taken >= self.body.len() {
+                            break;
+                        }
+                    }
+                    Err(
+                        ReceiveError::PoolExhausted
+                        | ReceiveError::TableFull
+                        | ReceiveError::Bootstrapping
+                        | ReceiveError::Budget(_),
+                    ) => break,
+                    Err(_) => return Stage::Failed,
+                }
             }
             super::holds::staged(self.id, || self.fill.progress(volume));
         }
@@ -249,7 +460,7 @@ impl<'s, 'a> Filling<'s, 'a> {
 struct Prepared {
     request: Request,
     ready: bool,
-    body: Option<Vec<u8>>,
+    body: Option<Body>,
 }
 
 struct Reading {
@@ -258,7 +469,8 @@ struct Reading {
     op: ReadOp,
     class: Class,
     seen: usize,
-    pattern: Option<(u64, Pattern)>,
+    pattern: Option<(u64, Check)>,
+    whole: bool,
     matched: bool,
     /// `ahead` counts the grants the read still wants: the read-ahead grants of its get, and one for each grant behind a chunk that merged into a kept grant, up to the plan's read-ahead.
     ahead: u8,
@@ -307,6 +519,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     /// With `keep_hits`, a read's `Done` sets `verified` to `Some` for a complete read under the requested key and to `None` for every other end. The caller takes `verified` after the `settle` that reports that get: in the `Done` turn, or in a later turn for a get that drains. `verified` is one slot and holds the bytes of one get in flight.
     pub(crate) verified: Option<Verified>,
     pub(crate) versions: Option<Vec<(u64, u64)>>,
+    pub(crate) pool: Option<&'t Pool>,
+    compared: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -354,6 +568,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             keep_hits: false,
             verified: None,
             versions: None,
+            pool: None,
+            compared: 0,
         })
     }
 
@@ -372,7 +588,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     #[cfg(test)]
     pub(super) fn prepared(&self) -> Option<(Request, bool, Option<usize>)> {
         let prepared = self.prepared.as_ref()?;
-        let body = prepared.body.as_ref().map(Vec::len);
+        let body = prepared.body.as_ref().map(Body::len);
         Some((prepared.request, prepared.ready, body))
     }
 
@@ -381,7 +597,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.prepared = Some(Prepared {
             request,
             ready: true,
-            body,
+            body: body.map(Body::Drawn),
         });
     }
 
@@ -391,6 +607,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     pub(crate) fn drained(&self) -> Drained {
         self.drained
+    }
+
+    pub(crate) fn compared(&self) -> u64 {
+        self.compared
     }
 
     pub(crate) fn written(&self) -> Written {
@@ -428,6 +648,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     class,
                     seen: 0,
                     pattern: None,
+                    whole: self.pool.is_some_and(|pool| pool.whole(id)),
                     matched: true,
                     ahead: self.storage.read_ahead,
                     kept: Vec::new(),
@@ -445,7 +666,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         &mut self,
         id: u64,
         request: Request,
-        (class, bytes): (Class, Vec<u8>),
+        (class, content): (Class, Body),
     ) -> Option<Outcome> {
         let Request { key, version, .. } = request;
         if self.staged.saturating_add(class.staged()) > self.staged_limit {
@@ -476,11 +697,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.departed |= reserved.is_err();
         match reserved {
             Ok(fill) => {
-                self.staged += bytes.len();
+                self.staged += content.len();
                 self.fills.push(Filling {
                     id,
                     fill,
-                    bytes,
+                    body: content,
                     taken: 0,
                 });
                 None
@@ -526,18 +747,16 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     /// `advance` stages pending fills in start order so older fills submit writes first. `Vec::remove` preserves that order among the remaining fills.
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        let mut at = 0;
+        let (mut at, pool) = (0, self.pool);
         while at < self.fills.len() {
-            let stage = self.fills[at].stage(self.volume);
+            let stage = self.fills[at].stage(self.volume, pool);
             if matches!(stage, Stage::Pending) {
                 at += 1;
                 continue;
             }
-            let Filling {
-                id, fill, bytes, ..
-            } = self.fills.remove(at);
-            self.staged -= bytes.len();
-            drop(bytes);
+            let Filling { id, fill, body, .. } = self.fills.remove(at);
+            self.staged -= body.len();
+            drop(body);
             self.departed = true;
             if matches!(stage, Stage::Failed) {
                 ended.push((id, Outcome::Error));
@@ -562,7 +781,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        let (seed, keep) = (self.seed, self.keep_hits);
+        let (seed, keep, pool) = (self.seed, self.keep_hits, self.pool);
+        let mut compared = 0u64;
         let mut events = std::mem::take(&mut self.events);
         let (volume, counted) = (&*self.volume, &mut self.drained);
         self.draining.retain(|&(id, op, outcome)| {
@@ -581,11 +801,25 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     let mut reading = self.reads.iter_mut().find(|reading| reading.op == op);
                     if let Some(reading) = reading.as_deref_mut() {
                         let version = info.identity().version;
-                        let (_, pattern) = (reading.pattern).get_or_insert_with(|| {
-                            (version, Pattern::new(seed, reading.key, version))
+                        let (key, len) = (reading.key, reading.class.staged());
+                        let (_, check) = (reading.pattern).get_or_insert_with(|| {
+                            let check = match pool {
+                                None => Check::Drawn(Pattern::new(seed, key, version)),
+                                Some(pool) => Check::Pooled(pool.slice(key, version, len)),
+                            };
+                            (version, check)
                         });
-                        reading.matched &= pattern.matches(chunk.bytes());
-                        reading.seen += chunk.bytes().len();
+                        let bytes = chunk.bytes();
+                        let (matched, read) = match (check, pool) {
+                            (Check::Drawn(pattern), _) => (pattern.matches(bytes), bytes.len()),
+                            (Check::Pooled(Some(slice)), Some(pool)) => {
+                                slice.compared(pool, reading.seen, bytes, reading.whole)
+                            }
+                            (Check::Pooled(_), _) => (false, 0),
+                        };
+                        reading.matched &= matched;
+                        compared = compared.saturating_add(read as u64);
+                        reading.seen += bytes.len();
                         if keep {
                             if reading.seen > reading.class.staged() {
                                 reading.kept = Vec::new();
@@ -641,6 +875,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             reading.grant(self.volume);
         }
         self.events = events;
+        self.compared = self.compared.saturating_add(compared);
     }
 }
 
@@ -700,7 +935,11 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             && let Some(class) = class
             && self.staged.saturating_add(class.staged()) <= self.staged_limit
         {
-            prepared.body = try_content(self.seed, request.key, request.version, class.staged());
+            let (key, version, len) = (request.key, request.version, class.staged());
+            prepared.body = match self.pool {
+                None => try_content(self.seed, key, version, len).map(Body::Drawn),
+                Some(pool) => pool.slice(key, version, len).map(Body::Pooled),
+            };
             prepared.ready = prepared.body.is_some();
         }
         if prepared.ready && request.op != Op::Get && !self.retire() {
@@ -730,7 +969,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         match (request.op, body) {
             (Op::Get, _) => self.get(id, request.key, class),
             (Op::Fill, None) => Some(Outcome::Refused),
-            (Op::Fill, Some(bytes)) => self.fill(id, request, (class, bytes)),
+            (Op::Fill, Some(body)) => self.fill(id, request, (class, body)),
             (Op::Invalidate, _) => self.invalidate(id, request.key),
         }
     }

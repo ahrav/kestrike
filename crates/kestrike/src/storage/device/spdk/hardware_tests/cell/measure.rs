@@ -23,13 +23,14 @@ use super::device::{
     Bound, Lent, bound, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
 use super::inputs::{Base, Inputs, Reader, USAGE, Workload};
-use super::ops::Pattern;
+use super::ops::{Class, Compare, Pattern, Pool};
 use super::owner::{
     Cpus, ENGINE_BUDGET, Shape, cpus, dir_identity, recover_held_store, recover_store, startable,
 };
-use super::phases::{Plan, Ran, Step, ended_behind, gated};
+use super::phases::{End, Plan, Ran, Step, ended_behind, gated_pooled};
 use super::record::{
-    Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, busy_relayed, cell_ended, identity,
+    Attached, Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, busy_relayed, cell_ended,
+    identity,
 };
 use super::samples::Samples;
 use super::shape::{Arena, Record, arena_pages};
@@ -2819,6 +2820,8 @@ pub(crate) struct Checked {
     /// `Err` names the step of the sealed image that was refused.
     pub(crate) tools: Result<Tools, String>,
     pub(crate) shape: Option<serde_json::Value>,
+    pub(crate) compare: Compare,
+    pub(crate) end: End,
     pub(crate) cpus: Cpus,
     pub(crate) step: Option<Step>,
     pub(crate) hugepages: Option<serde_json::Value>,
@@ -2935,6 +2938,15 @@ pub(crate) fn checked_over(
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
+    let compare = Compare::named(var)?;
+    let end = End::named(var)?;
+    if (compare, inputs.class.as_str()) == (Compare::Edges, "candidate") {
+        return Err(Reader::refused(
+            Compare::VARIABLE,
+            compare.word(),
+            CANDIDATE_WHOLE,
+        ));
+    }
     patched(&inputs.class, sets)?;
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
@@ -3020,6 +3032,8 @@ pub(crate) fn checked_over(
         executable_sha256,
         tools,
         shape,
+        compare,
+        end,
         cpus,
         step,
         hugepages,
@@ -3174,6 +3188,43 @@ pub(crate) fn share_ppm(compared_bytes: u64, pattern_us: u64, span_us: u64) -> O
     u64::try_from(share).ok()
 }
 
+pub(crate) type Replay<'r> = (&'r Pool, &'r [super::timed::Row], &'r [Class]);
+
+fn replayed(
+    pool: &Pool,
+    twin: &Pool,
+    (rows, classes): (&[super::timed::Row], &[Class]),
+    piece: usize,
+) -> Option<bool> {
+    let mut left = PATTERN_BYTES;
+    let (mut matched, mut id) = (true, 0u64);
+    while left > 0 {
+        let row = rows.get((id % rows.len() as u64) as usize)?;
+        let class = classes.get(row.request.class)?;
+        let slice = pool.slice(row.request.key, row.request.version, class.staged())?;
+        if slice.len() == 0 {
+            return None;
+        }
+        let whole = pool.whole(id);
+        let mut at = 0;
+        while at < slice.len() && left > 0 {
+            let received = slice.piece(twin, at);
+            let received = &received[..received.len().min(piece)];
+            let (equal, read) = slice.compared(pool, at, received, whole);
+            if read > left {
+                matched &= slice.equal(pool, at, &received[..left]);
+                left = 0;
+            } else {
+                matched &= equal;
+                left -= read;
+            }
+            at += received.len();
+        }
+        id = id.checked_add(1)?;
+    }
+    Some(matched)
+}
+
 pub(crate) fn generator(
     samples: &Samples,
     buffer_bytes: u32,
@@ -3181,6 +3232,64 @@ pub(crate) fn generator(
     clock: Clock<'_>,
 ) -> serde_json::Value {
     generated(samples, buffer_bytes, seed, clock, Pattern::matches)
+}
+
+pub(crate) fn replay<'r>(pool: &'r Pool, tape: &'r Tape, plan: &'r Plan) -> Replay<'r> {
+    let rows = match tape.saturation().is_empty() {
+        true => tape.load(),
+        false => tape.saturation(),
+    };
+    (pool, rows, plan.shape.classes.as_slice())
+}
+
+pub(crate) fn generator_pooled(
+    samples: &Samples,
+    buffer_bytes: u32,
+    (pool, rows, classes): Replay<'_>,
+    (clock, limit_us): Clock<'_>,
+) -> serde_json::Value {
+    let null = serde_json::Value::Null;
+    let Some(saturation) = samples.spanned("saturation") else {
+        return null;
+    };
+    let span_us = saturation.end_us.saturating_sub(saturation.begin_us);
+    let hit_bytes = saturation.hit_bytes;
+    let Some(compared_bytes) = saturation.compared_bytes else {
+        return null;
+    };
+    if span_us == 0 || hit_bytes == u64::MAX || rows.is_empty() {
+        return null;
+    }
+    if until(clock(), limit_us) < GENERATOR_RESERVE {
+        return null;
+    }
+    let piece = usize::try_from(buffer_bytes).unwrap_or(usize::MAX).max(1);
+    let Some(twin) = pool.twin() else {
+        return null;
+    };
+    let twin = std::hint::black_box(twin);
+    let Some(first) = clock().filter(|&at| at < limit_us) else {
+        return null;
+    };
+    let matched = replayed(pool, &twin, (rows, classes), piece);
+    let last = clock().filter(|&at| at < limit_us);
+    let (Some(last), Some(true)) = (last, std::hint::black_box(matched)) else {
+        return null;
+    };
+    let Some(pattern_us) = last.checked_sub(first).filter(|&elapsed| elapsed > 0) else {
+        return null;
+    };
+    match share_ppm(compared_bytes, pattern_us, span_us) {
+        Some(share_ppm) => serde_json::json!({
+            "pattern_bytes": PATTERN_BYTES,
+            "pattern_us": pattern_us,
+            "hit_bytes": hit_bytes,
+            "compared_bytes": compared_bytes,
+            "span_us": span_us,
+            "share_ppm": share_ppm,
+        }),
+        None => null,
+    }
 }
 
 pub(crate) fn generated(
@@ -3234,6 +3343,21 @@ pub(crate) fn generated(
             "share_ppm": share_ppm,
         }),
         None => null,
+    }
+}
+
+pub(crate) const CANDIDATE_WHOLE: &str = "whole beside the class candidate, which asks for a sealed row, and a sealed row is read under the whole compare";
+
+pub(crate) const POOL_REFUSED: &str = "pool: no memory for the bodies of the edges compare";
+
+pub(crate) fn pooled(compare: Compare, seed: u64, plan: &Plan) -> Result<Option<Pool>, String> {
+    match compare {
+        Compare::Whole => Ok(None),
+        Compare::Edges => {
+            let longest = plan.shape.largest()?;
+            let pool = Pool::drawn(seed, longest).ok_or(POOL_REFUSED)?;
+            Ok(Some(pool))
+        }
     }
 }
 
@@ -3292,6 +3416,8 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         executable_sha256,
         tools,
         shape,
+        compare,
+        end,
         cpus,
         mut step,
         hugepages,
@@ -3401,6 +3527,8 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let budget = binding::attach_budget(&workload.kind);
                 super::shape::dry_checked(&plan.shape, budget, Arena::Cell)
                     .map_err(Untenured::refused)?;
+                let pool =
+                    pooled(compare, tape.header().seed, &plan).map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -3414,17 +3542,24 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let generated = &mut provenance.generator;
                 let run = |bench: &mut Bound<'_, '_>| {
                     drop(cycle.take());
-                    let ran = gated(
+                    let ran = gated_pooled(
                         bench.under(budget),
                         &inputs.state,
                         &plan,
                         tape,
                         clock_us,
                         step.as_mut(),
+                        (pool.as_ref(), end),
                     );
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
-                    *generated = generator(&ran.samples, buffer, seed, clock);
+                    *generated = match pool.as_ref() {
+                        None => generator(&ran.samples, buffer, seed, clock),
+                        Some(pool) => {
+                            let replay = replay(pool, tape, &plan);
+                            generator_pooled(&ran.samples, buffer, replay, clock)
+                        }
+                    };
                     ran
                 };
                 let last = |ran: &Ran| ran.opens.iter().filter_map(|open| open.session).max();
@@ -3450,6 +3585,9 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
     let mut after = clock_us;
     let judge = || {
         let judge = || {
+            if end == End::Saturation {
+                return Ok(Vec::new());
+            }
             let tools = tools.as_ref().map_err(Clone::clone)?;
             let judging = (&inputs, tools);
             let samples = copy.as_ref().map_err(Clone::clone)?.path();
@@ -3466,6 +3604,9 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         released,
         judge,
         provenance,
+        Attached {
+            compare: compare.word(),
+        },
     );
     let locked = sealing.is_some();
     drop(copy);
