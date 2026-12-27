@@ -165,6 +165,10 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(dataplane.peers, peers);
     assert_eq!(owner.endpoint, config.endpoint);
     assert_eq!(dataplane.batch, owner.batch as usize);
+    // The endpoint's start requires the receive pool's control reserve to hold the batch and the port's receive
+    // ring. The reserve check budgets 512 buffers for the ring.
+    assert_eq!((dataplane.receive, dataplane.reserve), (1024, 600));
+    assert!(512 + owner.batch <= dataplane.reserve);
     // A session's four slots are a peer's share of the table, and the two peers' shares are its eight slots.
     let shares = (owner.caps.slots, owner.peer_requests, owner.request_slots);
     assert_eq!(shares, (4, 4, 8));
@@ -1412,8 +1416,12 @@ fn served<D: Disk>(
     } = acquired;
     let gate = HostGate::serving();
     let turn = Cell::new(0_u64);
-    let wire = Wire::holding(136);
-    let receive = wire.pool();
+    let caps = plan
+        .owner(storage)
+        .expect("the plan's caps over its own storage");
+    // The endpoint's start requires a control reserve of at least its batch. 128 packets serve data.
+    let wire = Wire::holding(128 + caps.batch);
+    let receive = wire.reserving(caps.batch);
     let entries = entries();
     let client_wires: Vec<Wire> = (0..peers).map(|_| Wire::new()).collect();
     let client_pools: Vec<_> = client_wires.iter().map(Wire::pool).collect();
@@ -1439,9 +1447,6 @@ fn served<D: Disk>(
         owner_ends.push(owner_end);
         nets.push(net);
     }
-    let caps = plan
-        .owner(storage)
-        .expect("the plan's caps over its own storage");
     let endpoint = Endpoint {
         config: caps,
         keys: Keys {

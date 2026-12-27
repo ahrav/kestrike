@@ -486,7 +486,7 @@ fn owner(endpoint: u32) -> OwnerConfig {
             replies: 8,
             max_wait_us: 30_000_000,
         },
-        batch: 8,
+        batch: 16,
         lookup_retries: 3,
         lookup_work: 1024,
         request_slots: REQUESTS,
