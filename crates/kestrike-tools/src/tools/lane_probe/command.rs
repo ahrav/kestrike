@@ -121,9 +121,10 @@ fn line(found: Found, prefix: &OsStr, wanted: Wanted<'_>) -> Option<String> {
 /// `probe` runs the command behind the leading words of `args`, the word `pair` where it stands
 /// first and the three behind it, and returns its faults in one refusal: an ending other than
 /// the given status, a first line other than the expected one, a failed read of the command's
-/// standard error and a failed write of its copy. Where the copy ends inside a line, the refusal
-/// opens with a line feed, so the one write that states the faults puts them on a line of their
-/// own.
+/// standard error and a failed write of its copy. A command whose exit cannot be read is a
+/// refusal of its own. Where the copy ends inside a line, each of the two refusals opens with a
+/// line feed, so the one write that states it puts it on a line of its own; the usage and the
+/// refusal of a command that does not start stand ahead of any copy.
 fn probe(args: &[OsString]) -> Result<String, Stop> {
     let (pair, args) = match args.split_first() {
         Some((word, rest)) if word == "pair" => (true, rest),
@@ -152,9 +153,13 @@ fn probe(args: &[OsString]) -> Result<String, Stop> {
         Some(stream) => relay(stream, Unbuffered(stderr.as_fd()), &mut first),
         None => (None, None, false),
     };
+    let refusal = |reason: String| match open {
+        true => Stop::exit(1, &format!("\n{NAME}: {reason}")),
+        false => Stop::refused(reason),
+    };
     let ended = child
         .wait()
-        .map_err(|error| Stop::refused(format!("the command's exit was not read: {error}")))?;
+        .map_err(|error| refusal(format!("the command's exit was not read: {error}")))?;
     let faults: Vec<String> = [
         ending(ended, expected),
         line(first.end(), prefix, wanted),
@@ -167,12 +172,7 @@ fn probe(args: &[OsString]) -> Result<String, Stop> {
     if faults.is_empty() {
         return Ok(String::new());
     }
-    let faults = faults.join(", and ");
-    Err(if open {
-        Stop::exit(1, &format!("\n{NAME}: {faults}"))
-    } else {
-        Stop::refused(faults)
-    })
+    Err(refusal(faults.join(", and ")))
 }
 
 /// `run` ends as [`finish`] ends the probe of `args`: 0 for a command that ended as given, 1 with
