@@ -6,7 +6,9 @@
 //!
 //! Replies map to outcomes by the classification the store qualification recorded for this class with one attempt
 //! per request: `ConditionalCheckFailedException`, `ValidationException` and `AccessDeniedException` in a 4xx reply
-//! never accompany a commit, so they are "not committed"; every other error code, throttling included, and every
+//! guarantee that the write remains uncommitted ([`Outcome::NotCommitted`]). `ThrottlingException`,
+//! `ProvisionedThroughputExceededException` and `RequestLimitExceeded` in a 4xx reply map to
+//! [`Outcome::Throttled`]. Every other error code and every
 //! timeout or transport failure of a call that may have written a request byte are unknown. The exchange makes at
 //! most one attempt per call, because a retried conditional write whose first attempt committed reports
 //! `ConditionalCheckFailedException`.
@@ -139,6 +141,9 @@ pub fn classify(code: &str) -> Outcome {
         "ConditionalCheckFailedException" => Outcome::NotCommitted(Refusal::Condition),
         "ValidationException" => Outcome::NotCommitted(Refusal::Rejected),
         "AccessDeniedException" => Outcome::NotCommitted(Refusal::Denied),
+        "ThrottlingException"
+        | "ProvisionedThroughputExceededException"
+        | "RequestLimitExceeded" => Outcome::Throttled,
         _ => Outcome::Unknown,
     }
 }

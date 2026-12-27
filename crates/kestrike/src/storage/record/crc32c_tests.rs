@@ -17,7 +17,7 @@ use super::crc32c::{
     times_x, update_table, x_pow_mod,
 };
 
-pub(super) fn mechanisms() -> Vec<(&'static str, Crc32c)> {
+pub(crate) fn mechanisms() -> Vec<(&'static str, Crc32c)> {
     let mut all = vec![("table", TABLE), ("detected", Crc32c::detect())];
     all.extend(hardware_mechanisms());
     all
