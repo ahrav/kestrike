@@ -1332,14 +1332,17 @@ fn kept_tls(
 ) -> KeptTls {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+    let counts: Arc<[AtomicUsize; 3]> = Arc::default();
     let (config, script, served) = (untrusted_config(), Arc::new(script), Arc::clone(&counts));
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { return };
             served[0].fetch_add(1, Ordering::SeqCst);
             let (config, script, served) = (config.clone(), script.clone(), served.clone());
-            thread::spawn(move || keep_tls(stream, config, gap, &*script, &served[1]));
+            thread::spawn(move || {
+                keep_tls(stream, config, gap, &*script, &served[1]);
+                served[2].fetch_add(1, Ordering::SeqCst);
+            });
         }
     });
     KeptTls { address, counts }
@@ -1409,7 +1412,7 @@ fn read_request(session: &mut rustls::ServerConnection, stream: &mut TcpStream) 
 
 struct KeptTls {
     address: SocketAddr,
-    counts: Arc<[AtomicUsize; 2]>,
+    counts: Arc<[AtomicUsize; 3]>,
 }
 
 impl KeptTls {
@@ -1430,11 +1433,22 @@ impl KeptTls {
     }
 
     fn counts(&self) -> (usize, usize) {
-        let [connections, requests] = &*self.counts;
+        let [connections, requests, _] = &*self.counts;
         (
             connections.load(Ordering::SeqCst),
             requests.load(Ordering::SeqCst),
         )
+    }
+
+    fn counts_once_each_thread_ended(&self, wire: Https) -> (usize, usize) {
+        drop(wire);
+        let [connections, _, ended] = &*self.counts;
+        let all_ended = || ended.load(Ordering::SeqCst) == connections.load(Ordering::SeqCst);
+        assert!(
+            eventually(all_ended),
+            "premise: the thread of each accepted connection ends once the wire is dropped"
+        );
+        self.counts()
     }
 }
 
@@ -1533,7 +1547,7 @@ fn a_connection_whose_peer_sent_close_notify_behind_a_reply_serves_no_later_send
     let bodies = sends.map(|sent| sent.map(|reply| String::from_utf8(reply.body).unwrap()));
     let expected = ["{\"own\":1}", "{\"own\":2}"].map(|body| Ok(body.to_owned()));
     assert_eq!(bodies, expected);
-    assert_eq!(server.counts(), (2, 2));
+    assert_eq!(server.counts_once_each_thread_ended(wire), (2, 2));
 }
 
 /// A TLS 1.2 peer writes a HelloRequest behind its reply, in one flight.
