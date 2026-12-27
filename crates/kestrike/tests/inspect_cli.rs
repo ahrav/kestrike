@@ -1448,10 +1448,11 @@ mod opened {
     use std::io::Write;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
+    use std::process::{Command, Output};
 
     use sha2::{Digest, Sha256};
 
-    use super::{Held, UNIT, golden, inspect, many, scan, scratch, status};
+    use super::{FIXED, Held, UNIT, failing, golden, inspect, many, scan, scratch, status};
 
     const GOLDEN_SHA256: &str = "5e9b3084c604ac1a3c5d660306225733b2cea51db785ea72e85b42aa0bc047ac";
 
@@ -1572,6 +1573,131 @@ mod opened {
             )
         );
         assert_eq!((ended, stdout.as_str()), (Some(2), ""));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The bytes the digest of a stated `--sha256` asks of its image in one read.
+    const DIGEST_READ: usize = 1 << 20;
+
+    /// The scan of `image` under the words `more`, in a child whose reads at the offset `from` or behind it fail
+    /// with EIO, as a device fails the read of a block it cannot give: the child runs under a seccomp filter
+    /// that fails each `pread64` whose offset stands there, and admits its other calls. The error is that of a
+    /// child that did not start, which a filter that cannot be installed gives.
+    fn unread_from(image: &Path, more: &[&str], from: u32) -> std::io::Result<Output> {
+        use std::os::unix::process::CommandExt;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+        command.env_clear().arg("--image").arg(image).args(more);
+        // The offset of `pread64` is its fourth argument, whose low word stands at offset 40 of the filter's
+        // data.
+        // SAFETY: the closure runs in the child between `fork` and `exec`, where `failing` allocates nothing
+        // and calls `prctl` alone.
+        unsafe {
+            command
+                .pre_exec(move || failing(libc::SYS_pread64, 40, libc::BPF_JGE, from, libc::EIO));
+        }
+        command.output()
+    }
+
+    /// A read of a stated digest that fails ends the scan as a failed read of a unit does: with status 2 and a
+    /// line that names the read's length and offset ahead of the image and the error, and with no line on
+    /// standard output. The image is 513 one-unit records, which the digest reads as a mebibyte at 0, a
+    /// mebibyte behind it and the last unit; the child's reads at that unit's offset or behind it fail with
+    /// EIO. The length and the offset are the third read's, counted from the image's length and the digest's
+    /// read size: a line that names the image and the error alone fails the case, and so does one that names
+    /// the image's length or a whole read's for the read's own, or the offset behind the failed read for its
+    /// own. Under the same filter a scan with no stated digest fails at that offset by a read of its own, of a
+    /// header's fixed fields, behind the lines of the 512 records ahead of it: the premise that the filter
+    /// fails the reads at that offset and admits each read below it. With no read failing, a stated digest
+    /// changes the image's line of the scan and no other byte of its output. Where the filter cannot be
+    /// installed the case holds the scan with no failed read alone, and it fails where `KESTRIKE_REQUIRE_BODY`
+    /// is set, as a case whose body cannot run does.
+    #[test]
+    fn a_failed_read_of_a_stated_digest_ends_2_with_a_line_that_names_its_length_and_offset() {
+        let dir = scratch("opened-digest-read");
+        let image = dir.join("many.img");
+        let bytes = [many(), golden()].concat();
+        fs::write(&image, &bytes).unwrap();
+        let digest = digits(&bytes);
+
+        let plain = scan(&image);
+        let report = String::from_utf8_lossy(&plain.stdout).into_owned();
+        let (first, rest) = report.split_once('\n').expect("the image's line");
+        assert_eq!(
+            (first, status(&plain)),
+            (named(&image, "nothing compared").as_str(), Some(1)),
+            "premise: with no stated digest the scan gives its report at exit 1, the image holding no root \
+             block: {report}"
+        );
+        let (ended, stdout, stderr) = stated(&image, &digest);
+        assert_eq!(
+            (ended, stdout, stderr.as_str()),
+            (
+                Some(1),
+                format!(
+                    "{}\n{rest}",
+                    named(&image, &format!("sha256 {digest} as stated"))
+                ),
+                ""
+            ),
+            "with no read failing, the stated digest changes the image's line alone"
+        );
+
+        let at = bytes.len() / DIGEST_READ * DIGEST_READ;
+        let len = bytes.len() - at;
+        assert_eq!(
+            (at, len),
+            (2 * DIGEST_READ, UNIT),
+            "premise: the digest's third read is of the image's last unit, behind two whole reads"
+        );
+        let error = std::io::Error::from_raw_os_error(libc::EIO);
+        let unread = |more: &[&str]| unread_from(&image, more, at as u32);
+        let by_scan = match unread(&[]) {
+            Ok(by_scan) => by_scan,
+            Err(error) => {
+                let reason = format!("the child's filter is not installed: {error}");
+                assert!(
+                    std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                    "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+                );
+                eprintln!("not run: {reason}");
+                let _ = fs::remove_dir_all(&dir);
+                return;
+            }
+        };
+        assert_eq!(
+            (
+                status(&by_scan),
+                String::from_utf8_lossy(&by_scan.stderr).into_owned(),
+                String::from_utf8_lossy(&by_scan.stdout).lines().count(),
+            ),
+            (
+                Some(2),
+                format!("kestrike-inspect: reading {FIXED} bytes at {at} of {image:?}: {error}\n"),
+                1 + at / UNIT,
+            ),
+            "premise: under the filter the scan's own read at the last unit fails with EIO, behind the \
+             image's line and the lines of the 512 records ahead of it"
+        );
+        let by_digest =
+            unread(&["--sha256", &digest]).expect("the filter installed for the run ahead");
+        assert_eq!(
+            (
+                status(&by_digest),
+                String::from_utf8_lossy(&by_digest.stderr).into_owned(),
+                by_digest.stdout.as_slice(),
+            ),
+            (
+                Some(2),
+                format!("kestrike-inspect: reading {len} bytes at {at} of {image:?}: {error}\n"),
+                &b""[..],
+            ),
+            "the digest's failed read is named by its own length and offset, ahead of every line of the scan"
+        );
+        assert_eq!(
+            fs::read(&image).unwrap(),
+            bytes,
+            "the image keeps its bytes"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
