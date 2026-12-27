@@ -2144,6 +2144,54 @@ fn a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_
     );
 }
 
+#[test]
+fn the_start_admission_refuses_the_checkpoints_and_the_driver_limits_that_the_restart_refuses() {
+    use crate::net::ownership::session_of;
+    use crate::storage::StartRefusal;
+    let base = single(restart_fixture::shard_record(3), instance());
+    assert_eq!(
+        base.attempts, 3,
+        "the epochs a session of the record holds are 2, 4 and 6"
+    );
+    let generation = base.generation.get() as u32;
+    let named = |session, capture| ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            session,
+            capture,
+            ..named_checkpoint()
+        }),
+        cut: 5,
+        ..base
+    };
+    for (session, capture) in [
+        (session_of(generation + 1, 2), 3),
+        (session_of(generation, 3), 3),
+        (session_of(generation, 0), 3),
+        (session_of(generation, 8), 3),
+        (session_of(generation, 2), 0),
+    ] {
+        let record = named(session, capture);
+        let check = refused_before_device(record, restart_fixture::volume_record());
+        assert_eq!(check, SingleReachCheck::Named, "{session:#x} {capture}");
+        let admitted = admits(&record, None);
+        assert_eq!(admitted, Err(StartRefusal::Named), "{session:#x} {capture}");
+    }
+    for session in [session_of(generation, 2), session_of(generation, 6)] {
+        assert_eq!(admits(&named(session, 3), None), Ok(()), "{session:#x}");
+    }
+    assert_eq!(
+        admits(&base, None),
+        Ok(()),
+        "a record that names no checkpoint"
+    );
+    let reserved = StartRefusal::Reserved { driver: limits() };
+    assert_eq!(reserved.stage(), "ready");
+    assert_eq!(StartRefusal::Named.stage(), "shard-record");
+    for record in [base, named(session_of(generation, 2), 3)] {
+        assert_eq!(admits(&record, Some(limits())), Err(reserved));
+    }
+}
+
 /// The session `(g, 2)` is one a record at `E = 3` can have captured under, so the unit count alone decides each row.
 #[test]
 fn a_restart_over_a_named_checkpoint_of_zero_units_refuses_before_its_connect() {

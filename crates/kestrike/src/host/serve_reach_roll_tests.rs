@@ -36,7 +36,9 @@ use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, specs_with};
 use crate::storage::warm_sim::{object_key, storage};
-use crate::storage::{CacheVersion, EngineBudget, NextStart, WorkBudget, WritableFill};
+use crate::storage::{
+    CacheVersion, EngineBudget, NextStart, StartRefusal, WorkBudget, WritableFill,
+};
 
 const WINDOW: u64 = 10_000;
 const TURN: u64 = 100;
@@ -89,11 +91,12 @@ enum When {
 }
 
 /// `Admits(n)` gives the duties a composition of the next start that passes the first `n` admissions and refuses
-/// each later one; `Absent` gives them none.
+/// each later one; `Reserving` gives them one whose driver reports reservation limits; `Absent` gives them none.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Composed {
     Absent,
     Admits(u32),
+    Reserving,
 }
 
 struct Next {
@@ -113,16 +116,24 @@ impl Composes for Next {
     }
 }
 
-fn next_start(passes: u32) -> Box<dyn Composes> {
+fn next_start(composed: Composed) -> Option<Box<dyn Composes>> {
+    let passes = match composed {
+        Composed::Absent => return None,
+        Composed::Admits(passes) => passes,
+        Composed::Reserving => u32::MAX,
+    };
     let admitting = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
-        .changed(|composition| composition.limits = Some(limits()));
+        .changed(|composition| match composed {
+            Composed::Reserving => composition.limits = Some(limits()),
+            _ => composition.inputs = Some(limits()),
+        });
     let refusing = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
         .changed(|composition| composition.storage.volume.read_commands = 8);
-    Box::new(Next {
+    Some(Box::new(Next {
         admitting,
         refusing,
         passes,
-    })
+    }))
 }
 
 struct Plan {
@@ -163,6 +174,7 @@ struct Left {
     refused: u32,
     drained: bool,
     start_refused: bool,
+    refusal: Option<StartRefusal>,
     mismatches: Vec<(u8, bool, String)>,
     end: u64,
 }
@@ -286,8 +298,8 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
         if let Some(least_us) = plan.rolls {
             duties = duties.rolling(deadline, least_us);
         }
-        if let Composed::Admits(passes) = plan.composed {
-            duties = duties.composing(next_start(passes));
+        if let Some(next) = next_start(plan.composed) {
+            duties = duties.composing(next);
         }
         let mut duties = duties.linked(Linked {
             link,
@@ -322,6 +334,7 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
             let _ = link.status.take();
             left.drained |= owner.draining().is_some();
             left.start_refused |= duties.start_refused().is_some();
+            left.refusal = duties.start_refused().or(left.refusal);
             for (key, _) in duties.acknowledged() {
                 let n = (11..=60).find(|n| object_key(*n) == *key);
                 model.live.insert(n.expect("a key the tenure held"), false);
@@ -685,6 +698,34 @@ fn a_refused_start_admission_holds_a_single_reach_roll_and_the_tenure_serves_on(
     assert_eq!(left.started, None, "{left:?}");
     assert_eq!(left.attempts.2, left.attempts.1, "no attempt: {left:?}");
     assert_eq!(left.mismatches, [], "{left:?}");
+}
+
+#[test]
+fn a_next_driver_that_reports_reservation_limits_holds_a_single_reach_roll_and_the_tenure_serves_on()
+ {
+    for reach in reaches() {
+        let world = warm_world(reach);
+        let mut model = warm_model();
+        let plan = Plan {
+            past: 400,
+            composed: Composed::Reserving,
+            ..rolling(0)
+        };
+        let left = incarnation(&world, plan, &mut model);
+        assert_eq!(left.exit, None, "{reach:?}: {left:?}");
+        assert!(
+            left.due.is_some() && left.bound.is_some(),
+            "{reach:?}: {left:?}"
+        );
+        let stage = left.refusal.map(|refused| refused.stage());
+        assert_eq!(stage, Some("ready"), "{reach:?}: {left:?}");
+        let reserved = StartRefusal::Reserved { driver: limits() };
+        assert_eq!(left.refusal, Some(reserved), "{reach:?}: {left:?}");
+        assert!(!left.drained, "{reach:?}: {left:?}");
+        assert_eq!(left.started, None, "{reach:?}: {left:?}");
+        assert_eq!(left.attempts.2, left.attempts.1, "{reach:?}: no attempt");
+        assert_eq!(left.mismatches, [], "{reach:?}: {left:?}");
+    }
 }
 
 #[test]

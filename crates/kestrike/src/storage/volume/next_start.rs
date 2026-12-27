@@ -351,6 +351,9 @@ pub enum StartRefusal {
         driver: Option<ReservationLimits>,
         fencer: ReservationLimits,
     },
+    Reserved {
+        driver: ReservationLimits,
+    },
     SequenceArena,
     /// `Load` carries the error `warm::destinations` returns for the start's index.
     Load(MetadataOutcome),
@@ -375,7 +378,7 @@ impl StartRefusal {
             Self::Plan(_) | Self::Chain(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
             Self::Record(_) | Self::Uncounted { .. } => "record",
             Self::Named | Self::PageCap | Self::Pages { .. } => "shard-record",
-            Self::Unreserved { .. } => "ready",
+            Self::Unreserved { .. } | Self::Reserved { .. } => "ready",
             Self::SequenceArena => "capture",
             Self::Load(_) | Self::Clock { .. } => "load",
         }
