@@ -5211,7 +5211,7 @@ pub(crate) enum Readiness {
 impl Readiness {
     fn of(fence: u64, tenure: &ShardRecord) -> Self {
         let earlier = Session::is_activated(fence) && fence >> 32 < tenure.generation.get();
-        if fences(fence, tenure) {
+        if tenure.bounds_session(fence) {
             Self::Ready
         } else if fence == 0 || earlier {
             Self::Unfenced(Target::of(tenure))
@@ -5251,7 +5251,7 @@ impl PageZero {
         let generation = tenure.generation.get();
         let earlier = Session::is_activated(fence) && fence >> 32 < generation;
         let seal = fence.trailing_zeros() >= 32 && fence >> 32 <= generation;
-        if fences(fence, tenure) {
+        if tenure.bounds_session(fence) {
             Self::Fenced
         } else if Some(fence) == seal_over(tenure) {
             Self::Sealed
@@ -5353,7 +5353,7 @@ fn serving<S: Store, L: WatermarkLog>(
     if !owner_recorded(held, tenure) {
         return Ok(false);
     }
-    Ok(fences(page_fence(client, tenure.shard)?, tenure))
+    Ok(tenure.bounds_session(page_fence(client, tenure.shard)?))
 }
 
 fn page_fence<S: Store, L: WatermarkLog>(
@@ -5362,13 +5362,6 @@ fn page_fence<S: Store, L: WatermarkLog>(
 ) -> Result<u64, StoreError> {
     let page = client.read::<CoveragePage>(Key::Page(shard, 0))?;
     Ok(page.value().fence)
-}
-
-fn fences(fence: u64, tenure: &ShardRecord) -> bool {
-    let attempt = (fence as u32) / 2;
-    fence >> 32 == tenure.generation.get()
-        && Session::is_activated(fence)
-        && attempt <= tenure.attempts
 }
 
 /// `held` names `shard`: the judgment of a retirement step (RETIRE-UNDER-NAMED-SHARD), and of the spare naming and
