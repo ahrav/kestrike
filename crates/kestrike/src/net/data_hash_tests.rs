@@ -152,10 +152,10 @@ fn crc_reference(bytes: &[u8]) -> u32 {
     !register
 }
 
-/// One pass yields the reference POLYVAL of the body and leaves the running crc32c at the reference crc32c of everything folded so far: at every length through three strips of 480 bytes and at longer ones, at buffer offsets that move the body across word and line boundaries, from a register that already holds a prefix, on the vector engine and on the portable one.
-/// It rejects a join that carries a run's register by another run's distance, a strip whose first block misses the accumulator, a strip that takes another step's powers and a tail folded from the register before the strips.
+/// One pass yields the reference POLYVAL of the two slices as one stream and leaves each slice's running crc32c at the reference crc32c of what that checksum has folded: at every length through three strips of 480 bytes and at longer ones, cut where the first slice is empty, ends inside a block, ends on one, holds a strip and a byte, or is the whole body, at two buffer offsets, the first checksum from a register that already holds a prefix, on the vector engine and on the portable one.
+/// It rejects a join that carries a run's register by another run's distance, a join that drops the register before the strip, a strip whose first block misses the accumulator, a second run that starts from a zero accumulator and a strip that takes the powers of a longer one.
 #[test]
-fn one_pass_yields_the_reference_digest_and_crc_at_every_length() {
+fn one_pass_yields_the_reference_digest_and_each_slices_crc_at_every_length_and_cut() {
     use crate::storage::Crc32c;
     let mut rng = SplitMix64::new(0x00DA_7AC3);
     let key: [u8; 16] = bytes(&mut rng);
@@ -174,17 +174,31 @@ fn one_pass_yields_the_reference_digest_and_crc_at_every_length() {
     }
     for hash in [DataHash::new(key), DataHash::portable(key)] {
         for len in (0..=1500).chain([1920, 1921, 2400, 3839]) {
-            for at in [0, 1, 7, 61] {
+            for at in [0, 7] {
                 let body = &buffer[at..at + len];
-                let mut running = crc.start();
-                running.update(&buffer[..at]);
-                let digest = hash.digest_with_crc(body, &mut running);
-                assert_eq!(digest, reference(key, body), "len {len} at {at}");
-                assert_eq!(
-                    running.finish(),
-                    crc_reference(&buffer[..at + len]),
-                    "len {len} at {at}"
-                );
+                let mut cuts = [0, 1, 15, 16, 224, 481, len];
+                cuts.sort_unstable();
+                for (index, &cut) in cuts.iter().enumerate() {
+                    if cut > len || (index > 0 && cuts[index - 1] == cut) {
+                        continue;
+                    }
+                    let (first, second) = body.split_at(cut);
+                    let mut one = crc.start();
+                    one.update(&buffer[..at]);
+                    let mut two = crc.start();
+                    let digest = hash.digest_with_crcs([first, second], [&mut one, &mut two]);
+                    assert_eq!(digest, reference(key, body), "len {len} at {at} cut {cut}");
+                    assert_eq!(
+                        one.finish(),
+                        crc_reference(&buffer[..at + cut]),
+                        "len {len} at {at} cut {cut}"
+                    );
+                    assert_eq!(
+                        two.finish(),
+                        crc_reference(second),
+                        "len {len} at {at} cut {cut}"
+                    );
+                }
             }
         }
     }
