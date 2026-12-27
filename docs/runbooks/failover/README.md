@@ -1484,6 +1484,14 @@ place of what `jq` prints. Go on from part 4 only where its first line reads, be
 file, since no later version sets right a host's instance or a host listed `retired`. Parts 4 and 5 take
 `--retire <host>` for each host that the file lists `retired`.
 
+The first line holds one phrase for each host, each shard and each disk, and two key digests in each host's phrase,
+all on one line of the terminal. Where the holder of the approved file hands over the 64 digits that
+`sha256sum -- <the approved file>` prints, hold the candidate by them: the second line of part 4 prints those digits
+behind `SHA-256 of its bytes` only for a candidate whose bytes are the approved file's, and equal bytes hold every
+value, each key and the `format` among them. Behind other digits the candidate is not the approved file: stop. With
+no such digits at hand, print the first line a phrase a line with
+`printf '%s\n' "$checked" | head -n 1 | sed 's/; /\n/g'`, and hold each line to the approved value.
+
 The edit ends at the `installed` line, exit 0, and a `sha256sum` of `{directory_file}`, read as `{reconciler_user}`,
 that prints the digest of that line. Then remove `$new` and run part 6. The first admission is a reading of its own,
 behind the unit's start, by the step that starts the unit.

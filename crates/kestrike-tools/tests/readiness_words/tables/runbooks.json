@@ -454,6 +454,7 @@
    "in": ["leave out part 2 and the reading of part 5",
           "Go on from part 4 only where its first line reads, behind `candidate <path>: `, `no directory file stands at`, names `{directory_file}` and lists the candidate whole",
           "`--retire <host>` for each host that the file lists `retired`",
+          "the second line of part 4 prints those digits behind `SHA-256 of its bytes` only for a candidate whose bytes are the approved file's",
           "ends at the `installed` line, exit 0, and a `sha256sum` of `{directory_file}`",
           "The first admission is a reading of its own"]},
   {"case": "the_committed_directory_edit_keeps_one_procedure_for_an_edit_under_a_running_unit",
