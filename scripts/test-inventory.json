@@ -453,6 +453,8 @@
             "failover::rollout::tests::gate::a_wave_onto_a_build_one_link_version_ahead_and_its_rollback_verify_where_the_host_s_agent_restarts_in_its_place",
             "failover::rollout::tests::gate::a_rollback_whose_target_leaves_the_present_link_unread_is_refused_while_a_host_of_that_build_owns_two_shards",
             "failover::rollout::tests::gate::an_installed_wave_reads_a_later_host_s_build_by_the_kind_of_the_command_that_installed_it",
+            "failover::rollout::tests::gate::a_restart_is_admitted_beside_a_standby_that_reports_the_other_build_of_a_link_read_one_way",
+            "failover::rollout::tests::gate::a_restart_s_target_is_read_by_the_wave_s_command_where_the_install_s_format_check_is_unread",
             "failover::rollout::tests::ended::a_transfer_s_exit_is_read_from_the_ended_exit_of_the_admitted_tenure_and_operation",
             "failover::rollout::tests::ended::a_completed_lineage_recovery_counts_for_a_transfer_beside_role_changed_alone_in_schema_10",
             "failover::rollout::tests::ended::a_held_report_between_two_takeover_reports_releases_nothing_and_the_takeover_halt_stands",

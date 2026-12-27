@@ -1287,6 +1287,69 @@ fn a_rollback_whose_target_leaves_the_present_link_unread_is_refused_while_a_hos
 }
 
 #[test]
+fn a_restart_is_admitted_beside_a_standby_that_reports_the_other_build_of_a_link_read_one_way() {
+    let current = FormatSet::current();
+    let link = current.versions(Family::Link).writes.0;
+    let later = Versions {
+        reads: (link, link + 1),
+        writes: (link + 1, link + 1),
+    };
+    let sealing = with_row(current, Family::Link, later);
+    let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
+    for (what, command, sets) in [
+        ("a start onto the sealing build", onto, [current, sealing]),
+        (
+            "a rollback from the sealing build",
+            back,
+            [sealing, current],
+        ),
+    ] {
+        let (mut gate, mut world) = (gate(), one_shard_each());
+        world.hosts.get_mut(&host(3)).unwrap().digest = Some(NEW);
+        let mut release = release(2, NEW);
+        release.formats = vec![(OLD, sets[0]), (NEW, sets[1])];
+        let outcome = tick(&mut gate, &mut world, vec![command(release)]);
+        assert_eq!(outcome.decisions, [Decision::Accepted], "{what}");
+        assert_eq!(
+            admitted_pairs(&outcome),
+            [(1, 1)],
+            "{what}: host 3, the standby of shard 1, reports the target and host 1 the present build"
+        );
+    }
+}
+
+#[test]
+fn a_restart_s_target_is_read_by_the_wave_s_command_where_the_install_s_format_check_is_unread() {
+    let current = FormatSet::current();
+    let link = current.versions(Family::Link).writes.0;
+    let later = Versions {
+        reads: (link, link + 1),
+        writes: (link + 1, link + 1),
+    };
+    let sealing = with_row(current, Family::Link, later);
+    let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
+    for (what, command, sets) in [
+        ("a start from the sealing build", onto, [sealing, current]),
+        (
+            "a rollback onto the sealing build",
+            back,
+            [current, sealing],
+        ),
+    ] {
+        let outcome = with_plant(Plant::ColdOnMismatch, || {
+            let (mut gate, mut world) = (gate(), one_shard_each());
+            let mut release = release(2, NEW);
+            release.formats = vec![(OLD, sets[0]), (NEW, sets[1])];
+            tick(&mut gate, &mut world, vec![command(release)])
+        });
+        assert_eq!(outcome.decisions, [Decision::Accepted], "{what}");
+        let held = (State::Held, Some(Reason::Incompatible));
+        assert_eq!((outcome.state, outcome.reason), held, "{what}");
+        assert_eq!(outcome.admitted, [], "{what}");
+    }
+}
+
+#[test]
 fn an_installed_wave_reads_a_later_host_s_build_by_the_kind_of_the_command_that_installed_it() {
     const THIRD: [u8; 32] = [0x3C; 32];
     let current = FormatSet::current();

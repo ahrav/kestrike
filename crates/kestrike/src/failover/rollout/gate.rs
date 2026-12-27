@@ -5049,8 +5049,7 @@ impl Gate {
             let Some(record) = fact.record else { continue };
             if record.owner == host {
                 let compared = action.compared(fact.shard, running);
-                let wave = self.commanded();
-                standby_ready(fact, record, own, (observation, wave), compared)?;
+                standby_ready(fact, record, own, (observation, self.commanded()), compared)?;
             }
             if record.standby == Some(host) {
                 owner_ready(record, observation)?;
